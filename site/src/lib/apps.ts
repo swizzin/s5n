@@ -91,6 +91,8 @@ export type AppFacts = {
 	calls: string[];
 	calledBy: string[];
 	image: string;
+	// The default variant's tag: the build the release pins and its e2e ran.
+	tag: string;
 	variants: string[];
 	snapshot: string[];
 	links: AppLink[];
@@ -146,6 +148,7 @@ export function app(name: string): AppFacts {
 		calls: c.calls ?? [],
 		calledBy: Object.keys(catalog).filter((other) => (catalog[other].calls ?? []).includes(name)),
 		image: appVariants.default?.repository ?? '',
+		tag: appVariants.default?.tag ?? '',
 		variants: Object.keys(appVariants),
 		snapshot: c.snapshot ?? [],
 		links: (

@@ -61,7 +61,7 @@ const files = a.snapshot.map((f) => f.slice(prefix.length)).join('\n');
 		<tr>
 			<th scope="row">Image</th>
 			<td>
-				<code>{a.image}</code>
+				<code>{a.tag ? `${a.image}:${a.tag}` : a.image}</code>
 				{a.variants.length > 1 && <> + {a.variants.length - 1} variants</>}
 			</td>
 		</tr>
