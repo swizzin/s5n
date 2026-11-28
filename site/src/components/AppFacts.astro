@@ -2,6 +2,7 @@
 // The facts box at the top of an app's page, from the chart (src/lib/apps.ts).
 import { Code } from '@astrojs/starlight/components';
 import { app, displayNames } from '../lib/apps';
+import AppLinks from './AppLinks.astro';
 
 interface Props {
 	app: string;
@@ -24,6 +25,8 @@ for (const d of dirs) {
 const prefix = shared.length > 0 ? shared.join('/') + '/' : '';
 const files = a.snapshot.map((f) => f.slice(prefix.length)).join('\n');
 ---
+
+<AppLinks links={a.links} />
 
 <table class="app-facts">
 	<tbody>
@@ -62,14 +65,6 @@ const files = a.snapshot.map((f) => f.slice(prefix.length)).join('\n');
 				{a.variants.length > 1 && <> + {a.variants.length - 1} variants</>}
 			</td>
 		</tr>
-		{
-			a.links.length > 0 && (
-				<tr>
-					<th scope="row">Links</th>
-					<td>{a.links.map((l, i) => <>{i > 0 && ' · '}<a href={l.href}>{l.label}</a></>)}</td>
-				</tr>
-			)
-		}
 		<tr class="files-head">
 			<th scope="rowgroup" colspan="2"><a href="/guides/updates/#a-way-back">Managed by rollback</a></th>
 		</tr>

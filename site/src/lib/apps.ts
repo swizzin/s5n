@@ -78,8 +78,26 @@ export type AppFacts = {
 	image: string;
 	variants: string[];
 	snapshot: string[];
-	links: { label: string; href: string }[];
+	links: AppLink[];
 };
+
+// One upstream link: what it is, for the icon, and what it says.
+export type AppLink = { kind: 'home' | 'source' | 'docs'; label: string; href: string };
+
+// A source link is named after the forge it is on.
+function sourceLabel(href: string): string {
+	const host = (() => {
+		try {
+			return new URL(href).hostname;
+		} catch {
+			return '';
+		}
+	})();
+	if (host === 'github.com') return 'GitHub';
+	if (host.startsWith('gitlab.')) return 'GitLab';
+	if (host === 'codeberg.org') return 'Codeberg';
+	return 'Source';
+}
 
 export function appNames(): string[] {
 	return Object.keys(catalog);
@@ -113,11 +131,13 @@ export function app(name: string): AppFacts {
 		image: appVariants.default?.repository ?? '',
 		variants: Object.keys(appVariants),
 		snapshot: c.snapshot ?? [],
-		links: [
-			{ label: 'Home', href: l.home ?? '' },
-			{ label: 'GitHub', href: l.github ?? '' },
-			{ label: 'Docs', href: l.docs ?? '' },
-		].filter((x) => x.href !== ''),
+		links: (
+			[
+				{ kind: 'home', label: 'Home', href: l.home ?? '' },
+				{ kind: 'source', label: sourceLabel(l.github ?? ''), href: l.github ?? '' },
+				{ kind: 'docs', label: 'Docs', href: l.docs ?? '' },
+			] as AppLink[]
+		).filter((x) => x.href !== ''),
 	};
 }
 

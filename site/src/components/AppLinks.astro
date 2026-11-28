@@ -1,0 +1,61 @@
+---
+// Where an app lives upstream, as a row of links under the page title, each with an icon
+// so a reader tells them apart at a glance. The links are src/data/app-links.yaml's.
+import { Icon } from '@astrojs/starlight/components';
+import type { AppLink } from '../lib/apps';
+
+interface Props {
+	links: AppLink[];
+}
+
+const { links } = Astro.props;
+// The forge's own mark for a source link; anything else gets a branch.
+const sourceIcon = (label: string) =>
+	({ GitHub: 'github', GitLab: 'gitlab', Codeberg: 'codeberg' })[label] ?? 'code-branch';
+---
+
+{
+	links.length > 0 && (
+		<nav class="app-links not-content" aria-label="Upstream">
+			{links.map((l) => (
+				<a href={l.href} rel="noopener">
+					{l.kind === 'home' ? (
+						// Starlight ships no house; this one is drawn in its icons' line style.
+						<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M3 10.5 12 3l9 7.5" />
+							<path d="M5 9v11a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9" />
+						</svg>
+					) : (
+						<Icon name={l.kind === 'docs' ? 'open-book' : (sourceIcon(l.label) as 'github')} size="16px" />
+					)}
+					<span>{l.label}</span>
+				</a>
+			))}
+		</nav>
+	)
+}
+
+<style>
+	.app-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		margin-bottom: 1.5rem;
+	}
+	.app-links a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		padding: 0.3rem 0.8rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 999px;
+		color: var(--sl-color-gray-2);
+		font-size: var(--sl-text-sm);
+		text-decoration: none;
+	}
+	.app-links a:hover,
+	.app-links a:focus-visible {
+		border-color: var(--sl-color-accent);
+		color: var(--sl-color-text-accent);
+	}
+</style>
