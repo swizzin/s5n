@@ -65,9 +65,9 @@ func addMigrateApplyFlags(fs *flag.FlagSet) *migrateApplyFlags {
 	return &migrateApplyFlags{
 		applyFlags: addApplyFlags(fs),
 		install:    addInstallFlags(fs),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)"),
-		details:    fs.Bool("details", false, "print every rewrite, column by column, instead of the grouped summary"),
-		yolo:       fs.Bool("yolo", false, "run a downgrade: an older app on a config a newer one wrote (refused otherwise)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		details:    fs.Bool("details", false, "print every change instead of a summary"),
+		yolo:       fs.Bool("yolo", false, "allow a downgrade: an older app on config a newer one wrote"),
 	}
 }
 
@@ -85,6 +85,7 @@ func runMigrateApply(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("migrate apply", flag.ExitOnError)
+	usageFor(fs, migrateApplyHelp)
 	o := addMigrateApplyFlags(fs)
 	o.install.pathsInNode = pathsInNode
 	o.install.unitDir = unitDir

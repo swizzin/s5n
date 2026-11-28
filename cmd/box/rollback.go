@@ -22,8 +22,8 @@ type rollbackFlags struct {
 func addRollbackFlags(fs *flag.FlagSet) *rollbackFlags {
 	o := &rollbackFlags{
 		applyFlags: addApplyFlags(fs),
-		pin:        fs.Bool("pin", false, "pin the image in your values instead of holding it, so it lasts until you remove the pin"),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)"),
+		pin:        fs.Bool("pin", false, "pin the old image in your values instead of holding it"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
 	}
 	// The chart flag is refused, not ignored, so --help says the installed release
 	// is used.
@@ -48,6 +48,7 @@ func runRollback(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("rollback", flag.ExitOnError)
+	usageFor(fs, rollbackHelp)
 	o := addRollbackFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)

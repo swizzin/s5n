@@ -76,6 +76,14 @@ func main() {
 		fmt.Println(version)
 		return
 	}
+	// `box help <command>` is `box <command> -h`; `box help`, -h and --help are the list.
+	if isHelpCommand(os.Args[1]) {
+		if len(os.Args) < 3 {
+			fmt.Print(topUsage)
+			return
+		}
+		os.Args = append([]string{os.Args[0]}, append(os.Args[2:], "-h")...)
+	}
 	atStart()
 	// Every command that pulls a chart reads its signature from this page, so the switch
 	// is taken here rather than in each of them.
@@ -98,7 +106,7 @@ func main() {
 		runStatus(ctx, args)
 	case "rollback":
 		runRollback(ctx, args)
-	case "migrate":
+	case migrateCmd:
 		runMigrate(ctx, args)
 	default:
 		usage()
@@ -131,19 +139,12 @@ func signalContext(parent context.Context, signals ...os.Signal) (context.Contex
 	return ctx, stop
 }
 
+// usage is a bad or missing command: the list, on stderr.
 func usage() {
-	fmt.Fprintf(os.Stderr, `usage: box <command> [flags]
-
-commands:
-  bootstrap   decide which cluster to use, install the platform layer, then run init for root
-  init        ask a seedbox's questions, edit its two files, then apply
-  apply       install or upgrade root's seedbox from its grant and values
-  update      replace box when a newer one verifies, then move the seedbox to a newer release
-  status      one line: what is running, what the last update did, when box checks again
-  rollback    put one app back on the image it ran before an update moved it
-  migrate     adopt an install box did not make: discover writes the plan, apply runs it
-  version     print the version box was built from
-`)
+	if len(os.Args) > 1 {
+		fmt.Fprintf(os.Stderr, "box: no command %q\n\n", os.Args[1])
+	}
+	fmt.Fprint(os.Stderr, topUsage)
 	os.Exit(2)
 }
 
@@ -227,14 +228,14 @@ type chartFlags struct {
 // so one flag set serves all of them and a second copy cannot drift.
 const (
 	// chartVersionInstalls is bootstrap's, init's and update's.
-	chartVersionInstalls = "chart release to install (default: the newest released version this box can use)"
+	chartVersionInstalls = "the chart release to install (default: the newest this box supports)"
 	// chartVersionApplies is apply's: the release is the box's to choose.
-	chartVersionApplies = "chart release to apply (default: the one installed; the newest this box can use when nothing is installed)"
+	chartVersionApplies = "the chart release to apply (default: the installed one, else the newest this box supports)"
 )
 
 func addChartFlags(fs *flag.FlagSet, versionUsage string) *chartFlags {
 	return &chartFlags{
-		repo:    fs.String("chart-repo", release.DefaultChartRepo, "OCI reference of the chart repository"),
+		repo:    fs.String("chart-repo", release.DefaultChartRepo, "the chart's OCI repository (default: "+release.DefaultChartRepo+")"),
 		version: fs.String("chart-version", "", versionUsage),
 	}
 }
@@ -307,12 +308,13 @@ func runBootstrap(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("bootstrap", flag.ExitOnError)
-	dryRun := fs.Bool("dry-run", false, "print the decision and reasons; probe no cluster, install nothing")
-	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig to use, or fail with no fallback")
-	recordPath := fs.String("record", bootstrap.RecordPath, "where box records the cluster decision")
-	yes := fs.Bool("yes", false, "confirm the platform and run init without asking")
-	plain := fs.Bool("plain", false, "ask init's questions with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)")
-	gatewayClass := fs.String("gateway-class", "", "the Envoy Gateway GatewayClass to use when several are Accepted (platform.gateway.className)")
+	usageFor(fs, bootstrapHelp)
+	dryRun := fs.Bool("dry-run", false, "print what bootstrap would decide, and why; change nothing")
+	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
+	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
+	yes := fs.Bool("yes", false, "ask nothing: answers come from flags and the values file")
+	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
+	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use when the cluster has several")
 	initFlags := addInitFlags(fs)
 	if err := parseNoArgs(fs, "bootstrap", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -572,9 +574,9 @@ func addApplyFlags(fs *flag.FlagSet) *applyFlags {
 		valuesDefault = seedbox.ValuesPath(home)
 	}
 	o := &applyFlags{chart: addChartFlags(fs, chartVersionApplies)}
-	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the root-owned grant file")
-	o.valuesPath = fs.String("values", valuesDefault, "the user's values file")
-	o.kubeconfig = fs.String("kubeconfig", "", "explicit kubeconfig to use, or fail with no fallback")
+	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
+	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
+	o.kubeconfig = fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	o.yes = fs.Bool("yes", false, "apply without asking")
 	return o
 }
@@ -611,10 +613,11 @@ func runApply(ctx context.Context, args []string) {
 		resolver = setup.FileResolver{Path: dnsFile}
 	}
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
+	usageFor(fs, applyHelp)
 	o := addApplyFlags(fs)
 	// bootstrap's record, so an apply reads the cluster decision it wrote and keeps
 	// what it learns about the cluster there. The non-root e2e is why it is a flag.
-	recordPath := fs.String("record", bootstrap.RecordPath, "bootstrap's cluster record")
+	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
 	if err := parseNoArgs(fs, "apply", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
@@ -715,10 +718,11 @@ func runInit(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	usageFor(fs, initHelp)
 	initFlags := addInitFlags(fs)
-	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig for the apply this hands over to, or fail with no fallback")
-	yes := fs.Bool("yes", false, "ask nothing: flags and file keys only")
-	plain := fs.Bool("plain", false, "ask with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)")
+	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
+	yes := fs.Bool("yes", false, "ask nothing: answers come from flags and the values file")
+	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
 	if err := parseNoArgs(fs, "init", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
@@ -786,19 +790,19 @@ func addInitFlags(fs *flag.FlagSet) *initFlags {
 		valuesDefault = seedbox.ValuesPath(home)
 	}
 	o := &initFlags{fs: fs, chart: addChartFlags(fs, chartVersionInstalls)}
-	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the root-owned grant file to write")
-	o.valuesPath = fs.String("values", valuesDefault, "the user's values file to edit")
-	o.namespace = fs.String("namespace", "", "this box's namespace (default s5n-<login>); a re-run keeps whatever the grant says")
-	o.domain = fs.String("domain", "", "the domain this box is reached at, e.g. box.example.com")
-	o.dataPath = fs.String("data-path", "", "the host path downloads and media live on")
-	o.configPath = fs.String("config-path", "", "the host path the apps keep their settings on")
-	o.apps = fs.String("apps", "", "comma separated app names from the chart's catalog")
-	o.loginName = fs.String("login", "", "the account the login page admits (default: $SUDO_USER, else the invoking user)")
-	o.password = fs.String("password-file", "", "read the login's password from this file, or from stdin with - (default: ask, or generate one)")
-	o.puid = fs.Int("puid", defaultPUID(), "uid every file on the data path is owned by (default: the owner of a data path that already holds files, else $SUDO_UID, else the invoking user, else 1000)")
-	o.pgid = fs.Int("pgid", defaultPGID(), "gid every file on the data path is owned by (default: the group of a data path that already holds files, else $SUDO_GID, else the invoking group, else 1000)")
+	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
+	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
+	o.namespace = fs.String("namespace", "", "the seedbox's namespace (default: s5n-<login>, or the grant's)")
+	o.domain = fs.String("domain", "", "the box's domain, e.g. box.example.com")
+	o.dataPath = fs.String("data-path", "", "where downloads and media live")
+	o.configPath = fs.String("config-path", "", "where the apps keep their settings")
+	o.apps = fs.String("apps", "", "the apps to install: catalog names, comma-separated, or none")
+	o.loginName = fs.String("login", "", "the login's account (default: $SUDO_USER, else you)")
+	o.password = fs.String("password-file", "", "read the login's password from a file, or stdin with - (default: ask, or generate one)")
+	o.puid = fs.Int("puid", defaultPUID(), "the uid that owns the data path's files (default: their current owner, else $SUDO_UID, else yours)")
+	o.pgid = fs.Int("pgid", defaultPGID(), "the gid that owns the data path's files (default: their current group, else $SUDO_GID, else yours)")
 	o.transient = &transientAnswers{}
-	fs.Var(o.transient, "set-transient", "an answer that lives in no file, as key=value (repeatable), e.g. secrets.plexClaimToken=claim-xxxx")
+	fs.Var(o.transient, "set-transient", "an answer kept in no file (repeatable), e.g. secrets.plexClaimToken=claim-xxxx")
 	return o
 }
 

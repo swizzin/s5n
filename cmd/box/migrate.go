@@ -38,45 +38,9 @@ import (
 	"github.com/swizzin/s5n/internal/setup"
 )
 
-// migrateUsage is what a bad invocation and `box migrate` print. It is the
-// command surface: three halves of one migration, each of which says so in the
-// files it writes or refuses to.
-const migrateUsage = `usage: box migrate <command> [flags]
-
-commands:
-  discover    read a source install and write a survey of it; changes nothing
-  cutover     take the final snapshot on the source host, then install or adopt
-  apply       install or adopt from a snapshot
-
-box migrate discover [--rehearsal] [--plex-minimal] [--out <file>] [--from-dir <manifests>] [--kubeconfig <file>] [--namespace <ns> ...] [--root <dir>] [--plain] [--chart-repo <ref>] [--chart-version <tag>]
-box migrate cutover [--replace-cluster] [--no-prior-discover] [--plex-minimal] [--out <file>] [--from-dir <manifests>] [--kubeconfig <file>] [--namespace <ns> ...] [--root <dir>] [--chart-repo <ref>] [--chart-version <tag>] [--values <file>] [--yes] [--plain]
-box migrate apply [<snapshot>] [--values <file>] [--grant <file>] [--kubeconfig <file>] [--yes] [--plain] [--chart-repo <ref>] [--chart-version <tag>]
-
-A snapshot is one file in ` + bundle.Dir + `/ (or where --out names it). discover writes a
-survey -- the plan, the report and the source's manifests, no configs -- and --rehearsal
-adds the configs a locked rehearsal applies. cutover writes the final snapshot apply runs.
-
-A snapshot carries Plex's whole data -- its metadata, artwork and thumbnails, which is
-hours of the machine's time it does not have to build again -- when there is room for it
-wherever it is written: in the snapshot's directory, and on a host that is both ends of
-the migration, beside the seedbox's config too. Where there is not, it carries Plex's
-preferences and databases, says so with the numbers, and Plex builds the rest again.
---plex-minimal asks for that, whatever the room.
-
-cutover compares its read with the newest earlier snapshot of the same source (the host and
-the namespaces in its plan): an app that read had and this one cannot find stops the run,
-and one this read has and that one did not is new and kept. With no earlier read at all it
-lists what it found and asks; unattended, it refuses and names 'box migrate discover', which
-is the read to take while the source is whole. --no-prior-discover answers that question for
-an operator who knows there is nothing earlier to compare against.
-
-Both verbs that read a source run every rewriter's check over the configs they read, so a
-plan carries a rule, with its reason, for everything the configs say and no rule settles:
-a guided run asks about each one, and an unattended run takes it and says so.
-`
-
 // The command names, spelled once.
 const (
+	migrateCmd         = "migrate"
 	migrateDiscoverCmd = "discover"
 	migrateCutoverCmd  = "cutover"
 	migrateApplyCmd    = "apply"
@@ -86,6 +50,16 @@ func runMigrate(ctx context.Context, args []string) {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, migrateUsage)
 		os.Exit(2)
+	}
+	if isHelpCommand(args[0]) {
+		if len(args) > 1 {
+			// `box migrate help <command>` is `box migrate <command> -h`.
+			os.Args = []string{os.Args[0], migrateCmd, args[1], "-h"}
+			runMigrate(ctx, os.Args[2:])
+			return
+		}
+		fmt.Print(migrateUsage)
+		return
 	}
 	switch args[0] {
 	case migrateDiscoverCmd:
@@ -165,23 +139,24 @@ func (o discoverOptions) clock() time.Time {
 // addDiscoverFlags registers the shared read flags and returns the namespaces.
 func addDiscoverFlags(fs *flag.FlagSet, o *discoverOptions, outUsage string) *namespaces {
 	fs.StringVar(&o.Out, "out", "", outUsage)
-	fs.StringVar(&o.FromDir, "from-dir", "", "read the source's manifests from this directory instead of a cluster")
-	fs.StringVar(&o.Kubeconfig, "kubeconfig", "", "explicit kubeconfig for the source cluster, or fail with no fallback")
-	fs.StringVar(&o.Root, "root", "/", "the host root the apps' config directories are read under")
-	fs.BoolVar(&o.PlexMinimal, "plex-minimal", false, "carry Plex's preferences and databases only, and let it rebuild its metadata and artwork")
+	fs.StringVar(&o.FromDir, "from-dir", "", "read saved manifests from this directory instead of a cluster")
+	fs.StringVar(&o.Kubeconfig, "kubeconfig", "", "the source cluster's kubeconfig; no other is tried")
+	fs.StringVar(&o.Root, "root", "/", "read the apps' config directories under this root (default: /)")
+	fs.BoolVar(&o.PlexMinimal, "plex-minimal", false, "carry only Plex's preferences and databases; Plex rebuilds the rest")
 	var ns namespaces
-	fs.Var(&ns, "namespace", "limit discovery to this source namespace (repeatable; default every namespace)")
+	fs.Var(&ns, "namespace", "read only this namespace (repeatable; default: every namespace)")
 	return &ns
 }
 
 func runMigrateDiscover(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("migrate discover", flag.ExitOnError)
+	usageFor(fs, migrateDiscoverHelp)
 	o := discoverOptions{Box: version}
-	ns := addDiscoverFlags(fs, &o, "the snapshot file to write (default: "+bundle.Dir+"/migrate-<time>-survey.tar.gz)")
+	ns := addDiscoverFlags(fs, &o, "write the snapshot here (default: "+bundle.Dir+"/migrate-<time>-survey.tar.gz)")
 	// The read names its release the same way the install it leads to does.
 	o.chart = addChartFlags(fs, chartVersionInstalls)
-	rehearsal := fs.Bool("rehearsal", false, "copy every planned app's config into the snapshot, so it can be applied as a locked rehearsal")
-	plain := fs.Bool("plain", false, "ask the defaults with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)")
+	rehearsal := fs.Bool("rehearsal", false, "include the apps' configs, for a rehearsal box")
+	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)

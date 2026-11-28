@@ -53,6 +53,7 @@ func runMigrateCutover(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("migrate cutover", flag.ExitOnError)
+	usageFor(fs, migrateCutoverHelp)
 	o := cutoverOptions{discoverOptions: discoverOptions{Box: version}}
 	ns := addDiscoverFlags(fs, &o.discoverOptions, "the final snapshot to write (default: "+bundle.Dir+"/migrate-<time>-final.tar.gz)")
 	o.apply = addCutoverApplyFlags(fs, &o.Kubeconfig)
@@ -61,8 +62,8 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	// One release for the read and the install: apply's flags supply it.
 	o.chart = o.apply.chart
 	o.ValuesPath = *o.apply.valuesPath
-	replace := fs.Bool("replace-cluster", false, "stop after the final snapshot, for a host whose cluster box should replace with its own")
-	noPrior := fs.Bool("no-prior-discover", false, "take the first read of this source as enough to cut over from, without asking whether it was everything")
+	replace := fs.Bool("replace-cluster", false, "stop after the snapshot and print how to remove this cluster; finish with migrate apply")
+	noPrior := fs.Bool("no-prior-discover", false, "cut over without an earlier discover to compare against")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
@@ -330,12 +331,12 @@ func addCutoverApplyFlags(fs *flag.FlagSet, kubeconfig *string) *migrateApplyFla
 	o := &migrateApplyFlags{
 		applyFlags: &applyFlags{chart: addChartFlags(fs, chartVersionApplies)},
 		install:    addInstallFlags(fs),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)"),
-		details:    fs.Bool("details", false, "print every rewrite, column by column, instead of the grouped summary"),
-		yolo:       fs.Bool("yolo", false, "run a downgrade: an older app on a config a newer one wrote (refused otherwise)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		details:    fs.Bool("details", false, "print every change instead of a summary"),
+		yolo:       fs.Bool("yolo", false, "allow a downgrade: an older app on config a newer one wrote"),
 	}
-	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the root-owned grant file")
-	o.valuesPath = fs.String("values", valuesDefault, "the user's values file")
+	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
+	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
 	o.yes = fs.Bool("yes", false, "apply without asking")
 	o.kubeconfig = kubeconfig
 	return o

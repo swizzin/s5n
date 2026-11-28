@@ -1,0 +1,388 @@
+package main
+
+// help.go is every command's --help. A page says what the command does, how to call it, its
+// arguments, its flags in groups, examples and where the documentation is. A flag's own text
+// is where the flag is defined, with its default in it; a page only places the flag in a
+// group, and flagArgs names the value it takes. TestHelp runs every command's -h and fails on
+// a registered flag no page places, so a new flag cannot reach a release unlisted.
+
+import (
+	"flag"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/swizzin/s5n/internal/migrate/bundle"
+)
+
+const docsSite = "https://s5n.swizzin.ltd"
+
+// valuesUsage is --values on every command: the default is the person's own file, so it is
+// written the way they would type it rather than the path this process resolved.
+const valuesUsage = "your values file (default: ~/.config/box/values.yaml)"
+
+// helpRow is two columns: an example and what it does, or an argument and what it is.
+type helpRow struct{ left, right string }
+
+type helpGroup struct {
+	title string
+	flags []string
+}
+
+type helpPage struct {
+	summary  string
+	usage    []string
+	args     []helpRow
+	groups   []helpGroup
+	hidden   []string // registered, refused if passed, and listed nowhere
+	examples []helpRow
+	docs     string // a path on docsSite
+}
+
+// helpWidth is the line length help wraps at.
+const helpWidth = 80
+
+// usageFor makes a flag set print page. A requested -h goes to stdout, so it pages through
+// less; a bad flag's usage goes to stderr with the error.
+func usageFor(fs *flag.FlagSet, page helpPage) {
+	fs.Usage = func() {
+		w := fs.Output()
+		if askedForHelp(os.Args[1:]) {
+			w = os.Stdout
+		}
+		page.write(w, fs)
+	}
+}
+
+func askedForHelp(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelpFlag(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHelpFlag is the spellings of -h that Go's flag package answers.
+func isHelpFlag(a string) bool {
+	return a == "-h" || a == "-help" || a == "--help"
+}
+
+// isHelpCommand is a help request in a command's place: `box help`, `box --help`.
+func isHelpCommand(a string) bool {
+	return a == "help" || isHelpFlag(a)
+}
+
+func (p helpPage) write(w io.Writer, fs *flag.FlagSet) {
+	var b strings.Builder
+	b.WriteString(strings.Join(wrap(p.summary, helpWidth), "\n") + "\n\nUsage:\n")
+	for _, u := range p.usage {
+		b.WriteString("  " + u + "\n")
+	}
+	if len(p.args) > 0 {
+		b.WriteString("\nArguments:\n")
+		writeRows(&b, p.args)
+	}
+	placed := map[string]bool{}
+	for _, name := range p.hidden {
+		placed[name] = true
+	}
+	for _, g := range p.groups {
+		rows := make([]helpRow, 0, len(g.flags))
+		for _, name := range g.flags {
+			placed[name] = true
+			f := fs.Lookup(name)
+			if f == nil {
+				rows = append(rows, helpRow{"--" + name, "(not a flag of this command)"}) // TestHelp fails on this
+				continue
+			}
+			left := "--" + name
+			if arg := flagArgs[name]; arg != "" {
+				left += " " + arg
+			}
+			rows = append(rows, helpRow{left, f.Usage})
+		}
+		if len(rows) > 0 {
+			b.WriteString("\n" + g.title + ":\n")
+			writeRows(&b, rows)
+		}
+	}
+	var unplaced []helpRow
+	fs.VisitAll(func(f *flag.Flag) {
+		if !placed[f.Name] {
+			unplaced = append(unplaced, helpRow{"--" + f.Name, f.Usage})
+		}
+	})
+	if len(unplaced) > 0 {
+		b.WriteString("\nUnlisted:\n")
+		writeRows(&b, unplaced)
+	}
+	if len(p.examples) > 0 {
+		b.WriteString("\nExamples:\n")
+		for i, e := range p.examples {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString("  # " + e.right + "\n")
+			b.WriteString("  " + e.left + "\n")
+		}
+	}
+	if p.docs != "" {
+		b.WriteString("\nDocs: " + docsSite + p.docs + "\n")
+	}
+	_, _ = io.WriteString(w, b.String())
+}
+
+// writeRows prints each row the way a man page does: the flag or argument on its own line,
+// its text indented under it and wrapped.
+func writeRows(b *strings.Builder, rows []helpRow) {
+	const indent = "        "
+	for _, r := range rows {
+		b.WriteString("  " + r.left + "\n")
+		for _, l := range wrap(r.right, helpWidth-len(indent)) {
+			b.WriteString(indent + l + "\n")
+		}
+	}
+}
+
+func wrap(s string, width int) []string {
+	var lines []string
+	line := ""
+	for _, word := range strings.Fields(s) {
+		if line != "" && len(line)+1+len(word) > width {
+			lines = append(lines, line)
+			line = word
+			continue
+		}
+		if line != "" {
+			line += " "
+		}
+		line += word
+	}
+	return append(lines, line)
+}
+
+func join(lists ...[]string) []string {
+	var out []string
+	for _, l := range lists {
+		out = append(out, l...)
+	}
+	return out
+}
+
+const unattendedInstall = "sudo box bootstrap --yes --domain box.example.com \\\n" +
+	"    --data-path /srv/s5n/data --config-path /srv/s5n/config \\\n" +
+	"    --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr"
+
+// The help tables. Flag names repeat across pages because the commands share flags.
+//
+//nolint:goconst // help text is data: a flag's name on two pages is the same flag, and a constant per name would only rename it.
+var (
+	// flagArgs is the value each flag takes, as its help shows it. A flag with none is a switch.
+	flagArgs = map[string]string{
+		"apps":          "<list>",
+		"box-namespace": "<namespace>",
+		"chart-repo":    "<ref>",
+		"chart-version": "<version>",
+		"config-path":   "<dir>",
+		"data-path":     "<dir>",
+		"domain":        "<name>",
+		"from-dir":      "<dir>",
+		"gateway-class": "<name>",
+		"grant":         "<file>",
+		"kubeconfig":    "<file>",
+		"login":         "<name>",
+		"namespace":     "<namespace>",
+		"out":           "<file>",
+		"password-file": "<file>",
+		"pgid":          "<gid>",
+		"puid":          "<uid>",
+		"record":        "<file>",
+		"root":          "<dir>",
+		"set-transient": "<key=value>",
+		"values":        "<file>",
+	}
+
+	// The shared groups: where a box's files are and which release it runs. Every command that
+	// takes them lists them last, under Advanced.
+	answerFlags  = []string{"domain", "data-path", "config-path", "apps", "login", "password-file", "set-transient"}
+	ownerFlags   = []string{"namespace", "puid", "pgid"}
+	fileFlags    = []string{"values", "grant", "record", "kubeconfig"}
+	releaseFlags = []string{"chart-version", "chart-repo"}
+
+	bootstrapHelp = helpPage{
+		summary: "Install a cluster if the host has none, install the platform, then run init.",
+		usage:   []string{"sudo box bootstrap [flags]"},
+		groups: []helpGroup{
+			{"Answers", answerFlags},
+			{"Options", []string{"yes", "dry-run", "plain"}},
+			{"Advanced", join(ownerFlags, []string{"gateway-class"}, fileFlags, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box bootstrap", "set up a box, asking each question"},
+			{"sudo box bootstrap --dry-run", "show what bootstrap would decide, and change nothing"},
+			{unattendedInstall, "set up a box without asking"},
+		},
+		docs: "/start/install/",
+	}
+
+	initHelp = helpPage{
+		summary: "Ask the seedbox's questions, write the grant and values file, then apply. Current answers are filled in.",
+		usage:   []string{"sudo box init [flags]"},
+		groups: []helpGroup{
+			{"Answers", answerFlags},
+			{"Options", []string{"yes", "plain"}},
+			{"Advanced", join(ownerFlags, []string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box init", "answer the questions again"},
+			{"sudo box init --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr", "change the apps"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	applyHelp = helpPage{
+		summary: "Apply the grant and values file to the seedbox, on the release it runs.",
+		usage:   []string{"box apply [flags]"},
+		groups: []helpGroup{
+			{"Options", []string{"yes"}},
+			{"Advanced", join(fileFlags, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"box apply", "show the changes, ask, and apply them"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	updateHelp = helpPage{
+		summary: "Move box and the seedbox to the newest release.",
+		usage:   []string{"box update [flags]"},
+		groups: []helpGroup{
+			{"Options", []string{"check", "yes", "hold-box", "rollback-box", "plain"}},
+			{"Advanced", join([]string{"timer"}, fileFlags, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"box update --check", "show what an update would do"},
+			{"box update", "update, asking first"},
+			{"sudo box update --rollback-box", "put the previous box back"},
+		},
+		docs: "/guides/updates/",
+	}
+
+	statusHelp = helpPage{
+		summary: "Print one line: the release, the last update, the next check, and anything held.",
+		usage:   []string{"box status [flags]"},
+		groups:  []helpGroup{{"Advanced", fileFlags}},
+		examples: []helpRow{
+			{"box status", "print the box's state"},
+		},
+		docs: "/guides/updates/#status-and-notices",
+	}
+
+	rollbackHelp = helpPage{
+		summary: "Put an app back on the image it ran before the last update.",
+		usage:   []string{"box rollback <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, by its catalog name, e.g. sonarr or sonarr-4k"}},
+		groups: []helpGroup{
+			{"Options", []string{"pin", "yes", "plain"}},
+			{"Advanced", []string{"values", "grant", "kubeconfig", "chart-repo"}},
+		},
+		hidden: []string{"chart-version"},
+		examples: []helpRow{
+			{"box rollback radarr", "put Radarr back, held until a release ships a new image"},
+			{"box rollback radarr --pin", "put Radarr back, pinned in your values"},
+		},
+		docs: "/guides/updates/#a-way-back",
+	}
+
+	migrateDiscoverHelp = helpPage{
+		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
+		usage:   []string{"sudo box migrate discover [flags]"},
+		groups: []helpGroup{
+			{"Options", []string{"out", "namespace", "from-dir", "rehearsal", "plex-minimal", "plain"}},
+			{"Advanced", []string{"kubeconfig", "root", "chart-version", "chart-repo"}},
+		},
+		examples: []helpRow{
+			{"sudo box migrate discover", "read the cluster and plan the move"},
+			{"sudo box migrate discover --from-dir ./manifests", "plan from saved manifests"},
+			{"sudo box migrate discover --rehearsal", "plan a rehearsal on a throwaway host"},
+		},
+		docs: "/guides/migrate/",
+	}
+
+	migrateCutoverHelp = helpPage{
+		summary: "Take the final snapshot once the source's apps are stopped, then set up the box.",
+		usage:   []string{"sudo box migrate cutover [flags]"},
+		groups: []helpGroup{
+			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
+			{"Options", []string{"replace-cluster", "out", "namespace", "from-dir", "plex-minimal", "details", "yes", "plain", "no-prior-discover"}},
+			{"Advanced", join([]string{"yolo", "root"}, fileFlags, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box migrate cutover", "print the stop commands; run again once the apps are stopped"},
+			{"sudo box migrate cutover --replace-cluster", "snapshot, then print how to remove this cluster"},
+		},
+		docs: "/guides/migrate/",
+	}
+
+	migrateApplyHelp = helpPage{
+		summary: "Set up a box from a snapshot, or adopt the snapshot into this one.",
+		usage:   []string{"sudo box migrate apply [<snapshot>] [flags]"},
+		args:    []helpRow{{"<snapshot>", "the snapshot to apply (default: the newest in " + bundle.Dir + "/)"}},
+		groups: []helpGroup{
+			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
+			{"Options", []string{"details", "yes", "plain"}},
+			{"Advanced", join([]string{"yolo"}, fileFlags, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box migrate apply", "set up from the newest snapshot"},
+			{"sudo box migrate apply ./migrate-final.tar.gz", "set up from a snapshot carried from another host"},
+		},
+		docs: "/guides/migrate/",
+	}
+)
+
+// topUsage is `box`, `box help` and `box --help`.
+const topUsage = `Manage an s5n seedbox.
+
+Usage:
+  box <command> [flags]
+
+Setup:
+  bootstrap   install a cluster if the host has none, then set up the seedbox
+  init        answer the setup questions again, then apply
+
+Day to day:
+  apply       apply the changes in your values file
+  update      move box and the seedbox to the newest release
+  status      print the release, the last update and the next check
+  rollback    put an app back on the image it ran before the last update
+
+Moving in:
+  migrate     move a seedbox you run on Kubernetes onto s5n
+
+Other:
+  help        print help for a command: box help <command>
+  version     print box's version
+
+Docs: ` + docsSite + "\n"
+
+// migrateUsage is `box migrate` and a bad migrate command.
+const migrateUsage = `Move a seedbox you run on Kubernetes onto s5n.
+
+Usage:
+  box migrate <command> [flags]
+
+Commands:
+  discover   read the source and write a plan; changes nothing
+  cutover    take the final snapshot once the apps are stopped, then set up the box
+  apply      set up a box from a snapshot
+
+A move:
+  sudo box migrate discover    # make the plan
+  sudo box migrate cutover     # stop the apps it names, then run it again
+
+Docs: ` + docsSite + "/guides/migrate/\n"

@@ -33,14 +33,14 @@ type updateFlags struct {
 func addUpdateFlags(fs *flag.FlagSet) *updateFlags {
 	o := &updateFlags{
 		applyFlags: addApplyFlags(fs),
-		check:      fs.Bool("check", false, "show what the box would update to, and write nothing"),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)"),
-		timer:      fs.Bool("timer", false, "the run the update timer makes: check when root's config says one is due, and post notices"),
+		check:      fs.Bool("check", false, "show what update would do; change nothing"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		timer:      fs.Bool("timer", false, "run as the update timer: check only when one is due, and post notices"),
 		// The record is bootstrap's; update writes its state beside it. apply and
 		// rollback write no state and take no such flag.
-		record:      fs.String("record", bootstrap.RecordPath, "where box recorded the cluster decision; update keeps its own record beside it"),
-		holdBox:     fs.Bool("hold-box", false, "take no new box even when a newer one is out: the chart update runs on this one"),
-		rollbackBox: fs.Bool("rollback-box", false, "put back the box an update replaced, and do no chart work (root only)"),
+		record:      fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
+		holdBox:     fs.Bool("hold-box", false, "keep this box when a newer one is out; update only the seedbox"),
+		rollbackBox: fs.Bool("rollback-box", false, "put back the box the last update replaced, and nothing else (root only)"),
 	}
 	// apply's --chart-version means "installed"; update's means "move to".
 	if f := fs.Lookup("chart-version"); f != nil {
@@ -137,6 +137,7 @@ func runUpdate(ctx context.Context, args []string) {
 	}
 
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	usageFor(fs, updateHelp)
 	o := addUpdateFlags(fs)
 	if err := parseNoArgs(fs, "update", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)

@@ -1,6 +1,6 @@
 ---
 title: Coming from another install
-description: Move a seedbox you already run on Kubernetes onto box, keeping its settings, torrents and Plex.
+description: Move a seedbox you already run on Kubernetes onto s5n, keeping its settings, torrents and Plex.
 ---
 
 `box migrate` takes a seedbox you already run on Kubernetes (your own manifests or another

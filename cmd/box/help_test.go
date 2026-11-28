@@ -1,0 +1,135 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// helpChildEnv runs main in a re-executed test binary with the arguments it holds, so
+// TestHelp reads each command's real --help: the flag set the command builds, not a copy.
+const helpChildEnv = "BOX_HELP_CHILD_ARGS"
+
+func TestMain(m *testing.M) {
+	if args, ok := os.LookupEnv(helpChildEnv); ok {
+		os.Args = append([]string{"box"}, strings.Fields(args)...)
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// runHelp runs box with args in a child and returns stdout, stderr and the exit code.
+func runHelp(t *testing.T, args string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), helpChildEnv+"="+args, "HOME="+t.TempDir(), "KUBECONFIG=/nonexistent", "TERM=dumb")
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	code := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatalf("box %s: %v", args, err)
+	}
+	return stdout.String(), stderr.String(), code
+}
+
+func TestHelp(t *testing.T) {
+	pages := map[string]helpPage{
+		"bootstrap":        bootstrapHelp,
+		"init":             initHelp,
+		"apply":            applyHelp,
+		"update":           updateHelp,
+		"status":           statusHelp,
+		"rollback":         rollbackHelp,
+		"migrate discover": migrateDiscoverHelp,
+		"migrate cutover":  migrateCutoverHelp,
+		"migrate apply":    migrateApplyHelp,
+	}
+	for command, page := range pages {
+		t.Run(command, func(t *testing.T) {
+			out, errOut, code := runHelp(t, command+" -h")
+			if code != 0 {
+				t.Fatalf("box %s -h exited %d; stderr:\n%s", command, code, errOut)
+			}
+			if errOut != "" {
+				t.Fatalf("box %s -h wrote to stderr:\n%s", command, errOut)
+			}
+			for _, bad := range []string{"Unlisted:", "(not a flag of this command)"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("box %s -h: every flag is placed on its page, and every placed flag is the command's; found %q:\n%s", command, bad, out)
+				}
+			}
+			if !strings.HasPrefix(out, page.summary[:20]) || !strings.Contains(out, "\nDocs: "+docsSite) {
+				t.Errorf("box %s -h does not open with its summary and end with its docs link:\n%s", command, out)
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if len(line) > helpWidth && !strings.HasPrefix(line, "  sudo box") && !strings.HasPrefix(line, "  box") {
+					t.Errorf("box %s -h: a line is wider than %d: %q", command, helpWidth, line)
+				}
+			}
+		})
+	}
+}
+
+// Every flag that takes a value names it, so the help shows how to pass it.
+func TestHelpFlagArgs(t *testing.T) {
+	for _, page := range []helpPage{bootstrapHelp, initHelp, applyHelp, updateHelp, statusHelp, rollbackHelp, migrateDiscoverHelp, migrateCutoverHelp, migrateApplyHelp} {
+		for _, g := range page.groups {
+			for _, name := range g.flags {
+				if _, ok := flagArgs[name]; ok {
+					continue
+				}
+				if !switchFlags[name] {
+					t.Errorf("--%s has no placeholder in flagArgs and is not a switch", name)
+				}
+			}
+		}
+	}
+}
+
+// switchFlags are the flags that take no value.
+var switchFlags = map[string]bool{
+	"yes": true, "plain": true, "dry-run": true, "check": true, "hold-box": true,
+	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "plex-minimal": true,
+	"details": true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
+}
+
+func TestHelpEntryPoints(t *testing.T) {
+	cases := []struct {
+		args   string
+		code   int
+		stdout string // a line the right stream must hold
+		stderr string
+	}{
+		{"", 2, "", "Manage an s5n seedbox."},
+		{"help", 0, "Manage an s5n seedbox.", ""},
+		{"--help", 0, "Manage an s5n seedbox.", ""},
+		{"-h", 0, "Manage an s5n seedbox.", ""},
+		{"help rollback", 0, "box rollback <app> [flags]", ""},
+		{"nope", 2, "", `box: no command "nope"`},
+		{"migrate", 2, "", "box migrate <command> [flags]"},
+		{"migrate --help", 0, "box migrate <command> [flags]", ""},
+		{"migrate help cutover", 0, "sudo box migrate cutover [flags]", ""},
+		{"rollback --nope", 2, "", "box rollback <app> [flags]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.args, func(t *testing.T) {
+			out, errOut, code := runHelp(t, tc.args)
+			if code != tc.code {
+				t.Fatalf("box %s exited %d, want %d\nstdout:\n%s\nstderr:\n%s", tc.args, code, tc.code, out, errOut)
+			}
+			if tc.stdout != "" && !strings.Contains(out, tc.stdout) {
+				t.Errorf("box %s: stdout lacks %q:\n%s", tc.args, tc.stdout, out)
+			}
+			if tc.stderr != "" && !strings.Contains(errOut, tc.stderr) {
+				t.Errorf("box %s: stderr lacks %q:\n%s", tc.args, tc.stderr, errOut)
+			}
+		})
+	}
+}

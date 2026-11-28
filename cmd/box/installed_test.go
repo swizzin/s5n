@@ -158,10 +158,10 @@ func TestChartVersionHelpIsTheCommands(t *testing.T) {
 		{"apply", func(fs *flag.FlagSet) { addApplyFlags(fs) }, chartVersionApplies},
 		{"rollback", func(fs *flag.FlagSet) { addRollbackFlags(fs) }, "not used: a rollback applies the release that is installed"},
 	}
-	if chartVersionInstalls != "chart release to install (default: the newest released version this box can use)" {
+	if chartVersionInstalls != "the chart release to install (default: the newest this box supports)" {
 		t.Fatalf("the install wording changed: %q", chartVersionInstalls)
 	}
-	if chartVersionApplies != "chart release to apply (default: the one installed; the newest this box can use when nothing is installed)" {
+	if chartVersionApplies != "the chart release to apply (default: the installed one, else the newest this box supports)" {
 		t.Fatalf("the apply wording changed: %q", chartVersionApplies)
 	}
 	for _, tc := range cases {

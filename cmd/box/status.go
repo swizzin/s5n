@@ -140,10 +140,10 @@ func addStatusFlags(fs *flag.FlagSet) *statusFlags {
 		valuesDefault = seedbox.ValuesPath(home)
 	}
 	return &statusFlags{
-		record:     fs.String("record", bootstrap.RecordPath, "where box recorded the cluster decision; update's record is read beside it"),
-		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the root-owned grant file"),
-		valuesPath: fs.String("values", valuesDefault, "the user's values file"),
-		kubeconfig: fs.String("kubeconfig", "", "explicit kubeconfig to use, or fail with no fallback"),
+		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
+		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
+		valuesPath: fs.String("values", valuesDefault, valuesUsage),
+		kubeconfig: fs.String("kubeconfig", "", "use this kubeconfig and no other"),
 	}
 }
 
@@ -158,6 +158,7 @@ func runStatus(ctx context.Context, args []string) {
 		unitDir = hostconf.UnitDir
 	}
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	usageFor(fs, statusHelp)
 	o := addStatusFlags(fs)
 	if err := parseNoArgs(fs, "status", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)

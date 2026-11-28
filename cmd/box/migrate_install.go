@@ -51,12 +51,12 @@ type installFlags struct {
 
 func addInstallFlags(fs *flag.FlagSet) *installFlags {
 	return &installFlags{
-		domain:     fs.String("domain", "", "the domain this box is reached at, e.g. box.example.com (asked on a terminal, required without --yes)"),
-		login:      fs.String("login", "", "the account the login page admits (asked on a terminal, required without --yes)"),
-		password:   fs.String("password-file", "", "read the login's password from this file, or from stdin with - (asked on a terminal, required without --yes)"),
-		configPath: fs.String("config-path", "", "the host path the apps keep their settings on (asked on a terminal, required without --yes)"),
-		namespace:  fs.String("box-namespace", "", "the namespace the seedbox is installed in (default s5n-<login> from --login)"),
-		record:     fs.String("record", bootstrap.RecordPath, "where box records the cluster decision"),
+		domain:     fs.String("domain", "", "the box's domain, e.g. box.example.com (asked if not given; required with --yes)"),
+		login:      fs.String("login", "", "the login's account (asked if not given; required with --yes)"),
+		password:   fs.String("password-file", "", "read the login's password from a file, or stdin with - (asked if not given; required with --yes)"),
+		configPath: fs.String("config-path", "", "where the apps keep their settings (asked if not given; required with --yes)"),
+		namespace:  fs.String("box-namespace", "", "the seedbox's namespace (default: s5n-<login>)"),
+		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
 	}
 }
 
