@@ -20,11 +20,10 @@ type change struct {
 	path   string
 }
 
-// docsOnly is the verdict for a set of changed paths: the e2e is skipped only
-// when every one of them is documentation.
 // docsOnly is the verdict for a set of changed paths: the e2e is skipped only when every one
-// is documentation -- a path ending in .md anywhere, or any path under docs/. Nothing reads
-// either at test or e2e time, so such a change cannot alter what an e2e asserts.
+// is documentation -- a path ending in .md anywhere, any path under docs/, or any path under
+// site/ (the website, which docs.yaml builds on its own). Nothing reads any of them at test
+// or e2e time, so such a change cannot alter what an e2e asserts.
 //
 // A rename is documentation only when both paths are (a file moved out of docs/ changes the
 // code that reads it), and a deletion counts by the path it removed.
@@ -54,7 +53,8 @@ func docsOnly(changed []change) Verdict {
 
 // isDoc reports whether a path is documentation, by the definition above.
 func isDoc(path string) bool {
-	return strings.HasSuffix(path, ".md") || strings.HasPrefix(path, "docs/")
+	return strings.HasSuffix(path, ".md") || strings.HasPrefix(path, "docs/") ||
+		strings.HasPrefix(path, "site/")
 }
 
 // first is at most n of paths, for a reason line a person reads.

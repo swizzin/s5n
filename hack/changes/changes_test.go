@@ -107,6 +107,21 @@ func TestDocsOnly(t *testing.T) {
 		{"a rename inside docs", []change{
 			{status: 'R', old: "docs/one.md", path: "docs/two.md"},
 		}, false},
+		{"the website", []change{
+			{status: 'M', path: "site/astro.config.mjs"},
+			{status: 'A', path: "site/src/content/docs/index.mdx"},
+			{status: 'M', path: "site/package-lock.json"},
+		}, false},
+		{"the website's workflow", []change{
+			{status: 'M', path: "site/astro.config.mjs"},
+			{status: 'M', path: ".github/workflows/docs.yaml"},
+		}, true},
+		{"a rename out of the website", []change{
+			{status: 'R', old: "site/notes.txt", path: "hack/notes.txt"},
+		}, true},
+		{"a path that only starts like the website", []change{
+			{status: 'M', path: "sitecheck/main.go"},
+		}, true},
 		{"a copy out of docs", []change{
 			{status: 'C', old: "docs/box.md", path: "charts/notes.txt"},
 		}, true},
