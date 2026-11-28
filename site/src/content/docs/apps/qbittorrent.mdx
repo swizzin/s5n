@@ -28,9 +28,9 @@ but `home-operations` is swizzin's own:
 | --- | --- |
 | `default` | libtorrent 2.1, the same image as `lt2.1` |
 | `lt1.2`, `lt2.1` | libtorrent 1.2 or 2.1 |
-| `lt1.2-10g`, `lt2.1-10g` | the same, with larger peer buffers for a 10 Gbit link |
-| `lt1.2-10g-znver3`, `lt2.1-10g-znver3` | the 10 Gbit builds compiled for AMD Zen 3 (amd64 only) |
-| `home-operations` | the home-operations image the default used to be |
+| `lt1.2-10g`, `lt2.1-10g` | the same, with larger peer buffers for a 10 Gbit link and [mimalloc](https://github.com/microsoft/mimalloc) |
+| `lt1.2-10g-znver3`, `lt2.1-10g-znver3` | the 10 Gbit builds compiled for AMD Zen 3+ (amd64 only) |
+| `home-operations` | the home-operations libtorrent 2.x base -- direct drop-in |
 
 The Zen 3 builds stop with an illegal-instruction error on any other CPU. The `lt2.1-10g`
 builds also get a 512 MiB disk queue, the size a 10 Gbit link was measured with.

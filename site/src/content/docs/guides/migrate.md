@@ -4,49 +4,108 @@ description: Move a seedbox you already run on Kubernetes onto box, keeping its 
 ---
 
 `box migrate` takes a seedbox you already run on Kubernetes (your own manifests or another
-chart) and puts its apps on a box, in one guided run. Their settings and connections are
-rewritten to the box's, their data stays where it is so every hardlink survives, and the
-library moves into box's layout with every app following it. Downloads are never moved.
+chart) and imports your applications into box's management, in one guided run. Key settings
+and connections are rewritten to box's goal state.
 
-## 1. Read the source
+The library moves into box's layout with every app following it; top level directories will be moved
+to support the wiring strategy. For example:
 
-`sudo box migrate discover` reads the cluster, or the manifests you saved from it
-(`--from-dir`), and writes one snapshot: every app it found, the paths and addresses they
-use, and what it would change. Where it can only guess (an address that was a pod's, a
-library directory two apps saw differently) it proposes a value, says why, and asks.
-Nothing is stopped, and nothing outside the snapshot is written.
+```text
+library/Downloads -> library/downloads
+library/media/4K/TV -> library/media/tv-4k
+```
 
-## 2. Stop it, then cut over
+Data is only moved within the existing mount points for the media mount, so every hardlink survives.
+Downloads themselves are never moved beyond a top level directory rename.
 
-box prints the command to stop the source on the platform it found, and never stops it
-itself. When the apps are down, `sudo box migrate cutover` takes the final snapshot; it
-refuses while anything it plans to move still runs, so a cutover that starts has nothing
-left to overwrite. On the source's own cluster it then installs, with the source's apps left
-stopped.
+## 1. Read the source cluster
 
-`--replace-cluster` is the other road: the run stops after the snapshot with the command
-that wipes the source's cluster, and `sudo box migrate apply` finishes on the clean host.
+```bash
+sudo box migrate discover
+```
+
+Read the cluster, or the manifests you saved from it (`--from-dir`), and write a migration snapshot:
+every supported app it found, the paths and addresses they use, and what it would change. Where it
+can only guess (an address that was a pod's, a library directory two apps saw differently) it proposes
+a value, says why, and asks how to resolve.
+
+Nothing is stopped at this stage, and only the snapshot is written.
+
+## 2. Prepare for the cut over
+
+Cutover is typically a two-step process. The cutover command is typically first run on a cluster that's still
+runnning. If the apps are still running, cutover provides the commands to get the cluster into goal state 
+(applications stopped):
+
+```bash
+sudo box migrate cutover
+```
+
+box prints a personalized command to stop the applications on the source platform it found. For safety reasons,
+it will not take this step for you. 
 
 ## 3. Install
 
-On a host with no box, `box migrate apply` is the installer: it asks only for the domain,
-the login, the password and where config should live (or takes all four as flags), and
-everything else comes from the snapshot. On a host that already has a box, it adopts the
-snapshot into it. With no file named it takes the newest snapshot in
-`/var/lib/s5n/migrate/`; a snapshot from another host is the file you carry over and pass.
+The migration process branches here:
 
-Everything a migration does is shown once, in one question, before anything changes: the
-platform a bare host gets, then a row per app with what it carries and what changes, the
-directories it renames, and what needs you. Answer no and the host is left exactly as it
-was: no cluster, no platform, no files. The snapshot holds the whole report either way, and
-`--details` prints every change column by column.
+1. Replace the cluster with box-managed k0s
+2. Keep the existing cluster
+
+### Replace
+
+```bash
+# Plan to replace the cluster with a box-managed k0s
+sudo box migrate cutover --replace-cluster
+```
+
+Passing `--replace-cluster` at this step informs the migration process that k0s will become a managed installation.
+The cutover process will provide its best guess at the commands you need to run to put the
+server into the expected state (for example `k0s reset`).
+
+You may need to restart your server to fully reset any lingering firewall rules that were previously managed
+by Kubernetes.
+
+Once the server is free of Kubernetes, apply the migration snapshot:
+
+```bash
+sudo box migrate apply
+```
+
+s5n will walk you through any remaining questions (user, domain, password, etc), then bootstrap itself
+from the configuration snapshot. The apply command takes a snapshot by filename -- if no filename is
+supplied, it uses the most recent snapshot in `/var/lib/s5n/migrate/`.
+
+You can use this method to migrate your configuration to a new host, but you'll need to migrate the
+data path yourself. The snapshot contains config data only.
+
+### Keep
+
+Once the apps are down run the command again:
+
+```bash
+# Plan to leave your cluster self-managed
+sudo box migrate cutover
+```
+
+This takes the final snapshot with your applications in a stopped and consistent state and
+refuses if anything it plans to move is still running. The existing cluster still has to pass
+the same pre-flight checks (for example: port 80/443 free, no auto-updates like flux or keel
+watching box namespaces).
+
+If everything passes, the changes are applied and the migration is finalized and applied.
 
 ## Try it first
 
-`box migrate discover --rehearsal` adds a copy of the source's settings to the snapshot, and
-applying it on a throwaway host of its own gives a locked box: it reaches no internet, every
-torrent starts stopped, and no data is renamed. It is how you watch the migration work
-before the real one; a rehearsal box is disposable, and the real run starts from a final
+```bash
+box migrate discover --rehearsal
+```
+This adds a copy of the source's settings to the snapshot, and gives you the opportunity
+to test the snapshot on a throwaway host. A rehearsal is locked down: the rehearsal
+cannot reach the internet, torrents start stopped because the rehearsal is intended to be
+run without your data files.
+
+This is a trial to watch the migration work and understand how s5n's opinions will merge
+with your own. A rehearsal box is completely disposable. The real run starts from a final
 snapshot on a clean host.
 
 ## What a migration keeps
@@ -60,7 +119,7 @@ snapshot on a clean host.
   thumbnails it spent hours building. A snapshot carries them whenever the disk has room
   for them, and only Plex's caches, codecs, logs and crash reports always stay behind. On a
   disk without the room (`--plex-minimal`, or a snapshot that will not fit beside the
-  config) it carries the state alone and Plex builds the rest again.
+  config) it carries only the state which cannot be rebuilt and Plex builds the rest again.
 - **Your torrents, where they are.** qBittorrent's torrents and the categories they are in
   are kept, and downloads are not moved, so seeding carries on from the same files and
   every import is still a hardlink.
@@ -76,6 +135,6 @@ autobrr, qui, PeerBanHelper and Maintainerr are all covered. Anything else the s
 left alone and listed in the report.
 
 :::note
-Migrating from a Docker or bare-metal swizzin install is on the
+Migrating from a Docker (i.e. saltbox) or bare-metal swizzin install is on the
 [roadmap](/project/roadmap/).
 :::

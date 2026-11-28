@@ -4,7 +4,7 @@ description: swizzin re-imagined for a modern era. A free, self-hosted seedbox o
 template: splash
 hero:
   title: Your media server isn't a pet.
-  tagline: s5n is swizzin re-imagined for a modern era, a free, self-hosted seedbox on Kubernetes. box installs the cluster, wires the apps together, keeps them current and puts one back when an update breaks it.
+  tagline: "s5n is swizzin re-imagined for a modern era. A free, self-hosted seedbox on Kubernetes: box installs the cluster backed by an internally managed helm chart, wires the apps together with a custom wiring process, keeps them current with end to end testing and puts one back if an update breaks it."
   image:
     dark: ../../../../docs/brand/s5n-dark.svg
     light: ../../../../docs/brand/s5n-light.svg
@@ -29,9 +29,9 @@ sudo install -m 0755 "box-linux-\${arch}" /usr/local/bin/box
 sudo box bootstrap`;
 
 :::caution[Early days]
-s5n is public, but it isn't ready for the seedbox you depend on yet. Some day-two commands
+s5n is public, but still under early development. Some day-two commands
 (`backup`, `uninstall`) aren't written, a box has one user's login for now, and the layout
-may still shift. Try it on a VM or a spare box.
+may still shift. Try it on a VM or a spare box, but version upgrades are now supported.
 :::
 
 ## From a bare server to a running seedbox
@@ -46,17 +46,14 @@ and runs the stack.
 
 <CardGrid>
 	<Card title="Kubernetes you don't have to know" icon="rocket">
-		box installs and runs a single-node k0s for you, or uses the k0s, k3s or kubeadm
-		cluster you already have. Anything else that ships a container image installs beside
-		it in its own namespace.
+		box installs and manages a single-node k0s for you, or uses the k0s, k3s or kubeadm
+		cluster you already have. Uncharted apps can be installed in a separate namespace
+		outside of s5n's scope.
 	</Card>
 	<Card title="Apps that already talk to each other" icon="puzzle">
-		qBittorrent, Prowlarr, Sonarr, Radarr, Plex, Seerr and Tautulli come wired together,
-		and box keeps them that way. Lidarr, Bazarr, SABnzbd, FileBrowser Quantum, autobrr,
-		qui, PeerBanHelper and Maintainerr are one answer away, and Sonarr and Radarr can run
-		a second instance for 4K.
+	   Applications are automatically configured to integrate with your managed applications.
 	</Card>
-	<Card title="Hardlinks that just work" icon="list-format">
+	<Card title="Hardlinks first" icon="list-format">
 		One data layout for every app: imports are hardlinks, never copies, and there are no
 		remote path mappings to get wrong.
 	</Card>
@@ -65,20 +62,20 @@ and runs the stack.
 		root, restricted pods, default-deny networking and digest-pinned images. From outside,
 		only the gateway and the torrent port answer.
 	</Card>
-	<Card title="Updates that arrive on their own" icon="cloud-download">
-		box checks for a release every hour and moves your seedbox to it. An app that won't
-		start on its new image is put back the way it was, `box rollback` does the same by
-		hand, and notices go to Slack, Discord or anything that takes JSON.
+	<Card title="Automatic updates" icon="cloud-download">
+		box self-updates and checks for new application images once per hour, by default. If
+		you encounter issues that the end to end test suite doesn't catch, rollback to the
+		previous container with a pre-upgrade snapshot via `box rollback`.
 	</Card>
 	<Card title="Your install, moved over" icon="right-arrow">
 		`box migrate` puts a seedbox you already run on Kubernetes onto box in one guided
-		run, keeping settings, connections, torrents and Plex's state. A rehearsal lets you
-		watch it work on a throwaway box first.
+		run, keeping settings, connections, torrents and Plex's state. A rehearsal gives you
+		the confidence you need to let box pull your media into the managed config.
 	</Card>
-	<Card title="The swizzin layout" icon="open-book">
-		Every app at `https://box.example.com/<app>`, the way swizzin always laid them out,
-		and swizzin's own qBittorrent builds on libtorrent 1.2 or 2.1, including 10 Gbit and
-		AMD Zen 3 builds.
+	<Card title="The swizzin way" icon="open-book">
+		Apps at `https://box.example.com/<app>`, the way swizzin always laid them out, with 
+		support for subdomains on applications such as Plex and Seerr. As always, qBittorrent
+		gets special attention with a custom container build.
 	</Card>
 	<Card title="No obligation to use box" icon="setting">
 		The charts work on any conformant Kubernetes with plain Helm. box is the easy road,

@@ -3,7 +3,10 @@ title: Install
 description: From a bare Linux server to a running seedbox with one command.
 ---
 
-You need a Linux server (amd64 or arm64) you're root on, and a DNS name pointing at it.
+You need:
+- A Linux server (amd64 or arm64) you're root on
+- A DNS name pointing at it (`example.com`)
+  - A wildcard DNS pointing at the same IP (`*.example.com`)
 
 ```sh
 arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
@@ -28,19 +31,14 @@ sudo box bootstrap
    you want, the login's password (leave it empty and box makes one) and where box should
    post notices, then installs them.
 
-:::note
-0.6.0 doesn't upgrade a 0.5.0 box: install it again.
-:::
-
 ## After the install
 
-Open `https://<your domain>/sonarr` and sign in with the account box asked for (the one you
-ran `sudo` as, by default). The gateway answers only on that name, not the bare IP. Open
-ports 80, 443 and the torrent port box prints at the end. A name that isn't public gets a
-self-signed certificate, and your browser will say so.
+Open `https://<your domain>/<app name>` and sign in with the account box asked for (the one you
+ran `sudo` as, by default). The gateway answers only on the DNS you configured, not the bare IP.
+If necessary, open ports 80, 443 and the torrent port box prints at the end. If your supplied DNS
+is invalid or doesn't exist, `box` provisions a self-signed certificate instead.
 
-Your seedbox gets a namespace of its own, `s5n-<login>` by default, which is what will let a
-second person on the same server have one beside yours.
+Your seedbox gets a namespace of its own (`s5n-<login>`). Multi-user support is on the roadmap.
 
 ## Unattended installs
 
