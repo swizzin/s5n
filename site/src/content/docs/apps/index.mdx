@@ -1,0 +1,22 @@
+---
+title: Apps
+description: Every app a seedbox can run, what box sets up for each, and what is left to you.
+---
+
+import AppList from '../../../components/AppList.astro';
+
+box installs the defaults unless you pick otherwise, and wires every app to the others it
+works with. An opt-in app is one answer in `box init`: run it again, and your current
+answers are filled in.
+
+Each app's page starts with the same facts, read from the chart it ships with: where it is
+served, how you sign in, the address other apps reach it at, what it talks to, and what a
+[rollback](/guides/updates/#a-way-back) puts back.
+
+## Installed by default
+
+<AppList />
+
+## Opt-in
+
+<AppList optIn />

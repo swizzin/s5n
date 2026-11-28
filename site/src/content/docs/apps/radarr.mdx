@@ -1,0 +1,29 @@
+---
+title: Radarr
+description: Films, from the tracker to the library.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="radarr" />
+
+## What box sets up
+
+The same as [Sonarr](/apps/sonarr/), for films:
+
+- **qBittorrent as its download client,** in the instance's own category, and SABnzbd
+  beside it when SABnzbd is on.
+- **Its root folder,** `/data/media/movies`, and hardlink imports switched on.
+- **Prowlarr,** which registers Radarr as an application and syncs its indexers into it.
+- **Its URL base,** `/radarr`, and its API key.
+
+## What's yours
+
+- Quality profiles, and the films you add.
+- **Connect** notifications to [Plex](/apps/plex/) or [Jellyfin](/apps/jellyfin/).
+
+## A 4K instance
+
+`radarr-4k` has its own library (`/data/media/movies-4k`), category and address. Switch the
+`4k` entry on in the grant, as for [Sonarr](/apps/sonarr/#a-4k-instance), then run
+`box apply`.

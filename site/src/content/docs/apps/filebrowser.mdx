@@ -1,0 +1,21 @@
+---
+title: FileBrowser Quantum
+description: A file manager for the downloads and the library, in a browser.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="filebrowser" />
+
+FileBrowser Quantum is opt-in: the whole data tree in a browser. box's login is in front of
+it, and it signs you in to the app through the same login, so a visit is still one sign-in.
+
+## What box sets up
+
+Everything: its configuration is a file the chart owns, with its URL base and its sign-in.
+There is nothing to wire, and it talks to no other app.
+
+## What's yours
+
+- What you do with the files. It sees your downloads, so a file deleted here is a torrent
+  that stops seeding.

@@ -1,0 +1,24 @@
+---
+title: Lidarr
+description: Music, from the tracker to the library.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="lidarr" />
+
+Lidarr is opt-in: a box that installs the defaults has no music library, and Lidarr's root
+folder needs quality and metadata profiles you tune.
+
+## What box sets up
+
+- **qBittorrent as its download client,** in the `lidarr` category (the one Lidarr's own
+  client defaults to), and SABnzbd beside it when SABnzbd is on.
+- **Its root folder,** `/data/media/music`, with its default profiles, and hardlink imports
+  switched on.
+- **Prowlarr,** which registers Lidarr as an application and syncs its indexers into it.
+
+## What's yours
+
+- Quality and metadata profiles, and the artists you add.
+- **Connect** notifications to [Plex](/apps/plex/) or [Jellyfin](/apps/jellyfin/).

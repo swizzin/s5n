@@ -1,0 +1,23 @@
+---
+title: PeerBanHelper
+description: Drops the peers that cheat, leech or misbehave.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="pbh" />
+
+PeerBanHelper is opt-in: an anti-leech firewall for qBittorrent. It reads qBittorrent's peer
+list and tells it to drop the peers its rules reject, so it acts as soon as it is connected.
+It is served at a name of its own, because its web interface loads from the site root.
+
+## What box sets up
+
+- **qBittorrent,** as its one downloader. PeerBanHelper reports healthy only once it has
+  signed in with what box wrote.
+- **Its own login, switched off.** box's login is in front of it.
+
+## What's yours
+
+- Rules and rule subscriptions. Its GeoIP database and subscriptions download from the
+  internet on their own.

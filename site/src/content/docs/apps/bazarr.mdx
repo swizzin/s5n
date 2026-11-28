@@ -1,0 +1,28 @@
+---
+title: Bazarr
+description: Subtitles for the TV and films the Arrs already have.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="bazarr" />
+
+Bazarr reads exactly one Sonarr and one Radarr, so a box with a 4K pair runs `bazarr-4k`
+beside `bazarr`, reading `sonarr-4k` and `radarr-4k`.
+
+## What box sets up
+
+- **Sonarr and Radarr,** each instance's pair, with their API keys. A side this box has no
+  Arr for is switched off rather than left pointing at nothing.
+- **Its URL base,** set on every start, and its own login left off: box's login is in
+  front of it.
+
+## What's yours
+
+- Subtitle providers and languages.
+- Plex or Jellyfin, if you want a library refreshed after a subtitle download.
+
+## A 4K instance
+
+Switch the `4k` entry on under `apps.bazarr.instances` in the grant, as for
+[Sonarr](/apps/sonarr/#a-4k-instance), then run `box apply`.

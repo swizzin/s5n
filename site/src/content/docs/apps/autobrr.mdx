@@ -1,0 +1,25 @@
+---
+title: autobrr
+description: Grabs a release when it is announced, before the feed catches up.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="autobrr" />
+
+autobrr is opt-in, and idle until you give it indexers. It signs in through box's own
+login (OIDC): it has no way to run without a login of its own, so box makes that login its
+own rather than ask you for two passwords.
+
+## What box sets up
+
+- **Its sign-in,** registered with box's login.
+- **qBittorrent,** as a download client.
+- **Every Arr instance** (Sonarr, Radarr and Lidarr) as a download client of its own, with
+  its URL base and API key.
+
+## What's yours
+
+- **IRC announce channels and indexers.**
+- **Filters and actions:** what to grab, and which client to send it to. SABnzbd and qui's
+  qBittorrent proxy are actions you can add.

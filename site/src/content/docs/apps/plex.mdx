@@ -1,0 +1,38 @@
+---
+title: Plex
+description: The media server your players talk to.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="plex" />
+
+Plex is served at a name of its own because its web app loads its files from the site root,
+and box's login is not in front of it: Plex signs its own players in, and a login page is a
+password no player can answer.
+
+## Claiming it
+
+`box init` asks for a claim token last, because one expires minutes after
+[plex.tv/claim](https://plex.tv/claim) issues it. Leave it empty to claim the server
+yourself later by signing in at `https://plex.<domain>`.
+
+:::caution
+Until Plex is claimed, the first person to open Seerr becomes its owner. Claim Plex before
+you share the box.
+:::
+
+## What box sets up
+
+- **Tautulli and Maintainerr's connection to Plex.** Once Plex is claimed, the next
+  `box apply` reads the server's token from its `Preferences.xml` into the box's secret, and
+  both apps are linked with it. Until then their rows in the receipt say *pending*.
+- **No trusted networks.** `apps.plex.noAuthNetworks` stays empty unless you set it, and you
+  should not: box's gateway reaches Plex from inside the cluster, so a range that includes
+  it hands every visitor an unauthenticated admin session.
+
+## What's yours
+
+- **Libraries.** Add them in Plex, pointing at `/data/media/tv`, `/data/media/movies` and
+  the rest of the [data layout](/reference/data-layout/).
+- **Your players.** Point them at `https://plex.<domain>`.

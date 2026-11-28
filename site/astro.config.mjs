@@ -36,6 +36,34 @@ export default defineConfig({
 					items: ['guides/configure', 'guides/updates', 'guides/migrate', 'guides/helm'],
 				},
 				{
+					label: 'Apps',
+					items: [
+						{ label: 'Overview', slug: 'apps' },
+						// The defaults, then the opt-ins, in catalog.yaml's order.
+						'apps/qbittorrent',
+						'apps/sonarr',
+						'apps/radarr',
+						'apps/prowlarr',
+						'apps/plex',
+						'apps/tautulli',
+						'apps/seerr',
+						{
+							label: 'Opt-in',
+							items: [
+								'apps/jellyfin',
+								'apps/qui',
+								'apps/autobrr',
+								'apps/pbh',
+								'apps/lidarr',
+								'apps/bazarr',
+								'apps/sabnzbd',
+								'apps/filebrowser',
+								'apps/maintainerr',
+							],
+						},
+					],
+				},
+				{
 					label: 'Reference',
 					items: ['reference/data-layout', 'reference/values'],
 				},

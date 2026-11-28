@@ -1,0 +1,25 @@
+---
+title: qui
+description: Cross-seed and automation for qBittorrent, in one page.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="qui" />
+
+qui is opt-in: a second interface for the same qBittorrent. It signs in through box's own
+login (OIDC), so there is one password, not two.
+
+## What box sets up
+
+- **Its sign-in,** registered with box's login, and a password of its own that box keeps so
+  it can open a session on every run.
+- **qBittorrent,** as qui's instance.
+- **Sonarr and Radarr,** every instance, so qui can look up the titles it searches for.
+  qui has no Lidarr integration, so the receipt reports Lidarr as skipped.
+
+## What's yours
+
+- Cross-seed, automations, and Prowlarr as the source of indexers for cross-seed search.
+- **autobrr,** if you want it to send releases through qui's qBittorrent proxy: point
+  autobrr's download client at qui.

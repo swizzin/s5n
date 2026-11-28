@@ -1,0 +1,34 @@
+---
+title: Jellyfin
+description: A media server your players talk to, with its own accounts.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="jellyfin" />
+
+Jellyfin is opt-in, and it can run beside Plex or instead of it. It is served at a name of
+its own, because its players are set up with a server address, and box's login is not in
+front of it: every Jellyfin client signs in with a token of its own. It transcodes in
+software for now.
+
+## What box sets up
+
+- **Its first-run wizard, closed.** The wizard is finished inside the pod before the server
+  answers, so nobody else can claim a fresh server.
+- **Your account.** On the first install, box makes your login's account Jellyfin's
+  administrator, with your box password. Change it in Jellyfin as you like afterwards; box
+  keeps a separate account of its own for its later runs.
+- **A library for each Arr instance,** pointing at its folder under `/data/media`. A library
+  that already uses that path is adopted, not duplicated.
+- **Its known proxies,** so Jellyfin sees each visitor's real address instead of treating
+  every request through the gateway as local.
+- **Seerr,** when Plex is not on the box, or a second Seerr (`seerr-jellyfin`) when it is.
+  See [Seerr](/apps/seerr/).
+
+A migrated Jellyfin keeps its own accounts, and box only reports what it finds.
+
+## What's yours
+
+- The users you share with, and their access.
+- **Connect** notifications from the Arrs, so a library refreshes after an import.

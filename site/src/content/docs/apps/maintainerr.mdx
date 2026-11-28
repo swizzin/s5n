@@ -1,0 +1,33 @@
+---
+title: Maintainerr
+description: Deletes what nobody watched, once your rules say so.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="maintainerr" />
+
+:::danger
+Maintainerr deletes media and torrents on the rules you write. It is opt-in, and it does
+nothing until you write a rule.
+:::
+
+## What box sets up
+
+- **Its link to Plex,** with the server's own token, once Plex is claimed: see
+  [Claiming it](/apps/plex/#claiming-it). It is the one connection a rule needs before it can
+  run.
+
+Maintainerr has no login of its own: box's login is the only thing in front of it.
+
+## What's yours
+
+Fill each connection in on its settings page, at the addresses on each app's page:
+
+- Sonarr and Radarr, to delete.
+- Seerr, for what was requested.
+- Tautulli, for what was watched.
+- qBittorrent, to retire a torrent.
+- Jellyfin, if you run it instead of Plex.
+
+A connection it cannot reach is a rule that silently never runs, so test each one.

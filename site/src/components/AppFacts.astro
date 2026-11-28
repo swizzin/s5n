@@ -1,0 +1,100 @@
+---
+// The facts box at the top of an app's page, from the chart (src/lib/apps.ts).
+import { app, displayNames } from '../lib/apps';
+
+interface Props {
+	app: string;
+}
+
+const a = app(Astro.props.app);
+const link = (n: string) => ({ href: `/apps/${n}/`, label: displayNames[n] ?? n });
+---
+
+<table class="app-facts">
+	<tbody>
+		<tr>
+			<th scope="row">Installed</th>
+			<td>{a.byDefault ? 'by default' : 'when you ask for it (opt-in)'}</td>
+		</tr>
+		<tr>
+			<th scope="row">Address</th>
+			<td><code>{a.address}</code></td>
+		</tr>
+		<tr>
+			<th scope="row">Sign-in</th>
+			<td>{a.signIn}</td>
+		</tr>
+		<tr>
+			<th scope="row">From other apps</th>
+			<td><code>{a.inCluster}</code></td>
+		</tr>
+		{
+			a.instances && (
+				<tr>
+					<th scope="row">Instances</th>
+					<td>can run more than one</td>
+				</tr>
+			)
+		}
+		<tr>
+			<th scope="row">Talks to</th>
+			<td>
+				{
+					a.calls.length === 0
+						? 'nothing inside the box'
+						: a.calls.map(link).map((l, i) => (
+								<>
+									{i > 0 && ', '}
+									<a href={l.href}>{l.label}</a>
+								</>
+							))
+				}
+			</td>
+		</tr>
+		<tr>
+			<th scope="row">Called by</th>
+			<td>
+				{
+					a.calledBy.length === 0
+						? 'nothing inside the box'
+						: a.calledBy.map(link).map((l, i) => (
+								<>
+									{i > 0 && ', '}
+									<a href={l.href}>{l.label}</a>
+								</>
+							))
+				}
+			</td>
+		</tr>
+		<tr>
+			<th scope="row">Image</th>
+			<td>
+				<code>{a.image}</code>
+				{a.variants.length > 1 && <> and {a.variants.length - 1} other variants</>}
+			</td>
+		</tr>
+		<tr>
+			<th scope="row">Put back by a rollback</th>
+			<td>
+				{a.snapshot.map((f, i) => (
+					<>
+						{i > 0 && ', '}
+						<code>{f}</code>
+					</>
+				))}
+			</td>
+		</tr>
+	</tbody>
+</table>
+
+<style>
+	.app-facts th {
+		text-align: start;
+		white-space: nowrap;
+		color: var(--sl-color-gray-2);
+		font-weight: 600;
+	}
+	.app-facts td {
+		overflow-wrap: anywhere;
+	}
+</style>
