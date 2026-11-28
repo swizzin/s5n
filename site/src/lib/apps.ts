@@ -2,11 +2,13 @@
 // catalog.yaml (what each app is, who it calls, how it is served and signed in to),
 // variants.yaml (the images it may run) and values.yaml (its port and path handling).
 // Nothing here is typed out a second time, so a page cannot disagree with the chart it
-// ships beside.
+// ships beside. The one thing the chart does not know, where each project lives upstream,
+// is src/data/app-links.yaml.
 import { parse } from 'yaml';
 import catalogRaw from '../../../charts/s5n/catalog.yaml?raw';
 import variantsRaw from '../../../charts/s5n/variants.yaml?raw';
 import valuesRaw from '../../../charts/s5n/values.yaml?raw';
+import linksRaw from '../data/app-links.yaml?raw';
 
 type CatalogEntry = {
 	description: string;
@@ -25,6 +27,23 @@ const catalog = (parse(catalogRaw) as { apps: Record<string, CatalogEntry> }).ap
 const variants = parse(variantsRaw) as Record<string, Record<string, Variant>>;
 const values = (parse(valuesRaw) as { apps: Record<string, { port?: number; rewritePath?: boolean }> })
 	.apps;
+
+type Links = { home?: string; github?: string; docs?: string };
+const links = (parse(linksRaw) ?? {}) as Record<string, Links>;
+{
+	// The links file and the catalog name the same apps, so a new app gets an entry.
+	const want = Object.keys(catalog);
+	const missing = want.filter((n) => !(n in links));
+	const extra = Object.keys(links).filter((n) => !want.includes(n));
+	if (missing.length > 0 || extra.length > 0) {
+		throw new Error(
+			`site/src/data/app-links.yaml disagrees with charts/s5n/catalog.yaml: ` +
+				[missing.length && `missing ${missing.join(', ')}`, extra.length && `not in the catalog: ${extra.join(', ')}`]
+					.filter(Boolean)
+					.join('; '),
+		);
+	}
+}
 
 // The names people know the apps by; the catalog's keys are what box and the values use.
 export const displayNames: Record<string, string> = {
@@ -50,7 +69,6 @@ export type AppFacts = {
 	name: string;
 	displayName: string;
 	description: string;
-	byDefault: boolean;
 	instances: boolean;
 	address: string;
 	inCluster: string;
@@ -60,6 +78,7 @@ export type AppFacts = {
 	image: string;
 	variants: string[];
 	snapshot: string[];
+	links: { label: string; href: string }[];
 };
 
 export function appNames(): string[] {
@@ -74,15 +93,17 @@ export function app(name: string): AppFacts {
 	// An app on its own host, or one whose route strips the prefix, serves at its root;
 	// every other app keeps /<name> as its own URL base.
 	const base = host || v.rewritePath === true ? '' : `/${name}`;
-	let signIn = "box's login, at the gateway";
-	if (c.login === 'own') signIn = "its own accounts: box's login is not in front of it";
-	else if (c.oidc) signIn = "box's login, which also signs you in to the app (OIDC)";
+	// Authelia is box's login. An `own` app signs its users in itself, and its host bypasses
+	// Authelia; an OIDC app is signed in to through Authelia's provider.
+	let signIn = 'Authelia';
+	if (c.login === 'own') signIn = 'own accounts';
+	else if (c.oidc) signIn = 'OIDC (Authelia)';
+	const l = links[name] ?? {};
 	const appVariants = variants[name] ?? {};
 	return {
 		name,
 		displayName: displayNames[name] ?? name,
 		description: c.description,
-		byDefault: c.default,
 		instances: c.instances,
 		address: host ? `https://${name}.<domain>` : `https://<domain>/${name}`,
 		inCluster: `http://${name}:${v.port}${base}`,
@@ -92,9 +113,17 @@ export function app(name: string): AppFacts {
 		image: appVariants.default?.repository ?? '',
 		variants: Object.keys(appVariants),
 		snapshot: c.snapshot ?? [],
+		links: [
+			{ label: 'Home', href: l.home ?? '' },
+			{ label: 'GitHub', href: l.github ?? '' },
+			{ label: 'Docs', href: l.docs ?? '' },
+		].filter((x) => x.href !== ''),
 	};
 }
 
+// Every app, in the order people would look for it: by name.
 export function apps(): AppFacts[] {
-	return appNames().map(app);
+	return appNames()
+		.map(app)
+		.sort((a, b) => a.displayName.localeCompare(b.displayName, 'en', { sensitivity: 'base' }));
 }

@@ -1,11 +1,7 @@
 ---
-// The apps in the catalog, the defaults or the opt-ins, from the chart (src/lib/apps.ts).
+// Every app in the catalog, by name, from the chart (src/lib/apps.ts).
 import { getCollection } from 'astro:content';
 import { apps } from '../lib/apps';
-
-interface Props {
-	optIn?: boolean;
-}
 
 const all = apps();
 // A new app in the catalog fails the build until it has a page here.
@@ -14,7 +10,7 @@ const missing = all.filter((a) => !pages.has(`apps/${a.name}`)).map((a) => a.nam
 if (missing.length > 0) {
 	throw new Error(`charts/s5n/catalog.yaml has apps with no page in site/src/content/docs/apps: ${missing.join(', ')}`);
 }
-const list = all.filter((a) => a.byDefault !== Boolean(Astro.props.optIn));
+const list = all;
 ---
 
 <table>

@@ -1,0 +1,87 @@
+# Where each app lives upstream, shown in the Links row of its page's facts. One entry per
+# app in charts/s5n/catalog.yaml (the build fails on a missing or extra one); leave a field
+# empty and its link is left out.
+#
+#   home:   the project's own site
+#   github: its source repository
+#   docs:   its documentation
+
+qbittorrent:
+  home: ""
+  github: ""
+  docs: ""
+
+sonarr:
+  home: ""
+  github: ""
+  docs: ""
+
+radarr:
+  home: ""
+  github: ""
+  docs: ""
+
+prowlarr:
+  home: ""
+  github: ""
+  docs: ""
+
+plex:
+  home: ""
+  github: ""
+  docs: ""
+
+tautulli:
+  home: ""
+  github: ""
+  docs: ""
+
+seerr:
+  home: ""
+  github: ""
+  docs: ""
+
+jellyfin:
+  home: ""
+  github: ""
+  docs: ""
+
+qui:
+  home: ""
+  github: ""
+  docs: ""
+
+autobrr:
+  home: ""
+  github: ""
+  docs: ""
+
+pbh:
+  home: ""
+  github: ""
+  docs: ""
+
+lidarr:
+  home: ""
+  github: ""
+  docs: ""
+
+bazarr:
+  home: ""
+  github: ""
+  docs: ""
+
+sabnzbd:
+  home: ""
+  github: ""
+  docs: ""
+
+filebrowser:
+  home: ""
+  github: ""
+  docs: ""
+
+maintainerr:
+  home: ""
+  github: ""
+  docs: ""
