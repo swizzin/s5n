@@ -1,0 +1,17 @@
+{
+  "name": "s5n-site",
+  "type": "module",
+  "version": "0.0.1",
+  "scripts": {
+    "dev": "astro dev",
+    "start": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.42.11",
+    "astro": "7.4.11",
+    "sharp": "0.35.5"
+  }
+}

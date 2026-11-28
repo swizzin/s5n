@@ -1,0 +1,54 @@
+/* The s5n theme, from internal/theme/theme.go: the mark's mint on the mark's ink, and the
+   light variant's accent at #0B7F6C because mint on white is 1.5:1. Starlight's scale runs
+   white (headings) -> gray-1..6 -> black (page); light mode inverts it. */
+
+:root {
+	--sl-color-accent-low: #0f3b33;
+	--sl-color-accent: #1fa88b;
+	--sl-color-accent-high: #3dd6b5;
+
+	--sl-color-white: #f4f8f9;
+	--sl-color-gray-1: #e4ecef;
+	--sl-color-gray-2: #c3ced3;
+	--sl-color-gray-3: #8d9ca4;
+	--sl-color-gray-4: #56656d;
+	--sl-color-gray-5: #2c3a41;
+	--sl-color-gray-6: #1a242a;
+	--sl-color-black: #11161b;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #cdefe7;
+	--sl-color-accent: #0b7f6c;
+	--sl-color-accent-high: #075e50;
+
+	--sl-color-white: #11161b;
+	--sl-color-gray-1: #1b2328;
+	--sl-color-gray-2: #2a353b;
+	--sl-color-gray-3: #4e5b63;
+	--sl-color-gray-4: #7f8d95;
+	--sl-color-gray-5: #c2cdd2;
+	--sl-color-gray-6: #e6ecee;
+	--sl-color-gray-7: #f1f4f5;
+	--sl-color-black: #ffffff;
+}
+
+/* The mark is wide (17x7 cells); give it room in the header. */
+.site-title img {
+	height: 1.75rem;
+	width: auto;
+}
+
+/* One accent, not Starlight's rotating card colours: every card's icon is mint. Unlayered,
+   so it wins over Starlight's layered nth-child rules. */
+.card {
+	--sl-card-border: var(--sl-color-accent);
+	--sl-card-bg: var(--sl-color-accent-low);
+}
+
+/* A note is the accent too; tip, caution and danger keep their own colours. */
+.starlight-aside--note {
+	--sl-color-asides-text-accent: var(--sl-color-accent-high);
+	--sl-color-asides-border: var(--sl-color-accent);
+	background-color: var(--sl-color-accent-low);
+}

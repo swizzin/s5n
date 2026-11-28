@@ -1,0 +1,15 @@
+---
+title: Values
+description: Every key the s5n chart takes, from charts/s5n/values.yaml.
+tableOfContents: false
+---
+
+import { Code } from '@astrojs/starlight/components';
+import values from '../../../../../charts/s5n/values.yaml?raw';
+
+This is the chart's own `values.yaml`, included when the site is built, so it is always the
+released chart's. Each key's comment says what it does; `values.schema.json` rejects any key
+not listed here. With box, put your changes in `~/.config/box/values.yaml` and run
+`box apply`.
+
+<Code code={values} lang="yaml" title="charts/s5n/values.yaml" />

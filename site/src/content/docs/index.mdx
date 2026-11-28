@@ -1,0 +1,87 @@
+---
+title: s5n
+description: swizzin re-imagined for a modern era. A free, self-hosted seedbox on Kubernetes, installed and kept current by box.
+template: splash
+hero:
+  title: Your media server isn't a pet.
+  tagline: s5n is swizzin re-imagined for a modern era, a free, self-hosted seedbox on Kubernetes. box installs the cluster, wires the apps together, keeps them current and puts one back when an update breaks it.
+  image:
+    dark: ../../../../docs/brand/s5n-dark.svg
+    light: ../../../../docs/brand/s5n-light.svg
+    alt: s5n
+  actions:
+    - text: Install
+      link: /start/install/
+      icon: right-arrow
+    - text: View on GitHub
+      link: https://github.com/swizzin/s5n
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, Code } from '@astrojs/starlight/components';
+
+export const install = `arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+curl -fLO "https://github.com/swizzin/s5n/releases/latest/download/box-linux-\${arch}"
+curl -fLO https://github.com/swizzin/s5n/releases/latest/download/sha256sums.txt
+sha256sum --ignore-missing -c sha256sums.txt
+sudo install -m 0755 "box-linux-\${arch}" /usr/local/bin/box
+sudo box bootstrap`;
+
+:::caution[Early days]
+s5n is public, but it isn't ready for the seedbox you depend on yet. Some day-two commands
+(`backup`, `uninstall`) aren't written, a box has one user's login for now, and the layout
+may still shift. Try it on a VM or a spare box.
+:::
+
+## From a bare server to a running seedbox
+
+You need a Linux server (amd64 or arm64) you're root on, and a DNS name pointing at it.
+You never type `kubectl`: `box` finds or installs the cluster, asks you a few questions,
+and runs the stack.
+
+<Code code={install} lang="sh" title="Install box and bootstrap" />
+
+## What you get
+
+<CardGrid>
+	<Card title="Kubernetes you don't have to know" icon="rocket">
+		box installs and runs a single-node k0s for you, or uses the k0s, k3s or kubeadm
+		cluster you already have. Anything else that ships a container image installs beside
+		it in its own namespace.
+	</Card>
+	<Card title="Apps that already talk to each other" icon="puzzle">
+		qBittorrent, Prowlarr, Sonarr, Radarr, Plex, Seerr and Tautulli come wired together,
+		and box keeps them that way. Lidarr, Bazarr, SABnzbd, FileBrowser Quantum, autobrr,
+		qui, PeerBanHelper and Maintainerr are one answer away, and Sonarr and Radarr can run
+		a second instance for 4K.
+	</Card>
+	<Card title="Hardlinks that just work" icon="list-format">
+		One data layout for every app: imports are hardlinks, never copies, and there are no
+		remote path mappings to get wrong.
+	</Card>
+	<Card title="Locked down by default" icon="approve-check">
+		One login at the gateway in front of everything, HTTPS from Let's Encrypt or your own
+		root, restricted pods, default-deny networking and digest-pinned images. From outside,
+		only the gateway and the torrent port answer.
+	</Card>
+	<Card title="Updates that arrive on their own" icon="cloud-download">
+		box checks for a release every hour and moves your seedbox to it. An app that won't
+		start on its new image is put back the way it was, `box rollback` does the same by
+		hand, and notices go to Slack, Discord or anything that takes JSON.
+	</Card>
+	<Card title="Your install, moved over" icon="right-arrow">
+		`box migrate` puts a seedbox you already run on Kubernetes onto box in one guided
+		run, keeping settings, connections, torrents and Plex's state. A rehearsal lets you
+		watch it work on a throwaway box first.
+	</Card>
+	<Card title="The swizzin layout" icon="open-book">
+		Every app at `https://box.example.com/<app>`, the way swizzin always laid them out,
+		and swizzin's own qBittorrent builds on libtorrent 1.2 or 2.1, including 10 Gbit and
+		AMD Zen 3 builds.
+	</Card>
+	<Card title="No obligation to use box" icon="setting">
+		The charts work on any conformant Kubernetes with plain Helm. box is the easy road,
+		not the only one.
+	</Card>
+</CardGrid>
