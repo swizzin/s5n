@@ -708,6 +708,11 @@ there ends it.
 - A proposal (`Report.Defaults`) names an app only when the plan has exactly one instance of
   it (`Input.Sole`); two instances leave the address called out as left.
 - `--out` names a file; a snapshot's directory is 0700 only when box made it.
+- Every help screen is a file under `cmd/box/testdata/help/` (one per command, plus `box.txt`
+  and `migrate.txt`). `TestHelpScreens` fails when a screen differs from its file or a file
+  names no screen. A help change regenerates them with
+  `go test ./cmd/box -run TestHelpScreens -update`, and the diff shows the screen text. A new
+  command adds its row to `helpScreens` in `cmd/box/help_test.go`.
 
 ## Next work
 
