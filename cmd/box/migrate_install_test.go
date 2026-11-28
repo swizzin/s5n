@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -251,6 +252,25 @@ func TestInstallAnswersTakeThePlansOwnerOrNone(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A plan's root id is refused before bootstrap naming the plan: migrate install
+// has no --puid/--pgid, so init's refusal would name flags nobody can pass.
+func TestInstallAnswersRefuseARootOwner(t *testing.T) {
+	for _, owner := range []plan.Owner{{UID: 1000, GID: 0}, {UID: 0, GID: 1000}} {
+		o, inst := installFlagSet(t)
+		*inst.domain = "box.example.com"
+		*inst.login = "someone"
+		*inst.password = "/run/password"
+		*inst.configPath = "/srv/config"
+		p := planWithData()
+		p.Source.Owner = &owner
+		_, err := installAnswers(o, inst, p, false)
+		want := fmt.Sprintf("the plan's source.owner is %d:%d, and the apps do not run as root", owner.UID, owner.GID)
+		if err == nil || err.Error() != want {
+			t.Errorf("owner %d:%d: refusal = %v, want %q", owner.UID, owner.GID, err, want)
+		}
 	}
 }
 

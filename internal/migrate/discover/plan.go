@@ -108,6 +108,10 @@ func (d *discovery) owner() *plan.Owner {
 			d.note("%s's pod runs as root, which box does not, so the plan names no owner", in.name)
 			return nil
 		}
+		if gid == 0 {
+			d.note("%s's pod runs with gid 0 (root), which box does not, so the plan names no owner", in.name)
+			return nil
+		}
 		users = append(users, appUser{name: in.name, uid: uid, gid: gid})
 	}
 	if len(users) == 0 {

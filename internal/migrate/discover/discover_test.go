@@ -1662,6 +1662,13 @@ func TestDiscoverOwnerNeedsEveryAppToAgree(t *testing.T) {
 			},
 			want: "runs as root",
 		},
+		{
+			name: "root's group, which box does not run as",
+			mut: func(name string, spec *appSpec) {
+				spec.env = map[string]string{"PUID": "1000", "PGID": "0"}
+			},
+			want: "runs with gid 0 (root)",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

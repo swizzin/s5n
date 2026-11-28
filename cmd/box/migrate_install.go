@@ -430,6 +430,11 @@ func installAnswers(o *migrateApplyFlags, inst *installFlags, p *plan.Plan, guid
 	}
 	// Use the source's owner when recorded; otherwise init settles it.
 	if p.Source != nil && p.Source.Owner != nil {
+		// migrate install has no --puid/--pgid, so init's refusal would name flags
+		// nobody can pass; the plan is where the 0 is.
+		if own := p.Source.Owner; own.UID == 0 || own.GID == 0 {
+			return nil, fmt.Errorf("the plan's source.owner is %d:%d, and the apps do not run as root", own.UID, own.GID)
+		}
 		answers = append(answers,
 			"--puid", strconv.Itoa(p.Source.Owner.UID),
 			"--pgid", strconv.Itoa(p.Source.Owner.GID))
