@@ -7,81 +7,81 @@
 #   docs:   its documentation
 
 qbittorrent:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://www.qbittorrent.org/"
+  github: "https://github.com/qbittorrent/qBittorrent/"
+  docs: "https://github.com/qbittorrent/qBittorrent/wiki/"
 
 sonarr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://sonarr.tv/"
+  github: "https://github.com/Sonarr/Sonarr"
+  docs: "https://wiki.servarr.com/sonarr"
 
 radarr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://radarr.video/"
+  github: "https://github.com/Radarr/Radarr"
+  docs: "https://wiki.servarr.com/en/radarr"
 
 prowlarr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://prowlarr.com/"
+  github: "https://github.com/Prowlarr/Prowlarr"
+  docs: "https://wiki.servarr.com/en/prowlarr"
 
 plex:
-  home: ""
+  home: "https://plex.tv"
   github: ""
-  docs: ""
+  docs: "https://support.plex.tv/articles/"
 
 tautulli:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://tautulli.com/"
+  github: "https://github.com/Tautulli/Tautulli"
+  docs: "https://github.com/Tautulli/Tautulli/wiki"
 
 seerr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://seerr.dev/"
+  github: "https://github.com/seerr-team/seerr"
+  docs: "https://docs.seerr.dev/"
 
 jellyfin:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://jellyfin.org/"
+  github: "https://github.com/jellyfin/jellyfin"
+  docs: "https://jellyfin.org/docs"
 
 qui:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://getqui.com/"
+  github: "https://github.com/autobrr/qui"
+  docs: "https://getqui.com/docs/intro/"
 
 autobrr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://autobrr.com/"
+  github: "https://github.com/autobrr/autobrr"
+  docs: "https://autobrr.com/introduction"
 
 pbh:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://docs.pbh-btn.com/en/"
+  github: "https://github.com/PBH-BTN/PeerBanHelper"
+  docs: "https://docs.pbh-btn.com/en/docs/intro"
 
 lidarr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://lidarr.audio/"
+  github: "https://github.com/Lidarr/Lidarr"
+  docs: "https://wiki.servarr.com/en/lidarr"
 
 bazarr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://www.bazarr.media/"
+  github: "https://github.com/morpheus65535/bazarr"
+  docs: "https://wiki.bazarr.media/"
 
 sabnzbd:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://sabnzbd.org/"
+  github: "https://github.com/sabnzbd/sabnzbd"
+  docs: "https://sabnzbd.org/wiki/"
 
 filebrowser:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://filebrowserquantum.com/en/"
+  github: "https://github.com/gtsteffaniak/filebrowser"
+  docs: https://filebrowserquantum.com/en/docs/"
 
 maintainerr:
-  home: ""
-  github: ""
-  docs: ""
+  home: "https://maintainerr.info/"
+  github: "https://github.com/maintainerr/maintainerr"
+  docs: "https://docs.maintainerr.info/"
