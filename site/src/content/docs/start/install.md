@@ -27,7 +27,7 @@ sudo box bootstrap
 2. **Installs the platform layer** a bare cluster lacks: the Gateway API, Envoy Gateway,
    MetalLB, cert-manager and the login (Authelia). It uses whatever already works, and stops
    with the reason when something would conflict.
-3. **Runs `box init`,** which asks for your domain, your data and config paths, which apps
+3. **Runs `box configure`,** which asks for your domain, your data and config paths, which apps
    you want, the login's password (leave it empty and box makes one) and where box should
    post notices, then installs them.
 

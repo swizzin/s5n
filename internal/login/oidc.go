@@ -45,7 +45,7 @@ var ErrNotInstalled = errors.New("the login is not installed")
 
 // notInstalled is the one refusal, in the one wording.
 func notInstalled() error {
-	return fmt.Errorf("%w (%s/%s is missing): run `box init` as root, which installs it and writes its rules", ErrNotInstalled, Namespace, authelia.SecretName)
+	return fmt.Errorf("%w (%s/%s is missing): run `box configure` as root, which installs it and writes its rules", ErrNotInstalled, Namespace, authelia.SecretName)
 }
 
 // readSecret reads the login's Secret: no generation, so a run that may not write

@@ -214,7 +214,7 @@ var (
 	releaseFlags = []string{"chart-version", "chart-repo"}
 
 	bootstrapHelp = helpPage{
-		summary: "Install a cluster if the host has none, install the platform, then run init.",
+		summary: "Install a cluster if the host has none, install the platform, then run configure.",
 		usage:   []string{"sudo box bootstrap [flags]"},
 		groups: []helpGroup{
 			{"Answers", answerFlags},
@@ -229,17 +229,17 @@ var (
 		docs: "/start/install/",
 	}
 
-	initHelp = helpPage{
+	configureHelp = helpPage{
 		summary: "Ask the seedbox's questions, write the grant and values file, then apply. Current answers are filled in.",
-		usage:   []string{"sudo box init [flags]"},
+		usage:   []string{"sudo box configure [flags]"},
 		groups: []helpGroup{
 			{"Answers", answerFlags},
 			{"Options", []string{"yes", "plain"}},
 			{"Advanced", join(ownerFlags, []string{"values", "grant", "kubeconfig"}, releaseFlags)},
 		},
 		examples: []helpRow{
-			{"sudo box init", "answer the questions again"},
-			{"sudo box init --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr", "change the apps"},
+			{"sudo box configure", "answer the questions again"},
+			{"sudo box configure --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr", "change the apps"},
 		},
 		docs: "/guides/configure/",
 	}
@@ -353,7 +353,7 @@ Usage:
 
 Setup:
   bootstrap   install a cluster if the host has none, then set up the seedbox
-  init        answer the setup questions again, then apply
+  configure   answer the setup questions again, then apply
 
 Day to day:
   apply       apply the changes in your values file

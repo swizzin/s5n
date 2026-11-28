@@ -188,7 +188,7 @@ func TestDataRenameDoesNotMoveThroughASwappedLibraryDirectory(t *testing.T) {
 	}
 }
 
-// A config root that is a link is not the root box init made: the run refuses it by
+// A config root that is a link is not the root box configure made: the run refuses it by
 // name before it writes anything, however ordinary everything below it looks.
 func TestRunRefusesAConfigRootThatIsALink(t *testing.T) {
 	f := newFixture(t)

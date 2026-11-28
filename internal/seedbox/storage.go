@@ -33,7 +33,7 @@ func ClaimName(namespace, kind string) string {
 func (s *Seedbox) Login() (string, error) {
 	name, _ := s.Grant.data["login"].(string)
 	if strings.TrimSpace(name) == "" {
-		return "", fmt.Errorf("%s: login is missing; it is the account root's login admits, and an app host cannot be served without its rule: run `box init` as root", s.Grant.Path)
+		return "", fmt.Errorf("%s: login is missing; it is the account root's login admits, and an app host cannot be served without its rule: run `box configure` as root", s.Grant.Path)
 	}
 	return name, nil
 }

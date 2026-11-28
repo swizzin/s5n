@@ -87,7 +87,7 @@ type HostPlan struct {
 	// what this run will write. Forced alone misses a DNS-chosen issuer.
 	Issuers map[string]string
 	Hosts   []string
-	// All is every name this run decided; `box init` sets it so a host that
+	// All is every name this run decided; `box configure` sets it so a host that
 	// answers can still be re-issued. Hosts stays the names nothing answers on.
 	All []string
 	// Served is every name this run serves, always: what a removal of names a
@@ -125,7 +125,7 @@ type Hosts interface {
 }
 
 // StaleHosts is the optional half for a step that owns the whole box: hosts
-// whose Certificate is not the one this run would issue. `box init` asks.
+// whose Certificate is not the one this run would issue. `box configure` asks.
 type StaleHosts interface {
 	Stale(ctx context.Context, plan HostPlan) ([]string, error)
 }
@@ -187,7 +187,7 @@ type AnchorPlan struct {
 // Anchor is root's host-CA step: the ConfigMap carrying the self-signed root
 // an OIDC app trusts (docs/box.md, "Certificates"). It follows the host's
 // Certificate, not DNS: moving early takes the login away from apps in between.
-// Plan is the read; Ensure writes before the release moves. Only `box init`
+// Plan is the read; Ensure writes before the release moves. Only `box configure`
 // holds one.
 type Anchor interface {
 	Plan(ctx context.Context, plan AnchorPlan) (string, error)
@@ -327,14 +327,14 @@ type Options struct {
 	// HostIssuers is init's per-host issuer, so a host just moved reaches the
 	// step even with tls.issuer empty. Nil decides from tls.issuer or DNS.
 	HostIssuers map[string]string
-	// HostsAll hands the step every host, not just missing ones: `box init` sets
+	// HostsAll hands the step every host, not just missing ones: `box configure` sets
 	// it so a serving host's Certificate can be re-issued or moved.
 	HostsAll bool
 	// Hosts is root's work outside the release: per-host TLS and, if it also
 	// implements Login, the login. Both run after the confirm and before the
 	// release: Helm's wait would hang on an app dialing a host not served yet.
 	Hosts Hosts
-	// Anchor is root's host-CA step, set only by `box init`, which writes the
+	// Anchor is root's host-CA step, set only by `box configure`, which writes the
 	// Certificate it follows. A user's apply must not read cert-manager's
 	// namespace, let alone write this ConfigMap.
 	Anchor Anchor
@@ -1064,7 +1064,7 @@ func refuseUnregisteredClient(ctx context.Context, login Login, chart Chart, val
 		// Every client is registered: a re-enabled app keeps its Secret.
 		return nil
 	}
-	return fmt.Errorf("%s signs in through the login and has no client yet, and only root can register one: run `box init` as root for this seedbox, then apply again", strings.Join(missing, ", "))
+	return fmt.Errorf("%s signs in through the login and has no client yet, and only root can register one: run `box configure` as root for this seedbox, then apply again", strings.Join(missing, ", "))
 }
 
 // oidcGatewayIP is the grant's record, injected only when the chart declares

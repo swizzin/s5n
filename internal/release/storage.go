@@ -259,13 +259,13 @@ func (s *KubeStorage) Delete(ctx context.Context, obj StorageObject) error {
 }
 
 // checkHostPaths refuses missing host directories: box does not create them
-// (`box init` does), and an empty volume under a path meant to be filled is
+// (`box configure` does), and an empty volume under a path meant to be filled is
 // worse. Skipped under --paths-in-node.
 func checkHostPaths(vols []seedbox.Volume) error {
 	for _, v := range vols {
 		info, err := os.Stat(v.Path)
 		if err != nil {
-			return fmt.Errorf("storage.%s.path %s: %w; run `box init` to create the host directories, then apply again", v.Kind, v.Path, err)
+			return fmt.Errorf("storage.%s.path %s: %w; run `box configure` to create the host directories, then apply again", v.Kind, v.Path, err)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("storage.%s.path %s is not a directory", v.Kind, v.Path)

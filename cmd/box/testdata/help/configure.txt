@@ -2,7 +2,7 @@ Ask the seedbox's questions, write the grant and values file, then apply.
 Current answers are filled in.
 
 Usage:
-  sudo box init [flags]
+  sudo box configure [flags]
 
 Answers:
   --domain <name>
@@ -51,9 +51,9 @@ Advanced:
 
 Examples:
   # answer the questions again
-  sudo box init
+  sudo box configure
 
   # change the apps
-  sudo box init --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr
+  sudo box configure --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr
 
 Docs: https://s5n.swizzin.ltd/guides/configure/

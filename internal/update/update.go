@@ -351,7 +351,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	if !installed.Exists {
-		return res, fmt.Errorf("no %s release is deployed in %s: `box init` installs one, and `box apply` re-applies the one that is there",
+		return res, fmt.Errorf("no %s release is deployed in %s: `box configure` installs one, and `box apply` re-applies the one that is there",
 			release.ReleaseName, namespace)
 	}
 	res.Installed = installed.ChartVersion

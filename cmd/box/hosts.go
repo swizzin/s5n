@@ -73,7 +73,7 @@ func (a applyHosts) Missing(ctx context.Context, plan release.HostPlan) ([]strin
 }
 
 // Stale is Missing's other half: answering hosts whose Certificate is not the
-// one this run would issue. Only `box init` asks; a bare apply leaves them.
+// one this run would issue. Only `box configure` asks; a bare apply leaves them.
 func (a applyHosts) Stale(ctx context.Context, plan release.HostPlan) ([]string, error) {
 	if len(plan.Hosts) == 0 {
 		return nil, nil

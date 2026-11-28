@@ -63,7 +63,7 @@ type Seedbox struct {
 	Values *Doc
 }
 
-// New returns a seedbox whose files may not exist yet: `box init` writes a grant
+// New returns a seedbox whose files may not exist yet: `box configure` writes a grant
 // that was never there, and a file already on disk is read with Load.
 func New(grantPath, valuesPath string) *Seedbox {
 	return &Seedbox{Grant: newDoc(grantPath), Values: newDoc(valuesPath)}
@@ -104,7 +104,7 @@ func loadDoc(path string, required bool) (*Doc, error) {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if required {
-				return nil, fmt.Errorf("seedbox grant %s does not exist: root creates it with `box init` (or `box adduser` for someone else)", path)
+				return nil, fmt.Errorf("seedbox grant %s does not exist: root creates it with `box configure` (or `box adduser` for someone else)", path)
 			}
 			return &Doc{Path: path, data: map[string]any{}, mode: 0o600}, nil
 		}

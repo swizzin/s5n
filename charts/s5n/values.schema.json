@@ -151,7 +151,7 @@
     "tls": {
       "type": "object",
       "additionalProperties": false,
-      "description": "TLS issuer for this seedbox. The chart renders nothing from it; box init reads it, and an empty value lets init decide from the domain.",
+      "description": "TLS issuer for this seedbox. The chart renders nothing from it; box configure reads it, and an empty value lets configure decide from the domain.",
       "properties": {
         "issuer": {
           "type": "string",
@@ -238,7 +238,7 @@
         },
         "plexClaimToken": {
           "type": "string",
-          "description": "The claim token from plex.tv/claim, mounted as the Secret's plex-claim-token key. It expires minutes after issue, so box init asks it last and passes it to one apply instead of writing it to a file. Plex only uses it while the server is unclaimed."
+          "description": "The claim token from plex.tv/claim, mounted as the Secret's plex-claim-token key. It expires minutes after issue, so box configure asks it last and passes it to one apply instead of writing it to a file. Plex only uses it while the server is unclaimed."
         }
       }
     },

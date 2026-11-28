@@ -1,5 +1,5 @@
 // Command authelia-users writes the users database box writes: one argon2id digest per
-// login, the same file `box init` puts on the login's claim.
+// login, the same file `box configure` puts on the login's claim.
 //
 // It exists for the kind e2e: box writes that file on the host, and the e2e's host path is
 // inside the test node, so --paths-in-node makes box skip the write. Writing it through

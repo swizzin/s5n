@@ -891,7 +891,7 @@ func TestEnsureRulesRendersWhatInitRenders(t *testing.T) {
 	}
 	fromApply := configOf(t, apply.cluster.applied)
 	if fromApply != fromInit {
-		t.Fatalf("apply wrote a different configuration from init:\n--- init ---\n%s\n--- apply ---\n%s", fromInit, fromApply)
+		t.Fatalf("apply wrote a different configuration from configure:\n--- configure ---\n%s\n--- apply ---\n%s", fromInit, fromApply)
 	}
 }
 
@@ -974,7 +974,7 @@ func TestARunThatSwitchedAppsOnWritesTheirRules(t *testing.T) {
 		t.Fatalf("Apply (the same app set): %v", err)
 	}
 	if fromInit := configOf(t, init.cluster.applied); after != fromInit {
-		t.Fatalf("the rewrite differs from init's for the same app set:\n--- after the rewrite ---\n%s\n--- init ---\n%s", after, fromInit)
+		t.Fatalf("the rewrite differs from configure's for the same app set:\n--- after the rewrite ---\n%s\n--- configure ---\n%s", after, fromInit)
 	}
 }
 
@@ -986,7 +986,7 @@ func TestEnsureRulesWithoutALoginNamesInit(t *testing.T) {
 	if err == nil {
 		t.Fatal("a rule was written into a box with no login")
 	}
-	if !strings.Contains(err.Error(), "box init") {
+	if !strings.Contains(err.Error(), "box configure") {
 		t.Fatalf("error = %v, want the command that installs the login", err)
 	}
 	if len(f.cluster.applied) != 0 {
@@ -1129,7 +1129,7 @@ func TestEnsureRulesCarriesTheMark(t *testing.T) {
 
 // ---- the login's own step ---------------------------------------------------
 
-// initRules is what `box init` installed the login with in these tests.
+// initRules is what `box configure` installed the login with in these tests.
 func initRules(opts Options) RulesOptions {
 	return RulesOptions{
 		Host:     opts.Host,
@@ -1246,7 +1246,7 @@ func TestReconcileWithoutALoginNamesInit(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.decision.Reconcile(context.Background(), ruleOptions()); err == nil {
 		t.Fatal("a login page was written into a box with no login")
-	} else if !strings.Contains(err.Error(), "box init") {
+	} else if !strings.Contains(err.Error(), "box configure") {
 		t.Fatalf("error = %v, want the command that installs the login", err)
 	}
 	if len(f.cluster.applied) != 0 {

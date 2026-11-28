@@ -52,5 +52,5 @@ func portRangeHint(err error) error {
 	if strings.Contains(msg, "service-node-port-range") {
 		return err
 	}
-	return errors.New(msg + "\nbox picks the torrent port from the default NodePort range (30000-32767). This cluster's range is narrower or moved: widen it with the apiserver's --service-node-port-range (k0s: spec.api.extraArgs in /etc/k0s/k0s.yaml), then run `box init` again")
+	return errors.New(msg + "\nbox picks the torrent port from the default NodePort range (30000-32767). This cluster's range is narrower or moved: widen it with the apiserver's --service-node-port-range (k0s: spec.api.extraArgs in /etc/k0s/k0s.yaml), then run `box configure` again")
 }

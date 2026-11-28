@@ -109,7 +109,7 @@ func TestAppHostAnsweringElsewhereStopsInit(t *testing.T) {
 		t.Fatal("init accepted an app host that answers somewhere else")
 	}
 	want := "app hosts: gamma.box.example.com resolves to 198.51.100.9, but box.example.com resolves to 203.0.113.7; " +
-		"point gamma.box.example.com at the same addresses (a wildcard *.box.example.com, or gamma.box.example.com), then run box init again"
+		"point gamma.box.example.com at the same addresses (a wildcard *.box.example.com, or gamma.box.example.com), then run box configure again"
 	if err.Error() != want {
 		t.Fatalf("error = %q\nwant    %q", err, want)
 	}
@@ -133,7 +133,7 @@ func TestAppHostMissingWhileTheDomainAnswersStopsInit(t *testing.T) {
 		t.Fatal("init accepted an app host with no answer while the domain answers")
 	}
 	want := "app hosts: box.example.com resolves, but gamma.box.example.com does not; " +
-		"add a DNS record for gamma.box.example.com (a wildcard *.box.example.com, or gamma.box.example.com), then run box init again"
+		"add a DNS record for gamma.box.example.com (a wildcard *.box.example.com, or gamma.box.example.com), then run box configure again"
 	if err.Error() != want {
 		t.Fatalf("error = %q\nwant    %q", err, want)
 	}

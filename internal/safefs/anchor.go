@@ -59,7 +59,7 @@ func OpenAnchor(dir string) (*Anchor, error) {
 }
 
 // OpenOwned opens dir as an Anchor for a tree the seedbox's user owns, and refuses
-// one that is not a directory owned by uid or by root, which is what box init leaves
+// one that is not a directory owned by uid or by root, which is what box configure leaves
 // the config root and the data root as. os.OpenRoot follows the parent path, so a
 // parent swapped for a link can still only lead to a directory that user owns.
 func OpenOwned(dir string, uid int) (*Anchor, error) {

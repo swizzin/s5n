@@ -215,7 +215,7 @@ otherwise) and it must not be 5000.
      sudo ./box bootstrap --chart-repo "${CHART_REPO}" --chart-version "${CHART_VERSION}"
 
      # a migration onto this clean host: apply is the installer here (it runs
-     # bootstrap and init itself), so there is no separate bootstrap. Copy the
+     # bootstrap and configure itself), so there is no separate bootstrap. Copy the
      # snapshot over with the other files; it is root-only, keep it 0600.
      sudo ./box migrate apply <snapshot> --chart-repo "${CHART_REPO}" --chart-version "${CHART_VERSION}"
 

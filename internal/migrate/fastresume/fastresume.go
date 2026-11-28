@@ -25,7 +25,7 @@ import (
 // resumeExt is qBittorrent's resume suffix (bencoderesumedatastorage.cpp:483).
 const resumeExt = ".fastresume"
 
-// dirPerm is what a directory this package creates gets, the mode `box init` gives
+// dirPerm is what a directory this package creates gets, the mode `box configure` gives
 // the config root; handing the tree to puid:pgid is the caller's job.
 const dirPerm fs.FileMode = 0o775
 

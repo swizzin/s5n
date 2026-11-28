@@ -180,7 +180,7 @@ func TestDocMapIsACopy(t *testing.T) {
 	}
 }
 
-// LoadValues is for the one caller with a values file and no grant yet: box init
+// LoadValues is for the one caller with a values file and no grant yet: box configure
 // on a host root has decided nothing about.
 func TestLoadValues(t *testing.T) {
 	doc, err := LoadValues(fixture(t, "values.yaml"))

@@ -346,7 +346,7 @@ func TestNoDNSFollowUpNamesTheRecordsAndTheCommand(t *testing.T) {
 	if got, want := strings.Join(row.Facts, " · "), "add a DNS record for box.example.test, plex.box.example.test"; got != want {
 		t.Fatalf("the row says %q, want %q", got, want)
 	}
-	if got, want := row.Command, "box init"; got != want {
+	if got, want := row.Command, "box configure"; got != want {
 		t.Fatalf("the row's command = %q, want %q", got, want)
 	}
 	if _, ok := noDNSFollowUp([]setup.Host{{Host: "box.example.test", Issuer: setup.IssuerLetsEncrypt}}); ok {

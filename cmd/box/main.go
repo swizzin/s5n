@@ -96,8 +96,9 @@ func main() {
 	switch os.Args[1] {
 	case "bootstrap":
 		runBootstrap(ctx, args)
-	case "init":
-		runInit(ctx, args)
+	// init is configure's first name, kept so a script that calls it still runs.
+	case configureCmd, "init":
+		runConfigure(ctx, args)
 	case "apply":
 		runApply(ctx, args)
 	case "update":
@@ -710,20 +711,20 @@ func runApply(ctx context.Context, args []string) {
 	showJellyfinPassword(out, res)
 }
 
-func runInit(ctx context.Context, args []string) {
-	// init's dev switches are e2e-only and stripped before parsing.
+func runConfigure(ctx context.Context, args []string) {
+	// configure's dev switches are e2e-only and stripped before parsing.
 	dev, args, err := takeInitDevFlags(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
-	usageFor(fs, initHelp)
+	fs := flag.NewFlagSet(configureCmd, flag.ExitOnError)
+	usageFor(fs, configureHelp)
 	initFlags := addInitFlags(fs)
 	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	yes := fs.Bool("yes", false, "ask nothing: answers come from flags and the values file")
 	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
-	if err := parseNoArgs(fs, "init", args); err != nil {
+	if err := parseNoArgs(fs, configureCmd, args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
@@ -979,7 +980,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	// A name with no DNS record leaves the records to add and the command that
 	// moves the certificates, in the run's final block.
 	if row, ok := noDNSFollowUp(res.Hosts); ok {
-		if warning, ok := setup.NoDNSWarning(res.Hosts, "init"); ok {
+		if warning, ok := setup.NoDNSWarning(res.Hosts, configureCmd); ok {
 			out.Detail(warning)
 		}
 		o.followUps = append(o.followUps, row)
@@ -1013,7 +1014,7 @@ func noDNSFollowUp(hosts []setup.Host) (say.Row, bool) {
 		Mark:    say.MarkNeeds,
 		Name:    "certificates",
 		Facts:   []string{"add a DNS record for " + strings.Join(names, ", ")},
-		Command: "box init",
+		Command: "box " + configureCmd,
 	}, true
 }
 

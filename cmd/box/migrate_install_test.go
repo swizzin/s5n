@@ -192,29 +192,29 @@ func TestMigrationInitTellsInitTheAppsAreComing(t *testing.T) {
 		t.Fatalf("migrationInit: %v", err)
 	}
 	if !flags.adopting {
-		t.Error("the migrating init was not told the apps are coming, so it would say nothing runs yet")
+		t.Error("the migrating configure was not told the apps are coming, so it would say nothing runs yet")
 	}
 	if *flags.apps != "none" {
 		t.Errorf("apps = %q, want none: the migration switches on what it moved", *flags.apps)
 	}
 	if *flags.domain != "box.example.com" || *flags.configPath != "/srv/config" {
-		t.Errorf("the plan's answers did not reach init: domain %q, config %q", *flags.domain, *flags.configPath)
+		t.Errorf("the plan's answers did not reach configure: domain %q, config %q", *flags.domain, *flags.configPath)
 	}
 	if flags.charts != charts {
-		t.Error("the migrating init would pull its own chart, and this run already loaded one")
+		t.Error("the migrating configure would pull its own chart, and this run already loaded one")
 	}
-	// A bare init is not adopting into anything: `box init` with every app off
+	// A bare init is not adopting into anything: `box configure` with every app off
 	// keeps its line.
 	var bare initFlags
 	if bare.adopting {
-		t.Error("a bare init would say nothing about an empty box")
+		t.Error("a bare configure would say nothing about an empty box")
 	}
 	// An answer init's own flags cannot read is still the installer's refusal,
 	// and it names what it was trying to do.
 	if _, err := migrationInit(inst, charts, []string{"--no-such-flag"}, nil, 0); err == nil {
-		t.Fatal("an answer init has no flag for was accepted")
-	} else if !strings.Contains(err.Error(), "init's flags") {
-		t.Errorf("the refusal = %v, want it to say the plan does not read as init's flags", err)
+		t.Fatal("an answer configure has no flag for was accepted")
+	} else if !strings.Contains(err.Error(), "configure's flags") {
+		t.Errorf("the refusal = %v, want it to say the plan does not read as configure's flags", err)
 	}
 }
 
@@ -281,7 +281,7 @@ func TestInstallAnswersAskOnlyWhatTheRunLacks(t *testing.T) {
 	*inst.configPath = "/srv/config"
 	got, err := installAnswers(o, inst, planWithData(), true)
 	if err != nil {
-		t.Fatalf("a guided run with two answers left for init was refused: %v", err)
+		t.Fatalf("a guided run with two answers left for configure was refused: %v", err)
 	}
 	joined := strings.Join(got, " ")
 	for _, want := range []string{"--login someone", "--password-file /run/password", "--config-path /srv/config"} {
@@ -290,7 +290,7 @@ func TestInstallAnswersAskOnlyWhatTheRunLacks(t *testing.T) {
 		}
 	}
 	if strings.Contains(joined, "--domain") {
-		t.Errorf("the answers carry a --domain this run was not given, so init would not ask for it: %v", got)
+		t.Errorf("the answers carry a --domain this run was not given, so configure would not ask for it: %v", got)
 	}
 }
 
@@ -319,7 +319,7 @@ func TestInstallTargetNamesTheBoxTheFlagsDecide(t *testing.T) {
 	}
 	*inst.login = ""
 	if got := installTarget(inst); got != "" {
-		t.Errorf("with no login, the target is %q, and init has not chosen a namespace", got)
+		t.Errorf("with no login, the target is %q, and configure has not chosen a namespace", got)
 	}
 	if got := confirmTarget(installTarget(inst)); got != "this box" {
 		t.Errorf("the question with no namespace reads %q, want it to name the box it is about", got)

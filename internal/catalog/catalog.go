@@ -1,5 +1,5 @@
 // Package catalog reads the chart's catalog manifest: what a seedbox can run, and
-// the setup questions `box init` asks for each app. It ships inside the chart, so
+// the setup questions `box configure` asks for each app. It ships inside the chart, so
 // adding an app is a chart change and box names no app of its own.
 //
 // The file is untrusted input to a process that may run as root, and a wrong entry
@@ -57,7 +57,7 @@ const (
 type Question struct {
 	// Key is the chart values path the answer is written to.
 	Key string `yaml:"key"`
-	// Prompt is the line box init shows.
+	// Prompt is the line box configure shows.
 	Prompt string `yaml:"prompt"`
 	// Help is one optional line under the prompt.
 	Help string `yaml:"help,omitempty"`
@@ -262,13 +262,13 @@ func (e *Error) Error() string {
 }
 
 // Load reads and validates the catalog manifest in a chart directory, with the
-// values.yaml and values.schema.json it shipped with. `box init` reads a chart
+// values.yaml and values.schema.json it shipped with. `box configure` reads a chart
 // release instead and calls Parse with exactly those three files.
 func Load(dir string) (*Catalog, error) {
 	raw, err := readCapped(filepath.Join(dir, FileName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("chart %s: no %s; box init builds its questions from it", dir, FileName)
+			return nil, fmt.Errorf("chart %s: no %s; box configure builds its questions from it", dir, FileName)
 		}
 		return nil, fmt.Errorf("chart %s: %w", dir, err)
 	}
@@ -463,7 +463,7 @@ func (c *Catalog) SelfAuthenticating() []string {
 func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *schema) []string {
 	var problems []string
 	if app.Description == "" {
-		problems = append(problems, fmt.Sprintf("apps.%s.description: is empty; init shows it when it asks which apps the box has", app.Name))
+		problems = append(problems, fmt.Sprintf("apps.%s.description: is empty; configure shows it when it asks which apps the box has", app.Name))
 	} else if strings.ContainsAny(app.Description, "\n\r") {
 		problems = append(problems, fmt.Sprintf("apps.%s.description: must be one line", app.Name))
 	}

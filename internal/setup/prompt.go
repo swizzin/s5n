@@ -10,7 +10,7 @@ import (
 // gesture. Nothing has been written, and box prints "oh heck, nvm", not an error.
 var ErrCancelled = errors.New("cancelled")
 
-// Prompter is `box init`'s whole UI and the seam a terminal UI replaces without
+// Prompter is `box configure`'s whole UI and the seam a terminal UI replaces without
 // touching the flow: the order, defaults, validation and writes all live above it,
 // so a TUI only renders. LinePrompt is the reference; another implementation must
 // keep the same contract, returning ErrCancelled for its cancel gesture and never

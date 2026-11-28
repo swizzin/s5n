@@ -5,7 +5,7 @@ Usage:
 
 Setup:
   bootstrap   install a cluster if the host has none, then set up the seedbox
-  init        answer the setup questions again, then apply
+  configure   answer the setup questions again, then apply
 
 Day to day:
   apply       apply the changes in your values file

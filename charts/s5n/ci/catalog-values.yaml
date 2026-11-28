@@ -12,7 +12,7 @@ auth:
 # user is named after it.
 login: example
 
-# The person's Jellyfin password. box init makes one and shows it once; a plain
+# The person's Jellyfin password. box configure makes one and shows it once; a plain
 # helm install names its own, which is the only way the account is usable.
 storage:
   data:

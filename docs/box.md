@@ -40,7 +40,7 @@ Each section marks its status:
   a timeout; one that answers neither is given a second, and the answer is dark.
   Painting the terminal's own background is a separate opt-in, restored on every exit
   box can catch; `kill -9` or a dropped connection leaves it behind.
-  Choosing another library later means rewriting one adapter, not init.
+  Choosing another library later means rewriting one adapter, not the configure flow.
 - **The whole run is box (decided).** Progress outside a dialog is not raw text either:
   cluster detection, the platform plan, installs and waits, file writes and the apply all
   go through one reporter (`internal/say`), so a bootstrap reads as one product. The
@@ -117,7 +117,7 @@ across filesystems, and hardlinks don't cross them.
   plain `helm install` the operator brings the claims, from any storage they like.
 - **box creates them.** From the paths in the grant, box writes a static PersistentVolume
   (reclaim `Retain`, bound to exactly one claim) and its claim, before the release:
-  for root at `init`, for each user at `adduser`. A host path never appears in a pod
+  for root at `configure`, for each user at `adduser`. A host path never appears in a pod
   spec, so Pod Security `restricted` still admits every pod.
 - **The namespace comes first, when it is missing.** box creates it with Pod Security
   `restricted` -- the labels root's `adduser` sets -- and only before the first volume:
@@ -132,7 +132,7 @@ across filesystems, and hardlinks don't cross them.
   box enforces no quota.
 - **The data outlives the release.** The claims aren't release objects, so
   `helm uninstall` can't delete them; only box's `--purge` does.
-- **`init` creates the paths.** Guided init reports back what it found: device, mount
+- **`configure` creates the paths.** Guided configure reports back what it found: device, mount
   point, free space and owner. Unattended runs the same check at the start, with fewer
   guardrails.
 
@@ -144,13 +144,13 @@ the host. A user who owns a directory above their data path can swap the data di
 for a link to someone else's, and their next pod start mounts it.
 
 - **Every directory above a grant path is root-owned and writable only by root.** box
-  checks this at `init`, `adduser` and `apply` and stops, naming the directory, when it
+  checks this at `configure`, `adduser` and `apply` and stops, naming the directory, when it
   doesn't hold. The leaf itself (`data/`, `config/`) belongs to the seedbox's puid:pgid.
   Root's own seedbox is exempt, since its user can already become root, which keeps
   existing installs with data under `/home/<user>` adoptable.
 - **The default is `/srv/s5n/<user>/{data,config}`,** with `/srv/s5n/<user>` owned by
   `root:<user>` and mode 0750, so other users can't list it. It is only the default:
-  root can give any paths at `init` or `adduser` (a pool, a union filesystem, a dataset
+  root can give any paths at `configure` or `adduser` (a pool, a union filesystem, a dataset
   per user, config on a separate disk) as long as the rule above holds. Hardlinks only
   matter inside `data`, so data and config may sit on different filesystems.
 - **A user's puid is their OS uid.** What they see over SSH is what the apps wrote, owned
@@ -159,7 +159,7 @@ for a link to someone else's, and their next pod start mounts it.
   user's kubeconfig. `adduser` puts `~/data` and `~/config` symlinks in it, so a login
   lands next to the files. box never reads through those links, and a user who breaks
   them breaks nothing but the shortcut.
-- **box never follows a symlink when it walks a seedbox's files on the host** (init's
+- **box never follows a symlink when it walks a seedbox's files on the host** (configure's
   report of what a path holds, status, backup), so a link a user plants can't turn a
   root-run walk into a read of someone else's data.
 
@@ -205,7 +205,7 @@ the user's own (see Logins). Pod Security `restricted` still does the
 rest. This raises the chart's `kubeVersion` floor to 1.30, where the API is GA.
 
 **Root assigns the torrent port (decided).** It's a port on the node that every seedbox
-shares, so it lives in the grant with the Service type. `box init` settles it once: a port
+shares, so it lives in the grant with the Service type. `box configure` settles it once: a port
 the grant already holds is kept, and so is the one an installed seedbox's peers Service is
 already on; otherwise box picks one at random from the lower band of the NodePort range
 (30000-30085 for the default range), skipping every nodePort a Service in the cluster
@@ -216,12 +216,12 @@ fails. A band with no free port refuses before any write. A migrate install deci
 too, though it installs with every app off (the plan's qBittorrent is switched on
 afterwards): the source's own peer port is kept when it lies in this cluster's NodePort
 range and no Service holds it, because trackers and any forward the operator set already
-point at it, and one is picked for the band otherwise. The line init prints says which.
+point at it, and one is picked for the band otherwise. The line configure prints says which.
 The chart ships no default: a fixed number is the collision this decision exists for, so a
 helm install must set the key. A box installed while the chart did default it has no port
 in either file; `box apply` and `box update` keep the number its release already renders
 (31111, the chart's old default) and never pick a new one. A first install with no port
-in its grant is refused and names `box init`, which picks one.
+in its grant is refused and names `box configure`, which picks one.
 
 ## Logins (decided, mechanism proposed)
 
@@ -246,15 +246,15 @@ with `External`. The apps that call it (the Arrs, qui, autobrr, PeerBanHelper, t
 wiring Job) connect with an empty username and password, so no app's database holds
 a copy of a qBittorrent credential. The init container still seals a generated
 password into `qBittorrent.conf`, so qBittorrent never mints a temporary one and
-prints it to its log, but nothing is given it. `box init` no longer asks for a
+prints it to its log, but nothing is given it. `box configure` no longer asks for a
 qBittorrent login name; `apps.qbittorrent.webuiUsername` keeps its `admin` default only
 so that existing values still validate.
 
 **Who the login is (proposed).** The web login and the account that owns the files are
-different things, so `init` offers one and shows the other. The default is the name of
+different things, so `configure` offers one and shows the other. The default is the name of
 the OS account behind puid, read from the host's own account database, and only then
 the account of whoever ran the command; the answer is editable, and box couples
-nothing else to it. Guided `init` prints both in its record, `files  core  (uid 1000,
+nothing else to it. Guided `configure` prints both in its record, `files  core  (uid 1000,
 gid 1000)` and `login name  liara  (web login)`, so a box where the two differ says
 so instead of looking like a box where they agree. Neither account is created by box.
 
@@ -263,7 +263,7 @@ would be a second auth system with its own reset path, tests and docs, so box do
 build one. That is why Envoy Gateway is the only Gateway implementation box supports.
 
 **The password is never stored where it can be read back (decided).** The provider keeps
-a hash and nothing else does. A forgotten password is reset, not recovered. `init` (and
+a hash and nothing else does. A forgotten password is reset, not recovered. `configure` (and
 `adduser`) asks for one; an empty answer means box generates a random one and shows it
 once, at the end of the run, the way swizzin always has. Credentials
 between apps (API keys, the qui and autobrr accounts the wiring Job signs in with) are
@@ -271,7 +271,7 @@ generated, kept in the release Secret, and never the person's password.
 
 **Plex and Seerr sign in through Plex (decided).** Players talk to Plex
 directly, and Seerr's users are the Plex server's friends, so these two stay outside
-the provider. Skipping the Plex claim at `init` stays allowed, with a warning that
+the provider. Skipping the Plex claim at `configure` stays allowed, with a warning that
 until the server is claimed, whoever signs in to Seerr first becomes its owner. A
 migrated server that is already claimed needs no warning. Seerr's first admin is that
 one interactive sign-in and nothing in a release can create it, so the wiring Job's
@@ -326,7 +326,7 @@ failed step.
 That same host has to be told whose forwarded address to trust (`KnownProxies`): with
 the list empty Jellyfin ignores `X-Forwarded-For` and every request through the
 Gateway counts as local, and a local caller reaches the endpoints Jellyfin answers
-without a credential. `init` reads the cluster's pod network from its Nodes'
+without a credential. `configure` reads the cluster's pod network from its Nodes'
 `podCIDR`s and records it in the grant, and the chart writes it into `network.xml`
 before every app start -- the app builds its forwarded-header handling once, at
 startup, so a value written through the API afterwards would not take -- so the range
@@ -390,19 +390,19 @@ and it refuses to start when the provider will not answer, so its Ready is that 
 well; qui and autobrr only discover the provider when a page or a request asks, so for
 them only a sign-in does. Each seedbox has its own client per
 app, `<namespace>-<app>`, and its own authorization policy that admits only that seedbox's
-user. root's `init` writes the client secret once into a Secret in the seedbox's
+user. root's `configure` writes the client secret once into a Secret in the seedbox's
 namespace and only its digest into the login, and so does root's `apply` when it enables
 an OIDC app whose client doesn't exist yet: the plan counts a missing client as login
 work. A user's `apply` can't write the login, so when the release would mount a client
-Secret that isn't there it stops before the confirm and names `box init` as root. The
+Secret that isn't there it stops before the confirm and names `box configure` as root. The
 login serves OIDC exactly when its configuration names a client: the same render decides
 the provider block and the Deployment's mount of the signing material, because Authelia
 exits on a provider with no clients. The provider's signing key is generated
 once and kept beside the login's other key, outside its ConfigMap. The app reaches the
 issuer from its own pod over the box's own HTTPS name: the chart aliases that name to the
-Gateway's proxy Service (an address root's `init` records in the grant whenever the
+Gateway's proxy Service (an address root's `configure` records in the grant whenever the
 chart's schema declares the key -- not only when an app that uses it is on, because a
-migrate install answers `init` with the plan's apps off and switches them on afterwards),
+migrate install answers `configure` with the plan's apps off and switches them on afterwards),
 opens egress to the proxy alone, and trusts the box's root where the certificate is
 self-signed. Only the
 Gateway's proxy may reach the login's pod at all. A plain `helm install`, or a grant from
@@ -526,9 +526,9 @@ Status per command: **D** decided, **P** proposed.
 
 | command | who | does | |
 |---|---|---|---|
-| `box bootstrap` | root | prepares the host: finds or installs the cluster, the platform layer, directories; then runs `init` for root | D |
-| `box init` | root, user | sets up a seedbox: domain, paths, apps, existing data, Plex claim | D |
-| `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `init` as that user | D |
+| `box bootstrap` | root | prepares the host: finds or installs the cluster, the platform layer, directories; then runs `configure` for root | D |
+| `box configure` | root, user | sets up a seedbox: domain, paths, apps, existing data, Plex claim | D |
+| `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D |
 | `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D |
 | `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P |
 | `box install <app>` | root | adds an app to a seedbox; an Arr can take a second instance | D |
@@ -545,9 +545,9 @@ Status per command: **D** decided, **P** proposed.
 
 `--user <name>` lets root run any user command against that user's seedbox.
 
-### bootstrap and init (decided)
+### bootstrap and configure (decided)
 
-They are different jobs. `bootstrap` sets up the machine once. `init` sets up one
+They are different jobs. `bootstrap` sets up the machine once. `configure` sets up one
 seedbox: once for root, once per user through `adduser`. Every step of both is safe to
 re-run. The cluster decision is in `PLAN.md`.
 
@@ -580,7 +580,7 @@ cannot reach is never written down as one box manages. Any failure after the bin
 place says exactly what is left on the host and the command that removes it
 (`k0s stop; k0s reset`), then stops. box never runs that reset itself: it would also
 destroy a k0s installation box did not make. With the cluster up, bootstrap goes on to the
-platform layer and `init` exactly as it does on a host that already had one.
+platform layer and `configure` exactly as it does on a host that already had one.
 
 **The node's address is box's choice (decided).** kube-router's automatic MTU is the
 MTU of the interface that holds the node's primary address, not the smallest on the
@@ -737,30 +737,30 @@ channel, this can widen to every implementation that supports it, still with one
 mechanism. The NetworkPolicy lets in traffic from wherever the Envoy proxy runs, not from
 a namespace box assumes.
 
-What `init` does (decided):
+What `configure` does (decided):
 
 - **It asks, then writes the two files.** Domain, data and config paths, which apps,
   and each chosen app's setup questions from the catalog manifest. Answers are spliced
-  into the grant and values files key by key, then `init` hands over to `apply`, whose
+  into the grant and values files key by key, then `configure` hands over to `apply`, whose
   diff and confirm are the review. There is no separate "here is your file" step.
-- **Re-running it edits.** On a seedbox that already has its files, `init` asks the
+- **Re-running it edits.** On a seedbox that already has its files, `configure` asks the
   same questions with the current answers filled in and splices only the keys that
   changed. Hand edits elsewhere in either file survive.
-- **Paths.** For each path `init` reports the device, mount point, filesystem, free
+- **Paths.** For each path `configure` reports the device, mount point, filesystem, free
   space and owner. A path that doesn't exist yet is the case to be careful with: a disk
   that didn't mount leaves an empty directory on `/`, and a seedbox would fill it.
-  Guided `init` asks before it creates a missing path and says which filesystem it
-  would land on. Unattended `init` refuses a missing path. The directories s5n needs
+  Guided `configure` asks before it creates a missing path and says which filesystem it
+  would land on. Unattended `configure` refuses a missing path. The directories s5n needs
   beneath an existing path are created without asking, owned by the seedbox's
   puid:pgid.
 - **Existing data is used as it is.** A path that already holds downloads or configs
   is reported ("2.1 TiB in 3 directories") and used without changes. Adopting a
   previous install properly (rewriting paths in the Arr databases, carrying
-  qBittorrent's state) is `migrate`'s job, never `init`'s.
+  qBittorrent's state) is `migrate`'s job, never `configure`'s.
 - **Unattended.** Every question is a flag or a file key. With `--yes`, or when there's
-  no terminal, `init` asks nothing. A missing required answer is an error that names
+  no terminal, `configure` asks nothing. A missing required answer is an error that names
   the flag or key to set.
-- **Who owns the files (proposed).** Neither `bootstrap` nor `init` creates an OS
+- **Who owns the files (proposed).** Neither `bootstrap` nor `configure` creates an OS
   account: the files belong to an account that already exists, and `adduser` is the
   only command that makes one. puid:pgid are settled after the data path is known, in
   this order: `--puid`/`--pgid`; the grant's values on a re-run (an installed box keeps
@@ -794,17 +794,17 @@ validated, self-signed otherwise. This is how box would do it.
   `s5n-selfsigned`. A browser still warns, as for any self-signed certificate, but the
   root doesn't change when a host's certificate renews, so something inside the cluster
   can trust it once. A box from before the root (its host certificates their own CA) is
-  repaired by the next bootstrap or init: each self-signed host certificate not signed
+  repaired by the next bootstrap or configure: each self-signed host certificate not signed
   by the root is re-issued from it, because cert-manager re-issues nothing when only an
   issuer's spec changes.
 - **Apps that call the login themselves trust the box's root.** An app that signs in
   through the login's OIDC provider fetches the provider's documents from its own pod,
   over HTTPS to the box's own host name. With a Let's Encrypt certificate the image's
-  public roots are enough. Otherwise root's `init` copies the root into ConfigMap
+  public roots are enough. Otherwise root's `configure` copies the root into ConfigMap
   `s5n-host-ca` in the seedbox's namespace, and the chart adds it to those apps' trust
   store (`SSL_CERT_DIR`, which adds a directory and keeps the image's bundle). The copy
   follows the issuer the host's certificate is actually issued by, never the name's DNS
-  answer, so a record added before the next `init` leaves both where they are. When the
+  answer, so a record added before the next `configure` leaves both where they are. When the
   host moves to Let's Encrypt the copy is removed. `apply` never touches it.
 - **Certificates live beside the Gateway.** A listener can only reference a Secret in
   its own namespace without a ReferenceGrant, so each host name gets a `Certificate` in
@@ -822,15 +822,15 @@ validated, self-signed otherwise. This is how box would do it.
   A host is never served over plain HTTP: until its certificate is Ready it serves only
   the challenge, and box says so.
 - **Which issuer a host gets.** Each user has a domain, but not every domain is publicly
-  resolvable (`box.lan`, a split-horizon name). init resolves the name. A
+  resolvable (`box.lan`, a split-horizon name). configure resolves the name. A
   public address picks Let's Encrypt; a private address, or no answer, picks
-  self-signed, and init says which and why. It doesn't compare the address with the
+  self-signed, and configure says which and why. It doesn't compare the address with the
   node's, because a box behind NAT has a private node address and a public name that
   still validates. `tls.issuer` in root's values forces either one. A name with no
-  answer is usually a record that doesn't exist yet, so init doesn't stop on it (a test
+  answer is usually a record that doesn't exist yet, so configure doesn't stop on it (a test
   box with a made-up name still installs), but its final card says the name has no DNS
-  record, that the certificate is self-signed because of it, and that running `box init`
-  again once the record exists moves the host to Let's Encrypt. That works because init
+  record, that the certificate is self-signed because of it, and that running `box configure`
+  again once the record exists moves the host to Let's Encrypt. That works because configure
   resolves the name on every run and keeps no earlier answer; the e2e proves the move
   from a self-signed certificate to an issued one on the same host.
 - **Apps with no base URL get a host of their own.** An app whose UI writes absolute
@@ -849,13 +849,13 @@ validated, self-signed otherwise. This is how box would do it.
   rule carrying the posture the app had on its path. The one session cookie is set for
   the box's domain, and the browser sends it to every `<app>.<domain>`.
 - **An app host is three objects: its login rule, its listener and its Certificate.**
-  One per-host step writes all three, for `init` and `apply` alike, and a host counts as
+  One per-host step writes all three, for `configure` and `apply` alike, and a host counts as
   served only when all three exist: without the rule the login's default deny answers
-  403. The login's configuration is rendered whole from the same inputs `init` uses and
+  403. The login's configuration is rendered whole from the same inputs `configure` uses and
   applied only when it differs, so a rule never depends on which command wrote it.
   Adding a rule rolls the login, and its sessions live in memory, so everyone signs in
   again.
-- **A first install serves its hosts before the release (decided).** `init` decides each
+- **A first install serves its hosts before the release (decided).** `configure` decides each
   host's issuer once, then, after the confirm and before the release moves, installs the
   login, writes the seedbox namespace's own objects and runs the per-host step for every
   host it decided, so an app that calls the box's own HTTPS name at startup (an OIDC
@@ -923,7 +923,7 @@ interfaces, not the code:
 
 - the values schema and the grant key set (what box may write and merge);
 - `status.json` in the wiring ConfigMap (what `status` and `doctor` read);
-- the catalog manifest, once it exists (what `init` and `install` ask);
+- the catalog manifest, once it exists (what `configure` and `install` ask);
 - the migration floor (which older releases a release can upgrade from).
 
 **A minimum box version (decided).** The chart declares it in `Chart.yaml`, next to
@@ -1039,7 +1039,7 @@ together with the image the app had.
 
 **What update does with it:**
 
-- **A chart is verified before it is installed (decided).** `update`, `init`, `apply` and
+- **A chart is verified before it is installed (decided).** `update`, `configure`, `apply` and
   `migrate` resolve the release's tag to a manifest digest, check the signature its GitHub
   release publishes over it, and then pull that digest (docs above, "Where a release
   lives"). A missing, unreadable or wrong-version signature refuses by name before the
@@ -1311,7 +1311,7 @@ data. Everything it will change is written down before it changes anything.
   instead: cutover stops after the final snapshot with the reset recipe, and
   `box migrate apply` finishes on the clean host.
 - **apply is the installer on a host with no box (decided).** It runs bootstrap and then
-  init's steps from the plan: the data root and the owner are the plan's, and the apps
+  configure's steps from the plan: the data root and the owner are the plan's, and the apps
   go in off -- the migration switches on what it moved, because an app started before
   its config is moved into place would run on an empty one. Only the domain, the login,
   the password and the config path are asked, or taken from the flags an unattended run
@@ -1319,7 +1319,7 @@ data. Everything it will change is written down before it changes anything.
   not have: an answer a flag or the plan already holds is not a question, and the app
   picker never appears, because the plan decides every app. On a host that already has
   a box it adopts into it, which is how one source is migrated per user.
-  The install ends the way bootstrap's does: once init has installed the release, the
+  The install ends the way bootstrap's does: once configure has installed the release, the
   run writes the update timer for the record, grant and values that run used, and says
   so -- a migrated box updates itself like any other. A box whose install never
   finished is never on a schedule, and a host that already had a box keeps the units
@@ -1545,7 +1545,7 @@ data. Everything it will change is written down before it changes anything.
   thing to do, never a failed release and never a link written with a token the
   server would reject.
 - **A claimed server's token reaches the Secret through apply too (decided).** The
-  token a Plex keeps in its own `Preferences.xml` is read by every `box apply` — `init`'s
+  token a Plex keeps in its own `Preferences.xml` is read by every `box apply` — `configure`'s
   re-run, `update`'s closing apply and a bare `apply` alike — and written into the release
   Secret's `plex-token` when the Secret holds none, so a box claimed after it was installed
   is wired by the next run rather than by a hand-patched Secret. That run installs the
@@ -1878,7 +1878,7 @@ update step (what moved, from what to what), when a step stops or an app is roll
 back, and when an app stops being healthy.
 
 - **The address is root's, in `notices.url` (decided).** One URL, on the host: a user's
-  own hook arrives with `adduser`, and values hold none in 0.5. `init` asks for it on
+  own hook arrives with `adduser`, and values hold none in 0.5. `configure` asks for it on
   root's first run -- optional, masked, last -- and writes it into that one line of
   root's file. No address means no notices, and no error.
 - **What is posted is JSON (decided).** One body per event:

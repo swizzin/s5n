@@ -189,7 +189,7 @@ func (u *Users) Render() []byte {
 	sort.Strings(logins)
 	var b strings.Builder
 	b.WriteString("## box: root's login for this seedbox. One row per login; the digest is argon2id.\n")
-	b.WriteString("## Written by `box init`; Authelia watches this file. Mode 0600, owned by the\n")
+	b.WriteString("## Written by `box configure`; Authelia watches this file. Mode 0600, owned by the\n")
 	b.WriteString("## uid the login runs as.\n")
 	b.WriteString("users:\n")
 	for _, login := range logins {

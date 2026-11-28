@@ -1,4 +1,4 @@
-// Package tui is `box init`'s terminal UI: box's masthead and theme, drawn with huh
+// Package tui is `box configure`'s terminal UI: box's masthead and theme, drawn with huh
 // forms behind setup.Prompter (docs/box.md, "Principles").
 //
 // The flow above decides every question, default and validation; this package
@@ -8,7 +8,7 @@
 // Decide.
 package tui
 
-// Mode is which implementation of setup.Prompter `box init` runs.
+// Mode is which implementation of setup.Prompter `box configure` runs.
 type Mode int
 
 const (

@@ -82,7 +82,7 @@ type Env struct {
 // ValuesEditor turns one instance on in the seedbox's files, only when the values
 // do not already enable it. It edits apps.<app>.enabled or adds an
 // apps.<app>.instances entry -- both grant keys (internal/seedbox/grant.go) -- the
-// way `box init` does. From the plan's entry it carries DownloadCategory, the
+// way `box configure` does. From the plan's entry it carries DownloadCategory, the
 // torrents' existing category (empty when the source said nothing and the
 // instance gets its own), and MediaServer, the server a Seerr signs in to.
 type ValuesEditor interface {
@@ -415,7 +415,7 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 	config, err := openRoot(env.ConfigRoot, env)
 	if err != nil {
 		if !isDir(env.ConfigRoot) {
-			return []string{fmt.Sprintf("storage.config.path %s is not a directory: migrate adopts into the config root an installed seedbox already has, so run `box init` first", env.ConfigRoot)}, nil
+			return []string{fmt.Sprintf("storage.config.path %s is not a directory: migrate adopts into the config root an installed seedbox already has, so run `box configure` first", env.ConfigRoot)}, nil
 		}
 		return []string{err.Error()}, nil
 	}
@@ -540,7 +540,7 @@ func preflightApp(p *plan.Plan, env Env, st *State, config *safefs.Anchor, name 
 	dst := filepath.Join(env.ConfigRoot, name)
 	if !has(st.Moved, name) {
 		if env.Enabled != nil && env.Enabled(name) {
-			items = append(items, fmt.Sprintf("apps.%s: this seedbox already runs %s; migrate adopts into a seedbox whose apps are off, so run `box init` with %s left off and apply again", name, name, name))
+			items = append(items, fmt.Sprintf("apps.%s: this seedbox already runs %s; migrate adopts into a seedbox whose apps are off, so run `box configure` with %s left off and apply again", name, name, name))
 		}
 		if rootExists(config.Root(), name) {
 			if empty, err := rootEmptyDir(config.Root(), name); err != nil || !empty {

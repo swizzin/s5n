@@ -502,7 +502,7 @@ func TestProblemsComeInFileOrder(t *testing.T) {
 	}
 	want := []string{
 		"apps.gamma: values.yaml has no such app; every entry here must name one",
-		"apps.alpha.description: is empty; init shows it when it asks which apps the box has",
+		"apps.alpha.description: is empty; configure shows it when it asks which apps the box has",
 		"apps.alpha.instances: says the app takes instances, but values.yaml gives it no `instances` list",
 		"apps.alpha.questions[0].prompt: is empty",
 		"apps.alpha.questions[0].default: a string question takes text, not a number",

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The init screen says what box init took: the paths and what is on them, each
+// The init screen says what box configure took: the paths and what is on them, each
 // name's certificate, the peer port, what the two files got, and the hand-over --
 // one row per fact.
 func TestTheInitScreenIsOneRowPerFact(t *testing.T) {

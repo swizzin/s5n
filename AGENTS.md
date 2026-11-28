@@ -41,20 +41,20 @@ Read `PLAN.md` first. It is the architecture; this file is how to work in the re
   output of the Python renderer it replaced, and one renders the real `variants.yaml`,
   so re-blessing an image fails a test on purpose.
 - `charts/s5n/catalog.yaml` — the catalog manifest: one entry per app under `apps:`
-  (description, whether it takes instances, whether init preselects it, its setup
+  (description, whether it takes instances, whether configure preselects it, its setup
   questions). Chart-owned beside `variants.yaml`; values cannot override it. A question
   names a user-owned values path only, never a grant key, and its kind (`string`,
   `secret`, `bool`, `transient`) must match `values.schema.json`.
 - `internal/catalog/` — reads that manifest as untrusted input: strict decode, 256 KiB
   cap, exactly one entry per app in `values.yaml`, every question key a schema leaf the
   grant does not own. Errors name the entry.
-- `internal/setup/` — `box init`'s decision over `Prompter` (the UI seam) and `PathHost`
+- `internal/setup/` — `box configure`'s decision over `Prompter` (the UI seam) and `PathHost`
   (stat, statfs, mountinfo, mkdir, chown). A re-run asks with the current answers filled
   in and splices only changed keys; nothing is written until the last question; a cancel
-  writes nothing and says "oh heck, nvm". `LinePrompt` is init's plain implementation.
+  writes nothing and says "oh heck, nvm". `LinePrompt` is configure's plain implementation.
   A box with no apps is an answer: the picker's minimum is zero, `--apps none` is the
   unattended empty list (`--apps ""` is still "not given" and still refused on a fresh
-  box), init says once that nothing runs yet, and `charts/s5n/ci/no-apps-values.yaml`
+  box), configure says once that nothing runs yet, and `charts/s5n/ci/no-apps-values.yaml`
   keeps a zero-app render validated.
 - `internal/say/` — box's one output seam. The flow packages emit events (a phase, a
   plan item, a step that starts and finishes, a timed wait with its budget, a confirm,
@@ -64,7 +64,7 @@ Read `PLAN.md` first. It is the architecture; this file is how to work in the re
   (`Confirm`, asked as `Ask`); `cmd/box` gives it a reader only when
   `term.IsTerminal(stdin)`, because a character device is not a terminal (`/dev/null`
   is one). Dependency-free on purpose: bootstrap and platform may not import a TUI.
-- `internal/tui/` — init's dialogs and the live reporter: huh behind `setup.Prompter`,
+- `internal/tui/` — configure's dialogs and the live reporter: huh behind `setup.Prompter`,
   with box's masthead, accent and step header drawn by box, and the same events above
   drawn with a spinner, wrapped plans and the success card. The only package that
   imports huh, lipgloss or bubbletea. `tui.Decide` picks the UI: no terminal on stdin is
@@ -161,7 +161,7 @@ Read `PLAN.md` first. It is the architecture; this file is how to work in the re
   answers what an old host means: files only at the old root refuse (the `mkdir`/`mv`,
   checked first), both roots read the new one and name the stale copy once, and a run
   whose `--record`/`--grant` name another directory is left alone. `cmd/box/hostfiles.go`
-  asks once per process, at the top of bootstrap, init, apply, update, status, rollback
+  asks once per process, at the top of bootstrap, configure, apply, update, status, rollback
   and migrate apply.
 - `internal/archive/` — the one snapshot file: tar + gzip, the manifest last with a size
   and sha256 per entry, 0600, refuses an existing path; `Create` streams a tree in
@@ -229,20 +229,22 @@ Read `PLAN.md` first. It is the architecture; this file is how to work in the re
   never a literal in `hack/`. `.github/renovate.json` watches it and the digest-pinned
   test images in `hack/`, with no automerge.
 - `cmd/box/` — the host CLI. `bootstrap` decides the cluster, installs k0s when there
-  is none, applies the platform layer, then runs init for root in the same process
-  with init's flags (`--record` moves the record off `/etc/s5n/cluster.yaml` for the
-  non-root e2e); `init` asks a seedbox's questions, writes the two files and hands over
+  is none, applies the platform layer, then runs configure for root in the same process
+  with configure's flags (`--record` moves the record off `/etc/s5n/cluster.yaml` for the
+  non-root e2e); `configure` asks a seedbox's questions, writes the two files and hands over
   to `apply`; `apply` loads root's grant and values, checks them against the chart's
   schema, diffs against the deployed release, confirms, installs or upgrades release
-  `s5n` in the grant's namespace, and prints the wiring receipt. `migrate` is three verbs
+  `s5n` in the grant's namespace, and prints the wiring receipt. `init` is `configure`'s
+  first name, kept as a hidden alias: it runs `configure`, its run log is named
+  `configure`, and no help page lists it. `migrate` is three verbs
   over one snapshot: `discover` writes a survey (or `--rehearsal`, with configs) and changes
   nothing; `cutover` proves every planned app stopped (`discover/stopped.go`: no replicas and
   no pod left, Terminating counts as running), writing a survey first when it refuses, then
   writes the final snapshot and either continues into the install or, with
   `--replace-cluster`, stops with the source distribution's reset and the next command;
   `apply [<snapshot>]` runs a final snapshot, and on a host with no `/etc/s5n` record it is
-  the installer: bootstrap, the platform, then init answered from the plan (`--apps none`,
-  the data root, the owner; `setup.Options.Adopting` keeps init's empty-box line quiet) with
+  the installer: bootstrap, the platform, then configure answered from the plan (`--apps none`,
+  the data root, the owner; `setup.Options.Adopting` keeps configure's empty-box line quiet) with
   only the domain, the login, the password and the config path from flags
   (`--box-namespace` names the target). Every verb takes `--values`; discover and cutover
   load the chart (the blessed variants are the chart's). client-go's klog never reaches the
@@ -274,14 +276,14 @@ Read `PLAN.md` first. It is the architecture; this file is how to work in the re
   owner in managedFields, port 80 is sampled during a second bootstrap, and a host
   with no certificate is still served on plain HTTP), `preinstalled` (MetalLB already
   there, so box adds none; the self-signed issuer, then the move to the ACME issuer:
-  CoreDNS answers every name it installs, every host's serial must change, and init's two
+  CoreDNS answers every name it installs, every host's serial must change, and configure's two
   re-runs fail past a budget under `CertificateTimeout`) and `foreign-gateway` (Gateway API
   v1.6.3 + NGINX Gateway Fabric 2.8.1: bootstrap refuses it by class and controller,
   writes nothing, and refuses the same way on a re-run). `fresh` and `preinstalled`
   assert a second `--yes` run changes no Helm revision, spec or label (spec and
-  labels, not resourceVersion: controllers rewrite status). `fresh` also runs init's
+  labels, not resourceVersion: controllers rewrite status). `fresh` also runs configure's
   no-op re-run, a one-key `box apply` edit and a `helm uninstall` that keeps the
-  claims, and ends by turning every app off with `box init --apps none`: the receipt is
+  claims, and ends by turning every app off with `box configure --apps none`: the receipt is
   ok with no writes, no app pod is left, and `box status` still names the deployed
   release. Platform versions come from `hack/versions`. `all` (the default) runs the
   three and prints each wall time. The chart is packaged from the same commit, pushed to a
@@ -512,19 +514,19 @@ there ends it.
 - Host directories must exist and be owned by puid:pgid *before* install; the PV uses
   `type: Directory`. `box apply` stats both paths and refuses before any write if one is
   missing; `--paths-in-node` skips that only for the kind e2e, whose paths are inside the
-  node. `box init` creates them on real hosts: it asks first in guided mode (a disk that
+  node. `box configure` creates them on real hosts: it asks first in guided mode (a disk that
   didn't mount leaves an empty directory on `/`) and refuses a missing path unattended.
 - A kubelet creating a missing `subPath` makes it root-owned, so the app starts and can't
-  save its settings. `box init` creates `<config>/<instance>` for every enabled instance,
+  save its settings. `box configure` creates `<config>/<instance>` for every enabled instance,
   owned puid:pgid; the data categories stay the wiring Job's, which creates them as puid
   before qBittorrent or any Arr is touched (`internal/wiring/dirs.go`), because an Arr
   refuses a root folder whose directory doesn't exist. One receipt line per directory,
   `ok (created)` or `ok (exists)`.
 - The hardlink proof doesn't create the directories it checks. A proof that prepared its
   own subject is what hid the empty-data-path first install. `hack/e2e-*.sh` pre-create
-  only what `box init` makes on a real host (the data and config roots,
+  only what `box configure` makes on a real host (the data and config roots,
   `config/<instance>`), and both fail if the category trees exist before install.
-- `box init --puid/--pgid` track whether the flag was given: the default comes from the
+- `box configure --puid/--pgid` track whether the flag was given: the default comes from the
   invoking user, and a re-run keeps the grant's ids instead of re-chowning to whoever ran
   it.
 - A fresh cluster has no seedbox namespace. `apply` checks with a SelfSubjectAccessReview
@@ -656,7 +658,7 @@ there ends it.
   deployed chart version to a pin with `==`; use `AtPin`. semver's Equal ignores build
   metadata, so `+k0s.N` is compared separately.
 - An e2e that patches CoreDNS names every host the install serves. A name with no answer
-  in the cluster is a certificate that can never issue, and `box init` then spends the
+  in the cluster is a certificate that can never issue, and `box configure` then spends the
   whole `CertificateTimeout` on it while the scenario stays green.
 - Never edit a `hack/*.sh` while its e2e is running: bash reads a script as it goes, so
   the run is meaningless. Under `set -euo pipefail` a failing `code=$(curl …)` exits with
@@ -668,7 +670,7 @@ there ends it.
   unwritten, so without that read a registry outage would silence every health notice.
   `--timer` cannot be `--check`. `updateCharts` returns its error; only `runUpdate` exits.
 - Every run that reads box.yaml parses it strictly before anything else: bootstrap right
-  after its flags (so `--dry-run` reports it too), init before its first question. A
+  after its flags (so `--dry-run` reports it too), configure before its first question. A
   missing file is the defaults; only bootstrap writes it, once.
 - `notices.url` is a secret. Only `hostconf.Redact` may print it, and net/http's
   `*url.Error` embeds the whole URL, query included, so the poster unwraps it first.
@@ -682,11 +684,11 @@ there ends it.
 - An e2e wait loop checks for a running script with `ps -eo args | grep -E '^bash
   (\./)?hack/e2e'`, never `ps aux | grep '[h]ack/e2e'`: a loop whose own command line names
   `hack/e2e-box.sh` matches itself forever and blocks every other lane's check.
-- puid:pgid are settled inside init, after the data path is asked for: flag, the grant
+- puid:pgid are settled inside configure, after the data path is asked for: flag, the grant
   on a re-run, the data path's owner when it holds files, `$SUDO_UID`/`$SUDO_GID`, the
   invoking user. 0 is refused (asked guided, flags named unattended), a symlinked data
   path is not read through (counts as no data, with a warning), and the web login
-  defaults to the OS account behind puid. Neither bootstrap nor init creates an OS
+  defaults to the OS account behind puid. Neither bootstrap nor configure creates an OS
   account; `TestTheHostSeamCannotCreateAnOSUser` pins the seam.
 - A stored pod address is a hint, never an answer: discover writes it with `default: true`
   and a `why` saying the action, narrowed to the app's own ports. Every default the plan
@@ -717,7 +719,7 @@ there ends it.
 ## Next work
 
 The proof of concept: box takes a fresh host from nothing to a running, wired stack.
-The code path exists (k0s, platform layer, init, wiring on an empty data path). What's
+The code path exists (k0s, platform layer, configure, wiring on an empty data path). What's
 left:
 
 1. A run on a clean VM. The image, the chart and box's binaries are published from

@@ -275,13 +275,13 @@ func TestPlainToFinishIsOneBlock(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
 	p.ToFinish([]Row{
-		{Mark: MarkNeeds, Name: "certificates", Facts: []string{"add a DNS record for box.example.test"}, Command: "box init"},
+		{Mark: MarkNeeds, Name: "certificates", Facts: []string{"add a DNS record for box.example.test"}, Command: "box configure"},
 		{Mark: MarkNeeds, Name: "updates", Facts: []string{"run this from cron every 15 minutes"}, Command: "box update --timer"},
 	})
 	want := strings.Join([]string{
 		"! to finish",
 		"  certificates  add a DNS record for box.example.test",
-		"                $ box init",
+		"                $ box configure",
 		"  updates       run this from cron every 15 minutes",
 		"                $ box update --timer",
 		"",

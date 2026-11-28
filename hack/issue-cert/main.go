@@ -1,7 +1,7 @@
-// Command issue-cert writes one host's Certificate and its Gateway listeners as `box init`
+// Command issue-cert writes one host's Certificate and its Gateway listeners as `box configure`
 // does after an apply: the same platform.CertificateDecision over an explicit kubeconfig.
-// It exists for the chart's e2e, which installs with Helm and has no init run to carry the
-// per-host objects; box's own e2e proves the same code through init.
+// It exists for the chart's e2e, which installs with Helm and has no configure run to carry the
+// per-host objects; box's own e2e proves the same code through configure.
 package main
 
 import (

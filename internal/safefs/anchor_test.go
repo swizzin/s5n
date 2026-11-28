@@ -32,7 +32,7 @@ func TestOpenAnchorRefusesALinkAtTheName(t *testing.T) {
 	}
 }
 
-// The config root box init made is a directory it opened, never the link a user put
+// The config root box configure made is a directory it opened, never the link a user put
 // at its name: a swapped root would anchor every create, write and rename of the run.
 func TestOpenOwnedRefusesAConfigRootThatIsALink(t *testing.T) {
 	base := t.TempDir()
@@ -70,7 +70,7 @@ func TestOwnsAnchorIsTheSeedboxUserOrRoot(t *testing.T) {
 		t.Errorf("the seedbox's own user %d was refused its root", uid)
 	}
 	if !ownsAnchor(&syscall.Stat_t{Uid: 0}, 4310) {
-		t.Error("root, which box init leaves a root as, was refused")
+		t.Error("root, which box configure leaves a root as, was refused")
 	}
 	if ownsAnchor(&syscall.Stat_t{Uid: 4310}, 4311) {
 		t.Error("a third user's directory was accepted as the root for 4311")

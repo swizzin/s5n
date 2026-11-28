@@ -361,7 +361,7 @@ func migrationInit(inst *installFlags, charts *chartRelease, answers []string, s
 	iflg.sourceTorrentPort = sourcePort
 	iflg.takeDev(initDevFlags{pathsInNode: inst.pathsInNode})
 	if err := fs.Parse(answers); err != nil {
-		return nil, fmt.Errorf("the plan's answers do not read as init's flags: %w", err)
+		return nil, fmt.Errorf("the plan's answers do not read as configure's flags: %w", err)
 	}
 	return iflg, nil
 }

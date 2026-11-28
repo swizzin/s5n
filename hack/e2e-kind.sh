@@ -192,13 +192,13 @@ else
 fi
 $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 
-# Only what `box init` creates on a real host, repeated inside the node because
+# Only what `box configure` creates on a real host, repeated inside the node because
 # this host is not the node: the two volume roots and one /config/<instance>
 # directory per enabled app (setup.settingsDirs). The data categories are
 # deliberately absent — downloads/<category> and media/<category> are the wiring
 # Job's, and pre-creating them would hide a first install that cannot make the
 # root folders its Arr steps need.
-log "preparing host paths inside the node (what box init creates on real hosts)"
+log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
            /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh}
@@ -538,7 +538,7 @@ fi
 
 # The claims, as a plain-helm operator creates them: the chart creates no storage, so a
 # static hostPath PV bound to exactly one claim, the claim pinned to it, and an empty
-# storageClassName. On a real host this is `box init`'s job.
+# storageClassName. On a real host this is `box configure`'s job.
 log "creating the storage claims (the chart creates none)"
 $K apply -f - >/dev/null <<EOF
 apiVersion: v1
@@ -1510,7 +1510,7 @@ for app in qui autobrr maintainerr lidarr bazarr filebrowser; do
     autobrr)
       # No provider in this install (a plain helm install sets auth.edge and nothing
       # else), so autobrr keeps its own login behind the edge's: the state a box that
-      # never ran init has. Its base path covers every route.
+      # never ran configure has. Its base path covers every route.
       code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/healthz/readiness" || true)
       echo "GET /${app}/api/healthz/readiness via gateway -> ${code}"; [ "$code" = 200 ] || fail=1 ;;
     lidarr)

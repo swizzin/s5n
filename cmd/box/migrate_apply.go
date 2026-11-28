@@ -329,7 +329,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 		return err
 	}
 	if !deployed {
-		return fmt.Errorf("migrate adopts into an installed seedbox: %s is not installed in %s. Run `box init` first, with the plan's apps left off", release.ReleaseName, namespace)
+		return fmt.Errorf("migrate adopts into an installed seedbox: %s is not installed in %s. Run `box configure` first, with the plan's apps left off", release.ReleaseName, namespace)
 	}
 
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
@@ -435,7 +435,7 @@ func migrateEnv(p *plan.Plan, opened *bundle.Opened, o *migrateApplyFlags, sb *s
 		}
 	}
 	if env.ConfigRoot == "" || env.DataRoot == "" {
-		return env, nil, errors.New("the grant names no storage paths: box init writes both")
+		return env, nil, errors.New("the grant names no storage paths: box configure writes both")
 	}
 	// One directory per planned app; a missing one is preflight's refusal.
 	env.Configs = filepath.Join(opened.Dir, archive.ConfigPrefix)
@@ -1031,7 +1031,7 @@ func planNeedsRunner(p *plan.Plan, catalogApps []string) bool {
 	return false
 }
 
-// The grant's two storage keys, as `box init` writes them.
+// The grant's two storage keys, as `box configure` writes them.
 const (
 	volumeData   = "data"
 	volumeConfig = "config"

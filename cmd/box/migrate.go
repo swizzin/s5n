@@ -41,6 +41,7 @@ import (
 // The command names, spelled once.
 const (
 	migrateCmd         = "migrate"
+	configureCmd       = "configure"
 	migrateDiscoverCmd = "discover"
 	migrateCutoverCmd  = "cutover"
 	migrateApplyCmd    = "apply"

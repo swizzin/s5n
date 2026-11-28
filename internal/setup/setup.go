@@ -1,4 +1,4 @@
-// Package setup is `box init`: it asks the questions a seedbox has, splices the
+// Package setup is `box configure`: it asks the questions a seedbox has, splices the
 // answers into the grant and the values file one key at a time, and hands over to
 // `box apply`, whose diff and confirm are the review (docs/box.md).
 //
@@ -25,7 +25,7 @@ import (
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
-// Decision is `box init`'s whole flow.
+// Decision is `box configure`'s whole flow.
 type Decision struct {
 	Host    PathHost
 	Prompt  Prompter
@@ -71,7 +71,7 @@ func (d *Decision) step(n int, question string) {
 	}
 }
 
-// Options are one `box init`: a field per grant question, which is what makes an
+// Options are one `box configure`: a field per grant question, which is what makes an
 // unattended run possible, under the flags' names.
 type Options struct {
 	// Chart is the release box installs: the prefill defaults and the answer schema.
@@ -255,7 +255,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	if len(opts.Chart.Values) == 0 || len(opts.Chart.Schema) == 0 {
-		return res, errors.New("no chart: box init asks its questions from the chart release it installs")
+		return res, errors.New("no chart: box configure asks its questions from the chart release it installs")
 	}
 	sb, err := loadSeedbox(opts.GrantPath, opts.ValuesPath)
 	if err != nil {
@@ -389,7 +389,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// The names the chosen workloads are served at: an app's host must answer where the
 	// domain does, or its certificate can never issue. Both resolving to nothing is the
 	// test-box case; a real mismatch stops naming the record (docs/box.md).
-	appHosts, err := appHostsFor(ctx, d.Resolver, d.Catalog, domain, domAnswer, text(forced), "init", seedbox.Instances(values))
+	appHosts, err := appHostsFor(ctx, d.Resolver, d.Catalog, domain, domAnswer, text(forced), "configure", seedbox.Instances(values))
 	if err != nil {
 		return res, err
 	}
@@ -536,7 +536,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				// Only an app that is on now waits for it; a warning about an
 				// app nobody switched on is noise.
 				if len(d.Catalog.OIDCApps(apps)) > 0 {
-					d.report().Warn("the Gateway's proxy Service is not there yet, so the OIDC apps have no address for box's own name: run `box init` again once `box bootstrap` has installed the Gateway")
+					d.report().Warn("the Gateway's proxy Service is not there yet, so the OIDC apps have no address for box's own name: run `box configure` again once `box bootstrap` has installed the Gateway")
 				}
 			} else {
 				grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
@@ -557,7 +557,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				return res, err
 			}
 			if len(cidrs) == 0 {
-				d.report().Warn("this cluster's Nodes name no pod network yet, so Jellyfin would treat every request through the Gateway as local: run `box init` again once a Node has its pod CIDR")
+				d.report().Warn("this cluster's Nodes name no pod network yet, so Jellyfin would treat every request through the Gateway as local: run `box configure` again once a Node has its pod CIDR")
 			} else {
 				list := make([]any, len(cidrs))
 				for i, c := range cidrs {
@@ -597,7 +597,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if d.Apply == nil {
-		return res, errors.New("no apply: init edits the two files and hands over to `box apply`")
+		return res, errors.New("no apply: configure edits the two files and hands over to `box apply`")
 	}
 	req := ApplyOptions{
 		GrantPath:     opts.GrantPath,
@@ -642,11 +642,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 func (d *Decision) check() error {
 	switch {
 	case d.Host == nil:
-		return errors.New("no host: box init needs the path probes")
+		return errors.New("no host: box configure needs the path probes")
 	case d.Prompt == nil:
-		return errors.New("no prompter: box init needs a way to ask")
+		return errors.New("no prompter: box configure needs a way to ask")
 	case d.Catalog == nil:
-		return errors.New("no catalog: box init's questions come from the chart's catalog.yaml")
+		return errors.New("no catalog: box configure's questions come from the chart's catalog.yaml")
 	}
 	return nil
 }
@@ -660,7 +660,7 @@ func (d *Decision) baseline(sb *seedbox.Seedbox, chart seedbox.Chart) (map[strin
 	if err != nil {
 		// init edits what is there: a file that no longer checks out must be fixed
 		// first, or the splice hides the mistake.
-		return nil, fmt.Errorf("this seedbox's files do not check out, and init edits them rather than replacing them: %w", err)
+		return nil, fmt.Errorf("this seedbox's files do not check out, and configure edits them rather than replacing them: %w", err)
 	}
 	return values, nil
 }
@@ -1261,7 +1261,7 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool
 			continue
 		}
 		if unattended {
-			return fmt.Errorf("%s %s does not exist, and --yes does not create it: create the directory (or mount its disk) and run init again", paths[i].flag, paths[i].path)
+			return fmt.Errorf("%s %s does not exist, and --yes does not create it: create the directory (or mount its disk) and run configure again", paths[i].flag, paths[i].path)
 		}
 		ok, err := d.Prompt.Confirm(Confirm{
 			Prompt: "create " + paths[i].path + " on that filesystem?",

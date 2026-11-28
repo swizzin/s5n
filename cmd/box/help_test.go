@@ -47,7 +47,7 @@ func runHelp(t *testing.T, args string) (string, string, int) {
 func TestHelp(t *testing.T) {
 	pages := map[string]helpPage{
 		"bootstrap":        bootstrapHelp,
-		"init":             initHelp,
+		"configure":        configureHelp,
 		"apply":            applyHelp,
 		"update":           updateHelp,
 		"status":           statusHelp,
@@ -87,7 +87,7 @@ func TestHelp(t *testing.T) {
 var helpScreens = []struct{ args, file string }{
 	{"help", "box.txt"},
 	{"bootstrap -h", "bootstrap.txt"},
-	{"init -h", "init.txt"},
+	{"configure -h", "configure.txt"},
 	{"apply -h", "apply.txt"},
 	{"update -h", "update.txt"},
 	{"status -h", "status.txt"},
@@ -137,7 +137,7 @@ func TestHelpScreens(t *testing.T) {
 
 // Every flag that takes a value names it, so the help shows how to pass it.
 func TestHelpFlagArgs(t *testing.T) {
-	for _, page := range []helpPage{bootstrapHelp, initHelp, applyHelp, updateHelp, statusHelp, rollbackHelp, migrateDiscoverHelp, migrateCutoverHelp, migrateApplyHelp} {
+	for _, page := range []helpPage{bootstrapHelp, configureHelp, applyHelp, updateHelp, statusHelp, rollbackHelp, migrateDiscoverHelp, migrateCutoverHelp, migrateApplyHelp} {
 		for _, g := range page.groups {
 			for _, name := range g.flags {
 				if _, ok := flagArgs[name]; ok {
@@ -170,6 +170,8 @@ func TestHelpEntryPoints(t *testing.T) {
 		{"--help", 0, "Manage an s5n seedbox.", ""},
 		{"-h", 0, "Manage an s5n seedbox.", ""},
 		{"help rollback", 0, "box rollback <app> [flags]", ""},
+		{"init -h", 0, "sudo box configure [flags]", ""},
+		{"help init", 0, "sudo box configure [flags]", ""},
 		{"nope", 2, "", `box: no command "nope"`},
 		{"migrate", 2, "", "box migrate <command> [flags]"},
 		{"migrate --help", 0, "box migrate <command> [flags]", ""},

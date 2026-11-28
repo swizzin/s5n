@@ -1,4 +1,4 @@
-# The catalog: every app a seedbox can run, and the setup questions `box init` asks for
+# The catalog: every app a seedbox can run, and the setup questions `box configure` asks for
 # it. The chart owns the file (values cannot add to or override it) and box reads it from
 # the chart it installs, so a new app needs one entry here, one under `apps:` in
 # values.yaml, its values.schema.json definition and, if it connects to others, a wiring

@@ -37,7 +37,7 @@ func keepPeerPort(values, deployed map[string]any, exists bool, schema []byte, r
 	}
 	if !exists {
 		// A first install has nothing to keep; picking needs init, not apply.
-		return fmt.Errorf("%s is not recorded in the grant: run `box init` to pick one", peerPortKey)
+		return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", peerPortKey)
 	}
 	if port, ok := portAt(deployed); ok {
 		setValue(values, peerPortKey, port)

@@ -275,11 +275,11 @@ the run log, which the failed run names.
 · log            /var/log/box/apply-20261123T055500Z.log
 ```
 
-## Reference screens: bootstrap, init, apply
+## Reference screens: bootstrap, configure, apply
 
 `box bootstrap` on a fresh host: the cluster it found in one row, the platform
 plan as what this run installs and the one thing it cannot decide yet, then
-init's own rows, and one question for both halves. The platform layer and the
+configure's own rows, and one question for both halves. The platform layer and the
 seedbox are one decision, so a fresh host is asked once: the platform's plan,
 what the seedbox will be (its paths, its host, the torrent port), and then the
 answer that installs both, in that order. The kubeconfig path, the four
@@ -313,7 +313,7 @@ in the two files and the platform stays serving, so the next `box bootstrap`
 reads them back, finds the platform, asks only for what changed, and finishes the
 same install. Nothing is rolled back for a run that can simply be repeated.
 
-`box init` says where the two paths are as a table, one row per host's
+`box configure` says where the two paths are as a table, one row per host's
 certificate, the port peers reach the box on, and one row per file it wrote:
 
 ```
@@ -511,7 +511,7 @@ the row it belongs to.
 ```
 ! to finish
   certificates  add a DNS record for box.example.test, plex.box.example.test
-                $ box init
+                $ box configure
   updates       run this from cron every 15 minutes
                 $ box update --timer
 ```

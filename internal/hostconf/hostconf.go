@@ -1,7 +1,7 @@
 // Package hostconf is root's config file for the host: /etc/s5n/box.yaml, beside
 // the cluster record, which decides whether this box updates itself and where it
 // posts notices. box writes the file once and afterwards only the one line `box
-// init` asks about (SetNoticeURL); it reads strictly, naming file, line and key,
+// configure` asks about (SetNoticeURL); it reads strictly, naming file, line and key,
 // so a typo is a message rather than a silently ignored setting. Stdlib only, as
 // bootstrap, init, update and status may not grow a YAML dependency.
 package hostconf
@@ -229,7 +229,7 @@ func parseURL(v string) (string, error) {
 	return raw, nil
 }
 
-// ValidURL is the rule the notice address follows, exported for `box init`: empty
+// ValidURL is the rule the notice address follows, exported for `box configure`: empty
 // means no notices, anything else an absolute http(s) address.
 func ValidURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -280,7 +280,7 @@ func stripComment(line string) string {
 }
 
 // SetNoticeURL rewrites the one `notices.url` line of data and keeps every other
-// byte: comments, key order and the three other keys survive `box init`'s answer.
+// byte: comments, key order and the three other keys survive `box configure`'s answer.
 // A file with no url line is an error -- init writes into root's file, it does not
 // make one up.
 func SetNoticeURL(src []byte, raw string) ([]byte, error) {
@@ -317,7 +317,7 @@ func SetNoticeURL(src []byte, raw string) ([]byte, error) {
 		written = true
 	}
 	if !written {
-		return nil, fmt.Errorf("%s: no %s.url line to write: box init sets the notice address only in the file bootstrap wrote", FileName, sectionNotices)
+		return nil, fmt.Errorf("%s: no %s.url line to write: box configure sets the notice address only in the file bootstrap wrote", FileName, sectionNotices)
 	}
 	return []byte(strings.Join(lines, "\n")), nil
 }

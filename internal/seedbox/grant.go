@@ -100,7 +100,7 @@ var GrantKeys = []Rule{
 	// The cluster's pod network, read from the Nodes at init: only root can read
 	// the cluster, and a user naming a range they do not own would make the app
 	// trust any client in it. BoxOnly, not BoxSets, because init is the write.
-	{Path: "apps.jellyfin.knownProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes at init: it is the range the Gateway's proxy connects from, and an app cannot tell whose forwarded address to trust without it"},
+	{Path: "apps.jellyfin.knownProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is the range the Gateway's proxy connects from, and an app cannot tell whose forwarded address to trust without it"},
 
 	{Path: "apps.qbittorrent.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
 	{Path: "apps.qbittorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},

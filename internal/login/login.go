@@ -259,7 +259,7 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 			haveFile = true
 			db, err = authelia.ParseUsers(raw)
 			if err != nil {
-				return res, fmt.Errorf("%s: %w; fix or remove it, then run init again", usersPath, err)
+				return res, fmt.Errorf("%s: %w; fix or remove it, then run configure again", usersPath, err)
 			}
 		case !errors.Is(err, fs.ErrNotExist):
 			return res, fmt.Errorf("read %s: %w", usersPath, err)
@@ -275,7 +275,7 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 		row = authelia.User{Login: opts.Login, DisplayName: opts.Login, Password: digest, Groups: row.Groups}
 		db.Put(row)
 	case !haveRow:
-		return res, fmt.Errorf("%w: %s is not in %s, and this run supplied none; pass --password-file, or let init generate one", ErrNoRow, opts.Login, authelia.UsersDBFile)
+		return res, fmt.Errorf("%w: %s is not in %s, and this run supplied none; pass --password-file, or let configure generate one", ErrNoRow, opts.Login, authelia.UsersDBFile)
 	}
 	users := db.Render()
 	writeUsers := opts.NewPassword || !haveFile
@@ -423,7 +423,7 @@ type RulesOptions struct {
 	Namespace string
 	OIDC      []string
 	// Installs says this run installs the login after reading the cluster (`box
-	// init` does): a cluster without one is then work to show, not a refusal.
+	// configure` does): a cluster without one is then work to show, not a refusal.
 	Installs bool
 }
 
@@ -513,7 +513,7 @@ func (d *Decision) prepare(ctx context.Context, opts RulesOptions, ensure bool) 
 	} else {
 		sec, err = d.readSecret(ctx, cl)
 		if err != nil {
-			// The installing run installs the login after the confirm (`box init`),
+			// The installing run installs the login after the confirm (`box configure`),
 			// so a cluster without one is work to show, not the refusal a rule
 			// write makes.
 			if opts.Installs && errors.Is(err, ErrNotInstalled) {

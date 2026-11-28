@@ -1013,8 +1013,8 @@ func TestMissingHostPathRefusesBeforeTheClusterIsOpened(t *testing.T) {
 	if err == nil {
 		t.Fatal("apply succeeded although the data path does not exist")
 	}
-	if !strings.Contains(err.Error(), "storage.data.path") || !strings.Contains(err.Error(), "box init") {
-		t.Fatalf("error = %v, want it to name the key and `box init`", err)
+	if !strings.Contains(err.Error(), "storage.data.path") || !strings.Contains(err.Error(), "box configure") {
+		t.Fatalf("error = %v, want it to name the key and `box configure`", err)
 	}
 	if f.openCalls != 0 || f.storeOpens != 0 {
 		t.Fatalf("a refusal opened a client: release=%d storage=%d", f.openCalls, f.storeOpens)

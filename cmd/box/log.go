@@ -78,6 +78,9 @@ func logNameFor(args []string) string {
 		return boxName
 	}
 	name := args[1]
+	if name == "init" {
+		name = configureCmd
+	}
 	if name == "migrate" && len(args) > 2 && !strings.HasPrefix(args[2], "-") {
 		return "migrate-" + args[2]
 	}

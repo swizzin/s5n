@@ -229,7 +229,7 @@ func TestTheMigratingInitCannotAskItsOwnRelease(t *testing.T) {
 		t.Fatal("a migrating init kept its own release question, so a guided migrate asks twice")
 	}
 	if _, ok := initApplyConfirmer(false, &say.Plain{W: &bytes.Buffer{}}, true).(answered); ok {
-		t.Fatal("a plain `box init --yes` was handed the migration's already-answered confirmer")
+		t.Fatal("a plain `box configure --yes` was handed the migration's already-answered confirmer")
 	}
 }
 

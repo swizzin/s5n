@@ -118,8 +118,8 @@ func TestAFirstInstallWithNoRecordedPortIsRefused(t *testing.T) {
 	f.rel.exists = false
 
 	_, err := f.apply(t)
-	if err == nil || !strings.Contains(err.Error(), "box init") || !strings.Contains(err.Error(), peerPortKey) {
-		t.Fatalf("apply = %v, want a refusal naming %s and box init\n%s", err, peerPortKey, f.out)
+	if err == nil || !strings.Contains(err.Error(), "box configure") || !strings.Contains(err.Error(), peerPortKey) {
+		t.Fatalf("apply = %v, want a refusal naming %s and box configure\n%s", err, peerPortKey, f.out)
 	}
 	if len(f.rel.upgraded) != 0 {
 		t.Fatalf("a first install with no peer port was installed: %v", f.rel.upgraded)

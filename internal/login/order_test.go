@@ -14,7 +14,7 @@ import (
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
-// The ordering contract of `box init`: release.Applier owns the confirm and
+// The ordering contract of `box configure`: release.Applier owns the confirm and
 // login.Decision is what init runs after it. These tests drive both together, with
 // real grant and values files and a fake release client.
 

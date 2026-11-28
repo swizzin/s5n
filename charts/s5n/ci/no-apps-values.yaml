@@ -1,4 +1,4 @@
-# A box with no apps: what `box init` writes when the picker leaves nothing ticked, and
+# A box with no apps: what `box configure` writes when the picker leaves nothing ticked, and
 # what `box migrate apply` adopts into before switching the plan's apps on. The wiring
 # Job still runs as a hook, finds nothing, publishes an ok receipt and writes nothing.
 auth:

@@ -114,7 +114,7 @@ func TestAUserApplyRefusesAClientItCannotRegister(t *testing.T) {
 	if err == nil {
 		t.Fatalf("apply installed an app whose client only root can register\n%s", f.out)
 	}
-	want := "sonarr signs in through the login and has no client yet, and only root can register one: run `box init` as root for this seedbox, then apply again"
+	want := "sonarr signs in through the login and has no client yet, and only root can register one: run `box configure` as root for this seedbox, then apply again"
 	if err.Error() != want {
 		t.Fatalf("refusal = %q,\nwant %q", err, want)
 	}

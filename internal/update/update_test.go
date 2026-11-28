@@ -1604,8 +1604,8 @@ func TestNoDeployedReleasePointsAtInit(t *testing.T) {
 	h.rel.state = release.ReleaseState{}
 
 	_, err := h.run(t, false)
-	if err == nil || !strings.Contains(err.Error(), "box init") {
-		t.Fatalf("error = %v, want a refusal pointing at box init", err)
+	if err == nil || !strings.Contains(err.Error(), "box configure") {
+		t.Fatalf("error = %v, want a refusal pointing at box configure", err)
 	}
 }
 

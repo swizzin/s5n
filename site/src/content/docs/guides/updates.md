@@ -35,4 +35,4 @@ and anything held.
 
 Notices go to one address: an update, a rollback, an update that stopped, an app that
 stopped being healthy or got better. Slack, Mattermost and Discord show them as a plain
-sentence. `box init` asks for the address; leave it empty and there are no notices.
+sentence. `box configure` asks for the address; leave it empty and there are no notices.

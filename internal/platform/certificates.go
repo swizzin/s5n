@@ -418,7 +418,7 @@ func clusterIssuerName(issuer string) (string, error) {
 	case SelfSignedIssuer, "selfsigned":
 		return SelfSignedIssuer, nil
 	case "":
-		return "", errors.New("no issuer: init decides between Let's Encrypt and self-signed from the domain")
+		return "", errors.New("no issuer: configure decides between Let's Encrypt and self-signed from the domain")
 	default:
 		return "", fmt.Errorf("unknown issuer %q: box installs %s and %s only", issuer, LetsEncryptIssuer, SelfSignedIssuer)
 	}

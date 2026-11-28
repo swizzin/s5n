@@ -42,7 +42,7 @@ storage:
     # puid:pgid.
     existingClaim: s5n-config
 
-# TLS. Nothing in this chart renders from this key: `box init` picks Let's Encrypt when the
+# TLS. Nothing in this chart renders from this key: `box configure` picks Let's Encrypt when the
 # box has a public address and a self-signed certificate when it does not, and setting
 # either value forces that choice. A plain install gets HTTPRoutes only.
 tls:
@@ -110,7 +110,7 @@ secrets:
   # which is how a rotation is applied.
   plexToken: ""
   # The claim token https://plex.tv/claim issues; it expires about four minutes after issue,
-  # so it is a "transient" question in catalog.yaml that `box init` asks last and hands to
+  # so it is a "transient" question in catalog.yaml that `box configure` asks last and hands to
   # one apply. This key is the way in for a plain `helm install`. Plex only exchanges it
   # while unclaimed, so it does nothing on an upgrade.
   plexClaimToken: ""
@@ -135,7 +135,7 @@ apps:
       # The chart ships no default, because a fixed number is what collides: the API server
       # hands out its own nodePorts from the upper band, so a default there is a port any
       # Service asking for "any free port" can win first and this Service is then refused.
-      # `box init` picks one in the lower band (30000-30085) and records it in the grant; a
+      # `box configure` picks one in the lower band (30000-30085) and records it in the grant; a
       # helm install must set this key, and is refused with a message saying so.
       service:
         # NodePort on the node's own address, so the peer port shares a single-IP box with the

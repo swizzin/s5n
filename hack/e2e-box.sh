@@ -4,7 +4,7 @@
 # hack/e2e-kind.sh installs the chart with `helm upgrade --install` and asserts the
 # result; this script installs the same release the other way: `box bootstrap`
 # decides the cluster, installs the platform layer (Envoy Gateway's Gateway API
-# CRDs, MetalLB, the GatewayClass and Gateway, the admission policy), then runs init
+# CRDs, MetalLB, the GatewayClass and Gateway, the admission policy), then runs configure
 # for root, which writes root's grant and values file and hands over to `box apply`.
 #
 # The chart arrives the way a user's does: `helm package` from this tree, `helm push`
@@ -44,7 +44,7 @@
 #                 database is rewritten by a one-shot Job in its own image.
 #
 # The login is part of every install: one Authelia in s5n-system, one SecurityPolicy
-# on the Gateway, and an account root's init creates; the app paths redirect to the
+# on the Gateway, and an account root's configure creates; the app paths redirect to the
 # portal and the Arrs' own API keys still answer. OIDC clients are proved by signing
 # in, and the fresh scenario runs Pebble so HTTP-01 through the Gateway is proven on
 # every run -- including a renewal; preinstalled proves the self-signed half.
@@ -548,7 +548,7 @@ BOX_BIN="$WORK/box"
 INSTALL_VERSION="$CHART_VERSION"
 $KIND get kubeconfig --name "$CLUSTER" >"$WORK/kubeconfig"
 
-# The login's password: generated per run, written where only `box init` reads it, and
+# The login's password: generated per run, written where only `box configure` reads it, and
 # never in box's output. The node's users database is seeded from the same file, because
 # --paths-in-node means box cannot write there (hack/authelia-users is the same
 # internal/authelia code). The second account is what proves a client cannot be
@@ -571,10 +571,10 @@ if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ]; } && [ "$(id -u)" !=
   SEEDBOX_PGID=$(id -g)
 fi
 
-# Only what `box init` creates on a real host: the roots and one /config/<instance> per
+# Only what `box configure` creates on a real host: the roots and one /config/<instance> per
 # app (setup.settingsDirs). The data categories are the wiring Job's, and pre-creating
 # them would hide a first install that cannot make its root folders.
-log "preparing host paths (what box init creates on real hosts)"
+log "preparing host paths (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c "
   mkdir -p '$DATA_PATH' \\
            '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh}
@@ -585,7 +585,7 @@ if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ]; then
   docker exec "${CLUSTER}-control-plane" chmod -R a+rwX "$CONFIG_PATH"
 fi
 
-# The login's state directory box init creates: 0700, uid 65532, the users database in place.
+# The login's state directory box configure creates: 0700, uid 65532, the users database in place.
 log "seeding the login's state directory in the node (0700, uid 65532)"
 go run ./hack/authelia-users --login "$LOGIN" --password-file "$WORK/authelia-password" \
   --login "$SECOND_LOGIN" --password-file "$WORK/second-password" --out "$WORK/users_database.yml"
@@ -607,12 +607,12 @@ for d in "$DATA_PATH/downloads" "$DATA_PATH/media"; do
   fi
 done
 
-# Root's values file, written by hand: the tuning `box init` must never touch.
+# Root's values file, written by hand: the tuning `box configure` must never touch.
 # The wiring image is the locally built one, under the repository the chart's
 # s5n variant names (the override hack/e2e-kind.sh passes as --set), and it is
-# not a catalog question, so init has no opinion about it. It has to exist
-# before bootstrap: bootstrap hands over to init, which reads it.
-log "root's values file: the tuning init must leave alone"
+# not a catalog question, so configure has no opinion about it. It has to exist
+# before bootstrap: bootstrap hands over to configure, which reads it.
+log "root's values file: the tuning configure must leave alone"
 cat >"$WORK/values.yaml" <<EOF
 wiring:
   image:
@@ -632,7 +632,7 @@ tls:
 EOF
 fi
 
-# APPS is the app list bootstrap and init write into the grant. Every run wants
+# APPS is the app list bootstrap and configure write into the grant. Every run wants
 # the whole catalog in front of it; the one step that proves a box with nothing
 # on sets it to `none`, the word for the empty list.
 APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh"
@@ -685,14 +685,14 @@ bootstrap_guided() { # bootstrap_guided <output file>
   python3 hack/answer-pty.py "$BOX_BIN" bootstrap --plain "${BOX_ARGS[@]}" 2>&1 | tr -d '\r' >"$1"
 }
 
-init() { # init <output file> [extra dev flags]
-  # --paths-in-node: the paths are in the kind node, not this host, so init neither
+configure() { # configure <output file> [extra dev flags]
+  # --paths-in-node: the paths are in the kind node, not this host, so configure neither
   # reports nor creates them and apply skips its stat. --chart-version pins the
   # release to the package pushed above, which the apply handed over to installs.
   local ns_args=()
   [ "$SCENARIO" = fresh ] || ns_args=(--namespace "$NS")
   page_args
-  "$BOX_BIN" init --yes --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} --chart-version "$INSTALL_VERSION" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} ${CA_ARGS[@]+"${CA_ARGS[@]}"} \
+  "$BOX_BIN" configure --yes --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} --chart-version "$INSTALL_VERSION" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} ${CA_ARGS[@]+"${CA_ARGS[@]}"} \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
     ${ns_args[@]+"${ns_args[@]}"} --domain "$DOMAIN" \
     --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" \
@@ -828,15 +828,15 @@ retag_pinned() {
   fi
 }
 
-# A re-run of init on issued certificates is seconds: every wait answers on its first
+# A re-run of configure on issued certificates is seconds: every wait answers on its first
 # read. A step that takes minutes means a wait ran out on a name this cluster cannot
 # issue for -- how this scenario once lost 183 s twice on an unanswered name. The
 # budget is well under CertificateTimeout (3m), so a timeout fails the round.
-INIT_BUDGET=${INIT_BUDGET:-120}
-init_took() { # init_took <label> <seconds>
-  echo "  init ${1}: ${2}s (budget ${INIT_BUDGET}s)"
-  [ "$2" -lt "$INIT_BUDGET" ] ||
-    { echo "init ${1} took ${2}s, over its ${INIT_BUDGET}s budget: a wait ran out on a name that could not issue"; fail=1; }
+CONFIGURE_BUDGET=${CONFIGURE_BUDGET:-120}
+configure_took() { # configure_took <label> <seconds>
+  echo "  configure ${1}: ${2}s (budget ${CONFIGURE_BUDGET}s)"
+  [ "$2" -lt "$CONFIGURE_BUDGET" ] ||
+    { echo "configure ${1} took ${2}s, over its ${CONFIGURE_BUDGET}s budget: a wait ran out on a name that could not issue"; fail=1; }
 }
 
 # ---- the apps that own their user table --------------------------------------
@@ -873,7 +873,7 @@ port_forward_stop() {
 
 # assert_torrent_port <step> [the port a re-run must still have]
 #
-# box picks the torrent port at init from the band the API server does not
+# box picks the torrent port at configure from the band the API server does not
 # assign by itself (Kubernetes' ServiceNodePortStaticSubrange: dynamic
 # allocation starts at the top of the range and only spills into this band once
 # that is full), records it in the grant, and the chart hands the same number to
@@ -1215,7 +1215,7 @@ assert_oidc() { # assert_oidc <domain> <app> <environment prefix>
   [ "$alias_host" = "$domain" ] ||
     { echo "${app} aliases ${alias_host}, want the box's own name ${domain}"; fail=1; }
 
-  # box wrote the address into the grant at init: a user's apply never reads the Gateway's namespace.
+  # box wrote the address into the grant at configure: a user's apply never reads the Gateway's namespace.
   grant_ip=$(sed -n 's/^ *gatewayIP: *//p' "$WORK/grant.yaml" | head -1 || true)
   echo "  grant's gatewayIP: ${grant_ip:-absent}"
   [ "$grant_ip" = "$proxy_ip" ] ||
@@ -1800,8 +1800,8 @@ fresh() {
 
   # ---- bootstrap 1: the platform and root's first install -------------------
   # The cluster has nothing, so the decision says install for each and bootstrap
-  # applies all of it before init writes root's files; --yes is the answer and the
-  # init half is the first install `box init` prints on its own.
+  # applies all of it before configure writes root's files; --yes is the answer and the
+  # configure half is the first install `box configure` prints on its own.
   #
   # MetalLB is the one step the plan cannot promise: the Gateway's own status settles
   # it after the confirm, and on a bare kind cluster nothing assigns an address, so
@@ -1811,7 +1811,7 @@ fresh() {
   [ "$fail" = 0 ] || return 0
   # Pebble's root is this scenario's anchor: an ACME Secret carries no ca.crt.
   CA_ARGS=(--ca-file "$WORK/pebble-root.pem")
-  # Every name the box serves: init refuses an app name that does not answer where the domain does.
+  # Every name the box serves: configure refuses an app name that does not answer where the domain does.
   patch_coredns "$node_ip" "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" ||
     { echo "could not patch CoreDNS for the box's names"; fail=1; return 0; }
   ACME_ARGS=(--acme-server "https://pebble.pebble.svc:14000/dir")
@@ -1834,7 +1834,7 @@ fresh() {
     echo "the release asked its own question after the one answer"
     fail=1
   fi
-  # init's answers are gathered first, and the notice address is one of them.
+  # configure's answers are gathered first, and the notice address is one of them.
   plan_line=$(grep -nE '^ *\+ cert-manager ' "$WORK/bootstrap1.txt" | head -1 | cut -d: -f1) || true
   notice_line=$(grep -nF "Where should box post notices?" "$WORK/bootstrap1.txt" | head -1 | cut -d: -f1) || true
   question_line=$(grep -nE '^\? install the platform and .+\? \[Y/n\] ' "$WORK/bootstrap1.txt" | head -1 | cut -d: -f1) || true
@@ -1850,7 +1850,7 @@ fresh() {
     fail=1
   fi
   if [ -z "$notice_line" ] || [ "$notice_line" -ge "$question_line" ]; then
-    echo "init's own questions do not come before the one question (notices ${notice_line:-none}, question ${question_line})"
+    echo "configure's own questions do not come before the one question (notices ${notice_line:-none}, question ${question_line})"
     fail=1
   fi
   # The plan has a line for what this run installs and what it cannot decide yet.
@@ -1915,7 +1915,7 @@ fresh() {
   [ -z "$solver_ref" ] ||
     { echo "the HTTP-01 solver pins sectionName '${solver_ref}': it must attach to the generic http listener and each host's http-<host> listener"; fail=1; }
 
-  # The init half ran in the same process: root's first release, and the namespace box
+  # The configure half ran in the same process: root's first release, and the namespace box
   # created because the cluster had none. The chart was pulled from the registry, and
   # the default version means the ref names the version box selected.
   grep -qE "^✓ chart +s5n ${CHART_VERSION}$" "$WORK/bootstrap1.txt" ||
@@ -2071,7 +2071,7 @@ EOF
   cert=s5n-tls-box-example-test
   # The run's hosts are one row: their issuer, how many names, and why.
   grep -qE "^· certificates +Let's Encrypt for 5 hosts · tls\.issuer=letsencrypt forces Let's Encrypt$" "$WORK/bootstrap1.txt" ||
-    { echo "init did not say the issuer was forced:";
+    { echo "configure did not say the issuer was forced:";
       grep -E "Let's Encrypt" "$WORK/bootstrap1.txt" | head -3; fail=1; }
   grep -qE "^  ✓ ${DOMAIN} +https \\(Let's Encrypt\\)" "$WORK/bootstrap1.txt" ||
     { echo "box did not serve the box's own host from Let's Encrypt:";
@@ -2678,7 +2678,7 @@ PYPBH
   [ "$old_path" = 404 ] || { echo "/seerr still answers ${old_path}: a path route was left behind"; fail=1; }
   # The card says nothing about missing records: every name answered here.
   if grep -qE "add a DNS record for" "$WORK/bootstrap1.txt"; then
-    echo "init printed the no-DNS card row on a host whose names all resolve"
+    echo "configure printed the no-DNS card row on a host whose names all resolve"
     fail=1
   fi
 
@@ -2715,7 +2715,7 @@ PYPBH
   [ -n "$jf_user_pw" ] || { echo "the release Secret has no jellyfin-user-password"; fail=1; }
   [ -n "$jf_box_pw" ] || { echo "the release Secret has no jellyfin-box-password"; fail=1; }
   grep -qF "jellyfin password: ${jf_user_pw}" "$WORK/bootstrap1.txt" ||
-    { echo "init did not show the Jellyfin password once: the person has no way to sign in"; fail=1; }
+    { echo "configure did not show the Jellyfin password once: the person has no way to sign in"; fail=1; }
   grep -qF "sign in to Jellyfin as ${LOGIN}" "$WORK/bootstrap1.txt" ||
     { echo "the shown password does not name the account it belongs to (${LOGIN})"; fail=1; }
 
@@ -3056,7 +3056,7 @@ PY
   [ "$($K get pv ${NS}-s5n-config -o jsonpath='{.spec.hostPath.path}')" = /srv/s5n/config ] || fail=1
 
   # ---- the namespace: box created it, at restricted ----
-  # init owns it on a fresh cluster, so it is what proves the claims could be written.
+  # configure owns it on a fresh cluster, so it is what proves the claims could be written.
   # The labels are root's `adduser`: enforce admits a pod, audit and warn say the same.
   ns_label() { $K get namespace "$NS" -o jsonpath="{.metadata.labels.pod-security\.kubernetes\.io/$1}"; }
   ns_enforce=$(ns_label enforce); ns_audit=$(ns_label audit); ns_warn=$(ns_label warn)
@@ -3336,8 +3336,8 @@ EOF
   if grep -qE "^\s+[+?] (Envoy Gateway|MetalLB) " "$WORK/bootstrap2.txt"; then
     echo "the second run planned an install on an installed platform"; fail=1
   fi
-  grep -q "already says this" "$WORK/bootstrap2.txt" || { echo "the second init did not say the grant was already right"; fail=1; }
-  grep -q "nothing to change" "$WORK/bootstrap2.txt" || { echo "the second init did not say nothing to change"; fail=1; }
+  grep -q "already says this" "$WORK/bootstrap2.txt" || { echo "the second configure did not say the grant was already right"; fail=1; }
+  grep -q "nothing to change" "$WORK/bootstrap2.txt" || { echo "the second configure did not say nothing to change"; fail=1; }
   no_probe_service
   # The login must be as still as the platform: the same configuration, pod template
   # annotation and SecurityPolicy. A restarted pod would be a changed hash, so its uid is
@@ -3475,13 +3475,13 @@ EOF
     echo "the second bootstrap ran systemctl: $(grep -m1 "systemctl" "$WORK/bootstrap2.txt")"; fail=1
   fi
 
-  # ---- init 2: the same answers ---------------------------------------------
+  # ---- configure 2: the same answers ---------------------------------------------
   # Every question is prefilled from the files, so identical answers splice nothing and
   # both files come out byte for byte; its apply then has nothing to change.
-  log "box init: the same answers must splice nothing and apply nothing"
+  log "box configure: the same answers must splice nothing and apply nothing"
   grant_before=$(sha256sum "$WORK/grant.yaml" | cut -d' ' -f1)
   values_before=$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)
-  if init "$WORK/apply2.txt"; then
+  if configure "$WORK/apply2.txt"; then
     cat "$WORK/apply2.txt"
   else
     cat "$WORK/apply2.txt"; fail=1
@@ -3490,11 +3490,11 @@ EOF
   values_after=$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)
   echo "grant   ${grant_before} -> ${grant_after}"
   echo "values  ${values_before} -> ${values_after}"
-  [ "$grant_before" = "$grant_after" ] || { echo "the second init spliced into the grant"; fail=1; }
-  [ "$values_before" = "$values_after" ] || { echo "the second init spliced into the values file"; fail=1; }
+  [ "$grant_before" = "$grant_after" ] || { echo "the second configure spliced into the grant"; fail=1; }
+  [ "$values_before" = "$values_after" ] || { echo "the second configure spliced into the values file"; fail=1; }
   # The peer port is where the first run left it: a re-run keeps the grant's port.
-  assert_torrent_port "after the second init" "$TORRENT_PORT"
-  grep -q "already says this" "$WORK/apply2.txt" || { echo "init did not say the grant was already right"; fail=1; }
+  assert_torrent_port "after the second configure" "$TORRENT_PORT"
+  grep -q "already says this" "$WORK/apply2.txt" || { echo "configure did not say the grant was already right"; fail=1; }
   grep -q "nothing to change" "$WORK/apply2.txt" || { echo "box did not say nothing to change"; fail=1; }
   rev2=$(revision); secrets2=$(release_secrets)
   echo "release revision ${rev2} (${secrets2} release secrets)"
@@ -3783,7 +3783,7 @@ PY
 
   # ---- qui and autobrr: one account, and what the Job did with it -----------
   # Both apps keep their own user table and mint an API key only for a session,
-  # so the chart generates a password in the release Secret and each app's init
+  # so the chart generates a password in the release Secret and each app's configure
   # container writes it into the app on every start. The receipt says the Job
   # signed in; these assertions ask the apps. Reading them needs the Secret's
   # The Secret's password is also the proof that the local account and the edge's OIDC
@@ -4222,16 +4222,16 @@ PYSONARR
     { echo "the refusal is not autobrr's own onboarding one"; fail=1; }
 
   # ---- a box with no apps at all --------------------------------------------
-  # An empty box is a state box installs and reports: what `box init --apps none`
+  # An empty box is a state box installs and reports: what `box configure --apps none`
   # writes and what migrate apply adopts into. The release must still be deployed
   # and the Job must publish an ok receipt -- it is the release's Helm hook, so a
   # Job that failed on an app-less config would make an empty box uninstallable.
-  log "box init --apps none: every app off is an install, not a refusal"
+  log "box configure --apps none: every app off is an install, not a refusal"
   APPS=none
-  if init "$WORK/init-none.txt"; then
-    cat "$WORK/init-none.txt"
+  if configure "$WORK/configure-none.txt"; then
+    cat "$WORK/configure-none.txt"
   else
-    cat "$WORK/init-none.txt"; fail=1
+    cat "$WORK/configure-none.txt"; fail=1
   fi
   apps_on=$(python3 - "$WORK/grant.yaml" <<'PY' || true
 import sys, yaml
@@ -4241,8 +4241,8 @@ PY
   )
   echo "  apps on after --apps none: ${apps_on:-none}"
   [ -z "$apps_on" ] || { echo "the grant still has ${apps_on} on after --apps none"; fail=1; }
-  grep -qF "nothing runs yet" "$WORK/init-none.txt" ||
-    { echo "init did not say what an empty box is"; fail=1; }
+  grep -qF "nothing runs yet" "$WORK/configure-none.txt" ||
+    { echo "configure did not say what an empty box is"; fail=1; }
   # The wiring Job ran inside that apply: its receipt is the one `box apply` waits for.
   wiring_status=$(status_field 'd["status"]' 2>/dev/null || echo missing)
   created=$(status_field 'd["writes"]["created"]' 2>/dev/null || echo missing)
@@ -4533,7 +4533,7 @@ PY
 import sys, yaml
 path = sys.argv[1]
 grant = yaml.safe_load(open(path, encoding="utf-8"))
-# The instance list is the grant's to write as a whole: init leaves the chart's default in
+# The instance list is the grant's to write as a whole: configure leaves the chart's default in
 # place, so the rename states the list it wants.
 grant["apps"]["seerr"]["instances"] = [{"suffix": "", "enabled": True, "host": "requests"}]
 open(path, "w", encoding="utf-8").write(yaml.safe_dump(grant, sort_keys=False))
@@ -4675,9 +4675,9 @@ EOF
   # came Ready.
   cert_waits=$(grep -cE "^✓ certificates +[0-9]+ of [0-9]+" "$WORK/bootstrap1.txt" || true)
   [ "$cert_waits" = 1 ] ||
-    { echo "init printed ${cert_waits} certificate rows, want one for the run's hosts"; fail=1; }
+    { echo "configure printed ${cert_waits} certificate rows, want one for the run's hosts"; fail=1; }
   grep -qE "^✓ certificates +[0-9]+ of [0-9]+" "$WORK/bootstrap1.txt" ||
-    { echo "init's certificate row did not say how many of the run's hosts came Ready"; fail=1; }
+    { echo "configure's certificate row did not say how many of the run's hosts came Ready"; fail=1; }
   grep -qE "Certificates to be Ready" "$(box_log bootstrap)" ||
     { echo "the run log does not carry the certificate wait's budget"; fail=1; }
   # A port in the band was held by an unrelated Service, and box must not have picked it.
@@ -4722,12 +4722,12 @@ if not (ipaddress.ip_address(first) <= ipaddress.ip_address(addr) <= ipaddress.i
 PY
 
   # ---- TLS: a name that does not resolve gets the self-signed issuer ---------
-  # No CoreDNS entry and a reserved TLD: init resolves nothing and picks
+  # No CoreDNS entry and a reserved TLD: configure resolves nothing and picks
   # s5n-selfsigned. -k is the honest client behaviour for a box nobody can reach.
   cert=s5n-tls-box-internal-example
   # Every name is self-signed for the same reason, so they are one row.
   grep -qE "^· certificates +self-signed for [0-9]+ hosts · does not resolve" "$WORK/bootstrap1.txt" ||
-    { echo "init did not report that the domain does not resolve, and chose self-signed";
+    { echo "configure did not report that the domain does not resolve, and chose self-signed";
       grep -E "self-signed" "$WORK/bootstrap1.txt" | head -3; fail=1; }
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=120s ||
     { echo "the self-signed Certificate never became Ready"; fail=1; }
@@ -4816,7 +4816,7 @@ PY
   $K -n "$NS" wait --for=condition=Ready pod -l 'app.kubernetes.io/instance=s5n,s5n.io/app' --timeout=300s || fail=1
 
   # ---- the provider, on a self-signed box ----------------------------------
-  # Nothing public signs this host, so root's init copied the root into the namespace
+  # Nothing public signs this host, so root's configure copied the root into the namespace
   # and the pod trusts it with SSL_CERT_DIR. Ready on the first install is the whole
   # proof: qui does not start until it can read the discovery document.
   log "the provider on a self-signed host: the box root is the anchor"
@@ -4866,7 +4866,7 @@ PY
   if grep -q "installing metallb" "$WORK/bootstrap2.txt"; then
     echo "the second run installed MetalLB"; fail=1
   fi
-  grep -q "nothing to change" "$WORK/bootstrap2.txt" || { echo "the second init did not say nothing to change"; fail=1; }
+  grep -q "nothing to change" "$WORK/bootstrap2.txt" || { echo "the second configure did not say nothing to change"; fail=1; }
   # The second run keeps the port the first one recorded.
   assert_torrent_port "after the second bootstrap" "$TORRENT_PORT"
   [ "$(helm_revision metallb-system)" = 0 ] ||
@@ -4939,8 +4939,8 @@ print(json.dumps({"status": {"conditions": conds}}))' >"$WORK/cert-status.json"
     { echo "the renewed certificate does not verify against the unchanged anchor"; cat "$WORK/verify2.txt"; fail=1; }
 
   # ---- a record appears before the certificate moves: the anchor stays -------
-  # The operator adds the DNS record and runs `box apply` before `box init`, so the
-  # host still serves the certificate init wrote and the anchor must stay: an apply
+  # The operator adds the DNS record and runs `box apply` before `box configure`, so the
+  # host still serves the certificate configure wrote and the anchor must stay: an apply
   # that followed DNS once took it away and every restarted app stopped trusting
   # the login.
   log "a public record and an apply: the anchor stays until the certificate moves"
@@ -4961,7 +4961,7 @@ EOF
   # The record carried the proof bootstrap's apply made.
   assert_no_netpol_proof "$WORK/apply-dns-window.txt"
   [ "$($K -n s5n-gateway get certificate "$cert" -o jsonpath='{.spec.issuerRef.name}')" = s5n-selfsigned ] ||
-    { echo "the host's Certificate moved to another issuer without init"; fail=1; }
+    { echo "the host's Certificate moved to another issuer without configure"; fail=1; }
   same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' || true)" "$anchor" ||
     { echo "a public DNS answer moved the anchor while the host still served box's own certificate"; fail=1; }
   [ "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.metadata.resourceVersion}')" = "$anchor_rv_window" ] ||
@@ -5100,7 +5100,7 @@ PYCHECK
   then :; else fail=1; fi
 
   # ---- the no-DNS card, then the move to an issued certificate --------------
-  # Run 1 had no DNS answers: init installed self-signed certificates and its final
+  # Run 1 had no DNS answers: configure installed self-signed certificates and its final
   # card said per host that the name has no record and a re-run moves it.
   log "the no-DNS final card names every host and its record"
   cert=$(host_cert "$DOMAIN")
@@ -5127,7 +5127,7 @@ PYCHECK
     esac
   done
   case "$no_dns_line" in
-    *"box init"*) ;;
+    *"box configure"*) ;;
     *) echo "the no-DNS row does not name the command that moves them: ${no_dns_line}"; fail=1 ;;
   esac
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$app_cert" --timeout=120s ||
@@ -5142,9 +5142,9 @@ PYCHECK
   for name in "${certs[@]}"; do printf '%s %s\n' "$name" "$(tls_serial "$name")" >>"$WORK/serials-before.txt"; done
 
   # --dns-file is the test's own answer for the host's resolver: one file for every
-  # name, a public address, so init's rule (public answer -> Let's Encrypt) has
+  # name, a public address, so configure's rule (public answer -> Let's Encrypt) has
   # something real to decide on. Pebble and cert-manager resolve through CoreDNS.
-  log "a record exists: init again moves the same hosts to Let's Encrypt"
+  log "a record exists: configure again moves the same hosts to Let's Encrypt"
   cat >"$WORK/dns" <<EOF
 192.0.2.10 ${DOMAIN} ${PLEX_HOST} ${SEERR_HOST} ${PBH_HOST} ${JELLYFIN_HOST}
 EOF
@@ -5165,7 +5165,7 @@ EOF
   fi
   # One row for the names the move is about: all five resolve to one address.
   grep -qE "^· certificates +Let's Encrypt for 5 hosts · resolves to 192\.0\.2\.10$" "$WORK/bootstrap3.txt" ||
-    { echo "init did not move the box's names to Let's Encrypt";
+    { echo "configure did not move the box's names to Let's Encrypt";
       grep -E "^· (certificates|[a-z.]+ +Let's)" "$WORK/bootstrap3.txt" | head -3; fail=1; }
   if grep -qE "add a DNS record for" "$WORK/bootstrap3.txt"; then
     echo "the card still says a name has no record after the record was added"
@@ -5200,29 +5200,29 @@ EOF
     { echo "the anchor after the move is not the one --ca-file gave"; fail=1; }
 
   # --ca-file is the same writer with another source, for the one mode with nothing
-  # to copy. An init without the flag takes the ConfigMap away again, so the flag
+  # to copy. A configure run without the flag takes the ConfigMap away again, so the flag
   # feeds the product path rather than adding a test-only one.
   $K -n "$NS" delete configmap s5n-host-ca --ignore-not-found >/dev/null
-  log "box init --ca-file: an ACME host's anchor comes from the file"
+  log "box configure --ca-file: an ACME host's anchor comes from the file"
   started=$(date +%s)
-  if init "$WORK/init-ca.txt" --ca-file "$WORK/pebble-root.pem"; then
-    grep -qE "^✓ host CA +written +box's root certificate$" "$WORK/init-ca.txt" ||
-      { echo "box did not report writing the anchor from --ca-file"; cat "$WORK/init-ca.txt"; fail=1; }
+  if configure "$WORK/configure-ca.txt" --ca-file "$WORK/pebble-root.pem"; then
+    grep -qE "^✓ host CA +written +box's root certificate$" "$WORK/configure-ca.txt" ||
+      { echo "box did not report writing the anchor from --ca-file"; cat "$WORK/configure-ca.txt"; fail=1; }
   else
-    cat "$WORK/init-ca.txt"; fail=1
+    cat "$WORK/configure-ca.txt"; fail=1
   fi
-  init_took "with --ca-file" $(( $(date +%s) - started ))
+  configure_took "with --ca-file" $(( $(date +%s) - started ))
   same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null || true)" \
     "$(cat "$WORK/pebble-root.pem")" ||
     { echo "--ca-file did not reach ${NS}/s5n-host-ca"; fail=1; }
-  log "box init: an ACME host's anchor goes again"
+  log "box configure: an ACME host's anchor goes again"
   # Without the dev flag: a public host carries no anchor.
   CA_ARGS=()
   started=$(date +%s)
-  if init "$WORK/init-noca.txt"; then :; else cat "$WORK/init-noca.txt"; fail=1; fi
-  init_took "without --ca-file" $(( $(date +%s) - started ))
+  if configure "$WORK/configure-noca.txt"; then :; else cat "$WORK/configure-noca.txt"; fail=1; fi
+  configure_took "without --ca-file" $(( $(date +%s) - started ))
   if $K -n "$NS" get configmap s5n-host-ca >/dev/null 2>&1; then
-    echo "the anchor survived an init without --ca-file on an ACME host"; fail=1
+    echo "the anchor survived a configure run without --ca-file on an ACME host"; fail=1
   fi
   https_code=$(https_get "$lb_addr" /sonarr/ping "$WORK/pebble-root.pem")
   echo "  HTTPS ${DOMAIN}/sonarr/ping with Pebble's CA: ${https_code}"
@@ -8667,7 +8667,7 @@ rehearsal_box() {
   $KIND load docker-image --name "$rcluster" "$IMAGE" >/dev/null 2>&1 || {
     echo "could not load the s5n image into the rehearsal cluster"; return 1; }
   $KIND get kubeconfig --name "$rcluster" >"$WORK/rehearsal-kubeconfig" || return 1
-  # What `box init` leaves behind: the config root owned by the seedbox's user.
+  # What `box configure` leaves behind: the config root owned by the seedbox's user.
   node_root "$rcluster" "chown '$puid:$pgid' '$rconfig'" || {
     echo "could not give the rehearsal's config root to ${puid}:${pgid}"; return 1; }
   docker exec -i "${rcluster}-control-plane" bash -c '
@@ -8903,7 +8903,7 @@ migrate_box() {
   log "the source install's host tree under ${src}"
   # The preamble's roots go: they landed on the shared tree as the node's uid 1000,
   # which is not who box runs as here, and the config root must start as empty as
-  # `box init` makes one.
+  # `box configure` makes one.
   docker exec "${CLUSTER}-control-plane" bash -c "
     rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
     mkdir -p '$CONFIG_PATH'
@@ -9276,7 +9276,7 @@ migrate_box() {
     chmod 700 /var/lib/s5n/authelia
     chmod 600 /var/lib/s5n/authelia/users_database.yml
   ' <"$WORK/users_database.yml"
-  # What `box init` creates: the config root, owned by the seedbox's user. With no
+  # What `box configure` creates: the config root, owned by the seedbox's user. With no
   # app on it creates no app directory -- migrate moves those in.
   node_root "$CLUSTER" "chown '$puid:$pgid' '$CONFIG_PATH'" || {
     echo "could not give the config root to ${puid}:${pgid}"; fail=1; return 0; }
@@ -9292,7 +9292,7 @@ migrate_box() {
 
   # ---- the installer: one command on a host with no box -------------------
   # No record and no platform: migrate apply runs bootstrap's decision and platform
-  # apply, then init's flow answered from the plan (apps off, data root and owner
+  # apply, then configure's flow answered from the plan (apps off, data root and owner
   # from the plan) asking only for the four a plan cannot know, then adopts.
   log "box migrate apply: the installer on a host with no box, then the adoption"
   # As root, in a container: a real host runs it as root, and that is what the
@@ -10169,13 +10169,13 @@ PY
   # This fixture's Plex is unclaimed and refuses every server token, so the receipt
   # must say that rather than ask for a token the migration already seeded.
   log "Maintainerr: switched on by hand, waiting for the Plex token this fixture cannot use"
-  # `box init` creates <config>/<instance> for an app it switches on, because a
+  # `box configure` creates <config>/<instance> for an app it switches on, because a
   # kubelet making a missing subPath makes it root-owned; adding one by hand is
   # the same two steps.
   docker exec "${CLUSTER}-control-plane" bash -c "
     mkdir -p '$CONFIG_PATH/maintainerr'
     chown '${puid}:${pgid}' '$CONFIG_PATH/maintainerr'" ||
-    { echo "could not make the config directory box init makes for a new app"; fail=1; }
+    { echo "could not make the config directory box configure makes for a new app"; fail=1; }
   python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Maintainerr on in the grant"; fail=1; }
 import re, sys
 path = sys.argv[1]
@@ -10257,7 +10257,7 @@ migrate_keep_box() {
   MIGRATE_PLEX_IMAGE="${plex_repo}:${plex_tag}${plex_digest:+@${plex_digest}}"
 
   log "the source install's host tree under ${src}"
-  # The preamble's box roots go, so the config root starts as empty as `box init`
+  # The preamble's box roots go, so the config root starts as empty as `box configure`
   # makes one, on a tree this user owns.
   docker exec "${CLUSTER}-control-plane" bash -c "
     rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'

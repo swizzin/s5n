@@ -308,10 +308,10 @@ func (d *Decision) makeDirs(paths []string, uid, gid int) ([]string, error) {
 			return created, fmt.Errorf("check %s: %w", p, err)
 		}
 		if info.Symlink {
-			return created, fmt.Errorf("%s is a symlink: init gives this directory to %d:%d and does not follow a link to do it; replace the link with a plain directory (move what it points to there) and run init again", p, uid, gid)
+			return created, fmt.Errorf("%s is a symlink: configure gives this directory to %d:%d and does not follow a link to do it; replace the link with a plain directory (move what it points to there) and run configure again", p, uid, gid)
 		}
 		if !info.IsDir {
-			return created, fmt.Errorf("%s exists and is not a directory: init keeps an app's settings there; move it aside and run init again", p)
+			return created, fmt.Errorf("%s exists and is not a directory: configure keeps an app's settings there; move it aside and run configure again", p)
 		}
 		if err := d.Host.Lchown(p, uid, gid); err != nil {
 			return created, fmt.Errorf("give %s to %d:%d: %w", p, uid, gid, err)

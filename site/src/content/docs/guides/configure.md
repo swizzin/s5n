@@ -14,7 +14,7 @@ box keeps two files per seedbox:
   - For example: an image pinned to a version, or another build of an app.
 
 Edit the values file by hand, then run `box apply`. box shows the diff and asks before
-changing anything. Running `box init` again asks the same questions, with your current
+changing anything. Running `box configure` again asks the same questions, with your current
 answers filled in. Refer to the [values reference](/reference/values/) for more information.
 
 ## App settings
