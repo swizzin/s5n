@@ -80,6 +80,17 @@ const files = a.snapshot.map((f) => f.slice(prefix.length)).join('\n');
 	.app-facts {
 		display: table;
 		width: 100%;
+		/* Fixed, so the label column is the same width on every app's page rather than the
+		   width of that page's longest value. */
+		table-layout: fixed;
+	}
+	.app-facts tr:first-child th {
+		width: 11rem;
+	}
+	@media (max-width: 30rem) {
+		.app-facts tr:first-child th {
+			width: 9.5rem;
+		}
 	}
 	.app-facts th {
 		text-align: start;
@@ -101,7 +112,7 @@ const files = a.snapshot.map((f) => f.slice(prefix.length)).join('\n');
 		padding-bottom: 0;
 	}
 	.app-facts tr.files td {
-		max-width: 0;
+		overflow: hidden;
 	}
 	.app-facts .yes {
 		color: var(--sl-color-text-accent);
