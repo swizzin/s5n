@@ -1,0 +1,33 @@
+---
+// Starlight's page title, with the app's icon beside it on an app's page.
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+import AppIcon from './AppIcon.astro';
+import { app, appNames } from '../lib/apps';
+
+const id = Astro.locals.starlightRoute.id;
+const name = id.startsWith('apps/') ? id.slice('apps/'.length) : '';
+const a = appNames().includes(name) ? app(name) : undefined;
+---
+
+{
+	a ? (
+		<div class="app-title">
+			<AppIcon app={a} size={44} />
+			<Default />
+		</div>
+	) : (
+		<Default />
+	)
+}
+
+<style>
+	.app-title {
+		display: flex;
+		align-items: center;
+		gap: 0.9rem;
+		margin-top: 1rem;
+	}
+	.app-title :global(h1) {
+		margin-top: 0;
+	}
+</style>

@@ -23,6 +23,8 @@ export default defineConfig({
 			},
 			favicon: '/favicon.svg',
 			customCss: ['./src/styles/s5n.css'],
+			// The app pages put the app's icon beside the title.
+			components: { PageTitle: './src/components/PageTitle.astro' },
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/swizzin/s5n' }],
 			editLink: { baseUrl: 'https://github.com/swizzin/s5n/edit/develop/site/' },
 			lastUpdated: true,

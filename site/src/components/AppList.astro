@@ -2,6 +2,7 @@
 // Every app in the catalog, by name, from the chart (src/lib/apps.ts).
 import { getCollection } from 'astro:content';
 import { apps } from '../lib/apps';
+import AppIcon from './AppIcon.astro';
 
 const all = apps();
 // A new app in the catalog fails the build until it has a page here.
@@ -19,7 +20,10 @@ const list = all;
 			list.map((a) => (
 				<tr>
 					<th scope="row">
-						<a href={`/apps/${a.name}/`}>{a.displayName}</a>
+						<a class="app-name" href={`/apps/${a.name}/`}>
+							<AppIcon app={a} size={22} />
+							{a.displayName}
+						</a>
 					</th>
 					<td>{a.description.charAt(0).toUpperCase() + a.description.slice(1)}.</td>
 					<td>
@@ -30,3 +34,12 @@ const list = all;
 		}
 	</tbody>
 </table>
+
+<style>
+	.app-name {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		white-space: nowrap;
+	}
+</style>

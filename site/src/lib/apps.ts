@@ -9,6 +9,17 @@ import catalogRaw from '../../../charts/s5n/catalog.yaml?raw';
 import variantsRaw from '../../../charts/s5n/variants.yaml?raw';
 import valuesRaw from '../../../charts/s5n/values.yaml?raw';
 import linksRaw from '../data/app-links.yaml?raw';
+import type { ImageMetadata } from 'astro';
+
+// src/assets/apps/<app>.svg or .png, one per catalog app (SOURCES.md there says where each
+// came from).
+const iconFiles = import.meta.glob<ImageMetadata>('../assets/apps/*.{svg,png}', {
+	eager: true,
+	import: 'default',
+});
+const icons: Record<string, ImageMetadata> = Object.fromEntries(
+	Object.entries(iconFiles).map(([path, img]) => [path.replace(/^.*\/|\.[a-z]+$/g, ''), img]),
+);
 
 type CatalogEntry = {
 	description: string;
@@ -28,11 +39,15 @@ const variants = parse(variantsRaw) as Record<string, Record<string, Variant>>;
 const values = (parse(valuesRaw) as { apps: Record<string, { port?: number; rewritePath?: boolean }> })
 	.apps;
 
-type Links = { home?: string; github?: string; docs?: string };
+type Links = { home?: string; github?: string; docs?: string; lightIcon?: boolean };
 const links = (parse(linksRaw) ?? {}) as Record<string, Links>;
 {
 	// The links file and the catalog name the same apps, so a new app gets an entry.
 	const want = Object.keys(catalog);
+	const noIcon = want.filter((n) => !(n in icons));
+	if (noIcon.length > 0) {
+		throw new Error(`site/src/assets/apps has no icon for ${noIcon.join(', ')}: add <app>.svg or .png`);
+	}
 	const missing = want.filter((n) => !(n in links));
 	const extra = Object.keys(links).filter((n) => !want.includes(n));
 	if (missing.length > 0 || extra.length > 0) {
@@ -79,6 +94,8 @@ export type AppFacts = {
 	variants: string[];
 	snapshot: string[];
 	links: AppLink[];
+	icon: ImageMetadata;
+	lightIcon: boolean;
 };
 
 // One upstream link: what it is, for the icon, and what it says.
@@ -138,6 +155,8 @@ export function app(name: string): AppFacts {
 				{ kind: 'docs', label: 'Docs', href: l.docs ?? '' },
 			] as AppLink[]
 		).filter((x) => x.href !== ''),
+		icon: icons[name],
+		lightIcon: l.lightIcon === true,
 	};
 }
 

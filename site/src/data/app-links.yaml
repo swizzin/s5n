@@ -5,6 +5,8 @@
 #   home:   the project's own site
 #   github: its source repository
 #   docs:   its documentation
+#   lightIcon: true when the app's icon (src/assets/apps) is drawn in light colours, so the
+#              light theme sets it on an ink tile
 
 qbittorrent:
   home: "https://www.qbittorrent.org/"
@@ -47,6 +49,7 @@ jellyfin:
   docs: "https://jellyfin.org/docs"
 
 qui:
+  lightIcon: true
   home: "https://getqui.com/"
   github: "https://github.com/autobrr/qui"
   docs: "https://getqui.com/docs/intro/"
