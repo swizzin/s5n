@@ -753,14 +753,26 @@ func derivesNamespace(opts Options, grantNow map[string]any, reRun bool) bool {
 	return strings.TrimSpace(opts.Namespace) == ""
 }
 
-// id is a puid or pgid being decided: the value and whether something answered.
+// id is a puid or pgid being decided: the value, whether something answered, and
+// where the answer came from, which is what a refusal names.
 type id struct {
 	value int
 	set   bool
+	from  idSource
 }
 
+// idSource is where an id came from, in owners' order.
+type idSource int
+
+const (
+	fromFlag idSource = iota
+	fromGrant
+	fromData
+	fromDefault
+)
+
 // take records the answer for this id.
-func (i *id) take(v int) { i.value, i.set = v, true }
+func (i *id) take(v int, from idSource) { i.value, i.set, i.from = v, true, from }
 
 // owners resolves puid and pgid in docs/box.md's order: the flag, the grant, the data
 // path's owner, then the invoking user. The files come before sudo's ids, since
@@ -769,20 +781,20 @@ func (i *id) take(v int) { i.value, i.set = v, true }
 func (d *Decision) owners(opts Options, grantNow map[string]any, reRun bool, dataPath string) (int, int, error) {
 	var puid, pgid id
 	if opts.PUIDSet {
-		puid.take(opts.PUID)
+		puid.take(opts.PUID, fromFlag)
 	}
 	if opts.PGIDSet {
-		pgid.take(opts.PGID)
+		pgid.take(opts.PGID, fromFlag)
 	}
 	// An installed box keeps its owner: a stray file does not re-chown a release.
 	if reRun && !puid.set {
 		if v, ok := intAt(grantNow, "global.puid"); ok {
-			puid.take(v)
+			puid.take(v, fromGrant)
 		}
 	}
 	if reRun && !pgid.set {
 		if v, ok := intAt(grantNow, "global.pgid"); ok {
-			pgid.take(v)
+			pgid.take(v, fromGrant)
 		}
 	}
 	if !puid.set || !pgid.set {
@@ -792,29 +804,30 @@ func (d *Decision) owners(opts Options, grantNow map[string]any, reRun bool, dat
 		}
 		if holds {
 			if !puid.set {
-				puid.take(uid)
+				puid.take(uid, fromData)
 			}
 			if !pgid.set {
-				pgid.take(gid)
+				pgid.take(gid, fromData)
 			}
 		}
 	}
 	if !puid.set {
-		puid.take(opts.PUID)
+		puid.take(opts.PUID, fromDefault)
 	}
 	if !pgid.set {
-		pgid.take(opts.PGID)
+		pgid.take(opts.PGID, fromDefault)
 	}
-	return d.usableIDs(opts, dataPath, puid.value, pgid.value)
+	return d.usableIDs(opts, dataPath, puid, pgid)
 }
 
 // usableIDs: root is never the answer, since the apps run unprivileged.
-func (d *Decision) usableIDs(opts Options, dataPath string, puid, pgid int) (int, int, error) {
+func (d *Decision) usableIDs(opts Options, dataPath string, uid, gid id) (int, int, error) {
+	puid, pgid := uid.value, gid.value
 	if puid > 0 && pgid > 0 {
 		return puid, pgid, nil
 	}
 	if opts.Unattended {
-		return 0, 0, fmt.Errorf("--puid and --pgid are needed: %s is owned by root (0:0), and the apps do not run as root", dataPath)
+		return 0, 0, rootIDs(opts.GrantPath, dataPath, uid, gid)
 	}
 	d.step(2, "who owns the files in "+dataPath+"?")
 	var err error
@@ -829,6 +842,69 @@ func (d *Decision) usableIDs(opts Options, dataPath string, puid, pgid int) (int
 		}
 	}
 	return puid, pgid, nil
+}
+
+// rootIDs is the unattended refusal of a root id: each 0 named where it came from,
+// so the operator fixes the flag, the grant or the files rather than guessing.
+func rootIDs(grantPath, dataPath string, uid, gid id) error {
+	var ids []rootID
+	if uid.value <= 0 {
+		ids = append(ids, rootID{"--puid", "global.puid", "uid", uid.from})
+	}
+	if gid.value <= 0 {
+		ids = append(ids, rootID{"--pgid", "global.pgid", "gid", gid.from})
+	}
+	groups := [][]rootID{ids}
+	if len(ids) == 2 && ids[0].from != ids[1].from {
+		groups = [][]rootID{ids[:1], ids[1:]}
+	}
+	var causes, flags []string
+	onlyFlags := true
+	for _, g := range groups {
+		causes = append(causes, rootCause(grantPath, dataPath, g))
+		onlyFlags = onlyFlags && g[0].from == fromFlag
+	}
+	for _, r := range ids {
+		flags = append(flags, r.flag)
+	}
+	cause := strings.Join(causes, " and ")
+	if onlyFlags {
+		return fmt.Errorf("%s: the apps do not run as root", cause)
+	}
+	return fmt.Errorf("%s, and the apps do not run as root: pass %s", cause, strings.Join(flags, " and "))
+}
+
+// rootID is one id that is 0: its flag, its grant key and which id it is.
+type rootID struct {
+	flag, key, kind string
+	from            idSource
+}
+
+// rootCause is one source's clause for the ids it gave as 0, all from that source.
+func rootCause(grantPath, dataPath string, ids []rootID) string {
+	both := len(ids) == 2
+	switch ids[0].from {
+	case fromFlag:
+		if both {
+			return "--puid 0 and --pgid 0"
+		}
+		return ids[0].flag + " 0"
+	case fromGrant:
+		if both {
+			return grantPath + " sets global.puid and global.pgid to 0 (root)"
+		}
+		return fmt.Sprintf("%s sets %s to 0 (root)", grantPath, ids[0].key)
+	case fromData:
+		if both {
+			return dataPath + " is owned by root (0:0)"
+		}
+		return fmt.Sprintf("%s is owned by %s 0 (root)", dataPath, ids[0].kind)
+	default:
+		if both {
+			return "the invoking account is root (0:0)"
+		}
+		return fmt.Sprintf("the invoking account's %s is 0 (root)", ids[0].kind)
+	}
 }
 
 // dataOwner is the account owning the data path when it holds something; a missing or

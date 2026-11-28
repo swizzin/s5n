@@ -290,3 +290,118 @@ func TestTheHostSeamCannotCreateAnOSUser(t *testing.T) {
 		t.Fatalf("PathHost lost %s", name)
 	}
 }
+
+// rootRefusal runs one unattended init that must refuse a root id and returns the
+// refusal; the grant must be as it was before the run, or still absent.
+func rootRefusal(t *testing.T, h *harness, opts Options) string {
+	t.Helper()
+	had := h.exists(h.grantPath)
+	var before string
+	if had {
+		before = h.read(h.grantPath)
+	}
+	_, err := h.run(opts)
+	if err == nil {
+		t.Fatalf("a root id was accepted:\n%s", h.out)
+	}
+	if h.exists(h.grantPath) != had || (had && h.read(h.grantPath) != before) {
+		t.Fatal("a refused run wrote the grant")
+	}
+	return err.Error()
+}
+
+// A refusal names where the 0 came from: the operator fixes that place, and a
+// message blaming the data path for a flag sends them to the wrong one.
+func TestRootIDRefusalNamesItsSource(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(h *harness, opts *Options)
+		want  string
+	}{
+		{
+			name: "--puid 0",
+			setup: func(h *harness, opts *Options) {
+				dataWith(h.host, 1500, 1600)
+				opts.PUID, opts.PUIDSet = 0, true
+			},
+			want: "--puid 0: the apps do not run as root",
+		},
+		{
+			name: "--pgid 0",
+			setup: func(h *harness, opts *Options) {
+				opts.PGID, opts.PGIDSet = 0, true
+			},
+			want: "--pgid 0: the apps do not run as root",
+		},
+		{
+			name: "both flags 0",
+			setup: func(h *harness, opts *Options) {
+				opts.PUID, opts.PGID, opts.PUIDSet, opts.PGIDSet = 0, 0, true, true
+			},
+			want: "--puid 0 and --pgid 0: the apps do not run as root",
+		},
+		{
+			name: "data owned by 1000:0",
+			setup: func(h *harness, opts *Options) {
+				dataWith(h.host, 1000, 0)
+			},
+			want: "/srv/s5n/data is owned by gid 0 (root), and the apps do not run as root: pass --pgid",
+		},
+		{
+			name: "data owned by 0:1000",
+			setup: func(h *harness, opts *Options) {
+				dataWith(h.host, 0, 1000)
+			},
+			want: "/srv/s5n/data is owned by uid 0 (root), and the apps do not run as root: pass --puid",
+		},
+		{
+			name: "data owned by root",
+			setup: func(h *harness, opts *Options) {
+				dataWith(h.host, 0, 0)
+			},
+			want: "/srv/s5n/data is owned by root (0:0), and the apps do not run as root: pass --puid and --pgid",
+		},
+		{
+			name: "a flag and the data path",
+			setup: func(h *harness, opts *Options) {
+				dataWith(h.host, 1000, 0)
+				opts.PUID, opts.PUIDSet = 0, true
+			},
+			want: "--puid 0 and /srv/s5n/data is owned by gid 0 (root), and the apps do not run as root: pass --puid and --pgid",
+		},
+		{
+			name: "the invoking account",
+			setup: func(h *harness, opts *Options) {
+				opts.PGID = 0
+			},
+			want: "the invoking account's gid is 0 (root), and the apps do not run as root: pass --pgid",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			opts := h.unattended()
+			opts.Apps = []string{"alpha"}
+			tt.setup(h, &opts)
+			if got := rootRefusal(t, h, opts); got != tt.want {
+				t.Fatalf("refusal = %q\nwant      %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A re-run keeps the grant's ids, so a 0 there is the grant's, and the data path
+// (owned by someone else entirely) is not what the operator must change.
+func TestRootIDFromTheGrantNamesTheGrant(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, strings.Replace(reRunGrant, "pgid: 1000", "pgid: 0", 1))
+	dataWith(h.host, 1500, 1600)
+	opts := h.unattended()
+	opts.Apps = []string{"alpha"}
+
+	got := rootRefusal(t, h, opts)
+	want := h.grantPath + " sets global.pgid to 0 (root), and the apps do not run as root: pass --pgid"
+	if got != want {
+		t.Fatalf("refusal = %q\nwant      %q", got, want)
+	}
+}
