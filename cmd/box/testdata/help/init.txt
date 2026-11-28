@@ -1,0 +1,59 @@
+Ask the seedbox's questions, write the grant and values file, then apply.
+Current answers are filled in.
+
+Usage:
+  sudo box init [flags]
+
+Answers:
+  --domain <name>
+        the box's domain, e.g. box.example.com
+  --data-path <dir>
+        where downloads and media live
+  --config-path <dir>
+        where the apps keep their settings
+  --apps <list>
+        the apps to install: catalog names, comma-separated, or none
+  --login <name>
+        the login's account (default: $SUDO_USER, else you)
+  --password-file <file>
+        read the login's password from a file, or stdin with - (default: ask, or
+        generate one)
+  --set-transient <key=value>
+        an answer kept in no file (repeatable), e.g.
+        secrets.plexClaimToken=claim-xxxx
+
+Options:
+  --yes
+        ask nothing: answers come from flags and the values file
+  --plain
+        ask with plain line prompts instead of forms (for a screen reader or a
+        flaky terminal)
+
+Advanced:
+  --namespace <namespace>
+        the seedbox's namespace (default: s5n-<login>, or the grant's)
+  --puid <uid>
+        the uid that owns the data path's files (default: their current owner,
+        else $SUDO_UID, else yours)
+  --pgid <gid>
+        the gid that owns the data path's files (default: their current group,
+        else $SUDO_GID, else yours)
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to install (default: the newest this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # answer the questions again
+  sudo box init
+
+  # change the apps
+  sudo box init --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr
+
+Docs: https://s5n.swizzin.ltd/guides/configure/

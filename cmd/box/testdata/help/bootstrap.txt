@@ -1,0 +1,69 @@
+Install a cluster if the host has none, install the platform, then run init.
+
+Usage:
+  sudo box bootstrap [flags]
+
+Answers:
+  --domain <name>
+        the box's domain, e.g. box.example.com
+  --data-path <dir>
+        where downloads and media live
+  --config-path <dir>
+        where the apps keep their settings
+  --apps <list>
+        the apps to install: catalog names, comma-separated, or none
+  --login <name>
+        the login's account (default: $SUDO_USER, else you)
+  --password-file <file>
+        read the login's password from a file, or stdin with - (default: ask, or
+        generate one)
+  --set-transient <key=value>
+        an answer kept in no file (repeatable), e.g.
+        secrets.plexClaimToken=claim-xxxx
+
+Options:
+  --yes
+        ask nothing: answers come from flags and the values file
+  --dry-run
+        print what bootstrap would decide, and why; change nothing
+  --plain
+        ask with plain line prompts instead of forms (for a screen reader or a
+        flaky terminal)
+
+Advanced:
+  --namespace <namespace>
+        the seedbox's namespace (default: s5n-<login>, or the grant's)
+  --puid <uid>
+        the uid that owns the data path's files (default: their current owner,
+        else $SUDO_UID, else yours)
+  --pgid <gid>
+        the gid that owns the data path's files (default: their current group,
+        else $SUDO_GID, else yours)
+  --gateway-class <name>
+        the GatewayClass to use when the cluster has several
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to install (default: the newest this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # set up a box, asking each question
+  sudo box bootstrap
+
+  # show what bootstrap would decide, and change nothing
+  sudo box bootstrap --dry-run
+
+  # set up a box without asking
+  sudo box bootstrap --yes --domain box.example.com \
+    --data-path /srv/s5n/data --config-path /srv/s5n/config \
+    --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr
+
+Docs: https://s5n.swizzin.ltd/start/install/

@@ -1,0 +1,36 @@
+Put an app back on the image it ran before the last update.
+
+Usage:
+  box rollback <app> [flags]
+
+Arguments:
+  <app>
+        the app, by its catalog name, e.g. sonarr or sonarr-4k
+
+Options:
+  --pin
+        pin the old image in your values instead of holding it
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts instead of forms (for a screen reader or a
+        flaky terminal)
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # put Radarr back, held until a release ships a new image
+  box rollback radarr
+
+  # put Radarr back, pinned in your values
+  box rollback radarr --pin
+
+Docs: https://s5n.swizzin.ltd/guides/updates/#a-way-back

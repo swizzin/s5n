@@ -1,0 +1,29 @@
+Apply the grant and values file to the seedbox, on the release it runs.
+
+Usage:
+  box apply [flags]
+
+Options:
+  --yes
+        apply without asking
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # show the changes, ask, and apply them
+  box apply
+
+Docs: https://s5n.swizzin.ltd/guides/configure/

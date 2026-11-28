@@ -1,0 +1,58 @@
+Set up a box from a snapshot, or adopt the snapshot into this one.
+
+Usage:
+  sudo box migrate apply [<snapshot>] [flags]
+
+Arguments:
+  <snapshot>
+        the snapshot to apply (default: the newest in /var/lib/s5n/migrate/)
+
+Answers:
+  --domain <name>
+        the box's domain, e.g. box.example.com (asked if not given; required
+        with --yes)
+  --login <name>
+        the login's account (asked if not given; required with --yes)
+  --password-file <file>
+        read the login's password from a file, or stdin with - (asked if not
+        given; required with --yes)
+  --config-path <dir>
+        where the apps keep their settings (asked if not given; required with
+        --yes)
+  --box-namespace <namespace>
+        the seedbox's namespace (default: s5n-<login>)
+
+Options:
+  --details
+        print every change instead of a summary
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts instead of forms (for a screen reader or a
+        flaky terminal)
+
+Advanced:
+  --yolo
+        allow a downgrade: an older app on config a newer one wrote
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # set up from the newest snapshot
+  sudo box migrate apply
+
+  # set up from a snapshot carried from another host
+  sudo box migrate apply ./migrate-final.tar.gz
+
+Docs: https://s5n.swizzin.ltd/guides/migrate/

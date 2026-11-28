@@ -1,0 +1,20 @@
+Print one line: the release, the last update, the next check, and anything held.
+
+Usage:
+  box status [flags]
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+
+Examples:
+  # print the box's state
+  box status
+
+Docs: https://s5n.swizzin.ltd/guides/updates/#status-and-notices

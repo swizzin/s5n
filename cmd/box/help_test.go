@@ -2,11 +2,16 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// rewriteScreens rewrites testdata/help from the screens box prints: go test ./cmd/box -run TestHelpScreens -update.
+var rewriteScreens = flag.Bool("update", false, "rewrite testdata/help from the help box prints")
 
 // helpChildEnv runs main in a re-executed test binary with the arguments it holds, so
 // TestHelp reads each command's real --help: the flag set the command builds, not a copy.
@@ -74,6 +79,59 @@ func TestHelp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// helpScreens is every help screen and the file under testdata/help that holds it, so a
+// change to help shows its text in the diff.
+var helpScreens = []struct{ args, file string }{
+	{"help", "box.txt"},
+	{"bootstrap -h", "bootstrap.txt"},
+	{"init -h", "init.txt"},
+	{"apply -h", "apply.txt"},
+	{"update -h", "update.txt"},
+	{"status -h", "status.txt"},
+	{"rollback -h", "rollback.txt"},
+	{"migrate --help", "migrate.txt"},
+	{"migrate discover -h", "migrate-discover.txt"},
+	{"migrate cutover -h", "migrate-cutover.txt"},
+	{"migrate apply -h", "migrate-apply.txt"},
+}
+
+func TestHelpScreens(t *testing.T) {
+	dir := filepath.Join("testdata", "help")
+	named := map[string]bool{}
+	for _, s := range helpScreens {
+		named[s.file] = true
+		t.Run(s.file, func(t *testing.T) {
+			out, errOut, code := runHelp(t, s.args)
+			if code != 0 || errOut != "" {
+				t.Fatalf("box %s exited %d; stderr:\n%s", s.args, code, errOut)
+			}
+			path := filepath.Join(dir, s.file)
+			if *rewriteScreens {
+				if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("%v (write it with -update)", err)
+			}
+			if out != string(want) {
+				t.Errorf("box %s does not match %s; rewrite it with -update.\ngot:\n%s", s.args, path, out)
+			}
+		})
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !named[e.Name()] {
+			t.Errorf("%s is no screen in helpScreens: remove it", filepath.Join(dir, e.Name()))
+		}
 	}
 }
 

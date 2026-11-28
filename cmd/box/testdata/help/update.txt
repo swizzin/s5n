@@ -1,0 +1,45 @@
+Move box and the seedbox to the newest release.
+
+Usage:
+  box update [flags]
+
+Options:
+  --check
+        show what update would do; change nothing
+  --yes
+        apply without asking
+  --hold-box
+        keep this box when a newer one is out; update only the seedbox
+  --rollback-box
+        put back the box the last update replaced, and nothing else (root only)
+  --plain
+        ask with plain line prompts instead of forms (for a screen reader or a
+        flaky terminal)
+
+Advanced:
+  --timer
+        run as the update timer: check only when one is due, and post notices
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to install (default: the newest this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # show what an update would do
+  box update --check
+
+  # update, asking first
+  box update
+
+  # put the previous box back
+  sudo box update --rollback-box
+
+Docs: https://s5n.swizzin.ltd/guides/updates/
