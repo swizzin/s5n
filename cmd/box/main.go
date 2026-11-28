@@ -107,9 +107,9 @@ func main() {
 		runStatus(ctx, args)
 	case "rollback":
 		runRollback(ctx, args)
-	case "pin":
+	case pinCommand:
 		runPin(ctx, args)
-	case "unpin":
+	case unpinCommand:
 		runUnpin(ctx, args)
 	case migrateCmd:
 		runMigrate(ctx, args)
