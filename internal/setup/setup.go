@@ -1027,16 +1027,31 @@ func (d *Decision) askApps(opts Options, grantNow map[string]any, reRun bool) ([
 	}
 
 	if opts.Unattended || opts.Adopting {
+		var chosen []string
 		switch {
 		case none:
-			return nil, nil
+			chosen = nil
 		case len(given) == 0:
-			if reRun {
-				return current, nil
+			if !reRun {
+				return nil, fmt.Errorf("--apps is needed: comma separated app names from %s, or %s for a box with nothing on yet", strings.Join(names, ", "), appsNone)
 			}
-			return nil, fmt.Errorf("--apps is needed: comma separated app names from %s, or %s for a box with nothing on yet", strings.Join(names, ", "), appsNone)
+			chosen = current
+		default:
+			list, err := checkApps(given, names)
+			if err != nil {
+				return nil, err
+			}
+			chosen = list
 		}
-		return checkApps(given, names)
+		// Nobody is here to fix a selection: an app whose requirement is off stops the
+		// run, naming the flag when the list came from one.
+		if unmet := d.Catalog.Unmet(chosen); len(unmet) > 0 {
+			if len(given) > 0 {
+				return nil, fmt.Errorf("--apps %s: %s", strings.Join(given, ","), strings.Join(unmet, "; "))
+			}
+			return nil, errors.New(strings.Join(unmet, "; "))
+		}
+		return chosen, nil
 	}
 
 	selected := current
@@ -1050,13 +1065,28 @@ func (d *Decision) askApps(opts Options, grantNow map[string]any, reRun bool) ([
 		}
 		selected = chosen
 	}
-	return d.Prompt.MultiSelect(MultiSelect{
-		Key:      "apps",
-		Prompt:   "which apps should this box have",
-		Options:  options,
-		Selected: selected,
-		Min:      0,
-	})
+	// The picker cannot finish with an app whose requirement is off: the reason is one
+	// line, and it comes back with the choice the person just made.
+	for {
+		choices, err := d.Prompt.MultiSelect(MultiSelect{
+			Key:      "apps",
+			Prompt:   "which apps should this box have",
+			Options:  options,
+			Selected: selected,
+			Min:      0,
+		})
+		if err != nil {
+			return nil, err
+		}
+		unmet := d.Catalog.Unmet(choices)
+		if len(unmet) == 0 {
+			return choices, nil
+		}
+		for _, line := range unmet {
+			d.report().Warn(line)
+		}
+		selected = choices
+	}
 }
 
 // splitApps flattens --apps on commas; empty pieces disappear, so `--apps ""` is

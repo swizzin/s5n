@@ -575,6 +575,63 @@ func TestARerunTakesItsAnswersFromTheFiles(t *testing.T) {
 	}
 }
 
+// An app whose requirement is off cannot finish the picker: the reason is one line, the
+// picker comes back with the choice the person made, and only the fixed selection is
+// written.
+func TestThePickerRefusesARequirementLeftOff(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"gamma"}, {"alpha", "gamma"}}
+
+	res, err := h.run(h.options())
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	want := "! gamma needs alpha, and the box does not run it; switch alpha on, or switch gamma off"
+	if !strings.Contains(h.out.String(), want) {
+		t.Fatalf("the picker did not say why:\n%s", h.out)
+	}
+	pickers := 0
+	for _, e := range h.prompt.events {
+		if e == "multi:apps" {
+			pickers++
+		}
+	}
+	if pickers != 2 {
+		t.Fatalf("the picker was shown %d times, want 2: the refused selection and the fixed one", pickers)
+	}
+	if !strings.Contains(h.read(h.grantPath), "gamma:\n    enabled: true") {
+		t.Fatalf("the fixed selection is not in the grant:\n%s", h.read(h.grantPath))
+	}
+	if !res.Applied {
+		t.Fatal("the fixed selection did not reach apply")
+	}
+}
+
+// With no terminal there is nobody to ask again: the refusal names the flag and the app,
+// and nothing is written.
+func TestUnattendedRefusesARequirementLeftOff(t *testing.T) {
+	h := newHarness(t)
+	opts := h.unattended()
+	opts.Apps = []string{"gamma"}
+
+	_, err := h.run(opts)
+	if err == nil {
+		t.Fatal("an unattended run with a requirement off was accepted")
+	}
+	for _, want := range []string{"--apps gamma", "gamma needs alpha", "switch alpha on, or switch gamma off"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if h.exists(h.grantPath) || h.exists(h.valuesPath) {
+		t.Fatal("a refused selection wrote a file")
+	}
+	if len(h.host.mkdirs) != 0 || len(h.host.chowns) != 0 || len(h.applied) != 0 {
+		t.Fatalf("a refused selection touched the host: mkdirs=%v applied=%d", h.host.mkdirs, len(h.applied))
+	}
+}
+
 func TestReRunSplicesOnlyTheChangedKey(t *testing.T) {
 	h := newHarness(t)
 	write(t, h.grantPath, reRunGrant)
