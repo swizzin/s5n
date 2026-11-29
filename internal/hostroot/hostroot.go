@@ -27,6 +27,13 @@ const RecordPath = Dir + "/" + RecordName
 // ConfigName is root's config (internal/hostconf), beside the record.
 const ConfigName = "box.yaml"
 
+// GuardName is the host guard's inputs (internal/hostguard), beside the record:
+// the networks, uids and exemptions the boot unit replays before the cluster is up.
+const GuardName = "guard.conf"
+
+// GuardPath is what box-host-guard.service loads.
+const GuardPath = Dir + "/" + GuardName
+
 // SeedboxName is the directory holding one grant per user (internal/seedbox).
 const SeedboxName = "seedboxes"
 
