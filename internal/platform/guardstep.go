@@ -36,6 +36,9 @@ type GuardState struct {
 	// Trusted is the uids the host's process table gave (hostguard.TrustedUIDs),
 	// merged into Spec by detection.
 	Trusted []int
+	// TrustedError is why those uids could not be read: a rule trusting only
+	// root can refuse the API server's own dials, so no rule is the answer.
+	TrustedError string
 	// Targets are the addresses the proof dials.
 	Targets []string
 	// Warning is why there is no guard step; printed with the plan.
@@ -97,6 +100,11 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 			What: "removing the host guard",
 			Plan: "host guard: off, so any process on this host can reach every app without the login",
 		}}, plan.Steps...)
+		return
+	}
+	if g.TrustedError != "" {
+		g.Warning = "the host guard is not available: " + g.TrustedError
+		plan.Warnings = append(plan.Warnings, g.Warning)
 		return
 	}
 	if d.GuardReads == nil {

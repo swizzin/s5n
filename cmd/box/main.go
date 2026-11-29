@@ -62,6 +62,11 @@ var packaged string
 // --chart-releases moves it, which is how the e2e verifies the chart it pushes itself.
 var chartReleases string
 
+// hostGuardPlanOnly is the e2e's switch: the guard is detected, checked and
+// planned, and no netlink socket is opened. Taken out of argv for every command,
+// so a call that would reach bootstrap cannot fail on it.
+var hostGuardPlanOnly bool
+
 func main() {
 	// A signal cancels the step in flight, instead of killing box between a
 	// volume and its claim.
@@ -93,6 +98,12 @@ func main() {
 		os.Exit(2)
 	}
 	chartReleases = page
+	planOnly, args, err := takeGuardPlanOnly(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
+		os.Exit(2)
+	}
+	hostGuardPlanOnly = planOnly
 	switch os.Args[1] {
 	case "bootstrap":
 		runBootstrap(ctx, args)
@@ -113,6 +124,8 @@ func main() {
 		runUnpin(ctx, args)
 	case migrateCmd:
 		runMigrate(ctx, args)
+	case "host-guard":
+		runHostGuard(ctx, args)
 	default:
 		usage()
 	}
@@ -412,6 +425,14 @@ func runBootstrap(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
+	// The guard's inputs are read before the plan: the answer root's file holds,
+	// or the one question this run asks, and the uids the host itself runs.
+	guard := guardRun{
+		state:    guardState(*recordPath, *yes, hostGuardPlanOnly, res.Action == bootstrap.ActionInstall),
+		record:   *recordPath,
+		unitDir:  unitDir,
+		planOnly: hostGuardPlanOnly,
+	}
 	// A guided fresh install asks once for the platform and seedbox together
 	// (bootstrap_one.go), installing both in that order.
 	one := guidedFresh(*yes, isTerminal(os.Stdin), res.Platform)
@@ -433,7 +454,7 @@ func runBootstrap(ctx context.Context, args []string) {
 		oneQ := &oneQuestion{
 			ask: confirmer(out, false),
 			platform: func(ctx context.Context) error {
-				return applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, answered{}, true, out)
+				return applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, answered{}, true, guard, out)
 			},
 			out: out,
 		}
@@ -442,7 +463,7 @@ func runBootstrap(ctx context.Context, args []string) {
 		initFlags.confirmed = true
 	} else {
 		out.Phase("platform")
-		if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, confirmer(out, *yes || !isTerminal(os.Stdin)), false, out); err != nil {
+		if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, confirmer(out, *yes || !isTerminal(os.Stdin)), false, guard, out); err != nil {
 			if errors.Is(err, platform.ErrCancelled) {
 				os.Exit(1)
 			}
@@ -484,7 +505,7 @@ func runBootstrap(ctx context.Context, args []string) {
 // applyPlatform applies the platform layer. holdPlan means the caller showed the
 // plan in its own confirm -- a migration asks once for platform and apps -- so
 // this package stays quiet and the caller places the heading.
-func applyPlatform(ctx context.Context, kubeconfig string, components []bootstrap.ComponentResult, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, out say.Reporter) error {
+func applyPlatform(ctx context.Context, kubeconfig string, components []bootstrap.ComponentResult, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) error {
 	p := &platform.Decision{
 		GatewayClass: gatewayClass,
 		ACMEServer:   acmeServer,
@@ -499,9 +520,20 @@ func applyPlatform(ctx context.Context, kubeconfig string, components []bootstra
 		Firewall:       firewall,
 		HostFirewall:   bootstrap.Firewalld{},
 		CallerConfirms: holdPlan,
+		// The guard reads the cluster it protects, and writes the host with the
+		// same record bootstrap wrote.
+		Guard:      guard.state,
+		GuardReads: func() (platform.GuardCluster, error) { return platform.NewGuardCluster(kubeconfig) },
+		HostGuard:  guard.host(),
 	}
-	_, err := p.Apply(ctx, components)
-	return err
+	res, err := p.Apply(ctx, components)
+	if err != nil {
+		return err
+	}
+	if res.Guard != nil {
+		installGuard(ctx, *res.Guard, guard.unitDir, guard.record, guard.planOnly, out)
+	}
+	return nil
 }
 
 // dropBoxConf removes root's config a cancelled guided install wrote early.

@@ -215,9 +215,16 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 	if err != nil {
 		return err
 	}
-	// The platform was the confirm's first half: do not ask or reprint it.
+	// The platform was the confirm's first half: do not ask or reprint it. The
+	// guard is asked by the plan's single confirm, so its answer is kept here.
+	guard := guardRun{
+		state:    guardState(*inst.record, true, hostGuardPlanOnly, res.Action == bootstrap.ActionInstall),
+		record:   *inst.record,
+		unitDir:  inst.unitDir,
+		planOnly: hostGuardPlanOnly,
+	}
 	out.Phase("platform")
-	if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, "", chart.Pins, res.Firewall, answered{}, true, out); err != nil {
+	if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, "", chart.Pins, res.Firewall, answered{}, true, guard, out); err != nil {
 		return err
 	}
 	if _, err := hostconf.Ensure(hostconf.Path(*inst.record)); err != nil {
