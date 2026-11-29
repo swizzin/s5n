@@ -667,6 +667,7 @@ box_bootstrap_args() { # box_bootstrap_args [extra...]
     --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID"
     --login "$LOGIN" --password-file "$WORK/authelia-password"
     --paths-in-node --record "$WORK/cluster.yaml"
+    --host-guard-plan-only
     --kubeconfig "$WORK/kubeconfig" "$@")
 }
 
@@ -692,7 +693,7 @@ configure() { # configure <output file> [extra dev flags]
   local ns_args=()
   [ "$SCENARIO" = fresh ] || ns_args=(--namespace "$NS")
   page_args
-  "$BOX_BIN" configure --yes --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} --chart-version "$INSTALL_VERSION" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} ${CA_ARGS[@]+"${CA_ARGS[@]}"} \
+  "$BOX_BIN" configure --yes --host-guard-plan-only --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} --chart-version "$INSTALL_VERSION" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} ${CA_ARGS[@]+"${CA_ARGS[@]}"} \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
     ${ns_args[@]+"${ns_args[@]}"} --domain "$DOMAIN" \
     --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" \
@@ -8700,7 +8701,7 @@ rehearsal_box() {
   # As root, in a container: a migration is a copy whose rewriters replace files,
   # and run as this script's user it would pass while box wrote files nobody else
   # could read -- which the ownership assertions below exist to catch.
-  if ! box_root "$rcluster" migrate apply "$rehearsal" --yes --details \
+  if ! box_root "$rcluster" migrate apply "$rehearsal" --yes --details --host-guard-plan-only \
     --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
     --grant "$WORK/rehearsal-grant.yaml" --values "$WORK/rehearsal-values.yaml" \
     --kubeconfig "$WORK/rehearsal-kubeconfig" --record "$WORK/rehearsal-cluster.yaml" \
@@ -9318,7 +9319,7 @@ migrate_box() {
   MIGRATE_UNITS="$WORK/migrate-units"
   apply_migrate() { # apply_migrate <transcript> [extra flags...]
     local transcript=$1; shift
-    box_root "$CLUSTER" migrate apply "$snapshot" --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    box_root "$CLUSTER" migrate apply "$snapshot" --yes --host-guard-plan-only --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
       --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
       --kubeconfig "$WORK/kubeconfig" --record "$WORK/cluster.yaml" \
       --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
@@ -10153,7 +10154,7 @@ PY
   log "a second box migrate apply of the finished plan: one apply, nothing else"
   revision=$(helm_revision "$NS") || true
   # Root again: the state record it reads is root's, as on a real host.
-  if ! box_root "$CLUSTER" migrate apply "$snapshot" --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+  if ! box_root "$CLUSTER" migrate apply "$snapshot" --yes --host-guard-plan-only --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
     --kubeconfig "$WORK/kubeconfig" --record "$WORK/cluster.yaml" \
     --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \

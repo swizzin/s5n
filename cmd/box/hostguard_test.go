@@ -122,3 +122,36 @@ func TestProbeGuardTellsRefusedFromConnected(t *testing.T) {
 		t.Errorf("an empty address answered %d, want could-not-test (4)", code)
 	}
 }
+
+// The e2e's switch is taken out of argv whatever spelling it arrives in, so a
+// command that does not know it never sees it.
+func TestTakeGuardPlanOnlyAcceptsEverySpelling(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+		rest []string
+	}{
+		{[]string{"--" + guardProberFlag, "--record", "r"}, true, []string{"--record", "r"}},
+		{[]string{"-" + guardProberFlag, "x"}, true, []string{"x"}},
+		{[]string{"--" + guardProberFlag + "=false"}, false, nil},
+		{[]string{"--" + guardProberFlag + "=true"}, true, nil},
+		{[]string{"--record", "r"}, false, []string{"--record", "r"}},
+	} {
+		got, rest, err := takeGuardPlanOnly(tc.args)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if got != tc.want {
+			t.Errorf("%v = %v, want %v", tc.args, got, tc.want)
+		}
+		if len(rest) != len(tc.rest) {
+			t.Errorf("%v left %v, want %v", tc.args, rest, tc.rest)
+		}
+	}
+	if _, _, err := takeGuardPlanOnly([]string{"--" + guardProberFlag + "=maybe"}); err == nil {
+		t.Error("a bad value was accepted")
+	}
+	if _, _, err := takeGuardPlanOnly([]string{"--" + guardProberFlag}); err != nil {
+		t.Errorf("a bare switch was refused: %v", err)
+	}
+}
