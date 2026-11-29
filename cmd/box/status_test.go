@@ -45,17 +45,17 @@ func TestStatusLine(t *testing.T) {
 		{
 			name: "a current box whose next check is due",
 			edit: func(f *statusFacts) { f.Now = f.State.LastCheck.Add(90 * time.Minute) },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check within 15m",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check within 15m · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "the example from docs/box.md",
 			edit: func(f *statusFacts) {},
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "a box that has never stepped",
 			edit: func(f *statusFacts) { f.State.LastStep = nil },
-			want: "s5n 0.5.1 · last update none · next check ~04:12",
+			want: "s5n 0.5.1 · last update none · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "a step that failed",
@@ -63,32 +63,32 @@ func TestStatusLine(t *testing.T) {
 				f.State.LastStep.Outcome = update.OutcomeFailed
 				f.State.LastStep.Gate = "health"
 			},
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 failed (health) · next check ~04:12",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 failed (health) · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "a step that rolled an app back and passed",
 			edit: func(f *statusFacts) { f.State.LastStep.RolledBack = []string{"radarr"} },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok, radarr rolled back · next check ~04:12",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok, radarr rolled back · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "the cluster cannot be read",
 			edit: func(f *statusFacts) { f.Unreachable = true },
-			want: "s5n ? (cluster not reachable) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
+			want: "s5n ? (cluster not reachable) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "no release is deployed",
 			edit: func(f *statusFacts) { f.Installed = "" },
-			want: "s5n ? (no release is deployed) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
+			want: "s5n ? (no release is deployed) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "the timer is off in root's config",
 			edit: func(f *statusFacts) { f.Timer = false },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer off",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer off · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "the timer's unit is not on this host",
 			edit: func(f *statusFacts) { f.TimerInstalled = false },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer not installed",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer not installed · guard not set (run `sudo box bootstrap` to choose)",
 		},
 		{
 			name: "everything held at once",
@@ -97,7 +97,7 @@ func TestStatusLine(t *testing.T) {
 				f.State.Failed = []string{"0.5.2"}
 				f.Holds = []snapshot.Hold{{App: "radarr", Avoiding: snapshot.ImageRef{Repository: "ghcr.io/example/radarr", Tag: "6.3"}}}
 			},
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · held: box, release 0.5.2 (failed), radarr (rolled back from 6.3)",
+			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose) · held: box, release 0.5.2 (failed), radarr (rolled back from 6.3)",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -260,4 +260,30 @@ func TestStatusClusterReadIsBounded(t *testing.T) {
 			t.Fatal("a cancelled read was reported as an unreachable cluster")
 		}
 	})
+}
+
+// The guard's segment is the answer root's file holds, and the networks the boot
+// unit loads when it is on.
+func TestStatusGuardIsOnOffOrTheQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*statusFacts)
+		want string
+	}{
+		{"not set", func(*statusFacts) {}, "guard not set (run `sudo box bootstrap` to choose)"},
+		{"off", func(f *statusFacts) { f.GuardSet, f.Guard = true, false }, "guard off"},
+		{"on with its networks", func(f *statusFacts) {
+			f.GuardSet, f.Guard = true, true
+			f.GuardNetworks = []string{"10.244.0.0/16", "10.96.0.0/12"}
+		}, "guard on (10.244.0.0/16, 10.96.0.0/12)"},
+		{"on with no record", func(f *statusFacts) { f.GuardSet, f.Guard = true, true }, "guard on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := statusTest()
+			tc.edit(&f)
+			if got := statusGuard(f); got != tc.want {
+				t.Fatalf("statusGuard = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

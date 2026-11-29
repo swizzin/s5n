@@ -1915,7 +1915,9 @@ registry, so it is quick from a shell prompt. One line, segments joined by ` · 
    `... failed (health)`, `... ok, radarr rolled back`, or `last update none`;
 3. the next check: `timer off` (root's config), `timer not installed` (no unit on this
    host), `next check within 15m` (due or overdue), or `next check ~04:12`;
-4. what's held, left out when nothing is: `held: box, release 0.5.2 (failed), radarr
+4. the guard: `guard on (10.244.0.0/16, 10.96.0.0/12)`, `guard off`, or
+   ``guard not set (run `sudo box bootstrap` to choose)``;
+5. what's held, left out when nothing is: `held: box, release 0.5.2 (failed), radarr
    (rolled back from 6.3)`.
 
 A pinned app is one line under that, because the line above cannot say whether a pin

@@ -12,6 +12,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
+	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -43,6 +44,11 @@ type statusFacts struct {
 	PinRecords []snapshot.Pin
 	// Now is the clock the next check is judged against.
 	Now time.Time
+	// Guard is root's answer about the host guard, and the networks the record
+	// names when it is on.
+	Guard         bool
+	GuardSet      bool
+	GuardNetworks []string
 }
 
 // statusLine is the line in docs/box.md's order; the held segment is omitted
@@ -53,6 +59,7 @@ func statusLine(f statusFacts) string {
 		statusLastUpdate(f.State),
 		statusNextCheck(f),
 	}
+	segments = append(segments, statusGuard(f))
 	if held := statusHeld(f); held != "" {
 		segments = append(segments, held)
 	}
@@ -99,6 +106,21 @@ func statusNextCheck(f statusFacts) string {
 		return fmt.Sprintf("next check within %dm", hostconf.WakeInterval)
 	default:
 		return "next check ~" + f.State.LastCheck.Add(f.Interval).Local().Format("15:04")
+	}
+}
+
+// statusGuard is the guard's line: on with the networks it keeps host processes
+// out of, off, or the question box has not asked yet.
+func statusGuard(f statusFacts) string {
+	switch {
+	case !f.GuardSet:
+		return "guard not set (run `sudo box bootstrap` to choose)"
+	case !f.Guard:
+		return "guard off"
+	case len(f.GuardNetworks) == 0:
+		return "guard on"
+	default:
+		return "guard on (" + strings.Join(f.GuardNetworks, ", ") + ")"
 	}
 }
 
@@ -220,6 +242,16 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string) (statusFact
 		return facts, err
 	}
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
+	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
+	if conf.GuardSet && conf.Guard {
+		// On is the answer; the networks are what the boot unit loads. A record
+		// that does not read is the line without them: status never fails over it.
+		if raw, err := os.ReadFile(hostguard.Path(*o.record)); err == nil {
+			if spec, err := hostguard.Parse(hostguard.Path(*o.record), raw); err == nil {
+				facts.GuardNetworks = spec.Networks()
+			}
+		}
+	}
 	facts.Pins = valuePins(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {
 		facts.TimerInstalled = true
