@@ -485,6 +485,17 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	// The catalog's `requires`, before any cluster client: a release the wiring Job would
+	// refuse is never installed, and configure already refused the same selection.
+	if len(chart.Catalog) > 0 {
+		cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+		if err != nil {
+			return res, err
+		}
+		if unmet := cat.Unmet(EnabledApps(values)); len(unmet) > 0 {
+			return res, errors.New(strings.Join(unmet, "\n"))
+		}
+	}
 	// Cluster-derived values go last, like claim names: no file may set or
 	// shadow them, and recomputing them keeps a re-run empty.
 	if opts.BoxValues != nil {

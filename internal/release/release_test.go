@@ -634,6 +634,30 @@ func TestOneKeyChangeIsShownAndApplied(t *testing.T) {
 	}
 }
 
+// The catalog's `requires` is checked with the values, before a cluster client exists: a
+// first install the wiring Job would refuse must never be made.
+func TestAnAppWhoseRequirementIsOffRefusesBeforeTheClusterIsOpened(t *testing.T) {
+	f := newFakes(t)
+	chart := testChart(t)
+	// The fixture grant runs sonarr and not radarr.
+	chart.Catalog = bytes.Replace(chart.Catalog,
+		[]byte("  sonarr:\n    description: the television library\n"),
+		[]byte("  sonarr:\n    description: the television library\n    requires:\n      - [radarr]\n"), 1)
+	f.chart = &chart
+
+	_, err := f.apply(t)
+	if err == nil {
+		t.Fatal("apply succeeded although sonarr needs radarr and radarr is off")
+	}
+	want := "sonarr needs radarr, and the box does not run it; switch radarr on, or switch sonarr off"
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error does not name both apps: %v", err)
+	}
+	if f.openCalls != 0 || f.storeOpens != 0 || f.rel.upgrades != 0 {
+		t.Fatalf("a refusal touched the cluster: open=%d storage=%d upgrades=%d", f.openCalls, f.storeOpens, f.rel.upgrades)
+	}
+}
+
 func TestGrantKeyInValuesRefusesBeforeTheClusterIsOpened(t *testing.T) {
 	f := newFakes(t)
 	f.writeValues(t, "gateway:\n  host: box.example.com\n")
