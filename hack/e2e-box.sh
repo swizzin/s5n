@@ -3571,23 +3571,34 @@ EOF
   [ "$revision_after_wake2" = "$revision_before_wake" ] ||
     { echo "a wake that is not due moved the release to revision ${revision_after_wake2}"; fail=1; }
 
-  # box status is the one line the four facts are read from.
-  log "box status: one line, from the files box already wrote"
-  status_line=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+  # box status is the screen the four facts are read from: a header naming the box and
+  # the release, then one summary line with the guard, the update, the next check and
+  # anything held.
+  log "box status: the header and the summary, from the files box already wrote"
+  status_out=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$units" 2>&1) || true
-  echo "  ${status_line}"
-  case "$status_line" in
-    "s5n ${CHART_VERSION} · "*) ;;
-    *) echo "box status does not start with the release it is on, want 's5n ${CHART_VERSION} · '"; fail=1 ;;
+  echo "  ${status_out}"
+  status_first=$(printf '%s\n' "$status_out" | sed -n 1p)
+  status_summary=$(printf '%s\n' "$status_out" | sed -n 2p)
+  case "$status_first" in
+    "box · "*) ;;
+    *) echo "box status does not open with 'box · ': ${status_first}"; fail=1 ;;
   esac
-  case "$status_line" in
+  case "$status_first" in
+    *"· s5n ${CHART_VERSION}") ;;
+    *) echo "box status does not end its first line with the release it is on, want '· s5n ${CHART_VERSION}': ${status_first}"; fail=1 ;;
+  esac
+  case "$status_summary" in
     *"next check "*) ;;
-    *) echo "box status does not say when box checks next"; fail=1 ;;
+    *) echo "box status does not say when box checks next: ${status_summary}"; fail=1 ;;
   esac
-  case "$status_line" in
+  case "$status_summary" in
     *"last update none"*) ;;
-    *) echo "box status names a last update on a box that has never stepped"; fail=1 ;;
+    *) echo "box status names a last update on a box that has never stepped: ${status_summary}"; fail=1 ;;
   esac
+  # Every app is a row, ready ones included: the fresh box's qBittorrent is up.
+  printf '%s\n' "$status_out" | grep -qE '^· qbittorrent +ready ' ||
+    { echo "the apps block does not list qbittorrent as ready:"; printf '%s\n' "$status_out" | grep -iE 'qbittorrent' | head -3; fail=1; }
   # No timer file where status looks is "timer not installed", before any clock time.
   status_none=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$WORK/no-units" 2>&1) || true
@@ -3619,9 +3630,9 @@ EOF
   status_off=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$units" 2>&1) || true
   echo "  ${status_off}"
-  case "$status_off" in
-    *"· timer off") ;;
-    *) echo "box status does not end with 'timer off' while the file says off"; fail=1 ;;
+  case "$(printf '%s\n' "$status_off" | sed -n 2p)" in
+    *"   timer off") ;;
+    *) echo "box status does not end its summary with 'timer off' while the file says off"; fail=1 ;;
   esac
   # Put the switch back: root's file is bootstrap's to leave alone.
   sed -i 's/^  timer: off /  timer: on  /' "$conf"
@@ -4272,14 +4283,26 @@ PY
   [ "$(apps_pods)" = 0 ] ||
     { echo "the apps are still running after --apps none: $($K -n "$NS" get pods -o name | tr '\n' ' ')"; fail=1; }
 
-  # `box status` is the one line an operator reads, and an empty box is on it.
-  status_line=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
-    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || { echo "box status failed on an empty box"; fail=1; }
-  echo "  box status: ${status_line}"
-  case "$status_line" in
-    "s5n ${CHART_VERSION} · "*) : ;;
-    *) echo "box status does not report the deployed release on an empty box: ${status_line}"; fail=1 ;;
+  # `box status` is the screen an operator reads, and an empty box is on it: a header
+  # naming the release, no problem, and an apps block with no rows.
+  if ! status_out=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1); then
+    echo "box status failed on an empty box"
+    printf '%s\n' "${status_out}"; fail=1
+  fi
+  echo "  box status: ${status_out}"
+  status_first=$(printf '%s\n' "$status_out" | sed -n 1p)
+  case "$status_first" in
+    *"· s5n ${CHART_VERSION}") ;;
+    *) echo "box status does not report the deployed release on an empty box: ${status_first}"; fail=1 ;;
   esac
+  printf '%s\n' "$status_out" | sed -n 2p | grep -qE '^  ● ok ' ||
+    { echo "box status lists a problem on an empty box"; fail=1; }
+  printf '%s\n' "$status_out" | grep -qxF "apps" ||
+    { echo "box status has no apps block on an empty box"; fail=1; }
+  # The heading is followed by the wiring row, never by an app: the block is empty.
+  printf '%s\n' "$status_out" | sed -n '/^apps$/,+1p' | grep -qE '^[✓·?] wiring ' ||
+    { echo "the apps block on an empty box is not empty"; fail=1; }
 
   # ---- the claims outlive the release ----------------------------------------
   # `helm uninstall` must not take the data: the claims and their volumes are not
