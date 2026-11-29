@@ -253,6 +253,7 @@ func TestOCIRefusesAFloorAboveBox(t *testing.T) {
 		ChartVersion: "0.4.0",
 		GrantPath:    f.grantPath,
 		ValuesPath:   f.values,
+		Dirs:         f.host,
 	})
 	if err == nil {
 		t.Fatal("apply installed a release that needs a newer box")

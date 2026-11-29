@@ -139,6 +139,9 @@ func (f *orderFixture) apply(t *testing.T) (release.Result, error) {
 		Chart:      &chart,
 		GrantPath:  f.grant,
 		ValuesPath: f.values,
+		// The host write is asserted in login_test.go; these tests are the order
+		// of the cluster steps.
+		PathsInNode: true,
 		AfterConfirm: func(ctx context.Context) (map[string]any, error) {
 			if _, err := f.login.Apply(ctx, opts); err != nil {
 				return nil, err

@@ -25,6 +25,7 @@ func (f *fakes) withTransient(t *testing.T, extra map[string]any, events *[]stri
 		Chart:         testChartPtr(t),
 		GrantPath:     f.grantPath,
 		ValuesPath:    f.values,
+		Dirs:          f.host,
 		TransientKeys: []string{tokenKey},
 	}
 	if extra != nil {
@@ -147,6 +148,7 @@ func TestTransientAskerFailureWritesNothing(t *testing.T) {
 		Chart:         testChartPtr(t),
 		GrantPath:     f.grantPath,
 		ValuesPath:    f.values,
+		Dirs:          f.host,
 		TransientKeys: []string{tokenKey},
 		AfterConfirm: func(context.Context) (map[string]any, error) {
 			return nil, ErrCancelled

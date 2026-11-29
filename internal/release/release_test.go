@@ -242,6 +242,9 @@ type fakes struct {
 	// the step the caller ran.
 	pins       func(context.Context, *seedbox.Seedbox, Chart, map[string]any) (map[string]any, error)
 	pinDigests map[string]string
+	// host is the machine the settings directories live on; the fakes start with
+	// one where configure already made them all.
+	host *fakeDirHost
 }
 
 func newFakes(t *testing.T) *fakes {
@@ -261,6 +264,7 @@ func newFakes(t *testing.T) *fakes {
 		out:       &bytes.Buffer{},
 		grantPath: filepath.Join(dir, "grant.yaml"),
 		values:    filepath.Join(dir, "values.yaml"),
+		host:      &fakeDirHost{allExisting: true},
 	}
 	copyFile(t, "testdata/grant.yaml", f.grantPath)
 	copyFile(t, "testdata/values.yaml", f.values)
@@ -308,6 +312,7 @@ func (f *fakes) apply(t *testing.T) (Result, error) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
 	}
 	if f.hosts != nil {
 		opts.Hosts = f.hosts
@@ -792,6 +797,7 @@ func TestApplyAsksItsSourceForTheOptionsRef(t *testing.T) {
 		GrantPath:    f.grantPath,
 		ValuesPath:   f.values,
 		PathsInNode:  f.pathsInNode,
+		Dirs:         f.host,
 	})
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, f.out)
@@ -1055,6 +1061,7 @@ func TestBoxValuesAreOverlaidOnTheEffectiveValues(t *testing.T) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
 		BoxValues: func(_ context.Context, chart Chart, _ func(string)) (map[string]any, error) {
 			if chart.Name != "s5n-test" {
 				t.Errorf("BoxValues was handed chart %q, want the release being applied", chart.Name)
@@ -1085,6 +1092,7 @@ func TestBoxValuesRefusalWritesNothing(t *testing.T) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
 		BoxValues: func(context.Context, Chart, func(string)) (map[string]any, error) {
 			return nil, errors.New("the Gateway's address is not held by any LoadBalancer Service")
 		},
@@ -1107,6 +1115,7 @@ func TestHoldsAreOverlaidOnTheEffectiveValues(t *testing.T) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
 		Holds: func(_ context.Context, sb *seedbox.Seedbox, _ Chart, _ map[string]any) (map[string]any, error) {
 			got = sb
 			return map[string]any{"apps": map[string]any{"sonarr": map[string]any{"image": map[string]any{
@@ -1142,6 +1151,7 @@ func TestAHoldTheSchemaRefusesWritesNothing(t *testing.T) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
 		Holds: func(context.Context, *seedbox.Seedbox, Chart, map[string]any) (map[string]any, error) {
 			return map[string]any{"apps": map[string]any{"sonarr": map[string]any{"image": map[string]any{
 				"digest": "not-a-digest",
