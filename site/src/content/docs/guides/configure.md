@@ -17,6 +17,11 @@ Edit the values file by hand, then run `box apply`. box shows the diff and asks 
 changing anything. Running `box configure` again asks the same questions, with your current
 answers filled in. Refer to the [values reference](/reference/values/) for more information.
 
+`box apply` also makes what an app needs on the host: one directory per instance under the
+config path, owned by the box's uid and gid. Switching an app on in the values is enough;
+box names the directory in the plan, makes it after you answer yes, and does it before
+anything in the cluster changes.
+
 ## App settings
 
 Each app's own settings, such as qBittorrent's build or a second Sonarr for 4K, are on

@@ -955,6 +955,13 @@ They change different things, so they stay separate commands:
 
 Both end in the same step: diff, confirm, apply. Using one never locks out the other.
 
+`apply` also makes the host side of an enabled app: one directory per instance under the
+config path, named as the chart names the pod, which is the `subPath` the app's `/config`
+mounts. A missing one is in the plan and made after the confirm, owned by the grant's
+`global.puid`/`global.pgid`, before anything in the cluster is written: a kubelet
+creating it itself makes it root-owned, and the app can then read its settings and never
+write them. `--paths-in-node` skips this, as it skips the check on the two paths.
+
 One credential neither file has to carry is the Plex server token: a claimed server keeps it
 in its own settings file, and apply reads it into the release Secret when the Secret has none
 (docs above, "A claimed server's token reaches the Secret through apply too").
