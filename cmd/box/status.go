@@ -77,18 +77,22 @@ type statusFacts struct {
 }
 
 // statusScreen writes the screen: the header, the summary, then one block per
-// thing read. A box with no apps still prints the heading, because an empty box is
-// an answer.
+// thing read. A box with no apps still prints the heading and says none, because an
+// empty box is an answer; wiring and storage are the seedbox's, under their own heading.
 func statusScreen(f statusFacts, out *say.Plain) {
 	out.Line(statusHeader(f))
 	out.Line(statusSummary(f))
 	out.Line("")
 	out.Phase("apps")
-	if f.AppsReason != "" {
+	switch rows := statusAppRows(f); {
+	case f.AppsReason != "":
 		out.Rows([]say.Row{{Facts: []string{statusUnreadable(f.AppsReason)}}})
-	} else {
-		out.Rows(statusAppRows(f))
+	case len(rows) == 0:
+		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"none"}}})
+	default:
+		out.Rows(rows)
 	}
+	out.Phase("seedbox")
 	out.Rows([]say.Row{statusWiringRow(f), statusStorageRow(f)})
 	if pins := statusPinRows(f); len(pins) > 0 {
 		out.Phase("pins")

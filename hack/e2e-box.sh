@@ -4300,9 +4300,9 @@ PY
     { echo "box status lists a problem on an empty box"; fail=1; }
   printf '%s\n' "$status_out" | grep -qxF "apps" ||
     { echo "box status has no apps block on an empty box"; fail=1; }
-  # The heading is followed by the wiring row, never by an app: the block is empty.
-  printf '%s\n' "$status_out" | sed -n '/^apps$/,+1p' | grep -qE '^[✓·?] wiring ' ||
-    { echo "the apps block on an empty box is not empty"; fail=1; }
+  # The heading is followed by its one `none` row, never by an app.
+  printf '%s\n' "$status_out" | sed -n '/^apps$/,+1p' | grep -qxF '· none' ||
+    { echo "the apps block on an empty box does not say none"; fail=1; }
 
   # ---- the claims outlive the release ----------------------------------------
   # `helm uninstall` must not take the data: the claims and their volumes are not

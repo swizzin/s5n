@@ -221,6 +221,7 @@ func TestStatusScreen(t *testing.T) {
 		"✗ radarr         not ready: restarting (3×, last 4m ago)",
 		"                 $ kubectl -n s5n logs statefulset/radarr",
 		"· sonarr         ready 12d",
+		"seedbox",
 		"✓ wiring         ok Nov 30 03:14, nothing to change",
 		"· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB free",
 		"pins",
@@ -314,8 +315,8 @@ func TestStatusEmptyBox(t *testing.T) {
 	f := statusTest()
 	f.Apps = nil
 	got := statusScreenText(f)
-	if !strings.Contains(got, "\napps\n✓ wiring") {
-		t.Fatalf("an empty box has no apps block:\n%s", got)
+	if !strings.Contains(got, "\napps\n· none\nseedbox\n✓ wiring") {
+		t.Fatalf("an empty box does not say it has no apps:\n%s", got)
 	}
 	if strings.Contains(got, "✗") {
 		t.Fatalf("an empty box prints a failure:\n%s", got)

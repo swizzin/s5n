@@ -2016,20 +2016,21 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   are information, not a problem: `ready 12d, 2 restarts`. A pod that is not ready says
   why on the row (`not ready: restarting (3×, last 4m ago)`, `not ready: no pod`,
   `not ready: ImagePullBackOff`) and names `kubectl -n <namespace> logs
-  statefulset/<instance>`, which is the same command a health notice gives. A scaled-to-zero
-  instance is `scaled to zero`.
-- **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
-  3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
-  sonarr/downloadclient`.
-- **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
-  (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
-  data path gives what is used because it is the one that fills; the config path gives
-  what is free because it is the one that grows a database.
+  statefulset/<instance>`, the same command a health notice gives. A scaled-to-zero
+  instance is `scaled to zero`. A box with no apps prints the heading and `none`.
+- **seedbox** holds the two rows that are not apps, wiring and storage:
+  - **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
+    3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
+    sonarr/downloadclient`.
+  - **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
+    (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
+    data path gives what is used because it is the one that fills; the config path gives
+    what is free because it is the one that grows a database.
 - **pins** is one row per pinned app, from the values and the record beside the
   snapshots, never a registry: `follows 5.3-lt2.1 (sha256:abcd1234…, checked Nov 27)`
   or `frozen at sha256:abcd1234…`. The block is left out when nothing is pinned.
 
-**A problem is four things (decided).** An instance that is not Ready (no pod counts),
+**A problem is four things (proposed).** An instance that is not Ready (no pod counts),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.
 Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown
 and are not problems.

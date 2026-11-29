@@ -61,9 +61,10 @@ box · tv.example.com · s5n 0.7.0
 
 Then a block per thing it read. `apps` lists every instance, ready ones included, with
 how long its pod has been ready; a pod that is not ready says why and names the command
-that shows the logs. `wiring` is the last run and what it changed. `storage` is both host
-paths: what the data path is using and how much room the config path has. `pins` is one
-row per pinned app, with what it is on and when box last checked the tag.
+that shows the logs, and a box with no apps says `none`. Under `seedbox`, `wiring` is the
+last run and what it changed, and `storage` is both host paths: what the data path is
+using and how much room the config path has. `pins` is one row per pinned app, with what
+it is on and when box last checked the tag.
 
 A problem is an app that is not ready, a wiring run that failed, a storage path at 90%
 used or more, or an update that failed. `box status` exits 0 when you are fine, 1 when it
