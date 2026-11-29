@@ -1452,16 +1452,28 @@ data. Everything it will change is written down before it changes anything.
   and `restore` is `migrate apply` of that snapshot: one format, one apply path.
 - **A config travels as what the app cannot rebuild (decided, hers).** Every app's config
   directory is copied whole — apply rewrites the copy and a file a rewriter never reads
-  still has to come across — except the one whose config is mostly a library: Plex's
-  `Metadata` and `Media` trees are the artwork, the chapter thumbnails and the preview
-  thumbnails it built from the media it is given, and on a real library they are tens of
-  gigabytes. Rebuilding them is hours of the machine's time at full load, so a migration
-  carries them too when there is room, and Plex's state alone when there is not.
+  still has to come across — except the media servers whose config is mostly a library.
+  Plex's `Metadata` and `Media` trees and Jellyfin's `metadata/` and `data/trickplay` are the
+  artwork, thumbnails and metadata they built from the media; on a real library they are
+  tens of gigabytes and hours of the machine's time at full load. A migration carries them
+  too when there is room, and their state alone when there is not.
   What a snapshot carries of Plex is the whole of `Library/Application Support/Plex Media
   Server` — preferences, both library databases, `Metadata`, `Media`, the agents' data —
   less what Plex rebuilds or downloads again by itself: `Cache`, `Plug-in Support/Caches`,
   `Codecs`, `Logs`, `Crash Reports`, `Diagnostics` and `Updates`. Nothing beside Plex's
   home in the config mount travels.
+  Jellyfin's config directory is its `JELLYFIN_DATA_DIR`, and its state is the directory
+  less what the server writes again: `cache/`, `log/`, `metadata/`, `data/trickplay`,
+  `data/subtitles`, `data/attachments`, `data/keyframes`, and the database backups under
+  `data/`. That leaves `config/` (system.xml, network.xml, encoding.xml and the rest of
+  the settings, `users/` and `ScheduledTasks/`), `data/jellyfin.db` with its `-wal` and
+  `-shm`, `data/playlists`, `data/collections`, `data/ScheduledTasks`, `plugins/`,
+  `root/default` (its library definitions) and any file nobody has classified — a minimal
+  carry that loses user data is worse than a large one. The library, its users, playstate
+  and the API keys are rows in `jellyfin.db`, and `config/system.xml` is the settings that
+  say the server is set up: a snapshot missing either is refused, naming the path. A full
+  carry adds `metadata/`, `data/trickplay`, the extracted subtitles and attachments and
+  `data/keyframes`, and still leaves out the caches, logs and database backups.
   The room is checked before anything is written, in both places a full carry is written
   to: the snapshot's own directory, and — on a host that is both ends of a migration — the
   seedbox's config path beside it, counted twice when they are one filesystem. The number
@@ -1469,30 +1481,37 @@ data. Everything it will change is written down before it changes anything.
   than 256 MiB; the free space is what an unprivileged writer has. A run without the room
   carries the state instead, in one line with both numbers
   ("plex: its whole data needs 62.4 GiB and 12.0 GiB is free at /var/lib/s5n/migrate; …"),
-  and apply's confirm says Plex will build its artwork, thumbnails and detection again.
-  `--plex-minimal` asks for that whatever the room. The choice is the plan's
-  (`apps.plex.carry: full|minimal`), so cutover and apply agree; apply checks the config
-  root again and, when the snapshot's tree does not fit there, carries the state and says
-  so — the one difference between the pre-install summary and the run after it that is not
-  a fault, because the config path is a question the install answers after the confirm.
+  and apply's confirm says what the app will build again (`Plex builds its artwork,
+  thumbnails and detection again`; `Jellyfin builds its artwork, trickplay and metadata
+  again`). `--minimal` asks for that whatever the room, for every media server the plan
+  names; `--plex-minimal` is its old name, kept for one release, and behaves the same. The
+  choice is the plan's (`apps.<app>.carry: full|minimal`), so cutover and apply agree;
+  apply checks the config root again and, when the snapshot's tree does not fit there,
+  carries the state and says so — the one difference between the pre-install summary and
+  the run after it that is not a fault, because the config path is a question the install
+  answers after the confirm.
   Plex's state alone is `Preferences.xml` and the two library databases with the `-wal` and
   `-shm` a writer leaves beside them. The two files are required (a snapshot without either
   is refused, naming the path); the companions are carried when they are there, because a
-  database nobody has open has none. The read says which of the two it carries once, in its
-  report and on the screen — "plex: carried its whole data -- metadata, artwork, thumbnails
-  and its databases -- except the caches, codecs, logs and crash reports Plex rebuilds or
-  downloads again", or "plex: carried Preferences.xml and its databases; Plex rebuilds its
-  metadata, artwork and thumbnails (artwork uploaded by hand is not carried)" — and apply's
-  confirm repeats it for the copy it staged. The list is box's own, not the catalog's
-  `snapshot:` key, which is what an upgrade may rewrite and which stays Plex's state: the
-  per-update copy does not grow a library.
+  database nobody has open has none. Jellyfin's state alone is the list above, with
+  `data/jellyfin.db` and `config/system.xml` required for the same reason. The read says
+  which of the two carries it took once, in its report and on the screen — "plex: carried
+  its whole data -- metadata, artwork, thumbnails and its databases -- except the caches,
+  codecs, logs and crash reports Plex rebuilds or downloads again", "plex: carried
+  Preferences.xml and its databases; Plex rebuilds its metadata, artwork and thumbnails
+  (artwork uploaded by hand is not carried)", "jellyfin: carried its settings, users,
+  libraries, plugins, playlists and collections; Jellyfin builds its artwork, trickplay and
+  metadata again" — and apply's confirm repeats it for the copy it staged. The list is box's
+  own, not the catalog's `snapshot:` key, which is what an upgrade may rewrite and which
+  stays a media server's state: the per-update copy does not grow a library.
   The tree is written once. apply reads the snapshot for what its checks and its rewrites
-  read — the plan, the report, the sources, every app's config, and Plex's state alone — and
-  the rest of a full carry is written straight from the snapshot into the instance's config
-  directory, at the staging step, after the box is installed. The snapshot is verified whole
-  first, by a pass that writes nothing, so a copy that lost a byte stops the run before its
-  first write rather than halfway through its last. The numbers the confirm prints are that
-  pass's, not a walk of a tree that is not on the host.
+  read — the plan, the report, the sources, every app's config, and a media server's state
+  alone — and the rest of a full carry is written straight from the snapshot into the
+  instance's config directory, at the staging step, after the box is installed. The
+  snapshot is verified whole first, by a pass that writes nothing, so a copy that lost a
+  byte stops the run before its first write rather than halfway through its last. The
+  numbers the confirm prints are that pass's, not a walk of a tree that is not on the
+  host.
   A run's working directories are beside the snapshot it reads (`/var/lib/s5n/migrate` for
   one box names, the file's own directory otherwise), never in `$TMPDIR`: on a Fedora or an
   Arch host that is a tmpfs, and a snapshot's state is gigabytes — a real source's autobrr

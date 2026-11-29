@@ -114,12 +114,14 @@ snapshot on a clean host.
   each other at the box's addresses (an Arr's download clients, Prowlarr's applications,
   Seerr's servers), with the clients the source already had taken over rather than
   duplicated.
-- **Plex's own state, and the library it built.** Its preferences, libraries and watch
-  history come across, and so do the metadata, artwork, chapter thumbnails and preview
-  thumbnails it spent hours building. A snapshot carries them whenever the disk has room
-  for them, and only Plex's caches, codecs, logs and crash reports always stay behind. On a
-  disk without the room (`--plex-minimal`, or a snapshot that will not fit beside the
-  config) it carries only the state which cannot be rebuilt and Plex builds the rest again.
+- **Your media servers' own state, and the libraries they built.** Plex's preferences,
+  libraries and watch history come across, and so do the metadata, artwork, chapter
+  thumbnails and preview thumbnails it spent hours building. Jellyfin's settings, users,
+  libraries, playlists, collections and plugins come across the same way, with its
+  metadata, trickplay and artwork carried whenever there is room. A snapshot always leaves
+  behind the caches, logs and other files the server rebuilds or downloads again. On a disk
+  without the room (`--minimal`, or a snapshot that will not fit beside the config) it
+  carries only the state which cannot be rebuilt and the server builds the rest again.
 - **Your torrents, where they are.** qBittorrent's torrents and the categories they are in
   are kept, and downloads are not moved, so seeding carries on from the same files and
   every import is still a hardlink.
