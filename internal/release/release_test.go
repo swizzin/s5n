@@ -1055,7 +1055,10 @@ func TestBoxValuesAreOverlaidOnTheEffectiveValues(t *testing.T) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
-		BoxValues: func(context.Context) (map[string]any, error) {
+		BoxValues: func(_ context.Context, chart Chart) (map[string]any, error) {
+			if chart.Name != "s5n-test" {
+				t.Errorf("BoxValues was handed chart %q, want the release being applied", chart.Name)
+			}
 			return map[string]any{"networkPolicy": map[string]any{"gatewayFrom": peers}}, nil
 		},
 	})
@@ -1082,7 +1085,7 @@ func TestBoxValuesRefusalWritesNothing(t *testing.T) {
 		GrantPath:   f.grantPath,
 		ValuesPath:  f.values,
 		PathsInNode: f.pathsInNode,
-		BoxValues: func(context.Context) (map[string]any, error) {
+		BoxValues: func(context.Context, Chart) (map[string]any, error) {
 			return nil, errors.New("the Gateway's address is not held by any LoadBalancer Service")
 		},
 	})

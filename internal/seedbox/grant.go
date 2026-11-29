@@ -102,6 +102,11 @@ var GrantKeys = []Rule{
 	// trust any client in it. BoxOnly, not BoxSets, because init is the write.
 	{Path: "apps.jellyfin.knownProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is the range the Gateway's proxy connects from, and an app cannot tell whose forwarded address to trust without it"},
 
+	// Read from the cluster on every apply: the pod network with this host's own
+	// address removed, so the WebUI's login skip cannot admit a host process. A
+	// user who could widen it could admit their own host, or the whole internet.
+	{Path: "apps.qbittorrent.authBypass", Whole: true, BoxSets: true, Why: "box carves this host's own address out of the cluster's pod network, so the WebUI's login skip admits the pods that reach it and not the host"},
+
 	{Path: "apps.qbittorrent.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
 	{Path: "apps.qbittorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},
 	{Path: "apps.qbittorrent.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},

@@ -515,15 +515,45 @@ func dropBoxConf(path string, wrote bool) {
 
 // boxValues reads cluster-derived values. gatewayFrom follows the Gateway's own
 // address to the Service holding it, so the namespace is a fact, never a guess
-// at envoy-gateway-system.
-func boxValues(kubeconfig string) func(context.Context) (map[string]any, error) {
-	return func(ctx context.Context) (map[string]any, error) {
+// at envoy-gateway-system. authBypass is the pod network minus this host's own
+// source, read only for a release that declares the key.
+func boxValues(kubeconfig string) func(context.Context, release.Chart) (map[string]any, error) {
+	return func(ctx context.Context, chart release.Chart) (map[string]any, error) {
 		peers, err := platform.GatewayFrom(ctx, kubeconfig)
 		if err != nil {
 			return nil, fmt.Errorf("networkPolicy.gatewayFrom: %w", err)
 		}
-		return map[string]any{"networkPolicy": map[string]any{"gatewayFrom": peers}}, nil
+		return derivedValues(chart.Schema, peers, func() ([]string, error) {
+			return platform.QbtBypass(ctx, kubeconfig)
+		})
 	}
+}
+
+// derivedValues builds the overlay box adds after both files: the peers are the
+// Gateway's, and the login-skip list is read only where the release declares it,
+// because box applies releases from before that key.
+func derivedValues(schema []byte, peers []any, authBypass func() ([]string, error)) (map[string]any, error) {
+	values := map[string]any{"networkPolicy": map[string]any{"gatewayFrom": peers}}
+	declared, err := seedbox.Declares(schema, "apps", "qbittorrent", "authBypass")
+	if err != nil {
+		return nil, err
+	}
+	if !declared {
+		return values, nil
+	}
+	list, err := authBypass()
+	if err != nil {
+		return nil, fmt.Errorf("apps.qbittorrent.authBypass: %w", err)
+	}
+	if len(list) == 0 {
+		return values, nil
+	}
+	out := make([]any, len(list))
+	for i, subnet := range list {
+		out[i] = subnet
+	}
+	values["apps"] = map[string]any{"qbittorrent": map[string]any{"authBypass": out}}
+	return values, nil
 }
 
 // classChooser asks bootstrap's class question with init's dialog.
