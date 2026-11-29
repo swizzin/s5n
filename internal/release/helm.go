@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/kube"
+	"github.com/swizzin/s5n/internal/say"
 	"helm.sh/helm/v4/pkg/action"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	helmkube "helm.sh/helm/v4/pkg/kube"
@@ -176,10 +177,64 @@ func (h *Helm) deployedRelease() (helmrelease.Releaser, error) {
 	}
 	hist, herr := h.cfg.Releases.History(h.Release)
 	if herr == nil && len(hist) > 0 {
-		return nil, fmt.Errorf("a release named %s exists in %s but is not deployed (status %q); fix or remove it with helm, then apply again",
-			h.Release, h.Namespace, lastStatus(hist))
+		return nil, releaseHistory(hist).refusal(h.Release, h.Namespace)
 	}
 	return nil, nil
+}
+
+// notDeployed is Helm's history for a release it will not read as deployed. A
+// failed first install has no revision to go back to, so its way out is the
+// uninstall; anything else rolls back to the newest revision that ran.
+type notDeployed struct {
+	Revision int
+	Status   string
+	Back     int
+}
+
+// releaseHistory reads the newest revision and the newest one that ran.
+func releaseHistory(hist []helmrelease.Releaser) notDeployed {
+	var d notDeployed
+	for _, r := range hist {
+		acc, err := helmrelease.NewAccessor(r)
+		if err != nil {
+			continue
+		}
+		if acc.Version() > d.Revision {
+			d.Revision, d.Status = acc.Version(), acc.Status()
+		}
+		switch acc.Status() {
+		case string(common.StatusDeployed), string(common.StatusSuperseded):
+			if acc.Version() > d.Back {
+				d.Back = acc.Version()
+			}
+		}
+	}
+	return d
+}
+
+// refusal is the row a person reads: the revision Helm left, and the one command
+// that clears it. box does not roll back or uninstall a release itself (docs/box.md).
+func (d notDeployed) refusal(release, namespace string) error {
+	if d.Status == "" {
+		d.Status = "unknown"
+	}
+	command := fmt.Sprintf("helm uninstall %s -n %s && box apply", release, namespace)
+	why := "there is no earlier revision to roll back to"
+	if d.Back > 0 {
+		// Server-side, Helm's rollback applies as its own field manager and
+		// conflicts with every field box owns; --server-side=false is Helm's
+		// three-way merge, which leaves box's ownership alone (docs/box.md).
+		command = fmt.Sprintf("helm rollback %s %d -n %s --server-side=false && box apply", release, d.Back, namespace)
+		why = fmt.Sprintf("roll back to revision %d, then apply again", d.Back)
+	}
+	return say.Subject{
+		Name:    release,
+		Facts:   []string{fmt.Sprintf("revision %d", d.Revision), d.Status},
+		Why:     why,
+		Command: command,
+		Err: fmt.Errorf("a release named %s exists in %s but is not deployed (status %q); %s",
+			release, namespace, d.Status, why),
+	}
 }
 
 // Upgrade installs or upgrades and waits. The install path is Helm's Install
@@ -340,24 +395,6 @@ func configOf(rel helmrelease.Releaser) (map[string]any, error) {
 	default:
 		return nil, fmt.Errorf("unexpected release type %T", rel)
 	}
-}
-
-func lastStatus(hist []helmrelease.Releaser) string {
-	last := ""
-	best := -1
-	for _, r := range hist {
-		acc, err := helmrelease.NewAccessor(r)
-		if err != nil {
-			continue
-		}
-		if acc.Version() > best {
-			best, last = acc.Version(), acc.Status()
-		}
-	}
-	if last == "" {
-		return "unknown"
-	}
-	return last
 }
 
 // interface checks: Helm is what Applier opens from cmd/box, and the wait reads
