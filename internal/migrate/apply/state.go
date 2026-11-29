@@ -44,6 +44,10 @@ type State struct {
 	Values bool `json:"values"`
 }
 
+// Finished reports whether every step is recorded, which is what makes a run of the
+// same plan a no-op (applied.go).
+func (st *State) Finished() bool { return st.Values }
+
 // PlanID is the first 12 hex of the plan's sha256: short for paths, long enough
 // not to collide.
 func PlanID(planBytes []byte) string { return PlanDigest(planBytes)[:12] }
