@@ -1,0 +1,48 @@
+package platform
+
+// The guard's step outside a platform plan: `box update` turns the guard on for a
+// box whose record says box installed the cluster and whose file has never
+// answered. Detection, the live check, the write and the proof are the step's; the
+// difference is what a failure means, because a run with other work to finish
+// warns and carries on.
+
+import (
+	"context"
+	"strings"
+)
+
+// GuardResult is what a run outside the plan found: On says the table is written
+// and the proof held, Warning says what did not.
+type GuardResult struct {
+	On      bool
+	Warning string
+}
+
+// RunGuard writes the host guard and proves it, with every failure a warning.
+func (d *Decision) RunGuard(ctx context.Context) GuardResult {
+	if d.HostGuard == nil {
+		return GuardResult{Warning: "this run cannot change the host's packet filter"}
+	}
+	if d.GuardReads == nil {
+		return GuardResult{Warning: "this run cannot read the cluster's networks"}
+	}
+	spec, err := d.readGuard(ctx)
+	if err != nil {
+		return GuardResult{Warning: err.Error()}
+	}
+	d.Guard.Spec = spec
+	d.report().Detail("writing the host guard: " + spec.String())
+	if err := d.HostGuard.Write(ctx, spec); err != nil {
+		return GuardResult{Warning: err.Error()}
+	}
+	targets := d.guardTargets(ctx)
+	proof, err := d.HostGuard.Prove(ctx, targets)
+	if err != nil {
+		proof = Proof{Warning: err.Error()}
+	}
+	if warning := proofVerdict(proof); warning != "" {
+		return GuardResult{Warning: warning}
+	}
+	d.report().Detail("the host guard answers: root reaches " + strings.Join(targets, " and ") + ", uid 65534 is refused")
+	return GuardResult{On: true}
+}

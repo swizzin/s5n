@@ -258,21 +258,31 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 // cluster.
 func (d *Decision) guardProof(proof Proof, targets []string) error {
 	r := d.report()
-	switch {
-	case proof.Warning != "":
-		r.Warn("the host guard is written but not proven: " + proof.Warning)
-	case !proof.RootConnected:
-		r.Warn("the host guard is written but not proven: root could not reach the app addresses either, so the table may refuse more than it should")
-	case proof.UnprivilegedConnected:
-		msg := "the host guard is written, but an unprivileged process still reached an app address"
-		if d.Guard.Installed {
+	if msg := proofVerdict(proof); msg != "" {
+		// Only a rule that let an unprivileged process through fails a cluster
+		// box installed; a proof that could not run is a warning there too.
+		if d.Guard.Installed && proof.Warning == "" && proof.RootConnected {
 			return errors.New(msg)
 		}
 		r.Warn(msg)
-	default:
-		r.Detail("the host guard answers: root reaches " + strings.Join(targets, " and ") + ", uid 65534 is refused")
+		return nil
 	}
+	r.Detail("the host guard answers: root reaches " + strings.Join(targets, " and ") + ", uid 65534 is refused")
 	return nil
+}
+
+// proofVerdict is a proof as one sentence, "" when the rule held: the one reading
+// the platform step and an update share.
+func proofVerdict(proof Proof) string {
+	switch {
+	case proof.Warning != "":
+		return "the host guard is written but not proven: " + proof.Warning
+	case !proof.RootConnected:
+		return "the host guard is written but not proven: root could not reach the app addresses either, so the table may refuse more than it should"
+	case proof.UnprivilegedConnected:
+		return "the host guard is written, but an unprivileged process still reached an app address"
+	}
+	return ""
 }
 
 // guardAdvice is what box says about a guard it could not write: the fact and

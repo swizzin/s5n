@@ -1,0 +1,122 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/swizzin/s5n/internal/hostguard"
+)
+
+// runGuardFixture is the guard's step with no platform plan: the seams an update
+// wires, and a cluster that answers with one pod and one Service.
+func runGuardFixture(state GuardState) (*Decision, *fakeGuardHost, *fakeGuardCluster) {
+	reads := &fakeGuardCluster{
+		spec:    hostguard.Spec{V4: []string{"10.244.0.0/16", "10.96.0.0/12"}},
+		exempt:  []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}},
+		targets: []string{"10.96.50.1:80", "10.244.0.7:10000"},
+	}
+	host := &fakeGuardHost{proof: Proof{RootConnected: true}}
+	d := &Decision{
+		Guard:      state,
+		GuardReads: func() (GuardCluster, error) { return reads, nil },
+		HostGuard:  host,
+	}
+	return d, host, reads
+}
+
+func TestRunGuardWritesTheSameRuleAsTheStep(t *testing.T) {
+	d, host, reads := runGuardFixture(GuardState{On: true, Trusted: []int{972, 973}, Installed: true})
+	res := d.RunGuard(context.Background())
+	if !res.On || res.Warning != "" {
+		t.Fatalf("RunGuard = %+v, want the guard on", res)
+	}
+	if host.written == nil {
+		t.Fatal("the guard was never written")
+	}
+	if got, want := strings.Join(host.written.V4, " "), "10.96.0.0/12 10.244.0.0/16"; got != want {
+		t.Errorf("networks = %q, want %q", got, want)
+	}
+	if len(host.written.Trusted) != 3 || host.written.Trusted[0] != 0 || host.written.Trusted[2] != 973 {
+		t.Errorf("trusted uids = %v, want root and the control plane's", host.written.Trusted)
+	}
+	if len(host.written.Exempt) != 1 || host.written.Exempt[0].Port != 443 {
+		t.Errorf("exemptions = %v, want the API server", host.written.Exempt)
+	}
+	if host.proved != 1 {
+		t.Errorf("the proof ran %d times, want once", host.proved)
+	}
+	if len(reads.targets) != 2 {
+		t.Errorf("the proof dialled %v, want the cluster's two addresses", reads.targets)
+	}
+}
+
+func TestRunGuardWritesNothingWhenDetectionFindsAnAddressOutside(t *testing.T) {
+	d, host, reads := runGuardFixture(GuardState{On: true, Installed: true})
+	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	res := d.RunGuard(context.Background())
+	if res.On {
+		t.Fatal("a rule was written for an address the sets do not cover")
+	}
+	if host.written != nil || host.proved != 0 {
+		t.Errorf("detection failed and box still wrote %v and proved %d times", host.written != nil, host.proved)
+	}
+	if !strings.Contains(res.Warning, "192.0.2.9") {
+		t.Errorf("warning = %q, want the address named", res.Warning)
+	}
+}
+
+// An update never fails over the guard, not even on the cluster box installed: a
+// refused write and a proof that does not hold are both warnings here.
+func TestRunGuardIsAWarningWhereTheStepWouldFail(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		host  *fakeGuardHost
+		seam  bool
+		proof Proof
+		want  string
+	}{
+		{"root is not root", &fakeGuardHost{writeErr: errors.New("operation not permitted")}, true, Proof{}, "operation not permitted"},
+		{"root refused too", &fakeGuardHost{proof: Proof{RootConnected: false}}, true, Proof{RootConnected: false}, "root could not reach"},
+		{"unprivileged still connects", &fakeGuardHost{proof: Proof{RootConnected: true, UnprivilegedConnected: true}}, true, Proof{RootConnected: true, UnprivilegedConnected: true}, "an unprivileged process still reached"},
+		{"nothing to prove with", &fakeGuardHost{proof: Proof{Warning: "no app address to dial"}}, true, Proof{Warning: "no app address to dial"}, "not proven"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _, _ := runGuardFixture(GuardState{On: true, Installed: true})
+			d.HostGuard = tc.host
+			res := d.RunGuard(context.Background())
+			if res.On {
+				t.Fatalf("RunGuard = %+v, want the guard not on", res)
+			}
+			if !strings.Contains(res.Warning, tc.want) {
+				t.Errorf("warning = %q, want %q", res.Warning, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunGuardWithoutAHostSeamWritesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		build func() *Decision
+	}{
+		{"no packet filter", func() *Decision {
+			d, _, _ := runGuardFixture(GuardState{On: true})
+			d.HostGuard = nil
+			return d
+		}},
+		{"no cluster read", func() *Decision {
+			d, _, _ := runGuardFixture(GuardState{On: true})
+			d.GuardReads = nil
+			return d
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := tc.build().RunGuard(context.Background())
+			if res.On || res.Warning == "" {
+				t.Fatalf("RunGuard = %+v, want a warning", res)
+			}
+		})
+	}
+}
