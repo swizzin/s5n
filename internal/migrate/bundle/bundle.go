@@ -54,6 +54,9 @@ type Config struct {
 	// Skip are directories left out of Sub's whole tree, relative to Sub; only an
 	// app whose config is partly a library has them. Never set with Files.
 	Skip []string
+	// Required are files relative to Sub a snapshot must hold for an app carried
+	// as a tree less Skip: state the app cannot rebuild is a refusal when absent.
+	Required []string
 }
 
 // File is one file a Config carries instead of its whole tree.
@@ -161,6 +164,13 @@ func Write(path string, s Snapshot) (Written, error) {
 	}
 	for _, c := range s.Configs {
 		if len(c.Files) == 0 {
+			for _, rel := range c.Required {
+				if _, err := os.Stat(filepath.Join(c.Dir, filepath.FromSlash(c.Sub), filepath.FromSlash(rel))); err != nil {
+					w.Discard()
+					return res, fmt.Errorf("%s: %s has no %s, and a snapshot of this app has to hold it: state the app cannot rebuild is a refusal, not a snapshot missing it",
+						c.Instance, c.Dir, rel)
+				}
+			}
 			skipped, err := w.AddTreeExcept(archive.ConfigPrefix+"/"+c.Instance, c.Dir, c.Sub, c.Skip)
 			if err != nil {
 				w.Discard()

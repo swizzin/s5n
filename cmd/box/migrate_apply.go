@@ -30,9 +30,9 @@ import (
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/migrate/apply"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/discover"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/report"
 	"github.com/swizzin/s5n/internal/migrate/work"
 	"github.com/swizzin/s5n/internal/netproof"
@@ -187,7 +187,7 @@ func keepFor(p *plan.Plan) archive.Filter {
 		if _, ok := discover.SnapshotCarry(instance, true); !ok {
 			return true
 		}
-		return plex.State(rel)
+		return carry.State(instance, rel)
 	}
 }
 

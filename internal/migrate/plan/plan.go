@@ -81,7 +81,7 @@ type App struct {
 	// app, and for a Seerr nobody set up.
 	MediaServer string `yaml:"mediaServer,omitempty"`
 	// Carry is how much of the config directory the snapshot took: CarryFull,
-	// or CarryMinimal for the state the app cannot rebuild (Plex only).
+	// or CarryMinimal for the state the app cannot rebuild (a media server).
 	Carry string `yaml:"carry,omitempty"`
 	// Paths are this app's path rules.
 	Paths []PathRule `yaml:"paths"`

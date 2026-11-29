@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/work"
 	"github.com/swizzin/s5n/internal/safefs"
@@ -302,11 +302,12 @@ func (s *settler) checkAll(ctx context.Context) error {
 // (stageTrimmed's rule: kernel files left out, links carried or skipped by
 // internal/linktree), because the source may still be running.
 func (s *settler) stageForCheck(app, name, src string) error {
-	if app == appPlex {
-		_, err := stageTrimmed(s.root, name, src, plex.Snapshot(false), os.Geteuid(), os.Getegid())
+	names, ok := carry.CheckFiles(app, src)
+	if !ok {
+		_, err := copyForCheck(s.root, name, src, os.Geteuid(), os.Getegid())
 		return err
 	}
-	_, err := copyForCheck(s.root, name, src, os.Geteuid(), os.Getegid())
+	_, err := copyFiles(s.root, name, src, names, os.Geteuid(), os.Getegid())
 	return err
 }
 

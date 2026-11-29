@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/swizzin/s5n/internal/migrate/plex"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/qbtconf"
 )
 
@@ -41,9 +41,6 @@ type appInfo struct {
 	scratch []string
 	// aliases are the image names the same app answers to after a rename.
 	aliases []string
-	// snapshot is what a snapshot takes when the config is more than state (Plex's
-	// Metadata tree); nil for every app whose config is its state.
-	snapshot func(full bool) plex.Scope
 }
 
 // catalogApps is every app box can install, by the catalog's name.
@@ -60,8 +57,7 @@ var catalogApps = map[string]appInfo{
 	"sabnzbd":  {config: []string{configPath}, port: sabnzbdPort},
 	"prowlarr": {config: []string{configPath}, port: arrPort},
 	// Plex's config is mostly its library (Metadata, Media: artwork and previews
-	"plex": {config: []string{configPath}, port: plexPort, scratch: []string{"/transcode"},
-		snapshot: plex.Snapshot},
+	"plex":     {config: []string{configPath}, port: plexPort, scratch: []string{"/transcode"}},
 	"tautulli": {config: []string{configPath}, port: tautulliPort},
 	// Jellyfin's /config is the image's JELLYFIN_DATA_DIR; /cache is scratch, mapped
 	// onto itself like Plex's /transcode.
@@ -118,8 +114,15 @@ type Carry struct {
 	Sub string
 	// Files is the state carried when Full is false, relative to Sub.
 	Files []CarryFile
-	// Skip is where a full carry leaves the app's caches behind, relative to Sub.
+	// Skip is what is not carried, relative to Sub: the caches of a full carry,
+	// or the artwork of a minimal one.
 	Skip []string
+	// Required are files relative to Sub a snapshot must hold, for a carry that
+	// is a tree less Skip.
+	Required []string
+	// Rebuild finishes "carried its state instead, so ..." when a full carry did
+	// not fit.
+	Rebuild string
 	// Note is the one line the report and the confirm say.
 	Note string
 	// Summary is the app's row on the confirm, in a few words.
@@ -134,13 +137,17 @@ type CarryFile struct {
 }
 
 // SnapshotCarry is what a snapshot carries for an app when that is a choice; ok is
+// false for every app whose config is its state.
 func SnapshotCarry(instance string, full bool) (Carry, bool) {
-	info, found := instanceApps(instance)
-	if !found || info.snapshot == nil {
+	app, found := instanceApp(instance)
+	if !found {
 		return Carry{}, false
 	}
-	scope := info.snapshot(full)
-	c := Carry{Full: scope.Full, Sub: scope.Sub, Skip: append([]string(nil), scope.Skip...), Note: scope.Note, Summary: scope.Summary}
+	scope, ok := carry.For(app, full)
+	if !ok {
+		return Carry{}, false
+	}
+	c := Carry{Full: scope.Full, Sub: scope.Sub, Skip: scope.Skip, Required: scope.Required, Rebuild: scope.Rebuild, Note: scope.Note, Summary: scope.Summary}
 	c.Files = make([]CarryFile, len(scope.Files))
 	for i, f := range scope.Files {
 		c.Files[i] = CarryFile{Path: f.Path, Required: f.Required}
@@ -149,29 +156,43 @@ func SnapshotCarry(instance string, full bool) (Carry, bool) {
 }
 
 // SnapshotSize is a full carry's bytes for the app whose config is more than its
+// state; ok is false for every app whose config is its state.
 func SnapshotSize(instance, dir string) (int64, bool, error) {
-	info, found := instanceApps(instance)
-	if !found || info.snapshot == nil {
+	app, found := instanceApp(instance)
+	if !found {
 		return 0, false, nil
 	}
-	size, err := plex.Size(dir)
+	if _, ok := carry.For(app, true); !ok {
+		return 0, false, nil
+	}
+	size, err := carry.Size(app, dir)
 	return size, true, err
 }
 
-// instanceApps is an instance's app: sonarr-4k is sonarr's.
-func instanceApps(instance string) (appInfo, bool) {
-	if info, found := catalogApps[instance]; found {
-		return info, true
+// SnapshotHome is where an instance keeps its own data under its config
+// directory, with the source's layout found.
+func SnapshotHome(instance, dir string) (string, error) {
+	app, found := instanceApp(instance)
+	if !found {
+		return "", fmt.Errorf("%s is not an app box migrates", instance)
+	}
+	return carry.Home(app, dir)
+}
+
+// instanceApp is an instance's catalog app: sonarr-4k is sonarr's.
+func instanceApp(instance string) (string, bool) {
+	if _, found := catalogApps[instance]; found {
+		return instance, true
 	}
 	for app, cand := range catalogApps {
 		if !cand.instances {
 			continue
 		}
 		if rest, ok := strings.CutPrefix(instance, app+"-"); ok && rest != "" {
-			return cand, true
+			return app, true
 		}
 	}
-	return appInfo{}, false
+	return "", false
 }
 
 // instanceName is box's name for a workload: sonarr4k and sonarr-4k are both

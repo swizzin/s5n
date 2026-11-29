@@ -17,8 +17,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/safefs"
@@ -614,38 +614,26 @@ func (m *migration) stage(ctx context.Context) error {
 // walk rather than copied, because a library of covers is tens of gigabytes and
 // that pass stages into a working directory it removes.
 func (m *migration) copyInto(name, dst, src string) (Staged, error) {
-	treeApp := CatalogApp(name, m.env.Catalog) == appPlex
-	carry := m.carryOf(name)
+	app := m.appOf(name)
+	scope, trimmed := carry.For(app, m.carryOf(name).Full)
 	if m.env.deferred {
-		if treeApp {
-			// The pass before an install stages nothing for this app: its check
-			if m.env.Bulk != nil {
-				return m.env.Bulk.Measure(name)
-			}
-			state := plex.Snapshot(false)
-			if carry.Full {
-				files, bytes, err := space.Tally(src, nil)
-				if err != nil {
-					return Staged{}, err
-				}
-				return Staged{Files: files, Bytes: bytes}, nil
-			}
-			names := make([]string, len(state.Files))
-			for i, f := range state.Files {
-				names[i] = f.Path
-			}
-			return measureFiles(m.root, dst, carriedDir(src, state.Sub), names)
+		if !trimmed {
+			return measureTree(m.root, dst, src)
 		}
-		return measureTree(m.root, dst, src)
+		// The pass before an install stages nothing for this app: its check
+		if m.env.Bulk != nil {
+			return m.env.Bulk.Measure(name)
+		}
+		return measureState(m.root, dst, src, app, scope)
 	}
-	if treeApp && !carry.Full {
-		return stageTrimmed(m.root, dst, src, plex.Snapshot(false), m.env.PUID, m.env.PGID)
+	if !trimmed {
+		return copyTree(m.root, dst, src, m.env.PUID, m.env.PGID)
 	}
-	if treeApp && m.env.Bulk != nil {
+	if m.carryOf(name).Full && m.env.Bulk != nil {
 		// The whole of it, once, out of the snapshot: the bulk was never
 		return m.env.Bulk.Stage(name, m.root, dst, m.env.PUID, m.env.PGID)
 	}
-	return copyTree(m.root, dst, src, m.env.PUID, m.env.PGID)
+	return stageState(m.root, dst, src, app, scope, m.env.PUID, m.env.PGID)
 }
 
 // staging is one instance's staged config directory on the host, which is what a

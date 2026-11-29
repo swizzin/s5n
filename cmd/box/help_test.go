@@ -158,8 +158,9 @@ func TestHelpFlagArgs(t *testing.T) {
 // switchFlags are the flags that take no value.
 var switchFlags = map[string]bool{
 	"yes": true, "plain": true, "dry-run": true, "check": true, "hold-box": true,
-	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "plex-minimal": true,
-	"details": true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
+	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "minimal": true,
+	"plex-minimal": true,
+	"details":      true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
 }
 
 func TestHelpEntryPoints(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/archive"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
-	"github.com/swizzin/s5n/internal/migrate/plex"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/say"
 )
 
@@ -48,7 +48,7 @@ apps:
       - from: /srv/apps/plex
         to: /config
 `)
-	scope := plex.Snapshot(true)
+	scope, _ := carry.For("plex", true)
 	path := filepath.Join(dir, bundle.FileName(archive.ModeFinal, time.Now()))
 	if _, err := bundle.Write(path, bundle.Snapshot{
 		Mode:   archive.ModeFinal,
@@ -151,8 +151,9 @@ apps:
       - from: /srv/apps/plex
         to: /config
 `)
+	state, _ := carry.For("plex", false)
 	var files []bundle.File
-	for _, f := range plex.Snapshot(false).Files {
+	for _, f := range state.Files {
 		files = append(files, bundle.File{Path: f.Path, Required: f.Required})
 	}
 	path := filepath.Join(dir, bundle.FileName(archive.ModeFinal, time.Now()))
@@ -163,7 +164,7 @@ apps:
 		Configs: []bundle.Config{{
 			Instance: "plex",
 			Dir:      tree,
-			Sub:      plex.Snapshot(false).Sub,
+			Sub:      state.Sub,
 			Files:    files,
 		}},
 	}); err != nil {

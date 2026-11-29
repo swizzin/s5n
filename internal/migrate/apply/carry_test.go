@@ -12,8 +12,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
@@ -241,7 +241,7 @@ func TestAnAgreementHoldsWhenTheConfigRootShortensTheCarry(t *testing.T) {
 }
 
 func TestTheStateSetIsWhatTheSnapshotNames(t *testing.T) {
-	state := plex.Snapshot(false)
+	state, _ := carry.For("plex", false)
 	if len(state.Files) == 0 {
 		t.Fatal("Plex has no state-only set")
 	}

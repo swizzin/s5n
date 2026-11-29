@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
@@ -39,16 +40,16 @@ const (
 	// supportDir is where the image keeps Plex's home: the entrypoint reads
 	// $PLEX_MEDIA_SERVER_APPLICATION_SUPPORT_DIR, set to /config/Library/Application
 	// Support.
-	supportDir = "Library/Application Support/Plex Media Server"
+	supportDir = carry.PlexHomeDir
 	// prefsName is the settings file Plex rewrites on every upgrade.
-	prefsName = "Preferences.xml"
+	prefsName = carry.PlexPrefsName
 	// dbRel is the library database inside the app-support directory.
-	dbRel = "Plug-in Support/Databases/com.plexapp.plugins.library.db"
+	dbRel = carry.PlexDBRel
 )
 
 // supportCandidates are the layouts a staged config can have: the image's, the
 // data directory at /config, and a Plex home one level down.
-var supportCandidates = []string{supportDir, "", "Plex Media Server"}
+var supportCandidates = carry.PlexHomeDirs
 
 type rewriter struct{}
 

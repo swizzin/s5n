@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/archive"
-	"github.com/swizzin/s5n/internal/migrate/plex"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/safefs"
 )
 
@@ -28,7 +28,7 @@ func plexSnapshot(t *testing.T) (string, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName(archive.ModeFinal, time.Now()))
 	tree := homeTree(t)
-	scope := plex.Snapshot(true)
+	scope, _ := carry.For("plex", true)
 	if _, err := Write(path, Snapshot{
 		Mode:   archive.ModeFinal,
 		Plan:   []byte(testPlan),
@@ -73,7 +73,7 @@ func stateOnly(name string) bool {
 	if !ok {
 		return true
 	}
-	return plex.State(rest)
+	return carry.State("plex", rest)
 }
 
 func TestTheExtractionKeepsPlexsStateAndItsTreeIsStagedOnce(t *testing.T) {
@@ -105,7 +105,8 @@ func TestTheExtractionKeepsPlexsStateAndItsTreeIsStagedOnce(t *testing.T) {
 		t.Errorf("the snapshot holds %d files and %d bytes of Plex's config, want the tree's numbers", c.Files, c.Bytes)
 	}
 	// The numbers are Stage's: the tree, less the caches the snapshot left out.
-	want := tallyOf(t, tree, plex.Snapshot(true).Skip)
+	full, _ := carry.For("plex", true)
+	want := tallyOf(t, tree, full.Skip)
 	if c.Files != want.Files || c.Bytes != want.Bytes {
 		t.Errorf("the snapshot holds %d files and %d bytes, want %d and %d (the tree minus its caches)",
 			c.Files, c.Bytes, want.Files, want.Bytes)

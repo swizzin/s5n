@@ -136,6 +136,7 @@ type cutoverSeams struct {
 
 // migrateCutover is the command without the exit, so a test drives its refusals.
 func migrateCutover(ctx context.Context, o cutoverOptions, out say.Reporter) error {
+	o.settleMinimal(out)
 	return cutover(ctx, o, out, cutoverSeams{proof: unstopped, keep: keepBlockers})
 }
 

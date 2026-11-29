@@ -29,8 +29,8 @@ Options:
         read only this namespace (repeatable; default: every namespace)
   --from-dir <dir>
         read saved manifests from this directory instead of a cluster
-  --plex-minimal
-        carry only Plex's preferences and databases; Plex rebuilds the rest
+  --minimal
+        carry only each media server's state; it rebuilds the rest
   --details
         print every change instead of a summary
   --yes

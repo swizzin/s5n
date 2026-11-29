@@ -14,8 +14,8 @@ Options:
         read saved manifests from this directory instead of a cluster
   --rehearsal
         include the apps' configs, for a rehearsal box
-  --plex-minimal
-        carry only Plex's preferences and databases; Plex rebuilds the rest
+  --minimal
+        carry only each media server's state; it rebuilds the rest
   --plain
         ask with plain line prompts instead of forms (for a screen reader or a
         flaky terminal)

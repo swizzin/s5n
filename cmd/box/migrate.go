@@ -28,7 +28,6 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/bundle"
 	"github.com/swizzin/s5n/internal/migrate/discover"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/report"
 	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/migrate/work"
@@ -116,8 +115,9 @@ type discoverOptions struct {
 	Prompt setup.Prompter
 	// Plain is --plain: line prompts even on a terminal.
 	Plain bool
-	// PlexMinimal carries Plex's preferences and databases only; otherwise its
-	// whole data goes when there is room.
+	// Minimal carries each media server's state alone; it rebuilds the rest.
+	Minimal bool
+	// PlexMinimal is the old name for Minimal, kept for one release.
 	PlexMinimal bool
 	// TargetConfig is this host's seedbox config path: a same-host cutover
 	// writes two copies on one filesystem. Empty when there is no box to ask.
@@ -143,7 +143,8 @@ func addDiscoverFlags(fs *flag.FlagSet, o *discoverOptions, outUsage string) *na
 	fs.StringVar(&o.FromDir, "from-dir", "", "read saved manifests from this directory instead of a cluster")
 	fs.StringVar(&o.Kubeconfig, "kubeconfig", "", "the source cluster's kubeconfig; no other is tried")
 	fs.StringVar(&o.Root, "root", "/", "read the apps' config directories under this root (default: /)")
-	fs.BoolVar(&o.PlexMinimal, "plex-minimal", false, "carry only Plex's preferences and databases; Plex rebuilds the rest")
+	fs.BoolVar(&o.Minimal, "minimal", false, "carry only each media server's state; it rebuilds the rest")
+	fs.BoolVar(&o.PlexMinimal, "plex-minimal", false, "the old name for --minimal")
 	var ns namespaces
 	fs.Var(&ns, "namespace", "read only this namespace (repeatable; default: every namespace)")
 	return &ns
@@ -186,6 +187,15 @@ func runMigrateDiscover(ctx context.Context, args []string) {
 	}
 }
 
+// settleMinimal folds the old flag into --minimal and says so.
+func (o *discoverOptions) settleMinimal(out say.Reporter) {
+	if !o.PlexMinimal {
+		return
+	}
+	o.Minimal = true
+	out.Warn("--plex-minimal is the old name for --minimal")
+}
+
 // migrationRead is one read: plan, bytes, gaps, unsettled defaults and text.
 type migrationRead struct {
 	plan *plan.Plan
@@ -214,6 +224,7 @@ func (r *migrationRead) setReport(mode archive.Mode, snapshot string, o discover
 // migrateDiscover is the command without the exit; the returned text is the
 // report, carried even on an error.
 func migrateDiscover(ctx context.Context, o discoverOptions, out say.Reporter) (string, error) {
+	o.settleMinimal(out)
 	mode := archive.ModeSurvey
 	if o.Rehearsal {
 		mode = archive.ModeRehearsal
@@ -399,16 +410,14 @@ func writeSnapshot(path string, mode archive.Mode, o discoverOptions, read migra
 			// other app's whole tree goes in.
 			if carry, ok := discover.SnapshotCarry(name, read.plan.Apps[name].Carry == plan.CarryFull); ok {
 				app.Sub = carry.Sub
-				if home, err := plex.Home(app.Dir); err == nil {
+				if home, err := discover.SnapshotHome(name, app.Dir); err == nil {
 					app.Sub = home
 				}
-				if carry.Full {
-					app.Skip = carry.Skip
-				} else {
-					app.Files = make([]bundle.File, len(carry.Files))
-					for i, f := range carry.Files {
-						app.Files[i] = bundle.File{Path: f.Path, Required: f.Required}
-					}
+				app.Skip = carry.Skip
+				app.Required = carry.Required
+				app.Files = make([]bundle.File, len(carry.Files))
+				for i, f := range carry.Files {
+					app.Files[i] = bundle.File{Path: f.Path, Required: f.Required}
 				}
 			}
 			s.Configs = append(s.Configs, app)
@@ -440,11 +449,12 @@ func decideSnapshotCarry(read *migrationRead, o discoverOptions, path string, mo
 	var short []string
 	for _, name := range sortedKeys(read.plan.Apps) {
 		// Only an app carrying more than state has a scope choice.
-		if _, ok := discover.SnapshotCarry(name, true); !ok {
+		scope, ok := discover.SnapshotCarry(name, true)
+		if !ok {
 			continue
 		}
 		app := read.plan.Apps[name]
-		full := !o.PlexMinimal
+		full := !o.Minimal
 		var why string
 		if full && mode != archive.ModeSurvey {
 			dir := filepath.Join(root, app.Config)
@@ -459,8 +469,8 @@ func decideSnapshotCarry(read *migrationRead, o discoverOptions, path string, mo
 			}
 			if v := space.Choose(size, places); !v.Fits() {
 				full = false
-				why = fmt.Sprintf("%s: its whole data needs %s and %s is free at %s; carried its state instead, so Plex builds its artwork, thumbnails and detection again",
-					name, space.Human(v.Need), space.Human(v.Short.Free), v.Short.Path)
+				why = fmt.Sprintf("%s: its whole data needs %s and %s is free at %s; carried its state instead, so %s",
+					name, space.Human(v.Need), space.Human(v.Short.Free), v.Short.Path, scope.Rebuild)
 			}
 		}
 		if full {

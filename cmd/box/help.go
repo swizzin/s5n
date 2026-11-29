@@ -338,7 +338,7 @@ var (
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"out", "namespace", "from-dir", "rehearsal", "plex-minimal", "plain"}},
+			{"Options", []string{"out", "namespace", "from-dir", "rehearsal", "minimal", "plain"}},
 			{"Advanced", []string{"kubeconfig", "root", "chart-version", "chart-repo"}},
 		},
 		examples: []helpRow{
@@ -346,7 +346,8 @@ var (
 			{"sudo box migrate discover --from-dir ./manifests", "plan from saved manifests"},
 			{"sudo box migrate discover --rehearsal", "plan a rehearsal on a throwaway host"},
 		},
-		docs: "/guides/migrate/",
+		hidden: []string{"plex-minimal"},
+		docs:   "/guides/migrate/",
 	}
 
 	migrateCutoverHelp = helpPage{
@@ -354,14 +355,15 @@ var (
 		usage:   []string{"sudo box migrate cutover [flags]"},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"replace-cluster", "out", "namespace", "from-dir", "plex-minimal", "details", "yes", "plain", "no-prior-discover"}},
+			{"Options", []string{"replace-cluster", "out", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
 			{"Advanced", join([]string{"yolo", "root"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
 			{"sudo box migrate cutover", "print the stop commands; run again once the apps are stopped"},
 			{"sudo box migrate cutover --replace-cluster", "snapshot, then print how to remove this cluster"},
 		},
-		docs: "/guides/migrate/",
+		hidden: []string{"plex-minimal"},
+		docs:   "/guides/migrate/",
 	}
 
 	migrateApplyHelp = helpPage{
