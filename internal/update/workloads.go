@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -238,6 +239,113 @@ func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error)
 		out[app] = h
 	}
 	return out, nil
+}
+
+// Instance is one app instance as a status screen lists it: its StatefulSet, its
+// pod's readiness, and the app container's exits. Name is the instance, which is
+// also its StatefulSet's name and its pod's instance label.
+type Instance struct {
+	App  string
+	Name string
+	// Ready is the pod ready, or nothing asked for (Scaled).
+	Ready bool
+	// Scaled says the StatefulSet asks for no replicas: nothing should run.
+	Scaled bool
+	// NoPod says no pod of the instance is there yet.
+	NoPod bool
+	// Since is when the pod's Ready condition became true; zero when it is not
+	// ready or carries no condition.
+	Since time.Time
+	// Reason is the app container's own waiting reason (CrashLoopBackOff,
+	// ImagePullBackOff); empty while the container runs.
+	Reason string
+	// Restarts is the app container's exits and when the last one ended.
+	Restarts    int32
+	LastRestart time.Time
+}
+
+// Instances reads every StatefulSet of the release with its pod: status lists all
+// of them, ready ones included, so this is one list each and not Readiness's answer
+// per app.
+func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
+	sets, err := w.statefulSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(sets) == 0 {
+		return nil, nil
+	}
+	pods, err := w.pods(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// A StatefulSet's pod carries the instance as its name label; the wiring Job's
+	// pod carries the release and no instance, so it is not an app.
+	newest := make(map[string]*corev1.Pod, len(pods))
+	for i := range pods {
+		pod := &pods[i]
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
+		name := pod.Labels[nameLabel]
+		if name == "" {
+			continue
+		}
+		if old, ok := newest[name]; !ok || pod.CreationTimestamp.After(old.CreationTimestamp.Time) {
+			newest[name] = pod
+		}
+	}
+	out := make([]Instance, 0, len(sets))
+	for i := range sets {
+		set := &sets[i]
+		inst := Instance{App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0}
+		pod := newest[set.Name]
+		if pod == nil {
+			inst.NoPod = true
+		} else {
+			inst.Ready = podReady(pod)
+			inst.Since = readySince(pod)
+			inst.Restarts, inst.LastRestart, inst.Reason = containerExits(pod, inst.App)
+		}
+		if inst.Scaled {
+			inst.Ready = true
+		}
+		out = append(out, inst)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// readySince is when a pod's Ready condition became true; a pod that is not ready
+// has no such moment.
+func readySince(pod *corev1.Pod) time.Time {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+			return c.LastTransitionTime.Time
+		}
+	}
+	return time.Time{}
+}
+
+// containerExits is the app container's restart count, when its last exit ended,
+// and its own waiting reason.
+func containerExits(pod *corev1.Pod, app string) (int32, time.Time, string) {
+	name := appContainer(pod, app)
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != name {
+			continue
+		}
+		var last time.Time
+		if status.LastTerminationState.Terminated != nil {
+			last = status.LastTerminationState.Terminated.FinishedAt.Time
+		}
+		reason := ""
+		if status.State.Waiting != nil {
+			reason = status.State.Waiting.Reason
+		}
+		return status.RestartCount, last, reason
+	}
+	return 0, time.Time{}, ""
 }
 
 // podReady is a pod's Ready condition.

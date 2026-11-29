@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
@@ -528,5 +529,92 @@ func TestPodDigestAcceptsARuntimeScheme(t *testing.T) {
 	pod.Status.ContainerStatuses[0].ImageID = ""
 	if got := podDigest(pod, "sonarr"); got != "" {
 		t.Fatalf("podDigest on a container that never started = %q, want empty", got)
+	}
+}
+
+// instancePod is one instance's pod: its name label is the instance, its
+// container is the app, and the kubelet's Ready condition says since when it was
+// ready.
+func instancePod(instance, app string, ready bool, since time.Time, restarts int32, lastRestart time.Time, waiting string) *corev1.Pod {
+	status := corev1.ConditionFalse
+	if ready {
+		status = corev1.ConditionTrue
+	}
+	container := corev1.ContainerStatus{Name: app, RestartCount: restarts}
+	if waiting != "" {
+		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: waiting}
+	}
+	if !lastRestart.IsZero() {
+		container.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(lastRestart)}
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      instance + "-0",
+			Namespace: "testbox",
+			Labels: map[string]string{
+				instanceLabel: "s5n",
+				nameLabel:     instance,
+				appLabel:      app,
+			},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: app}}},
+		Status: corev1.PodStatus{
+			Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: status, LastTransitionTime: metav1.NewTime(since)}},
+			ContainerStatuses: []corev1.ContainerStatus{container},
+		},
+	}
+}
+
+// Instances is the status screen's read: every instance, ready ones included, with
+// the age of its readiness and its container's exits.
+func TestInstancesReadsEveryInstanceReadyOrNot(t *testing.T) {
+	readyAt := time.Date(2026, 11, 14, 21, 0, 0, 0, time.UTC)
+	restartedAt := time.Date(2026, 11, 29, 8, 56, 0, 0, time.UTC)
+	cs := k8sfake.NewClientset(
+		statefulSet("sonarr", "sonarr", 1, 1, 1, 1),
+		statefulSet("radarr", "radarr", 1, 1, 0, 1),
+		statefulSet("qbittorrent", "qbittorrent", 1, 1, 0, 1),
+		instancePod("sonarr", "sonarr", true, readyAt, 0, time.Time{}, ""),
+		instancePod("radarr", "radarr", false, readyAt, 3, restartedAt, "CrashLoopBackOff"),
+		// The wiring Job's pod carries the release label and no instance: it is
+		// not an app.
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "s5n-wiring-x", Namespace: "testbox",
+			Labels: map[string]string{instanceLabel: "s5n"}}},
+	)
+	got, err := NewWorkloadsFor("testbox", "s5n", cs).Instances(context.Background())
+	if err != nil {
+		t.Fatalf("Instances: %v", err)
+	}
+	want := []Instance{
+		{App: "qbittorrent", Name: "qbittorrent", NoPod: true},
+		{App: "radarr", Name: "radarr", Reason: "CrashLoopBackOff", Restarts: 3, LastRestart: restartedAt},
+		{App: "sonarr", Name: "sonarr", Ready: true, Since: readyAt},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Instances = %+v, want %+v", got, want)
+	}
+}
+
+func TestInstancesAcceptsAScaledToZeroInstance(t *testing.T) {
+	set := statefulSet("sonarr", "sonarr", 1, 1, 0, 0)
+	zero := int32(0)
+	set.Spec.Replicas = &zero
+	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(set)).Instances(context.Background())
+	if err != nil {
+		t.Fatalf("Instances: %v", err)
+	}
+	want := []Instance{{App: "sonarr", Name: "sonarr", Ready: true, Scaled: true, NoPod: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Instances = %+v, want %+v", got, want)
+	}
+}
+
+func TestInstancesIsEmptyOnAReleaseWithNoWorkloads(t *testing.T) {
+	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset()).Instances(context.Background())
+	if err != nil {
+		t.Fatalf("Instances: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("Instances = %+v, want nothing", got)
 	}
 }
