@@ -681,7 +681,9 @@ func migrateConfirm(out say.Reporter, ask asker, namespace string, opts askOptio
 		if err := showSummary(out, s, opts.Details, plat, lead, screen); err != nil {
 			return false, err
 		}
-		// Default no: a migration rewrites configs and switches apps on.
+		// A fresh host's run exists for this decision, so it defaults to yes
+		// (docs/output.md). Every question that changes a box already serving
+		// defaults to no.
 		if opts.Rehearsal {
 			// Say what this box is, not only what moves into it.
 			out.List("this rehearsal", []string{
@@ -691,7 +693,7 @@ func migrateConfirm(out say.Reporter, ask asker, namespace string, opts askOptio
 			return ask.Ask(fmt.Sprintf("rehearse these %s into %s?", appsWord(len(s.Instances)), target), false)
 		}
 		if plat != nil {
-			return ask.Ask(fmt.Sprintf("install, then move these %s in?", appsWord(len(s.Instances))), false)
+			return ask.Ask(fmt.Sprintf("install, then move these %s in?", appsWord(len(s.Instances))), true)
 		}
 		return ask.Ask(fmt.Sprintf("move these %s in?", appsWord(len(s.Instances))), false)
 	}

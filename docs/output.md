@@ -406,7 +406,7 @@ apps           carries    version             changes
                     not speak its protocol
 1 note · 2 other workloads stay behind · 2 values left as they are · --details
 
-install, then move these 6 apps in? [y/N]
+install, then move these 6 apps in? [Y/n]
 ```
 
 The apps past the eighth fold into one `+ 5 more` row that names them. The notes
