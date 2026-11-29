@@ -9,7 +9,9 @@ import (
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
+	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/notice"
+	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -217,6 +219,99 @@ func runUpdate(ctx context.Context, args []string) {
 	}
 }
 
+// guardOnUpdate is what an update does about the host guard: a box whose record
+// says box installed the cluster and whose file has never answered gets the rule
+// written and proven, its boot unit installed and the answer written with the way
+// back. Every other box is left alone, because the question is bootstrap's to ask.
+type guardOnUpdate struct {
+	record   string
+	unitDir  string
+	planOnly bool
+	conf     hostconf.Config
+	// release is the box that turns it on, named in the comment: the file has to
+	// say who did it.
+	release string
+	out     say.Reporter
+	// Post tells root's notice address; nil posts nothing.
+	Post    func(notice.Notice)
+	Options notice.Options
+	// Kubeconfig, Reads and Host are the guard's seams: nil builds the cluster
+	// read from the run's kubeconfig, and a test passes fakes.
+	Kubeconfig string
+	Reads      func() (platform.GuardCluster, error)
+	Host       platform.HostGuard
+}
+
+// run turns the guard on, or says once why it is not on. It returns nothing: an
+// update's chart work runs either way, so a failure here is one warning.
+func (g guardOnUpdate) run(ctx context.Context) {
+	if g.conf.GuardSet {
+		return
+	}
+	rec, err := bootstrap.FilesystemRecords{Path: g.record}.Load()
+	if err != nil {
+		g.notOn("the cluster record cannot be read: " + err.Error())
+		return
+	}
+	if rec == nil || rec.Source != bootstrap.SourceK0sManaged {
+		return
+	}
+	uids, err := hostguard.TrustedUIDs(hostguard.LinuxProc{})
+	if err != nil {
+		g.notOn(err.Error())
+		return
+	}
+	reads := g.Reads
+	if reads == nil {
+		reads = func() (platform.GuardCluster, error) { return platform.NewGuardCluster(g.Kubeconfig) }
+	}
+	d := &platform.Decision{
+		Say:        g.out,
+		Guard:      platform.GuardState{On: true, Installed: true, Trusted: uids},
+		GuardReads: reads,
+		HostGuard:  g.Host,
+	}
+	res := d.RunGuard(ctx)
+	if !res.On {
+		g.notOn(res.Warning)
+		return
+	}
+	installGuard(ctx, true, g.unitDir, g.record, g.planOnly, g.out)
+	if err := g.saveAnswer(); err != nil {
+		// The rule is on; only the record of who turned it on is missing, so the
+		// next update writes the table again.
+		say.Or(g.out, nil).Warn("the host guard is on, but box could not record it in " + hostconf.Path(g.record) + ": " + err.Error())
+	}
+	if g.Post != nil {
+		g.Post(notice.Guard(g.Options, true, ""))
+	}
+}
+
+// saveAnswer writes the on line into root's file; a host upgraded by hand has
+// none, and the template is what bootstrap would have written.
+func (g guardOnUpdate) saveAnswer() error {
+	path := hostconf.Path(g.record)
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		raw = hostconf.Template()
+	} else if err != nil {
+		return err
+	}
+	out, err := hostconf.SetGuardOn(raw, g.release)
+	if err != nil {
+		return err
+	}
+	return hostconf.Write(path, out)
+}
+
+// notOn is the one warning, and the one notice, a guard that is not on leaves.
+func (g guardOnUpdate) notOn(reason string) {
+	say.Or(g.out, nil).Warn("the host guard is not on: " + reason + "; this update carried on, and the next one tries again")
+	if g.Post != nil {
+		g.Post(notice.Guard(g.Options, false, reason))
+	}
+}
+
 // updateCharts is the chart half: plan, steps, applies. It returns failures
 // instead of exiting, because a timer's wake reads health after it whatever it
 // returned.
@@ -247,6 +342,23 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		if err := poster.Post(ctx, n); err != nil {
 			out.Warn(err.Error())
 		}
+	}
+
+	// A box that has never answered the guard question gets it turned on here:
+	// the record says box installed the cluster, and an update is a run root
+	// already trusts with the host. A check changes nothing, so it asks nothing.
+	if !*o.check {
+		guardOnUpdate{
+			record:     *o.record,
+			planOnly:   hostGuardPlanOnly,
+			conf:       conf,
+			release:    version,
+			out:        out,
+			Post:       post,
+			Options:    noticeOpts,
+			Kubeconfig: kc,
+			Host:       guardRun{record: *o.record, planOnly: hostGuardPlanOnly}.host(),
+		}.run(ctx)
 	}
 
 	// One chart source: the settled release is each step's install.
