@@ -55,9 +55,12 @@ func TestUnitFilesQuoteAPathWithSpaces(t *testing.T) {
 // fakeUnits is a Units a test watches: no directory, no systemctl.
 type fakeUnits struct {
 	service, timer []byte
+	guard          []byte
 	installs       int
 	enables        int
 	enableErr      error
+	guardEnables   int
+	guardRemoved   int
 	// same says the bytes it is given are already there.
 	same bool
 }
@@ -71,6 +74,21 @@ func (f *fakeUnits) Install(service, timer []byte) (bool, error) {
 func (f *fakeUnits) Enable(context.Context) error {
 	f.enables++
 	return f.enableErr
+}
+
+func (f *fakeUnits) InstallGuard(unit []byte) (bool, error) {
+	f.guard = unit
+	return !f.same, nil
+}
+
+func (f *fakeUnits) EnableGuard(context.Context) error {
+	f.guardEnables++
+	return f.enableErr
+}
+
+func (f *fakeUnits) RemoveGuard(context.Context) (bool, error) {
+	f.guardRemoved++
+	return true, nil
 }
 
 // The first run installs both files and starts the timer; a re-run whose bytes are
@@ -158,5 +176,67 @@ func TestDirUnitsWriteModeAndSkipUnchanged(t *testing.T) {
 	// And --unit-dir runs no systemctl: Enable has nothing to run.
 	if err := u.Enable(context.Background()); err != nil {
 		t.Fatalf("DirUnits with no Enable func: %v", err)
+	}
+}
+
+// The guard unit is the ordering: the table must be up before the network and
+// before k0s, and the unit stopping is what takes it down.
+func TestGuardUnitLoadsBeforeTheNetworkAndUnloadsOnStop(t *testing.T) {
+	unit := string(GuardUnit("/usr/local/bin/box", "/etc/s5n/cluster.yaml"))
+	for _, want := range []string{
+		"[Unit]\n",
+		"DefaultDependencies=no\n",
+		"After=local-fs.target\n",
+		"Before=network-pre.target\n",
+		"Wants=network-pre.target\n",
+		"Type=oneshot\n",
+		"RemainAfterExit=yes\n",
+		"ExecStart=/usr/local/bin/box host-guard load --record /etc/s5n/cluster.yaml \n",
+		"ExecStop=/usr/local/bin/box host-guard unload --record /etc/s5n/cluster.yaml \n",
+		"WantedBy=multi-user.target\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("the guard unit has no %q:\n%s", want, unit)
+		}
+	}
+	before := strings.Index(unit, "Before=network-pre.target")
+	after := strings.Index(unit, "After=local-fs.target")
+	if after < 0 || before < 0 || before < after {
+		t.Errorf("the unit does not order local-fs before network-pre:\n%s", unit)
+	}
+}
+
+func TestDirUnitsInstallAndRemoveTheGuard(t *testing.T) {
+	dir := t.TempDir()
+	u := DirUnits{Dir: dir}
+	changed, err := u.InstallGuard(GuardUnit("/usr/local/bin/box", "/etc/s5n/cluster.yaml"))
+	if err != nil {
+		t.Fatalf("InstallGuard: %v", err)
+	}
+	if !changed {
+		t.Fatal("the first guard install said nothing changed")
+	}
+	info, err := os.Stat(filepath.Join(dir, GuardFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o644 {
+		t.Errorf("mode = %v, want 0644", mode)
+	}
+	if changed, _ := u.InstallGuard(GuardUnit("/usr/local/bin/box", "/etc/s5n/cluster.yaml")); changed {
+		t.Error("a second guard install with the same bytes reported a change")
+	}
+	removed, err := u.RemoveGuard(context.Background())
+	if err != nil {
+		t.Fatalf("RemoveGuard: %v", err)
+	}
+	if !removed {
+		t.Error("RemoveGuard said it removed nothing")
+	}
+	if _, err := os.Stat(filepath.Join(dir, GuardFile)); !os.IsNotExist(err) {
+		t.Errorf("the unit is still there: %v", err)
+	}
+	if removed, _ := u.RemoveGuard(context.Background()); removed {
+		t.Error("RemoveGuard on a host with no unit reported a change")
 	}
 }

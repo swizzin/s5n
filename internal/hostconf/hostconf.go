@@ -41,9 +41,14 @@ type Config struct {
 	// NoticeURL is where box posts a JSON notice, or empty for none. It can carry
 	// a token, hence the 0600 file and Redact.
 	NoticeURL string
+	// Guard says the host's guard table is on, and GuardSet says the file
+	// answered: an absent key is a question bootstrap asks once.
+	Guard    bool
+	GuardSet bool
 }
 
-// Defaults is a fresh host: the timer on, hourly, no hold, no notices.
+// Defaults is a fresh host: the timer on, hourly, no hold, no notices, and no
+// answer about the guard.
 func Defaults() Config {
 	return Config{Timer: true, Interval: time.Hour, HoldBox: false, NoticeURL: ""}
 }
@@ -64,6 +69,8 @@ update:
   hold-box: false  # true: take no new box, the same as --hold-box on every run
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
+# guard:
+#   host: on      # refuse host processes' connections into the pod network
 `)
 }
 
@@ -121,6 +128,7 @@ type section string
 const (
 	sectionUpdate  section = "update"
 	sectionNotices section = "notices"
+	sectionGuard   section = "guard"
 )
 
 // parse reads the four keys strictly: two levels, update and notices, and their
@@ -145,7 +153,7 @@ func parse(path string, data []byte) (Config, error) {
 		}
 		if !indented {
 			switch section(key) {
-			case sectionUpdate, sectionNotices:
+			case sectionUpdate, sectionNotices, sectionGuard:
 				if strings.TrimSpace(value) != "" {
 					return Config{}, fmt.Errorf("%s:%d: %s takes no value", path, n, key)
 				}
@@ -181,6 +189,14 @@ func parse(path string, data []byte) (Config, error) {
 			switch key {
 			case "url":
 				cfg.NoticeURL, err = parseURL(v)
+			default:
+				return Config{}, fmt.Errorf("%s:%d: unknown key %q", path, n, name)
+			}
+		case sectionGuard:
+			switch key {
+			case "host":
+				cfg.Guard, err = parseOnOff(v)
+				cfg.GuardSet = true
 			default:
 				return Config{}, fmt.Errorf("%s:%d: unknown key %q", path, n, name)
 			}
@@ -334,4 +350,54 @@ func Redact(raw string) string {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// SetGuard writes the one `guard.host` line: replaced where the file has one,
+// appended as its own section where it does not, and every other byte kept. A
+// file with no guard section yet is a box that has never answered the question,
+// so appending is what makes the first answer stick.
+func SetGuard(src []byte, on bool) ([]byte, error) {
+	lines := strings.Split(string(src), "\n")
+	current := ""
+	for i, line := range lines {
+		stripped := strings.TrimRight(line, "\r")
+		cr := line[len(stripped):]
+		body := stripComment(stripped)
+		trimmed := strings.TrimSpace(body)
+		if trimmed == "" {
+			continue
+		}
+		indented := line != strings.TrimLeft(line, " \t")
+		key, _, ok := splitKV(trimmed)
+		if !ok {
+			continue
+		}
+		if !indented {
+			current = key
+			continue
+		}
+		if current != string(sectionGuard) || key != "host" {
+			continue
+		}
+		indent := stripped[:len(stripped)-len(strings.TrimLeft(stripped, " \t"))]
+		out := indent + "host: " + onOff(on)
+		if comment := strings.TrimSpace(stripped[len(body):]); comment != "" {
+			out += "  " + comment
+		}
+		lines[i] = out + cr
+		return []byte(strings.Join(lines, "\n")), nil
+	}
+	out := strings.TrimRight(string(src), "\n")
+	if out != "" {
+		out += "\n"
+	}
+	out += string(sectionGuard) + ":\n  host: " + onOff(on) + "\n"
+	return []byte(out), nil
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }

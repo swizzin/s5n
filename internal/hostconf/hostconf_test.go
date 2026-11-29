@@ -18,6 +18,8 @@ update:
   hold-box: false  # true: take no new box, the same as --hold-box on every run
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
+# guard:
+#   host: on      # refuse host processes' connections into the pod network
 `
 	if got := string(Template()); got != want {
 		t.Fatalf("Template() is not the decided file:\n--- got ---\n%s\n--- want ---\n%s", got, want)
@@ -297,4 +299,59 @@ func write(t *testing.T, data string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestGuardKeyIsOnOffAndAbsentUntilAnswered(t *testing.T) {
+	cfg, err := parse("box.yaml", []byte("guard:\n  host: off\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.GuardSet || cfg.Guard {
+		t.Fatalf("guard off parsed to %+v", cfg)
+	}
+	cfg, err = parse("box.yaml", []byte("guard:\n  host: on\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.GuardSet || !cfg.Guard {
+		t.Fatalf("guard on parsed to %+v", cfg)
+	}
+	cfg, err = parse("box.yaml", []byte("update:\n  timer: on\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GuardSet {
+		t.Fatal("a file with no guard key says the question was answered")
+	}
+	if _, err := parse("box.yaml", []byte("guard:\n  pods: on\n")); err == nil {
+		t.Fatal("an unknown guard key was accepted")
+	}
+}
+
+func TestSetGuardSplicesOneLineAndKeepsTheRest(t *testing.T) {
+	src := []byte("# root's own notes\nupdate:\n  timer: on        # keep me\n")
+	got, err := SetGuard(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# root's own notes\nupdate:\n  timer: on        # keep me\nguard:\n  host: on\n"; string(got) != want {
+		t.Fatalf("SetGuard appended:\n%s\nwant:\n%s", got, want)
+	}
+	cfg, err := parse("box.yaml", got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.GuardSet || !cfg.Guard {
+		t.Fatalf("the spliced file parses to %+v", cfg)
+	}
+
+	// A second answer replaces the line and keeps the comment beside it.
+	src = []byte("guard:\n  host: on   # the guard\n")
+	got, err = SetGuard(src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "guard:\n  host: off  # the guard\n"; string(got) != want {
+		t.Fatalf("SetGuard replaced:\n%q\nwant:\n%q", got, want)
+	}
 }

@@ -10,6 +10,7 @@ package hostguard
 import (
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -178,4 +179,10 @@ func Normalize(s Spec) (Spec, error) {
 		return !a.UDP && b.UDP
 	})
 	return out, nil
+}
+
+// Path is the guard's inputs for a box whose cluster record is at recordPath:
+// beside it, the same rule hostconf.Path follows.
+func Path(recordPath string) string {
+	return filepath.Join(filepath.Dir(recordPath), "guard.conf")
 }

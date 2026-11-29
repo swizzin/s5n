@@ -22,6 +22,9 @@ const (
 	ServiceFile = "box-update.service"
 	// TimerFile wakes it.
 	TimerFile = "box-update.timer"
+	// GuardFile loads the host's guard table before the cluster starts: at boot
+	// the API is not up, so the inputs come from the file beside the record.
+	GuardFile = "box-host-guard.service"
 )
 
 // WakeInterval is how often the timer wakes box, not the check interval: box
@@ -32,11 +35,19 @@ const WakeInterval = 15
 // Units is where the timer's two files go and how they are turned on. It is an
 // interface so bootstrap's tests assert on what it wrote without touching systemd.
 type Units interface {
-	// Install writes both unit files and reports whether either changed.
+	// Install writes both update unit files and reports whether either changed.
 	Install(service, timer []byte) (bool, error)
 	// Enable makes systemd read the files and start the timer. It is not called
 	// when nothing changed: reloading untouched units only looks like work.
 	Enable(ctx context.Context) error
+	// InstallGuard writes the boot unit that loads the guard, reporting whether
+	// it changed.
+	InstallGuard(unit []byte) (bool, error)
+	// EnableGuard makes systemd enable the guard at boot.
+	EnableGuard(ctx context.Context) error
+	// RemoveGuard deletes the unit and, where box runs systemctl, disables and
+	// stops it: its ExecStop is what unloads the table.
+	RemoveGuard(ctx context.Context) (bool, error)
 }
 
 // UnitFiles renders the two units for one box: the binary, and the three paths
@@ -95,6 +106,9 @@ type DirUnits struct {
 	// EnableWith is what turns the timer on. Nil writes the files and stops
 	// there.
 	EnableWith func(ctx context.Context) error
+	// GuardWith is what enables the guard at boot. Nil is a directory for
+	// another host, where nothing runs.
+	GuardWith func(ctx context.Context) error
 }
 
 // Install writes each file whose bytes are not already there, mode 0644: systemd
@@ -128,7 +142,52 @@ func (d DirUnits) Enable(ctx context.Context) error {
 // Systemd is the units where systemd reads them, with the two commands that turn
 // them on.
 func Systemd() DirUnits {
-	return DirUnits{Dir: UnitDir, EnableWith: systemctlEnable}
+	return DirUnits{Dir: UnitDir, EnableWith: systemctlEnable, GuardWith: systemctlEnableGuard}
+}
+
+// InstallGuard writes the boot unit, mode 0644 like the timer's.
+func (d DirUnits) InstallGuard(unit []byte) (bool, error) {
+	return writeIfChanged(filepath.Join(d.Dir, GuardFile), unit)
+}
+
+// EnableGuard asks systemd to read the file and enable it at boot.
+func (d DirUnits) EnableGuard(ctx context.Context) error {
+	if d.GuardWith == nil {
+		return nil
+	}
+	return d.GuardWith(ctx)
+}
+
+// RemoveGuard deletes box's unit and, where systemd is this host's, disables and
+// stops it. A file that is not there is not a change.
+func (d DirUnits) RemoveGuard(ctx context.Context) (bool, error) {
+	path := filepath.Join(d.Dir, GuardFile)
+	removed := false
+	if err := os.Remove(path); err == nil {
+		removed = true
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if d.GuardWith == nil {
+		return removed, nil
+	}
+	if out, err := exec.CommandContext(ctx, "systemctl", "disable", "--now", GuardFile).CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			return removed, fmt.Errorf("systemctl disable --now %s: %w", GuardFile, err)
+		}
+		return removed, fmt.Errorf("systemctl disable --now %s: %v: %s", GuardFile, err, msg)
+	}
+	return true, nil
+}
+
+// systemctlEnableGuard reloads systemd and enables the boot unit. It is not
+// started here: this run has just written the table the unit would write.
+func systemctlEnableGuard(ctx context.Context) error {
+	if err := systemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	return systemctl(ctx, "enable", GuardFile)
 }
 
 // systemctlEnable is `systemctl daemon-reload` then `enable --now
@@ -153,6 +212,36 @@ func systemctl(ctx context.Context, args ...string) error {
 		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, msg)
 	}
 	return nil
+}
+
+// GuardUnit renders the boot unit for one box: the guard's table loaded before
+// the cluster starts, and unloaded when the unit stops. systemd ordering is the
+// part that matters -- Before=network-pre.target is what puts the table up
+// before k0s, proven on a reboot rather than assumed.
+func GuardUnit(boxPath, record string) []byte {
+	var b strings.Builder
+	b.WriteString("[Unit]\n")
+	b.WriteString("Description=s5n: keep host processes out of the pod network\n")
+	b.WriteString("DefaultDependencies=no\n")
+	b.WriteString("After=local-fs.target\n")
+	b.WriteString("Before=network-pre.target\n")
+	b.WriteString("Wants=network-pre.target\n\n")
+	b.WriteString("[Service]\n")
+	b.WriteString("Type=oneshot\n")
+	b.WriteString("RemainAfterExit=yes\n")
+	b.WriteString("ExecStart=")
+	for _, arg := range []string{boxPath, "host-guard", "load", "--record", record} {
+		b.WriteString(execArg(arg))
+		b.WriteString(" ")
+	}
+	b.WriteString("\nExecStop=")
+	for _, arg := range []string{boxPath, "host-guard", "unload", "--record", record} {
+		b.WriteString(execArg(arg))
+		b.WriteString(" ")
+	}
+	b.WriteString("\n\n[Install]\n")
+	b.WriteString("WantedBy=multi-user.target\n")
+	return []byte(b.String())
 }
 
 // Install renders the timer's units and puts them where units says; changed
