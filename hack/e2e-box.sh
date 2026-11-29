@@ -6509,12 +6509,12 @@ upgrade_box() {
     { echo "the published binary reports '${published_says}', want ${UPGRADE_FROM}"; fail=1; return 0; }
 
   # ---- this tree's chart, above everything published ------------------------
+  # One patch above the newest of Chart.yaml and every published chart: an automatic
+  # release publishes a patch Chart.yaml never records (release.yaml's version rule).
   if ! tree_release=$(printf '%s\n' "$published" | python3 -c 'import sys
-tree = [int(p) for p in sys.argv[1].split(".")]
+versions = [[int(p) for p in v.split(".")] for v in [sys.argv[1]] + sys.stdin.read().split()]
+tree = max(versions)
 tree[2] += 1
-for v in sys.stdin.read().split():
-    if [int(p) for p in v.split(".")] >= tree:
-        sys.exit("the release %s would not be above the published %s" % (".".join(map(str, tree)), v))
 print(".".join(str(p) for p in tree))' "$CHART_VERSION"); then
     fail=1
     return 0
