@@ -123,9 +123,13 @@ apps:
       variant: default
     port: 8080
     # Seeded into qBittorrent.conf by an init container with a generated password. Nobody signs
-    # in with it: the WebUI skips its login for the release's addresses, so this is only the
-    # account the config names, and an existing seedbox's value keeps working.
+    # in with it: the WebUI skips its login for authBypass, so this is only the account the
+    # config names, and an existing seedbox's value keeps working.
     webuiUsername: admin
+    # The subnets the WebUI admits without a login. Empty keeps the private ranges a plain
+    # helm install has always used; box writes the cluster's pod network with this host's own
+    # address removed on every apply.
+    authBypass: []
     # qBittorrent has no URL base setting; the route strips the prefix.
     rewritePath: true
     torrent:

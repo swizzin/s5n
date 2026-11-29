@@ -266,6 +266,13 @@ spec:
             {{- with include "s5n.qbtDiskQueueSize" (dict "image" $cfg.image) }}
             - --disk-queue-size={{ . }}
             {{- end }}
+            {{- /* The login-skip list box derived; absent for a plain install, where qbt-config
+                   keeps its own default. */}}
+            {{- with $cfg.authBypass }}
+          env:
+            - name: S5N_QBT_AUTH_BYPASS
+              value: {{ join "," . | quote }}
+            {{- end }}
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
           volumeMounts:
