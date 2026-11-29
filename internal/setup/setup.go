@@ -696,6 +696,11 @@ func (d *Decision) askText(q textQuestion) (string, error) {
 	}
 	if q.unattended {
 		if given == "" {
+			// A re-run answers from the files it already has: an install that failed
+			// leaves them written, and only a fresh host needs the flag.
+			given = strings.TrimSpace(text(q.prefill))
+		}
+		if given == "" {
 			return "", fmt.Errorf("%s is needed: pass %s", q.key, q.flag)
 		}
 		if q.validate != nil {

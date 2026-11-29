@@ -547,6 +547,34 @@ func TestAnExplicitNamespaceIsHeldToALabel(t *testing.T) {
 	}
 }
 
+// A re-run answers from the files it already has: an install that failed leaves them
+// written, and the next run must not ask for the domain it can read back.
+func TestARerunTakesItsAnswersFromTheFiles(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, reRunGrant)
+	write(t, h.valuesPath, reRunValues)
+	opts := h.unattended()
+	opts.Domain, opts.DataPath, opts.ConfigPath = "", "", ""
+	opts.Apps = nil
+
+	res, err := h.run(opts)
+	if err != nil {
+		t.Fatalf("a re-run whose answers are in its files was refused: %v\n%s", err, h.out)
+	}
+	if !res.ReRun {
+		t.Fatal("an existing grant was treated as a fresh host")
+	}
+	if res.Domain != "old.example.com" {
+		t.Fatalf("domain = %q, want the grant's old.example.com", res.Domain)
+	}
+	if got := h.read(h.grantPath); got != reRunGrant {
+		t.Fatalf("a re-run with nothing changed rewrote the grant:\n%s", got)
+	}
+	if got := h.read(h.valuesPath); got != reRunValues {
+		t.Fatalf("a re-run with nothing changed rewrote the values file:\n%s", got)
+	}
+}
+
 func TestReRunSplicesOnlyTheChangedKey(t *testing.T) {
 	h := newHarness(t)
 	write(t, h.grantPath, reRunGrant)
