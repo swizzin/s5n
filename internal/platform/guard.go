@@ -4,11 +4,10 @@ package platform
 // hostNetwork pod still has to reach, whether every address the cluster hands out
 // is inside those networks, and two live addresses the proof dials.
 //
-// On a cluster box installed the networks are the config box wrote
-// (bootstrap's k0sNetworks); on anyone else's they are the API's own answer: the
-// ServiceCIDR objects, or a server-side dry run the API refuses with the valid
-// range, and every node's podCIDRs. The live check is the one that matters: a set
-// that misses one address refuses nothing for it.
+// The networks are the API's own answer on every cluster: the ServiceCIDR
+// objects, or a server-side dry run the API refuses with the valid range, and
+// every node's podCIDRs. The live check is the one that matters: a set that
+// misses one address refuses nothing for it.
 
 import (
 	"context"
