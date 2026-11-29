@@ -1,6 +1,6 @@
 // Package qbtconf seeds qBittorrent's WebUI section into qBittorrent.conf
 // before the app's first start: credentials, the data contract's save paths and
-// the private ranges its login skips.
+// the subnets its login skips.
 //
 // qBittorrent 5 stores the password as a QSettings QByteArray holding
 // PBKDF2-HMAC-SHA512(password, 16-byte salt, 100000 iterations, 64 bytes):
@@ -14,7 +14,10 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -33,11 +36,9 @@ const (
 	SaltLength = 16
 )
 
-// AuthBypassSubnets is the private space qBittorrent's WebUI admits without a
-// login: it cannot switch its login off, so what reaches it is Envoy (after the
-// edge's login, which gives qBittorrent's paths no bypass) or a pod the
-// release's NetworkPolicy lets in. That is the boundary the Arrs sit behind.
-var authBypassSubnets = []string{
+// defaultAuthBypass is what a plain `helm install` gets: no box ran to read the
+// cluster, so the WebUI keeps admitting the private ranges it always has.
+var defaultAuthBypass = []string{
 	"10.0.0.0/8",
 	"172.16.0.0/12",
 	"192.168.0.0/16",
@@ -45,12 +46,135 @@ var authBypassSubnets = []string{
 	"fc00::/7",
 }
 
-// subnetListValue renders authBypassSubnets as QSettings writes a QStringList:
+// BypassSubnets is qBittorrent's login-skip list for a cluster: podCIDRs with
+// every hostAddrs address carved out, as the smallest set of prefixes covering
+// the rest. A host process reaches a pod from an address inside the pod network,
+// so the host's own source is not admitted.
+func BypassSubnets(podCIDRs, hostAddrs []string) ([]string, error) {
+	excluded := make(map[netip.Addr]bool, len(hostAddrs))
+	for _, raw := range hostAddrs {
+		addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("host address %q: %w", raw, err)
+		}
+		excluded[addr.Unmap()] = true
+	}
+	seen := map[netip.Prefix]bool{}
+	var networks []netip.Prefix
+	for _, raw := range podCIDRs {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("pod network %q: %w", raw, err)
+		}
+		p = p.Masked()
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		networks = append(networks, p)
+	}
+	sort.Slice(networks, func(i, j int) bool { return prefixesLess(networks[i], networks[j]) })
+	out := make([]netip.Prefix, 0, len(networks))
+	for _, p := range networks {
+		out = append(out, subtract(p, excluded)...)
+	}
+	sort.Slice(out, func(i, j int) bool { return prefixesLess(out[i], out[j]) })
+	if len(out) == 0 {
+		return nil, nil
+	}
+	list := make([]string, 0, len(out))
+	for _, p := range out {
+		list = append(list, p.String())
+	}
+	return list, nil
+}
+
+// subtract returns the prefixes that cover p except the excluded addresses.
+func subtract(p netip.Prefix, excluded map[netip.Addr]bool) []netip.Prefix {
+	hit := false
+	for addr := range excluded {
+		if p.Contains(addr) {
+			hit = true
+			break
+		}
+	}
+	if !hit {
+		return []netip.Prefix{p}
+	}
+	if p.IsSingleIP() {
+		return nil
+	}
+	lo := netip.PrefixFrom(p.Addr(), p.Bits()+1)
+	hi := netip.PrefixFrom(upperHalf(p), p.Bits()+1)
+	return append(subtract(lo, excluded), subtract(hi, excluded)...)
+}
+
+// upperHalf is the address one past the half-way point of p: the start of the
+// prefix's other child.
+func upperHalf(p netip.Prefix) netip.Addr {
+	bit := p.Addr().BitLen() - p.Bits() - 1
+	if p.Addr().Is4() {
+		b := p.Addr().As4()
+		var out [4]byte
+		binary.BigEndian.PutUint32(out[:], binary.BigEndian.Uint32(b[:])+uint32(1)<<uint(bit))
+		return netip.AddrFrom4(out)
+	}
+	b := p.Addr().As16()
+	hi := binary.BigEndian.Uint64(b[:8])
+	lo := binary.BigEndian.Uint64(b[8:])
+	if bit >= 64 {
+		hi += uint64(1) << uint(bit-64)
+	} else {
+		lo += uint64(1) << uint(bit)
+	}
+	var out [16]byte
+	binary.BigEndian.PutUint64(out[:8], hi)
+	binary.BigEndian.PutUint64(out[8:], lo)
+	return netip.AddrFrom16(out)
+}
+
+func prefixesLess(a, b netip.Prefix) bool {
+	if c := a.Addr().Compare(b.Addr()); c != 0 {
+		return c < 0
+	}
+	return a.Bits() < b.Bits()
+}
+
+// loginBypass is the list Seal writes: the caller's, or the default when there is
+// none, with every entry masked to its network and duplicates dropped.
+func loginBypass(given []string) ([]string, error) {
+	if len(given) == 0 {
+		return defaultAuthBypass, nil
+	}
+	seen := map[netip.Prefix]bool{}
+	var list []string
+	for _, raw := range given {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("login-skip subnet %q: %w", raw, err)
+		}
+		p = p.Masked()
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		list = append(list, p.String())
+	}
+	if len(list) == 0 {
+		return defaultAuthBypass, nil
+	}
+	return list, nil
+}
+
+// subnetListValue renders the login-skip list as QSettings writes a QStringList:
 // joined with ", ", unquoted, because Qt quotes only an element containing ';',
 // ',' or '=' (qsettings.cpp, iniEscapedStringList). Quoting it whole would read
 // back as one bogus subnet.
-func subnetListValue() string {
-	return strings.Join(authBypassSubnets, ", ")
+func subnetListValue(subnets []string) string {
+	return strings.Join(subnets, ", ")
 }
 
 // Hash derives the qBittorrent password hash in its on-disk form
@@ -297,9 +421,13 @@ const iniTrue = "true"
 // generates its config when none exists, so the init container is the authority:
 // a file seeded with nothing but credentials would leave the rest to the build's
 // defaults. A stored credential for the same password is reused, so a start
-// rewrites nothing.
-func Seal(existing []byte, username, password string, port int) (out []byte, changed bool, err error) {
+// rewrites nothing. An empty authBypass keeps the default private ranges.
+func Seal(existing []byte, username, password string, port int, authBypass []string) (out []byte, changed bool, err error) {
 	doc := Parse(existing)
+	bypass, err := loginBypass(authBypass)
+	if err != nil {
+		return nil, false, err
+	}
 
 	storedHash := ""
 	if v, ok := doc.Get("WebUI", "Password_PBKDF2"); ok {
@@ -325,11 +453,11 @@ func Seal(existing []byte, username, password string, port int) (out []byte, cha
 		// validation here would reject a caller the subnet whitelist admits.
 		{"WebUI", "HostHeaderValidation", "false"},
 		// qBittorrent can't switch its login off, so it skips it instead: for
-		// loopback (port-forward) and for the private ranges pods and the Gateway
-		// sit in. See authBypassSubnets.
+		// loopback (port-forward) and for the subnets the chart hands in. Box
+		// derives those as the cluster's pod network minus this host's address.
 		{"WebUI", "LocalHostAuth", "false"},
 		{"WebUI", "AuthSubnetWhitelistEnabled", iniTrue},
-		{"WebUI", "AuthSubnetWhitelist", subnetListValue()},
+		{"WebUI", "AuthSubnetWhitelist", subnetListValue(bypass)},
 		// A same-site page holding the edge's cookie could POST here, the WebUI's own
 		// login being skipped for the Gateway's address; a client with neither Origin
 		// nor Referer passes (src/webui/webapplication.cpp:969 at release-5.3.1).

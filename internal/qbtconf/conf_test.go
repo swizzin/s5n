@@ -67,7 +67,7 @@ func TestParseRenderRoundTrip(t *testing.T) {
 }
 
 func TestSeal(t *testing.T) {
-	out, changed, err := Seal([]byte(sampleConf), "admin", "s3cret", 8080)
+	out, changed, err := Seal([]byte(sampleConf), "admin", "s3cret", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSeal(t *testing.T) {
 		"HostHeaderValidation=false",
 		"LocalHostAuth=false",
 		"AuthSubnetWhitelistEnabled=true",
-		"AuthSubnetWhitelist=" + subnetListValue(),
+		"AuthSubnetWhitelist=" + subnetListValue(defaultAuthBypass),
 		"Port=8080",
 		`Session\DefaultSavePath=/data/downloads`,
 		`Session\UseCategoryPathsInManualMode=true`,
@@ -111,7 +111,7 @@ func TestSeal(t *testing.T) {
 	}
 
 	// Second run: nothing to do, and the file is returned untouched.
-	again, changed, err := Seal(out, "admin", "s3cret", 8080)
+	again, changed, err := Seal(out, "admin", "s3cret", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestSeal(t *testing.T) {
 	}
 
 	// A different password is a real change, and the old hash stops verifying.
-	rotated, changed, err := Seal(out, "admin", "newpass", 8080)
+	rotated, changed, err := Seal(out, "admin", "newpass", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func mustParseValue(t *testing.T, v string) string {
 }
 
 func TestSealCreatesMissingFile(t *testing.T) {
-	out, changed, err := Seal(nil, "admin", "pw", 8080)
+	out, changed, err := Seal(nil, "admin", "pw", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,8 +200,8 @@ Username=admin
 func TestSealBypassesTheLoginForPrivateAddresses(t *testing.T) {
 	const password = "s3cret"
 	want := strings.Join([]string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}, ", ")
-	if got := subnetListValue(); got != want {
-		t.Fatalf("subnetListValue() = %q, want %q", got, want)
+	if got := subnetListValue(defaultAuthBypass); got != want {
+		t.Fatalf("subnetListValue(defaultAuthBypass) = %q, want %q", got, want)
 	}
 
 	old, storedHash := preBypassConfig(t, password)
@@ -209,7 +209,7 @@ func TestSealBypassesTheLoginForPrivateAddresses(t *testing.T) {
 		"no file at all":                nil,
 		"a file from before the bypass": old,
 	} {
-		out, changed, err := Seal(existing, "admin", password, 8080)
+		out, changed, err := Seal(existing, "admin", password, 8080, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -233,7 +233,7 @@ func TestSealBypassesTheLoginForPrivateAddresses(t *testing.T) {
 
 		// Sealing runs on every pod start, so a second pass must be a byte-for-byte
 		// no-op.
-		again, changed, err := Seal(out, "admin", password, 8080)
+		again, changed, err := Seal(out, "admin", password, 8080, nil)
 		if err != nil {
 			t.Fatalf("%s: re-seal: %v", name, err)
 		}
@@ -244,7 +244,7 @@ func TestSealBypassesTheLoginForPrivateAddresses(t *testing.T) {
 
 	// The stored credential is reused rather than re-minted: a new salt on every
 	// start would rewrite the file forever.
-	out, _, err := Seal(old, "admin", password, 8080)
+	out, _, err := Seal(old, "admin", password, 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestSealBypassesTheLoginForPrivateAddresses(t *testing.T) {
 // between a same-site page and the API: the upgrade has to flip the key.
 func TestSealTurnsCSRFProtectionOn(t *testing.T) {
 	old, _ := preBypassConfig(t, "s3cret")
-	out, changed, err := Seal(old, "admin", "s3cret", 8080)
+	out, changed, err := Seal(old, "admin", "s3cret", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestQuote(t *testing.T) {
 // that one is the operator's, and a migrated one is kept.
 func TestSealWritesTheSessionKeysQbittorrentReads(t *testing.T) {
 	existing := []byte("[BitTorrent]\nSession\\TempPath=/data/downloads/incomplete\nSession\\TempPathEnabled=true\n")
-	out, _, err := Seal(existing, "admin", "s3cret", 8080)
+	out, _, err := Seal(existing, "admin", "s3cret", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,14 +367,14 @@ func TestSeedWritesTheDiskQueueSizeOnlyWhereTheFileHasNone(t *testing.T) {
 // and belongs to Seed, so a variant that seeds nothing keeps qBittorrent's own default.
 func TestSealLeavesTheDiskQueueSizeAlone(t *testing.T) {
 	held := "[BitTorrent]\nSession\\DiskQueueSize=1048576\n"
-	out, _, err := Seal([]byte(held), "admin", "pw", 8080)
+	out, _, err := Seal([]byte(held), "admin", "pw", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v, ok := Parse(out).Get("BitTorrent", `Session\DiskQueueSize`); !ok || v != "1048576" {
 		t.Fatalf("Seal replaced a disk queue size: %q (present %v)\n%s", v, ok, out)
 	}
-	fresh, _, err := Seal(nil, "admin", "pw", 8080)
+	fresh, _, err := Seal(nil, "admin", "pw", 8080, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

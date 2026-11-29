@@ -136,7 +136,7 @@ func runQbtConfig(args []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read %s: %w", *conf, err)
 	}
-	out, sealed, err := qbtconf.Seal(existing, *username, password, *port)
+	out, sealed, err := qbtconf.Seal(existing, *username, password, *port, nil)
 	if err != nil {
 		return err
 	}
