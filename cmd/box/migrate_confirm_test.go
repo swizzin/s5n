@@ -16,13 +16,16 @@ import (
 	"github.com/swizzin/s5n/internal/say"
 )
 
-// countingAsker answers yes and remembers every question it was asked.
+// countingAsker answers yes and remembers every question it was asked, and the
+// default each carried.
 type countingAsker struct {
 	questions []string
+	defaults  []bool
 }
 
-func (c *countingAsker) Ask(question string, _ bool) (bool, error) {
+func (c *countingAsker) Ask(question string, def bool) (bool, error) {
 	c.questions = append(c.questions, question)
+	c.defaults = append(c.defaults, def)
 	return true, nil
 }
 
@@ -80,6 +83,10 @@ func TestOneConfirmForTheWholeRun(t *testing.T) {
 	if want := "install, then move these 1 app in?"; ask.questions[0] != want {
 		t.Errorf("question = %q, want %q", ask.questions[0], want)
 	}
+	// The fresh host's run exists for this decision, so a bare enter installs.
+	if !ask.defaults[0] {
+		t.Error("the fresh host's question defaults to no, and that is the one decision the run exists for")
+	}
 	printed := out.String()
 	// The screen says the run has not written anything yet, before it shows
 	// what the yes installs.
@@ -129,6 +136,10 @@ func TestTheOneConfirmWithoutAPlatform(t *testing.T) {
 	}
 	if len(ask.questions) != 1 {
 		t.Fatalf("the run asked %d questions (%v), want one", len(ask.questions), ask.questions)
+	}
+	// A question that changes a box already serving defaults to no.
+	if ask.defaults[0] {
+		t.Error("the question on a host with a box defaults to yes")
 	}
 	if strings.Contains(out.String(), "platform:") {
 		t.Errorf("a run that installed no platform shows a platform block:\n%s", out.String())
@@ -189,6 +200,36 @@ func TestTheAgreedSummaryIsNotAskedAgain(t *testing.T) {
 		t.Fatalf("a run that would do more than it showed was allowed: ok=%v err=%v", ok, err)
 	} else if !strings.Contains(err.Error(), "nothing of the snapshot has been moved") {
 		t.Errorf("the refusal does not say what state the host is in: %v", err)
+	}
+}
+
+func TestTheMigrateQuestionsShowTheirDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		plat *platform.Plan
+		opts askOptions
+		want bool
+		hint string
+	}{
+		{name: "a fresh host", plat: installedPlatform(t), want: true, hint: "[Y/n]"},
+		{name: "a box already serving", want: false, hint: "[y/N]"},
+		{name: "a rehearsal", opts: askOptions{Rehearsal: true}, want: false, hint: "[y/N]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			// A bare enter, which is the default the prompt shows.
+			ask := &say.Plain{W: &out, In: strings.NewReader("\n")}
+			got, err := migrateConfirm(&say.Plain{W: &out}, ask, "s5n-alice", tc.opts, tc.plat, "", confirmScreen{})(migratingSummary())
+			if err != nil {
+				t.Fatalf("confirm: %v\n%s", err, out.String())
+			}
+			if got != tc.want {
+				t.Errorf("a bare enter answered %v, want %v: %s", got, tc.want, out.String())
+			}
+			if !strings.Contains(out.String(), tc.hint+" ") {
+				t.Errorf("the prompt does not show %s:\n%s", tc.hint, out.String())
+			}
+		})
 	}
 }
 
