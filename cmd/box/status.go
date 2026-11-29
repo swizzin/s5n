@@ -56,10 +56,10 @@ type statusFacts struct {
 func statusLine(f statusFacts) string {
 	segments := []string{
 		statusRelease(f),
+		statusGuard(f),
 		statusLastUpdate(f.State),
 		statusNextCheck(f),
 	}
-	segments = append(segments, statusGuard(f))
 	if held := statusHeld(f); held != "" {
 		segments = append(segments, held)
 	}

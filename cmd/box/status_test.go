@@ -45,17 +45,17 @@ func TestStatusLine(t *testing.T) {
 		{
 			name: "a current box whose next check is due",
 			edit: func(f *statusFacts) { f.Now = f.State.LastCheck.Add(90 * time.Minute) },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check within 15m · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check within 15m",
 		},
 		{
 			name: "the example from docs/box.md",
 			edit: func(f *statusFacts) {},
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
 		},
 		{
 			name: "a box that has never stepped",
 			edit: func(f *statusFacts) { f.State.LastStep = nil },
-			want: "s5n 0.5.1 · last update none · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update none · next check ~04:12",
 		},
 		{
 			name: "a step that failed",
@@ -63,32 +63,32 @@ func TestStatusLine(t *testing.T) {
 				f.State.LastStep.Outcome = update.OutcomeFailed
 				f.State.LastStep.Gate = "health"
 			},
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 failed (health) · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 failed (health) · next check ~04:12",
 		},
 		{
 			name: "a step that rolled an app back and passed",
 			edit: func(f *statusFacts) { f.State.LastStep.RolledBack = []string{"radarr"} },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok, radarr rolled back · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok, radarr rolled back · next check ~04:12",
 		},
 		{
 			name: "the cluster cannot be read",
 			edit: func(f *statusFacts) { f.Unreachable = true },
-			want: "s5n ? (cluster not reachable) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n ? (cluster not reachable) · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
 		},
 		{
 			name: "no release is deployed",
 			edit: func(f *statusFacts) { f.Installed = "" },
-			want: "s5n ? (no release is deployed) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n ? (no release is deployed) · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
 		},
 		{
 			name: "the timer is off in root's config",
 			edit: func(f *statusFacts) { f.Timer = false },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer off · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer off",
 		},
 		{
 			name: "the timer's unit is not on this host",
 			edit: func(f *statusFacts) { f.TimerInstalled = false },
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer not installed · guard not set (run `sudo box bootstrap` to choose)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer not installed",
 		},
 		{
 			name: "everything held at once",
@@ -97,7 +97,7 @@ func TestStatusLine(t *testing.T) {
 				f.State.Failed = []string{"0.5.2"}
 				f.Holds = []snapshot.Hold{{App: "radarr", Avoiding: snapshot.ImageRef{Repository: "ghcr.io/example/radarr", Tag: "6.3"}}}
 			},
-			want: "s5n 0.5.1 · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · guard not set (run `sudo box bootstrap` to choose) · held: box, release 0.5.2 (failed), radarr (rolled back from 6.3)",
+			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · held: box, release 0.5.2 (failed), radarr (rolled back from 6.3)",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
