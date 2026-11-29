@@ -188,27 +188,28 @@ func guardStep(plan Plan) int {
 }
 
 // askGuard asks the one question a file with no answer gets, before the layer's
-// own confirm, and keeps the answer. A no drops the step: nothing was written.
-func (d *Decision) askGuard(plan *Plan) error {
+// own confirm, and keeps the answer. A no drops the step: nothing was written. It
+// reports whether it asked.
+func (d *Decision) askGuard(plan *Plan) (bool, error) {
 	g := &d.Guard
 	if !g.Ask || g.PlanOnly || guardStep(*plan) < 0 {
-		return nil
+		return false, nil
 	}
 	ok, err := d.Confirm.Ask("keep host processes out of the pod network?", true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	g.On = ok
 	g.Ask = false
 	if g.Save != nil {
 		if err := g.Save(ok); err != nil {
-			return fmt.Errorf("keep the host guard's answer: %w", err)
+			return true, fmt.Errorf("keep the host guard's answer: %w", err)
 		}
 	}
 	if !ok {
 		*plan = dropGuard(*plan)
 	}
-	return nil
+	return true, nil
 }
 
 // dropGuard removes the guard's step from a plan whose question was answered no.

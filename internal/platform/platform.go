@@ -293,18 +293,42 @@ func (d *Decision) report() say.Reporter { return say.Or(d.Say, nil) }
 
 // Apply plans, asks and applies the platform layer.
 func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentResult) (Result, error) {
-	var res Result
+	plan, err := d.PlanFor(ctx, components)
+	if err != nil {
+		return Result{NotHandled: plan.NotHandled}, err
+	}
+	return d.ApplyPlan(ctx, plan)
+}
+
+// PlanFor is the plan Apply would make, the guard's detected step included, with
+// nothing written and no question asked: a flow that shows the plan before its own
+// confirm prints this one, asks (AskGuard), then applies it (ApplyPlan).
+func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.ComponentResult) (Plan, error) {
 	plan, err := BuildPlan(d.Pins, components, d.GatewayClass, d.ACMEServer)
 	if err != nil {
-		return res, err
+		return plan, err
 	}
 	plan = withFirewall(plan, d.Firewall)
-	res.NotHandled = plan.NotHandled
-
 	if err := d.resolve(ctx, &plan); err != nil {
-		return res, err
+		return plan, err
 	}
 	d.detectGuard(ctx, &plan)
+	return plan, nil
+}
+
+// AskGuard asks the guard's question a plan from PlanFor left open and keeps the
+// answer as Apply does; it reports whether there was one to ask.
+func (d *Decision) AskGuard(plan *Plan) (bool, error) {
+	return d.askGuard(plan)
+}
+
+// ApplyPlan applies a plan a flow showed and answered: it detects and asks nothing
+// again, so the steps that run are the ones the person saw.
+//
+//nolint:gocognit // the steps are one switch: one case per kind of write, in application order.
+func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
+	var res Result
+	res.NotHandled = plan.NotHandled
 	res.Plan = plan
 	r := d.report()
 	if !d.CallerConfirms {
@@ -328,7 +352,7 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 
 	// The guard's question comes before the layer's own: it is about the host the
 	// layer is reached through, and its answer is root's to keep.
-	if err := d.askGuard(&plan); err != nil {
+	if _, err := d.askGuard(&plan); err != nil {
 		return res, err
 	}
 	// The answer may have dropped the guard's step: the caller sees what ran.

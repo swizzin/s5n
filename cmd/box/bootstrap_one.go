@@ -40,6 +40,10 @@ func platformAbsent(components []bootstrap.ComponentResult) bool {
 type oneQuestion struct {
 	// ask is the flow's own confirmer.
 	ask asker
+	// guard asks the platform's own question about the host before this one: it is
+	// about the host the platform is reached through, and the plan printed above
+	// carries it. Nil asks nothing.
+	guard func(ctx context.Context) error
 	// platform installs the shown layer; a field so a test watches the order.
 	platform func(ctx context.Context) error
 	out      say.Reporter
@@ -49,6 +53,11 @@ type oneQuestion struct {
 // default: the operator just answered the whole run, and the plan above is the
 // review.
 func (q oneQuestion) beforeWrite(ctx context.Context, a setup.Answers) error {
+	if q.guard != nil {
+		if err := q.guard(ctx); err != nil {
+			return err
+		}
+	}
 	ok, err := q.ask.Ask(questionFor(a), true)
 	if err != nil {
 		return err

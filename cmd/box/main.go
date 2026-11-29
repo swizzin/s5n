@@ -438,8 +438,13 @@ func runBootstrap(ctx context.Context, args []string) {
 	// (bootstrap_one.go), installing both in that order.
 	one := guidedFresh(*yes, isTerminal(os.Stdin), res.Platform)
 	wroteBoxConf := false
+	guardAnswered := false
 	if one {
-		plan, err := platform.Preview(chart.Pins, res.Platform, res.Gateway.Class, acmeServer, res.Firewall)
+		// One confirmer for both of this run's questions, which read the same
+		// terminal: the guard's first, then the one that installs both halves.
+		ask := confirmer(out, false)
+		pd := platformDecision(res.Kubeconfig, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, ask, true, guard, out)
+		plan, err := pd.PlanFor(ctx, res.Platform)
 		if err != nil {
 			out.Error(err)
 			os.Exit(1)
@@ -447,15 +452,25 @@ func runBootstrap(ctx context.Context, args []string) {
 		out.Phase("platform")
 		platform.PrintPlan(out, plan)
 		// Write root's config before init asks for its notice address; a cancel
-		// takes it back below.
+		// takes it back below. The guard's answer is written into it.
 		if wroteBoxConf, err = hostconf.Ensure(hostconf.Path(*recordPath)); err != nil {
 			out.Error(err)
 			os.Exit(1)
 		}
 		oneQ := &oneQuestion{
-			ask: confirmer(out, false),
+			ask: ask,
+			guard: func(ctx context.Context) error {
+				asked, err := pd.AskGuard(&plan)
+				guardAnswered = asked
+				return err
+			},
 			platform: func(ctx context.Context) error {
-				return applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, answered{}, true, guard, out)
+				pres, err := pd.ApplyPlan(ctx, plan)
+				if err != nil {
+					return err
+				}
+				afterPlatform(ctx, pres, guard, out)
+				return nil
 			},
 			out: out,
 		}
@@ -487,8 +502,9 @@ func runBootstrap(ctx context.Context, args []string) {
 	// init runs here over the same cluster and flags, and stays runnable alone.
 	if err := initFlags.run(ctx, res.Kubeconfig, *yes, *plain, out); err != nil {
 		// A declined question stops before init writes, so take back the early
-		// root's config.
-		if one && errors.Is(err, setup.ErrCancelled) {
+		// root's config. An answer about the guard is root's to keep, and the file
+		// is where it lives, so a file holding one stays.
+		if one && !guardAnswered && errors.Is(err, setup.ErrCancelled) {
 			dropBoxConf(hostconf.Path(*recordPath), wroteBoxConf)
 		}
 		if errors.Is(err, release.ErrCancelled) || errors.Is(err, setup.ErrCancelled) {
@@ -507,7 +523,19 @@ func runBootstrap(ctx context.Context, args []string) {
 // plan in its own confirm -- a migration asks once for platform and apps -- so
 // this package stays quiet and the caller places the heading.
 func applyPlatform(ctx context.Context, kubeconfig string, components []bootstrap.ComponentResult, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) error {
-	p := &platform.Decision{
+	p := platformDecision(kubeconfig, gatewayClass, acmeServer, pins, firewall, confirm, holdPlan, guard, out)
+	res, err := p.Apply(ctx, components)
+	if err != nil {
+		return err
+	}
+	afterPlatform(ctx, res, guard, out)
+	return nil
+}
+
+// platformDecision is one bootstrap run's platform half: a guided fresh install
+// builds it before its plan, since the guard's question is asked there.
+func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) *platform.Decision {
+	return &platform.Decision{
 		GatewayClass: gatewayClass,
 		ACMEServer:   acmeServer,
 		Pins:         pins,
@@ -527,14 +555,15 @@ func applyPlatform(ctx context.Context, kubeconfig string, components []bootstra
 		GuardReads: func() (platform.GuardCluster, error) { return platform.NewGuardCluster(kubeconfig) },
 		HostGuard:  guard.host(),
 	}
-	res, err := p.Apply(ctx, components)
-	if err != nil {
-		return err
+}
+
+// afterPlatform puts the guard's boot unit where this host reads it, for the answer
+// the layer ran under.
+func afterPlatform(ctx context.Context, res platform.Result, guard guardRun, out say.Reporter) {
+	if res.Guard == nil {
+		return
 	}
-	if res.Guard != nil {
-		installGuard(ctx, *res.Guard, guard.unitDir, guard.record, guard.planOnly, out)
-	}
-	return nil
+	installGuard(ctx, *res.Guard, guard.unitDir, guard.record, guard.planOnly, out)
 }
 
 // dropBoxConf removes root's config a cancelled guided install wrote early.

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/swizzin/s5n/internal/hostguard"
+	"github.com/swizzin/s5n/internal/say"
 )
 
 type fakeGuardCluster struct {
@@ -263,4 +264,148 @@ func (s *scriptedConfirm) Ask(question string, _ bool) (bool, error) {
 		return answer, nil
 	}
 	return false, nil
+}
+
+// A guided fresh install's plan is Apply's plan: the guard's detected step and its
+// question are in it, so the flow shows what the run will do before it asks.
+func TestAGuidedPlanIsThePlansApplyMakes(t *testing.T) {
+	f, _, _ := guardFixture(GuardState{Ask: true})
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guardItem *say.Item
+	items := plan.Items()
+	for i := range items {
+		if strings.Contains(items[i].Text, "host processes cannot reach the pod network") {
+			guardItem = &items[i]
+		}
+	}
+	if guardItem == nil {
+		t.Fatalf("the shown plan has no guard line:\n%s", strings.Join(texts(items), "\n"))
+	}
+	if guardItem.Mark != say.Question {
+		t.Errorf("the guard's plan line is marked %q, want the question it is", guardItem.Mark)
+	}
+
+	// The same plan Apply builds, step for step: a flow that shows one thing and
+	// applies another is the defect this closes.
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Plan.Steps) != len(plan.Steps) {
+		t.Fatalf("Apply planned %d steps and the shown plan %d", len(res.Plan.Steps), len(plan.Steps))
+	}
+	for i := range plan.Steps {
+		if got, want := res.Plan.Steps[i].Kind, plan.Steps[i].Kind; got != want {
+			t.Errorf("step %d is %q in the shown plan and %q in Apply's", i, want, got)
+		}
+	}
+}
+
+// The guard's question is asked once, through the flow's confirmer, and ApplyPlan
+// asks nothing again.
+func TestTheGuardQuestionIsAskedOnceAndTheApplyAsksNothing(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	f.d.CallerConfirms = true
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := f.d.AskGuard(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asked {
+		t.Error("the flow was not told there was a question to ask")
+	}
+	if f.confirm.asked != 1 || !strings.Contains(f.confirm.questions[0], "host processes") {
+		t.Fatalf("asked %d questions (%v), want the guard's own and nothing else", f.confirm.asked, f.confirm.questions)
+	}
+	if len(saved) != 1 || !saved[0] {
+		t.Fatalf("saved answers = %v, want one yes kept where root's file is", saved)
+	}
+
+	res, err := f.d.ApplyPlan(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.confirm.asked != 1 {
+		t.Errorf("the apply asked %d more questions, want none: the flow asked already", f.confirm.asked-1)
+	}
+	if host.written == nil {
+		t.Error("the answer yes ran no guard step")
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Errorf("Result.Guard = %v, want on", res.Guard)
+	}
+}
+
+// A no drops the step before the apply, and nothing guard-related is written.
+func TestAGuidedAnswerOfNoLeavesTheGuardAlone(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	f.d.CallerConfirms = true
+	f.confirm.answer = false
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.AskGuard(&plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range plan.Steps {
+		if s.Kind == StepGuard {
+			t.Error("the plan still has the step the person said no to")
+		}
+	}
+	res, err := f.d.ApplyPlan(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil || host.removed != 0 {
+		t.Error("a no wrote or removed the host's table")
+	}
+	if res.Guard != nil {
+		t.Errorf("Result.Guard = %v, want no step", *res.Guard)
+	}
+	if len(saved) != 1 || saved[0] {
+		t.Fatalf("saved answers = %v, want one no kept", saved)
+	}
+}
+
+// Detection that cannot answer is the plan's warning, and no question: the same
+// sentence the layer's own path prints.
+func TestAGuidedPlanWithoutDetectionAsksNothing(t *testing.T) {
+	f, _, reads := guardFixture(GuardState{Ask: true})
+	f.d.CallerConfirms = true
+	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := f.d.AskGuard(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked || f.confirm.asked != 0 {
+		t.Errorf("the guard was asked about although detection refused: %v", f.confirm.questions)
+	}
+	if len(plan.Warnings) == 0 || !strings.Contains(plan.Warnings[0], "the host guard is not available: ") {
+		t.Fatalf("plan warnings = %v, want the host guard's own sentence", plan.Warnings)
+	}
+	rendered := strings.Join(texts(plan.Items()), "\n")
+	if !strings.Contains(rendered, "192.0.2.9") {
+		t.Errorf("the shown plan does not carry the warning:\n%s", rendered)
+	}
 }

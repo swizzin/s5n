@@ -123,11 +123,14 @@ func (f *fakeCluster) CertificateReady(_ context.Context, _, _ string) (bool, st
 type fakeConfirm struct {
 	answer bool
 	asked  int
-	tr     *trace
+	// questions are the ones asked, in order, for a flow with more than one.
+	questions []string
+	tr        *trace
 }
 
-func (f *fakeConfirm) Ask(string, bool) (bool, error) {
+func (f *fakeConfirm) Ask(question string, _ bool) (bool, error) {
 	f.asked++
+	f.questions = append(f.questions, question)
 	f.tr.add("confirm")
 	return f.answer, nil
 }

@@ -128,6 +128,48 @@ func TestOneQuestionStopsOnThePlatformItCouldNotInstall(t *testing.T) {
 	}
 }
 
+// The guard's question comes before the one that installs platform and seedbox:
+// the plan printed above carries it, and its answer is root's.
+func TestTheGuardQuestionComesBeforeTheOneQuestion(t *testing.T) {
+	h := newOneHarness(true)
+	var order []string
+	h.ask.onAnswer = func() { order = append(order, "one") }
+	q := h.flow()
+	q.guard = func(context.Context) error {
+		order = append(order, "guard")
+		return nil
+	}
+	q.platform = func(context.Context) error {
+		order = append(order, "platform")
+		return nil
+	}
+	if err := q.beforeWrite(context.Background(), h.answers()); err != nil {
+		t.Fatalf("the flow: %v\n%s", err, h.out.String())
+	}
+	if got, want := strings.Join(order, ","), "guard,one,platform"; got != want {
+		t.Errorf("the order was %s, want %s", got, want)
+	}
+}
+
+// A guard answer that cannot be kept stops the run before the question that
+// installs anything.
+func TestAGuardQuestionThatFailedStopsBeforeTheInstallQuestion(t *testing.T) {
+	h := newOneHarness(true)
+	failed := errors.New("keep the host guard's answer: permission denied")
+	q := h.flow()
+	q.guard = func(context.Context) error { return failed }
+	err := q.beforeWrite(context.Background(), h.answers())
+	if !errors.Is(err, failed) {
+		t.Fatalf("the guard's failure came back as %v", err)
+	}
+	if len(h.ask.asked) != 0 {
+		t.Errorf("the run asked %v after the guard's question failed", h.ask.asked)
+	}
+	if h.platform != 0 {
+		t.Error("the platform was installed after the guard's question failed")
+	}
+}
+
 func TestGuidedFreshIsAFreshPlatformAndATerminal(t *testing.T) {
 	fresh := []bootstrap.ComponentResult{
 		{Component: bootstrap.ComponentGatewayAPI, Action: "install"},
