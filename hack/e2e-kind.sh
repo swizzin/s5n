@@ -2,8 +2,9 @@
 # The chart's acceptance test on kind: cluster -> Envoy Gateway -> MetalLB -> s5n
 # chart. Asserts pods Ready, routes Accepted, every app answering through the Gateway's
 # LoadBalancer address (and Plex refusing an unauthenticated library call there), the
-# peers NodePort accepting a TCP connect, the hardlink invariant on /data, and the
-# wiring Job twice: the first run connects everything, the second changes nothing.
+# peers NodePort accepting a TCP connect, the hardlink invariant on /data, a filesystem
+# mounted under /data after the pods started reaching them, and the wiring Job twice:
+# the first run connects everything, the second changes nothing.
 # Usage: hack/e2e-kind.sh [--keep]
 #
 # It takes one of the machine-wide slots hack/e2e-box.sh's scenarios take, for its
@@ -1668,6 +1669,46 @@ $K -n "$NS" exec sonarr-0 -- sh -c '
   n=$(stat -c %h "$l"); d1=$(stat -c %d "$f"); d2=$(stat -c %d "$l")
   rm -f "$f" "$l"
   echo "hardlink nlink=$n dev=$d1/$d2"; [ "$n" = 2 ] && [ "$d1" = "$d2" ]' || fail=1
+
+# A disk mounted under the data path after the pods started must reach them: the app's
+# /data is HostToContainer, so the mount propagates instead of the app writing to the
+# directory underneath. kind's node entrypoint makes / rshared ("making mounts shared").
+log "mount propagation: a filesystem mounted under /data after the pods started"
+NODE="${CLUSTER}-control-plane"
+MP=/srv/s5n/data/downloads/late-mount
+prop=$($K -n "$NS" get pod qbittorrent-0 \
+  -o jsonpath='{.spec.containers[?(@.name=="qbittorrent")].volumeMounts[?(@.name=="data")].mountPropagation}' || true)
+echo "  qbittorrent-0's /data mountPropagation: ${prop:-unset}"
+[ "$prop" = HostToContainer ] ||
+  { echo "the app's /data mount is ${prop:-unset}, not HostToContainer: a mount added under /data later cannot reach it"; fail=1; }
+docker exec "$NODE" mkdir -p "$MP" || fail=1
+if docker exec "$NODE" mount -t tmpfs -o size=1m tmpfs "$MP" 2>"$WORK/late-mount.err"; then
+  # The release's uid:gid, as a disk mounted for the apps would be owned.
+  docker exec "$NODE" chown 1000:1000 "$MP" || fail=1
+  docker exec "$NODE" sh -c 'echo mounted-later >"$1/from-node"' _ "$MP" || fail=1
+  # -c names the container: without it kubectl prints its "Defaulted container" notice
+  # into the captured value. The last line is the marker, or the read's own error.
+  seen=$($K -n "$NS" exec -c qbittorrent qbittorrent-0 -- cat /data/downloads/late-mount/from-node 2>&1 | tail -1 || true)
+  echo "  the app reads ${MP}/from-node as '${seen}'"
+  [ "$seen" = mounted-later ] ||
+    { echo "the app does not see the filesystem mounted at ${MP} after its pod started"; fail=1; }
+  $K -n "$NS" exec -c qbittorrent qbittorrent-0 -- sh -c 'echo from-pod >/data/downloads/late-mount/from-pod' || fail=1
+  landed=$(docker exec "$NODE" sh -c 'cat "$1/from-pod"' _ "$MP" 2>/dev/null || true)
+  echo "  the mount holds what the app wrote: '${landed}'"
+  [ "$landed" = from-pod ] ||
+    { echo "what the app wrote under /data/downloads/late-mount did not land in the mount at ${MP}"; fail=1; }
+  # A tmpfs loses its contents on unmount, so anything left is what the app wrote
+  # into the directory underneath.
+  docker exec "$NODE" umount "$MP" || { echo "could not unmount ${MP}"; fail=1; }
+  under=$(docker exec "$NODE" sh -c 'ls -A "$1"' _ "$MP" 2>/dev/null | tr '\n' ' ' || true)
+  echo "  ${MP} underneath the mount after unmounting: '${under}'"
+  [ -z "${under// /}" ] ||
+    { echo "the app wrote into ${MP} underneath the mount: '${under}'"; fail=1; }
+else
+  sed 's/^/    /' "$WORK/late-mount.err" 2>/dev/null || true
+  echo "could not mount a tmpfs at ${MP} inside the node"; fail=1
+fi
+docker exec "$NODE" rmdir "$MP" 2>/dev/null || true
 
 # The categories the Job made are on the data path and owned by the release's uid:gid.
 # The nested category's parent (4K) must carry the leaf's owner too: a root-owned
