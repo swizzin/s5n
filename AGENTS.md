@@ -295,7 +295,8 @@ Read `PLAN.md` first. It is the architecture; this file is how to work in the re
   `box adduser` exists.
 - `hack/changes/` — whether a push needs the e2e: `changes e2e BASE HEAD` prints
   `e2e=true|false` with the reason on stderr. It skips only when every changed path is a
-  `.md` or under `docs/`, and runs the e2e on a first push, a force push or an empty diff.
+  `.md`, under `docs/` or under `site/`, and runs the e2e on a first push, a force push or
+  an empty diff.
   CI passes develop's last green run as BASE, never the push's own `before`.
 - `.github/workflows/ci.yaml` / `test.yaml` — every PR and push to main or develop, every
   job at once: gofmt/vet/`go test -race`, golangci-lint over what the branch adds since
@@ -347,6 +348,23 @@ manifest and Helm's release Secret. A `#` inside a block scalar (a ConfigMap's f
 under `args:`) is the app's own content, and changing it changes the ConfigMap's checksum. In
 shell, a `#` line inside a `python3 -c '...'` string is part of the string: an apostrophe
 there ends it.
+
+## Help and docs
+
+`box`'s help screens are man pages, and the site's pages are written the same way. Both are
+concise, declarative and factual.
+
+- Every help page is in `cmd/box/help.go`. A command's summary is one sentence. A flag's
+  text says what its value is and what the default is. Mechanism, rationale and history go
+  in `docs/box.md`, never in help.
+- Every flag that takes a value shows a placeholder (`--puid <uid>`). Common flags come
+  first, and plumbing goes under Advanced. Each page ends with examples and a `Docs:` link.
+- s5n is the platform and box is the command: "onto s5n", "a box", "`box configure`".
+- A PR that adds, removes or changes a command or flag also updates, in the same PR, its
+  help page, the site page linked from the `Docs:` line, and `docs/box.md` where it
+  describes the behaviour.
+- The site reads what the chart holds (apps, addresses, images, rollback files, versions)
+  at build time. Never copy those facts into a page.
 
 ## Invariants — do not break these
 
