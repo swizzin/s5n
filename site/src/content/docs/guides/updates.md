@@ -19,8 +19,27 @@ and where notices go.
 An app that won't start on its new image is put back on the one it ran, and held there
 until a release ships a different image for it. `box rollback <app>` is the same by hand,
 from the copy box took before it moved the app, and it says how old that copy is before it
-changes anything. An app you pin in your values (`apps.radarr.image.digest`) stays on that
-image until you remove the pin.
+changes anything. A pinned app stays where its pin says.
+
+## Pin an app
+
+A tracker that allows only some client versions is the usual reason to pin. `box pin <app>
+<ref>` writes the pin into your values file and applies it; `box unpin <app>` removes it.
+
+| ref | example | the app runs |
+|---|---|---|
+| a minor version | `box pin qbittorrent 5.3` | 5.3, with its patch releases and rebuilds |
+| a version | `box pin qbittorrent 5.3.1` | 5.3.1, with its rebuilds |
+| a tag | `box pin qbittorrent 5.3-lt2.1` | that tag, as given |
+| a digest | `box pin qbittorrent sha256:…` | that one image, frozen |
+
+A version takes the shape of the build your values select: `5.3` on `lt2.1-10g` is the tag
+`5.3-lt2.1-10g`. `box pin` refuses a tag or digest the registry doesn't have, before it
+changes anything.
+
+`box update` checks a pinned tag on every run and moves the app when the tag was rebuilt,
+with the same copy and rollback as any update. It says when the release has moved past a
+pinned version. `box status` prints each pin: `follows 5.3-lt2.1` or `frozen at sha256:…`.
 
 ## box itself
 
