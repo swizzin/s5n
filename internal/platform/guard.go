@@ -278,14 +278,8 @@ func (g *guardKubernetes) Targets(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list Services: %w", err)
 	}
-	sort.Slice(services.Items, func(i, j int) bool {
-		a, b := services.Items[i], services.Items[j]
-		if a.Namespace != b.Namespace {
-			return a.Namespace < b.Namespace
-		}
-		return a.Name < b.Name
-	})
-	for _, svc := range services.Items {
+	ordered := append(servicesIn(services.Items, EnvoyGatewayNamespace), servicesNotIn(services.Items, EnvoyGatewayNamespace)...)
+	for _, svc := range ordered {
 		if len(svc.Spec.Selector) == 0 || len(clusterIPs(&svc)) == 0 || len(svc.Spec.Ports) == 0 {
 			continue
 		}
@@ -293,30 +287,74 @@ func (g *guardKubernetes) Targets(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list Pods for Service %s/%s: %w", svc.Namespace, svc.Name, err)
 		}
-		podPod := ""
-		for _, pod := range pods.Items {
-			if pod.Spec.HostNetwork || pod.Status.Phase != corev1.PodRunning {
+		var pod *corev1.Pod
+		for i := range pods.Items {
+			if pods.Items[i].Spec.HostNetwork || pods.Items[i].Status.Phase != corev1.PodRunning {
 				continue
 			}
-			if ips := podIPs(&pod); len(ips) > 0 {
-				podPod = ips[0]
+			if len(podIPs(&pods.Items[i])) > 0 {
+				pod = &pods.Items[i]
 				break
 			}
 		}
-		if podPod == "" {
+		if pod == nil {
 			continue
 		}
 		port := svc.Spec.Ports[0]
-		podPort := int(port.Port)
-		if port.TargetPort.IntVal > 0 {
-			podPort = int(port.TargetPort.IntVal)
-		}
 		return []string{
 			fmt.Sprintf("%s:%d", clusterIPs(&svc)[0], port.Port),
-			fmt.Sprintf("%s:%d", podPod, podPort),
+			fmt.Sprintf("%s:%d", podIPs(pod)[0], containerPort(port, pod)),
 		}, nil
 	}
 	return nil, errors.New("the cluster has no Service with a pod behind it, so box has nothing to dial")
+}
+
+// servicesIn is the Services of one namespace, in name order: the Gateway's proxy
+// is what the proof dials first, because every box has one.
+func servicesIn(items []corev1.Service, namespace string) []corev1.Service {
+	var out []corev1.Service
+	for _, svc := range items {
+		if svc.Namespace == namespace {
+			out = append(out, svc)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func servicesNotIn(items []corev1.Service, namespace string) []corev1.Service {
+	var out []corev1.Service
+	for _, svc := range items {
+		if svc.Namespace != namespace {
+			out = append(out, svc)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// containerPort is where the pod answers for a Service port: a numeric
+// targetPort, else the container port the targetPort names, else the Service's
+// own port.
+func containerPort(port corev1.ServicePort, pod *corev1.Pod) int {
+	if port.TargetPort.IntVal > 0 {
+		return int(port.TargetPort.IntVal)
+	}
+	if name := port.TargetPort.StrVal; name != "" {
+		for _, c := range pod.Spec.Containers {
+			for _, p := range c.Ports {
+				if p.Name == name {
+					return int(p.ContainerPort)
+				}
+			}
+		}
+	}
+	return int(port.Port)
 }
 
 // selector is a Service's label selector as a List selector.

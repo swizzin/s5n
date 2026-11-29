@@ -122,17 +122,34 @@ func TestGuardOutsideNamesTheObjectThatIsNotCovered(t *testing.T) {
 
 func TestGuardTargetsAreTheProxyPodAndItsService(t *testing.T) {
 	cs := fake.NewClientset(
+		// A Service that sorts first by namespace, to prove the Gateway's proxy
+		// is what the proof dials.
+		&corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: "webhook", Namespace: "cert-manager"},
+			Spec: corev1.ServiceSpec{
+				ClusterIP: "10.96.40.1",
+				Selector:  map[string]string{"app": "webhook"},
+				Ports:     []corev1.ServicePort{{Port: 443, TargetPort: intstr.FromString("https")}},
+			},
+		},
 		&corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: "envoy-s5n-gateway", Namespace: "envoy-gateway-system"},
 			Spec: corev1.ServiceSpec{
 				ClusterIP: "10.96.50.1",
 				Selector:  map[string]string{"app": "envoy"},
-				Ports:     []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt(10000)}},
+				Ports:     []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromString("http")}},
 			},
 		},
 		&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "envoy-1", Namespace: "envoy-gateway-system", Labels: map[string]string{"app": "envoy"}},
-			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.244.0.7"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: 10000}},
+			}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.244.0.7"},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "webhook-1", Namespace: "cert-manager", Labels: map[string]string{"app": "webhook"}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.244.0.8"},
 		},
 	)
 	got, err := guardCluster(cs).Targets(context.Background())
