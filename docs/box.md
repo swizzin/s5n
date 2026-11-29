@@ -968,6 +968,26 @@ One credential neither file has to carry is the Plex server token: a claimed ser
 in its own settings file, and apply reads it into the release Secret when the Secret has none
 (docs above, "A claimed server's token reaches the Secret through apply too").
 
+**A failed release is fixed in the files, then by one command (decided).** A failed apply
+leaves Helm's newest revision `failed` and keeps the apps it started running. `box apply`
+never rolls back or uninstalls the release: it reads the files and tries the change again,
+so the fix is the values file or the grant. The one state box refuses is a release with no
+deployed revision at all — a first install that failed, or a `helm rollback` that failed
+itself — and the row it prints names the command that clears it:
+
+- **No revision ever ran.** `helm uninstall s5n -n <namespace> && box apply` removes the
+  empty release and installs it again. The claims, the volumes and the data are box's, not
+  the release's, so the uninstall keeps them and the install reuses them.
+- **A revision ran.** `helm rollback s5n <revision> -n <namespace> --server-side=false` returns the
+  release to it, and `box apply` lands the files on top. The flag is not optional: box applies
+  every chart object as field manager `box`, so Helm's server-side rollback applies as `helm`
+  and conflicts with every field box owns, and a rollback that fails leaves the release with
+  no deployed revision at all. `--server-side=false` is Helm's own three-way merge, which
+  leaves box's ownership alone.
+- **Never `--force-conflicts`.** It makes the rollback succeed by taking box's fields for
+  `helm`; the next `box apply` then fails with the same conflict, against `helm` rather than
+  `box`.
+
 ### How box versions against the chart (proposed)
 
 box and the chart live in one repo but ship as separate artifacts. The image and the

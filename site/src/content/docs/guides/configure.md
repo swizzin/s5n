@@ -22,6 +22,15 @@ config path, owned by the box's uid and gid. Switching an app on in the values i
 box names the directory in the plan, makes it after you answer yes, and does it before
 anything in the cluster changes.
 
+## A release that failed
+
+`box apply` reads the two files and tries the failing change again, so fix what it names
+first. A release with no revision running — a first install that failed, or a `helm rollback`
+that failed — is refused, and the row prints the one command that clears it. `helm uninstall`
+keeps your data and config, and the next apply installs onto them. When a revision did run,
+the row names a `helm rollback` with `--server-side=false`: box owns the fields it applies,
+and Helm's server-side rollback would conflict with them.
+
 ## App settings
 
 Each app's own settings, such as qBittorrent's build or a second Sonarr for 4K, are on
