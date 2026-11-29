@@ -14,6 +14,7 @@ type fakeGuardCluster struct {
 	outside string
 	targets []string
 	err     error
+	tr      *trace
 }
 
 func (f *fakeGuardCluster) Networks(context.Context) (hostguard.Spec, error) {
@@ -29,6 +30,7 @@ func (f *fakeGuardCluster) Outside(context.Context, hostguard.Spec) (string, err
 }
 
 func (f *fakeGuardCluster) Targets(context.Context) ([]string, error) {
+	f.tr.add("guard-targets")
 	return f.targets, f.err
 }
 
@@ -67,6 +69,7 @@ func guardFixture(state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster
 		spec:    hostguard.Spec{V4: []string{"10.244.0.0/16", "10.96.0.0/12"}},
 		exempt:  []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}},
 		targets: []string{"10.96.50.1:80", "10.244.0.7:10000"},
+		tr:      f.tr,
 	}
 	host := &fakeGuardHost{proof: Proof{RootConnected: true}}
 	f.d.Guard = state
@@ -102,6 +105,17 @@ func TestGuardPlanNamesTheNetworksAndWritesOneRule(t *testing.T) {
 	if host.proved != 1 {
 		t.Errorf("proof ran %d times, want once", host.proved)
 	}
+	// The proof's addresses are read when the step runs, after the Gateway this
+	// run installed: at the top of the plan there is no pod and Service to dial.
+	steps := f.tr.String()
+	if !strings.Contains(steps, "guard-targets") {
+		t.Fatalf("the proof dialled without reading targets: %s", steps)
+	}
+	lastInstall := strings.LastIndex(steps, "install:")
+	targetsAt := strings.Index(steps, "guard-targets")
+	if targetsAt < lastInstall {
+		t.Errorf("targets read before the installs: %s", steps)
+	}
 	// The plan's own line names what the rule covers, and it is the first step.
 	var planLine string
 	for _, s := range res.Plan.Steps {
@@ -112,8 +126,8 @@ func TestGuardPlanNamesTheNetworksAndWritesOneRule(t *testing.T) {
 	if !strings.Contains(planLine, "10.244.0.0/16") || !strings.Contains(planLine, "972") {
 		t.Errorf("the plan's guard line = %q, want the networks and uids", planLine)
 	}
-	if res.Plan.Steps[0].Kind != StepGuard {
-		t.Errorf("the guard is not the plan's first step: %v", res.Plan.Steps[0].Kind)
+	if last := res.Plan.Steps[len(res.Plan.Steps)-1]; last.Kind != StepGuard {
+		t.Errorf("the guard is not the plan's last step: %v", last.Kind)
 	}
 }
 
@@ -232,8 +246,8 @@ func TestGuardPlanOnlyWritesAndProvesNothing(t *testing.T) {
 	if host.written != nil || host.proved != 0 {
 		t.Fatalf("plan-only wrote %v and proved %d times", host.written != nil, host.proved)
 	}
-	if res.Plan.Steps[0].Kind != StepGuard {
-		t.Errorf("plan-only did not plan the guard step")
+	if last := res.Plan.Steps[len(res.Plan.Steps)-1]; last.Kind != StepGuard {
+		t.Errorf("plan-only did not plan the guard step: %v", last.Kind)
 	}
 }
 

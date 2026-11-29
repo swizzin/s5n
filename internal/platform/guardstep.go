@@ -110,14 +110,13 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 	if d.GuardReads == nil {
 		return
 	}
-	spec, targets, err := d.readGuard(ctx)
+	spec, err := d.readGuard(ctx)
 	if err != nil {
 		g.Warning = "the host guard is not available: " + err.Error()
 		plan.Warnings = append(plan.Warnings, g.Warning)
 		return
 	}
 	g.Spec = spec
-	g.Targets = targets
 	step := Step{
 		Kind: StepGuard,
 		What: "the host guard (" + spec.String() + ")",
@@ -126,47 +125,56 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 	if g.Ask {
 		step.Unless = UnlessGuard
 	}
-	plan.Steps = append([]Step{step}, plan.Steps...)
+	// Last, not first: the proof dials the Gateway's own pod and Service, which
+	// this run installs, so the step that proves the rule comes after them.
+	plan.Steps = append(plan.Steps, step)
 }
 
-// readGuard is detection: the networks, the exemptions, the live check that every
-// address the cluster hands out is inside them, and the proof's two addresses.
-func (d *Decision) readGuard(ctx context.Context) (hostguard.Spec, []string, error) {
+// readGuard is detection: the networks, the exemptions, and the live check that
+// every address the cluster hands out is inside them.
+func (d *Decision) readGuard(ctx context.Context) (hostguard.Spec, error) {
 	read, err := d.GuardReads()
 	if err != nil {
-		return hostguard.Spec{}, nil, err
+		return hostguard.Spec{}, err
 	}
 	spec, err := read.Networks(ctx)
 	if err != nil {
-		return hostguard.Spec{}, nil, err
+		return hostguard.Spec{}, err
 	}
 	exempt, err := read.Exemptions(ctx)
 	if err != nil {
-		return hostguard.Spec{}, nil, err
+		return hostguard.Spec{}, err
 	}
 	outside, err := read.Outside(ctx, spec)
 	if err != nil {
-		return hostguard.Spec{}, nil, err
+		return hostguard.Spec{}, err
 	}
 	if outside != "" {
-		return hostguard.Spec{}, nil, errors.New(outside + "; a rule that misses it would not cover this cluster")
+		return hostguard.Spec{}, errors.New(outside + "; a rule that misses it would not cover this cluster")
 	}
 	if spec.Empty() {
-		return hostguard.Spec{}, nil, errors.New("the cluster reports no pod or service network")
+		return hostguard.Spec{}, errors.New("the cluster reports no pod or service network")
 	}
 	spec.Trusted = d.Guard.Trusted
 	spec.Exempt = exempt
-	spec, err = hostguard.Normalize(spec)
+	return hostguard.Normalize(spec)
+}
+
+// guardTargets is what the proof dials, read when the step runs: the Gateway's
+// pod and Service exist by then, and not at the top of the plan.
+func (d *Decision) guardTargets(ctx context.Context) []string {
+	if d.GuardReads == nil {
+		return d.Guard.Targets
+	}
+	read, err := d.GuardReads()
 	if err != nil {
-		return hostguard.Spec{}, nil, err
+		return d.Guard.Targets
 	}
 	targets, err := read.Targets(ctx)
 	if err != nil {
-		// The rule is still right without a proof, so the write goes ahead and
-		// the proof reports that it could not test.
-		targets = nil
+		return d.Guard.Targets
 	}
-	return spec, targets, nil
+	return targets
 }
 
 // guardStep is the index of the guard's write or removal, -1 for none.
@@ -238,16 +246,17 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 		r.Warn("host guard not written: " + guardAdvice(err))
 		return nil
 	}
-	proof, err := d.HostGuard.Prove(ctx, g.Targets)
+	targets := d.guardTargets(ctx)
+	proof, err := d.HostGuard.Prove(ctx, targets)
 	if err != nil {
 		proof = Proof{Warning: err.Error()}
 	}
-	return d.guardProof(proof)
+	return d.guardProof(proof, targets)
 }
 
 // guardProof reads the proof: a pass, a warning, or a failure where box owns the
 // cluster.
-func (d *Decision) guardProof(proof Proof) error {
+func (d *Decision) guardProof(proof Proof, targets []string) error {
 	r := d.report()
 	switch {
 	case proof.Warning != "":
@@ -261,7 +270,7 @@ func (d *Decision) guardProof(proof Proof) error {
 		}
 		r.Warn(msg)
 	default:
-		r.Detail("the host guard answers: root reaches " + strings.Join(d.Guard.Targets, " and ") + ", uid 65534 is refused")
+		r.Detail("the host guard answers: root reaches " + strings.Join(targets, " and ") + ", uid 65534 is refused")
 	}
 	return nil
 }
