@@ -659,13 +659,18 @@ record, read strictly and by key; `box-host-guard.service` loads them `Before=ne
 which is before k0s, because at boot the API is not up yet. `box.yaml`'s `guard.host` is
 `on` or `off`; absent, bootstrap shows the step with its networks and uids and asks once,
 default yes, before the platform's own question (`--yes` answers yes), and the answer is
-written. `off` removes the table and disables the unit. A write refused for lack of root
-is a warning naming `sudo box bootstrap` on a cluster box didn't install, and a failed
-step on one box did. Every run proves it after writing: box as root must reach a live
-pod address and its Service, or the proof is "could not test" (a warning, never a pass),
-and then box re-executes itself as uid 65534, which must be refused quickly. A host
-without systemd gets the rule now and one line saying it will not survive a reboot and
-what to run at boot.
+written. An update also answers for a box that never did: on a box whose record says box
+installed the cluster, `box update` writes the same rule and boot unit, proves it, and
+writes `guard.host: on` with a comment naming the release and how to turn it off; any
+failure there is one warning and one notice, never a failed update. A file that answers
+already, `on` or `off`, is never changed, and an update never turns it on for a cluster
+box didn't install. `off` removes the table and disables the unit. A write refused for
+lack of root is a warning naming `sudo box bootstrap` on a cluster box didn't install,
+and a failed step on one box did. Every run proves it after writing: box as root must
+reach a live pod address and its Service, or the proof is "could not test" (a warning,
+never a pass), and then box re-executes itself as uid 65534, which must be refused
+quickly. A host without systemd gets the rule now and one line saying it will not survive
+a reboot and what to run at boot.
 
 **Only a cluster that enforces NetworkPolicy gets apps (proposed).** The Arrs run
 External auth and qBittorrent skips its login for the pod network, so the chart's
