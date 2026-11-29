@@ -52,3 +52,44 @@ func TestQbtConfigSeedsTheDiskQueueSizeOnlyWhereTheFileHasNone(t *testing.T) {
 		t.Fatalf("the file holds more than one disk queue size:\n%s", again)
 	}
 }
+
+// The chart renders the list box derived into the init container's environment:
+// the value is comma-separated CIDRs, and the file must carry exactly that.
+func TestQbtConfigTakesTheLoginSkipListFromTheEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	password := filepath.Join(dir, "password")
+	if err := os.WriteFile(password, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "qBittorrent.conf")
+	t.Setenv("S5N_QBT_AUTH_BYPASS", " 10.244.0.0/24,fd00:10:244::/64 ,")
+	if err := runQbtConfig([]string{"--conf", conf, "--password-file", password}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "10.244.0.0/24, fd00:10:244::/64"
+	if v, ok := qbtconf.Parse(data).Get("WebUI", "AuthSubnetWhitelist"); !ok || v != want {
+		t.Fatalf("AuthSubnetWhitelist = %q (present %v), want %q:\n%s", v, ok, want, data)
+	}
+}
+
+// A malformed entry is refused before the file is written: qBittorrent would
+// otherwise run with a list that trusts nothing the chart meant to trust.
+func TestQbtConfigRefusesAMalformedLoginSkipList(t *testing.T) {
+	dir := t.TempDir()
+	password := filepath.Join(dir, "password")
+	if err := os.WriteFile(password, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "qBittorrent.conf")
+	t.Setenv("S5N_QBT_AUTH_BYPASS", "10.244.0.0")
+	if err := runQbtConfig([]string{"--conf", conf, "--password-file", password}); err == nil {
+		t.Fatal("a malformed login-skip list was accepted")
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("a refused run wrote %s (stat: %v)", conf, err)
+	}
+}

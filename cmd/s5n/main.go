@@ -136,7 +136,7 @@ func runQbtConfig(args []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read %s: %w", *conf, err)
 	}
-	out, sealed, err := qbtconf.Seal(existing, *username, password, *port, nil)
+	out, sealed, err := qbtconf.Seal(existing, *username, password, *port, loginBypassFromEnv())
 	if err != nil {
 		return err
 	}
@@ -160,6 +160,27 @@ func runQbtConfig(args []string) error {
 		fmt.Printf("qbt-config: seeded WebUI credential into %s\n", *conf)
 	}
 	return nil
+}
+
+// loginBypassEnv is the comma-separated subnet list the chart renders into the
+// qBittorrent init container; absent keeps internal/qbtconf's default.
+const loginBypassEnv = "S5N_QBT_AUTH_BYPASS"
+
+// loginBypassFromEnv splits the chart's list, dropping the blanks a joined list
+// may leave. Validation is qbtconf's, so a bad entry stops the init container
+// rather than reaching the file.
+func loginBypassFromEnv() []string {
+	raw := strings.TrimSpace(os.Getenv(loginBypassEnv))
+	if raw == "" {
+		return nil
+	}
+	var list []string
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			list = append(list, part)
+		}
+	}
+	return list
 }
 
 // runTautulliConfig seals config.ini before the first start: seeding the API key
