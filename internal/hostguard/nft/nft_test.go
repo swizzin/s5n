@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
@@ -68,9 +69,23 @@ func TestSetsAreIntervalsOfTheFamily(t *testing.T) {
 	if len(sets[2].Elements) != 3 {
 		t.Errorf("uid elements = %d, want 3 (root and two control plane uids)", len(sets[2].Elements))
 	}
+	// meta skuid is a host-order integer; without the hint nft lists uid 972 as
+	// 3422748672.
+	if sets[2].ByteOrder != binaryutil.NativeEndian {
+		t.Errorf("uid set byte order = %v, want host order", sets[2].ByteOrder)
+	}
 }
 
-func TestRulesRejectOriginalDestinationsAndExemptTheAPIServer(t *testing.T) {
+// The chain runs after conntrack, so ct state is known, and before the NAT that
+// rewrites a ClusterIP or the Gateway's node address into a pod's: the
+// destination it reads is the one the socket dialled.
+func TestTheChainRunsBetweenConntrackAndNAT(t *testing.T) {
+	if p := *Priority; p <= *nftables.ChainPriorityConntrack || p >= *nftables.ChainPriorityNATDest {
+		t.Fatalf("chain priority = %d, want between conntrack (%d) and NAT (%d)", p, *nftables.ChainPriorityConntrack, *nftables.ChainPriorityNATDest)
+	}
+}
+
+func TestRulesRejectDialledClusterAddressesAndExemptTheAPIServer(t *testing.T) {
 	rules := Rules(testSpec(t))
 	if len(rules) != 4 {
 		t.Fatalf("Rules = %d, want 4: two exemptions and a reject per family", len(rules))
@@ -98,41 +113,51 @@ func TestRulesRejectOriginalDestinationsAndExemptTheAPIServer(t *testing.T) {
 	}
 
 	for i, v4 := range []bool{true, false} {
-		rule := rules[2+i]
-		if _, ok := rule[len(rule)-1].(*expr.Reject); !ok {
-			t.Fatalf("rule %d does not end in a reject", 2+i)
+		checkReject(t, 2+i, rules[2+i], v4)
+	}
+}
+
+// checkReject is one family's reject rule: ct state new, the family, the
+// destination the socket dialled, the set, and a uid outside the trusted one.
+func checkReject(t *testing.T, n int, rule []expr.Any, v4 bool) {
+	t.Helper()
+	if _, ok := rule[len(rule)-1].(*expr.Reject); !ok {
+		t.Fatalf("rule %d does not end in a reject", n)
+	}
+	reject := rule[len(rule)-1].(*expr.Reject)
+	if reject.Type != unix.NFT_REJECT_ICMPX_UNREACH || reject.Code != unix.NFT_REJECT_ICMPX_PORT_UNREACH {
+		t.Errorf("reject = %+v, want port-unreachable", reject)
+	}
+	// ct state new is the first test, then the family, then the destination
+	// as the packet carries it. The chain runs before NAT (Priority), so that
+	// is the address the socket dialled. No ct address key: the kernel
+	// refuses one without a direction, which this library does not send for
+	// it, and nft cannot list the plain one in an inet table.
+	ct := rule[0].(*expr.Ct)
+	if ct.Key != expr.CtKeySTATE {
+		t.Errorf("rule %d starts with ct key %v, want state", n, ct.Key)
+	}
+	for _, e := range rule[1:] {
+		if c, ok := e.(*expr.Ct); ok {
+			t.Errorf("rule %d reads ct key %v; only the state is read from conntrack", n, c.Key)
 		}
-		reject := rule[len(rule)-1].(*expr.Reject)
-		if reject.Type != unix.NFT_REJECT_ICMPX_UNREACH || reject.Code != unix.NFT_REJECT_ICMPX_PORT_UNREACH {
-			t.Errorf("reject = %+v, want port-unreachable", reject)
-		}
-		// ct state new is the first test, then the family, then the *original*
-		// destination: post-DNAT would refuse a connection to the Gateway's own
-		// address.
-		ct := rule[0].(*expr.Ct)
-		if ct.Key != expr.CtKeySTATE {
-			t.Errorf("rule %d starts with ct key %v, want state", 2+i, ct.Key)
-		}
-		dst, ok := findCt(rule, expr.CtKey(unix.NFT_CT_DST_IP))
-		if !v4 {
-			dst, ok = findCt(rule, expr.CtKey(unix.NFT_CT_DST_IP6))
-		}
-		if !ok {
-			t.Fatalf("rule %d has no original-destination ct expression", 2+i)
-		}
-		if dst.Direction != 0 {
-			t.Errorf("rule %d reads the %d direction, want original", 2+i, dst.Direction)
-		}
-		lookup := firstLookup(rule, SetUID)
-		if lookup == nil || !lookup.Invert {
-			t.Errorf("rule %d does not test the uid outside the trusted set", 2+i)
-		}
-		if lookup := firstLookup(rule, SetV4); lookup == nil && v4 {
-			t.Errorf("rule %d does not match cluster4", 2+i)
-		}
-		if lookup := firstLookup(rule, SetV6); lookup == nil && !v4 {
-			t.Errorf("rule %d does not match cluster6", 2+i)
-		}
+	}
+	offset, size := uint32(16), uint32(4)
+	if !v4 {
+		offset, size = 24, 16
+	}
+	if !readsDest(rule, offset, size) {
+		t.Errorf("rule %d does not read the destination address from the network header", n)
+	}
+	lookup := firstLookup(rule, SetUID)
+	if lookup == nil || !lookup.Invert {
+		t.Errorf("rule %d does not test the uid outside the trusted set", n)
+	}
+	if lookup := firstLookup(rule, SetV4); lookup == nil && v4 {
+		t.Errorf("rule %d does not match cluster4", n)
+	}
+	if lookup := firstLookup(rule, SetV6); lookup == nil && !v4 {
+		t.Errorf("rule %d does not match cluster6", n)
 	}
 }
 
@@ -304,13 +329,13 @@ func l4proto(t *testing.T, exprs []expr.Any) byte {
 	return 0
 }
 
-func findCt(exprs []expr.Any, key expr.CtKey) (*expr.Ct, bool) {
+func readsDest(exprs []expr.Any, offset, size uint32) bool {
 	for _, e := range exprs {
-		if ct, ok := e.(*expr.Ct); ok && ct.Key == key {
-			return ct, true
+		if p, ok := e.(*expr.Payload); ok && p.Base == expr.PayloadBaseNetworkHeader && p.Offset == offset && p.Len == size {
+			return true
 		}
 	}
-	return nil, false
+	return false
 }
 
 func firstLookup(exprs []expr.Any, set string) *expr.Lookup {

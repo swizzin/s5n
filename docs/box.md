@@ -641,15 +641,15 @@ login entirely. box closes that at the host: one nftables table of its own, `ine
 s5n-host`, whose output chain refuses every new connection into the cluster's pod and
 service networks unless the socket belongs to root or to the control plane's own uids
 (kube-apiserver, kube-controller-manager, kube-scheduler, kine, etcd,
-konnectivity-server). The rule matches the conntrack original destination, never the
-post-DNAT address, so a connection to the node's own address — the Gateway's
-LoadBalancer, a NodePort — is still DNAT'd into the pod: host users and `ssh -L` reach
-the login. The `kubernetes` Service and cluster DNS are accepted before the reject, for
+konnectivity-server). The chain runs after conntrack and before NAT, so it reads the
+address the socket dialled, not the pod kube-proxy rewrites it to: a connection to the
+node's own address — the Gateway's LoadBalancer, a NodePort — is not refused, and host
+users and `ssh -L` reach the login. The `kubernetes` Service and cluster DNS are accepted before the reject, for
 a non-root hostNetwork pod on a cluster box didn't install. A packet with no socket has
 no uid, fails the rule and is not rejected; that is deliberate.
-The networks are the k0s config box wrote on a cluster box installed, and the Nodes'
-`podCIDRs` plus the ServiceCIDR API (or the valid range in the API's refusal of a
-dry-run Service) on anyone else's. Either way every existing non-hostNetwork pod
+The networks are the cluster's own answer on every cluster: the Nodes' `podCIDRs` and
+the ServiceCIDR API (or the valid range in the API's refusal of a dry-run Service).
+Every existing non-hostNetwork pod
 address and every Service ClusterIP is checked against the sets first: one outside them
 means no rule and a warning naming the address and its object, because a set that
 misses it would not cover that cluster. **On a cluster box didn't install or with the

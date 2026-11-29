@@ -18,8 +18,15 @@ type Set struct {
 	Name     string
 	KeyType  nftables.SetDatatype
 	Interval bool
-	Elements []nftables.SetElement
+	// ByteOrder is how nft should read the keys back; the kernel compares bytes.
+	ByteOrder binaryutil.ByteOrder
+	Elements  []nftables.SetElement
 }
+
+// Priority is the chain's: after conntrack (-200), so ct state is known, and
+// before the NAT that turns a ClusterIP or the node's own address into a pod's
+// (-100), so the destination read is the one the socket dialled.
+var Priority = nftables.ChainPriorityRef(-150)
 
 // Sets is the table's sets, from the one spec. An empty family is no set, and a
 // network with an interval end is the half-open range nf_tables stores.
@@ -32,7 +39,7 @@ func Sets(spec hostguard.Spec) []Set {
 		out = append(out, Set{Name: SetV6, KeyType: nftables.TypeIP6Addr, Interval: true, Elements: elements(spec.V6)})
 	}
 	if len(spec.Trusted) > 0 {
-		out = append(out, Set{Name: SetUID, KeyType: nftables.TypeUID, Elements: uidElements(spec.Trusted)})
+		out = append(out, Set{Name: SetUID, KeyType: nftables.TypeUID, ByteOrder: binaryutil.NativeEndian, Elements: uidElements(spec.Trusted)})
 	}
 	return out
 }
@@ -126,17 +133,7 @@ func exemptRule(e hostguard.Exempt) []expr.Any {
 		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{nfproto(v4)}},
 	}
-	if v4 {
-		exprs = append(exprs,
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr.AsSlice()},
-		)
-	} else {
-		exprs = append(exprs,
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 24, Len: 16},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr.AsSlice()},
-		)
-	}
+	exprs = append(exprs, destination(v4), &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr.AsSlice()})
 	proto := byte(unix.IPPROTO_TCP)
 	if e.UDP {
 		proto = unix.IPPROTO_UDP
@@ -151,15 +148,11 @@ func exemptRule(e hostguard.Exempt) []expr.Any {
 	return exprs
 }
 
-// rejectRule is the guard: a new connection whose *original* destination is in
-// the family's set, from a uid outside the trusted one, is refused. `original` is
-// load-bearing: a connection to the node's own address (the Gateway's address, a
-// NodePort) is DNAT'd into a pod, and must still reach the login.
+// rejectRule is the guard: a new connection to an address in the family's set,
+// from a uid outside the trusted one, is refused. The chain runs before NAT
+// (Priority), so a connection to the node's own address (the Gateway's, a
+// NodePort) is not yet a pod's and still reaches the login.
 func rejectRule(set string, v4 bool) []expr.Any {
-	ctKey := expr.CtKey(unix.NFT_CT_DST_IP6)
-	if v4 {
-		ctKey = expr.CtKey(unix.NFT_CT_DST_IP)
-	}
 	return []expr.Any{
 		// ct state new: a bitwise AND of the new bit, compared with zero.
 		&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
@@ -171,14 +164,23 @@ func rejectRule(set string, v4 bool) []expr.Any {
 		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0, 0, 0, 0}},
 		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{nfproto(v4)}},
-		&expr.Ct{Register: 1, Key: ctKey, Direction: 0},
+		destination(v4),
 		&expr.Lookup{SourceRegister: 1, SetName: set},
 		&expr.Meta{Key: expr.MetaKeySKUID, Register: 1},
 		&expr.Lookup{SourceRegister: 1, SetName: SetUID, Invert: true},
 		// A packet with no socket has no uid and fails the lookup: it is not
 		// rejected. That is deliberate; a forwarded packet is not a host process.
+		&expr.Counter{},
 		&expr.Reject{Type: unix.NFT_REJECT_ICMPX_UNREACH, Code: unix.NFT_REJECT_ICMPX_PORT_UNREACH},
 	}
+}
+
+// destination loads the packet's destination address into register 1.
+func destination(v4 bool) *expr.Payload {
+	if v4 {
+		return &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}
+	}
+	return &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 24, Len: 16}
 }
 
 func nfproto(v4 bool) byte {

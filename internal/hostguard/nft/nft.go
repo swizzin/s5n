@@ -144,7 +144,7 @@ func (w Writer) Present(_ context.Context) (bool, error) {
 func write(conn *nftables.Conn, spec hostguard.Spec) error {
 	table := conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: hostguard.TableName})
 	for _, s := range Sets(spec) {
-		set := &nftables.Set{Table: table, Name: s.Name, KeyType: s.KeyType, Interval: s.Interval}
+		set := &nftables.Set{Table: table, Name: s.Name, KeyType: s.KeyType, Interval: s.Interval, KeyByteOrder: s.ByteOrder}
 		// AddSet with no elements, then the elements: an interval set's
 		// elements are pairs, and AddSet's own list cannot carry the end
 		// marker that closes a range.
@@ -160,7 +160,7 @@ func write(conn *nftables.Conn, spec hostguard.Spec) error {
 		Table:    table,
 		Type:     nftables.ChainTypeFilter,
 		Hooknum:  nftables.ChainHookOutput,
-		Priority: nftables.ChainPriorityFilter,
+		Priority: Priority,
 		Policy:   chainPolicyAccept(),
 	})
 	for _, exprs := range Rules(spec) {
