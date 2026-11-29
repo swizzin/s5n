@@ -35,11 +35,11 @@ Advanced:
   --namespace <namespace>
         the seedbox's namespace (default: s5n-<login>, or the grant's)
   --puid <uid>
-        the uid that owns the data path's files (default: their current owner,
-        else $SUDO_UID, else yours)
+        the uid that owns the data path's files, never 0 (default: their current
+        owner, else $SUDO_UID, else yours)
   --pgid <gid>
-        the gid that owns the data path's files (default: their current group,
-        else $SUDO_GID, else yours)
+        the gid that owns the data path's files, never 0 (default: their current
+        group, else $SUDO_GID, else yours)
   --gateway-class <name>
         the GatewayClass to use when the cluster has several
   --values <file>

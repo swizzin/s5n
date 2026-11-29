@@ -800,8 +800,8 @@ func addInitFlags(fs *flag.FlagSet) *initFlags {
 	o.apps = fs.String("apps", "", "the apps to install: catalog names, comma-separated, or none")
 	o.loginName = fs.String("login", "", "the login's account (default: $SUDO_USER, else you)")
 	o.password = fs.String("password-file", "", "read the login's password from a file, or stdin with - (default: ask, or generate one)")
-	o.puid = fs.Int("puid", defaultPUID(), "the uid that owns the data path's files (default: their current owner, else $SUDO_UID, else yours)")
-	o.pgid = fs.Int("pgid", defaultPGID(), "the gid that owns the data path's files (default: their current group, else $SUDO_GID, else yours)")
+	o.puid = fs.Int("puid", defaultPUID(), "the uid that owns the data path's files, never 0 (default: their current owner, else $SUDO_UID, else yours)")
+	o.pgid = fs.Int("pgid", defaultPGID(), "the gid that owns the data path's files, never 0 (default: their current group, else $SUDO_GID, else yours)")
 	o.transient = &transientAnswers{}
 	fs.Var(o.transient, "set-transient", "an answer kept in no file (repeatable), e.g. secrets.plexClaimToken=claim-xxxx")
 	return o
