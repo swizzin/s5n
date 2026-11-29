@@ -334,8 +334,10 @@ func (c *Config) validate() error {
 		}); err != nil {
 			return err
 		}
-		if c.Plex == nil {
-			return fmt.Errorf("maintainerr is configured but plex is not")
+		// It acts on one media server, Plex or Jellyfin. The Job connects Plex; a
+		// Jellyfin box's is set up in Maintainerr's own UI (catalog.yaml).
+		if c.Plex == nil && c.Jellyfin == nil {
+			return fmt.Errorf("maintainerr is configured but neither plex nor jellyfin is")
 		}
 	}
 	if c.Pbh != nil {

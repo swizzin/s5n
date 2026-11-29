@@ -7,6 +7,7 @@ package wiring
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -181,5 +182,51 @@ func TestWiringMaintainerrRejectedTokenFailsFirst(t *testing.T) {
 	}
 	if f.maintainerrSaves != 0 || f.maintainerrPatches != 0 {
 		t.Fatalf("Maintainerr was written with a token Plex rejects")
+	}
+}
+
+// A box with Jellyfin and no Plex runs Maintainerr: its server is set up in the app's own
+// UI, so the Job says it skipped that and the run goes on.
+func TestWiringSkipsMaintainerrsPlexStepOnAJellyfinBox(t *testing.T) {
+	r, f := newMediaHarness(t, true)
+	media := &jellyfinNoAccount{}
+	srv := httptest.NewServer(media.handler())
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	userPassword := dir + "/jellyfin-user-password"
+	boxPassword := dir + "/jellyfin-box-password"
+	for _, p := range []struct{ path, value string }{
+		{userPassword, "person-secret-4b1d\n"},
+		{boxPassword, "box-secret-4b1d\n"},
+	} {
+		if err := os.WriteFile(p.path, []byte(p.value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same release without Plex, and without the two apps that need one.
+	r.Config.Plex = nil
+	r.Config.Tautulli = nil
+	r.Config.Seerrs = nil
+	r.Config.Jellyfin = &JellyfinConfig{
+		URL: srv.URL, Username: "alice",
+		UserPasswordFile: userPassword, BoxPasswordFile: boxPassword,
+	}
+
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("a Jellyfin box failed the whole Job: %v\n%s", err, Summary(res))
+	}
+	if res.Status != "ok" {
+		t.Fatalf("receipt status = %q, want ok\n%s", res.Status, Summary(res))
+	}
+	s := step(res, "maintainerr/plex")
+	if s == nil || s.Result != stepSkipped {
+		t.Fatalf("maintainerr/plex = %+v, want skipped on a box with no Plex", s)
+	}
+	if !strings.Contains(s.Detail, "Maintainerr's own UI") {
+		t.Fatalf("the skipped row does not say where its server is set up: %q", s.Detail)
+	}
+	if f.maintainerrSaves != 0 || f.maintainerrPatches != 0 {
+		t.Fatalf("Maintainerr was written with no Plex to connect: %d saves, %d patches", f.maintainerrSaves, f.maintainerrPatches)
 	}
 }

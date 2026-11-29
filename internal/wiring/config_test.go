@@ -120,7 +120,7 @@ func TestConfigAcceptsMaintainerr(t *testing.T) {
 		t.Fatalf("maintainerr = %+v", c.Maintainerr)
 	}
 
-	// Without Plex there is no server to point it at.
+	// With neither media server there is nothing for it to act on.
 	cfg = `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,` +
 		`"instances":[],` +
 		`"maintainerr":{"url":"http://maintainerr:6246","urlBase":"/maintainerr"}}`
@@ -129,5 +129,39 @@ func TestConfigAcceptsMaintainerr(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("maintainerr without plex was accepted")
+	}
+}
+
+// Maintainerr acts on one media server, so a Jellyfin box is a box it can run on: its
+// server is set up in its own UI, which the Job skips rather than waiting on.
+func TestConfigAcceptsMaintainerrOnAJellyfinBox(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wiring.json")
+	cfg := `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,` +
+		`"instances":[],` +
+		`"jellyfin":{"url":"http://jellyfin:8096","username":"alice",` +
+		`"userPasswordFile":"/etc/s5n/keys/jellyfin-user-password",` +
+		`"boxPasswordFile":"/etc/s5n/keys/jellyfin-box-password","libraries":[]},` +
+		`"maintainerr":{"url":"http://maintainerr:6246","urlBase":"/maintainerr"}}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("maintainerr on a Jellyfin box was refused: %v", err)
+	}
+	if c.Maintainerr == nil || c.Jellyfin == nil {
+		t.Fatalf("config = %+v, want both apps", c)
+	}
+
+	// With neither media server there is nothing for it to act on.
+	cfg = `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,` +
+		`"instances":[],` +
+		`"maintainerr":{"url":"http://maintainerr:6246","urlBase":"/maintainerr"}}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Load(path)
+	if err == nil || !strings.Contains(err.Error(), "neither plex nor jellyfin") {
+		t.Fatalf("error = %v, want a refusal naming both media servers", err)
 	}
 }

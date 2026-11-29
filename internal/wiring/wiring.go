@@ -843,7 +843,13 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		// Maintainerr's Plex connection is a row in its settings and the one thing
 		// that must be right before any rule can run: one it cannot reach deletes
 		// nothing. It takes the same server token as Tautulli's link.
-		if plexIdentity == nil {
+		if plexIdentity == nil && c.Jellyfin != nil {
+			// A Jellyfin box's server is set up in Maintainerr's own UI, so there is
+			// no token to write and nothing to wait for.
+			res.Steps = append(res.Steps, Step{Name: "maintainerr/plex", Result: stepSkipped,
+				Detail: "this box runs jellyfin and no plex: set its server up in Maintainerr's own UI"})
+			r.stepLog("maintainerr/plex", stepSkipped+" (jellyfin)")
+		} else if plexIdentity == nil {
 			res.Steps = append(res.Steps, Step{Name: "maintainerr/plex", Result: stepPending, Detail: "plex is not deployed in this release"})
 		} else {
 			plexToken, haveToken, err := ReadOptionalSecret(c.Maintainerr.PlexTokenFile)
