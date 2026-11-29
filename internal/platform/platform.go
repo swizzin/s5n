@@ -331,6 +331,8 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 	if err := d.askGuard(&plan); err != nil {
 		return res, err
 	}
+	// The answer may have dropped the guard's step: the caller sees what ran.
+	res.Plan = plan
 
 	if !d.CallerConfirms {
 		ok, err := d.Confirm.Ask("install the platform layer?", false)

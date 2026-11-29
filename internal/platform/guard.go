@@ -47,8 +47,8 @@ type guardKubernetes struct {
 	cs kubernetes.Interface
 }
 
-// NewGuardCluster builds the guard's client. It reads only; a plan-only run never
-// calls it because it never reaches the write.
+// NewGuardCluster builds the guard's client-go half: the reads detection makes,
+// which a plan-only run makes too; nothing here writes.
 func NewGuardCluster(kubeconfig string) (GuardCluster, error) {
 	k, err := NewCluster(kubeconfig)
 	if err != nil {
