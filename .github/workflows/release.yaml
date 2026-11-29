@@ -180,7 +180,21 @@ jobs:
           VERSION: ${{ needs.route.outputs.version }}
         run: |
           set -euo pipefail
-          out=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}")
+          # A registry hiccup must not fail a release: four attempts, 1s, 2s and 4s
+          # apart, the budget internal/fetch gives every download.
+          err=""
+          for wait in 0 1 2 4; do
+            sleep "${wait}"
+            if out=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" 2>&1); then
+              err=""
+              break
+            fi
+            err="${out}"
+          done
+          if [[ -n "${err}" ]]; then
+            echo "${IMAGE}:${VERSION}: ${err}" >&2
+            exit 1
+          fi
           grep -q "linux/amd64" <<<"$out" || { echo "${IMAGE}:${VERSION} has no linux/amd64 image" >&2; exit 1; }
           grep -q "linux/arm64" <<<"$out" || { echo "${IMAGE}:${VERSION} has no linux/arm64 image" >&2; exit 1; }
 
