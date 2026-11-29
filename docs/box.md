@@ -1179,6 +1179,17 @@ is no containerd until box has installed k0s, so the build's `NEXT.txt` starts a
 import loop in a second shell before the install: it retries until k0s's containerd
 answers and imports the image ahead of the release that runs it.
 
+A chart installs only after its manifest digest verifies against the key compiled into
+box, and a dev build is not signed by the release key. So the build generates a
+throwaway key (0600, in its output directory) and compiles its public half into that
+box, and `serve` publishes the signature beside the chart on a second loopback port.
+Nothing else trusts the key: a released box refuses the dev chart, and `box update` on a
+released box cannot reach the dev binary. A machine already running a release therefore
+replaces `/usr/local/bin/box` by hand -- keeping the old binary at `box.previous`, as an
+update does -- and then runs `box update`, which moves the chart with the new binary.
+box reads the chart it is already on as well, so `serve` publishes that release too,
+signed with the dev key.
+
 This is a rehearsal on real hardware, not a replacement for the e2e: the cluster
 decision, the platform layer and a real disk are what CI cannot reach.
 
