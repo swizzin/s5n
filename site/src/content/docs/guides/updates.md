@@ -4,8 +4,9 @@ description: Automatic updates, rollbacks, and the notices box sends.
 ---
 
 `box update` moves the seedbox to the newest chart release and leaves your values alone;
-`box apply` keeps the release you're on. `box update --check` says what it would move to and
-writes nothing.
+`box apply` keeps the release you're on. `box update --check` says what it would move to,
+and what else the run would do — turning the host guard on for a box that never answered
+that question, for one — and writes nothing.
 
 ## The update timer
 

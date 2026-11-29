@@ -291,6 +291,7 @@ cluster
 platform
   + cert-manager v1.21.3 · Envoy Gateway 1.9.3 · admission policies
   ? MetalLB 0.16.2, unless the Gateway gets an address without it
+  ? host guard: host processes cannot reach the pod network, unless you say no
   … the seedbox's own answers: its domain, both paths, its apps, the login
 install the platform and alice's seedbox? [Y/n] y
 ✓ Envoy Gateway  38s

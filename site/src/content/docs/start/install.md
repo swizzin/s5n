@@ -29,7 +29,10 @@ sudo box bootstrap
    with the reason when something would conflict.
 3. **Runs `box configure`,** which asks for your domain, your data and config paths, which apps
    you want, the login's password (leave it empty and box makes one) and where box should
-   post notices, then installs them.
+   post notices, then installs them. Just before its last question, which installs the
+   platform and the seedbox together, box asks about the host guard: it keeps the host's
+   own processes out of the pod network, defaults to yes, and the answer is kept in
+   `/etc/s5n/box.yaml` so no later run asks again.
 
 ## After the install
 
