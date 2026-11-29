@@ -109,7 +109,9 @@ not wired to it yet. The per-key decision of what the grant owns lives in
 A seedbox's data and config live on host paths. Mounting them (fstab, a pool, a union
 filesystem) is the host's business; box never mounts anything. There is no CSI driver
 and no provisioner: one that creates a directory or volume per claim splits `/data`
-across filesystems, and hardlinks don't cross them.
+across filesystems, and hardlinks don't cross them. A disk mounted under the data path
+after the apps started is seen by them: each app's `/data` is mounted with
+`HostToContainer` propagation, so a later mount appears underneath and no restart is needed.
 
 - **The chart takes a claim and nothing else.** `storage.data.existingClaim` and
   `storage.config.existingClaim` name claims that already exist. The chart creates no
