@@ -886,14 +886,19 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		// putBack's apply is the hooks-on one, with the app held on its old
 		// image, so wiring runs against the images that stay.
 		rolledBack, rec, err = u.putBack(ctx, rel, cluster, snaps, res, step, applyOpts, taken, outcome.Exiting, before.Revision)
-		if err != nil {
-			return err
-		}
-	} else if rec, err = u.wire(ctx, rel, cluster, step, applyOpts); err != nil {
-		// No app was put back, so this is the hooks-on apply.
-		return u.fail(ctx, rel, cluster, res, step, before.Revision, gateWiring, err, "")
+	} else {
+		rec, err = u.wire(ctx, rel, cluster, step, applyOpts)
 	}
+	// The apply keeps the receipt for the caller, so this is its one place on
+	// screen: the row under the step, or the reason a failed wiring gave.
 	release.ReportReceipt(r, rec, false)
+	if err != nil {
+		if len(outcome.Exiting) == 0 {
+			// No app was put back, so this is the hooks-on apply.
+			return u.fail(ctx, rel, cluster, res, step, before.Revision, gateWiring, err, "")
+		}
+		return err
+	}
 
 	if len(copied) > 0 {
 		if perr := snaps.Prune(ctx, step.Step, copied); perr != nil {

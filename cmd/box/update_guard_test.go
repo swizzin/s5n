@@ -178,6 +178,82 @@ func TestAnUpdateTurnsTheGuardOnWhereTheFileHasNoAnswer(t *testing.T) {
 	}
 }
 
+// The update that turns the guard on says so, and says how to turn it off, in the
+// words root's file already carries: two rows, no more.
+func TestAnUpdateSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
+	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	f.run(t, hostconf.Defaults())
+	out := f.out.String()
+	if !strings.Contains(out, "✓ host guard") || !strings.Contains(out, "on · host processes cannot reach the pod network") {
+		t.Errorf("the update does not say the guard was turned on:\n%s", out)
+	}
+	if !strings.Contains(out, "set guard.host to off in box.yaml and run `sudo box bootstrap`") {
+		t.Errorf("the update does not say how to turn it off:\n%s", out)
+	}
+	lines := 0
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.Contains(line, "host guard") || strings.Contains(line, "turn it off") {
+			lines++
+		}
+	}
+	if lines != 2 {
+		t.Errorf("the turn-on is %d lines, want two:\n%s", lines, out)
+	}
+}
+
+// A check plans the guard the real run would turn on, from the two facts that
+// decide it, and changes nothing.
+func TestACheckPlansTheGuardTheRunWouldTurnOn(t *testing.T) {
+	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	before, err := os.ReadFile(f.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &say.Plain{W: &f.out}
+	guardCheck(out, f.record, hostconf.Defaults())
+	got := f.out.String()
+	if !strings.Contains(got, "+ host guard") || !strings.Contains(got, "this update would turn it on") {
+		t.Fatalf("the check does not plan the guard:\n%s", got)
+	}
+	after, err := os.ReadFile(f.record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Error("the check wrote the cluster record")
+	}
+	if _, err := os.Stat(hostconf.Path(f.record)); !os.IsNotExist(err) {
+		t.Errorf("the check wrote root's config: %v", err)
+	}
+	if _, err := os.Stat(hostguard.Path(f.record)); !os.IsNotExist(err) {
+		t.Errorf("the check wrote the guard's inputs: %v", err)
+	}
+}
+
+// A check says nothing about the guard where the run would do nothing: root has
+// answered, or the cluster is not box's.
+func TestACheckIsQuietWhereTheRunWouldNotTurnItOn(t *testing.T) {
+	answered := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	foreign := newUpdateGuardFixture(t, bootstrap.SourceExternal)
+	for _, tc := range []struct {
+		name string
+		f    *updateGuardFixture
+		conf hostconf.Config
+	}{
+		{"off is an answer", answered, hostconf.Config{GuardSet: true}},
+		{"on is an answer", answered, hostconf.Config{Guard: true, GuardSet: true}},
+		{"someone else's cluster", foreign, hostconf.Defaults()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.f.out.Reset()
+			guardCheck(&say.Plain{W: &tc.f.out}, tc.f.record, tc.conf)
+			if got := tc.f.out.String(); got != "" {
+				t.Errorf("the check said %q, want nothing about the guard", got)
+			}
+		})
+	}
+}
+
 // Root's answer, either way, is never changed by an update, and a cluster box did
 // not install is never turned on by one.
 func TestAnUpdateLeavesTheGuardAloneWhereItIsNotItsQuestion(t *testing.T) {

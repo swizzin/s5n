@@ -101,16 +101,36 @@ func updateHelm(kubeconfig, namespace string) (*release.Helm, error) {
 	return h, nil
 }
 
-// foldedReceipt drops the apply's receipt: update folds it into one row, and the
-// full list goes to the log.
-type foldedReceipt struct{ say.Reporter }
-
-func (foldedReceipt) Receipt(string, []say.ReceiptRow) {}
-
 // updateChartSource is one OCIChart, so the settled release is each step's
 // install, from one cache.
 func updateChartSource(out say.Reporter) *release.OCIChart {
 	return &release.OCIChart{BoxVersion: version, Say: out, VerifyChart: selfupdate.VerifyChartSignature, ReleasesURL: chartReleases}
+}
+
+// applierFor is the apply each update step runs: the move runs no hooks (the gate
+// judges first), and the apply that keeps the state runs them.
+func applierFor(charts release.ChartSource, out say.Reporter, kc string, skipHooks bool) *release.Applier {
+	return &release.Applier{
+		Charts: charts,
+		// The update already asked; a second question would come after it moved.
+		Confirm:         answered{},
+		Say:             out,
+		ReceiptByCaller: true,
+		Open: func(namespace string) (release.ReleaseClient, error) {
+			h, err := updateHelm(kc, namespace)
+			if err != nil {
+				return nil, err
+			}
+			h.SkipHooks = skipHooks
+			return h, nil
+		},
+		OpenSecret: func(namespace string) (release.SecretKeys, error) {
+			return release.NewSecret(kc, namespace)
+		},
+		OpenStorage: func(namespace string) (release.StorageClient, error) {
+			return release.NewStorage(kc, namespace)
+		},
+	}
 }
 
 // runUpdate replaces box when a newer release verifies, then moves the chart
@@ -276,16 +296,50 @@ func (g guardOnUpdate) run(ctx context.Context) {
 		g.notOn(res.Warning)
 		return
 	}
-	installGuard(ctx, true, g.unitDir, g.record, g.planOnly, g.out)
+	installGuard(ctx, true, g.unitDir, g.record, g.planOnly, unitInLog{g.out})
 	if err := g.saveAnswer(); err != nil {
 		// The rule is on; only the record of who turned it on is missing, so the
 		// next update writes the table again.
 		say.Or(g.out, nil).Warn("the host guard is on, but box could not record it in " + hostconf.Path(g.record) + ": " + err.Error())
 	}
+	// What this run did, and the one way back: an update turns the guard on without
+	// anyone answering, so it has to say how to undo it.
+	say.Or(g.out, nil).Rows([]say.Row{
+		{Mark: say.MarkDone, Name: "host guard", Facts: []string{"on", "host processes cannot reach the pod network"}},
+		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in box.yaml and run `sudo box bootstrap`"}},
+	})
 	if g.Post != nil {
 		g.Post(notice.Guard(g.Options, true, ""))
 	}
 }
+
+// guardCheck is what `box update --check` says about the host guard: the row the
+// real run would plan, and nothing at all when it would do nothing.
+func guardCheck(out say.Reporter, record string, conf hostconf.Config) {
+	if row, ok := guardCheckRow(record, conf); ok {
+		out.Rows([]say.Row{row})
+	}
+}
+
+// guardCheckRow is what a check says, from the two facts guardOnUpdate decides on:
+// no answer in root's file, and a cluster box installed. Detection needs the
+// cluster, so a check does not read it.
+func guardCheckRow(record string, conf hostconf.Config) (say.Row, bool) {
+	if conf.GuardSet {
+		return say.Row{}, false
+	}
+	rec, err := bootstrap.FilesystemRecords{Path: record}.Load()
+	if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged {
+		return say.Row{}, false
+	}
+	return say.Row{Mark: string(say.Install), Name: "host guard", Facts: []string{"this update would turn it on", "host processes cannot reach the pod network"}}, true
+}
+
+// unitInLog is a reporter whose screen already carries the guard's row: the boot
+// unit's own line is the log's.
+type unitInLog struct{ say.Reporter }
+
+func (u unitInLog) Muted(text string) { u.Detail(text) }
 
 // saveAnswer writes the on line into root's file; a host upgraded by hand has
 // none, and the template is what bootstrap would have written.
@@ -346,7 +400,8 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 
 	// A box that has never answered the guard question gets it turned on here:
 	// the record says box installed the cluster, and an update is a run root
-	// already trusts with the host. A check changes nothing, so it asks nothing.
+	// already trusts with the host. A check changes nothing, so it says below what
+	// the run would do and stops there.
 	if !*o.check {
 		guardOnUpdate{
 			record:     *o.record,
@@ -363,31 +418,6 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 
 	// One chart source: the settled release is each step's install.
 	charts := updateChartSource(out)
-	// The applier is built per apply: the move runs no hooks (the gate judges
-	// first), and the apply that keeps the state runs them.
-	applierFor := func(skipHooks bool) *release.Applier {
-		return &release.Applier{
-			Charts: charts,
-			// The update already asked; a second question would come after it
-			// moved.
-			Confirm: answered{},
-			Say:     foldedReceipt{out},
-			Open: func(namespace string) (release.ReleaseClient, error) {
-				h, err := updateHelm(kc, namespace)
-				if err != nil {
-					return nil, err
-				}
-				h.SkipHooks = skipHooks
-				return h, nil
-			},
-			OpenSecret: func(namespace string) (release.SecretKeys, error) {
-				return release.NewSecret(kc, namespace)
-			},
-			OpenStorage: func(namespace string) (release.StorageClient, error) {
-				return release.NewStorage(kc, namespace)
-			},
-		}
-	}
 	// Each step applies with these; the Updater swaps only the release.
 	holds := newBoxHolds(out)
 	stepOpts := o.stepOptions(kc, out, resolver, holds)
@@ -423,7 +453,7 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 			}, nil
 		},
 		Apply: func(ctx context.Context, opts release.Options) (release.Result, error) {
-			return applyThenSettle(ctx, applierFor(opts.SkipHooks).Apply, opts, holds)
+			return applyThenSettle(ctx, applierFor(charts, out, kc, opts.SkipHooks).Apply, opts, holds)
 		},
 		Holds: update.FileHolds{},
 		// A tag pin is re-resolved on every update: a rebuilt tag is a move.
@@ -443,6 +473,11 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 			return err
 		}
 		return reportUpdateFailure(out, res, portRangeHint(err))
+	}
+	// A check is silent no longer: the plan says the host guard a real run would
+	// turn on, from the two facts that decide it, and reads nothing else.
+	if *o.check {
+		guardCheck(out, *o.record, conf)
 	}
 	return nil
 }

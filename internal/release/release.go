@@ -442,6 +442,11 @@ type Applier struct {
 	// Poll is how often the receipt is re-read while waiting. Zero means two
 	// seconds.
 	Poll time.Duration
+
+	// ReceiptByCaller keeps the wiring receipt in Result and draws nothing: a flow
+	// with its own place for the rows (update folds them under its step) prints
+	// them, so the apply would say it twice.
+	ReceiptByCaller bool
 }
 
 // report is the one place apply writes progress.
@@ -954,9 +959,12 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		return res, withSnapshotDirs(err, snapDirs)
 	}
 	res.Receipt = receipt
-	ReportReceipt(r, receipt, rehearsalOf(values))
+	if !a.ReceiptByCaller {
+		ReportReceipt(r, receipt, rehearsalOf(values))
+	}
 	if receipt.Status != "ok" {
-		// The receipt's rows are already shown.
+		// The receipt's rows say what failed: drawn here, or kept for the caller
+		// that draws them.
 		if receipt.Error != "" {
 			return res, withSnapshotDirs(say.Reported{Err: fmt.Errorf("wiring failed: %s", receipt.Error)}, snapDirs)
 		}

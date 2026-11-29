@@ -776,6 +776,28 @@ func TestTheReceiptIsOneRowAndTheRestIsTheLog(t *testing.T) {
 	}
 }
 
+// A caller that draws the receipt itself (a flow folding it under its own step)
+// gets no row from the apply, and the receipt itself, so it can draw it once.
+func TestACallerThatDrawsTheReceiptGetsNoRow(t *testing.T) {
+	f := newFakes(t)
+	f.rel.receipt = Receipt{
+		Status:    "ok",
+		StartedAt: time.Now().Add(time.Minute),
+		Steps:     []Step{{Name: "sonarr/downloadclient", Result: "ok"}},
+	}
+	f.app.ReceiptByCaller = true
+	res, err := f.apply(t)
+	if err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	if out := f.out.String(); strings.Contains(out, "wiring") {
+		t.Fatalf("the apply drew the receipt its caller draws:\n%s", out)
+	}
+	if res.Receipt.Status != "ok" || len(res.Receipt.Steps) != 1 {
+		t.Fatalf("the apply kept no receipt for its caller: %+v", res.Receipt)
+	}
+}
+
 func TestStaleReceiptIsNotThisRunsReceipt(t *testing.T) {
 	f := newFakes(t)
 	f.rel.receipt = Receipt{Status: "ok", StartedAt: time.Now().Add(-time.Hour)}
