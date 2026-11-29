@@ -633,9 +633,44 @@ firewalld's trusted zone already admits. Only a real host proves any of this —
 no firewalld — so the unit tests pin the command sequence, and a VM rehearsal is the
 proof.
 
+**Every box keeps its host's own processes out of the pod network (decided).** The
+policies above stop a pod; they cannot stop a process on the host. A pod's own node is
+always admitted, and kubelet's probes come from the same address as a user's `curl`, so
+any uid on the box can dial an app's pod address or its Service ClusterIP and skip the
+login entirely. box closes that at the host: one nftables table of its own, `inet
+s5n-host`, whose output chain refuses every new connection into the cluster's pod and
+service networks unless the socket belongs to root or to the control plane's own uids
+(kube-apiserver, kube-controller-manager, kube-scheduler, kine, etcd,
+konnectivity-server). The rule matches the conntrack original destination, never the
+post-DNAT address, so a connection to the node's own address — the Gateway's
+LoadBalancer, a NodePort — is still DNAT'd into the pod: host users and `ssh -L` reach
+the login. The `kubernetes` Service and cluster DNS are accepted before the reject, for
+a non-root hostNetwork pod on a cluster box didn't install. A packet with no socket has
+no uid, fails the rule and is not rejected; that is deliberate.
+The networks are the k0s config box wrote on a cluster box installed, and the Nodes'
+`podCIDRs` plus the ServiceCIDR API (or the valid range in the API's refusal of a
+dry-run Service) on anyone else's. Either way every existing non-hostNetwork pod
+address and every Service ClusterIP is checked against the sets first: one outside them
+means no rule and a warning naming the address and its object, because a set that
+misses it would not cover that cluster. **On a cluster box didn't install or with the
+guard off, any process on the host can reach every app without the login, and
+NetworkPolicy cannot prevent it.** The inputs live in `/etc/s5n/guard.conf` beside the
+record, read strictly and by key; `box-host-guard.service` loads them `Before=network-pre.target`,
+which is before k0s, because at boot the API is not up yet. `box.yaml`'s `guard.host` is
+`on` or `off`; absent, bootstrap shows the step with its networks and uids and asks once,
+default yes, before the platform's own question (`--yes` answers yes), and the answer is
+written. `off` removes the table and disables the unit. A write refused for lack of root
+is a warning naming `sudo box bootstrap` on a cluster box didn't install, and a failed
+step on one box did. Every run proves it after writing: box as root must reach a live
+pod address and its Service, or the proof is "could not test" (a warning, never a pass),
+and then box re-executes itself as uid 65534, which must be refused quickly. A host
+without systemd gets the rule now and one line saying it will not survive a reboot and
+what to run at boot.
+
 **Only a cluster that enforces NetworkPolicy gets apps (proposed).** The Arrs run
 External auth and qBittorrent skips its login for the pod network, so the chart's
-NetworkPolicies are the only thing between another pod on the cluster and an app. A
+NetworkPolicies are the only thing between another pod on the cluster and an app; they
+say nothing about the host's own processes, which the guard above covers. A
 NetworkPolicy is enforced by the CNI, not the API server: k0s's kube-router and kind's
 kindnet enforce one, and a cluster on plain flannel accepts every policy object and
 ignores it. So box proves it, in the seedbox's namespace, before the first app exists:
