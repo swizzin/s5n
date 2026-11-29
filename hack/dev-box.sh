@@ -12,7 +12,8 @@
 #
 # The *next patch*, because min-box is the last release's version (0.5.0) and semver puts
 # 0.5.0-dev.x below it: a dev build of the released version would be refused by the chart
-# it just built. `<next patch>-dev.<sha>` is above that floor and below the next release.
+# it just built. `<next patch>-dev.<sha>` is above that floor and below the next release; the
+# patch counts from the newest published chart too (chart_version).
 #
 # box pulls charts over OCI only and speaks plain HTTP only to a loopback registry
 # (internal/release's plainHTTPFor), so `serve` runs a distribution container on this
@@ -59,9 +60,26 @@ DEFAULT_OUT="dist/dev-box"
 CONTAINER="dev-box-registry"
 RELEASES_CONTAINER="dev-box-releases"
 
-# chart_version: the tree's chart -- one patch below the dev build, never its name.
+# chart_version: the newest of the tree's Chart.yaml and every published chart -- one patch
+# below the dev build, never its name. An automatic release publishes a patch Chart.yaml never
+# records (release.yaml's version rule), so Chart.yaml alone can name a published version.
 chart_version() {
-  awk '/^version:/ { print $2; exit }' charts/s5n/Chart.yaml | tr -d '"'
+  local tree token published
+  tree=$(awk '/^version:/ { print $2; exit }' charts/s5n/Chart.yaml | tr -d '"')
+  token=$(curl -fsS --max-time 30 "https://ghcr.io/token?scope=repository:swizzin/charts/s5n:pull" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])') || {
+    echo "dev-box: cannot list the published charts on ghcr.io" >&2; return 1; }
+  published=$(curl -fsS --max-time 30 -H "Authorization: Bearer ${token}" \
+    "https://ghcr.io/v2/swizzin/charts/s5n/tags/list") || {
+    echo "dev-box: cannot list the published charts on ghcr.io" >&2; return 1; }
+  printf '%s' "$published" | python3 -c 'import json, re, sys
+tags = [t for t in json.load(sys.stdin)["tags"] if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", t)]
+tree = sys.argv[1]
+if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tree):
+    tags.append(tree)
+else:
+    print(tree); sys.exit(0)
+print(max(tags, key=lambda t: [int(p) for p in t.split(".")]))' "$tree"
 }
 
 # ---- build ------------------------------------------------------------------
@@ -76,10 +94,10 @@ cmd_build() {
       *) echo "dev-box: build takes no argument '$1'" >&2; usage ;;
     esac
   done
-  need git go helm docker awk base64 sha256sum
+  need git go helm docker awk base64 sha256sum curl python3
 
   local base dev
-  base=$(chart_version)
+  base=$(chart_version) || exit 1
   # The version is a release's: the next patch has to be counted from a real one.
   if ! printf '%s' "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
     echo "dev-box: charts/s5n/Chart.yaml version '${base}' is not <major>.<minor>.<patch>" >&2

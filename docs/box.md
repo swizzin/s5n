@@ -1168,7 +1168,10 @@ agree on one version, so they are all `<next patch>-dev.<short sha>`:
 The next patch, not this one: `box.s5n/min-box` is the released version, and semver
 puts `0.5.0-dev.x` *below* `0.5.0`, so a dev build of the released version would be
 refused by the chart it had just built. `<next patch>-dev.<sha>` meets the floor and
-still sorts below the release that follows it.
+still sorts below the release that follows it. The patch is counted from the newest of
+`Chart.yaml` and every chart on the registry: an automatic release publishes a patch
+`Chart.yaml` never records, and a box on that release would read a build counted from
+`Chart.yaml` as a downgrade.
 
 Nothing in a dev build is published, and box installs only published charts. So the
 chart is served from a distribution container on the build machine's loopback -- the
