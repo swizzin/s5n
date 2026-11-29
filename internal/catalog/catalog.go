@@ -134,6 +134,10 @@ type App struct {
 	// such list: the chart derives the NetworkPolicy from it, so a missing entry
 	// is a call the callee refuses. "sonarr"/"radarr" mean every instance.
 	Calls []string `yaml:"calls"`
+	// Requires is what has to run for this app to work: each entry is a set of
+	// apps, at least one of which must be enabled. configure, apply and the chart
+	// all refuse a selection that leaves one unmet, so the rule is this file's.
+	Requires [][]string `yaml:"requires"`
 	// Snapshot lists the globs, relative to the app's config directory, whose
 	// files an image upgrade can rewrite beyond going back: a migrated database
 	// and its SQLite companions. box copies what they match before an update and
@@ -196,6 +200,52 @@ func (c *Catalog) OIDCApps(enabled []string) []string {
 	return out
 }
 
+// Unmet returns one line per enabled app whose `requires` the enabled list does not
+// satisfy, in manifest order: what the app needs and the two ways to settle it.
+// configure and apply refuse with these before anything is written, and the chart
+// refuses the same render, so no door keeps its own list.
+func (c *Catalog) Unmet(enabled []string) []string {
+	on := make(map[string]bool, len(enabled))
+	for _, name := range enabled {
+		on[name] = true
+	}
+	var out []string
+	for _, app := range c.apps {
+		if !on[app.Name] {
+			continue
+		}
+		for _, group := range app.Requires {
+			met := false
+			for _, name := range group {
+				if on[name] {
+					met = true
+					break
+				}
+			}
+			if !met {
+				out = append(out, unmetLine(app.Name, group))
+			}
+		}
+	}
+	return out
+}
+
+// unmetLine is the sentence every door shows for one unmet requirement: the app, what
+// it needs, and the two ways to settle it.
+func unmetLine(app string, group []string) string {
+	needs := strings.Join(group, " or ")
+	if len(group) == 1 {
+		return fmt.Sprintf("%s needs %s, and the box does not run it; switch %s on, or switch %s off",
+			app, needs, needs, app)
+	}
+	none := "none of them"
+	if len(group) == 2 {
+		none = "neither"
+	}
+	return fmt.Sprintf("%s needs one of %s, and the box runs %s; switch one on, or switch %s off",
+		app, needs, none, app)
+}
+
 // App returns one entry.
 func (c *Catalog) App(name string) (App, bool) {
 	i, ok := c.byName[name]
@@ -239,6 +289,7 @@ type manifestApp struct {
 	Login       Login      `yaml:"login"`
 	OIDC        bool       `yaml:"oidc"`
 	Calls       []string   `yaml:"calls"`
+	Requires    [][]string `yaml:"requires"`
 	Snapshot    []string   `yaml:"snapshot"`
 	Questions   []Question `yaml:"questions"`
 }
@@ -384,6 +435,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			Login:       entry.Login,
 			OIDC:        entry.OIDC,
 			Calls:       entry.Calls,
+			Requires:    entry.Requires,
 			Snapshot:    entry.Snapshot,
 			Questions:   entry.Questions,
 		}
@@ -475,6 +527,7 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 		}
 	}
 	problems = append(problems, validateCalls(app, chartApps)...)
+	problems = append(problems, validateRequires(app, chartApps)...)
 	problems = append(problems, validateSnapshot(app)...)
 	return append(problems, validateQuestions(app, sch)...)
 }
@@ -505,6 +558,44 @@ func validateCalls(app *App, chartApps map[string]chartApp) []string {
 		seen[name] = i
 		if _, ok := chartApps[name]; !ok {
 			problems = append(problems, fmt.Sprintf("%s: %q is not an app in this chart's catalog, so nothing would admit the call", where, name))
+		}
+	}
+	return problems
+}
+
+// validateRequires checks an entry's `requires`: every name is an app this chart has, an
+// app cannot require itself, a set names no app twice and is not empty. configure, apply
+// and the chart read the rule from here, so a name nothing resolves is a requirement
+// nothing can satisfy.
+func validateRequires(app *App, chartApps map[string]chartApp) []string {
+	var problems []string
+	for i, group := range app.Requires {
+		where := fmt.Sprintf("apps.%s.requires[%d]", app.Name, i)
+		if len(group) == 0 {
+			problems = append(problems, fmt.Sprintf("%s: is empty; name the apps one of which must be enabled, or drop the entry", where))
+			continue
+		}
+		seen := map[string]int{}
+		for j, name := range group {
+			at := fmt.Sprintf("%s[%d]", where, j)
+			name = strings.TrimSpace(name)
+			group[j] = name
+			if name == "" {
+				problems = append(problems, fmt.Sprintf("%s: is empty; name an app of this chart", at))
+				continue
+			}
+			if name == app.Name {
+				problems = append(problems, fmt.Sprintf("%s: %s cannot require itself", at, name))
+				continue
+			}
+			if k, dup := seen[name]; dup {
+				problems = append(problems, fmt.Sprintf("%s: %s is listed twice (also requires[%d][%d])", at, name, i, k))
+				continue
+			}
+			seen[name] = j
+			if _, ok := chartApps[name]; !ok {
+				problems = append(problems, fmt.Sprintf("%s: %q is not an app in this chart's catalog, so nothing could satisfy it", at, name))
+			}
 		}
 	}
 	return problems

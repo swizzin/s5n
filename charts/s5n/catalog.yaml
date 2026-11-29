@@ -24,6 +24,10 @@
 # list forgets is refused at the callee. "sonarr" means every instance of that Arr, and
 # no app calls itself.
 #
+# `requires` is what has to run for the app to work: each entry is a set of apps, one of
+# which must be enabled. `box configure` and `box apply` refuse a selection that leaves
+# one unmet, and the chart refuses the same render, all from this file.
+#
 # `snapshot` is the globs an image upgrade can rewrite, so a failed update can put them
 # back: path.Match syntax, relative to the app's config directory, and no `**`. Name the
 # database a migration moves forward, the settings file a new version rewrites and the
@@ -128,6 +132,9 @@ apps:
     default: true
     # Its PMS link and its history both come from Plex's own API.
     calls: [plex]
+    # A Plex server to read: Tautulli has nothing to show without one.
+    requires:
+      - [plex]
     # `login: portal` is written out because the name is in box's frozen legacy set, where an
     # absent value means "own" for a chart that predates the key. Its own web login is switched
     # off by the init container (internal/ttlconf), and it is served under /tautulli rather
@@ -337,6 +344,10 @@ apps:
     # Secret's plex-token (internal/apps/maintainerr). One it cannot reach is a rule that
     # silently never runs.
     calls: [plex, jellyfin, sonarr, radarr, seerr, tautulli, qbittorrent]
+    # One media server to act on, Plex or Jellyfin. The Job connects Plex; a Jellyfin
+    # box's is set up in its own UI, so the requirement is a server, not Plex.
+    requires:
+      - [plex, jellyfin]
     # Everything it knows is in one SQLite database at the root of the directory DATA_DIR moves
     # to /config (apps/server/src/app/config/dataDir.ts and typeOrmConfig.ts at v3.32.0). The UI
     # bundle it stages there on every boot and its overlays are rebuilt, not state.

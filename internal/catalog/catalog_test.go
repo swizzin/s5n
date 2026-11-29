@@ -723,6 +723,91 @@ func TestCallsAreReadAndChecked(t *testing.T) {
 	}
 }
 
+// `requires` is what has to run for an app to work: each entry is a set of apps, one
+// of which must be enabled. configure, apply and the chart all refuse a selection that
+// leaves one unmet, so the rule is read here and nowhere else.
+func TestRequiresIsReadAndChecked(t *testing.T) {
+	withRequires := func(requires string) string {
+		return strings.Replace(miniManifest, "    default: true\n    questions:",
+			"    default: true\n    requires: "+requires+"\n    questions:", 1)
+	}
+	cat, err := parseMini(t, withRequires("[[beta]]"))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alpha, _ := cat.App("alpha")
+	if len(alpha.Requires) != 1 || strings.Join(alpha.Requires[0], ",") != "beta" {
+		t.Fatalf("apps.alpha.requires = %v, want one set naming beta", alpha.Requires)
+	}
+	if beta, _ := cat.App("beta"); len(beta.Requires) != 0 {
+		t.Fatalf("apps.beta.requires = %v, want none: an omitted key needs nothing", beta.Requires)
+	}
+
+	// One line per unmet app, saying what it needs and the two ways to settle it.
+	if got := cat.Unmet([]string{"alpha"}); len(got) != 1 ||
+		got[0] != "alpha needs beta, and the box does not run it; switch beta on, or switch alpha off" {
+		t.Fatalf("unmet = %q, want the one line naming alpha and beta", got)
+	}
+	for _, enabled := range [][]string{{"beta"}, {"alpha", "beta"}, {"beta", "gamma"}, nil} {
+		if got := cat.Unmet(enabled); len(got) != 0 {
+			t.Fatalf("unmet(%v) = %q, want none: alpha is not enabled", enabled, got)
+		}
+	}
+}
+
+// A set of alternatives is met by any one of its apps, and the sentence says so: the
+// chart's Maintainerr runs against Plex or Jellyfin, so two of those is one
+// requirement nothing satisfies when both are off.
+func TestASetOfAlternativesNeedsAnyOne(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	got := cat.Unmet([]string{"maintainerr"})
+	want := "maintainerr needs one of plex or jellyfin, and the box runs neither; switch one on, or switch maintainerr off"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("unmet = %q, want %q", got, want)
+	}
+	for _, enabled := range [][]string{{"maintainerr", "plex"}, {"maintainerr", "jellyfin"}} {
+		if got := cat.Unmet(enabled); len(got) != 0 {
+			t.Fatalf("unmet(%v) = %q, want none", enabled, got)
+		}
+	}
+}
+
+// A requirement that names no app of this chart can never be satisfied: the refusal
+// names the entry, the position and the name, because a contributor edits that line.
+func TestRequiresIsRefusedByName(t *testing.T) {
+	withRequires := func(requires string) string {
+		return strings.Replace(miniManifest, "    default: true\n    questions:",
+			"    default: true\n    requires: "+requires+"\n    questions:", 1)
+	}
+	cases := []struct {
+		name     string
+		requires string
+		wants    []string
+	}{
+		{"an app this chart does not have", "[[beta, gamma]]", []string{"apps.alpha.requires[0][1]", "gamma", "not an app"}},
+		{"itself", "[[alpha]]", []string{"apps.alpha.requires[0][0]", "cannot require itself"}},
+		{"an empty set", "[[]]", []string{"apps.alpha.requires[0]", "is empty"}},
+		{"the same app twice", "[[beta, beta]]", []string{"apps.alpha.requires[0][1]", "listed twice"}},
+		{"an empty name", `[[""]]`, []string{"apps.alpha.requires[0][0]", "is empty"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, withRequires(tc.requires))
+			if err == nil {
+				t.Fatalf("requires %s was accepted", tc.requires)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %v, want it to name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 // `snapshot` is what box copies before an update and what a rollback deletes, so
 // an absolute glob, one that walks up, or one that is not a pattern is refused at
 // load. The messages are compared whole, so a contributor can act on the line.
@@ -838,6 +923,38 @@ func TestRealChartSnapshots(t *testing.T) {
 	for _, app := range cat.Apps() {
 		if _, ok := want[app.Name]; !ok {
 			t.Fatalf("apps.%s has no snapshot list here: decide what an image upgrade can rewrite, add it to the chart and to this table", app.Name)
+		}
+	}
+}
+
+// The shipped chart's requirements: an app that needs another to work says so here, and
+// the wiring Job's own refusals are the proof it does. An app added without its
+// requirement fails this table rather than the Job.
+func TestRealChartRequires(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	want := map[string]string{
+		"tautulli":    "plex",
+		"maintainerr": "plex,jellyfin",
+	}
+	for name, requires := range want {
+		app, ok := cat.App(name)
+		if !ok {
+			t.Fatalf("%s is not in the catalog", name)
+		}
+		var groups []string
+		for _, group := range app.Requires {
+			groups = append(groups, strings.Join(group, ","))
+		}
+		if got := strings.Join(groups, ";"); got != requires {
+			t.Fatalf("apps.%s.requires = %q, want %q", name, got, requires)
+		}
+	}
+	for _, app := range cat.Apps() {
+		if _, ok := want[app.Name]; !ok && len(app.Requires) > 0 {
+			t.Fatalf("apps.%s.requires = %v: decide what it needs, add it to the chart and to this table", app.Name, app.Requires)
 		}
 	}
 }
