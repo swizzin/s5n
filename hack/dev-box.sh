@@ -331,7 +331,7 @@ push returned, so the chart a box pulls is the one that was signed.
      sudo install -m 0755 ./box /usr/local/bin/.box.new
      sudo mv /usr/local/bin/.box.new /usr/local/bin/box
      box version    # @DEV@
-     sudo ./box update --hold-box --chart-repo "${CHART_REPO}" \
+     sudo box update --hold-box --chart-repo "${CHART_REPO}" \
        --chart-version "${CHART_VERSION}" --chart-releases "${CHART_RELEASES}"
 
    `box update --rollback-box` still has /usr/local/bin/box.previous to put back,
