@@ -228,7 +228,8 @@ func (b *planBuilder) group(key string) *planGroup {
 func (b *planBuilder) add(s Step) {
 	key := planGroupOf(s)
 	if key == "" {
-		b.loose = append(b.loose, say.Item{Mark: say.Install, Text: planText(s)})
+		mark, text := conditionMark(s, &planGroup{})
+		b.loose = append(b.loose, say.Item{Mark: mark, Text: text})
 		return
 	}
 	g := b.group(key)

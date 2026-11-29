@@ -1,0 +1,252 @@
+package platform
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/swizzin/s5n/internal/hostguard"
+)
+
+type fakeGuardCluster struct {
+	spec    hostguard.Spec
+	exempt  []hostguard.Exempt
+	outside string
+	targets []string
+	err     error
+}
+
+func (f *fakeGuardCluster) Networks(context.Context) (hostguard.Spec, error) {
+	return f.spec, f.err
+}
+
+func (f *fakeGuardCluster) Exemptions(context.Context) ([]hostguard.Exempt, error) {
+	return f.exempt, f.err
+}
+
+func (f *fakeGuardCluster) Outside(context.Context, hostguard.Spec) (string, error) {
+	return f.outside, f.err
+}
+
+func (f *fakeGuardCluster) Targets(context.Context) ([]string, error) {
+	return f.targets, f.err
+}
+
+type fakeGuardHost struct {
+	written *hostguard.Spec
+	removed int
+	proof   Proof
+	// writeErr refuses the write as a host without root would.
+	writeErr error
+	proved   int
+}
+
+func (f *fakeGuardHost) Write(_ context.Context, spec hostguard.Spec) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.written = &spec
+	return nil
+}
+
+func (f *fakeGuardHost) Remove(context.Context) error {
+	f.removed++
+	return nil
+}
+
+func (f *fakeGuardHost) Prove(context.Context, []string) (Proof, error) {
+	f.proved++
+	return f.proof, nil
+}
+
+// guardFixture is a platform run with the guard's seam wired to records.
+func guardFixture(state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+	reads := &fakeGuardCluster{
+		spec:    hostguard.Spec{V4: []string{"10.244.0.0/16", "10.96.0.0/12"}},
+		exempt:  []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}},
+		targets: []string{"10.96.50.1:80", "10.244.0.7:10000"},
+	}
+	host := &fakeGuardHost{proof: Proof{RootConnected: true}}
+	f.d.Guard = state
+	f.d.GuardReads = func() (GuardCluster, error) { return reads, nil }
+	f.d.HostGuard = host
+	return f, host, reads
+}
+
+func TestGuardPlanNamesTheNetworksAndWritesOneRule(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, Trusted: []int{972, 973}})
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Fatalf("Result.Guard = %v, want on", res.Guard)
+	}
+	if host.written == nil {
+		t.Fatal("the guard was never written")
+	}
+	if got, want := strings.Join(host.written.V4, " "), "10.96.0.0/12 10.244.0.0/16"; got != want {
+		t.Errorf("networks = %q, want %q", got, want)
+	}
+	if got, want := strings.Join(host.written.Networks(), " "), "10.96.0.0/12 10.244.0.0/16"; got != want {
+		t.Errorf("Networks = %q, want %q", got, want)
+	}
+	if len(host.written.Trusted) != 3 || host.written.Trusted[1] != 972 || host.written.Trusted[2] != 973 {
+		t.Errorf("trusted uids = %v, want root and the two control-plane uids", host.written.Trusted)
+	}
+	if len(host.written.Exempt) != 1 || host.written.Exempt[0].Port != 443 {
+		t.Errorf("exemptions = %v, want the API server", host.written.Exempt)
+	}
+	if host.proved != 1 {
+		t.Errorf("proof ran %d times, want once", host.proved)
+	}
+	// The plan's own line names what the rule covers, and it is the first step.
+	var planLine string
+	for _, s := range res.Plan.Steps {
+		if s.Kind == StepGuard {
+			planLine = s.What
+		}
+	}
+	if !strings.Contains(planLine, "10.244.0.0/16") || !strings.Contains(planLine, "972") {
+		t.Errorf("the plan's guard line = %q, want the networks and uids", planLine)
+	}
+	if res.Plan.Steps[0].Kind != StepGuard {
+		t.Errorf("the guard is not the plan's first step: %v", res.Plan.Steps[0].Kind)
+	}
+}
+
+func TestGuardOffRemovesTheTable(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Off: true})
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.removed != 1 || host.written != nil {
+		t.Fatalf("off removed %d times and wrote %v times, want one removal and no write", host.removed, host.written != nil)
+	}
+	if res.Guard == nil || *res.Guard {
+		t.Fatalf("Result.Guard = %v, want off", res.Guard)
+	}
+	if res.Plan.Steps[0].Kind != StepGuardRemove {
+		t.Errorf("the plan's first step is %v, want the removal", res.Plan.Steps[0].Kind)
+	}
+}
+
+func TestGuardQuestionComesBeforeTheLayerAndItsAnswerIsKept(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	confirm := &scriptedConfirm{answers: map[string]bool{
+		"keep host processes out of the pod network?": true,
+		"install the platform layer?":                 true,
+	}}
+	f.d.Confirm = confirm
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if len(confirm.questions) < 2 || !strings.Contains(confirm.questions[0], "host processes") {
+		t.Fatalf("questions = %v, want the guard's first", confirm.questions)
+	}
+	if len(saved) != 1 || !saved[0] {
+		t.Fatalf("saved answers = %v, want one yes", saved)
+	}
+	if host.written == nil {
+		t.Fatal("a yes wrote nothing")
+	}
+}
+
+func TestGuardQuestionNoWritesNothing(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	confirm := &scriptedConfirm{answers: map[string]bool{
+		"keep host processes out of the pod network?": false,
+		"install the platform layer?":                 true,
+	}}
+	f.d.Confirm = confirm
+	f.d.Guard.Save = func(bool) error { return nil }
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil {
+		t.Fatal("a no still wrote the guard")
+	}
+	if res.Guard != nil {
+		t.Errorf("Result.Guard = %v, want no step", *res.Guard)
+	}
+}
+
+func TestGuardDetectionOutsideAnAddressMeansNoRule(t *testing.T) {
+	f, host, reads := guardFixture(GuardState{On: true})
+	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil {
+		t.Fatal("a rule was written for an address the sets do not cover")
+	}
+	if len(res.Plan.Warnings) == 0 || !strings.Contains(res.Plan.Warnings[0], "192.0.2.9") {
+		t.Fatalf("plan warnings = %v, want the address named", res.Plan.Warnings)
+	}
+	for _, s := range res.Plan.Steps {
+		if s.Kind == StepGuard {
+			t.Errorf("the plan still has a guard step")
+		}
+	}
+}
+
+func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		installed bool
+		proof     Proof
+		wantErr   bool
+	}{
+		{"root refused", true, Proof{RootConnected: false}, false},
+		{"unprivileged still connects", true, Proof{RootConnected: true, UnprivilegedConnected: true}, true},
+		{"unprivileged still connects on someone else's cluster", false, Proof{RootConnected: true, UnprivilegedConnected: true}, false},
+		{"no target", false, Proof{Warning: "no address to dial"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, host, _ := guardFixture(GuardState{On: true, Installed: tc.installed})
+			host.proof = tc.proof
+			_, err := f.d.Apply(context.Background(), allInstall)
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("Apply = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestGuardPlanOnlyWritesAndProvesNothing(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, PlanOnly: true})
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil || host.proved != 0 {
+		t.Fatalf("plan-only wrote %v and proved %d times", host.written != nil, host.proved)
+	}
+	if res.Plan.Steps[0].Kind != StepGuard {
+		t.Errorf("plan-only did not plan the guard step")
+	}
+}
+
+// scriptedConfirm answers by question, remembering the order.
+type scriptedConfirm struct {
+	answers   map[string]bool
+	questions []string
+}
+
+func (s *scriptedConfirm) Ask(question string, _ bool) (bool, error) {
+	s.questions = append(s.questions, question)
+	if answer, ok := s.answers[question]; ok {
+		return answer, nil
+	}
+	return false, nil
+}

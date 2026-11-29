@@ -241,6 +241,15 @@ type Decision struct {
 	Firewall bootstrap.FirewallState
 	// HostFirewall carries out a StepFirewall, only where box installed k0s.
 	HostFirewall Firewall
+	// Guard is what bootstrap found about the host guard, and the answer root's
+	// file holds.
+	Guard GuardState
+	// GuardReads builds the guard's read half, contacting nothing; nil plans no
+	// guard step.
+	GuardReads func() (GuardCluster, error)
+	// HostGuard writes and proves the table; nil is a run that may not touch the
+	// host's packet filter.
+	HostGuard HostGuard
 	// ACMEServer points s5n-letsencrypt elsewhere; empty in every real run, it exists for
 	// the e2e's Pebble.
 	ACMEServer string
@@ -274,6 +283,9 @@ type Result struct {
 	Installed  []string
 	Verified   []string
 	NotHandled []string
+	// Guard is the guard's state after this run: nil when the plan had no guard
+	// step, else on or off, for the caller that installs or removes the boot unit.
+	Guard *bool
 }
 
 // report is the one place the flow writes.
@@ -292,6 +304,7 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 	if err := d.resolve(ctx, &plan); err != nil {
 		return res, err
 	}
+	d.detectGuard(ctx, &plan)
 	res.Plan = plan
 	r := d.report()
 	if !d.CallerConfirms {
@@ -310,6 +323,12 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 	// The checks below are reads, the last thing before the confirm: a kubeconfig that
 	// cannot create a CRD is refused before the operator is asked.
 	if err := preflight(ctx, cl, preflightAccess(plan)); err != nil {
+		return res, err
+	}
+
+	// The guard's question comes before the layer's own: it is about the host the
+	// layer is reached through, and its answer is root's to keep.
+	if err := d.askGuard(&plan); err != nil {
 		return res, err
 	}
 
@@ -382,6 +401,34 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 				return res, err
 			}
 			res.Installed = append(res.Installed, s.What)
+		case StepGuard:
+			if err := d.applyGuard(ctx); err != nil {
+				run.fail(err)
+				return res, err
+			}
+			res.Installed = append(res.Installed, "the host guard")
+			on := d.Guard.On
+			res.Guard = &on
+		case StepGuardRemove:
+			if d.Guard.PlanOnly {
+				r.Detail("host guard: plan only, so box removed no rule")
+				break
+			}
+			if d.HostGuard == nil {
+				return res, errors.New("the plan removes the host guard and this run has no way to change the host's packet filter")
+			}
+			if err := d.HostGuard.Remove(ctx); err != nil {
+				if d.Guard.Installed {
+					run.fail(err)
+					return res, err
+				}
+				r.Warn("host guard not removed: " + guardAdvice(err))
+				break
+			}
+			r.Detail("removed the host guard's table")
+			res.Installed = append(res.Installed, "removed the host guard")
+			off := false
+			res.Guard = &off
 		case StepFirewall:
 			if d.HostFirewall == nil {
 				return res, errors.New("the plan trusts the cluster's pod and service networks with firewalld, and this run has no way to change the host's firewall")
