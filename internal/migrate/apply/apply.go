@@ -331,7 +331,7 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	}
 	st.Plan = PlanDigest(planBytes)
 	m.st = st
-	if st.Values {
+	if st.Finished() {
 		res.Done = true
 		return res, nil
 	}

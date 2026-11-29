@@ -1,6 +1,6 @@
 package main
 
-// migrate_version_test.go proves a downgrade refuses before anything is staged.
+// migrate_version_test.go proves a downgrade refuses before a run is built.
 
 import (
 	"bytes"
@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/swizzin/s5n/internal/migrate/apply"
 	"github.com/swizzin/s5n/internal/migrate/plan"
@@ -50,6 +52,159 @@ func versionFixture(sonarrCmp int) apply.Summary {
 	}
 	return s
 }
+
+// A downgrade on a host that already has a box refuses before the run is built: no
+// grant is locked, nothing is staged, no release is rendered and apply.Run is never
+// reached. The same holds for a rehearsal, whose first release is the lock.
+func TestADowngradeRefusesBeforeABoxIsTouched(t *testing.T) {
+	for _, rehearsal := range []bool{false, true} {
+		name := "final"
+		if rehearsal {
+			name = "rehearsal"
+		}
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			reached := ""
+			steps := untouchedAdopt(&say.Plain{W: &out}, &reached)
+			if rehearsal {
+				steps.rehearse = func(context.Context, adoptRun, apply.Env, kubernetes.Interface) error {
+					reached = "the rehearsal's release, which installs the locked box"
+					return errors.New("a release was rendered")
+				}
+			}
+			asked := false
+			steps.gate = func() error {
+				return refuseDowngradeUnlessApplied(&say.Plain{W: &out}, downgradeVersions(), false, downgradeSnapshot, func() (bool, error) {
+					asked = true
+					return false, nil
+				})
+			}
+			err := steps.run(context.Background())
+			if !errors.Is(err, errDowngrade) {
+				t.Fatalf("the refusal is %v, want the downgrade's (reached %s)", err, reached)
+			}
+			if !say.ReportedBy(err) {
+				t.Error("the refusal is not marked as already on screen, so it would be printed twice")
+			}
+			if !asked {
+				t.Error("the run refused without asking whether this plan was already applied")
+			}
+			if reached != "" {
+				t.Errorf("a downgrade reached %s", reached)
+			}
+			want := strings.Join([]string{
+				"✗ sonarr         9.6 → 5.0",
+				"                 the config is newer than the app",
+				"  $ box migrate apply \\",
+				"      " + downgradeSnapshot + " --yolo",
+				"· nothing has moved",
+				"",
+			}, "\n")
+			if got := out.String(); got != want {
+				t.Fatalf("the refusal:\n%s\nwant exactly:\n%s", got, want)
+			}
+		})
+	}
+}
+
+// A plan an earlier run finished moves nothing, so its versions are not the run's to
+// choose: it goes on and says it was already applied.
+func TestAnAppliedPlanIsNotRefused(t *testing.T) {
+	var out bytes.Buffer
+	steps := appliedAdopt(&out, true)
+	steps.gate = versionGate(&say.Plain{W: &out}, downgradeVersions(), false, true)
+	if err := steps.run(context.Background()); err != nil {
+		t.Fatalf("an already-applied plan was refused: %v\n%s", err, out.String())
+	}
+	printed := out.String()
+	if !strings.Contains(printed, "s5n in s5n-alice: the plan is already applied") {
+		t.Errorf("the run did not say the plan was already applied:\n%s", printed)
+	}
+	if strings.Contains(printed, "the config is newer than the app") {
+		t.Errorf("an applied plan carried the downgrade refusal:\n%s", printed)
+	}
+}
+
+// --yolo is the answer to a downgrade, so the run does not even ask whether the plan
+// was applied.
+func TestYoloRunsADowngradeOnABox(t *testing.T) {
+	var out bytes.Buffer
+	asked := false
+	steps := appliedAdopt(&out, false)
+	steps.gate = func() error {
+		return refuseDowngradeUnlessApplied(&say.Plain{W: &out}, downgradeVersions(), true, downgradeSnapshot, func() (bool, error) {
+			asked = true
+			return false, nil
+		})
+	}
+	steps.apply = func(context.Context, adoptRun, apply.Env) (apply.Result, error) {
+		return apply.Result{Moved: []string{"sonarr"}}, nil
+	}
+	if err := steps.run(context.Background()); err != nil {
+		t.Fatalf("a --yolo run was refused: %v\n%s", err, out.String())
+	}
+	if asked {
+		t.Error("a --yolo run asked the host whether the plan was applied")
+	}
+	if !strings.Contains(out.String(), "1 app") {
+		t.Errorf("a --yolo run did not report what it moved:\n%s", out.String())
+	}
+}
+
+// versionGate is the gate migrateApply builds: this run's version column, against a
+// plan this box has or has not applied.
+func versionGate(out say.Reporter, versions []apply.AppVersion, allow, applied bool) func() error {
+	return func() error {
+		return refuseDowngradeUnlessApplied(out, versions, allow, downgradeSnapshot, func() (bool, error) {
+			return applied, nil
+		})
+	}
+}
+
+// appliedAdopt is a run whose box already has the plan: the three writes succeed and
+// apply.Run answers Done, so a test reads only the gate and the lines.
+func appliedAdopt(out *bytes.Buffer, done bool) adoptSteps {
+	return adoptSteps{
+		out: &say.Plain{W: out},
+		prepare: func(context.Context) (adoptRun, error) {
+			return adoptRun{namespace: "s5n-alice", kubeconfig: "/etc/s5n/kubeconfig", screen: confirmScreen{}}, nil
+		},
+		env: func(context.Context, adoptRun) (apply.Env, kubernetes.Interface, error) {
+			return apply.Env{ConfigRoot: "/var/lib/s5n/config"}, nil, nil
+		},
+		apply: func(context.Context, adoptRun, apply.Env) (apply.Result, error) {
+			return apply.Result{Done: done}, nil
+		},
+		handover: func(context.Context, adoptRun) error { return nil },
+	}
+}
+
+// untouchedAdopt is the whole half of a run a refusal must not reach: every step fails
+// the test by being called, and reached says which one was.
+func untouchedAdopt(out say.Reporter, reached *string) adoptSteps {
+	return adoptSteps{
+		out: out,
+		prepare: func(context.Context) (adoptRun, error) {
+			*reached = "prepare, which locks the grant and reads the release"
+			return adoptRun{}, errors.New("prepare was reached")
+		},
+		env: func(context.Context, adoptRun) (apply.Env, kubernetes.Interface, error) {
+			*reached = "the environment, which stages every config"
+			return apply.Env{}, nil, errors.New("the environment was reached")
+		},
+		apply: func(context.Context, adoptRun, apply.Env) (apply.Result, error) {
+			*reached = "apply.Run, which moves the configs"
+			return apply.Result{}, errors.New("apply.Run was reached")
+		},
+		handover: func(context.Context, adoptRun) error {
+			*reached = "the handover, which applies the release"
+			return errors.New("the handover was reached")
+		},
+	}
+}
+
+// downgradeSnapshot is the run's snapshot, as the refusal's command names it.
+const downgradeSnapshot = "/var/lib/s5n/migrate/migrate-20261123T045038Z-final.tar.gz"
 
 // untouchedSteps is the installer half of a run that must not get past the
 // refusal: the pre-install pass (where the platform plan is decided) and the
@@ -182,24 +337,5 @@ func TestAnUpgradeIsNotARefusal(t *testing.T) {
 	}
 	if asked != 1 {
 		t.Errorf("the pre-install pass ran %d times, want once", asked)
-	}
-}
-
-func TestAHostWithABoxRefusesAtTheConfirm(t *testing.T) {
-	var out bytes.Buffer
-	ask := &countingAsker{}
-	confirm := migrateConfirm(&say.Plain{W: &out}, ask, "s5n-alice", askOptions{}, nil, "", confirmScreen{})
-	ok, err := confirm(downgradeFixture())
-	if ok {
-		t.Fatal("a downgrade was agreed to")
-	}
-	if !errors.Is(err, errDowngrade) {
-		t.Fatalf("the refusal is %v, want the downgrade's", err)
-	}
-	if len(ask.questions) != 0 {
-		t.Error("a downgrade was put to the operator as a question")
-	}
-	if strings.Contains(out.String(), "apps ") {
-		t.Error("a refused run showed the plan as if it were to be applied")
 	}
 }

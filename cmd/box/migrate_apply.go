@@ -279,84 +279,49 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 		return err
 	}
 	// Refuse a plan this release cannot honour before the grant is touched: an
-	// unnamed instance, or an app with no port or URL base. The version column's
-	// refusal stays with the confirm, because apply.Run decides it and an
-	// already-applied plan is its own no-op.
-	if effective, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema}); err != nil {
-		return err
-	} else if _, err := planFacts(p, cat, effective, chart); err != nil {
-		return err
-	}
-	if rehearsal {
-		// A rehearsal starts its own box: locking a live one would cut its
-		// internet without asking.
-		if apps := enabledApps(sb); len(apps) > 0 {
-			return fmt.Errorf("this box already runs %s, and a rehearsal is disposable: it installs its own box on a clean host, so the live box is never locked or touched", strings.Join(apps, ", "))
-		}
-		// Write the gate address first: a grant saying rehearsal without one
-		// renders nothing. Every pod waits on it, and the proof dials it.
-		gate, err := rehearsalGateAddress(ctx, o)
-		if err != nil {
-			return err
-		}
-		if err := sb.SetGrant("rehearsalGate", gate.String()); err != nil {
-			return fmt.Errorf("record the rehearsal gate in %s: %w", *o.grantPath, err)
-		}
-		if err := sb.SetGrant("rehearsal", true); err != nil {
-			return fmt.Errorf("record the rehearsal lock in %s: %w", *o.grantPath, err)
-		}
-		// Re-read the grant so the values carry the flag just written.
-		if sb, err = seedbox.Load(*o.grantPath, *o.valuesPath); err != nil {
-			return err
-		}
-	}
-	namespace, err := sb.Namespace()
-	if err != nil {
-		return err
-	}
-	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: *o.install.record})
-	if err != nil {
-		return err
-	}
-	// The release is what migrate adopts into: claims hold staging, its wiring
-	// record takes the adopted connections.
-	client, err := release.NewHelm(kc, namespace, release.ReleaseName)
-	if err != nil {
-		return err
-	}
-	_, deployed, err := client.Deployed(ctx)
-	if err != nil {
-		return err
-	}
-	if !deployed {
-		return fmt.Errorf("migrate adopts into an installed seedbox: %s is not installed in %s. Run `box configure` first, with the plan's apps left off", release.ReleaseName, namespace)
-	}
-
+	// unnamed instance, or an app with no port or URL base.
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		return err
 	}
-	screen := confirmScreenOf(opened, namespace)
-	env, cs, err := migrateEnv(p, opened, o, sb, chart, cat, kc, namespace, values, rehearsal, agreed, screen, out)
+	versions, err := planFacts(p, cat, values, chart)
 	if err != nil {
 		return err
 	}
+	steps := adoptSteps{
+		out: out,
+		// A downgrade refuses before the grant is written, a file is staged or a
+		// release is rendered. The probe is the answer apply.Run itself acts on, so a
+		// plan that is already applied carries on and is not refused.
+		gate: func() error {
+			return refuseDowngradeUnlessApplied(out, versions, *o.yolo, opened.Path, func() (bool, error) {
+				return appliedOnBox(raw, sb, values)
+			})
+		},
+		prepare: func(ctx context.Context) (adoptRun, error) {
+			return adoptPrepare(ctx, o, opened, sb, chart, rehearsal)
+		},
+		env: func(ctx context.Context, in adoptRun) (apply.Env, kubernetes.Interface, error) {
+			return migrateEnv(p, opened, o, in.sb, chart, cat, in.kubeconfig, in.namespace, in.values, rehearsal, agreed, in.screen, out)
+		},
+		apply: func(ctx context.Context, in adoptRun, env apply.Env) (apply.Result, error) {
+			return apply.Run(ctx, p, raw, env)
+		},
+		handover: func(ctx context.Context, in adoptRun) error {
+			return migrateHandOver(ctx, o, chart, in.kubeconfig, out)
+		},
+	}
 	if rehearsal {
-		// Render the lock with every app off before proving it: a pod that never
-		// had the policy proves nothing.
-		if _, err := migrateRelease(ctx, o, chart, kc, out); err != nil {
-			return err
-		}
-		if err := migrateProveLock(ctx, cs, chart, values, namespace, out); err != nil {
-			return err
+		// Render the lock with every app off before proving it: a pod that never had
+		// the policy proves nothing.
+		steps.rehearse = func(ctx context.Context, in adoptRun, env apply.Env, cs kubernetes.Interface) error {
+			if _, err := migrateRelease(ctx, o, chart, in.kubeconfig, out); err != nil {
+				return err
+			}
+			return migrateProveLock(ctx, cs, chart, in.values, in.namespace, out)
 		}
 	}
-
-	res, err := apply.Run(ctx, p, raw, env)
-	for _, note := range res.Notes {
-		out.Line(note)
-	}
-	if err != nil {
+	if err := steps.run(ctx); err != nil {
 		if agreed != nil && apply.StoppedBeforeWrite(err) {
 			// The box is installed and nothing of the snapshot moved: say both,
 			// and what a re-run does.
@@ -364,24 +329,181 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 		}
 		return err
 	}
+	return nil
+}
+
+// adoptRun is what a run decided before its environment: the seedbox as this run
+// re-read it, the namespace and kubeconfig its release lives in, the values it applies
+// and the heading its confirm prints.
+type adoptRun struct {
+	sb         *seedbox.Seedbox
+	namespace  string
+	kubeconfig string
+	values     map[string]any
+	screen     confirmScreen
+}
+
+// adoptPrepare is what a run decides before it opens the release: a rehearsal's grant
+// lock, then the namespace, the kubeconfig and the values the release runs.
+func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Opened, sb *seedbox.Seedbox, chart release.Chart, rehearsal bool) (adoptRun, error) {
+	in := adoptRun{}
+	if rehearsal {
+		// A rehearsal starts its own box: locking a live one would cut its
+		// internet without asking.
+		if apps := enabledApps(sb); len(apps) > 0 {
+			return in, fmt.Errorf("this box already runs %s, and a rehearsal is disposable: it installs its own box on a clean host, so the live box is never locked or touched", strings.Join(apps, ", "))
+		}
+		// Write the gate address first: a grant saying rehearsal without one
+		// renders nothing. Every pod waits on it, and the proof dials it.
+		gate, err := rehearsalGateAddress(ctx, o)
+		if err != nil {
+			return in, err
+		}
+		if err := sb.SetGrant("rehearsalGate", gate.String()); err != nil {
+			return in, fmt.Errorf("record the rehearsal gate in %s: %w", *o.grantPath, err)
+		}
+		if err := sb.SetGrant("rehearsal", true); err != nil {
+			return in, fmt.Errorf("record the rehearsal lock in %s: %w", *o.grantPath, err)
+		}
+		// Re-read the grant so the values carry the flag just written.
+		if sb, err = seedbox.Load(*o.grantPath, *o.valuesPath); err != nil {
+			return in, err
+		}
+	}
+	namespace, err := sb.Namespace()
+	if err != nil {
+		return in, err
+	}
+	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: *o.install.record})
+	if err != nil {
+		return in, err
+	}
+	// The release is what migrate adopts into: claims hold staging, its wiring
+	// record takes the adopted connections.
+	client, err := release.NewHelm(kc, namespace, release.ReleaseName)
+	if err != nil {
+		return in, err
+	}
+	_, deployed, err := client.Deployed(ctx)
+	if err != nil {
+		return in, err
+	}
+	if !deployed {
+		return in, fmt.Errorf("migrate adopts into an installed seedbox: %s is not installed in %s. Run `box configure` first, with the plan's apps left off", release.ReleaseName, namespace)
+	}
+	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
+	if err != nil {
+		return in, err
+	}
+	return adoptRun{
+		sb:         sb,
+		namespace:  namespace,
+		kubeconfig: kc,
+		values:     values,
+		screen:     confirmScreenOf(opened, namespace),
+	}, nil
+}
+
+// adoptSteps is a run on a host with a box, in the order it happens: the version
+// gate, what the run decides before its release, the environment (which stages), a
+// rehearsal's locked release, apply.Run, and the lines and handover after it. The
+// steps are fields so a test can prove a refusal reaches none of the writes.
+type adoptSteps struct {
+	out say.Reporter
+	// gate refuses this run's version column, and writes nothing.
+	gate func() error
+	// prepare is the rehearsal's grant lock and the run's heading.
+	prepare func(ctx context.Context) (adoptRun, error)
+	// env is migrateEnv: the roots, the release's records and the confirm.
+	env func(ctx context.Context, in adoptRun) (apply.Env, kubernetes.Interface, error)
+	// rehearse renders a rehearsal's release locked and proves the lock; nil for a
+	// final snapshot.
+	rehearse func(ctx context.Context, in adoptRun, env apply.Env, cs kubernetes.Interface) error
+	// apply is apply.Run.
+	apply func(ctx context.Context, in adoptRun, env apply.Env) (apply.Result, error)
+	// handover is `box apply`'s own path, once the files are moved.
+	handover func(ctx context.Context, in adoptRun) error
+}
+
+// run is the whole half, in that order, and the lines that say what it did.
+func (s adoptSteps) run(ctx context.Context) error {
+	if err := s.gate(); err != nil {
+		return err
+	}
+	in, err := s.prepare(ctx)
+	if err != nil {
+		return err
+	}
+	env, cs, err := s.env(ctx, in)
+	if err != nil {
+		return err
+	}
+	if s.rehearse != nil {
+		if err := s.rehearse(ctx, in, env, cs); err != nil {
+			return err
+		}
+	}
+	res, err := s.apply(ctx, in, env)
+	for _, note := range res.Notes {
+		s.out.Line(note)
+	}
+	if err != nil {
+		return err
+	}
 	if res.Done {
-		out.Line(fmt.Sprintf("%s in %s: the plan is already applied", release.ReleaseName, namespace))
+		s.out.Line(fmt.Sprintf("%s in %s: the plan is already applied", release.ReleaseName, in.namespace))
 	} else {
-		out.Rows([]say.Row{{
+		s.out.Rows([]say.Row{{
 			Mark:  say.MarkDone,
 			Name:  "moved",
 			Facts: []string{appsWord(len(res.Moved)), "into " + env.ConfigRoot},
 		}})
 	}
-	out.Rows([]say.Row{{
+	s.out.Rows([]say.Row{{
 		Mark:    say.MarkNote,
 		Name:    "report",
-		Facts:   []string{screen.Report},
-		Command: "less " + screen.Report,
+		Facts:   []string{in.screen.Report},
+		Command: "less " + in.screen.Report,
 	}})
+	return s.handover(ctx, in)
+}
 
-	// Step 11: `box apply`'s own path, re-reading the files this run moved.
-	return migrateHandOver(ctx, o, chart, kc, out)
+// refuseDowngradeUnlessApplied stops an older app on a config a newer version wrote,
+// unless the plan is already applied and would move nothing: then the version is not
+// the run's to choose. probe answers that, and --yolo puts a `!` row per app instead
+// of the refusal.
+func refuseDowngradeUnlessApplied(out say.Reporter, versions []apply.AppVersion, allow bool, snapshot string, probe func() (bool, error)) error {
+	if allow || len(apply.Downgrades(versions)) == 0 {
+		return nil
+	}
+	applied, err := probe()
+	if err != nil {
+		return err
+	}
+	if applied {
+		return nil
+	}
+	return refuseDowngrades(out, versions, allow, snapshot)
+}
+
+// appliedOnBox is apply.Applied from the grant: the config root it names and the
+// seedbox's user. It reads one file and writes nothing.
+func appliedOnBox(planBytes []byte, sb *seedbox.Seedbox, values map[string]any) (bool, error) {
+	vols, err := sb.Storage()
+	if err != nil {
+		return false, err
+	}
+	var config string
+	for _, v := range vols {
+		if v.Kind == volumeConfig {
+			config = v.Path
+		}
+	}
+	puid, err := number(values, "global", "puid")
+	if err != nil {
+		return false, err
+	}
+	return apply.Applied(planBytes, apply.Env{ConfigRoot: config, PUID: puid})
 }
 
 // loadPlan parses the plan the snapshot carries.
@@ -551,14 +673,11 @@ func confirmScreenOf(opened *bundle.Opened, target string) confirmScreen {
 // migrateConfirm shows the summary and asks the run's one question with apply's
 // confirmer. A fresh host's question covers the platform it will install, so a
 // person reads that from the screen. The report is written before the question,
-// so a no still has what was shown.
+// so a no still has what was shown. The version column is refused before this: by
+// beforeInstall on a host with no box, and by the run's own gate on one with.
 func migrateConfirm(out say.Reporter, ask asker, namespace string, opts askOptions, plat *platform.Plan, lead string, screen confirmScreen) func(apply.Summary) (bool, error) {
 	target := confirmTarget(namespace)
 	return func(s apply.Summary) (bool, error) {
-		// The version column's refusal, only when there is something to move.
-		if err := refuseDowngrades(out, s.Versions(), opts.AllowDowngrades, screen.Snapshot); err != nil {
-			return false, err
-		}
 		if err := showSummary(out, s, opts.Details, plat, lead, screen); err != nil {
 			return false, err
 		}
