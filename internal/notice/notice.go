@@ -24,12 +24,16 @@ import (
 
 // The events a notice reports; receivers' rules are written against these
 // words, so they are stable.
+// EventGuard is the host guard being turned on, or a run that could not turn it
+// on. The event is one word either way: the sentence says which, and Error
+// carries why.
 const (
 	EventUpdated    = "updated"
 	EventRolledBack = "rolled-back"
 	EventStopped    = "stopped"
 	EventUnhealthy  = "unhealthy"
 	EventHealthy    = "healthy"
+	EventGuard      = "host-guard"
 )
 
 // DefaultTimeout bounds one post: the update is the work, the notice is the
@@ -111,6 +115,23 @@ func Stopped(o Options, name, from, to, gate, reason, on string) Notice {
 		line += "; the box is on " + on
 	} else {
 		line += "; the release's state could not be read"
+	}
+	n.finish(line)
+	return n
+}
+
+// Guard is the host guard's state after an update: turned on, with the way back,
+// or the reason it is not. A failed guard is the update's one warning, so the
+// sentence says the update carried on.
+func Guard(o Options, on bool, reason string) Notice {
+	n := Notice{Event: EventGuard, Box: o.Box, Seedbox: o.Seedbox, Error: reason}
+	line := subject(o)
+	if on {
+		n.Error = ""
+		n.Command = "sudo box bootstrap"
+		line += "host guard on: this update turned it on, so no host process reaches an app without the login; set guard.host to off in box.yaml and run `sudo box bootstrap` to turn it off"
+	} else {
+		line += "host guard not on: " + reason + "; the update carried on, and the next run tries again"
 	}
 	n.finish(line)
 	return n
