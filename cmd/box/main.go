@@ -31,6 +31,7 @@ import (
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/selfupdate"
+	"github.com/swizzin/s5n/internal/settingsdirs"
 	"github.com/swizzin/s5n/internal/setup"
 	"github.com/swizzin/s5n/internal/tui"
 )
@@ -660,6 +661,7 @@ func (o *applyFlags) options() release.Options {
 		GrantPath:    *o.grantPath,
 		ValuesPath:   *o.valuesPath,
 		PathsInNode:  o.pathsInNode,
+		Dirs:         settingsdirs.LinuxHost{},
 	}
 }
 
@@ -981,6 +983,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				GrantPath:     req.GrantPath,
 				ValuesPath:    req.ValuesPath,
 				PathsInNode:   req.PathsInNode,
+				Dirs:          settingsdirs.LinuxHost{},
 				AfterConfirm:  afterConfirm(req),
 				TransientKeys: req.TransientKeys,
 				BoxValues:     boxValues(kc),

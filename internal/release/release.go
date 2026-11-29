@@ -15,6 +15,7 @@ import (
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/settingsdirs"
 	"github.com/swizzin/s5n/internal/snapshot"
 	"github.com/swizzin/s5n/internal/wait"
 )
@@ -319,6 +320,10 @@ type Options struct {
 	// PathsInNode skips the host stat for the kind e2e, whose paths are inside
 	// the node; on a real host the check catches a missing directory.
 	PathsInNode bool
+	// Dirs is the host apply's directory step works on (dirs.go), which cmd/box
+	// supplies. Nil is a caller whose paths are inside a node, which only
+	// --paths-in-node allows.
+	Dirs settingsdirs.Host
 	// AfterConfirm asks for answers that outlive no file -- the Plex claim token,
 	// which expires in minutes -- and merges them by dotted path. Never written.
 	AfterConfirm func(ctx context.Context) (map[string]any, error)
@@ -457,8 +462,8 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	// A missing host path is refused before the chart is read: box does not
-	// create directories, and a release over an empty volume is worse.
+	// A missing host root is refused before the chart is read: apply makes the
+	// instance directories under it, never the root an unmounted disk left empty.
 	vols, err := sb.Storage()
 	if err != nil {
 		return res, err
@@ -526,6 +531,14 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 				return res, err
 			}
 		}
+	}
+
+	// Read the settings directories with the diff: a missing one is a write this
+	// run shows before its question, and a link where one belongs is refused
+	// before any cluster client opens.
+	dirs, err := planConfigDirs(opts, values, vols)
+	if err != nil {
+		return res, err
 	}
 
 	// Read the namespace before the release: a claim needs it, and on a fresh
@@ -653,7 +666,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && len(dirs.make) == 0 {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Name: ReleaseName, Facts: []string{"nothing to change", namespace}}})
 		return res, nil
 	}
@@ -720,6 +733,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 		r.List("snapshots", lines)
 	}
+	if len(dirs.make) > 0 {
+		lines := make([]string, 0, len(dirs.make))
+		for _, p := range dirs.make {
+			lines = append(lines, fmt.Sprintf("create %s, owned %d:%d", p, dirs.uid, dirs.gid))
+		}
+		r.List("config directories", lines)
+	}
 
 	ok, err := a.Confirm.Ask(fmt.Sprintf("apply %s in %s?", ReleaseName, namespace), false)
 	if err != nil {
@@ -740,6 +760,14 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			return res, err
 		}
 	}
+
+	// The settings directories go here, after the question and before any cluster
+	// write: a host that refuses one has nothing installed on it yet.
+	made, err := dirs.ensure()
+	if err != nil {
+		return res, err
+	}
+	r.Created(made)
 
 	// The cluster's policy enforcement is proved before this run writes anything,
 	// so a cluster that ignores policy is refused with the run unchanged. A fresh

@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+
+	"github.com/swizzin/s5n/internal/settingsdirs"
 )
 
 // summaryEntries bounds the "what is already there" summary: one bounded directory
@@ -282,73 +284,27 @@ func under(path, point string) bool {
 	return strings.HasPrefix(path, strings.TrimSuffix(point, "/")+"/")
 }
 
-// makeDirs creates the directories init owns with the box's owner: the path roots and one
-// per app instance under the config path, which the chart mounts as `subPath`. A kubelet
-// creating a missing one makes it root-owned: an app that cannot save its settings.
-//
-// Every run re-owns them, as root, in a config path the box's owner can write. So each
-// one must be a directory of its own, never a link: a settings directory replaced by a
-// link to /etc would otherwise hand /etc to that owner. MkdirAll accepts a link to a
-// directory, so the check is an Lstat after it, and the chown is an Lchown: a link
-// swapped in after the check is owned itself, not followed. A link here never worked
-// anyway -- the kubelet refuses a subPath that resolves outside its volume.
+// makeDirs is Make on init's host.
 func (d *Decision) makeDirs(paths []string, uid, gid int) ([]string, error) {
-	seen := map[string]bool{}
-	var created []string
-	for _, p := range paths {
-		if p == "" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		if err := d.Host.MkdirAll(p, 0o775); err != nil {
-			return created, fmt.Errorf("create %s: %w", p, err)
-		}
-		info, err := d.Host.Lstat(p)
-		if err != nil {
-			return created, fmt.Errorf("check %s: %w", p, err)
-		}
-		if info.Symlink {
-			return created, fmt.Errorf("%s is a symlink: configure gives this directory to %d:%d and does not follow a link to do it; replace the link with a plain directory (move what it points to there) and run configure again", p, uid, gid)
-		}
-		if !info.IsDir {
-			return created, fmt.Errorf("%s exists and is not a directory: configure keeps an app's settings there; move it aside and run configure again", p)
-		}
-		if err := d.Host.Lchown(p, uid, gid); err != nil {
-			return created, fmt.Errorf("give %s to %d:%d: %w", p, uid, gid, err)
-		}
-		created = append(created, p)
-	}
-	return created, nil
+	return settingsdirs.Make(pathDirs{d.Host}, paths, uid, gid)
 }
 
-// SettingsDirs is the per-instance list under the config path, named as the chart names
-// the workload. The instances come from the grant's values, so this agrees with the chart
-// without box knowing which apps are Arrs; init creates them and update copies them.
+// pathDirs is init's host as the settings directory rules need it.
+type pathDirs struct{ h PathHost }
+
+func (p pathDirs) Lstat(path string) (settingsdirs.Stat, error) {
+	info, err := p.h.Lstat(path)
+	return settingsdirs.Stat{IsDir: info.IsDir, Symlink: info.Symlink}, err
+}
+
+func (p pathDirs) MkdirAll(path string, mode fs.FileMode) error { return p.h.MkdirAll(path, mode) }
+
+func (p pathDirs) Lchown(path string, uid, gid int) error { return p.h.Lchown(path, uid, gid) }
+
+// SettingsDirs is settingsdirs.SettingsDirs: one directory per instance under the
+// config path, named as the chart names the workload.
 func SettingsDirs(configPath string, apps []string, values map[string]any) []string {
-	var out []string
-	for _, name := range apps {
-		entry, _ := lookupPath(values, "apps."+name)
-		cfg, _ := entry.(map[string]any)
-		instances, hasInstances := cfg["instances"].([]any)
-		if !hasInstances {
-			out = append(out, filepath.Join(configPath, name))
-			continue
-		}
-		for _, raw := range instances {
-			inst, _ := raw.(map[string]any)
-			enabled, _ := inst["enabled"].(bool)
-			if !enabled {
-				continue
-			}
-			suffix, _ := inst["suffix"].(string)
-			dir := name
-			if suffix != "" {
-				dir = name + "-" + suffix
-			}
-			out = append(out, filepath.Join(configPath, dir))
-		}
-	}
-	return out
+	return settingsdirs.SettingsDirs(configPath, apps, values)
 }
 
 // humanBytes renders a size the way the report says it: 24.0 TiB, 512 GiB.
