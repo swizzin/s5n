@@ -2084,6 +2084,10 @@ one entry per app:
 - whether it takes multiple instances;
 - how a person gets into it: behind the box's one login (`login: portal`, the default),
   or signed in by the app itself (`login: own`), which exempts it from the login;
+- what it needs to run (`requires`): a list of sets, one app of each having to be
+  enabled. Tautulli cannot be chosen without Plex, and Maintainerr is on a box with
+  Plex or Jellyfin. `configure`, `apply` and the chart all read it, and all three
+  refuse a selection that leaves one unmet;
 - its setup questions: prompt, type, default, and the values key each answer goes to.
 
 box reads the manifest from the chart release it's installing and builds its dialogs
