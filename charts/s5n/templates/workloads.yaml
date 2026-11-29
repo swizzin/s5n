@@ -906,6 +906,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+              {{- /* HostToContainer: a disk mounted under the data path after the pod started (a fast
+                     disk for incomplete downloads) must reach the running app, not leave it writing
+                     to the directory underneath. Only Bidirectional needs a privileged container. */}}
+              mountPropagation: HostToContainer
             - name: config
               {{- if eq $inst.app "seerr" }}
               {{- /* Seerr keeps its database, settings and rotated logs in CONFIG_DIRECTORY, which its
