@@ -91,6 +91,11 @@ jobs:
       - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # A requirement nobody chose: `-diff` prints what tidy would change and
+      # exits non-zero, writing nothing. Renovate edits go.mod without the
+      # imports a new module path needs, so this is where such a pull request fails.
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
