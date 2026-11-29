@@ -1686,11 +1686,13 @@ if docker exec "$NODE" mount -t tmpfs -o size=1m tmpfs "$MP" 2>"$WORK/late-mount
   # The release's uid:gid, as a disk mounted for the apps would be owned.
   docker exec "$NODE" chown 1000:1000 "$MP" || fail=1
   docker exec "$NODE" sh -c 'echo mounted-later >"$1/from-node"' _ "$MP" || fail=1
-  seen=$($K -n "$NS" exec qbittorrent-0 -- cat /data/downloads/late-mount/from-node 2>&1 || true)
+  # -c names the container: without it kubectl prints its "Defaulted container" notice
+  # into the captured value. The last line is the marker, or the read's own error.
+  seen=$($K -n "$NS" exec -c qbittorrent qbittorrent-0 -- cat /data/downloads/late-mount/from-node 2>&1 | tail -1 || true)
   echo "  the app reads ${MP}/from-node as '${seen}'"
   [ "$seen" = mounted-later ] ||
     { echo "the app does not see the filesystem mounted at ${MP} after its pod started"; fail=1; }
-  $K -n "$NS" exec qbittorrent-0 -- sh -c 'echo from-pod >/data/downloads/late-mount/from-pod' || fail=1
+  $K -n "$NS" exec -c qbittorrent qbittorrent-0 -- sh -c 'echo from-pod >/data/downloads/late-mount/from-pod' || fail=1
   landed=$(docker exec "$NODE" sh -c 'cat "$1/from-pod"' _ "$MP" 2>/dev/null || true)
   echo "  the mount holds what the app wrote: '${landed}'"
   [ "$landed" = from-pod ] ||
