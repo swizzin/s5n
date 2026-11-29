@@ -327,8 +327,9 @@ type Options struct {
 	TransientKeys []string
 	// BoxValues overlays cluster-derived values after both files and before the
 	// diff, recomputed every run so a re-run stays empty. The chart is the one
-	// being applied: a release before a key existed cannot take it.
-	BoxValues func(ctx context.Context, chart Chart) (map[string]any, error)
+	// being applied: a release before a key existed cannot take it. warn prints
+	// one line before the plan.
+	BoxValues func(ctx context.Context, chart Chart, warn func(string)) (map[string]any, error)
 	// Holds overlays the values keeping a rolled-back app on its image, checked
 	// against the schema; the seedbox is passed so no file is loaded twice. nil
 	// keeps no holds.
@@ -482,7 +483,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	// Cluster-derived values go last, like claim names: no file may set or
 	// shadow them, and recomputing them keeps a re-run empty.
 	if opts.BoxValues != nil {
-		box, err := opts.BoxValues(ctx, chart)
+		box, err := opts.BoxValues(ctx, chart, r.Warn)
 		if err != nil {
 			return res, err
 		}

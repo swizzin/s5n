@@ -517,22 +517,23 @@ func dropBoxConf(path string, wrote bool) {
 // address to the Service holding it, so the namespace is a fact, never a guess
 // at envoy-gateway-system. authBypass is the pod network minus this host's own
 // source, read only for a release that declares the key.
-func boxValues(kubeconfig string) func(context.Context, release.Chart) (map[string]any, error) {
-	return func(ctx context.Context, chart release.Chart) (map[string]any, error) {
+func boxValues(kubeconfig string) func(context.Context, release.Chart, func(string)) (map[string]any, error) {
+	return func(ctx context.Context, chart release.Chart, warn func(string)) (map[string]any, error) {
 		peers, err := platform.GatewayFrom(ctx, kubeconfig)
 		if err != nil {
 			return nil, fmt.Errorf("networkPolicy.gatewayFrom: %w", err)
 		}
 		return derivedValues(chart.Schema, peers, func() ([]string, error) {
 			return platform.QbtBypass(ctx, kubeconfig)
-		})
+		}, warn)
 	}
 }
 
 // derivedValues builds the overlay box adds after both files: the peers are the
 // Gateway's, and the login-skip list is read only where the release declares it,
-// because box applies releases from before that key.
-func derivedValues(schema []byte, peers []any, authBypass func() ([]string, error)) (map[string]any, error) {
+// because box applies releases from before that key. A cluster whose Nodes name no
+// pod network keeps the chart's default, every private range, and warn says so.
+func derivedValues(schema []byte, peers []any, authBypass func() ([]string, error), warn func(string)) (map[string]any, error) {
 	values := map[string]any{"networkPolicy": map[string]any{"gatewayFrom": peers}}
 	declared, err := seedbox.Declares(schema, "apps", "qbittorrent", "authBypass")
 	if err != nil {
@@ -546,6 +547,7 @@ func derivedValues(schema []byte, peers []any, authBypass func() ([]string, erro
 		return nil, fmt.Errorf("apps.qbittorrent.authBypass: %w", err)
 	}
 	if len(list) == 0 {
+		warn("qBittorrent skips its login for every private address, this host's included: the cluster's Nodes name no pod network, so box cannot narrow it")
 		return values, nil
 	}
 	out := make([]any, len(list))
