@@ -28,6 +28,9 @@ const qbitClientName = "qBittorrent"
 // qBittorrent's: two clients of different protocols.
 const sabClientName = "SABnzbd"
 
+// maintainerrPlexStep is the receipt row for Maintainerr's Plex connection.
+const maintainerrPlexStep = "maintainerr/plex"
+
 // Writes counts the application objects the run changed. Directories are reported
 // per step instead, because a directory is not an owned object. The e2e asserts a
 // second run reports zero created and zero updated.
@@ -846,15 +849,15 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		if plexIdentity == nil && c.Jellyfin != nil {
 			// A Jellyfin box's server is set up in Maintainerr's own UI, so there is
 			// no token to write and nothing to wait for.
-			res.Steps = append(res.Steps, Step{Name: "maintainerr/plex", Result: stepSkipped,
+			res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepSkipped,
 				Detail: "this box runs jellyfin and no plex: set its server up in Maintainerr's own UI"})
-			r.stepLog("maintainerr/plex", stepSkipped+" (jellyfin)")
+			r.stepLog(maintainerrPlexStep, stepSkipped+" (jellyfin)")
 		} else if plexIdentity == nil {
-			res.Steps = append(res.Steps, Step{Name: "maintainerr/plex", Result: stepPending, Detail: "plex is not deployed in this release"})
+			res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepPending, Detail: "plex is not deployed in this release"})
 		} else {
 			plexToken, haveToken, err := ReadOptionalSecret(c.Maintainerr.PlexTokenFile)
 			if err != nil {
-				return r.ensure(res, "maintainerr/plex", apps.Unchanged, err)
+				return r.ensure(res, maintainerrPlexStep, apps.Unchanged, err)
 			}
 			// Same rule as Tautulli's: prove the token against Plex first, and an
 			// unclaimed server refuses every token, so that state is pending.
@@ -865,7 +868,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			} else if err := plex.VerifyToken(ctx, plexToken); err != nil {
 				detail, ok := plexTokenPending(plexIdentity, err)
 				if !ok {
-					return r.ensure(res, "maintainerr/plex", apps.Unchanged, err)
+					return r.ensure(res, maintainerrPlexStep, apps.Unchanged, err)
 				}
 				pendingReason, pendingShort = detail, "plex is not claimed"
 			}
@@ -878,12 +881,12 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			}
 			r.okStep(res, "maintainerr/ready", c.Maintainerr.URL+c.Maintainerr.URLBase)
 			if pendingReason != "" {
-				res.Steps = append(res.Steps, Step{Name: "maintainerr/plex", Result: stepPending, Detail: pendingReason})
-				r.stepLog("maintainerr/plex", "pending ("+pendingShort+")")
+				res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepPending, Detail: pendingReason})
+				r.stepLog(maintainerrPlexStep, "pending ("+pendingShort+")")
 			} else {
 				plexHost, plexPort, err := hostPort(c.Plex.URL)
 				if err != nil {
-					return r.ensure(res, "maintainerr/plex", apps.Unchanged, err)
+					return r.ensure(res, maintainerrPlexStep, apps.Unchanged, err)
 				}
 				// Maintainerr masks the token, so the fingerprint of the one last
 				// written and proven makes a rotation visible (owned.json).
@@ -893,7 +896,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 					Token:            plexToken,
 					KnownFingerprint: owned.MaintainerrPlexTokenFingerprint(),
 				})
-				if err := r.ensure(res, "maintainerr/plex", change, err); err != nil {
+				if err := r.ensure(res, maintainerrPlexStep, change, err); err != nil {
 					return err
 				}
 				// Only after the write and its proof succeeded, or a rotation would be
