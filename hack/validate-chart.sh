@@ -378,6 +378,34 @@ echo "== a host name twice, the box's own name, another domain, two labels: each
 
 echo "== seerr with no media server: refused, naming what to switch on"
 
+# catalog.yaml's `requires` is refused at render too: configure and apply read the same
+# file, so a release they would refuse is one no helm install creates. The message names
+# both apps, and a box the requirement allows renders.
+requires_refused() { # requires_refused <values file> <expected message> [helm args...]
+  local values=$1 want=$2 err
+  shift 2
+  err=$(mktemp)
+  if helm template t charts/s5n -n seedbox -f "$values" \
+       --set gateway.host=box.example.com "$@" >/dev/null 2>"$err"; then
+    echo "a release with an app's requirement off rendered: $want"
+    rm -f "$err"; return 1
+  fi
+  grep -qF "$want" "$err" ||
+    { echo "a requirement off failed without saying why ($want):"; cat "$err"; rm -f "$err"; return 1; }
+  rm -f "$err"
+}
+requires_refused charts/s5n/ci/default-values.yaml \
+  'apps.tautulli.enabled: tautulli needs plex, and this release does not run it; switch plex on, or switch tautulli off' \
+  --set apps.plex.enabled=false --set apps.seerr.enabled=false || exit 1
+requires_refused charts/s5n/ci/default-values.yaml \
+  'apps.maintainerr.enabled: maintainerr needs one of plex or jellyfin, and this release runs neither; switch one on, or switch maintainerr off' \
+  --set apps.plex.enabled=false --set apps.tautulli.enabled=false --set apps.seerr.enabled=false \
+  --set apps.maintainerr.enabled=true || exit 1
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/jellyfin-values.yaml \
+  --set apps.maintainerr.enabled=true >/dev/null ||
+  { echo "a Jellyfin box with Maintainerr did not render: one media server satisfies it"; exit 1; }
+echo "== an app whose requirement is off: refused, naming both apps; Jellyfin satisfies Maintainerr"
+
 # FileBrowser Quantum's configuration is one config.yaml the chart owns: the route's prefix,
 # the login's provider, the data contract as its one source read-write, the database on the
 # config claim, the cache on the emptyDir. The app cannot read a secret from a file, so the

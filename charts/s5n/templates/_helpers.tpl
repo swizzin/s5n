@@ -150,6 +150,32 @@ s5n
     {{- end -}}
   {{- end -}}
 {{- end -}}
+{{- /* An app's `requires` (catalog.yaml) is what has to run for it to work: each entry is a
+       set of apps, one of which must be enabled. configure and apply refuse the same
+       selection from the same file, so a release they would refuse does not render either. */ -}}
+{{- $catalog := (.Files.Get "catalog.yaml" | fromYaml).apps | default dict -}}
+{{- $on := dict -}}
+{{- range $inst := $out -}}
+{{- $_ := set $on $inst.app true -}}
+{{- end -}}
+{{- range $inst := $out -}}
+{{- $entry := get $catalog $inst.app | default dict -}}
+{{- range $group := ($entry.requires | default list) -}}
+{{- $met := false -}}
+{{- range $need := $group -}}
+{{- if hasKey $on $need }}{{ $met = true }}{{ end -}}
+{{- end -}}
+{{- if not $met -}}
+{{- $names := join " or " $group -}}
+{{- if eq (len $group) 1 -}}
+{{- fail (printf "apps.%s.enabled: %s needs %s, and this release does not run it; switch %s on, or switch %s off" $inst.app $inst.app $names $names $inst.app) -}}
+{{- else -}}
+{{- $none := ternary "neither" "none of them" (eq (len $group) 2) -}}
+{{- fail (printf "apps.%s.enabled: %s needs one of %s, and this release runs %s; switch one on, or switch %s off" $inst.app $inst.app $names $none $inst.app) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- toJson $out -}}
 {{- end -}}
 
