@@ -654,6 +654,10 @@ page_args() {
 # scenario names no namespace, so box derives it from the login.
 box_bootstrap_args() { # box_bootstrap_args [extra...]
   local ns_args=()
+  # The plan-only switch is this tree's; a published box (the upgrade scenario's
+  # first install) does not know it, and an unknown flag is a usage error.
+  local guard_args=()
+  if [ "$BOX_BIN" = "$WORK/box" ]; then guard_args=(--host-guard-plan-only); fi
   [ "$SCENARIO" = fresh ] || ns_args=(--namespace "$NS")
   # A scenario installing a published release names it; the rest take the default path.
   local version_args=()
@@ -667,7 +671,7 @@ box_bootstrap_args() { # box_bootstrap_args [extra...]
     --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID"
     --login "$LOGIN" --password-file "$WORK/authelia-password"
     --paths-in-node --record "$WORK/cluster.yaml"
-    --host-guard-plan-only
+    ${guard_args[@]+"${guard_args[@]}"}
     --kubeconfig "$WORK/kubeconfig" "$@")
 }
 
@@ -692,8 +696,10 @@ configure() { # configure <output file> [extra dev flags]
   # release to the package pushed above, which the apply handed over to installs.
   local ns_args=()
   [ "$SCENARIO" = fresh ] || ns_args=(--namespace "$NS")
+  local guard_args=()
+  if [ "$BOX_BIN" = "$WORK/box" ]; then guard_args=(--host-guard-plan-only); fi
   page_args
-  "$BOX_BIN" configure --yes --host-guard-plan-only --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} --chart-version "$INSTALL_VERSION" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} ${CA_ARGS[@]+"${CA_ARGS[@]}"} \
+  "$BOX_BIN" configure --yes ${guard_args[@]+"${guard_args[@]}"} --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} --chart-version "$INSTALL_VERSION" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} ${CA_ARGS[@]+"${CA_ARGS[@]}"} \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
     ${ns_args[@]+"${ns_args[@]}"} --domain "$DOMAIN" \
     --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" \
