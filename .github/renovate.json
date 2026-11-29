@@ -129,6 +129,17 @@
       "matchManagers": ["gomod", "github-actions"],
       "matchUpdateTypes": ["patch", "minor", "digest"],
       "automerge": true
+    },
+    {
+      "description": "A Go module pull request carries the tree its new version needs: gomodTidy runs go mod tidy over the branch before Renovate commits, so the go job's tidiness check passes the pull request instead of failing it over a go.sum Renovate never opened. The gomod manager is the only one that reads it.",
+      "matchManagers": ["gomod"],
+      "postUpdateOptions": ["gomodTidy"]
+    },
+    {
+      "description": "A Go major is a new module path -- v2 and up put it in the path -- so the bump is code to write, every import rewritten, and never a pull request: Renovate would edit go.mod's requirement and leave the imports naming the old path, and the branch would not build. The develop automerge rule already excludes majors, but a closed pull request reopens on the next run, so the update is switched off instead. This rule is last, so nothing above it -- the develop automerge exception in particular -- can switch it back on.",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     }
   ]
 }
