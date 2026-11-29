@@ -298,6 +298,41 @@ var (
 		docs: "/guides/updates/#a-way-back",
 	}
 
+	pinHelp = helpPage{
+		summary: "Pin an app to a version, tag or digest in your values file, then apply.",
+		usage:   []string{"box pin <app> <ref> [flags]"},
+		args: []helpRow{
+			{"<app>", "the app, by its catalog name, e.g. qbittorrent or sonarr-4k"},
+			{"<ref>", "a version (5.3), a tag (5.3-lt2.1), a digest (sha256:...) or tag@digest; a version or tag follows its tag's rebuilds, a digest is frozen"},
+		},
+		groups: []helpGroup{
+			{"Options", []string{"yes", "plain"}},
+			{"Advanced", []string{"values", "grant", "record", "kubeconfig", "chart-repo"}},
+		},
+		hidden: []string{"chart-version"},
+		examples: []helpRow{
+			{"box pin qbittorrent 5.3", "stay on qBittorrent 5.3, taking its patch releases and rebuilds"},
+			{"box pin qbittorrent 5.3.1", "stay on qBittorrent 5.3.1, taking its rebuilds"},
+			{"box pin radarr sha256:<digest>", "freeze Radarr at one image"},
+		},
+		docs: "/guides/updates/#pin-an-app",
+	}
+
+	unpinHelp = helpPage{
+		summary: "Remove an app's pin from your values file, then apply. The app follows the release again.",
+		usage:   []string{"box unpin <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, by its catalog name, e.g. qbittorrent or sonarr-4k"}},
+		groups: []helpGroup{
+			{"Options", []string{"yes", "plain"}},
+			{"Advanced", []string{"values", "grant", "record", "kubeconfig", "chart-repo"}},
+		},
+		hidden: []string{"chart-version"},
+		examples: []helpRow{
+			{"box unpin qbittorrent", "move qBittorrent back to the release's image"},
+		},
+		docs: "/guides/updates/#pin-an-app",
+	}
+
 	migrateDiscoverHelp = helpPage{
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
@@ -360,6 +395,8 @@ Day to day:
   update      move box and the seedbox to the newest release
   status      print the release, the last update and the next check
   rollback    put an app back on the image it ran before the last update
+  pin         pin an app to a version, tag or digest
+  unpin       let a pinned app follow the release again
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

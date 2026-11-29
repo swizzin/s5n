@@ -1,0 +1,42 @@
+Pin an app to a version, tag or digest in your values file, then apply.
+
+Usage:
+  box pin <app> <ref> [flags]
+
+Arguments:
+  <app>
+        the app, by its catalog name, e.g. qbittorrent or sonarr-4k
+  <ref>
+        a version (5.3), a tag (5.3-lt2.1), a digest (sha256:...) or tag@digest;
+        a version or tag follows its tag's rebuilds, a digest is frozen
+
+Options:
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts instead of forms (for a screen reader or a
+        flaky terminal)
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # stay on qBittorrent 5.3, taking its patch releases and rebuilds
+  box pin qbittorrent 5.3
+
+  # stay on qBittorrent 5.3.1, taking its rebuilds
+  box pin qbittorrent 5.3.1
+
+  # freeze Radarr at one image
+  box pin radarr sha256:<digest>
+
+Docs: https://s5n.swizzin.ltd/guides/updates/#pin-an-app

@@ -271,12 +271,8 @@ type pinFlags struct {
 func addPinFlags(fs *flag.FlagSet) *pinFlags {
 	o := &pinFlags{
 		applyFlags: addApplyFlags(fs),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts, even on a terminal (for a flaky terminal or a screen reader)"),
-		record:     fs.String("record", bootstrap.RecordPath, "bootstrap's cluster record"),
-	}
-	// The pin applies the release that is installed; naming another is update's.
-	if f := fs.Lookup("chart-version"); f != nil {
-		f.Usage = "not used: a pin applies the release that is installed"
+		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
 	}
 	return o
 }
@@ -322,6 +318,7 @@ func runPin(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("pin", flag.ExitOnError)
+	usageFor(fs, pinHelp)
 	o := addPinFlags(fs)
 	positional, err := pinArgs(fs, pinCommand, args, true)
 	if err != nil {
@@ -340,6 +337,7 @@ func runUnpin(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet("unpin", flag.ExitOnError)
+	usageFor(fs, unpinHelp)
 	o := addPinFlags(fs)
 	positional, err := pinArgs(fs, unpinCommand, args, false)
 	if err != nil {

@@ -12,6 +12,8 @@ Day to day:
   update      move box and the seedbox to the newest release
   status      print the release, the last update and the next check
   rollback    put an app back on the image it ran before the last update
+  pin         pin an app to a version, tag or digest
+  unpin       let a pinned app follow the release again
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n
