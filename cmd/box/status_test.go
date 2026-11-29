@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -10,110 +11,445 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/release"
+	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/snapshot"
 	"github.com/swizzin/s5n/internal/update"
+	"github.com/swizzin/s5n/internal/wiring"
 )
 
-// statusTest is one line's facts: a box that is current, on the timer, holding
-// nothing. Each case changes one thing, so what a segment is for is visible.
+// statusTest is the docs/box.md screen's facts: a box on 0.7.0, the timer on, the
+// guard on, every app ready but radarr, a wiring run with nothing to do, and one
+// pinned app. Each case changes one thing, so what a segment is for is visible.
 func statusTest() statusFacts {
-	last := time.Date(2026, 11, 15, 3, 12, 0, 0, time.Local)
+	last := time.Date(2026, 11, 30, 3, 12, 0, 0, time.Local)
+	readyAt := time.Date(2026, 11, 18, 3, 12, 0, 0, time.Local)
+	now := last.Add(48 * time.Minute)
+	restartedAt := now.Add(-4 * time.Minute)
 	return statusFacts{
-		Name:           "s5n",
-		Installed:      "0.5.1",
-		Timer:          true,
-		TimerInstalled: true,
-		Interval:       time.Hour,
-		Now:            last.Add(5 * time.Minute),
-		State: update.State{
-			LastCheck: last,
-			LastStep: &update.StepRecord{
-				From: "0.5.0", To: "0.5.1", At: last, Outcome: update.OutcomeOK,
-			},
+		Name:      "s5n",
+		Domain:    "tv.example.com",
+		Namespace: "s5n",
+		Installed: "0.7.0",
+		Timer:     true, TimerInstalled: true, Interval: time.Hour,
+		Now: last.Add(48 * time.Minute),
+		State: update.State{LastCheck: last.Add(2 * time.Minute), LastStep: &update.StepRecord{
+			From: "0.6.7", To: "0.7.0", At: last, Outcome: update.OutcomeOK,
+		}},
+		Guard: true, GuardSet: true,
+		GuardNetworks: []string{"10.244.0.0/16", "10.96.0.0/12"},
+		Apps: []update.Instance{
+			{App: "qbittorrent", Name: "qbittorrent", Ready: true, Since: readyAt},
+			{App: "radarr", Name: "radarr", Reason: "CrashLoopBackOff", Restarts: 3, LastRestart: restartedAt},
+			{App: "sonarr", Name: "sonarr", Ready: true, Since: readyAt},
+		},
+		Wiring: wiring.Result{Status: "ok", FinishedAt: last.Add(2 * time.Minute)},
+		Storage: []statusStorage{
+			{Kind: "data", Path: "/srv/s5n/data", Used: 20014478984970, Total: 26388279066624,
+				Free: 6373799081654},
+			{Kind: "config", Path: "/srv/s5n/config", Used: 1000, Total: 2000, Free: 41 * 1024 * 1024 * 1024},
 		},
 	}
 }
 
-func TestStatusLine(t *testing.T) {
+// statusScreenText is the screen a test reads back.
+func statusScreenText(f statusFacts) string {
+	var buf bytes.Buffer
+	statusScreen(f, &say.Plain{W: &buf})
+	return buf.String()
+}
+
+func TestStatusHeader(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		edit  func(*statusFacts)
-		want  string
-		notes string
+		name string
+		edit func(*statusFacts)
+		want string
 	}{
 		{
-			name: "a current box whose next check is due",
-			edit: func(f *statusFacts) { f.Now = f.State.LastCheck.Add(90 * time.Minute) },
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check within 15m",
+			name: "a box that is serving",
+			want: "box · tv.example.com · s5n 0.7.0",
 		},
 		{
-			name: "the example from docs/box.md",
-			edit: func(f *statusFacts) {},
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
-		},
-		{
-			name: "a box that has never stepped",
-			edit: func(f *statusFacts) { f.State.LastStep = nil },
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update none · next check ~04:12",
-		},
-		{
-			name: "a step that failed",
-			edit: func(f *statusFacts) {
-				f.State.LastStep.Outcome = update.OutcomeFailed
-				f.State.LastStep.Gate = "health"
-			},
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 failed (health) · next check ~04:12",
-		},
-		{
-			name: "a step that rolled an app back and passed",
-			edit: func(f *statusFacts) { f.State.LastStep.RolledBack = []string{"radarr"} },
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok, radarr rolled back · next check ~04:12",
+			name: "a grant with no domain",
+			edit: func(f *statusFacts) { f.Domain = "" },
+			want: "box · s5n 0.7.0",
 		},
 		{
 			name: "the cluster cannot be read",
 			edit: func(f *statusFacts) { f.Unreachable = true },
-			want: "s5n ? (cluster not reachable) · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
+			want: "box · tv.example.com · s5n ? (cluster not reachable)",
 		},
 		{
 			name: "no release is deployed",
 			edit: func(f *statusFacts) { f.Installed = "" },
-			want: "s5n ? (no release is deployed) · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12",
+			want: "box · tv.example.com · s5n ? (no release is deployed)",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := statusTest()
+			if c.edit != nil {
+				c.edit(&f)
+			}
+			if got := statusHeader(f); got != c.want {
+				t.Fatalf("statusHeader = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestStatusSummary: the problem count opens the line, then the guard, the last
+// update, the next check and what is held, three spaces apart.
+func TestStatusSummary(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*statusFacts)
+		want string
+	}{
+		{
+			name: "one app not ready is the problem",
+			want: "  ● 1 problem   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
+		},
+		{
+			name: "a healthy box",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1] },
+			want: "  ● ok   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
+		},
+		{
+			name: "several problems",
+			edit: func(f *statusFacts) {
+				f.Wiring.Status = "failed"
+				f.Storage[0].Used = f.Storage[0].Total
+			},
+			want: "  ● 3 problems   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
+		},
+		{
+			name: "a failed step is the problem and keeps its wording",
+			edit: func(f *statusFacts) {
+				f.Apps = f.Apps[:1]
+				f.State.LastStep.Outcome = update.OutcomeFailed
+				f.State.LastStep.Gate = "health"
+			},
+			want: "  ● 1 problem   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 failed (health)   next check ~04:14",
+		},
+		{
+			name: "a step that rolled an app back and passed",
+			edit: func(f *statusFacts) {
+				f.Apps = f.Apps[:1]
+				f.State.LastStep.RolledBack = []string{"radarr"}
+			},
+			want: "  ● ok   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok, radarr rolled back   next check ~04:14",
+		},
+		{
+			name: "a box that has never stepped",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.State.LastStep = nil },
+			want: "  ● ok   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update none   next check ~04:14",
+		},
+		{
+			name: "the guard has not been asked about yet",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.GuardSet = false },
+			want: "  ● ok   guard not set (run `sudo box bootstrap` to choose)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
+		},
+		{
+			name: "the guard is off",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.Guard = false },
+			want: "  ● ok   guard off   last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
+		},
+		{
+			name: "the next check is due",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.Now = f.State.LastCheck.Add(90 * time.Minute) },
+			want: "  ● ok   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check within 15m",
 		},
 		{
 			name: "the timer is off in root's config",
-			edit: func(f *statusFacts) { f.Timer = false },
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer off",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.Timer = false },
+			want: "  ● ok   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   timer off",
 		},
 		{
 			name: "the timer's unit is not on this host",
-			edit: func(f *statusFacts) { f.TimerInstalled = false },
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · timer not installed",
+			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.TimerInstalled = false },
+			want: "  ● ok   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   timer not installed",
 		},
 		{
 			name: "everything held at once",
 			edit: func(f *statusFacts) {
 				f.HoldBox = true
-				f.State.Failed = []string{"0.5.2"}
+				f.State.Failed = []string{"0.7.1"}
 				f.Holds = []snapshot.Hold{{App: "radarr", Avoiding: snapshot.ImageRef{Repository: "ghcr.io/example/radarr", Tag: "6.3"}}}
 			},
-			want: "s5n 0.5.1 · guard not set (run `sudo box bootstrap` to choose) · last update 0.5.0 → 0.5.1 Nov 15 03:12 ok · next check ~04:12 · held: box, release 0.5.2 (failed), radarr (rolled back from 6.3)",
+			want: "  ● 1 problem   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14   " +
+				"held: box, release 0.7.1 (failed), radarr (rolled back from 6.3)",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := statusTest()
-			c.edit(&f)
-			if got := statusLine(f); got != c.want {
-				t.Fatalf("statusLine:\n got %q\nwant %q", got, c.want)
+			if c.edit != nil {
+				c.edit(&f)
+			}
+			if got := statusSummary(f); got != c.want {
+				t.Fatalf("statusSummary:\n got %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestStatusScreen is the whole screen docs/box.md prints: the header, the summary,
+// then a block each, with every app listed.
+func TestStatusScreen(t *testing.T) {
+	f := statusTest()
+	f.Pins = map[string]valuePin{"qbittorrent": {Tag: "5.3-lt2.1"}}
+	f.PinRecords = []snapshot.Pin{{App: "qbittorrent", Tag: "5.3-lt2.1",
+		Digest:   "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Resolved: time.Date(2026, 11, 27, 10, 0, 0, 0, time.Local)}}
+	want := strings.Join([]string{
+		"box · tv.example.com · s5n 0.7.0",
+		"  ● 1 problem   guard on (10.244.0.0/16, 10.96.0.0/12)   " +
+			"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
+		"",
+		"apps",
+		"· qbittorrent    ready 12d",
+		"✗ radarr         not ready: restarting (3×, last 4m ago)",
+		"                 $ kubectl -n s5n logs statefulset/radarr",
+		"· sonarr         ready 12d",
+		"✓ wiring         ok Nov 30 03:14, nothing to change",
+		"· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB free",
+		"pins",
+		"· qbittorrent    follows 5.3-lt2.1 (sha256:aaaaaaaa…, checked Nov 27)",
+		"",
+	}, "\n")
+	if got := statusScreenText(f); got != want {
+		t.Fatalf("screen:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestStatusAppsListsEveryInstance: healthy apps are on the screen, restarts on a
+// ready app are information, and a not-ready app carries the command that shows why.
+func TestStatusAppsListsEveryInstance(t *testing.T) {
+	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.Local)
+	readyAt := now.Add(-90 * time.Minute)
+	for _, c := range []struct {
+		name string
+		app  update.Instance
+		want []string
+	}{
+		{
+			name: "ready",
+			app:  update.Instance{App: "sonarr", Name: "sonarr", Ready: true, Since: readyAt},
+			want: []string{"· sonarr         ready 1h30m"},
+		},
+		{
+			name: "ready for days",
+			app:  update.Instance{App: "sonarr", Name: "sonarr", Ready: true, Since: now.Add(-12 * 24 * time.Hour)},
+			want: []string{"· sonarr         ready 12d"},
+		},
+		{
+			name: "ready after a restart is information",
+			app:  update.Instance{App: "sonarr", Name: "sonarr", Ready: true, Since: readyAt, Restarts: 2},
+			want: []string{"· sonarr         ready 1h30m, 2 restarts"},
+		},
+		{
+			name: "restarting",
+			app: update.Instance{App: "radarr", Name: "radarr-4k", Restarts: 3,
+				LastRestart: now.Add(-4 * time.Minute), Reason: "CrashLoopBackOff"},
+			want: []string{
+				"✗ radarr-4k      not ready: restarting (3×, last 4m ago)",
+				"                 $ kubectl -n s5n logs statefulset/radarr-4k",
+			},
+		},
+		{
+			name: "restarting with no exit time recorded",
+			app:  update.Instance{App: "radarr", Name: "radarr", Restarts: 1},
+			want: []string{
+				"✗ radarr         not ready: restarting (1×)",
+				"                 $ kubectl -n s5n logs statefulset/radarr",
+			},
+		},
+		{
+			name: "not running for another reason",
+			app:  update.Instance{App: "plex", Name: "plex", Reason: "ImagePullBackOff"},
+			want: []string{
+				"✗ plex           not ready: ImagePullBackOff",
+				"                 $ kubectl -n s5n logs statefulset/plex",
+			},
+		},
+		{
+			name: "no pod at all",
+			app:  update.Instance{App: "plex", Name: "plex", NoPod: true},
+			want: []string{
+				"✗ plex           not ready: no pod",
+				"                 $ kubectl -n s5n logs statefulset/plex",
+			},
+		},
+		{
+			name: "scaled to zero is nothing to do",
+			app:  update.Instance{App: "plex", Name: "plex", Ready: true, Scaled: true, NoPod: true},
+			want: []string{"· plex           scaled to zero"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := statusTest()
+			f.Now, f.Apps = now, []update.Instance{c.app}
+			got := statusScreenText(f)
+			for _, line := range c.want {
+				if !strings.Contains(got, line+"\n") {
+					t.Fatalf("the apps block does not have %q:\n%s", line, got)
+				}
+			}
+		})
+	}
+}
+
+// TestStatusEmptyBox: a box with no apps prints the heading and no problem.
+func TestStatusEmptyBox(t *testing.T) {
+	f := statusTest()
+	f.Apps = nil
+	got := statusScreenText(f)
+	if !strings.Contains(got, "\napps\n✓ wiring") {
+		t.Fatalf("an empty box has no apps block:\n%s", got)
+	}
+	if strings.Contains(got, "✗") {
+		t.Fatalf("an empty box prints a failure:\n%s", got)
+	}
+	if code := statusCode(f); code != 0 {
+		t.Fatalf("an empty box exits %d, want 0", code)
+	}
+}
+
+// TestStatusAppsBlockUnreadable: a block that cannot be read says why and the rest
+// of the screen still prints.
+func TestStatusAppsBlockUnreadable(t *testing.T) {
+	f := statusTest()
+	f.Apps, f.AppsReason = nil, "not allowed to read it"
+	got := statusScreenText(f)
+	if !strings.Contains(got, "· ? (not allowed to read it)\n") {
+		t.Fatalf("the apps block does not say why:\n%s", got)
+	}
+	if strings.Contains(got, "· sonarr") {
+		t.Fatal("the unreadable apps block printed an app anyway")
+	}
+}
+
+func TestStatusWiring(t *testing.T) {
+	at := time.Date(2026, 11, 30, 3, 14, 0, 0, time.Local)
+	for _, c := range []struct {
+		name string
+		edit func(*statusFacts)
+		want string
+	}{
+		{
+			name: "nothing to change",
+			want: "✓ wiring         ok Nov 30 03:14, nothing to change",
+		},
+		{
+			name: "writes",
+			edit: func(f *statusFacts) { f.Wiring.Writes.Created = 1; f.Wiring.Writes.Updated = 2 },
+			want: "✓ wiring         ok Nov 30 03:14, 3 writes",
+		},
+		{
+			name: "one write",
+			edit: func(f *statusFacts) { f.Wiring.Writes.Created = 1 },
+			want: "✓ wiring         ok Nov 30 03:14, 1 write",
+		},
+		{
+			name: "a failed run names the check it stopped at",
+			edit: func(f *statusFacts) {
+				f.Wiring.Status = "failed"
+				f.Wiring.Steps = []wiring.Step{{Name: "sonarr/downloadclient", Result: "failed"}}
+			},
+			want: "✗ wiring         failed Nov 30 03:14, sonarr/downloadclient",
+		},
+		{
+			name: "a failed run with no step names its error",
+			edit: func(f *statusFacts) {
+				f.Wiring.Status = "failed"
+				f.Wiring.Error = "no such app"
+			},
+			want: "✗ wiring         failed Nov 30 03:14, no such app",
+		},
+		{
+			name: "no receipt",
+			edit: func(f *statusFacts) { f.Wiring, f.WiringReason = wiring.Result{}, "no wiring receipt" },
+			want: "· wiring         ? (no wiring receipt)",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := statusTest()
+			f.Wiring.FinishedAt = at
+			if c.edit != nil {
+				c.edit(&f)
+			}
+			got := statusScreenText(f)
+			if !strings.Contains(got, c.want+"\n") {
+				t.Fatalf("the wiring row is not %q:\n%s", c.want, got)
+			}
+		})
+	}
+}
+
+// TestStatusStorage: one line for both paths, binary units with one decimal, and a
+// volume at 90% is a problem.
+func TestStatusStorage(t *testing.T) {
+	const gib = int64(1024 * 1024 * 1024)
+	for _, c := range []struct {
+		name string
+		edit func(*statusFacts)
+		want string
+	}{
+		{
+			name: "room to spare",
+			want: "· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB free",
+		},
+		{
+			name: "exactly at the threshold",
+			edit: func(f *statusFacts) {
+				f.Storage = []statusStorage{{Kind: "data", Path: "/srv/s5n/data", Used: 90 * gib, Total: 100 * gib, Free: 10 * gib}}
+			},
+			want: "! storage        data /srv/s5n/data 90.0 GiB of 100.0 GiB (90%)",
+		},
+		{
+			name: "below the threshold",
+			edit: func(f *statusFacts) {
+				f.Storage = []statusStorage{{Kind: "data", Path: "/srv/s5n/data", Used: 89 * gib, Total: 100 * gib, Free: 11 * gib}}
+			},
+			want: "· storage        data /srv/s5n/data 89.0 GiB of 100.0 GiB (89%)",
+		},
+		{
+			name: "a path that cannot be read",
+			edit: func(f *statusFacts) {
+				f.Storage = []statusStorage{{Kind: "data", Path: "/srv/s5n/data", Err: "no such file or directory"}}
+			},
+			want: "· storage        data /srv/s5n/data ? (no such file or directory)",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := statusTest()
+			if c.edit != nil {
+				c.edit(&f)
+			}
+			got := statusScreenText(f)
+			if !strings.Contains(got, c.want+"\n") {
+				t.Fatalf("the storage row is not %q:\n%s", c.want, got)
 			}
 		})
 	}
 }
 
 // TestStatusPinsSayWhatEachAppIsOn: a tag follows, a digest is frozen, and status
-// asks no registry to say so.
+// asks no registry to say so. They are rows under `pins`, the app in the name
+// column.
 func TestStatusPinsSayWhatEachAppIsOn(t *testing.T) {
 	f := statusTest()
+	f.Apps = nil
 	checked := time.Date(2026, 11, 27, 10, 0, 0, 0, time.Local)
 	f.Pins = map[string]valuePin{
 		"qbittorrent": {Tag: "5.3-lt2.1"},
@@ -122,26 +458,24 @@ func TestStatusPinsSayWhatEachAppIsOn(t *testing.T) {
 	}
 	f.PinRecords = []snapshot.Pin{
 		{App: "qbittorrent", Repository: "ghcr.io/example/qbittorrent", Tag: "5.3-lt2.1",
-			Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Resolved: checked, Chart: "0.5.1"},
+			Digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Resolved: checked, Chart: "0.7.0"},
 		// A record for another tag is not this pin's: the tag was rewritten.
 		{App: "sonarr", Repository: "ghcr.io/example/sonarr", Tag: "4.0", Digest: "sha256:cccc", Resolved: checked},
 	}
-	got := statusPins(f)
+	got := statusScreenText(f)
 	want := []string{
-		"qbittorrent: follows 5.3-lt2.1 (sha256:aaaaaaaa…, checked Nov 27)",
-		"radarr: frozen at sha256:bbbbbbbb…",
-		"sonarr: follows 5.0 (no digest yet)",
+		"pins",
+		"· qbittorrent    follows 5.3-lt2.1 (sha256:aaaaaaaa…, checked Nov 27)",
+		"· radarr         frozen at sha256:bbbbbbbb…",
+		"· sonarr         follows 5.0 (no digest yet)",
 	}
-	if len(got) != len(want) {
-		t.Fatalf("statusPins = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("statusPins[%d] = %q, want %q", i, got[i], want[i])
+	for _, line := range want {
+		if !strings.Contains(got, line+"\n") {
+			t.Fatalf("the pins block does not have %q:\n%s", line, got)
 		}
 	}
-	if strings.Contains(statusLine(f), "pinned") {
-		t.Fatalf("the one line still folds pins into held:\n%s", statusLine(f))
+	if strings.Contains(statusSummary(f), "pinned") {
+		t.Fatalf("the summary folds pins into held: %s", statusSummary(f))
 	}
 }
 
@@ -207,24 +541,137 @@ func TestStatusHeldNamesItsReason(t *testing.T) {
 	}
 }
 
+// TestStatusExitCode: 0 healthy, 1 a problem listed, 2 nothing could be read. The
+// screen is the same whatever the code.
+func TestStatusExitCode(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(*statusFacts)
+		want int
+	}{
+		{"healthy", func(f *statusFacts) { f.Apps = f.Apps[:1] }, 0},
+		{"an app not ready", func(f *statusFacts) {}, 1},
+		{"wiring failed", func(f *statusFacts) { f.Apps = f.Apps[:1]; f.Wiring.Status = "failed" }, 1},
+		{"the last update failed", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.State.LastStep.Outcome = update.OutcomeFailed
+		}, 1},
+		{"a volume at 90%", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.Storage[0].Used = f.Storage[0].Total
+		}, 1},
+		{"nothing held is not a problem", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.Holds = []snapshot.Hold{{App: "radarr", Avoiding: snapshot.ImageRef{Tag: "6.3"}}}
+			f.GuardSet = false
+		}, 0},
+		{"the cluster cannot be read", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.Unreachable = true
+		}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := statusTest()
+			c.edit(&f)
+			if got := statusCode(f); got != c.want {
+				t.Fatalf("statusCode = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// TestStatusRunExitsTwoOnAFileItNeeds: a file box cannot read is 2, and the error
+// is the whole screen.
+func TestStatusRunExitsTwoOnAFileItNeeds(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	plain := &say.Plain{W: &out, Err: &errOut}
+	code := statusRun(context.Background(), &statusFlags{
+		record:     statusPtr(filepath.Join(dir, "cluster.yaml")),
+		grantPath:  statusPtr(filepath.Join(dir, "no-such-grant.yaml")),
+		valuesPath: statusPtr(filepath.Join(dir, "values.yaml")),
+		kubeconfig: statusPtr(""),
+	}, dir, plain, statusSources{})
+	if code != 2 {
+		t.Fatalf("statusRun = %d, want 2", code)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("a run that read nothing printed a screen:\n%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "no-such-grant.yaml") {
+		t.Fatalf("the failure does not name the file:\n%s", errOut.String())
+	}
+}
+
+// TestStatusRunIsOneScreen is the command end to end over fakes: the files, the
+// host's room and one cluster read.
+func TestStatusRunIsOneScreen(t *testing.T) {
+	dir := t.TempDir()
+	grant := filepath.Join(dir, "grant.yaml")
+	grantYAML := "namespace: testbox\nstorage:\n  data:\n    path: /srv/s5n/data" +
+		"\n  config:\n    path: /srv/s5n/config\n"
+	if err := os.WriteFile(grant, []byte(grantYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := filepath.Join(dir, "values.yaml")
+	if err := os.WriteFile(values, []byte("apps:\n  sonarr:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const gib = int64(1024 * 1024 * 1024)
+	src := statusSources{
+		Cluster: func(context.Context, string) (clusterFacts, error) {
+			return clusterFacts{
+				Release: release.ReleaseState{Exists: true, ChartVersion: "0.7.0"},
+				Apps:    []update.Instance{{App: "sonarr", Name: "sonarr", Ready: true, Since: time.Now()}},
+				Wiring:  wiring.Result{Status: "ok", FinishedAt: time.Now()},
+			}, nil
+		},
+		StatFS: func(path string) (int64, int64, error) { return 100 * gib, 50 * gib, nil },
+	}
+	var out, errOut bytes.Buffer
+	code := statusRun(context.Background(), &statusFlags{
+		record:     statusPtr(filepath.Join(dir, "cluster.yaml")),
+		grantPath:  statusPtr(grant),
+		valuesPath: statusPtr(values),
+		kubeconfig: statusPtr(""),
+	}, dir, &say.Plain{W: &out, Err: &errOut}, src)
+	if code != 0 {
+		t.Fatalf("statusRun = %d, want 0:\n%s%s", code, out.String(), errOut.String())
+	}
+	screen := out.String()
+	for _, want := range []string{
+		// No gateway.host in this grant: the header names the release alone.
+		"box · s5n 0.7.0\n  ● ok",
+		"\napps\n· sonarr         ready 0s\n",
+		"\n· storage        data /srv/s5n/data 50.0 GiB of 100.0 GiB (50%) · config /srv/s5n/config 50.0 GiB free\n",
+	} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("the screen does not have %q:\n%s", want, screen)
+		}
+	}
+}
+
+// statusPtr is a flag's value in a test's statusFlags.
+func statusPtr(v string) *string { return &v }
+
 func TestStatusClusterReadIsBounded(t *testing.T) {
 	t.Run("a server that never answers", func(t *testing.T) {
 		var passed context.Context
-		read := func(ctx context.Context) (release.ReleaseState, error) {
+		read := func(ctx context.Context) (clusterFacts, error) {
 			passed = ctx
 			<-ctx.Done()
-			return release.ReleaseState{}, ctx.Err()
+			return clusterFacts{}, ctx.Err()
 		}
 		start := time.Now()
-		state, unreachable, err := readDeployed(context.Background(), 20*time.Millisecond, read)
+		facts, unreachable, err := readCluster(context.Background(), 20*time.Millisecond, read)
 		if err != nil {
-			t.Fatalf("a read that ran out of time returned %v, want the line's answer", err)
+			t.Fatalf("a read that ran out of time returned %v, want the screen's answer", err)
 		}
 		if !unreachable {
 			t.Fatal("a server that never answered was not cluster not reachable")
 		}
-		if state.ChartVersion != "" {
-			t.Fatalf("installed = %q, want nothing", state.ChartVersion)
+		if facts.Release.ChartVersion != "" {
+			t.Fatalf("installed = %q, want nothing", facts.Release.ChartVersion)
 		}
 		if deadline, ok := passed.Deadline(); !ok || deadline.After(start.Add(2*time.Second)) {
 			t.Fatalf("the read got no deadline of its own: %v", passed)
@@ -234,28 +681,51 @@ func TestStatusClusterReadIsBounded(t *testing.T) {
 		}
 	})
 
-	t.Run("a release that answers", func(t *testing.T) {
-		read := func(context.Context) (release.ReleaseState, error) {
-			return release.ReleaseState{Exists: true, ChartVersion: "0.5.1"}, nil
+	t.Run("the whole read is inside the one budget", func(t *testing.T) {
+		// The release, the workloads and the receipt are one read: a fake that
+		// records its context proves the deadline covers all of them.
+		f := statusTest()
+		var passed context.Context
+		src := statusSources{
+			Cluster: func(ctx context.Context, namespace string) (clusterFacts, error) {
+				passed = ctx
+				return clusterFacts{Release: release.ReleaseState{Exists: true, ChartVersion: f.Installed}}, nil
+			},
+			StatFS: func(string) (int64, int64, error) { return 1, 1, nil },
 		}
-		state, unreachable, err := readDeployed(context.Background(), time.Second, read)
-		if err != nil || unreachable {
-			t.Fatalf("readDeployed = (%+v, %v, %v), want the release", state, unreachable, err)
+		dir := t.TempDir()
+		grant := filepath.Join(dir, "grant.yaml")
+		if err := os.WriteFile(grant, []byte("namespace: testbox\nstorage:\n  data:\n    path: /data"+
+			"\n  config:\n    path: /config\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		if state.ChartVersion != "0.5.1" {
-			t.Fatalf("installed = %q, want 0.5.1", state.ChartVersion)
+		values := filepath.Join(dir, "values.yaml")
+		if err := os.WriteFile(values, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o := &statusFlags{record: statusPtr(filepath.Join(dir, "cluster.yaml")), grantPath: statusPtr(grant),
+			valuesPath: statusPtr(values), kubeconfig: statusPtr("")}
+		got, err := readStatus(context.Background(), o, dir, src)
+		if err != nil {
+			t.Fatalf("readStatus: %v", err)
+		}
+		if got.Installed != f.Installed {
+			t.Fatalf("installed = %q, want %q", got.Installed, f.Installed)
+		}
+		if _, ok := passed.Deadline(); !ok {
+			t.Fatal("the cluster read ran with no deadline: the budget does not cover it")
 		}
 	})
 
 	t.Run("the operator pressed Ctrl-C", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		read := func(ctx context.Context) (release.ReleaseState, error) {
+		read := func(ctx context.Context) (clusterFacts, error) {
 			cancel()
 			<-ctx.Done()
-			return release.ReleaseState{}, ctx.Err()
+			return clusterFacts{}, ctx.Err()
 		}
-		if _, unreachable, err := readDeployed(ctx, time.Minute, read); !errors.Is(err, context.Canceled) {
-			t.Fatalf("readDeployed = %v, want the cancellation", err)
+		if _, unreachable, err := readCluster(ctx, time.Minute, read); !errors.Is(err, context.Canceled) {
+			t.Fatalf("readCluster = %v, want the cancellation", err)
 		} else if unreachable {
 			t.Fatal("a cancelled read was reported as an unreachable cluster")
 		}
@@ -270,13 +740,14 @@ func TestStatusGuardIsOnOffOrTheQuestion(t *testing.T) {
 		edit func(*statusFacts)
 		want string
 	}{
-		{"not set", func(*statusFacts) {}, "guard not set (run `sudo box bootstrap` to choose)"},
+		{"not set", func(f *statusFacts) { f.GuardSet, f.Guard, f.GuardNetworks = false, false, nil },
+			"guard not set (run `sudo box bootstrap` to choose)"},
 		{"off", func(f *statusFacts) { f.GuardSet, f.Guard = true, false }, "guard off"},
 		{"on with its networks", func(f *statusFacts) {
 			f.GuardSet, f.Guard = true, true
 			f.GuardNetworks = []string{"10.244.0.0/16", "10.96.0.0/12"}
 		}, "guard on (10.244.0.0/16, 10.96.0.0/12)"},
-		{"on with no record", func(f *statusFacts) { f.GuardSet, f.Guard = true, true }, "guard on"},
+		{"on with no record", func(f *statusFacts) { f.GuardSet, f.Guard, f.GuardNetworks = true, true, nil }, "guard on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := statusTest()

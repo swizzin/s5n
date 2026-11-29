@@ -273,11 +273,12 @@ var (
 	}
 
 	statusHelp = helpPage{
-		summary: "Print one line: the release, the last update, the next check, and anything held.",
+		summary: "Print what this box is: its apps, its wiring, its storage, the last update, the next check, and anything held.",
 		usage:   []string{"box status [flags]"},
 		groups:  []helpGroup{{"Advanced", fileFlags}},
 		examples: []helpRow{
 			{"box status", "print the box's state"},
+			{"box status; echo $?", "read the answer too: 0 healthy, 1 a problem listed, 2 nothing could be read"},
 		},
 		docs: "/guides/updates/#status-and-notices",
 	}
@@ -393,7 +394,7 @@ Setup:
 Day to day:
   apply       apply the changes in your values file
   update      move box and the seedbox to the newest release
-  status      print the release, the last update and the next check
+  status      print what this box is: apps, wiring, storage, updates
   rollback    put an app back on the image it ran before the last update
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again

@@ -74,13 +74,13 @@ func (h healthRead) post(ctx context.Context, app string, health update.AppHealt
 }
 
 // command is the rollback when the app moved in the last step and that step's
-// copy is newest, else the logs. There is no `box logs` yet, so logs are
-// kubectl's; a second instance is its own StatefulSet (`radarr-4k`).
+// copy is newest, else the logs. A second instance is its own StatefulSet
+// (`radarr-4k`).
 func (h healthRead) command(app string, state update.State) string {
 	if h.rollbackable(app, state) {
 		return "box rollback " + app
 	}
-	return fmt.Sprintf("kubectl -n %s logs statefulset/%s", h.Namespace, app)
+	return logsCommand(h.Namespace, app)
 }
 
 // rollbackable: the app moved in the last step, was not put back, and that

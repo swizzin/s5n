@@ -1,4 +1,5 @@
-Print one line: the release, the last update, the next check, and anything held.
+Print what this box is: its apps, its wiring, its storage, the last update, the
+next check, and anything held.
 
 Usage:
   box status [flags]
@@ -16,5 +17,8 @@ Advanced:
 Examples:
   # print the box's state
   box status
+
+  # read the answer too: 0 healthy, 1 a problem listed, 2 nothing could be read
+  box status; echo $?
 
 Docs: https://s5n.swizzin.ltd/guides/updates/#status-and-notices
