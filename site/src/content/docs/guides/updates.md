@@ -50,8 +50,29 @@ puts the previous one back.
 
 ## Status and notices
 
-`box status` is one line: the release, what the last update did, when the next check is,
-and anything held.
+`box status` is the screen that answers "is my box okay?", from cheap reads: no registry,
+no app API. It opens with two lines: what the box is on, and a summary -- the problem
+count, the guard, the last update, the next check, and anything held.
+
+```
+box · tv.example.com · s5n 0.7.0
+  ● 1 problem   guard on (10.244.0.0/16, 10.96.0.0/12)   last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:12   held: radarr (rolled back from 6.3)
+```
+
+Then a block per thing it read. `apps` lists every instance, ready ones included, with
+how long its pod has been ready; a pod that is not ready says why and names the command
+that shows the logs. `wiring` is the last run and what it changed. `storage` is both host
+paths: what the data path is using and how much room the config path has. `pins` is one
+row per pinned app, with what it is on and when box last checked the tag.
+
+A problem is an app that is not ready, a wiring run that failed, a storage path at 90%
+used or more, or an update that failed. `box status` exits 0 when you are fine, 1 when it
+listed a problem, and 2 when it could not read the box -- so a script can ask it without
+reading the screen:
+
+```sh
+box status >/dev/null || echo "something needs a look"
+```
 
 Notices go to one address: an update, a rollback, an update that stopped, an app that
 stopped being healthy or got better. Slack, Mattermost and Discord show them as a plain

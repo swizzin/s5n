@@ -940,9 +940,9 @@ validated, self-signed otherwise. This is how box would do it.
   served certificate verifies against `s5n-host-ca` alone, still does after a forced
   renewal, and a box with host certificates from before the root is re-issued from it.
 
-- **A failed renewal doesn't block `apply`.** It shows in `status` and `doctor`, which
-  name the host and cert-manager's reason. `apply` changes the seedbox, not the
-  certificate, so refusing it would only get in the way of the fix.
+- **A failed renewal doesn't block `apply`.** It shows in `doctor`, which names the host
+  and cert-manager's reason. `apply` changes the seedbox, not the certificate, so
+  refusing it would only get in the way of the fix.
 
 ### install, remove and instances (decided)
 
@@ -1992,26 +1992,62 @@ back, and when an app stops being healthy.
   is down is one warning naming the host box posted to -- never the path or the query,
   which is the token -- and the update that already happened stays a success.
 
-**What `status` shows in 0.5 (decided).** The first line only, from cheap reads -- no
-registry, so it is quick from a shell prompt. One line, segments joined by ` · `:
+**What `status` shows (decided).** A header, a summary, and a block per thing it read,
+all from cheap reads -- no registry, no app API, no chart pull. Two header lines:
 
-1. the installed release, from Helm: `s5n 0.5.1`, or `s5n ? (cluster not reachable)`
-   when the cluster can't be read (the rest of the line still prints). That read has
-   ten seconds: an API server that does not answer in time is the same answer as one
-   that refused, so the one-line command cannot hang;
-2. the guard: `guard on (10.244.0.0/16, 10.96.0.0/12)`, `guard off`, or
-   ``guard not set (run `sudo box bootstrap` to choose)``;
-3. the last update from `update.json`: `last update 0.5.0 → 0.5.1 Nov 15 03:12 ok`,
-   `... failed (health)`, `... ok, radarr rolled back`, or `last update none`;
-4. the next check: `timer off` (root's config), `timer not installed` (no unit on this
-   host), `next check within 15m` (due or overdue), or `next check ~04:12`;
-5. what's held, left out when nothing is: `held: box, release 0.5.2 (failed), radarr
-   (rolled back from 6.3)`.
+1. `box`, the box's own name from the grant's `gateway.host`, and the installed
+   release: `box · tv.example.com · s5n 0.7.0`, or `s5n ? (cluster not reachable)`
+   when the cluster can't be read, or `s5n ? (no release is deployed)`. Everything
+   below still prints when the cluster isn't reachable;
+2. the summary, two spaces in and its segments three spaces apart: the problem count
+   (`● ok`, `● 1 problem`, `● 3 problems`), then the guard, the last update, the next
+   check and what's held, in the wording the one line always used: `guard on
+   (10.244.0.0/16, 10.96.0.0/12)`, `guard off`, ``guard not set (run `sudo box
+   bootstrap` to choose)``; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
+   (health)`, `... ok, radarr rolled back`, or `last update none`; `timer off` (root's
+   config), `timer not installed` (no unit on this host), `next check within 15m` (due
+   or overdue), or `next check ~04:12`; and `held: box, release 0.7.1 (failed), radarr
+   (rolled back from 6.3)`, left out when nothing is held.
 
-A pinned app is one line under that, because the line above cannot say whether a pin
-follows or is frozen: `qbittorrent: follows 5.3-lt2.1 (sha256:abcd1234…, checked Nov
-27)` from the record beside the snapshots, or `radarr: frozen at sha256:abcd1234…`. It
-reads the values and the record, never a registry.
+The blocks are lowercase headings and rows: a mark, a name, and its facts.
+
+- **apps** lists every instance, ready ones included: `qbittorrent ready 12d`, and an
+  age measured from when the pod's Ready condition became true. Restarts on a ready pod
+  are information, not a problem: `ready 12d, 2 restarts`. A pod that is not ready says
+  why on the row (`not ready: restarting (3×, last 4m ago)`, `not ready: no pod`,
+  `not ready: ImagePullBackOff`) and names `kubectl -n <namespace> logs
+  statefulset/<instance>`, which is the same command a health notice gives. A scaled-to-zero
+  instance is `scaled to zero`.
+- **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
+  3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
+  sonarr/downloadclient`.
+- **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
+  (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
+  data path gives what is used because it is the one that fills; the config path gives
+  what is free because it is the one that grows a database.
+- **pins** is one row per pinned app, from the values and the record beside the
+  snapshots, never a registry: `follows 5.3-lt2.1 (sha256:abcd1234…, checked Nov 27)`
+  or `frozen at sha256:abcd1234…`. The block is left out when nothing is pinned.
+
+**A problem is four things (decided).** An instance that is not Ready (no pod counts),
+the last wiring run failed, a storage path at 90% used or more, the last update failed.
+Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown
+and are not problems.
+
+**The exit code is the answer (decided).** 0 healthy, 1 when the screen lists a problem,
+2 when nothing could be read -- the cluster was unreachable, or a file box needs is
+unreadable or malformed -- and a usage error is 2 as well. The screen is the same
+whatever the code.
+
+A block whose read fails prints `? (<one clause>)` -- `? (no wiring receipt)`, `? (not
+allowed to read it)` -- and the rest of the screen still prints. That is not a problem
+by itself: a cluster that answered the release and then refused one list is still a
+cluster.
+
+All of the cluster is one read with ten seconds on it: the release, the workloads and
+the receipt together. An API server that does not answer in time is the same answer as
+one that refused, so `status` cannot hang, and statfs is the only read the budget does
+not cover.
 
 `box status` takes `--record`, `--grant`, `--values` and `--kubeconfig`. The rest of
 "status and doctor" stays proposed.
@@ -2142,27 +2178,16 @@ locked, and box never pretends a hand edit stuck.
 
 ## status and doctor (proposed)
 
-`status` is what's true now, from cheap reads, and it answers in its first line. Healthy
-rows stay quiet; problems point at the command that fixes them.
+What `status` shows is decided above. What it leaves out is proposed, block by block,
+each when the read behind it is cheap enough for a shell prompt: certificates and how
+long they last, whether a newer release is out, what each app is doing (seeding,
+queued, streaming, transfer rates), whether the values were edited since the last apply,
+whether a backup exists, and whether the torrent port answers from outside. A box with
+several seedboxes would be one line per seedbox when root runs it, and the user's own
+when a user does.
 
-```
-box · tv.example.com · s5n 0.4.1 (0.4.2 available → box update)
-  ● 1 problem    certificate ok (61 days)    torrent port reachable
-
-apps
-  qbittorrent   running 12d   412 seeding   ↑ 8.2 MB/s
-  sonarr        running 12d   3 queued
-  sonarr-4k     running 12d
-  radarr        restarting (3 times, last 4 min ago)   → box logs radarr
-  plex          running 12d   2 streaming
-
-storage   /srv/s5n/data   18.2 of 24.0 TiB (76%)   full in ~41 days at this month's rate
-backup    not configured   → box backup setup
-values    edited since last apply   → box apply
-```
-
-Run as a user, it shows that user's seedbox. Run as root, the host comes first, then
-one line per seedbox.
+Two things a mark would make clearer, and neither is in 0.7: a managed object edited
+outside box (`box apply` undoes it), and a pin that the release has moved past.
 
 `doctor` is why, from the slow probes: does DNS for the domain point here from outside,
 can certificates issue, is the torrent port reachable from outside, is the cluster in
