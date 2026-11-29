@@ -128,12 +128,15 @@ type Group struct {
 }
 
 // Subject is an error that knows what it is about: it renders as one ✗ row, the
-// subject in the name column, the refusal beside it, the reason under that.
+// subject in the name column, the refusal beside it, the reason under that, and
+// the command that clears it under the reason.
 type Subject struct {
 	Name  string
 	Facts []string
 	Why   string
-	Err   error
+	// Command is a command a person can copy, marked $ under the row.
+	Command string
+	Err     error
 }
 
 func (s Subject) Error() string { return s.Err.Error() }
@@ -988,7 +991,7 @@ func (p *Plain) Error(err error) {
 		return
 	}
 	if subject, ok := SubjectOf(err); ok {
-		fmt.Fprint(w, PlainRow(Row{Mark: MarkFailed, Name: subject.Name, Facts: subject.Facts, Why: subject.Why}))
+		fmt.Fprint(w, PlainRow(Row{Mark: MarkFailed, Name: subject.Name, Facts: subject.Facts, Why: subject.Why, Command: subject.Command}))
 		p.logRow()
 		return
 	}

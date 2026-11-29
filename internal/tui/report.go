@@ -1089,7 +1089,7 @@ func (r *Reporter) Error(err error) {
 		return
 	}
 	if subject, ok := say.SubjectOf(err); ok {
-		r.emit(r.rowBlock(say.Row{Mark: say.MarkFailed, Name: subject.Name, Facts: subject.Facts, Why: subject.Why}))
+		r.emit(r.rowBlock(say.Row{Mark: say.MarkFailed, Name: subject.Name, Facts: subject.Facts, Why: subject.Why, Command: subject.Command}))
 		r.logRow()
 		return
 	}

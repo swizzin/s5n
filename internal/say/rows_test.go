@@ -296,3 +296,26 @@ func TestPlainToFinishIsOneBlock(t *testing.T) {
 		t.Fatalf("an empty block printed %q", buf.String())
 	}
 }
+
+// A refusal's command hangs under its reason, on its own line and marked $, the
+// same way a row's does (rule 3): a subject is a row a cmd/box flow returns.
+func TestPlainErrorCarriesTheCommandUnderTheRow(t *testing.T) {
+	var buf bytes.Buffer
+	p := &Plain{W: &buf}
+	p.Error(&Subject{
+		Name:    "s5n",
+		Facts:   []string{"revision 1 · failed"},
+		Why:     "there is no earlier revision to roll back to",
+		Command: "helm uninstall s5n -n box && box apply",
+		Err:     errors.New("a release named s5n exists in box but is not deployed"),
+	})
+	want := strings.Join([]string{
+		"✗ s5n            revision 1 · failed",
+		"                 there is no earlier revision to roll back to",
+		"                 $ helm uninstall s5n -n box && box apply",
+		"",
+	}, "\n")
+	if got := buf.String(); got != want {
+		t.Fatalf("failure:\n%s\nwant:\n%s", got, want)
+	}
+}
