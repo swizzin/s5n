@@ -174,8 +174,8 @@ recorded in the wiring ConfigMap, not by name and not by tag (see AGENTS.md inva
 - Arr API keys are injected by env (`SONARR__AUTH__APIKEY`, …), so nothing has to be
   scraped from `config.xml`.
 - The qBittorrent WebUI password is seeded as a PBKDF2 hash by an init container and
-  handed to no app: qBittorrent bypasses its login for private addresses, behind the
-  edge's login and the NetworkPolicy (docs/box.md, Logins). One category is created per
+  handed to no app: qBittorrent skips its login for the pod network less the host's own
+  address, behind the edge's login and the NetworkPolicy (docs/box.md, Logins). One category is created per
   Arr instance. Save path, temp path and category paths are set
   through the API and read back, because the image re-applies its own default at runtime.
 - qBittorrent performance settings (send-buffer watermarks, async I/O threads, disk

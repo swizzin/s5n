@@ -231,17 +231,20 @@ Arrs, Prowlarr, qui, Tautulli. One auth provider checks the login at the Gateway
 platform layer: root's `bootstrap` installs it, and `box adduser` adds the user to it.
 Each user's domain admits only that user. Behind it the apps have no login of their own
 (the Arrs run with `External` authentication, Tautulli with its own switched off,
-PeerBanHelper with its login switched off, qBittorrent with its password bypassed for
-private addresses) and are reachable only through the Gateway.
+PeerBanHelper with its login switched off, qBittorrent with its password skipped for
+the pods that reach it) and are reachable only through the Gateway.
 
-**qBittorrent skips its password for private addresses (decided).** qBittorrent can't
-switch its login off, so it bypasses it for the private ranges
-(`AuthSubnetWhitelist`: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10,
-fc00::/7, the same list the release's egress policy treats as internal) and for
-loopback (`kubectl port-forward`). Everything that reaches it is then one of two
-callers: Envoy, which forwards only requests the edge's login has already admitted
-(qBittorrent's paths have no bypass at the edge, unlike an Arr's `/api`), or an app
-the release's NetworkPolicy lets in. That is the same boundary the Arrs sit behind
+**qBittorrent skips its password for the pods that reach it (decided).** qBittorrent
+can't switch its login off, so it skips it for a list of subnets (`AuthSubnetWhitelist`)
+and for loopback (`kubectl port-forward`). box writes the list on every apply
+(`apps.qbittorrent.authBypass`, a key no file may set): the Nodes' pod networks with the
+address this host dials a pod from carved out, because a host process reaches a pod from
+inside the pod network (k0s's bridge, 10.244.0.1). A cluster whose Nodes name no pod
+network, and a plain `helm install`, keep the private ranges (10.0.0.0/8, 172.16.0.0/12,
+192.168.0.0/16, 100.64.0.0/10, fc00::/7), and apply says so. Everything that reaches it
+is then one of two callers: Envoy, which forwards only requests the edge's login has
+already admitted (qBittorrent's paths have no bypass at the edge, unlike an Arr's
+`/api`), or an app the release's NetworkPolicy lets in. That is the same boundary the Arrs sit behind
 with `External`. The apps that call it (the Arrs, qui, autobrr, PeerBanHelper, the
 wiring Job) connect with an empty username and password, so no app's database holds
 a copy of a qBittorrent credential. The init container still seals a generated
@@ -631,7 +634,7 @@ no firewalld — so the unit tests pin the command sequence, and a VM rehearsal 
 proof.
 
 **Only a cluster that enforces NetworkPolicy gets apps (proposed).** The Arrs run
-External auth and qBittorrent skips its login for private addresses, so the chart's
+External auth and qBittorrent skips its login for the pod network, so the chart's
 NetworkPolicies are the only thing between another pod on the cluster and an app. A
 NetworkPolicy is enforced by the CNI, not the API server: k0s's kube-router and kind's
 kindnet enforce one, and a cluster on plain flannel accepts every policy object and
