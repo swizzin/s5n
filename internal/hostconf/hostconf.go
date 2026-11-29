@@ -69,8 +69,6 @@ update:
   hold-box: false  # true: take no new box, the same as --hold-box on every run
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
-# guard:
-#   host: on      # refuse host processes' connections into the pod network
 `)
 }
 

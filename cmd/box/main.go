@@ -1263,16 +1263,22 @@ const pathsInNodeFlag = "paths-in-node"
 // without =true/false), last wins, so the e2e's bare switch cannot fail as
 // undefined and a stray positional cannot swallow it.
 func takePathsInNode(args []string) (set bool, rest []string, err error) {
+	return takeBoolFlag(args, pathsInNodeFlag)
+}
+
+// takeBoolFlag is one unregistered boolean switch, out of argv before parsing:
+// every spelling (one dash or two, with or without =true/false), last wins.
+func takeBoolFlag(args []string, name string) (set bool, rest []string, err error) {
 	rest = make([]string, 0, len(args))
 	for _, arg := range args {
 		switch {
-		case arg == "--"+pathsInNodeFlag || arg == "-"+pathsInNodeFlag:
+		case arg == "--"+name || arg == "-"+name:
 			set = true
-		case strings.HasPrefix(arg, "--"+pathsInNodeFlag+"=") || strings.HasPrefix(arg, "-"+pathsInNodeFlag+"="):
+		case strings.HasPrefix(arg, "--"+name+"=") || strings.HasPrefix(arg, "-"+name+"="):
 			value := arg[strings.Index(arg, "=")+1:]
 			b, perr := strconv.ParseBool(value)
 			if perr != nil {
-				return false, nil, fmt.Errorf("--%s wants true or false, not %q", pathsInNodeFlag, value)
+				return false, nil, fmt.Errorf("--%s wants true or false, not %q", name, value)
 			}
 			set = b
 		default:

@@ -12,6 +12,7 @@ import (
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/hostguard/nft"
+	"github.com/swizzin/s5n/internal/platform"
 )
 
 func guardTestSpec(t *testing.T) hostguard.Spec {
@@ -47,40 +48,46 @@ func TestGuardStateFollowsTheFileAndTheFlag(t *testing.T) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "cluster.yaml")
 	path := hostconf.Path(record)
+	write := func(t *testing.T, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tc := range []struct {
-		name string
-		file string
+		name  string
+		file  string
+		check func(*testing.T, platform.GuardState)
 	}{
-		{"absent asks", "update:\n  timer: on\n"},
-		{"on is on", "guard:\n  host: on\n"},
-		{"off is off", "guard:\n  host: off\n"},
+		{"absent asks", "update:\n  timer: on\n", func(t *testing.T, s platform.GuardState) {
+			if !s.Ask || s.On || s.Off {
+				t.Errorf("state = %+v, want a question", s)
+			}
+		}},
+		{"on is on", "guard:\n  host: on\n", func(t *testing.T, s platform.GuardState) {
+			if !s.On || s.Ask {
+				t.Errorf("state = %+v, want on", s)
+			}
+		}},
+		{"off is off", "guard:\n  host: off\n", func(t *testing.T, s platform.GuardState) {
+			if !s.Off || s.Ask {
+				t.Errorf("state = %+v, want off", s)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			write(t, tc.file)
 			state := guardState(record, false, false, false)
 			if state.TrustedError != "" {
 				t.Skipf("this host's process table is not readable: %v", state.TrustedError)
 			}
-			switch tc.name {
-			case "absent asks":
-				if !state.Ask || state.On || state.Off {
-					t.Errorf("state = %+v, want a question", state)
-				}
-			case "on is on":
-				if !state.On || state.Ask {
-					t.Errorf("state = %+v, want on", state)
-				}
-			case "off is off":
-				if !state.Off || state.Ask {
-					t.Errorf("state = %+v, want off", state)
-				}
-			}
+			tc.check(t, state)
 		})
 	}
 	// --yes answers yes on a host with no answer, and keeps it.
-	os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	state := guardState(record, true, false, true)
 	if state.TrustedError != "" {
 		t.Skipf("this host's process table is not readable: %v", state.TrustedError)

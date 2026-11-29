@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -343,23 +342,7 @@ func probeGuard(address string, timeout time.Duration) int {
 	return 4
 }
 
-// takeGuardPlanOnly accepts every boolean spelling, like the other dev switches.
+// takeGuardPlanOnly is the e2e's switch out of argv before parsing.
 func takeGuardPlanOnly(args []string) (set bool, rest []string, err error) {
-	rest = make([]string, 0, len(args))
-	for _, arg := range args {
-		switch {
-		case arg == "--"+guardProberFlag || arg == "-"+guardProberFlag:
-			set = true
-		case strings.HasPrefix(arg, "--"+guardProberFlag+"=") || strings.HasPrefix(arg, "-"+guardProberFlag+"="):
-			value := arg[strings.Index(arg, "=")+1:]
-			b, perr := strconv.ParseBool(value)
-			if perr != nil {
-				return false, nil, fmt.Errorf("--%s wants true or false, not %q", guardProberFlag, value)
-			}
-			set = b
-		default:
-			rest = append(rest, arg)
-		}
-	}
-	return set, rest, nil
+	return takeBoolFlag(args, guardProberFlag)
 }

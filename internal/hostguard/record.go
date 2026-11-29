@@ -55,37 +55,8 @@ func Parse(path string, data []byte) (Spec, error) {
 			return Spec{}, fmt.Errorf("%s:%d: %s is set twice", path, n, key)
 		}
 		seen[key] = true
-		fields := strings.Fields(value)
-		switch key {
-		case "v4", "v6":
-			for _, f := range fields {
-				if _, err := netip.ParsePrefix(f); err != nil {
-					return Spec{}, fmt.Errorf("%s:%d: %s: %s is not a network: %w", path, n, key, f, err)
-				}
-			}
-			if key == "v4" {
-				spec.V4 = fields
-			} else {
-				spec.V6 = fields
-			}
-		case "trusted":
-			for _, f := range fields {
-				uid, err := strconv.Atoi(f)
-				if err != nil || uid < 0 {
-					return Spec{}, fmt.Errorf("%s:%d: trusted: %q is not a uid", path, n, f)
-				}
-				spec.Trusted = append(spec.Trusted, uid)
-			}
-		case "exempt":
-			for _, f := range fields {
-				e, err := parseExempt(f)
-				if err != nil {
-					return Spec{}, fmt.Errorf("%s:%d: exempt: %w", path, n, err)
-				}
-				spec.Exempt = append(spec.Exempt, e)
-			}
-		default:
-			return Spec{}, fmt.Errorf("%s:%d: unknown key %q", path, n, key)
+		if err := spec.set(path, n, key, value); err != nil {
+			return Spec{}, err
 		}
 	}
 	for _, key := range []string{"v4", "v6", "trusted", "exempt"} {
@@ -94,6 +65,45 @@ func Parse(path string, data []byte) (Spec, error) {
 		}
 	}
 	return Normalize(spec)
+}
+
+// set is one key's line into the spec being read.
+func (s *Spec) set(path string, n int, key, value string) error {
+	fields := strings.Fields(value)
+	switch key {
+	case "v4", "v6":
+		for _, f := range fields {
+			if _, err := netip.ParsePrefix(f); err != nil {
+				return fmt.Errorf("%s:%d: %s: %s is not a network: %w", path, n, key, f, err)
+			}
+		}
+		if key == "v4" {
+			s.V4 = fields
+		} else {
+			s.V6 = fields
+		}
+		return nil
+	case "trusted":
+		for _, f := range fields {
+			uid, err := strconv.Atoi(f)
+			if err != nil || uid < 0 {
+				return fmt.Errorf("%s:%d: trusted: %q is not a uid", path, n, f)
+			}
+			s.Trusted = append(s.Trusted, uid)
+		}
+		return nil
+	case "exempt":
+		for _, f := range fields {
+			e, err := parseExempt(f)
+			if err != nil {
+				return fmt.Errorf("%s:%d: exempt: %w", path, n, err)
+			}
+			s.Exempt = append(s.Exempt, e)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%s:%d: unknown key %q", path, n, key)
+	}
 }
 
 // exemptText is one exemption as the record spells it: <addr>:<port>[/udp].

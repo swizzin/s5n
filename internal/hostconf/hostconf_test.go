@@ -18,8 +18,6 @@ update:
   hold-box: false  # true: take no new box, the same as --hold-box on every run
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
-# guard:
-#   host: on      # refuse host processes' connections into the pod network
 `
 	if got := string(Template()); got != want {
 		t.Fatalf("Template() is not the decided file:\n--- got ---\n%s\n--- want ---\n%s", got, want)

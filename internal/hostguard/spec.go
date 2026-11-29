@@ -96,65 +96,84 @@ func (s Spec) String() string {
 // name, because the table has one set per family and would silently not match.
 func Normalize(s Spec) (Spec, error) {
 	var out Spec
-	for _, family := range []struct {
-		name  string
-		in    []string
-		v4    bool
-		field *[]string
-	}{
-		{"v4", s.V4, true, &out.V4},
-		{"v6", s.V6, false, &out.V6},
-	} {
-		seen := map[string]bool{}
-		for _, raw := range family.in {
-			p, err := netip.ParsePrefix(strings.TrimSpace(raw))
-			if err != nil {
-				return Spec{}, fmt.Errorf("%s network %q: %w", family.name, raw, err)
-			}
-			if p.Addr().Is4() != family.v4 {
-				want := "IPv6"
-				if family.v4 {
-					want = "IPv4"
-				}
-				return Spec{}, fmt.Errorf("%s network %q is not an %s prefix", family.name, raw, want)
-			}
-			p = p.Masked()
-			if p.Bits() == 0 {
-				// An interval needs a first address after its range.
-				return Spec{}, fmt.Errorf("%s network %q covers every address", family.name, raw)
-			}
-			if !seen[p.String()] {
-				seen[p.String()] = true
-				*family.field = append(*family.field, p.String())
-			}
-		}
-		// Numeric order, not text: 10.244.0.0/16 is a lower network than
-		// 10.96.0.0/12 even though its text sorts after.
-		sort.Slice(*family.field, func(i, j int) bool {
-			a, _ := netip.ParsePrefix((*family.field)[i])
-			b, _ := netip.ParsePrefix((*family.field)[j])
-			return a.Addr().Less(b.Addr())
-		})
+	var err error
+	if out.V4, err = normalizeFamily("v4", s.V4, true, "IPv4"); err != nil {
+		return Spec{}, err
 	}
+	if out.V6, err = normalizeFamily("v6", s.V6, false, "IPv6"); err != nil {
+		return Spec{}, err
+	}
+	if out.Trusted, err = normalizeUIDs(s.Trusted); err != nil {
+		return Spec{}, err
+	}
+	if out.Exempt, err = normalizeExempt(s.Exempt); err != nil {
+		return Spec{}, err
+	}
+	return out, nil
+}
+
+// normalizeFamily is one family's networks: masked, deduplicated, then in
+// address order (`10.244.0.0/16` before `10.96.0.0/12`, which text order gets
+// wrong).
+func normalizeFamily(name string, in []string, v4 bool, want string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range in {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("%s network %q: %w", name, raw, err)
+		}
+		if p.Addr().Is4() != v4 {
+			return nil, fmt.Errorf("%s network %q is not an %s prefix", name, raw, want)
+		}
+		p = p.Masked()
+		if p.Bits() == 0 {
+			// An interval needs a first address after its range.
+			return nil, fmt.Errorf("%s network %q covers every address", name, raw)
+		}
+		if !seen[p.String()] {
+			seen[p.String()] = true
+			out = append(out, p.String())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, _ := netip.ParsePrefix(out[i])
+		b, _ := netip.ParsePrefix(out[j])
+		return a.Addr().Less(b.Addr())
+	})
+	return out, nil
+}
+
+// normalizeUIDs puts root in the list and drops every repeat: the table's set is
+// a set, and root is always trusted.
+func normalizeUIDs(in []int) ([]int, error) {
 	seen := map[int]bool{}
-	for _, uid := range append([]int{0}, s.Trusted...) {
+	var out []int
+	for _, uid := range append([]int{0}, in...) {
 		if uid < 0 {
-			return Spec{}, fmt.Errorf("uid %d is negative", uid)
+			return nil, fmt.Errorf("uid %d is negative", uid)
 		}
 		if !seen[uid] {
 			seen[uid] = true
-			out.Trusted = append(out.Trusted, uid)
+			out = append(out, uid)
 		}
 	}
-	sort.Ints(out.Trusted)
-	exemptSeen := map[string]bool{}
-	for _, e := range s.Exempt {
+	sort.Ints(out)
+	return out, nil
+}
+
+// normalizeExempt validates each exemption and sorts them by address, port and
+// protocol, so the rule's order is the record's.
+func normalizeExempt(in []Exempt) ([]Exempt, error) {
+	seen := map[string]bool{}
+	var out []Exempt
+	for _, e := range in {
 		addr, err := netip.ParseAddr(strings.TrimSpace(e.Addr))
 		if err != nil {
-			return Spec{}, fmt.Errorf("exempt address %q: %w", e.Addr, err)
+			return nil, fmt.Errorf("exempt address %q: %w", e.Addr, err)
 		}
 		if e.Port < 1 || e.Port > 65535 {
-			return Spec{}, fmt.Errorf("exempt %s: port %d is not 1-65535", addr, e.Port)
+			return nil, fmt.Errorf("exempt %s: port %d is not 1-65535", addr, e.Port)
 		}
 		e.Addr = addr.Unmap().String()
 		proto := "tcp"
@@ -162,14 +181,14 @@ func Normalize(s Spec) (Spec, error) {
 			proto = "udp"
 		}
 		key := e.Addr + "/" + strconv.Itoa(e.Port) + "/" + proto
-		if exemptSeen[key] {
+		if seen[key] {
 			continue
 		}
-		exemptSeen[key] = true
-		out.Exempt = append(out.Exempt, e)
+		seen[key] = true
+		out = append(out, e)
 	}
-	sort.Slice(out.Exempt, func(i, j int) bool {
-		a, b := out.Exempt[i], out.Exempt[j]
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
 		if a.Addr != b.Addr {
 			return a.Addr < b.Addr
 		}
