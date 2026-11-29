@@ -428,7 +428,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	// The guard's inputs are read before the plan: the answer root's file holds,
 	// or the one question this run asks, and the uids the host itself runs.
 	guard := guardRun{
-		state:    guardState(*recordPath, *yes, hostGuardPlanOnly, res.Action == bootstrap.ActionInstall),
+		state:    guardState(*recordPath, *yes, hostGuardPlanOnly, boxOwnsCluster(res.Action)),
 		record:   *recordPath,
 		unitDir:  unitDir,
 		planOnly: hostGuardPlanOnly,

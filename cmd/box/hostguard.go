@@ -155,6 +155,12 @@ func (g guardRun) host() platform.HostGuard {
 	return hostGuard{record: g.record, planOnly: g.planOnly}
 }
 
+// boxOwnsCluster says the cluster's lifecycle is box's: box installed it, or a
+// record says it did and the re-run is still box's to maintain.
+func boxOwnsCluster(action bootstrap.Action) bool {
+	return action == bootstrap.ActionInstall || action == bootstrap.ActionUseManaged
+}
+
 // guardState is what this run knows before the platform plans: root's answer or
 // the question, the trusted uids, and whether box installed the cluster.
 func guardState(record string, yes, planOnly bool, installed bool) platform.GuardState {

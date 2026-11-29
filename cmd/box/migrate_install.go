@@ -218,7 +218,7 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 	// The platform was the confirm's first half: do not ask or reprint it. The
 	// guard is asked by the plan's single confirm, so its answer is kept here.
 	guard := guardRun{
-		state:    guardState(*inst.record, true, hostGuardPlanOnly, res.Action == bootstrap.ActionInstall),
+		state:    guardState(*inst.record, true, hostGuardPlanOnly, boxOwnsCluster(res.Action)),
 		record:   *inst.record,
 		unitDir:  inst.unitDir,
 		planOnly: hostGuardPlanOnly,
