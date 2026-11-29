@@ -399,3 +399,47 @@ func onOff(on bool) string {
 	}
 	return "off"
 }
+
+// SetGuardOn writes `guard.host: on` under one comment line naming the release
+// that turned it on and the way back: an update turns the guard on without
+// anyone answering, so the file has to carry who did and how to undo it. A file
+// that already answers, `on` or `off`, is refused: only a file with no answer is
+// an update's to write, and root's answer is never changed.
+func SetGuardOn(src []byte, release string) ([]byte, error) {
+	cfg, err := parse(FileName, src)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.GuardSet {
+		return nil, fmt.Errorf("%s: guard.host is already set: an update leaves root's answer alone", FileName)
+	}
+	by := "box"
+	if release != "" {
+		by = "box " + release
+	}
+	block := []string{
+		"  # " + by + " turned this on: set host: off and run `sudo box bootstrap` to turn it off",
+		"  host: on",
+	}
+	lines := strings.Split(string(src), "\n")
+	for i, line := range lines {
+		stripped := strings.TrimRight(line, "\r")
+		if stripped == "" || line != strings.TrimLeft(line, " \t") {
+			continue
+		}
+		key, _, ok := splitKV(strings.TrimSpace(stripComment(stripped)))
+		if !ok || section(key) != sectionGuard {
+			continue
+		}
+		out := append([]string{}, lines[:i+1]...)
+		out = append(out, block...)
+		out = append(out, lines[i+1:]...)
+		return []byte(strings.Join(out, "\n")), nil
+	}
+	out := strings.TrimRight(string(src), "\n")
+	if out != "" {
+		out += "\n"
+	}
+	out += string(sectionGuard) + ":\n" + strings.Join(block, "\n") + "\n"
+	return []byte(out), nil
+}
