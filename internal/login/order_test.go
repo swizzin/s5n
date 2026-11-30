@@ -28,6 +28,8 @@ func (r *orderRelease) Deployed(context.Context) (map[string]any, bool, error) {
 	return nil, false, nil
 }
 
+func (r *orderRelease) Exists(context.Context) (bool, error) { return r.upgrades > 0, nil }
+
 // The order test starts on a cluster with no release, so the run is the first install.
 func (r *orderRelease) State(context.Context) (release.ReleaseState, error) {
 	return release.ReleaseState{}, nil

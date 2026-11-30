@@ -78,6 +78,26 @@ func TestHelmStateRefusesAFailedRelease(t *testing.T) {
 	}
 }
 
+// TestHelmExistsSeesAReleaseInAnyState: undo asks this, so a failed install must
+// answer yes where Deployed answers an error.
+func TestHelmExistsSeesAReleaseInAnyState(t *testing.T) {
+	h := helmWithReleases(t)
+
+	exists, err := h.Exists(context.Background())
+	if err != nil || exists {
+		t.Fatalf("Exists on an empty store = %v, %v, want false and no error", exists, err)
+	}
+
+	storedRelease(t, h, 1, common.StatusFailed, "0.4.0")
+	exists, err = h.Exists(context.Background())
+	if err != nil || !exists {
+		t.Fatalf("Exists with a failed release = %v, %v, want true and no error", exists, err)
+	}
+	if _, _, err := h.Deployed(context.Background()); err == nil {
+		t.Fatal("Deployed accepted a failed release")
+	}
+}
+
 func TestHelmRollbackRefusesARevisionItCannotTrust(t *testing.T) {
 	h := helmWithReleases(t)
 	if err := h.Rollback(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "not a revision") {

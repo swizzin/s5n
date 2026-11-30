@@ -478,6 +478,8 @@ func (c *applyClient) Deployed(context.Context) (map[string]any, bool, error) {
 	return c.deployed, true, nil
 }
 
+func (c *applyClient) Exists(context.Context) (bool, error) { return true, nil }
+
 // State is the chart deployed, so only values and the snapshot step decide.
 func (c *applyClient) State(context.Context) (release.ReleaseState, error) {
 	return release.ReleaseState{Exists: true, ChartVersion: "0.5.0", Revision: 1, Status: "deployed"}, nil
