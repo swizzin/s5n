@@ -81,13 +81,17 @@ type App struct {
 	// app, and for a Seerr nobody set up.
 	MediaServer string `yaml:"mediaServer,omitempty"`
 	// Carry is how much of the config directory the snapshot took: CarryFull,
-	// or CarryMinimal for the state the app cannot rebuild (a media server).
+	// CarryReference for the tree it left on the source host, or CarryMinimal
+	// for the state the app cannot rebuild (a media server).
 	Carry string `yaml:"carry,omitempty"`
+	// Bulk is what a snapshot left on the host it read, for CarryReference: the
+	// tree apply copies from there. Absent for every other carry.
+	Bulk *Reference `yaml:"bulk,omitempty"`
 	// Paths are this app's path rules.
 	Paths []PathRule `yaml:"paths"`
 }
 
-// The two ways a snapshot can carry an app whose config is more than its state,
+// The three ways a snapshot can carry an app whose config is more than its state,
 // for App.Carry.
 const (
 	// CarryFull is all of it, less what the app rebuilds.
@@ -95,7 +99,26 @@ const (
 	// CarryMinimal is the state the app cannot rebuild: settings and databases,
 	// not the library it built from the media.
 	CarryMinimal = "minimal"
+	// CarryReference is the state here and the tree left at Reference.Path, on a
+	// source host the snapshot proves is this one: a same-host migration copies
+	// the bulk instead of carrying it through two files.
+	CarryReference = "reference"
 )
+
+// Reference is a tree a snapshot did not carry: where it was, and what it was.
+// apply copies it from there when the path is still that tree on this host, and
+// carries the state alone when it is not.
+type Reference struct {
+	// Path is the app's config directory on the host the snapshot was read on.
+	Path string `yaml:"path"`
+	// Bytes and Files are what the tree takes, from a walk that read nothing.
+	Bytes int64 `yaml:"bytes"`
+	Files int64 `yaml:"files"`
+	// Fingerprint is the tree's identity: one digest per entry over its relative
+	// path, size and modification time, which apply re-walks to tell a stale
+	// directory from the one recorded.
+	Fingerprint string `yaml:"fingerprint"`
+}
 
 // PathRule maps one directory the app saw to the directory it will see.
 type PathRule struct {

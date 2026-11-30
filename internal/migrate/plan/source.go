@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -179,10 +181,11 @@ func checkApp(name string, app App) []string {
 		problems = append(problems, fmt.Sprintf("apps.%s: variant %q is a mapping from an image, and image is empty", name, app.Variant))
 	}
 	switch app.Carry {
-	case "", CarryFull, CarryMinimal:
+	case "", CarryFull, CarryMinimal, CarryReference:
 	default:
-		problems = append(problems, fmt.Sprintf("apps.%s: carry %q is not %q or %q: it is how much of the app's config directory the snapshot took", name, app.Carry, CarryFull, CarryMinimal))
+		problems = append(problems, fmt.Sprintf("apps.%s: carry %q is not %q, %q or %q: it is how much of the app's config directory the snapshot took", name, app.Carry, CarryFull, CarryReference, CarryMinimal))
 	}
+	problems = append(problems, checkBulk(name, app)...)
 	switch app.MediaServer {
 	case "", "plex", "jellyfin":
 	default:
@@ -197,6 +200,52 @@ func checkApp(name string, app App) []string {
 		}
 	}
 	return problems
+}
+
+// checkBulk enforces that a recorded tree is one apply can copy from: an absolute
+// path on the host, counts, and a digest of the tree it walked. A record beside a
+// carry that takes the bytes is a record nothing reads, so it is refused.
+func checkBulk(name string, app App) []string {
+	r := app.Bulk
+	if r == nil {
+		if app.Carry != CarryReference {
+			return nil
+		}
+		return []string{fmt.Sprintf("apps.%s: carry %q needs bulk: it is the tree the snapshot left on the host, and a run copying it has to know where it was", name, CarryReference)}
+	}
+	if app.Carry != CarryReference {
+		return []string{fmt.Sprintf("apps.%s: bulk records a tree the snapshot left on the host, and only carry %q reads it", name, CarryReference)}
+	}
+	var problems []string
+	if !path.IsAbs(r.Path) {
+		problems = append(problems, fmt.Sprintf("apps.%s: bulk path %q is not an absolute path: it is where the tree was on the host the snapshot was read on", name, r.Path))
+	}
+	if r.Bytes < 0 {
+		problems = append(problems, fmt.Sprintf("apps.%s: bulk bytes %d is not a count", name, r.Bytes))
+	}
+	if r.Files < 0 {
+		problems = append(problems, fmt.Sprintf("apps.%s: bulk files %d is not a count", name, r.Files))
+	}
+	switch {
+	case r.Fingerprint == "":
+		problems = append(problems, fmt.Sprintf("apps.%s: bulk fingerprint is missing: it is what tells the tree recorded from a stale directory at the same path", name))
+	case !isDigest(r.Fingerprint):
+		problems = append(problems, fmt.Sprintf("apps.%s: bulk fingerprint %q is not a hex digest", name, r.Fingerprint))
+	}
+	return problems
+}
+
+// isDigest reports whether s is a lower-case sha256 in hex.
+func isDigest(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // categoryProblem says why a value cannot be a category, or "" when it can: a

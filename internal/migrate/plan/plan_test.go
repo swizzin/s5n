@@ -4,8 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // sourcePlan: the Arrs saw the library under /library and the torrent client the
@@ -132,6 +135,70 @@ apps:
 	}
 }
 
+// digest is a fingerprint a fixture tree could have: 64 lower-case hex digits.
+const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// bulkBlock is the record of a tree a snapshot left on the host.
+func bulkBlock(path string) string {
+	return `    bulk:
+      path: ` + path + `
+      bytes: 4096
+      files: 2
+      fingerprint: ` + digest + `
+`
+}
+
+// referencePlan is a plan naming Plex with the given carry and record.
+func referencePlan(carry, bulk string) string {
+	return `version: 2
+apps:
+  plex:
+    kind: kubernetes
+    source: plex
+    config: /srv/apps/plex
+    carry: ` + carry + `
+` + bulk + `    paths: []
+`
+}
+
+// TestParseReadsACarryByReference: the record of a tree a snapshot left where it
+// read it survives the file, so a run can copy it from there.
+func TestParseReadsACarryByReference(t *testing.T) {
+	p := mustParse(t, referencePlan(CarryReference, bulkBlock("/srv/apps/plex")))
+	app := p.Apps["plex"]
+	if app.Carry != CarryReference {
+		t.Fatalf("carry = %q, want %q", app.Carry, CarryReference)
+	}
+	want := Reference{Path: "/srv/apps/plex", Bytes: 4096, Files: 2, Fingerprint: digest}
+	if app.Bulk == nil || *app.Bulk != want {
+		t.Fatalf("bulk = %+v, want %+v", app.Bulk, want)
+	}
+	// It is a file an operator may edit and apply reads: it has to read back as
+	// itself, or a record would silently become a different one.
+	raw, err := yaml.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("the plan does not read back: %v\n%s", err, raw)
+	}
+	if !reflect.DeepEqual(p, back) {
+		t.Errorf("the plan read back as %+v", back)
+	}
+}
+
+// TestABulkIsOnlyARecordWhenTheSnapshotLeftTheTreeBehind: the record and the
+// carry value are one decision, so neither half on its own is a plan.
+func TestABulkIsOnlyARecordWhenTheSnapshotLeftTheTreeBehind(t *testing.T) {
+	if CarryReference == CarryFull || CarryReference == CarryMinimal {
+		t.Fatal("the carries by reference and by bytes are one value")
+	}
+	if _, err := Parse([]byte(referencePlan(CarryReference, bulkBlock("/srv/apps/plex")))); err != nil {
+		t.Fatalf("a carry by reference with a record was refused: %v", err)
+	}
+}
+
 func TestParseReadsTheDocumentedShape(t *testing.T) {
 	p := mustParse(t, sourcePlan)
 	if p.Version != Version {
@@ -224,6 +291,50 @@ func TestParseRefusals(t *testing.T) {
 			name: "apps that are not a map",
 			src:  "version: 2\napps: []\n",
 			want: "cannot unmarshal !!seq",
+		},
+		{
+			name: "a carry by reference with nothing recorded",
+			src:  referencePlan("reference", ""),
+			want: "apps.plex: carry \"reference\" needs bulk",
+		},
+		{
+			name: "a bulk beside the bytes travelling",
+			src:  referencePlan("full", bulkBlock("/srv/apps/plex")),
+			want: `apps.plex: bulk records a tree the snapshot left on the host, and only carry "reference" reads it`,
+		},
+		{
+			name: "a bulk at a relative path",
+			src:  referencePlan("reference", bulkBlock("srv/apps/plex")),
+			want: "apps.plex: bulk path \"srv/apps/plex\" is not an absolute path",
+		},
+		{
+			name: "a bulk with negative bytes",
+			src: referencePlan("reference", `    bulk:
+      path: /srv/apps/plex
+      bytes: -1
+      files: 2
+      fingerprint: `+digest+`
+`),
+			want: "apps.plex: bulk bytes -1 is not a count",
+		},
+		{
+			name: "a bulk without a fingerprint",
+			src: referencePlan("reference", `    bulk:
+      path: /srv/apps/plex
+      bytes: 4096
+      files: 2
+`),
+			want: "apps.plex: bulk fingerprint is missing",
+		},
+		{
+			name: "a bulk whose fingerprint is not a digest",
+			src: referencePlan("reference", `    bulk:
+      path: /srv/apps/plex
+      bytes: 4096
+      files: 2
+      fingerprint: not-a-digest
+`),
+			want: `apps.plex: bulk fingerprint "not-a-digest"`,
 		},
 	}
 	for _, tt := range tests {
