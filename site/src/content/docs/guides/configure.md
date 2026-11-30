@@ -20,7 +20,8 @@ answers filled in. Refer to the [values reference](/reference/values/) for more 
 `box apply` also makes what an app needs on the host: one directory per instance under the
 config path, owned by the box's uid and gid. Switching an app on in the values is enough;
 box names the directory in the plan, makes it after you answer yes, and does it before
-anything in the cluster changes.
+anything in the cluster changes. A directory from an older install that the box's ids do
+not own is named in the plan too, and handed back to them the same way.
 
 ## A release that failed
 
