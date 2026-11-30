@@ -10,8 +10,9 @@ hack/e2e-box.sh    # the same stack through box: fresh, preinstalled, foreign-ga
 hack/grab-test.sh  # against a kept cluster: a real grab, imported as a hardlink
 ```
 
-CI runs both e2e scripts on every pull request and every push to `main`; a push to
-`develop` runs them too unless everything it changed is documentation.
+CI runs both e2e scripts on every push to `main` and every pull request into it. On
+`develop`, a push and a pull request alike run them too unless everything the change
+touches is documentation.
 
 The e2e runs the wiring twice and fails if the second run changes anything. The `update`
 scenario moves a box to a later release and watches a crashlooping app get put back;
