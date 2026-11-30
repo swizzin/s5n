@@ -161,6 +161,7 @@ var switchFlags = map[string]bool{
 	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "minimal": true,
 	"plex-minimal": true,
 	"details":      true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
+	"export": true,
 }
 
 func TestHelpEntryPoints(t *testing.T) {

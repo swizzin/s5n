@@ -355,7 +355,7 @@ var (
 		usage:   []string{"sudo box migrate cutover [flags]"},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"replace-cluster", "out", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
+			{"Options", []string{"replace-cluster", "export", "out", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
 			{"Advanced", join([]string{"yolo", "root"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{

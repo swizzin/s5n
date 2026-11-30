@@ -341,6 +341,7 @@ func surveyEnv(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog, chart 
 		env.DataRoot = p.Data.Root
 	}
 	env.Configs = filepath.Join(opened.Dir, archive.ConfigPrefix)
+	env.HostID = hostIdentity()
 	// Count the tree extraction left; the post-install run stages it once.
 	env.Bulk = snapshotBulk{opened: opened}
 	env.Catalog = cat.Names()

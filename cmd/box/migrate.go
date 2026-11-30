@@ -26,6 +26,7 @@ import (
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/migrate/apply"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/discover"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/report"
@@ -119,6 +120,12 @@ type discoverOptions struct {
 	Minimal bool
 	// PlexMinimal is the old name for Minimal, kept for one release.
 	PlexMinimal bool
+	// Export carries everything in the snapshot, for one applied on another
+	// machine; the default leaves a media server's bulk on this host.
+	Export bool
+	// HostID is this host's machine-id, which a snapshot records beside whatever
+	// it leaves here; empty is a host box cannot name.
+	HostID string
 	// TargetConfig is this host's seedbox config path: a same-host cutover
 	// writes two copies on one filesystem. Empty when there is no box to ask.
 	TargetConfig string
@@ -196,6 +203,23 @@ func (o *discoverOptions) settleMinimal(out say.Reporter) {
 	out.Warn("--plex-minimal is the old name for --minimal")
 }
 
+// oppositeCarries refuses --export with --minimal: one carries everything in the
+// snapshot and the other each media server's state alone.
+func oppositeCarries(export, minimal bool) error {
+	if !export || !minimal {
+		return nil
+	}
+	return errors.New("--export carries everything in the snapshot and --minimal carries each media server's state alone: they are opposite answers, so name one")
+}
+
+// settleHost names this host for a read that has not been told: a read always sees
+// the directories of the machine it runs on.
+func (o *discoverOptions) settleHost() {
+	if o.HostID == "" {
+		o.HostID = hostIdentity()
+	}
+}
+
 // migrationRead is one read: plan, bytes, gaps, unsettled defaults and text.
 type migrationRead struct {
 	plan *plan.Plan
@@ -224,6 +248,7 @@ func (r *migrationRead) setReport(mode archive.Mode, snapshot string, o discover
 // migrateDiscover is the command without the exit; the returned text is the
 // report, carried even on an error.
 func migrateDiscover(ctx context.Context, o discoverOptions, out say.Reporter) (string, error) {
+	o.settleHost()
 	o.settleMinimal(out)
 	mode := archive.ModeSurvey
 	if o.Rehearsal {
@@ -319,6 +344,8 @@ func readSource(ctx context.Context, o discoverOptions, mode archive.Mode) (migr
 		ConfigFS: os.DirFS(root),
 		// A database is copied before opening, into the run's working directory.
 		TempDir: o.Work,
+		// The plan records the host its directories are on.
+		MachineID: o.HostID,
 	})
 	read.plan, read.report = p, rep
 	if derr != nil {
@@ -407,7 +434,8 @@ func writeSnapshot(path string, mode archive.Mode, o discoverOptions, read migra
 				Dir:      filepath.Join(root, read.plan.Apps[name].Config),
 			}
 			// An app carrying more than state travels as its plan says; every
-			// other app's whole tree goes in.
+			// other app's whole tree goes in. A carry by reference holds the state
+			// alone: the tree stays on the host and apply copies it there.
 			if carry, ok := discover.SnapshotCarry(name, read.plan.Apps[name].Carry == plan.CarryFull); ok {
 				app.Sub = carry.Sub
 				if home, err := discover.SnapshotHome(name, app.Dir); err == nil {
@@ -441,6 +469,9 @@ func decideSnapshotCarry(read *migrationRead, o discoverOptions, path string, mo
 	if read.plan == nil {
 		return nil, nil
 	}
+	if err := oppositeCarries(o.Export, o.Minimal); err != nil {
+		return nil, err
+	}
 	root := o.Root
 	if root == "" {
 		root = "/"
@@ -454,10 +485,23 @@ func decideSnapshotCarry(read *migrationRead, o discoverOptions, path string, mo
 			continue
 		}
 		app := read.plan.Apps[name]
+		dir := filepath.Join(root, app.Config)
 		full := !o.Minimal
+		// A final snapshot taken on the host it reads from leaves the bulk there by
+		// default: it is copied at apply, on this machine, and never written twice.
+		if full && mode == archive.ModeFinal && !o.Export && read.plan.Source != nil && o.HostID != "" {
+			tree, err := carry.Bulk(name, dir)
+			if err != nil {
+				return nil, fmt.Errorf("%s: its whole data would stay on this host, and box cannot walk %s: %w", name, dir, err)
+			}
+			app.Carry = plan.CarryReference
+			app.Bulk = &plan.Reference{Path: dir, Bytes: tree.Bytes, Files: tree.Files, Fingerprint: tree.Fingerprint}
+			read.plan.Source.MachineID = o.HostID
+			read.plan.Apps[name] = app
+			continue
+		}
 		var why string
 		if full && mode != archive.ModeSurvey {
-			dir := filepath.Join(root, app.Config)
 			size, err := o.carrySize(name, dir)
 			if err != nil {
 				return nil, fmt.Errorf("%s: its whole data would be carried, and box cannot size %s: %w", name, dir, err)
@@ -642,7 +686,14 @@ func carryLines(p *plan.Plan) []string {
 	sort.Strings(names)
 	var out []string
 	for _, name := range names {
-		carry, ok := discover.SnapshotCarry(name, p.Apps[name].Carry == plan.CarryFull)
+		app := p.Apps[name]
+		if app.Carry == plan.CarryReference && app.Bulk != nil {
+			// The tree is not in the snapshot: the page says where it is, and the
+			// size that stayed behind.
+			out = append(out, carry.RefNote(name, app.Bulk.Path, app.Bulk.Bytes))
+			continue
+		}
+		carry, ok := discover.SnapshotCarry(name, app.Carry == plan.CarryFull)
 		if ok && carry.Note != "" {
 			out = append(out, carry.Note)
 		}

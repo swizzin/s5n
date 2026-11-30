@@ -561,6 +561,9 @@ func migrateEnv(p *plan.Plan, opened *bundle.Opened, o *migrateApplyFlags, sb *s
 	}
 	// One directory per planned app; a missing one is preflight's refusal.
 	env.Configs = filepath.Join(opened.Dir, archive.ConfigPrefix)
+	// A snapshot that left a tree on a host is only copied from the one that names
+	// itself the same.
+	env.HostID = hostIdentity()
 	// What extraction left behind for an app that is also a library.
 	env.Bulk = snapshotBulk{opened: opened}
 	env.Catalog = cat.Names()

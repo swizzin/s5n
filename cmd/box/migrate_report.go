@@ -16,6 +16,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/discover"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/report"
+	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/say"
 )
 
@@ -109,6 +110,11 @@ func appReportRows(p *plan.Plan) []report.Row {
 			facts = append(facts, "carries its whole data")
 		case plan.CarryMinimal:
 			facts = append(facts, "carries its state")
+		case plan.CarryReference:
+			if app.Bulk != nil {
+				// The tree travels in the plan and not in the archive.
+				facts = append(facts, "carries its whole data", fmt.Sprintf("%s stays at %s on this host", space.Human(app.Bulk.Bytes), app.Bulk.Path))
+			}
 		}
 		rows = append(rows, report.Row{Name: name, Facts: facts})
 	}

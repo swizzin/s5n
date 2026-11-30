@@ -247,6 +247,10 @@ type Options struct {
 	// Now is the clock the plan's `source.taken` comes from. Empty means
 	// time.Now: a test that compares whole plans hands it one.
 	Now func() time.Time
+	// MachineID is this host's machine-id, which the plan records beside the
+	// directories it read: a run that leaves a tree here is only copied from it
+	// on the host that names itself the same. Empty is a host without one.
+	MachineID string
 }
 
 // Report is everything the operator should see that the plan does not hold.

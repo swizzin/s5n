@@ -22,6 +22,9 @@ Options:
   --replace-cluster
         stop after the snapshot and print how to remove this cluster; finish
         with migrate apply
+  --export
+        carry everything in the snapshot, to apply it on another machine
+        (default: Plex's metadata stays on this host and is copied from there)
   --out <file>
         the final snapshot to write (default:
         /var/lib/s5n/migrate/migrate-<time>-final.tar.gz)

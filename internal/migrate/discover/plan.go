@@ -25,6 +25,8 @@ func (d *discovery) plan(data *plan.Data) *plan.Plan {
 			Kinds: []string{plan.Kubernetes},
 			Host:  d.sourceHost(),
 			Owner: d.owner(),
+			// The identity of the host whose directories these are.
+			MachineID: d.opt.MachineID,
 			// The scope asked for: half of what makes two reads one source, which
 			// cutover matches on.
 			Namespaces: sortedNamespaces(d.opt.Namespaces),

@@ -63,6 +63,7 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	o.chart = o.apply.chart
 	o.ValuesPath = *o.apply.valuesPath
 	replace := fs.Bool("replace-cluster", false, "stop after the snapshot and print how to remove this cluster; finish with migrate apply")
+	export := fs.Bool("export", false, "carry everything in the snapshot, to apply it on another machine (default: Plex's metadata stays on this host and is copied from there)")
 	noPrior := fs.Bool("no-prior-discover", false, "cut over without an earlier discover to compare against")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -70,9 +71,15 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	}
 	o.Namespaces = *ns
 	o.Replace = *replace
+	o.Export = *export
 	o.NoPriorDiscover = *noPrior
 	if fs.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "box: migrate cutover takes no arguments: %s\n", strings.Join(fs.Args(), " "))
+		os.Exit(2)
+	}
+	// Two flags answering one question oppositely are refused before the read.
+	if err := oppositeCarries(o.Export, o.Minimal || o.PlexMinimal); err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
 	if *o.apply.valuesPath == "" {
@@ -136,6 +143,7 @@ type cutoverSeams struct {
 
 // migrateCutover is the command without the exit, so a test drives its refusals.
 func migrateCutover(ctx context.Context, o cutoverOptions, out say.Reporter) error {
+	o.settleHost()
 	o.settleMinimal(out)
 	return cutover(ctx, o, out, cutoverSeams{proof: unstopped, keep: keepBlockers})
 }
