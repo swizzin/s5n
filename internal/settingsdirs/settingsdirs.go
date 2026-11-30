@@ -1,8 +1,8 @@
 // Package settingsdirs is where box decides where an app keeps its settings on the
 // host, and makes the directory. `box configure` creates them all, and `box apply`
-// creates the one an instance enabled by hand needs: a kubelet creating a missing
-// subPath makes it root-owned, and the app then cannot save (docs/box.md, "apply
-// and update").
+// creates the one an instance enabled by hand needs, or gives one an older install
+// left root-owned back to the box's owner: a kubelet creating a missing subPath makes
+// it root-owned, and the app then cannot save (docs/box.md, "apply and update").
 package settingsdirs
 
 import (
@@ -145,7 +145,7 @@ func Read(h Reader, paths []string, uid, gid int) (Plan, error) {
 // the box's owner can write, so a link planted at a name -- or above root -- cannot
 // move the change anywhere else, and only the directory itself is written, never what
 // it holds. It makes no decision of its own: what is missing and what is wrong-owned
-// is Read's, and a name that changed since then is refused.
+// is Read's.
 func Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {
 	if !plan.Work() {
 		return nil, nil, nil
@@ -156,25 +156,18 @@ func Own(root string, plan Plan, uid, gid int) (created, given []string, err err
 	}
 	defer anchor.Close()
 	for _, p := range plan.Missing {
-		name, err := inside(root, p)
+		made, err := place(anchor, root, p, uid, gid, true)
 		if err != nil {
 			return created, given, err
 		}
-		tree, err := safefs.Make(anchor, name, 0o775)
-		if err != nil {
-			return created, given, fmt.Errorf("create %s: %w", p, err)
+		if made {
+			created = append(created, p)
+		} else {
+			given = append(given, p)
 		}
-		err = tree.Chown(uid, gid)
-		if cerr := tree.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return created, given, fmt.Errorf("give %s to %d:%d: %w", p, uid, gid, err)
-		}
-		created = append(created, p)
 	}
 	for _, p := range plan.Wrong {
-		if err := give(anchor, root, p, uid, gid); err != nil {
+		if _, err := place(anchor, root, p, uid, gid, false); err != nil {
 			return created, given, err
 		}
 		given = append(given, p)
@@ -182,34 +175,49 @@ func Own(root string, plan Plan, uid, gid int) (created, given []string, err err
 	return created, given, nil
 }
 
-// give changes one existing directory's owner through the anchor. The name is read
-// without following it, so a link is refused, and the directory that is then opened
-// must be the one that was read: one swapped in between is refused too.
-func give(anchor *safefs.Anchor, root, path string, uid, gid int) error {
+// place makes one settings directory exist with the box's owner, reporting whether it
+// made it. Missing, with create set, it creates the directory; there already, it gives
+// it to uid:gid and leaves its mode alone. A name read as a link, as anything but a
+// directory, or as a directory that is not the one opened afterwards, is refused.
+func place(anchor *safefs.Anchor, root, path string, uid, gid int, create bool) (made bool, err error) {
 	name, err := inside(root, path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	before, err := anchor.Root().Lstat(name)
+	if create && errors.Is(err, fs.ErrNotExist) {
+		tree, err := safefs.Make(anchor, name, 0o775)
+		if err != nil {
+			return false, fmt.Errorf("create %s: %w", path, err)
+		}
+		err = tree.Chown(uid, gid)
+		if cerr := tree.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return false, fmt.Errorf("give %s to %d:%d: %w", path, uid, gid, err)
+		}
+		return true, nil
+	}
 	if err != nil {
-		return anchor.Err(name, err)
+		return false, anchor.Err(name, err)
 	}
 	if err := check(path, statOf(before), uid, gid); err != nil {
-		return err
+		return false, err
 	}
 	tree, err := safefs.Open(anchor, name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tree.Close()
 	at, err := tree.Root().Stat(".")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !os.SameFile(before, at) {
-		return fmt.Errorf("%s was replaced while box read it, so box does not give it to %d:%d", path, uid, gid)
+		return false, fmt.Errorf("%s was replaced while box read it, so box does not give it to %d:%d", path, uid, gid)
 	}
-	return tree.Chown(uid, gid)
+	return false, tree.Chown(uid, gid)
 }
 
 // inside is the name of path under root, refused when path is not one: a plan built

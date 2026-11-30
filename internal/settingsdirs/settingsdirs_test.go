@@ -131,6 +131,30 @@ func TestOwnRefusesALinkSwappedInAtTheSettingsDirectory(t *testing.T) {
 	}
 }
 
+// The plan is read before the question, and the kubelet makes a missing subPath too:
+// a directory that appeared in between is given to the box's owner, not refused, so
+// a pod starting during the question cannot stop the run.
+func TestOwnGivesADirectoryThatAppearedSinceTheRead(t *testing.T) {
+	gid := secondGroup(t)
+	root := configRoot(t)
+	sonarr := filepath.Join(root, "sonarr")
+	if err := os.Mkdir(sonarr, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	created, given, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), gid)
+	if err != nil {
+		t.Fatalf("Own: %v", err)
+	}
+	if len(created) != 0 || len(given) != 1 || given[0] != sonarr {
+		t.Fatalf("created %v, given %v, want the one directory given", created, given)
+	}
+	assertOwner(t, sonarr, os.Geteuid(), gid)
+	if info, err := os.Lstat(sonarr); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("%s is %04o, want the 0755 the kubelet made: %v", sonarr, info.Mode().Perm(), err)
+	}
+}
+
 // A link above the config root would make every name in the plan mean something else:
 // the root is opened without following it, so the run stops instead.
 func TestOwnRefusesALinkedConfigRoot(t *testing.T) {
