@@ -44,6 +44,16 @@ sudo box migrate cutover
 box prints a personalized command to stop the applications on the source platform it found. For safety reasons,
 it will not take this step for you. 
 
+A cutover runs on the machine it reads from, so the final snapshot carries each app's
+settings and leaves Plex's metadata, artwork and previews where they are: the run that
+installs the box copies them from that directory, and never writes tens of gigabytes into a
+snapshot and back out of it. If you will apply the snapshot on another machine, take it with
+`--export`, which carries everything instead:
+
+```bash
+sudo box migrate cutover --export
+```
+
 ## 3. Install
 
 The migration process branches here:
@@ -76,7 +86,9 @@ from the configuration snapshot. The apply command takes a snapshot by filename 
 supplied, it uses the most recent snapshot in `/var/lib/s5n/migrate/`.
 
 You can use this method to migrate your configuration to a new host, but you'll need to migrate the
-data path yourself. The snapshot contains config data only.
+data path yourself, and a snapshot that will be applied on another machine has to carry
+Plex's metadata: take it with `--export`. Without it the snapshot holds the state alone, and
+the host that applies it builds the artwork, thumbnails and previews again.
 
 ### Keep
 

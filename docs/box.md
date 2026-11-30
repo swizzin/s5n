@@ -1489,12 +1489,14 @@ data. Everything it will change is written down before it changes anything.
   and apply's confirm says what the app will build again (`Plex builds its artwork,
   thumbnails and detection again`; `Jellyfin builds its artwork, trickplay and metadata
   again`). `--minimal` asks for that whatever the room, for every media server the plan
-  names; `--plex-minimal` is its old name, kept for one release, and behaves the same. The
-  choice is the plan's (`apps.<app>.carry: full|minimal`), so cutover and apply agree;
-  apply checks the config root again and, when the snapshot's tree does not fit there,
-  carries the state and says so — the one difference between the pre-install summary and
-  the run after it that is not a fault, because the config path is a question the install
-  answers after the confirm.
+  names; `--plex-minimal` is its old name, kept for one release, and behaves the same. A
+  final snapshot taken on the source's own host carries the state anyway and copies the
+  rest from where it is, and `--export` is the flag that carries it instead (below). The
+  choice is the plan's (`apps.<app>.carry: full|reference|minimal`), so cutover and apply
+  agree; apply checks the config root again and, when the snapshot's tree does not fit
+  there, carries the state and says so — the one difference between the pre-install
+  summary and the run after it that is not a fault, because the config path is a question
+  the install answers after the confirm.
   Plex's state alone is `Preferences.xml` and the two library databases with the `-wal` and
   `-shm` a writer leaves beside them. The two files are required (a snapshot without either
   is refused, naming the path); the companions are carried when they are there, because a
@@ -1503,24 +1505,49 @@ data. Everything it will change is written down before it changes anything.
   which of the two carries it took once, in its report and on the screen — "plex: carried
   its whole data -- metadata, artwork, thumbnails and its databases -- except the caches,
   codecs, logs and crash reports Plex rebuilds or downloads again", "plex: carried
-  Preferences.xml and its databases; Plex rebuilds its metadata, artwork and thumbnails
-  (artwork uploaded by hand is not carried)", "jellyfin: carried its settings, users,
-  libraries, plugins, playlists and collections; Jellyfin builds its artwork, trickplay and
-  metadata again" — and apply's confirm repeats it for the copy it staged. The list is box's
-  own, not the catalog's `snapshot:` key, which is what an upgrade may rewrite and which
-  stays a media server's state: the per-update copy does not grow a library.
+  Preferences.xml and its databases; its whole data (48.0 GiB) stays at /var/data/plex on
+  this host, and the run that applies this snapshot here copies it from there", "plex:
+  carried Preferences.xml and its databases; Plex rebuilds its metadata, artwork and
+  thumbnails (artwork uploaded by hand is not carried)", "jellyfin: carried its settings,
+  users, libraries, plugins, playlists and collections; Jellyfin builds its artwork,
+  trickplay and metadata again" — and apply's confirm repeats it for the copy it staged.
+  The list is box's own, not the catalog's `snapshot:` key, which is what an upgrade may
+  rewrite and which stays a media server's state: the per-update copy does not grow a
+  library.
   The tree is written once. apply reads the snapshot for what its checks and its rewrites
   read — the plan, the report, the sources, every app's config, and a media server's state
   alone — and the rest of a full carry is written straight from the snapshot into the
-  instance's config directory, at the staging step, after the box is installed. The
-  snapshot is verified whole first, by a pass that writes nothing, so a copy that lost a
-  byte stops the run before its first write rather than halfway through its last. The
-  numbers the confirm prints are that pass's, not a walk of a tree that is not on the
-  host.
+  instance's config directory, at the staging step, after the box is installed. A carry by
+  reference is the same step with the other source: the tree streams out of the directory
+  the cutover recorded, on the host that recorded it. The snapshot is verified whole first,
+  by a pass that writes nothing, so a copy that lost a byte stops the run before its first
+  write rather than halfway through its last. The numbers the confirm prints are that
+  pass's, or the record's, not a walk of a tree that is not on the host.
   A run's working directories are beside the snapshot it reads (`/var/lib/s5n/migrate` for
   one box names, the file's own directory otherwise), never in `$TMPDIR`: on a Fedora or an
   Arch host that is a tmpfs, and a snapshot's state is gigabytes — a real source's autobrr
   config alone was 8.5 GiB.
+- **A cutover on the host it reads from leaves the tree where it is (decided, hers).** A
+  final snapshot taken on the source's own host — the default, which continues into the
+  install there, and `--replace-cluster`, whose next command is apply on that host — is
+  not going to be read on another machine, so it carries the state and *records* the bulk:
+  its path, its size, its file count and a fingerprint of it. The fingerprint is one digest
+  per entry over its relative path, size and modification time, summed so the walk holds
+  one number instead of a million paths; no file's content is read, because Plex's artwork
+  is tens of gigabytes of bytes nobody needs to checksum. apply copies the tree only when
+  the snapshot names this host (`/etc/machine-id`), the recorded path still holds the media
+  server's home, and its fingerprint is the tree that was walked. Anything else — a
+  directory that is gone, a tree that changed, a host with no machine-id, a path that is
+  the same on another machine with a stale directory on it — carries the state alone, in
+  one row that names the path and what was missing and says the server builds its artwork,
+  thumbnails and detection again. The copy streams file by file into the config root,
+  owned by the seedbox's user, and the kernel copies within a filesystem where it can; the
+  source directory is only ever read, because it is the way back. The room it needs is
+  checked against the recorded size at the config root before anything moves, and the
+  confirm says how much is copied and from where. `--export` carries everything in the
+  snapshot instead, for one that will be applied on another machine; naming it with
+  `--minimal` is refused. A survey holds no configs and a rehearsal is applied on another
+  host by design, so neither records a tree.
 - **A migrated app account becomes box's own.** autobrr and qui keep their own user
   table and allow exactly one account there, and box owns the account the init container
   creates, sets the release Secret's password on and signs in as (`s5n.wiringAccount`);
