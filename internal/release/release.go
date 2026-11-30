@@ -1,6 +1,6 @@
 // Package release is `box apply`: it turns one seedbox's two files into the
 // release that runs it. Every refusal happens before the first write; a volume
-// this run wrote is removed if the run never reaches the release. The Helm SDK
+// this run wrote is removed if the run leaves no release behind. The Helm SDK
 // is the client (PLAN.md), so `helm` can read and roll back what box installs.
 package release
 
@@ -40,6 +40,11 @@ type ReleaseClient interface {
 	// Deployed returns the installed values, false when none is deployed. A
 	// release in another state (failed, pending) is an error, never overwritten.
 	Deployed(ctx context.Context) (values map[string]any, exists bool, err error)
+
+	// Exists reports whether a release of box's name is recorded at all, whatever
+	// its state: a first install whose hook fails leaves one `failed`, and the
+	// volumes it is bound to are not this run's to delete.
+	Exists(ctx context.Context) (bool, error)
 
 	// State returns the deployed chart release: values alone cannot tell a
 	// digest bump, which ships the values a box already has.
@@ -919,7 +924,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	rev, err := client.Upgrade(ctx, chart, values)
 	if err != nil {
 		upgrade.Failed(err)
-		return res, a.undo(ctx, store, created, withSnapshotDirs(err, snapDirs))
+		return res, a.undoAfterUpgrade(ctx, client, store, created, withSnapshotDirs(err, snapDirs))
 	}
 	res.Applied = true
 	res.Revision = rev
@@ -1297,11 +1302,37 @@ func (a *Applier) waitReceipt(ctx context.Context, client ReleaseClient, since t
 	return Receipt{}, say.Reported{Err: err}
 }
 
+// undoAfterUpgrade removes the volumes this run created only when Helm recorded
+// no release: a first install whose hook fails leaves one `failed`, its claims
+// bound, so a delete strands it while an unused volume is reused.
+func (a *Applier) undoAfterUpgrade(ctx context.Context, client ReleaseClient, store StorageClient, created []StorageObject, cause error) error {
+	if len(created) == 0 {
+		return cause
+	}
+	// The answer outlives a Ctrl-C, like the deletes it decides: an interrupted
+	// upgrade is when it matters.
+	askCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
+	defer cancel()
+	exists, err := client.Exists(askCtx)
+	if err != nil {
+		// Unknown is not "none": keep them.
+		a.report().Detail(fmt.Sprintf("kept the volumes this run created: %v", err))
+		return cause
+	}
+	if exists {
+		kept := fmt.Sprintf("%d volume%s kept", len(created), plural(len(created), "", "s"))
+		a.report().Rows([]say.Row{{Mark: say.MarkNote, Name: "storage", Facts: []string{kept, "the release uses them"}}})
+		return cause
+	}
+	return a.undo(ctx, store, created, cause)
+}
+
 // undoTimeout bounds undo: a few deletes take well under a second.
 const undoTimeout = time.Minute
 
-// undo removes the volumes this run created when a failure stops it before the
-// release; what was already there, and the claims and namespace, stay.
+// undo removes the volumes this run created when a failure stopped it before a
+// release was recorded; what was already there, and the claims and namespace,
+// stay.
 //
 // It detaches from cancellation -- a Ctrl-C is when the volume must come off --
 // and carries its own deadline so a silent API server cannot hold the run open.

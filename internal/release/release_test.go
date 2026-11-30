@@ -23,6 +23,11 @@ type fakeRelease struct {
 	deployedErr error
 	upgradeErr  error
 
+	// releaseRecord is the release in any state, which is not what Deployed
+	// reports: a first install whose hook fails leaves one `failed`.
+	releaseRecord bool
+	existsErr     error
+
 	// chartVersion is what State reports and Upgrade keeps.
 	chartVersion string
 
@@ -48,6 +53,15 @@ func (f *fakeRelease) Deployed(context.Context) (map[string]any, bool, error) {
 	return f.values, f.exists, nil
 }
 
+// Exists is the record in any state, which Deployed refuses: a first install
+// whose hook fails leaves one `failed`.
+func (f *fakeRelease) Exists(context.Context) (bool, error) {
+	if f.existsErr != nil {
+		return false, f.existsErr
+	}
+	return f.releaseRecord, nil
+}
+
 // State is the chart version Upgrade installed or a test pinned.
 func (f *fakeRelease) State(context.Context) (ReleaseState, error) {
 	if f.deployedErr != nil {
@@ -64,6 +78,7 @@ func (f *fakeRelease) Upgrade(_ context.Context, chart Chart, values map[string]
 	f.revision++
 	f.upgraded = append(f.upgraded, values)
 	f.values, f.exists = values, true
+	f.releaseRecord = true
 	f.chartVersion = chart.Version
 	if f.events != nil {
 		*f.events = append(*f.events, "helm")
@@ -1024,6 +1039,45 @@ func TestAFailedReleaseRemovesTheVolumesThisRunCreated(t *testing.T) {
 		if obj.Kind != KindPersistentVolume {
 			t.Fatalf("deleted a %s: box only removes volumes it created", obj.Kind)
 		}
+	}
+}
+
+// TestAFailedFirstInstallKeepsTheVolumesItsReleaseUses: Helm records the release
+// before its hook fails, so its claims are bound to this run's volumes. Deleting
+// them leaves a release waiting on volumes that are going away.
+func TestAFailedFirstInstallKeepsTheVolumesItsReleaseUses(t *testing.T) {
+	f := newFakes(t)
+	f.rel.upgradeErr = errors.New("apply s5n in testbox: failed pre-install: job failed")
+	f.rel.releaseRecord = true
+
+	_, err := f.apply(t)
+	if err == nil {
+		t.Fatal("apply succeeded although the release failed")
+	}
+	if len(f.store.deleted) != 0 {
+		t.Fatalf("deleted = %+v, want none: the release uses the volumes", f.store.deleted)
+	}
+	if !strings.Contains(f.out.String(), "· storage        2 volumes kept · the release uses them") {
+		t.Fatalf("box did not say why the volumes stay:\n%s", f.out.String())
+	}
+}
+
+// TestAFailedReleaseReadKeepsTheVolumes: an unreadable record is not "no
+// release", and the next apply reuses a volume that is left.
+func TestAFailedReleaseReadKeepsTheVolumes(t *testing.T) {
+	f := newFakes(t)
+	f.rel.upgradeErr = errors.New("release failed")
+	f.rel.existsErr = errors.New("the server could not find the requested resource")
+
+	_, err := f.apply(t)
+	if err == nil {
+		t.Fatal("apply succeeded although the release failed")
+	}
+	if !strings.Contains(err.Error(), "release failed") {
+		t.Fatalf("error = %v, want the upgrade's own failure", err)
+	}
+	if len(f.store.deleted) != 0 {
+		t.Fatalf("deleted = %+v, want none: the answer was unknown", f.store.deleted)
 	}
 }
 

@@ -114,6 +114,20 @@ func (h *Helm) Deployed(_ context.Context) (map[string]any, bool, error) {
 	return config, true, nil
 }
 
+// Exists reports whether Helm holds a record of the release in any state, which
+// is not what Deployed answers: a failed first install is not deployed, and its
+// claims are bound to the volumes apply wrote.
+func (h *Helm) Exists(_ context.Context) (bool, error) {
+	hist, err := h.cfg.Releases.History(h.Release)
+	if errors.Is(err, driver.ErrReleaseNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the release history for %s in %s: %w", h.Release, h.Namespace, err)
+	}
+	return len(hist) > 0, nil
+}
+
 // ReleaseState is the deployed release as `box update` reads it: the chart
 // version it is running, the revision a failed step rolls back to, and Helm's
 // own status. Exists is false when no release of box's name is deployed.
