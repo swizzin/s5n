@@ -12,23 +12,36 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
-// Host is the host as this package needs it: three calls over paths, so both of
-// box's host seams (setup's probes and the plain os one) can be an implementation.
-type Host interface {
+// Reader is the host as the plan needs it: one call over a path.
+type Reader interface {
 	// Lstat reports a path without following a symlink.
 	Lstat(path string) (Stat, error)
+}
+
+// Host is the host as this package needs it: three calls over paths and the write
+// step, so both of box's host seams (setup's probes and the plain os one) can be an
+// implementation.
+type Host interface {
+	Reader
 	// MkdirAll creates a directory and its parents.
 	MkdirAll(path string, mode fs.FileMode) error
 	// Lchown sets a path's owner without following a symlink.
 	Lchown(path string, uid, gid int) error
+	// Own does a plan inside root, every name resolved from a handle on it.
+	Own(root string, plan Plan, uid, gid int) (created, given []string, err error)
 }
 
-// Stat is what Lstat reports: the two facts a settings directory must have.
+// Stat is what Lstat reports: what a settings directory must be, and who owns it.
 type Stat struct {
 	IsDir   bool
 	Symlink bool
+	UID     int
+	GID     int
 }
 
 // LinuxHost is the real host.
@@ -39,12 +52,37 @@ func (LinuxHost) Lstat(path string) (Stat, error) {
 	if err != nil {
 		return Stat{}, err
 	}
-	return Stat{IsDir: info.IsDir(), Symlink: info.Mode()&fs.ModeSymlink != 0}, nil
+	return statOf(info), nil
 }
 
 func (LinuxHost) MkdirAll(path string, mode fs.FileMode) error { return os.MkdirAll(path, mode) }
 
 func (LinuxHost) Lchown(path string, uid, gid int) error { return os.Lchown(path, uid, gid) }
+
+// Own is the settings directories' write half on a real host.
+func (LinuxHost) Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {
+	return Own(root, plan, uid, gid)
+}
+
+// statOf is what this package keeps of a file: the shape and the owner.
+func statOf(info os.FileInfo) Stat {
+	out := Stat{IsDir: info.IsDir(), Symlink: info.Mode()&fs.ModeSymlink != 0}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		out.UID = int(st.Uid)
+		out.GID = int(st.Gid)
+	}
+	return out
+}
+
+// Plan is what a run does to the settings directories: create the ones that are not
+// there, and give the ones with another owner to the box's ids.
+type Plan struct {
+	Missing []string
+	Wrong   []string
+}
+
+// Work reports whether the plan is anything a run does: an empty one is no write.
+func (p Plan) Work() bool { return len(p.Missing) > 0 || len(p.Wrong) > 0 }
 
 // SettingsDirs is the per-instance list under the config path, named as the chart
 // names the workload. The instances come from the grant's values, so this agrees
@@ -77,25 +115,115 @@ func SettingsDirs(configPath string, apps []string, values map[string]any) []str
 	return out
 }
 
-// Missing lists the directories in paths that are not there yet, in that order:
-// what a plan shows before a person answers. A path that is a link or not a
-// directory is refused by name, because neither is one box could own for an app.
-func Missing(h Host, paths []string, uid, gid int) ([]string, error) {
-	var out []string
+// Read reads every path and reports, in that order, the ones that are not there and
+// the ones whose owner is not uid:gid: what a plan shows before a person answers. A
+// path that is a link or not a directory is refused by name, because neither is one
+// box could own for an app.
+func Read(h Reader, paths []string, uid, gid int) (Plan, error) {
+	var plan Plan
 	for _, p := range paths {
 		st, err := h.Lstat(p)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			out = append(out, p)
+			plan.Missing = append(plan.Missing, p)
 		case err != nil:
-			return out, fmt.Errorf("read %s: %w", p, err)
+			return plan, fmt.Errorf("read %s: %w", p, err)
 		default:
 			if err := check(p, st, uid, gid); err != nil {
-				return out, err
+				return plan, err
+			}
+			if st.UID != uid || st.GID != gid {
+				plan.Wrong = append(plan.Wrong, p)
 			}
 		}
 	}
-	return out, nil
+	return plan, nil
+}
+
+// Own does a plan on a real host: it creates the missing directories and gives the
+// wrong-owned ones to uid:gid. Every name is resolved from an anchor on root, which
+// the box's owner can write, so a link planted at a name -- or above root -- cannot
+// move the change anywhere else, and only the directory itself is written, never what
+// it holds. It makes no decision of its own: what is missing and what is wrong-owned
+// is Read's, and a name that changed since then is refused.
+func Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {
+	if !plan.Work() {
+		return nil, nil, nil
+	}
+	anchor, err := safefs.OpenOwned(root, uid)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer anchor.Close()
+	for _, p := range plan.Missing {
+		name, err := inside(root, p)
+		if err != nil {
+			return created, given, err
+		}
+		tree, err := safefs.Make(anchor, name, 0o775)
+		if err != nil {
+			return created, given, fmt.Errorf("create %s: %w", p, err)
+		}
+		err = tree.Chown(uid, gid)
+		if cerr := tree.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return created, given, fmt.Errorf("give %s to %d:%d: %w", p, uid, gid, err)
+		}
+		created = append(created, p)
+	}
+	for _, p := range plan.Wrong {
+		if err := give(anchor, root, p, uid, gid); err != nil {
+			return created, given, err
+		}
+		given = append(given, p)
+	}
+	return created, given, nil
+}
+
+// give changes one existing directory's owner through the anchor. The name is read
+// without following it, so a link is refused, and the directory that is then opened
+// must be the one that was read: one swapped in between is refused too.
+func give(anchor *safefs.Anchor, root, path string, uid, gid int) error {
+	name, err := inside(root, path)
+	if err != nil {
+		return err
+	}
+	before, err := anchor.Root().Lstat(name)
+	if err != nil {
+		return anchor.Err(name, err)
+	}
+	if err := check(path, statOf(before), uid, gid); err != nil {
+		return err
+	}
+	tree, err := safefs.Open(anchor, name)
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
+	at, err := tree.Root().Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(before, at) {
+		return fmt.Errorf("%s was replaced while box read it, so box does not give it to %d:%d", path, uid, gid)
+	}
+	return tree.Chown(uid, gid)
+}
+
+// inside is the name of path under root, refused when path is not one: a plan built
+// from another root names nothing box may write.
+func inside(root, path string) (string, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return "", fmt.Errorf("%s is not inside %s: %w", path, root, err)
+	}
+	name := filepath.ToSlash(rel)
+	if !fs.ValidPath(name) || name == "." {
+		return "", fmt.Errorf("%s is not a directory inside %s", path, root)
+	}
+	return name, nil
 }
 
 // Make creates every path with uid:gid and reports the ones it wrote. Every run
