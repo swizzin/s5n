@@ -37,6 +37,10 @@ type Source struct {
 	// Kinds are the platforms that contributed an app to the plan, in the
 	// order they were read: Kubernetes, then swizzin, then docker.
 	Kinds []string `yaml:"kinds"`
+	// MachineID is this host's /etc/machine-id as the read found it, empty when
+	// the host has none: the identity a record by reference is only used against,
+	// because a directory at the same path on another host is another tree.
+	MachineID string `yaml:"machineID,omitempty"`
 	// Namespaces is the source's scope: the namespaces discovery was told to
 	// read, empty for every one. It is what makes two reads of one host the
 	// same source or not -- a read limited to one namespace is a different
@@ -75,6 +79,9 @@ func (p *Plan) checkSource() []string {
 	var problems []string
 	if strings.ContainsAny(s.Host, "\r\n") {
 		problems = append(problems, fmt.Sprintf("source: host %q must be one line", s.Host))
+	}
+	if strings.ContainsAny(s.MachineID, "\r\n") {
+		problems = append(problems, fmt.Sprintf("source: machineID %q must be one line", s.MachineID))
 	}
 	if s.Taken == "" {
 		problems = append(problems, "source: taken is missing; it is when the source was read, as RFC3339")

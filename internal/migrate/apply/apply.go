@@ -44,6 +44,10 @@ type Env struct {
 	Chown func(path string, uid, gid int) error
 	// Disk answers the room question (carry.go); nil means the host's own.
 	Disk space.Disk
+	// HostID is this host's machine-id, which a snapshot's record by reference is
+	// only used against: a directory at the same path on another host is another
+	// tree. Empty when box could not read one, and no reference is used.
+	HostID string
 	// Bulk is the rest of a full carry's config, staged once from the snapshot
 	// rather than extracted beside the checks; nil means Configs is all of it.
 	Bulk Bulk
@@ -615,10 +619,16 @@ func (m *migration) stage(ctx context.Context) error {
 // that pass stages into a working directory it removes.
 func (m *migration) copyInto(name, dst, src string) (Staged, error) {
 	app := m.appOf(name)
-	scope, trimmed := carry.For(app, m.carryOf(name).Full)
+	d := m.carryOf(name)
+	scope, trimmed := carry.For(app, d.Full)
 	if m.env.deferred {
 		if !trimmed {
 			return measureTree(m.root, dst, src)
+		}
+		if d.From != "" {
+			// A copy by reference is counted from the record: the tree stays where
+			// it is until the box exists, so this pass writes nothing of it.
+			return m.referenceSize(name)
 		}
 		// The pass before an install stages nothing for this app: its check
 		if m.env.Bulk != nil {
@@ -629,7 +639,12 @@ func (m *migration) copyInto(name, dst, src string) (Staged, error) {
 	if !trimmed {
 		return copyTree(m.root, dst, src, m.env.PUID, m.env.PGID)
 	}
-	if m.carryOf(name).Full && m.env.Bulk != nil {
+	if d.From != "" {
+		// The snapshot carried the state; the tree streams in from where the read
+		// left it, which is this host.
+		return stageFromSource(m.root, dst, src, d.From, app, m.env.PUID, m.env.PGID)
+	}
+	if d.Full && m.env.Bulk != nil {
 		// The whole of it, once, out of the snapshot: the bulk was never
 		return m.env.Bulk.Stage(name, m.root, dst, m.env.PUID, m.env.PGID)
 	}

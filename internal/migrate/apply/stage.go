@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/swizzin/s5n/internal/linktree"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/safefs"
 )
 
@@ -98,6 +99,22 @@ func newCopier(at *safefs.Anchor, dst, src string, uid, gid int, skipKernel, own
 	return &copier{src: from, dst: to, uid: uid, gid: gid, skipKernel: skipKernel, own: own}, nil
 }
 
+// openCopier is newCopier over a tree that is already there, which is how one app's
+// config is copied in two parts: every name it creates is resolved from the tree's
+// own handle, so a directory the first part handed to the user cannot steer it out.
+func openCopier(at *safefs.Anchor, dst, src string, uid, gid int, skipKernel, own bool) (*copier, error) {
+	from, err := safefs.OpenAt(src)
+	if err != nil {
+		return nil, err
+	}
+	to, err := safefs.Open(at, dst)
+	if err != nil {
+		from.Close()
+		return nil, err
+	}
+	return &copier{src: from, dst: to, uid: uid, gid: gid, skipKernel: skipKernel, own: own, into: true}, nil
+}
+
 // files is the copy of a named set: everything above it made, every file under
 // the same rules as a whole tree, and the directories' own times set last.
 func (c *copier) files(src string, files []string) (Staged, error) {
@@ -150,6 +167,12 @@ type copier struct {
 	skipKernel bool
 	// own is false for a copy nobody keeps: measureTree's.
 	own bool
+	// into says dst is a tree that already exists, which the copy fills rather
+	// than makes.
+	into bool
+	// left, when set, is a copy of what a snapshot left on the host: only that
+	// tree's part of the source is copied, relative to the sets it names.
+	left *carry.Left
 }
 
 // step is one entry of the copy whose owner, mode and times are given once nothing
@@ -227,13 +250,19 @@ func (c *copier) entry(rel string, d fs.DirEntry, err error) error {
 		c.held = append(c.held, step{".", info, false})
 		return nil
 	}
+	if c.left != nil && c.leave(rel) {
+		if d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	}
 	switch {
 	case d.IsDir():
 		// 0700 while the children are written, and the source's mode once they
 		// are: a directory the app made read-only would otherwise refuse the copy
 		// of its own contents.
-		if err := c.dst.Root().Mkdir(rel, 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", c.dst.Path(rel), c.dst.Err(rel, err))
+		if err := c.mkdir(rel); err != nil {
+			return err
 		}
 		c.held = append(c.held, step{rel, info, false})
 		return nil
@@ -253,6 +282,56 @@ func (c *copier) entry(rel string, d fs.DirEntry, err error) error {
 	}
 	return fmt.Errorf("%s is a %s: migrate copies files, directories and links inside the config directory, not devices or sockets",
 		c.src.Path(rel), modeName(info.Mode()))
+}
+
+// leave reports whether one entry of a copy the snapshot left behind is not part of
+// it: outside the app's home, a directory it rebuilds, a directory the bulk is not
+// in, or the state the snapshot carries itself.
+func (c *copier) leave(rel string) bool {
+	left := c.left
+	if !inside(rel, left.Sub) && !above(rel, left.Sub) {
+		return true
+	}
+	for _, dir := range left.Rebuild {
+		if inside(rel, path.Join(left.Sub, dir)) {
+			return true
+		}
+	}
+	if len(left.Only) > 0 {
+		// A minimal carry that is a tree less Skip leaves those directories and
+		// the ones above them, and nothing else.
+		for _, dir := range left.Only {
+			if at := path.Join(left.Sub, dir); inside(rel, at) || above(rel, at) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, name := range left.State {
+		if rel == path.Join(left.Sub, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// mkdir makes one directory of the copy, or accepts the one a first copy made.
+func (c *copier) mkdir(rel string) error {
+	err := c.dst.Root().Mkdir(rel, 0o700)
+	if err == nil || (c.into && errors.Is(err, fs.ErrExist)) {
+		return nil
+	}
+	return fmt.Errorf("create %s: %w", c.dst.Path(rel), c.dst.Err(rel, err))
+}
+
+// inside reports whether rel is dir itself or something under it.
+func inside(rel, dir string) bool {
+	return dir == "" || rel == dir || strings.HasPrefix(rel, dir+"/")
+}
+
+// above reports whether rel is a directory leading to dir.
+func above(rel, dir string) bool {
+	return rel == "" || rel == "." || dir == "" || rel == dir || strings.HasPrefix(dir, rel+"/")
 }
 
 // copyFile copies one regular file, preserving its mode and mtime and owning it as

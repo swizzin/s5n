@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -207,24 +208,38 @@ type Tree struct {
 
 // Same reports whether two walks of one path found the same tree.
 func (t Tree) Same(u Tree) bool {
-	return t.Dir == u.Dir && t.Files == u.Files && t.Bytes == u.Bytes && t.Fingerprint != "" && t.Fingerprint == u.Fingerprint
+	return t.Files == u.Files && t.Bytes == u.Bytes && t.Fingerprint != "" && t.Fingerprint == u.Fingerprint
 }
 
-// Bulk walks app's config directory for the tree a snapshot leaves on the host
-// when it carries the state alone: everything a full carry takes that a minimal
-// one does not. It stats every entry and reads none of them, because a real
-// library's artwork is tens of gigabytes of bytes nobody needs to checksum.
-func Bulk(app, dir string) (Tree, error) {
+// Left is what a snapshot carrying an app's state leaves on the host: the tree a
+// copy of the bulk takes, as the walk and the copy both need it.
+type Left struct {
+	// Sub is where the app keeps its own data under its config directory, in
+	// slash form, empty when that is the whole directory.
+	Sub string
+	// Rebuild are the directories the app makes again, relative to Sub: nothing
+	// enters them.
+	Rebuild []string
+	// State are the files the snapshot carries itself, relative to Sub.
+	State []string
+	// Only, when not empty, are the only directories of Sub the bulk is in: a
+	// minimal carry that is a tree less Skip leaves just those behind.
+	Only []string
+}
+
+// Leftover is what a snapshot carrying app's state leaves at dir, for the walk that
+// records it and the copy that reads it back.
+func Leftover(app, dir string) (Left, error) {
 	r, ok := apps[app]
 	if !ok {
-		return Tree{}, fmt.Errorf("%s has no carry of its own", app)
+		return Left{}, fmt.Errorf("%s has no carry of its own", app)
 	}
 	home, err := Home(app, dir)
 	if err != nil {
-		return Tree{}, err
+		return Left{}, err
 	}
 	full, minimal := r.scope(true), r.scope(false)
-	t := Tree{Dir: dir, Sub: home}
+	left := Left{Sub: home, Rebuild: append([]string(nil), full.Skip...)}
 	// The bulk is what a full carry takes that a minimal one does not, so the walk
 	// is pruned both ways: what the app rebuilds is never counted, and a minimal
 	// carry that is a tree less Skip leaves only those directories behind.
@@ -232,20 +247,48 @@ func Bulk(app, dir string) (Tree, error) {
 	for _, d := range full.Skip {
 		rebuild[d] = true
 	}
-	state := make(map[string]bool, len(minimal.Files))
-	for _, f := range minimal.Files {
-		state[f.Path] = true
-	}
-	var only map[string]bool
 	if len(minimal.Files) == 0 {
-		only = make(map[string]bool, len(minimal.Skip))
 		for _, d := range minimal.Skip {
 			if !rebuild[d] {
-				only[d] = true
+				left.Only = append(left.Only, d)
 			}
 		}
 	}
-	root := filepath.Join(dir, filepath.FromSlash(home))
+	for _, f := range minimal.Files {
+		left.State = append(left.State, f.Path)
+	}
+	sort.Strings(left.Rebuild)
+	sort.Strings(left.State)
+	sort.Strings(left.Only)
+	return left, nil
+}
+
+// Bulk walks app's config directory for the tree a snapshot leaves on the host
+// when it carries the state alone: everything a full carry takes that a minimal
+// one does not. It stats every entry and reads none of them, because a real
+// library's artwork is tens of gigabytes of bytes nobody needs to checksum.
+func Bulk(app, dir string) (Tree, error) {
+	left, err := Leftover(app, dir)
+	if err != nil {
+		return Tree{}, err
+	}
+	t := Tree{Dir: dir, Sub: left.Sub}
+	rebuild := make(map[string]bool, len(left.Rebuild))
+	for _, d := range left.Rebuild {
+		rebuild[d] = true
+	}
+	state := make(map[string]bool, len(left.State))
+	for _, f := range left.State {
+		state[f] = true
+	}
+	var only map[string]bool
+	if len(left.Only) > 0 {
+		only = make(map[string]bool, len(left.Only))
+		for _, d := range left.Only {
+			only[d] = true
+		}
+	}
+	root := filepath.Join(dir, filepath.FromSlash(left.Sub))
 	fold := &fingerprint{}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -330,6 +373,36 @@ func (f *fingerprint) add(rel string, size int64, mtime time.Time) {
 }
 
 func (f *fingerprint) String() string { return hex.EncodeToString(f.sum[:]) }
+
+// RefNote is the line a read's report says about an app whose whole data a snapshot
+// left where it read it: what the snapshot carries, and where the rest stays.
+func RefNote(app, path string, bytes int64) string {
+	return fmt.Sprintf("%s: carried %s; its whole data (%s) stays at %s on this host, and the run that applies this snapshot here copies it from there",
+		app, statePhrase(app), space.Human(bytes), path)
+}
+
+// RefSummary is the confirm's phrase for the same: what it copies, from where.
+func RefSummary(path string, bytes int64) string {
+	return fmt.Sprintf("its whole data, %s copied from %s on this host", space.Human(bytes), path)
+}
+
+// CopiedNote is the line a run's own report says about an app whose bulk it copied
+// from the directory the snapshot recorded, on this host.
+func CopiedNote(app, path string, bytes int64) string {
+	return fmt.Sprintf("%s: carried %s; its whole data (%s) was copied from %s on this host",
+		app, statePhrase(app), space.Human(bytes), path)
+}
+
+// statePhrase is what a snapshot carries of an app whose tree stays on the host.
+func statePhrase(app string) string {
+	switch app {
+	case "plex":
+		return "Preferences.xml and its databases"
+	case "jellyfin":
+		return "its settings, users, libraries, plugins, playlists and collections"
+	}
+	return "its state"
+}
 
 // plexDisposable is what a full carry leaves off: Plex rebuilds or downloads it
 // again with no scan.
