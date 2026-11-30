@@ -55,6 +55,64 @@ func TestGiveRefusesATreeReplacedByALink(t *testing.T) {
 	}
 }
 
+// A tree swapped for a link after it was opened is not given away either: a chown
+// that leaves the mode alone is the same name, and the same refusal.
+func TestChownRefusesATreeReplacedByALink(t *testing.T) {
+	base := t.TempDir()
+	anchor := anchorAt(t, base)
+	dir := filepath.Join(base, "tree")
+	tree, err := Make(anchor, "tree", 0o700)
+	if err != nil {
+		t.Fatalf("Make: %v", err)
+	}
+	defer tree.Close()
+	outside := t.TempDir()
+	if err := os.Chmod(outside, 0o701); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tree.Chown(os.Geteuid(), os.Getegid()); err == nil {
+		t.Fatalf("%s, a link out of %s, was given to %d:%d", dir, base, os.Geteuid(), os.Getegid())
+	} else if got := err.Error(); got == "" || !contains(got, dir) {
+		t.Errorf("the refusal does not name the tree: %v", err)
+	}
+	info, err := os.Lstat(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o701 {
+		t.Errorf("%s, the link's target, is %04o, want the 0701 it had", outside, info.Mode().Perm())
+	}
+}
+
+// Chown changes the owner and nothing else: a settings directory box did not make
+// keeps the mode it was given.
+func TestChownLeavesTheModeAlone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tree")
+	tree, err := Make(anchorAt(t, filepath.Dir(dir)), "tree", 0o711)
+	if err != nil {
+		t.Fatalf("Make: %v", err)
+	}
+	defer tree.Close()
+	if err := tree.Chown(os.Geteuid(), os.Getegid()); err != nil {
+		t.Fatalf("Chown: %v", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o711 {
+		t.Errorf("%s is %04o after a chown, want the 0711 it had", dir, info.Mode().Perm())
+	}
+}
+
 // A directory that is a link out of the directory holding it is not a tree: opened,
 // it would be whatever the link names, which is the one thing this package exists to
 // refuse.

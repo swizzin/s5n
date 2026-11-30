@@ -152,24 +152,49 @@ func (t *Tree) Err(name string, err error) error {
 // anchor without following a link at any component, and sets its mode. A tree swapped
 // since box made it is refused rather than owned: it is not the directory box filled.
 func (t *Tree) Give(uid, gid int, mode fs.FileMode) error {
-	f, err := t.anchor.root.OpenFile(t.name, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	f, err := t.held()
 	if err != nil {
-		return t.anchor.Err(t.name, err)
+		return err
 	}
 	defer f.Close()
-	at, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	made, err := t.root.Stat(".")
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(at, made) {
-		return fmt.Errorf("%s was replaced while box was writing in it, so it is not the tree box wrote", t.dir)
-	}
 	if err := f.Chown(uid, gid); err != nil {
 		return err
 	}
 	return f.Chmod(mode)
+}
+
+// Chown gives the directory the tree was opened on to uid:gid and leaves its mode
+// alone: a directory box did not make keeps the permissions it was given. A tree
+// swapped since it was opened is refused, as in Give.
+func (t *Tree) Chown(uid, gid int) error {
+	f, err := t.held()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Chown(uid, gid)
+}
+
+// held opens the tree's name again and proves it is still the directory this tree's
+// handle names, so the change that follows lands where the handle points.
+func (t *Tree) held() (*os.File, error) {
+	f, err := t.anchor.root.OpenFile(t.name, os.O_RDONLY|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, t.anchor.Err(t.name, err)
+	}
+	at, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	made, err := t.root.Stat(".")
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !os.SameFile(at, made) {
+		f.Close()
+		return nil, fmt.Errorf("%s was replaced while box was working in it, so it is not the directory box opened", t.dir)
+	}
+	return f, nil
 }
