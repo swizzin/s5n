@@ -129,6 +129,7 @@ func TestReporterNeverWritesAtColumnZero(t *testing.T) {
 	r.Success("created namespace seedbox (Pod Security restricted)")
 	r.Chart("s5n", "0.2.0", "oci://ghcr.io/swizzin/charts/s5n:0.2.0")
 	r.Created([]string{"/srv/s5n/data", "/srv/s5n/config", "/srv/s5n/config/radarr-4k"})
+	r.Given([]string{"/srv/s5n/config/sonarr", "/srv/s5n/config/prowlarr"}, 1000, 1000)
 	h := r.Start(say.Op{Label: "installing s5n in seedbox"})
 	h.Detail("this run created it")
 	h.Done("applied: s5n revision 1 in seedbox")
@@ -180,6 +181,7 @@ func TestReporterNeverExceedsWidth(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 	h.Done("")
 	r.Created([]string{"/srv/s5n/data", "/srv/s5n/config", "/srv/s5n/config/qbittorrent", "/srv/s5n/config/sonarr", "/srv/s5n/config/radarr-4k", "/srv/s5n/config/prowlarr", "/srv/s5n/config/plex"})
+	r.Given([]string{"/srv/s5n/config/sonarr"}, 1000, 1000)
 	if _, err := r.Confirm("create /srv/s5n/data on that filesystem?", false); err != nil {
 		t.Fatal(err)
 	}

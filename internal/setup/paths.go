@@ -294,12 +294,17 @@ type pathDirs struct{ h PathHost }
 
 func (p pathDirs) Lstat(path string) (settingsdirs.Stat, error) {
 	info, err := p.h.Lstat(path)
-	return settingsdirs.Stat{IsDir: info.IsDir, Symlink: info.Symlink}, err
+	return settingsdirs.Stat{IsDir: info.IsDir, Symlink: info.Symlink, UID: info.UID, GID: info.GID}, err
 }
 
 func (p pathDirs) MkdirAll(path string, mode fs.FileMode) error { return p.h.MkdirAll(path, mode) }
 
 func (p pathDirs) Lchown(path string, uid, gid int) error { return p.h.Lchown(path, uid, gid) }
+
+// Own is the settings directories' write half on init's host.
+func (p pathDirs) Own(root string, plan settingsdirs.Plan, uid, gid int) ([]string, []string, error) {
+	return settingsdirs.Own(root, plan, uid, gid)
+}
 
 // SettingsDirs is settingsdirs.SettingsDirs: one directory per instance under the
 // config path, named as the chart names the workload.

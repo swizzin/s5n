@@ -669,7 +669,28 @@ func (r *Reporter) Created(paths []string) {
 	if base == "" {
 		base = "/"
 	}
-	summary := fmt.Sprintf("created %d directories under %s", len(paths), base)
+	r.changed(fmt.Sprintf("created %d directories under %s", len(paths), base), base, paths)
+}
+
+// Given reports the existing settings directories this run gave to the box's owner:
+// one line for one, else how many and whose, with the names muted below.
+func (r *Reporter) Given(paths []string, uid, gid int) {
+	if len(paths) == 0 {
+		return
+	}
+	if len(paths) == 1 {
+		r.Success(fmt.Sprintf("gave %s to %d:%d", paths[0], uid, gid))
+		return
+	}
+	base := commonDir(paths)
+	if base == "" {
+		base = "/"
+	}
+	r.changed(fmt.Sprintf("gave %d directories under %s to %d:%d", len(paths), base, uid, gid), base, paths)
+}
+
+// changed draws one ✓ line with its summary, then the names it wrote under it.
+func (r *Reporter) changed(summary, base string, paths []string) {
 	var b strings.Builder
 	prefix := indent + "✓ "
 	cont := strings.Repeat(" ", lipgloss.Width(prefix))

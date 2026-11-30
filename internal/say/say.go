@@ -248,6 +248,9 @@ type Reporter interface {
 	Chart(name, version, ref string)
 	// Created reports the directories init made.
 	Created(paths []string)
+	// Given reports the existing settings directories this run gave back to the
+	// box's owner.
+	Given(paths []string, uid, gid int)
 	Start(op Op) Handle
 	// Confirm asks one yes/no question and leaves a record of the answer. def is
 	// what a bare enter gives, chosen per question: yes for what the run exists to
@@ -847,6 +850,19 @@ func (p *Plain) Created(paths []string) {
 	fmt.Fprint(p.out(), PlainRow(Row{Mark: MarkDone, Name: "directories", Facts: []string{fmt.Sprintf("%d made", len(paths))}}))
 	for _, path := range paths {
 		p.Detail("made " + path)
+	}
+}
+
+// Given is one row: how many existing settings directories this run gave to the box's
+// owner, with the paths in the log.
+func (p *Plain) Given(paths []string, uid, gid int) {
+	if len(paths) == 0 {
+		return
+	}
+	facts := fmt.Sprintf("%d given to %d:%d", len(paths), uid, gid)
+	fmt.Fprint(p.out(), PlainRow(Row{Mark: MarkDone, Name: "ownership", Facts: []string{facts}}))
+	for _, path := range paths {
+		p.Detail("gave " + path)
 	}
 }
 
