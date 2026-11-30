@@ -29,7 +29,7 @@ type change struct {
 // code that reads it), and a deletion counts by the path it removed.
 func docsOnly(changed []change) Verdict {
 	if len(changed) == 0 {
-		return Verdict{Run: true, Reason: "the e2e runs: the push changed no path"}
+		return Verdict{Run: true, Reason: "the e2e runs: no path changed"}
 	}
 	var other []string
 	for _, c := range changed {
