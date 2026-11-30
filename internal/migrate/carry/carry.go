@@ -5,11 +5,16 @@
 package carry
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/swizzin/s5n/internal/migrate/space"
 )
@@ -186,6 +191,145 @@ func Size(app, dir string) (int64, error) {
 	}
 	return space.Size(filepath.Join(dir, filepath.FromSlash(home)), r.scope(true).Skip)
 }
+
+// Tree is what a walk of one directory found, without reading a file of it: the
+// bulk a snapshot can leave where it read it.
+type Tree struct {
+	// Dir is the app's config directory, Sub its home inside it, in slash form.
+	Dir, Sub string
+	// Files and Bytes are what a copy of the bulk writes.
+	Files, Bytes int64
+	// Fingerprint is the tree's identity: one digest per entry over its relative
+	// path, size and modification time, summed so the walk holds one number
+	// rather than a million paths to sort. A tree that changed is another tree.
+	Fingerprint string
+}
+
+// Same reports whether two walks of one path found the same tree.
+func (t Tree) Same(u Tree) bool {
+	return t.Dir == u.Dir && t.Files == u.Files && t.Bytes == u.Bytes && t.Fingerprint != "" && t.Fingerprint == u.Fingerprint
+}
+
+// Bulk walks app's config directory for the tree a snapshot leaves on the host
+// when it carries the state alone: everything a full carry takes that a minimal
+// one does not. It stats every entry and reads none of them, because a real
+// library's artwork is tens of gigabytes of bytes nobody needs to checksum.
+func Bulk(app, dir string) (Tree, error) {
+	r, ok := apps[app]
+	if !ok {
+		return Tree{}, fmt.Errorf("%s has no carry of its own", app)
+	}
+	home, err := Home(app, dir)
+	if err != nil {
+		return Tree{}, err
+	}
+	full, minimal := r.scope(true), r.scope(false)
+	t := Tree{Dir: dir, Sub: home}
+	// The bulk is what a full carry takes that a minimal one does not, so the walk
+	// is pruned both ways: what the app rebuilds is never counted, and a minimal
+	// carry that is a tree less Skip leaves only those directories behind.
+	rebuild := make(map[string]bool, len(full.Skip))
+	for _, d := range full.Skip {
+		rebuild[d] = true
+	}
+	state := make(map[string]bool, len(minimal.Files))
+	for _, f := range minimal.Files {
+		state[f.Path] = true
+	}
+	var only map[string]bool
+	if len(minimal.Files) == 0 {
+		only = make(map[string]bool, len(minimal.Skip))
+		for _, d := range minimal.Skip {
+			if !rebuild[d] {
+				only[d] = true
+			}
+		}
+	}
+	root := filepath.Join(dir, filepath.FromSlash(home))
+	fold := &fingerprint{}
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p != root && errors.Is(err, fs.ErrNotExist) {
+				// An app writing its settings through a temporary file makes one.
+				return nil
+			}
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			return nil
+		}
+		if only != nil && !withinAny(rel, only) {
+			return leave(d)
+		}
+		if rebuild[rel] {
+			return leave(d)
+		}
+		if !d.Type().IsRegular() || state[rel] {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		t.Files++
+		t.Bytes += info.Size()
+		fold.add(rel, info.Size(), info.ModTime())
+		return nil
+	})
+	if err != nil {
+		return Tree{}, fmt.Errorf("walk %s: %w", root, err)
+	}
+	t.Fingerprint = fold.String()
+	return t, nil
+}
+
+// withinAny reports whether rel is one of dirs, inside one, or a directory above
+// one: the entries of a walk that reach a directory the bulk is in.
+func withinAny(rel string, dirs map[string]bool) bool {
+	if dirs[rel] {
+		return true
+	}
+	for d := range dirs {
+		if strings.HasPrefix(rel, d+"/") || strings.HasPrefix(d, rel+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// leave does not enter a directory a walk leaves out.
+func leave(d fs.DirEntry) error {
+	if d.IsDir() {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// fingerprint is one tree's running identity: the sum, byte by byte, of one
+// sha256 per entry. Summing is what makes the walk's order irrelevant without
+// keeping the paths, and a multiset of (path, size, time) has no repeats.
+type fingerprint struct{ sum [sha256.Size]byte }
+
+func (f *fingerprint) add(rel string, size int64, mtime time.Time) {
+	line := fmt.Sprintf("%s\x00%d\x00%d", rel, size, mtime.UnixNano())
+	digest := sha256.Sum256([]byte(line))
+	carry := 0
+	for i := len(f.sum) - 1; i >= 0; i-- {
+		v := int(f.sum[i]) + int(digest[i]) + carry
+		f.sum[i] = byte(v)
+		carry = v >> 8
+	}
+}
+
+func (f *fingerprint) String() string { return hex.EncodeToString(f.sum[:]) }
 
 // plexDisposable is what a full carry leaves off: Plex rebuilds or downloads it
 // again with no scan.

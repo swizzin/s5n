@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // plexTree writes a Plex config directory as the image makes one: state, the
@@ -78,6 +79,148 @@ func TestPlexScopeNamesWhatIsDisposableAndWhy(t *testing.T) {
 	state, _ := For("plex", false)
 	if full.Note == state.Note || full.Summary == state.Summary {
 		t.Error("the two scopes are described the same way")
+	}
+}
+
+// TestBulkIsTheTreeAMinimalCarryLeavesBehind: a snapshot that carries the state
+// leaves the rest on the host, and the rest is what a full carry takes that the
+// state does not.
+func TestBulkIsTheTreeAMinimalCarryLeavesBehind(t *testing.T) {
+	dir := plexTree(t)
+	tree, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatalf("the bulk of %s: %v", dir, err)
+	}
+	if tree.Dir != dir || tree.Sub != PlexHomeDir {
+		t.Errorf("the bulk is %q under %q, want %q under %q", tree.Sub, tree.Dir, PlexHomeDir, dir)
+	}
+	// What the state does not take: the artwork, the thumbnails, the agent data
+	// and the files beside the databases. Not the caches, never a database.
+	want := []string{
+		"Metadata/Posters/poster.jpg",
+		"Media/localhost/bif/index.bif",
+		"Plug-in Support/Databases/schema-notes",
+		"Plug-in Support/Data/agent/preferences.ini",
+	}
+	var bytes int64
+	for _, rel := range want {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(PlexHomeDir), filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += info.Size()
+	}
+	if tree.Files != int64(len(want)) || tree.Bytes != bytes {
+		t.Errorf("the bulk is %d files and %d bytes, want %d and %d: the state travels in the snapshot and the caches are Plex's own",
+			tree.Files, tree.Bytes, len(want), bytes)
+	}
+}
+
+// TestTheBulkOfAJellyfinConfigIsItsArtwork: a minimal carry that is a tree less
+// what the server rebuilds leaves exactly that difference behind.
+func TestTheBulkOfAJellyfinConfigIsItsArtwork(t *testing.T) {
+	dir := jellyfinTree(t)
+	tree, err := Bulk("jellyfin", dir)
+	if err != nil {
+		t.Fatalf("the bulk of %s: %v", dir, err)
+	}
+	var want int64
+	for _, rel := range []string{
+		"metadata/library/abc/poster.jpg",
+		"data/trickplay/ab/abc/0.jpg",
+		"data/subtitles/ab/abc/0.srt",
+		"data/attachments/ab/abc/font.ttf",
+	} {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += info.Size()
+	}
+	if tree.Files != 4 || tree.Bytes != want {
+		t.Errorf("Jellyfin's bulk is %d files and %d bytes, want 4 and %d: the settings, the database and the caches travel or stay, and the artwork is the bulk",
+			tree.Files, tree.Bytes, want)
+	}
+}
+
+// TestTheFingerprintFollowsTheTreeItWalked: the fingerprint is a cheap answer to
+// "is this still the tree that was recorded", so it has to notice what a copy
+// would carry and nothing else.
+func TestTheFingerprintFollowsTheTreeItWalked(t *testing.T) {
+	dir := plexTree(t)
+	first, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.Same(again) {
+		t.Errorf("two walks of one tree differ: %q and %q", first.Fingerprint, again.Fingerprint)
+	}
+	if first.Same(Tree{Fingerprint: first.Fingerprint}) {
+		t.Error("a walk of nothing is the same tree as the bulk")
+	}
+	home := filepath.Join(dir, filepath.FromSlash(PlexHomeDir))
+	// A file the snapshot left behind, rewritten: another tree.
+	poster := filepath.Join(home, "Metadata", "Posters", "poster.jpg")
+	if err := os.WriteFile(poster, []byte("another cover\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Same(changed) {
+		t.Error("a rewritten poster is the same tree")
+	}
+	// The same bytes and a new time is a new file to a copy too.
+	at := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(poster, at, at); err != nil {
+		t.Fatal(err)
+	}
+	touched, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Same(touched) {
+		t.Error("a file given another time is the same tree")
+	}
+	// A cache Plex rewrites whenever it likes is not the tree a copy reads.
+	if err := os.WriteFile(filepath.Join(home, "Cache", "PhotoTranscoder", "thumb.jpg"), []byte("newer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "Logs", "Plex Media Server.log"), []byte("another line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !touched.Same(after) {
+		t.Error("a cache and a log the snapshot never carries changed the bulk's fingerprint")
+	}
+	// One more file in the tree.
+	if err := os.WriteFile(filepath.Join(home, "Metadata", "Posters", "second.jpg"), []byte("jpeg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grown, err := Bulk("plex", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Files+1 != grown.Files || after.Same(grown) {
+		t.Errorf("a new poster is %d files, want %d, and another tree", grown.Files, after.Files+1)
+	}
+}
+
+// TestABulkOfADirectoryTheAppIsNotIn: no home is a refusal, not an empty tree.
+func TestABulkOfADirectoryTheAppIsNotIn(t *testing.T) {
+	if _, err := Bulk("plex", t.TempDir()); err == nil {
+		t.Fatal("the bulk of a directory holding no Plex home was answered")
+	}
+	if _, err := Bulk("sonarr", t.TempDir()); err == nil {
+		t.Fatal("the bulk of an app whose config is its state was answered")
 	}
 }
 
