@@ -962,7 +962,12 @@ config path, named as the chart names the pod, which is the `subPath` the app's 
 mounts. A missing one is in the plan and made after the confirm, owned by the grant's
 `global.puid`/`global.pgid`, before anything in the cluster is written: a kubelet
 creating it itself makes it root-owned, and the app can then read its settings and never
-write them. `--paths-in-node` skips this, as it skips the check on the two paths.
+write them. One that is already there with another owner — the kubelet's, on an install
+box made before it did this — is in the plan as `give <dir> to <uid>:<gid>` and given to
+those ids the same way, without the directory's mode changing and without going below it.
+Both steps are resolved from a handle on the config path, so a symlink in the way is
+refused rather than followed. `--paths-in-node` skips this, as it skips the check on the
+two paths.
 
 One credential neither file has to carry is the Plex server token: a claimed server keeps it
 in its own settings file, and apply reads it into the release Secret when the Secret has none
