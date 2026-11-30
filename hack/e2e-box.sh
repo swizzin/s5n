@@ -6810,10 +6810,18 @@ box_root() { # box_root <node> <box arguments...>
   # with it on exit, and the screen's folded lines are read back from there.
   local log_args=()
   [ -z "${BOX_LOG_DIR:-}" ] || log_args=(-e "BOX_LOG_DIR=${BOX_LOG_DIR}")
+  # A cutover records this host's machine-id beside the tree it leaves here, and a
+  # run only copies that tree on the host that names itself the same: the container
+  # is not another machine, so it reads the host's identity.
+  local id_args=()
+  for candidate in /etc/machine-id /var/lib/dbus/machine-id; do
+    [ -f "$candidate" ] && id_args=(-v "${candidate}:${candidate}:ro") && break
+  done
   docker run --rm -u 0 --network host -w "$WORK" \
     -v "${WORK}:${WORK}" --tmpfs /tmp:rw,size=1g \
     --tmpfs /tmp/box-tmp:rw,size="${BOX_ROOT_TMPFS:-1g}" \
     -v "${bundle}:/etc/ssl/certs/ca-certificates.crt:ro" \
+    ${id_args[@]+"${id_args[@]}"} \
     ${log_args[@]+"${log_args[@]}"} \
     -e HOME=/tmp -e DOCKER_CONFIG=/tmp/.docker -e TMPDIR=/tmp/box-tmp \
     "$BOX_ROOT_IMAGE" /box "$@"
@@ -9231,42 +9239,66 @@ migrate_box() {
     { echo "the report beside the snapshot is mode $(stat -c '%a' "$report_file" 2>/dev/null || echo none), want 600"; fail=1; }
   cmp -s "$report_file" "$report" ||
     { echo "the report beside the snapshot is not the one inside it"; fail=1; }
-  # Plex's snapshot is its whole data when there is room: preferences, library
-  # database and the Metadata/Media trees, but not the Cache, and not the marker
-  # beside its home -- a Plex snapshot is Plex's home, not the config mount.
-  plex_carry="carried its whole data -- metadata, artwork, thumbnails and its databases -- except the caches, codecs, logs and crash reports Plex rebuilds or downloads again"
-  grep -qE "^ +carry: full$" "$WORK/plan.yaml" ||
-    { echo "the plan does not say Plex's whole data travels, and this fixture has room for it:"; sed -n '/plex:/,/paths:/p' "$WORK/plan.yaml"; fail=1; }
+  # Plex's snapshot is its state, and on a host that can name itself its bulk stays
+  # where the cutover read it: apply copies the Metadata/Media trees from there, on
+  # this machine, so they are never written into the archive. A host with no
+  # machine-id cannot be told from another one, so the tree travels instead. The
+  # Cache and the marker beside Plex's home stay out either way -- a Plex snapshot
+  # is Plex's home, not the config mount.
+  plex_source="${src}/var/data/plex"
+  plex_config="config/plex/Library/Application Support/Plex Media Server"
+  host_id=$(cat /etc/machine-id 2>/dev/null || true)
   tar -tzf "$snapshot" >"$WORK/snapshot-entries.txt" 2>/dev/null ||
     { echo "the snapshot's entries cannot be listed"; fail=1; return 0; }
-  plex_config="config/plex/Library/Application Support/Plex Media Server"
   for carried in "${plex_config}/Preferences.xml" \
-                 "${plex_config}/Plug-in Support/Databases/com.plexapp.plugins.library.db" \
-                 "${plex_config}/${PLEX_CARRIED_POSTER}" \
-                 "${plex_config}/${PLEX_CARRIED_BIF}"; do
+                 "${plex_config}/Plug-in Support/Databases/com.plexapp.plugins.library.db"; do
     grep -qxF "$carried" "$WORK/snapshot-entries.txt" ||
-      { echo "the snapshot carries no ${carried}: Plex starts on its state, and the library is the hours this saves"; fail=1; }
+      { echo "the snapshot carries no ${carried}: Plex starts on its state"; fail=1; }
   done
-  if grep -qxF "${plex_config}/${PLEX_LEFT_CACHE}" "$WORK/snapshot-entries.txt"; then
-    echo "the snapshot carries Plex's Cache tree, and Plex rebuilds it"; fail=1
+  for left in "${plex_config}/${PLEX_LEFT_CACHE}" "config/plex/.s5n-e2e-source"; do
+    if grep -qxF "$left" "$WORK/snapshot-entries.txt"; then
+      echo "the snapshot carries ${left}, and a Plex snapshot is its home and nothing it rebuilds"; fail=1
+    fi
+  done
+  if [ -n "$host_id" ]; then
+    grep -qE "^ +carry: reference$" "$WORK/plan.yaml" ||
+      { echo "the plan does not say Plex's whole data stays on this host:"; sed -n '/plex:/,/paths:/p' "$WORK/plan.yaml"; fail=1; }
+    grep -qF " path: ${plex_source}" "$WORK/plan.yaml" ||
+      { echo "the plan does not record the directory Plex's data is in:"; sed -n '/plex:/,/paths:/p' "$WORK/plan.yaml"; fail=1; }
+    grep -qE "^ +fingerprint: [0-9a-f]{64}$" "$WORK/plan.yaml" ||
+      { echo "the plan records no fingerprint of the tree apply copies:"; sed -n '/plex:/,/paths:/p' "$WORK/plan.yaml"; fail=1; }
+    grep -qF "machineID: ${host_id}" "$WORK/plan.yaml" ||
+      { echo "the plan does not record this host's machine-id"; grep -n "machineID" "$WORK/plan.yaml" || true; fail=1; }
+    for left in "${plex_config}/${PLEX_CARRIED_POSTER}" "${plex_config}/${PLEX_CARRIED_BIF}"; do
+      if grep -qxF "$left" "$WORK/snapshot-entries.txt"; then
+        echo "the snapshot carries ${left}, and a same-host cutover leaves Plex's tree where it is"; fail=1
+      fi
+    done
+    # Said once, in the report the snapshot holds: a decision the operator reads in
+    # full is a page line, not a screen row (rule 7).
+    [ "$(grep -cF -- "stays at ${plex_source} on this host, and the run that applies this snapshot here copies it from there" "$WORK/report-rows.txt")" = 1 ] ||
+      { echo "the snapshot's report does not say once where Plex's data stays ($(grep -cF "stays at" "$WORK/report-rows.txt" || true) times):"; grep -F "stays at" "$WORK/report-rows.txt" || true; fail=1; }
+    # The state alone is what it carries, with the tree's size and where it is; the
+    # apps row counts the whole of it.
+    grep -qF -- "carried Preferences.xml and its databases; its whole data (" "$WORK/report-rows.txt" ||
+      { echo "the report does not say what Plex's snapshot carries:"; grep -E "^  plex " "$WORK/report-rows.txt" || true; fail=1; }
+    grep -qE "^  plex +.*carries its whole data · [0-9.]+ (bytes|KiB|MiB|GiB) stays at ${plex_source} on this host$" "$WORK/report-rows.txt" ||
+      { echo "the apps row does not say how much of Plex stays where:"; grep -E "^  plex " "$WORK/report-rows.txt" || true; fail=1; }
+    if grep -qF "stays at ${plex_source} on this host" "$WORK/cutover.txt"; then
+      echo "the cutover put the note about Plex's data on the screen, and the report is the page that holds it"; fail=1
+    fi
+    echo "  plex: $(du -sb "$plex_source" | cut -f1) bytes of config tree stayed on this host, the snapshot is $(stat -c %s "$snapshot") bytes"
+  else
+    echo "  this host has no /etc/machine-id, so Plex's tree travels in the snapshot"
+    grep -qE "^ +carry: full$" "$WORK/plan.yaml" ||
+      { echo "a host that cannot name itself did not carry Plex's data:"; sed -n '/plex:/,/paths:/p' "$WORK/plan.yaml"; fail=1; }
+    for carried in "${plex_config}/${PLEX_CARRIED_POSTER}" "${plex_config}/${PLEX_CARRIED_BIF}"; do
+      grep -qxF "$carried" "$WORK/snapshot-entries.txt" ||
+        { echo "the snapshot carries no ${carried}, and this host cannot leave it behind"; fail=1; }
+    done
+    [ "$(rows_of "$report" | grep -cF -- "carried its whole data -- metadata, artwork, thumbnails and its databases")" = 1 ] ||
+      { echo "the snapshot's report does not say once what Plex's snapshot carries"; fail=1; }
   fi
-  if grep -qxF "config/plex/.s5n-e2e-source" "$WORK/snapshot-entries.txt"; then
-    echo "the snapshot carries the file beside Plex's home, and a Plex snapshot is its home and nothing else in the mount"; fail=1
-  fi
-  # Said once, in the report the snapshot holds: a decision the operator reads in
-  # full is a page line, not a screen row (rule 7).
-  [ "$(rows_of "$report" | grep -cF -- "$plex_carry")" = 1 ] ||
-    { echo "the snapshot's report does not say once what Plex's snapshot carries ($(grep -cF "carried its whole data" "$report" || true) times):"; grep -F "carried its whole data" "$report" || true; fail=1; }
-  if grep -qF "carried its whole data" "$WORK/cutover.txt"; then
-    echo "the cutover put the note about Plex's snapshot on the screen, and the report is the page that holds it"; fail=1
-  fi
-  # What the full carry is worth on this fixture.
-  plex_tree=$(du -sb "$src/var/data/plex" | cut -f1) || plex_tree=0
-  plex_carried=$(du -cb "${src}/var/data/plex/Library/Application Support/Plex Media Server/Preferences.xml" \
-    "${src}/var/data/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/"* \
-    "${src}/var/data/plex/Library/Application Support/Plex Media Server/Metadata" \
-    "${src}/var/data/plex/Library/Application Support/Plex Media Server/Media" 2>/dev/null | tail -1 | cut -f1) || plex_carried=0
-  echo "  plex: ${plex_tree} bytes of config tree, ${plex_carried:-0} of them carried, the snapshot is $(stat -c %s "$snapshot") bytes"
   grep -q 'service: qbittorrent\.legacy' "$WORK/plan.yaml" ||
     { echo "the plan has no host rule for the source's qbittorrent Service"; fail=1; }
   # Nothing unsettled reaches the install silently: the report names every decision
@@ -9441,10 +9473,17 @@ migrate_box() {
   fi
   # Plex's check runs its own image, so its row says so above the install and the
   # count is filled in below it.
-  grep -qE "^  plex +[0-9.]+ (KiB|MiB|GiB) +[0-9.]+ +its whole data: metadata, artwork and thumbnails · its databases are checked once Plex's image runs · keeps its Plex token$" \
-    "$WORK/apply-migrate-rows.txt" ||
-    { echo "the confirm does not say when Plex's databases are checked";
-      grep -E "plex" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
+  if [ -n "$host_id" ]; then
+    grep -qE "^  plex +[0-9.]+ (KiB|MiB|GiB) +[0-9.]+ +its whole data, [0-9.]+ (bytes|KiB|MiB|GiB) copied from ${plex_source} on this host · its databases are checked once Plex's image runs · keeps its Plex token$" \
+      "$WORK/apply-migrate-rows.txt" ||
+      { echo "the confirm does not say where Plex's data is copied from and when its databases are checked";
+        grep -E "plex" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
+  else
+    grep -qE "^  plex +[0-9.]+ (KiB|MiB|GiB) +[0-9.]+ +its whole data: metadata, artwork and thumbnails · its databases are checked once Plex's image runs · keeps its Plex token$" \
+      "$WORK/apply-migrate-rows.txt" ||
+      { echo "the confirm does not say what Plex's snapshot carries and when its databases are checked";
+        grep -E "plex" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
+  fi
   # The version column: what the source ran against what the release runs. sonarr is
   # past the confirm's fold, so its downgrade pair is read on the page.
   grep -qE '^  sonarr +.*9\.9\.9 → [0-9][0-9.]* +↓' "$WORK/apply-report-rows.txt" ||
@@ -9537,10 +9576,18 @@ migrate_box() {
     # shellcheck disable=SC2086 # the logs are a list of files
     grep -qhF "chart s5n ${CHART_VERSION} (${CHART_REPO}:${CHART_VERSION})" $migrate_logs ||
     { echo "box did not pull ${CHART_REPO}:${CHART_VERSION}"; fail=1; }
-  # The confirm says once what Plex's snapshot carried, artwork and thumbnails included.
-  grep -qE "^  plex +carried its whole data -- metadata, artwork, thumbnails and its databases -- except the caches, codecs, logs and crash reports Plex rebuilds or downloads again$" \
-    "$WORK/apply-report-rows.txt" ||
-    { echo "apply's report does not say what Plex's snapshot carried"; fail=1; }
+  # The report says once what Plex's snapshot carried, and -- on the host that took
+  # the cutover -- that the artwork came from the directory it left it in.
+  if [ -n "$host_id" ]; then
+    grep -qE "^  plex +carried Preferences\.xml and its databases; its whole data \([0-9.]+ (bytes|KiB|MiB|GiB)\) was copied from ${plex_source} on this host$" \
+      "$WORK/apply-report-rows.txt" ||
+      { echo "apply's report does not say what Plex's snapshot carried and where the rest was copied from";
+        grep -E "plex" "$WORK/apply-report-rows.txt" | head -5; fail=1; }
+  else
+    grep -qE "^  plex +carried its whole data -- metadata, artwork, thumbnails and its databases -- except the caches, codecs, logs and crash reports Plex rebuilds or downloads again$" \
+      "$WORK/apply-report-rows.txt" ||
+      { echo "apply's report does not say what Plex's snapshot carried"; fail=1; }
+  fi
   # The box went in with every app off, and the adoption is what switches them on;
   # the receipt for that empty release is ok.
   has_receipt "$WORK/apply-migrate.txt" ||
@@ -9583,8 +9630,10 @@ migrate_box() {
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Plex's rows are the ones only the runner Job can have rewritten; a count that is
   # off is a Job that read a different database.
-  grep -qE "^  ✓ plex +[0-9.]+ (KiB|MiB|GiB) · [0-9.]+ · its whole data: metadata, artwork and thumbnails · [1-9][0-9,]* paths · keeps its Plex token$" "$WORK/apply-migrate-rows.txt" ||
-    { echo "the plan's Plex row does not count the paths the runner rewrote:"; grep -E "plex" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
+  plex_row="its whole data, [0-9.]+ (bytes|KiB|MiB|GiB) copied from ${plex_source} on this host"
+  [ -n "$host_id" ] || plex_row="its whole data: metadata, artwork and thumbnails"
+  grep -qE "^  ✓ plex +[0-9.]+ (KiB|MiB|GiB) · [0-9.]+ · ${plex_row} · [1-9][0-9,]* paths · keeps its Plex token$" "$WORK/apply-migrate-rows.txt" ||
+    { echo "the plan's Plex row does not say what it carries and count the paths the runner rewrote:"; grep -E "plex" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
   # autobrr and qui allow exactly one account and box owns it, so the source's
   # becomes box's, under the name the operator used.
   for instance in autobrr qui; do
@@ -10113,9 +10162,10 @@ PY
       { echo "${CONFIG_PATH}/${instance}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
   migrate_check_script "$CONFIG_PATH/qbittorrent" || fail=1
-  # Plex's config travels as its whole data -- preferences, databases, artwork and
-  # thumbnails, but neither the Cache it rebuilds nor the file beside its home.
-  # Plex serving on those files is asserted below.
+  # Plex's config is its whole data -- preferences, databases, artwork and thumbnails,
+  # copied from the source's directory the snapshot recorded -- but neither the Cache
+  # it rebuilds nor the file beside its home. Plex serving on those files is asserted
+  # below.
   plex_home="$CONFIG_PATH/plex/Library/Application Support/Plex Media Server"
   for carried in "$plex_home/Preferences.xml" \
                  "$plex_home/Plug-in Support/Databases/com.plexapp.plugins.library.db" \
@@ -10531,9 +10581,15 @@ migrate_keep_box() {
   rows_of "$WORK/keep-cutover.txt" >"$WORK/keep-cutover-rows.txt"
   rows_of "${snapshot%.tar.gz}-report.txt" >"$WORK/keep-report-rows.txt" 2>/dev/null || true
   rows_of "${snapshot%.tar.gz}-apply-report.txt" >"$WORK/keep-apply-rows.txt" 2>/dev/null || true
-  # Plex's snapshot is its whole data here, and the report says so once.
-  [ "$(grep -cF -- "carried its whole data -- metadata, artwork, thumbnails and its databases" "$WORK/keep-report-rows.txt")" = 1 ] ||
-    { echo "the keep path does not say what Plex's snapshot carries"; fail=1; }
+  # Plex's bulk stays on this host here too, when the host can name itself, and the
+  # report says where, once; a host with no machine-id carries the bytes instead.
+  if [ -n "$(cat /etc/machine-id 2>/dev/null || true)" ]; then
+    [ "$(grep -cF -- "stays at ${src}/var/data/plex on this host, and the run that applies this snapshot here copies it from there" "$WORK/keep-report-rows.txt")" = 1 ] ||
+      { echo "the keep path does not say once where Plex's data stays"; grep -F "stays at" "$WORK/keep-report-rows.txt" || true; fail=1; }
+  else
+    [ "$(grep -cF -- "carried its whole data -- metadata, artwork, thumbnails and its databases" "$WORK/keep-report-rows.txt")" = 1 ] ||
+      { echo "the keep path does not say once what Plex's snapshot carries"; fail=1; }
+  fi
   # What the migration did, named before it did it.
   grep -qE "^  ✓ data +Downloads → downloads · library → media$" "$WORK/keep-cutover-rows.txt" ||
     { echo "the plan does not say it renames the source's two data directories:";
@@ -10659,9 +10715,10 @@ migrate_keep_box() {
       { echo "${CONFIG_PATH}/${instance}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
   migrate_check_script "$CONFIG_PATH/qbittorrent" || fail=1
-  # Plex's config travels as its whole data -- preferences, databases, artwork
-  # and thumbnails, but neither the Cache it rebuilds nor the file beside its
-  # home. Plex serving on those files is asserted below.
+  # Plex's config is its whole data -- preferences, databases, artwork and
+  # thumbnails, copied from the directory the snapshot recorded -- but neither the
+  # Cache it rebuilds nor the file beside its home. Plex serving on those files is
+  # asserted below.
   plex_home="$CONFIG_PATH/plex/Library/Application Support/Plex Media Server"
   for carried in "$plex_home/Preferences.xml" \
                  "$plex_home/Plug-in Support/Databases/com.plexapp.plugins.library.db" \
