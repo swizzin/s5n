@@ -51,7 +51,7 @@ func EnsureDataDirs(instances []Instance) ([]DirResult, error) {
 			case !errors.Is(err, fs.ErrNotExist):
 				return out, fmt.Errorf("stat %s: %w", d.path, err)
 			}
-			if err := os.MkdirAll(d.path, 0o775); err != nil {
+			if err := os.MkdirAll(d.path, 0o775); err != nil { //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
 				return out, fmt.Errorf("create %s: %w", d.path, err)
 			}
 			res.Created = true

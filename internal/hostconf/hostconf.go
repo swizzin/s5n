@@ -94,7 +94,7 @@ func Ensure(path string) (bool, error) {
 // Write replaces path with data atomically, mode 0600: the notice URL can carry
 // a token, so the file is root's alone.
 func Write(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
 		return err
 	}
 	if err := atomicfile.Write(path, data, 0o600); err != nil {

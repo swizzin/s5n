@@ -71,14 +71,14 @@ func (l *Log) limit() int64 {
 func OpenAt(dir, command string) (*Log, error) {
 	l := &Log{now: time.Now}
 	_, statErr := os.Stat(dir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:forbidigo // root's run log directory: /var/log/box, or the one BOX_LOG_DIR names
 		l.disabled = true
 		return l, fmt.Errorf("no run log: %s: %w", dir, err)
 	}
 	if os.IsNotExist(statErr) {
 		// Only a directory box made is box's to set the mode of: an
 		// operator's own directory keeps the mode they gave it.
-		_ = os.Chmod(dir, 0o700)
+		_ = os.Chmod(dir, 0o700) //nolint:forbidigo // root's run log directory: /var/log/box, or the one BOX_LOG_DIR names
 	}
 	prune(dir, command)
 	name, f, err := create(dir, command, time.Now())
@@ -101,7 +101,7 @@ func create(dir, command string, now time.Time) (string, *os.File, error) {
 			name = fmt.Sprintf("%s-%s-%d.log", command, stamp, i)
 		}
 		path := filepath.Join(dir, name)
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:forbidigo // root's run log directory: /var/log/box, or the one BOX_LOG_DIR names
 		if err == nil {
 			return name, f, nil
 		}
@@ -302,7 +302,7 @@ func prune(dir, command string) {
 	kept := logs[:0]
 	for _, lf := range logs {
 		if lf.timer && wakes > keepWakes {
-			_ = os.Remove(lf.path)
+			_ = os.Remove(lf.path) //nolint:forbidigo // root's run log directory: /var/log/box, or the one BOX_LOG_DIR names
 			wakes--
 			continue
 		}
@@ -314,7 +314,7 @@ func prune(dir, command string) {
 		total += lf.size
 	}
 	for len(logs) > 0 && (len(logs) > KeepFiles-1 || total > KeepBytes) {
-		_ = os.Remove(logs[0].path)
+		_ = os.Remove(logs[0].path) //nolint:forbidigo // root's run log directory: /var/log/box, or the one BOX_LOG_DIR names
 		total -= logs[0].size
 		logs = logs[1:]
 	}

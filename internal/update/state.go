@@ -116,7 +116,7 @@ func (s FileState) Load() (State, error) {
 // Save writes the record atomically, 0600: a half-written file reads as a box
 // that never checked.
 func (s FileState) Save(state State) error {
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.Path), 0o755); err != nil { //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
 		return err
 	}
 	data, err := json.MarshalIndent(state, "", "  ")

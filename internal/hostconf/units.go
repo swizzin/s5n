@@ -163,7 +163,7 @@ func (d DirUnits) EnableGuard(ctx context.Context) error {
 func (d DirUnits) RemoveGuard(ctx context.Context) (bool, error) {
 	path := filepath.Join(d.Dir, GuardFile)
 	removed := false
-	if err := os.Remove(path); err == nil {
+	if err := os.Remove(path); err == nil { //nolint:forbidigo // the unit directory: /etc/systemd/system is root's 0755, or root's --unit-dir
 		removed = true
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
@@ -267,7 +267,7 @@ func writeIfChanged(path string, data []byte) (bool, error) {
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:forbidigo // the unit directory: /etc/systemd/system is root's 0755, or root's --unit-dir
 		return false, err
 	}
 	if err := atomicfile.Write(path, data, 0o644); err != nil {

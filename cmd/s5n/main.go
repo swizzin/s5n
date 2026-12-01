@@ -145,7 +145,7 @@ func runQbtConfig(args []string) error {
 		fmt.Printf("qbt-config: %s already holds the configured WebUI credential\n", *conf)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config is the app's own file
 		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
 	}
 	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
@@ -211,7 +211,7 @@ func runTautulliConfig(args []string) error {
 		fmt.Printf("tautulli-config: %s already holds the sealed settings\n", *conf)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config is the app's own file
 		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
 	}
 	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
@@ -244,7 +244,7 @@ func runJellyfinConfig(args []string) error {
 		fmt.Printf("jellyfin-config: %s already binds every interface and trusts %s\n", *conf, trustList(proxies))
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config is the app's own file
 		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
 	}
 	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
@@ -307,7 +307,7 @@ func runBazarrConfig(args []string) error {
 		fmt.Printf("bazarr-config: %s already holds the sealed settings\n", *conf)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config is the app's own file
 		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
 	}
 	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
@@ -357,7 +357,7 @@ func runSabnzbdConfig(args []string) error {
 		fmt.Printf("sabnzbd-config: %s already holds the sealed settings\n", *conf)
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config is the app's own file
 		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
 	}
 	if err := atomicfile.Write(*conf, out, 0o600); err != nil {

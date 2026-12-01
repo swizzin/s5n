@@ -97,23 +97,23 @@ func (LinuxHost) EnsureDir(path string, mode fs.FileMode, uid, gid int) (bool, e
 		}
 		// Chowned every run: a directory left over from another uid is a login
 		// that cannot read its own database.
-		if err := os.Chown(path, uid, gid); err != nil {
+		if err := os.Chown(path, uid, gid); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
 			return false, fmt.Errorf("chown %s: %w", path, err)
 		}
-		if err := os.Chmod(path, mode); err != nil {
+		if err := os.Chmod(path, mode); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
 			return false, fmt.Errorf("chmod %s: %w", path, err)
 		}
 		return false, nil
 	case !errors.Is(err, fs.ErrNotExist):
 		return false, fmt.Errorf("stat %s: %w", path, err)
 	}
-	if err := os.MkdirAll(path, mode); err != nil {
+	if err := os.MkdirAll(path, mode); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
 		return false, fmt.Errorf("create %s: %w", path, err)
 	}
-	if err := os.Chown(path, uid, gid); err != nil {
+	if err := os.Chown(path, uid, gid); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
 		return false, fmt.Errorf("chown %s: %w", path, err)
 	}
-	if err := os.Chmod(path, mode); err != nil {
+	if err := os.Chmod(path, mode); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
 		return false, fmt.Errorf("chmod %s: %w", path, err)
 	}
 	return true, nil
@@ -128,7 +128,7 @@ func (LinuxHost) WriteFile(path string, data []byte, mode fs.FileMode) error {
 	// The file's owner is the login's uid, not root: the container runs as that uid
 	// and could not read a 0600 file. The rename above is the file's final inode, so
 	// the chown lands on the file Authelia opens.
-	if err := os.Chown(path, authelia.UID, authelia.GID); err != nil {
+	if err := os.Chown(path, authelia.UID, authelia.GID); err != nil { //nolint:forbidigo // the login's state: /var/lib/s5n/authelia is root-made 0700, its owner the login's uid
 		return fmt.Errorf("chown %s: %w", path, err)
 	}
 	return nil

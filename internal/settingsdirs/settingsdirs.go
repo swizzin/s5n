@@ -56,9 +56,9 @@ func (LinuxHost) Lstat(path string) (Stat, error) {
 	return statOf(info), nil
 }
 
-func (LinuxHost) MkdirAll(path string, mode fs.FileMode) error { return os.MkdirAll(path, mode) }
+func (LinuxHost) MkdirAll(path string, mode fs.FileMode) error { return os.MkdirAll(path, mode) } //nolint:forbidigo // configure's two roots: the Lstat after refuses a link at the name, not above it
 
-func (LinuxHost) Lchown(path string, uid, gid int) error { return os.Lchown(path, uid, gid) }
+func (LinuxHost) Lchown(path string, uid, gid int) error { return os.Lchown(path, uid, gid) } //nolint:forbidigo // an Lchown owns the link itself, never what it points at
 
 // Own is the settings directories' write half on a real host.
 func (LinuxHost) Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {

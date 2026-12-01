@@ -215,7 +215,7 @@ func recordedKubeconfig(load func() (*Record, error)) (string, bool, error) {
 
 // Save writes the record atomically, mode 0600, creating the directory first.
 func (r FilesystemRecords) Save(rec *Record) error {
-	if err := os.MkdirAll(filepath.Dir(r.Path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(r.Path), 0o755); err != nil { //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
 		return err
 	}
 	return atomicfile.Write(r.Path, encodeRecord(rec), 0o600)

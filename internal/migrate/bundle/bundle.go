@@ -125,7 +125,7 @@ func Write(path string, s Snapshot) (Written, error) {
 	// Box makes and modes its own directory; one named with --out is the
 	// operator's.
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:forbidigo // a snapshot's directory: /var/lib/s5n/migrate is root's 0700, or root's --out
 			return res, fmt.Errorf("create %s: %w", dir, err)
 		}
 	} else if err != nil {

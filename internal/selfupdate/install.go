@@ -43,7 +43,7 @@ func install(ctx context.Context, o Options, version, binary string, key ed25519
 		return err
 	}
 	// No-op after the rename; removes the staged file on any earlier failure.
-	defer os.Remove(staged)
+	defer os.Remove(staged) //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 
 	// Hash the staged file, not the download count: the disk is what will run.
 	got, err := hashFile(staged)
@@ -59,7 +59,7 @@ func install(ctx context.Context, o Options, version, binary string, key ed25519
 	if err := keepPrevious(binary); err != nil {
 		return err
 	}
-	if err := os.Rename(staged, binary); err != nil {
+	if err := os.Rename(staged, binary); err != nil { //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 		return fmt.Errorf("installing over %s: %w", binary, err)
 	}
 	// The rename installs the new box; the directory sync makes it survive a
@@ -95,14 +95,14 @@ func download(ctx context.Context, o Options, url, name, dir string, limit int64
 	}
 	defer body.Close()
 
-	file, err := os.CreateTemp(dir, ".box.new.")
+	file, err := os.CreateTemp(dir, ".box.new.") //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 	if err != nil {
 		return "", fmt.Errorf("writing the new box beside %s: %w", dir, err)
 	}
 	staged := file.Name()
 	fail := func(err error) (string, error) {
 		file.Close()
-		os.Remove(staged)
+		os.Remove(staged) //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 		return "", err
 	}
 	n, err := io.Copy(file, io.LimitReader(body, limit+1))
@@ -120,7 +120,7 @@ func download(ctx context.Context, o Options, url, name, dir string, limit int64
 		return fail(fmt.Errorf("writing the new box beside %s: %w", dir, err))
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(staged)
+		os.Remove(staged) //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 		return "", fmt.Errorf("writing the new box beside %s: %w", dir, err)
 	}
 	return staged, nil

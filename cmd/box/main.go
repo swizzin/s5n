@@ -572,7 +572,7 @@ func dropBoxConf(path string, wrote bool) {
 		return
 	}
 	// Best effort: the run is already stopping.
-	_ = os.Remove(path)
+	_ = os.Remove(path) //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
 }
 
 // boxValues reads cluster-derived values. gatewayFrom follows the Gateway's own

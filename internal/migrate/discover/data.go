@@ -327,11 +327,11 @@ func placedHosts(placed []placed) []string {
 // would be a wrong answer rather than a stale one.
 func (d *discovery) readLibrary(ctx context.Context, in *instance) ([]string, string, error) {
 	dbName := in.app + ".db"
-	tmp, err := os.MkdirTemp(d.opt.TempDir, "discover-")
+	tmp, err := os.MkdirTemp(d.opt.TempDir, "discover-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
 	if err != nil {
 		return nil, "", fmt.Errorf("copy %s's database: %w", in.name, err)
 	}
-	defer os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
 	copyPath := filepath.Join(tmp, dbName)
 	if err := copyDatabase(d.opt.ConfigFS, in.configDir, dbName, copyPath); err != nil {
 		return nil, "", fmt.Errorf("%s keeps no %s under %s: discovery reads its root folders from it (%w)", in.name, dbName, in.configDir, err)
@@ -489,7 +489,7 @@ func copyDatabase(fsys fs.FS, dir, name, dest string) error {
 
 // copyFile is a whole file into a new one, without holding it in memory.
 func copyFile(dst string, src fs.File) error {
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:forbidigo // dst sits inside the 0700 directory this run made under a random name
 	if err != nil {
 		return err
 	}

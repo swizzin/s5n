@@ -161,11 +161,11 @@ func valuesOf(spec Release) map[string]any {
 // chart fetches the pinned chart into a temporary directory for the install; box never
 // ships a chart of its own.
 func (h *Helm) chart(spec Release) (*chartv2.Chart, error) {
-	dir, err := os.MkdirTemp("", "box-chart-")
+	dir, err := os.MkdirTemp("", "box-chart-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
 	if err != nil {
 		return nil, fmt.Errorf("chart %s: %w", spec.Chart, err)
 	}
-	defer os.RemoveAll(dir)
+	defer os.RemoveAll(dir) //nolint:forbidigo // the 0700 directory this fetch made under a random name
 
 	path, err := h.download(spec, dir)
 	if err != nil {

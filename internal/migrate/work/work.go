@@ -22,15 +22,15 @@ func New(under string) (string, func(), error) {
 			return "", none, fmt.Errorf("a private directory beside %s: it is not a directory", under)
 		}
 	} else if errors.Is(err, fs.ErrNotExist) {
-		if err := os.MkdirAll(under, 0o700); err != nil {
+		if err := os.MkdirAll(under, 0o700); err != nil { //nolint:forbidigo // a snapshot's directory: /var/lib/s5n/migrate is root's 0700, or root's --out
 			return "", none, fmt.Errorf("a private directory beside %s: %w", under, err)
 		}
 	} else {
 		return "", none, fmt.Errorf("a private directory beside %s: %w", under, err)
 	}
-	dir, err := os.MkdirTemp(under, "box-work-")
+	dir, err := os.MkdirTemp(under, "box-work-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
 	if err != nil {
 		return "", none, fmt.Errorf("a private directory in %s: %w", under, err)
 	}
-	return dir, func() { os.RemoveAll(dir) }, nil
+	return dir, func() { os.RemoveAll(dir) }, nil //nolint:forbidigo // the 0700 directory this run made under a random name
 }

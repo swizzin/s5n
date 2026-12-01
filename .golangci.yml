@@ -5,6 +5,7 @@ linters:
   default: standard
   enable:
     - dupl
+    - forbidigo
     - goconst
     - gocognit
     - unparam
@@ -16,6 +17,16 @@ linters:
     goconst:
       min-len: 3
       min-occurrences: 3
+    # A path-based mutation is how root is steered out of a tree a seedbox's user
+    # writes: internal/safefs holds the root open and acts on the handle instead.
+    # Matched by package and anchored, so an import alias cannot hide one and
+    # Remove does not cover RemoveAll.
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.(Chown|Lchown|Chmod|Chtimes|Mkdir|MkdirAll|MkdirTemp|Rename|Remove|RemoveAll|WriteFile|Create|CreateTemp|OpenFile|Symlink|Link|Truncate|CopyFS)$
+          pkg: ^os$
+          msg: "path-based write: use internal/safefs in a tree another user can write, or say why this path is root's (see AGENTS.md Security rules)"
   exclusions:
     # A deferred Close, a write to a terminal and a cleanup remove are deliberately
     # unchecked: errcheck's own standard set says so, so no `_ =` at each call site.
@@ -27,3 +38,13 @@ linters:
         linters:
           - dupl
           - goconst
+          - forbidigo
+      # The implementations of the rule itself, which must reach the os.
+      - path: ^internal/(safefs|atomicfile|linktree)/
+        linters:
+          - forbidigo
+      # Developer tools under hack/, run by whoever has the checkout: their paths
+      # are their own flags and no seedbox host runs them.
+      - path: ^hack/
+        linters:
+          - forbidigo

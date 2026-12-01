@@ -20,7 +20,7 @@ func Rollback(path string) error {
 		}
 		return fmt.Errorf("looking for the previous box at %s: %w", previous, err)
 	}
-	if err := os.Rename(previous, path); err != nil {
+	if err := os.Rename(previous, path); err != nil { //nolint:forbidigo // box's own binary, in the directory root installed it in: /usr/local/bin on a host, root's
 		return fmt.Errorf("putting %s back over %s: %w", previous, path, err)
 	}
 	_ = syncDir(filepath.Dir(path))

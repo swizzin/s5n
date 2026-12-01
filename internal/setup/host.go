@@ -87,11 +87,11 @@ func (LinuxPathHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 }
 
 func (LinuxPathHost) MkdirAll(path string, perm fs.FileMode) error {
-	return os.MkdirAll(path, perm)
+	return os.MkdirAll(path, perm) //nolint:forbidigo // configure's two roots: the Lstat after refuses a link at the name, not above it
 }
 
 func (LinuxPathHost) Lchown(path string, uid, gid int) error {
-	return os.Lchown(path, uid, gid)
+	return os.Lchown(path, uid, gid) //nolint:forbidigo // an Lchown owns the link itself, never what it points at
 }
 
 // Own is the settings directories' write half on the real host.

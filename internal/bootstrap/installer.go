@@ -183,7 +183,7 @@ func (k K0sInstaller) verifyNodeIP(ctx context.Context, plan InstallPlan) error 
 // writeConfig writes the k0s config the install runs with: after the binary and
 // before `k0s install`, so a failed download leaves the host as it was.
 func (k K0sInstaller) writeConfig(path, text string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:forbidigo // the k0s config sits in /etc/k0s, which is root's
 		return fmt.Errorf("create %s: %w", filepath.Dir(path), err)
 	}
 	return atomicfile.Write(path, []byte(text), 0o644)
@@ -200,7 +200,7 @@ func (k K0sInstaller) writeBinary(ctx context.Context, rel k0sRelease, bin strin
 	}
 	defer func() { _ = body.Close() }()
 
-	tmp, err := os.CreateTemp(filepath.Dir(bin), ".k0s-download-*")
+	tmp, err := os.CreateTemp(filepath.Dir(bin), ".k0s-download-*") //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
 	if err != nil {
 		return fmt.Errorf("stage k0s beside %s: %w", bin, err)
 	}
@@ -208,7 +208,7 @@ func (k K0sInstaller) writeBinary(ctx context.Context, rel k0sRelease, bin strin
 	committed := false
 	defer func() {
 		if !committed {
-			_ = os.Remove(name)
+			_ = os.Remove(name) //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
 		}
 	}()
 
@@ -223,10 +223,10 @@ func (k K0sInstaller) writeBinary(ctx context.Context, rel k0sRelease, bin strin
 	if got := hex.EncodeToString(sum.Sum(nil)); got != rel.SHA256 {
 		return fmt.Errorf("k0s %s from %s has sha256 %s, want %s: refusing to install it", rel.Version, rel.URL(), got, rel.SHA256)
 	}
-	if err := os.Chmod(name, 0o755); err != nil {
+	if err := os.Chmod(name, 0o755); err != nil { //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
 		return fmt.Errorf("make k0s executable: %w", err)
 	}
-	if err := os.Rename(name, bin); err != nil {
+	if err := os.Rename(name, bin); err != nil { //nolint:forbidigo // /usr/local/bin is root's 0755, and the k0s binary lands there
 		return fmt.Errorf("install k0s to %s: %w", bin, err)
 	}
 	committed = true

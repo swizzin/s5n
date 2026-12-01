@@ -50,7 +50,7 @@ func (h hostGuard) Write(ctx context.Context, spec hostguard.Spec) error {
 		return nft.ErrPlanOnly
 	}
 	path := hostguard.Path(h.record)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
 		return err
 	}
 	if err := atomicfile.Write(path, hostguard.Render(spec), 0o600); err != nil {
@@ -66,7 +66,7 @@ func (h hostGuard) Remove(ctx context.Context) error {
 	}
 	err := nft.Writer{}.Remove(ctx)
 	path := hostguard.Path(h.record)
-	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) { //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
 		return rmErr
 	}
 	return err

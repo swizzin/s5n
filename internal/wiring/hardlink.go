@@ -39,17 +39,17 @@ func CheckHardlink(savePath, rootFolder string) *HardlinkCheck {
 	// Both directories are EnsureDataDirs'. The proof deliberately does not create
 	// them: a check that prepares what it proves would hide the empty-path first
 	// install this file exists to catch.
-	_ = os.Remove(out.Source)
-	_ = os.Remove(out.Target)
+	_ = os.Remove(out.Source) //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
+	_ = os.Remove(out.Target) //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
 	defer func() {
-		_ = os.Remove(out.Source)
-		_ = os.Remove(out.Target)
+		_ = os.Remove(out.Source) //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
+		_ = os.Remove(out.Target) //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
 	}()
 
-	if err := os.WriteFile(out.Source, []byte("s5n\n"), 0o644); err != nil {
+	if err := os.WriteFile(out.Source, []byte("s5n\n"), 0o644); err != nil { //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
 		return fail("write %s: %v", out.Source, err)
 	}
-	if err := os.Link(out.Source, out.Target); err != nil {
+	if err := os.Link(out.Source, out.Target); err != nil { //nolint:forbidigo // the wiring Job runs in the pod as puid: /data is that user's own tree
 		return fail("link %s -> %s: %v", out.Source, out.Target, err)
 	}
 	src, err := os.Stat(out.Source)

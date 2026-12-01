@@ -447,7 +447,7 @@ func within(dir, p string) bool {
 // crash leaves complete files.
 func writeAll(dst string, files []outFile) (written []string, created bool, err error) {
 	if _, statErr := os.Stat(dst); errors.Is(statErr, fs.ErrNotExist) {
-		if err := os.MkdirAll(dst, dirPerm); err != nil {
+		if err := os.MkdirAll(dst, dirPerm); err != nil { //nolint:forbidigo // the staged copy this run creates, and checkDst refuses it when it is not empty
 			return nil, false, fmt.Errorf("create %s: %w", dst, err)
 		}
 		created = true
@@ -465,9 +465,9 @@ func writeAll(dst string, files []outFile) (written []string, created bool, err 
 // already-present directory is left empty, which the next run accepts.
 func undo(dst string, written []string, created bool) {
 	for _, name := range written {
-		os.Remove(filepath.Join(dst, name))
+		os.Remove(filepath.Join(dst, name)) //nolint:forbidigo // a name in the staged copy this run made
 	}
 	if created {
-		os.Remove(dst)
+		os.Remove(dst) //nolint:forbidigo // the staged copy, and only when this run made it
 	}
 }
