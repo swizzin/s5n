@@ -192,6 +192,9 @@ type Result struct {
 	ValuesChanged []string
 	// Created are the directories init made, owned by the box's uid:gid.
 	Created []string
+	// Given are the settings directories init found owned by someone else and gave to
+	// the box's ids.
+	Given []string
 	// NewPassword says this run supplied one; GeneratedPassword only when box made it,
 	// printed once and nowhere on disk.
 	Login             string
@@ -580,19 +583,28 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if !opts.PathsInNode {
-		var dirs []string
+		var roots []string
 		for _, t := range paths {
 			if t.create {
-				dirs = append(dirs, t.path)
+				roots = append(roots, t.path)
 			}
 		}
-		dirs = append(dirs, SettingsDirs(configPath, apps, base)...)
-		res.Created, err = d.makeDirs(dirs, puid, pgid)
+		// The two roots are the anchors the settings directories are resolved from.
+		res.Created, err = d.makeDirs(roots, puid, pgid)
 		if err != nil {
 			return res, err
 		}
+		made, given, err := d.ownSettings(configPath, SettingsDirs(configPath, apps, base), puid, pgid)
+		if err != nil {
+			return res, err
+		}
+		res.Created = append(res.Created, made...)
+		res.Given = given
 		if len(res.Created) > 0 {
 			d.report().Created(res.Created)
+		}
+		if len(res.Given) > 0 {
+			d.report().Given(res.Given, puid, pgid)
 		}
 	}
 

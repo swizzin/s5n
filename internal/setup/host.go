@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/swizzin/s5n/internal/settingsdirs"
 )
 
 // LinuxPathHost is the real host: stat, statfs, /proc/self/mountinfo, mkdir and
@@ -90,6 +92,11 @@ func (LinuxPathHost) MkdirAll(path string, perm fs.FileMode) error {
 
 func (LinuxPathHost) Lchown(path string, uid, gid int) error {
 	return os.Lchown(path, uid, gid)
+}
+
+// Own is the settings directories' write half on the real host.
+func (LinuxPathHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
+	return settingsdirs.Own(root, plan, uid, gid)
 }
 
 var _ PathHost = LinuxPathHost{}

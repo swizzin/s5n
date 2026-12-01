@@ -284,9 +284,25 @@ func under(path, point string) bool {
 	return strings.HasPrefix(path, strings.TrimSuffix(point, "/")+"/")
 }
 
-// makeDirs is Make on init's host.
+// makeDirs is Make on init's host: the two root directories configure was told to
+// create. The settings directories beneath them are ownSettings'.
 func (d *Decision) makeDirs(paths []string, uid, gid int) ([]string, error) {
 	return settingsdirs.Make(pathDirs{d.Host}, paths, uid, gid)
+}
+
+// ownSettings plans the settings directories under root with Read and does the plan
+// through the one implementation, so configure and apply agree on which directories
+// there are and who owns them.
+func (d *Decision) ownSettings(root string, paths []string, uid, gid int) (created, given []string, err error) {
+	if len(paths) == 0 {
+		return nil, nil, nil
+	}
+	host := pathDirs{d.Host}
+	plan, err := settingsdirs.Read(host, paths, uid, gid)
+	if err != nil {
+		return nil, nil, err
+	}
+	return host.Own(root, plan, uid, gid)
 }
 
 // pathDirs is init's host as the settings directory rules need it.
@@ -303,7 +319,7 @@ func (p pathDirs) Lchown(path string, uid, gid int) error { return p.h.Lchown(pa
 
 // Own is the settings directories' write half on init's host.
 func (p pathDirs) Own(root string, plan settingsdirs.Plan, uid, gid int) ([]string, []string, error) {
-	return settingsdirs.Own(root, plan, uid, gid)
+	return p.h.Own(root, plan, uid, gid)
 }
 
 // SettingsDirs is settingsdirs.SettingsDirs: one directory per instance under the

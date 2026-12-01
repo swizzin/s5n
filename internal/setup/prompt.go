@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+
+	"github.com/swizzin/s5n/internal/settingsdirs"
 )
 
 // ErrCancelled says the operator stopped: Ctrl-D, "q", or the prompter's own
@@ -131,6 +133,9 @@ type PathHost interface {
 	// Lchown sets a path's owner without following a symlink: a link is owned
 	// itself, so root's chown never lands on what a link points to.
 	Lchown(path string, uid, gid int) error
+	// Own does a settings-directory plan under root: a missing directory created, one
+	// with another owner given to uid:gid, every name resolved from a handle on root.
+	Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error)
 }
 
 // FileInfo is what init needs from a stat: directory, link, owner.

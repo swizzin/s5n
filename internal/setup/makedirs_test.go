@@ -19,12 +19,10 @@ func (h *recordingHost) Lchown(path string, uid, gid int) error {
 	return h.LinuxPathHost.Lchown(path, uid, gid)
 }
 
-// The box's owner can write the config path, and init re-owns every settings
-// directory in it as root on every run. A settings directory swapped for a link
-// must stop init before anything is chowned, or the link's target -- /etc, in the
-// case that matters -- becomes the owner's. The real MkdirAll accepts a link to a
-// directory, which is why this runs on a real tree and not the fixture.
-func TestMakeDirsRefusesALinkedSettingsDirectory(t *testing.T) {
+// A root configure creates after asking must not be a link: MkdirAll accepts one, and
+// chowning through it would hand /etc to the box's owner. A real tree proves it,
+// because a fixture cannot stand in for MkdirAll's own behaviour.
+func TestMakeDirsRefusesALinkedRoot(t *testing.T) {
 	root := t.TempDir()
 	config := filepath.Join(root, "config")
 	target := filepath.Join(root, "etc")
@@ -58,9 +56,9 @@ func TestMakeDirsRefusesALinkedSettingsDirectory(t *testing.T) {
 	}
 }
 
-// Something that is not a directory at a settings path is refused by name too:
-// init cannot keep an app's settings in a file.
-func TestMakeDirsRefusesAFileInPlaceOfADirectory(t *testing.T) {
+// Something that is not a directory at a root is refused by name too: a box cannot
+// keep its tree under a file.
+func TestMakeDirsRefusesAFileInPlaceOfARoot(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "alpha")
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
@@ -76,8 +74,8 @@ func TestMakeDirsRefusesAFileInPlaceOfADirectory(t *testing.T) {
 	}
 }
 
-// A plain directory, new or already there, is made and owned: the refusal is for
-// links, not for re-runs.
+// A plain root, new or already there, is made and owned: the refusal is for links,
+// not for re-runs.
 func TestMakeDirsOwnsPlainDirectories(t *testing.T) {
 	root := t.TempDir()
 	existing := filepath.Join(root, "alpha")

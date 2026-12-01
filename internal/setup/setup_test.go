@@ -13,6 +13,7 @@ import (
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/settingsdirs"
 )
 
 // ---- a host with no machine in it -------------------------------------------
@@ -34,9 +35,20 @@ type fakeHost struct {
 	mkdirs []string
 	chowns []string
 	reads  []string
+	// owns is every plan the settings directories' write half was given, in order.
+	owns []ownCall
 	// readMax is the limit each read was given: a walk shows up here as a read that
 	// could have returned everything.
 	readMax []int
+}
+
+// ownCall is one plan the fake host was handed, so a test can say what configure
+// asked the host to do.
+type ownCall struct {
+	root string
+	plan settingsdirs.Plan
+	uid  int
+	gid  int
 }
 
 func newFakeHost() *fakeHost {
@@ -106,6 +118,26 @@ func (h *fakeHost) Lchown(path string, uid, gid int) error {
 	h.chowns = append(h.chowns, path)
 	h.owners[path] = owner{uid, gid}
 	return nil
+}
+
+// Own is the settings directories' write half on the fake host: the plan is recorded
+// and its effect written into the fixture, so no test touches a real file.
+func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
+	h.owns = append(h.owns, ownCall{root: root, plan: plan, uid: uid, gid: gid})
+	for _, p := range plan.Missing {
+		h.dirs[p] = true
+		if err := h.Lchown(p, uid, gid); err != nil {
+			return created, given, err
+		}
+		created = append(created, p)
+	}
+	for _, p := range plan.Wrong {
+		if err := h.Lchown(p, uid, gid); err != nil {
+			return created, given, err
+		}
+		given = append(given, p)
+	}
+	return created, given, nil
 }
 
 // ---- a prompter that records the conversation -------------------------------

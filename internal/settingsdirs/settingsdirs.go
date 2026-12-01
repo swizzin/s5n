@@ -1,8 +1,9 @@
 // Package settingsdirs is where box decides where an app keeps its settings on the
-// host, and makes the directory. `box configure` creates them all, and `box apply`
-// creates the one an instance enabled by hand needs, or gives one an older install
-// left root-owned back to the box's owner: a kubelet creating a missing subPath makes
-// it root-owned, and the app then cannot save (docs/box.md, "apply and update").
+// host, and makes the directory. `box configure` and `box apply` both plan with Read
+// and write with Own: configure creates them all, apply the one an instance enabled
+// by hand needs. An existing one an older install left root-owned is given to the
+// box's owner, because a kubelet creating a missing subPath makes it root-owned and
+// the app then cannot save (docs/box.md, "apply and update").
 package settingsdirs
 
 import (
@@ -234,13 +235,12 @@ func inside(root, path string) (string, error) {
 	return name, nil
 }
 
-// Make creates every path with uid:gid and reports the ones it wrote. Every run
-// re-owns its paths, as root, in a config path the box's owner can write: each one
-// must be a directory of its own, never a link, or a settings directory replaced
-// by a link to /etc would hand /etc to that owner. MkdirAll accepts a link to a
-// directory, so the check is an Lstat after it, and the chown is an Lchown: a link
-// swapped in after the check is owned itself, not followed. A link here never
-// worked anyway -- the kubelet refuses a subPath that resolves outside its volume.
+// Make creates every path with uid:gid and reports the ones it wrote: configure's two
+// roots, the anchors Read and Own resolve names from. Every run re-owns its paths, as
+// root, in a parent the box's owner can write: one must be a directory of its own,
+// never a link, or a link to /etc would hand /etc to that owner. MkdirAll accepts a
+// link to a directory, so the check is an Lstat after it and the chown an Lchown: a
+// link swapped in after the check is owned itself, not followed.
 func Make(h Host, paths []string, uid, gid int) ([]string, error) {
 	seen := map[string]bool{}
 	var created []string
