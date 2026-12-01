@@ -708,7 +708,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		switch {
 		case len(res.Changes) > 0:
 			r.Line(fmt.Sprintf("%s in %s · %d %s", ReleaseName, namespace, len(res.Changes), plural(len(res.Changes), "change", "changes")))
-			r.Diff(changeItems(res.Changes))
+			r.Diff(changeItems(res.Changes, values, deployed))
 		case chartMoved:
 			// Only the release moved; its pins are the whole change.
 			r.Line(fmt.Sprintf("%s in %s · %s → %s", ReleaseName, namespace, installed.ChartVersion, chart.Version))
@@ -1381,15 +1381,37 @@ func rehearsalOf(values map[string]any) bool {
 }
 
 // changeItems turns a diff into the marked plan; the text is FormatChanges'.
-func changeItems(changes []seedbox.Change) []say.Item {
-	items := make([]say.Item, 0, len(changes))
+//
+// An app that is off in both documents folds to one row: its lines are the chart's
+// defaults for an app nothing runs, and they bury the changes that are decisions.
+func changeItems(changes []seedbox.Change, values, deployed map[string]any) []say.Item {
+	off := offApps(values, deployed)
+	folded := make(map[string]*foldedApp, len(off))
 	for _, c := range changes {
-		mark := say.Change
-		switch c.Kind {
-		case seedbox.Added:
-			mark = say.Install
-		case seedbox.Removed:
-			mark = say.Remove
+		app, ok := appOfPath(c.Path)
+		if !ok || !off[app] {
+			continue
+		}
+		g := folded[app]
+		if g == nil {
+			g = &foldedApp{kind: c.Kind}
+			folded[app] = g
+		}
+		g.count++
+		if c.Kind != g.kind {
+			g.mixed = true
+		}
+	}
+	items := make([]say.Item, 0, len(changes))
+	drawn := make(map[string]bool, len(folded))
+	for _, c := range changes {
+		if app, ok := appOfPath(c.Path); ok && off[app] {
+			if drawn[app] {
+				continue
+			}
+			drawn[app] = true
+			items = append(items, folded[app].item(app))
+			continue
 		}
 		for _, line := range strings.Split(seedbox.FormatChanges([]seedbox.Change{c}), "\n") {
 			if line == "" {
@@ -1399,10 +1421,100 @@ func changeItems(changes []seedbox.Change) []say.Item {
 			if i := strings.IndexByte(line, ' '); i >= 0 {
 				line = line[i+1:]
 			}
-			items = append(items, say.Item{Mark: mark, Text: line})
+			items = append(items, say.Item{Mark: markOf(c.Kind), Text: line})
 		}
 	}
 	return items
+}
+
+// foldedApp is one off app's changes: how many, and whether they are one kind.
+type foldedApp struct {
+	count int
+	kind  seedbox.Kind
+	mixed bool
+}
+
+// item is the one row an off app draws: its count, and the mark of its kinds.
+func (g foldedApp) item(app string) say.Item {
+	mark := markOf(g.kind)
+	if g.mixed {
+		mark = say.Change
+	}
+	return say.Item{
+		Mark: mark,
+		Text: fmt.Sprintf("apps.%s: off · %d %s", app, g.count, plural(g.count, "change", "changes")),
+	}
+}
+
+func markOf(kind seedbox.Kind) say.Mark {
+	switch kind {
+	case seedbox.Added:
+		return say.Install
+	case seedbox.Removed:
+		return say.Remove
+	}
+	return say.Change
+}
+
+// offApps is every app that is off in both documents. An app absent from one is
+// off there: a chart that adds an app adds it switched off.
+func offApps(values, deployed map[string]any) map[string]bool {
+	now, was := appsIn(values), appsIn(deployed)
+	names := make(map[string]bool, len(now)+len(was))
+	for name := range now {
+		names[name] = true
+	}
+	for name := range was {
+		names[name] = true
+	}
+	off := make(map[string]bool, len(names))
+	for name := range names {
+		entry, before := now[name], was[name]
+		if appOn(entry) || appOn(before) {
+			continue
+		}
+		// No chart has an app without an enabled key; one would be an app box
+		// always runs, so its keys stay listed rather than read as off.
+		if !hasEnabled(entry) && !hasEnabled(before) {
+			continue
+		}
+		off[name] = true
+	}
+	return off
+}
+
+// appsIn is a document's apps, one entry per app.
+func appsIn(values map[string]any) map[string]map[string]any {
+	apps, _ := values["apps"].(map[string]any)
+	out := make(map[string]map[string]any, len(apps))
+	for name, v := range apps {
+		entry, _ := v.(map[string]any)
+		out[name] = entry
+	}
+	return out
+}
+
+// appOfPath names the app a change belongs to: the key under apps.<app>, and the
+// app's own entry.
+func appOfPath(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "apps.")
+	if !ok {
+		return "", false
+	}
+	if i := strings.IndexByte(rest, '.'); i >= 0 {
+		rest = rest[:i]
+	}
+	return rest, rest != ""
+}
+
+func appOn(entry map[string]any) bool {
+	on, _ := entry["enabled"].(bool)
+	return on
+}
+
+func hasEnabled(entry map[string]any) bool {
+	_, ok := entry["enabled"]
+	return ok
 }
 
 func hostOf(values map[string]any) string {
