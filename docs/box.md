@@ -803,8 +803,8 @@ What `configure` does (decided):
   that didn't mount leaves an empty directory on `/`, and a seedbox would fill it.
   Guided `configure` asks before it creates a missing path and says which filesystem it
   would land on. Unattended `configure` refuses a missing path. The directories s5n needs
-  beneath an existing path are created without asking, owned by the seedbox's
-  puid:pgid.
+  beneath an existing path are created without asking, and one that is already there with
+  another owner is given to the seedbox's puid:pgid.
 - **Existing data is used as it is.** A path that already holds downloads or configs
   is reported ("2.1 TiB in 3 directories") and used without changes. Adopting a
   previous install properly (rewriting paths in the Arr databases, carrying
