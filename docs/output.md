@@ -414,6 +414,13 @@ The apps past the eighth fold into one `+ 5 more` row that names them. The notes
 are a count, not a list: the page has them once each. `--details` prints the
 per-rewrite list for someone checking one row.
 
+A media server's changes cell says how much of it comes across: `its whole data: artwork
+too` when the snapshot holds it, `its whole data, 48.0 GiB copied from /srv/apps/plex on
+this host` when a cutover on this host left the tree where it was, and `its state only:
+Plex builds its artwork, thumbnails and detection again` for a minimal carry, a rehearsal,
+or a recorded tree box could not use. In that last case one note row names the path and
+what was missing.
+
 The version column is what the source ran and what this release runs, read from
 the source's image tag and the chart's pinned image. `↑` is an upgrade, a value
 with no arrow is the same version, and a version box could not read is `?` and
