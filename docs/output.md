@@ -345,6 +345,17 @@ apply s5n in s5n-alice? [y/N] y
 ✓ wiring         38 checks
 ```
 
+An app that is off before and after is one row naming the app and how many changes are
+its: its keys are the chart's defaults for an app that does not run, and listing them
+would bury the changes that are decisions. The count above the list still counts them all,
+and an app switched on or off in this run is listed in full.
+
+```
+s5n in s5n-alice · 11 changes
++ apps.lidarr: off · 10 changes
+~ wiring.timeoutSeconds: 300 -> 600
+```
+
 A refusal is one `✗` row with its consequences under it, two columns in:
 
 ```

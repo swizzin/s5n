@@ -961,6 +961,10 @@ They change different things, so they stay separate commands:
   `update` moves to a newer release and keeps the values file as it is.
 
 Both end in the same step: diff, confirm, apply. Using one never locks out the other.
+The diff is one line per key, except for an app that is off in both files: the chart's
+defaults for an app that does not run fold into one line naming the app and how many
+changes are its. An app switched on or off in the run is listed in full, and the count
+above the list still counts every change.
 
 `apply` also makes the host side of an enabled app: one directory per instance under the
 config path, named as the chart names the pod, which is the `subPath` the app's `/config`
