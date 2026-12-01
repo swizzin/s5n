@@ -198,6 +198,34 @@ concise, declarative and factual.
     release in any state, or an answer box could not read, keeps it, and a pre-existing
     volume is never removed. Tests assert the client was never opened, not just the message.
 
+## Security rules
+
+Each of these closed a real hole. A change that breaks one is refused in review.
+
+- **Root never follows a link in a tree the seedbox's user can write** (the config root, the
+  data root, a snapshot's staging, an extraction). Open the root once through
+  `internal/safefs` and name everything inside it; act on the handle (`Fchown`, `Fchmod`,
+  `Root.Rename`), never on a path, and never resolve a path or its parent a second time.
+  `os.Root` follows a link that stays inside it, so the top of a tree is opened through its
+  parent. A tree box is filling stays root's own and 0700 until it is whole; owner, mode and
+  times are given deepest first. A copied tree's links follow `internal/linktree`. A path-based
+  `os.MkdirAll`, `Chown`, `Lchown`, `Rename` or `RemoveAll` on such a tree is the bug, even
+  after an `Lstat`.
+- **What box runs is verified.** A box release is signed over `s5n box release box-v<version>`
+  and the bytes of `sha256sums.txt`; a chart over its manifest digest (`chart.sig`). The
+  signer refuses a key whose public half is not the committed `signing.pub`.
+- **No secret reaches a log or the screen.** The run log redacts every line; a URL that can
+  carry a credential prints only through `hostconf.Redact`, and net/http's `*url.Error`
+  embeds the whole URL. Invariant 7 covers values, ConfigMaps and the repo.
+- **A pod's egress never reaches link-local** (a cloud's metadata service is
+  169.254.169.254): the public rule excepts 169.254.0.0/16, and only DNS on 53 may use it.
+- **Trust by source address is box's to derive.** qBittorrent's login-skip list is computed
+  on every apply from the cluster's own answer, is a key no file may set, and is never
+  widened by hand; the host guard's networks are the cluster's own answer too. qBittorrent's
+  CSRF check stays on.
+- **The grant is the cluster's to enforce** (invariant 12), and every refusal happens before
+  the first write (invariant 13).
+
 ## Gotchas already hit
 
 ### Kubernetes, Helm and the CNI
@@ -245,9 +273,7 @@ concise, declarative and factual.
 - A kubelet that creates a missing `subPath` makes it root-owned and the app cannot save.
   `box configure` and `box apply` both make `<config>/<instance>` through
   `settingsdirs.Read` + `Own` and give a wrong-owned one back, after the confirm and before
-  any cluster write; that alone is work but makes no Helm revision. A root operation inside a
-  directory the seedbox's user can write goes through `internal/safefs` (an anchor and a
-  handle), never a path.
+  any cluster write; that alone is work but makes no Helm revision.
 - `catalog.yaml` is decoded strictly by every box that reads a chart, so a new catalog field
   or a tighter rule is an interface change: the release that ships it raises `min-box`.
 - Charts spell versions their own way (`1.9.3`, `v1.21.3`): compare with `AtPin`, never `==`;
