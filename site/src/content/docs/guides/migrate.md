@@ -112,7 +112,8 @@ If everything passes, the changes are applied and the migration is finalized and
 box migrate discover --rehearsal
 ```
 This adds a copy of the source's settings to the snapshot, and gives you the opportunity
-to test the snapshot on a throwaway host. A rehearsal is locked down: the rehearsal
+to test the snapshot on a throwaway host. Media servers bring their settings and
+databases only, and build their artwork again on the rehearsal box. A rehearsal is locked down: the rehearsal
 cannot reach the internet, torrents start stopped because the rehearsal is intended to be
 run without your data files.
 

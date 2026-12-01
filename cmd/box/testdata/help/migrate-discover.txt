@@ -13,7 +13,7 @@ Options:
   --from-dir <dir>
         read saved manifests from this directory instead of a cluster
   --rehearsal
-        include the apps' configs, for a rehearsal box
+        for a rehearsal box: the apps' configs, media servers' state only
   --minimal
         carry only each media server's state; it rebuilds the rest
   --plain

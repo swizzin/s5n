@@ -1547,7 +1547,9 @@ data. Everything it will change is written down before it changes anything.
   confirm says how much is copied and from where. `--export` carries everything in the
   snapshot instead, for one that will be applied on another machine; naming it with
   `--minimal` is refused. A survey holds no configs and a rehearsal is applied on another
-  host by design, so neither records a tree.
+  host by design, so neither records a tree. A rehearsal carries each media server's state
+  alone, as `--minimal` does: its box is thrown away, and the server builds its artwork
+  again there.
 - **A migrated app account becomes box's own.** autobrr and qui keep their own user
   table and allow exactly one account there, and box owns the account the init container
   creates, sets the release Secret's password on and signs in as (`s5n.wiringAccount`);

@@ -164,7 +164,7 @@ func runMigrateDiscover(ctx context.Context, args []string) {
 	ns := addDiscoverFlags(fs, &o, "write the snapshot here (default: "+bundle.Dir+"/migrate-<time>-survey.tar.gz)")
 	// The read names its release the same way the install it leads to does.
 	o.chart = addChartFlags(fs, chartVersionInstalls)
-	rehearsal := fs.Bool("rehearsal", false, "include the apps' configs, for a rehearsal box")
+	rehearsal := fs.Bool("rehearsal", false, "for a rehearsal box: the apps' configs, media servers' state only")
 	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -486,7 +486,8 @@ func decideSnapshotCarry(read *migrationRead, o discoverOptions, path string, mo
 		}
 		app := read.plan.Apps[name]
 		dir := filepath.Join(root, app.Config)
-		full := !o.Minimal
+		// A rehearsal box is thrown away, so it gets each media server's state alone.
+		full := !o.Minimal && mode != archive.ModeRehearsal
 		// A final snapshot taken on the host it reads from leaves the bulk there by
 		// default: it is copied at apply, on this machine, and never written twice.
 		if full && mode == archive.ModeFinal && !o.Export && read.plan.Source != nil && o.HostID != "" {

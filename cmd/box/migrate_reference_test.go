@@ -109,14 +109,16 @@ func TestExportAndMinimalTogetherAreRefused(t *testing.T) {
 }
 
 // TestASurveyAndARehearsalRecordNoTree: a survey holds no configs, and a rehearsal
-// is applied on another machine by design, so neither leaves anything behind.
+// is applied on another machine by design, so neither leaves anything behind. A
+// rehearsal box is thrown away, so it carries Plex's state alone, room or not.
 func TestASurveyAndARehearsalRecordNoTree(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		mode archive.Mode
+		want string
 	}{
-		{"survey", archive.ModeSurvey},
-		{"rehearsal", archive.ModeRehearsal},
+		{"survey", archive.ModeSurvey, plan.CarryFull},
+		{"rehearsal", archive.ModeRehearsal, plan.CarryMinimal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o, read := referenceRead(t)
@@ -129,8 +131,8 @@ func TestASurveyAndARehearsalRecordNoTree(t *testing.T) {
 			if app.Carry == plan.CarryReference || app.Bulk != nil {
 				t.Errorf("a %s carries Plex by reference: %+v", tc.name, app)
 			}
-			if app.Carry != plan.CarryFull {
-				t.Errorf("a %s with room carries %q of Plex, want %q", tc.name, app.Carry, plan.CarryFull)
+			if app.Carry != tc.want {
+				t.Errorf("a %s with room carries %q of Plex, want %q", tc.name, app.Carry, tc.want)
 			}
 		})
 	}
