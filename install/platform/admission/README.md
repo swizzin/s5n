@@ -36,8 +36,7 @@ binding exists, so `internal/admission` carries the same image rule in Go:
 `UnblessedImages` takes the pods in a namespace and the blessed list and returns
 every container a binding would strand, using the policy's own boundary test (a
 tag or digest must follow the repository, so `…/s5n-evil` is not `…/s5n`).
-Printing that list at `box adduser`, before the bindings are applied, is the
-caller it is written for.
+No command calls it yet.
 
 All use `failurePolicy: Fail`: a params object that is missing or a CEL error
 refuses the write rather than admitting it.
@@ -49,10 +48,8 @@ the Gateway and MetalLB manifests. It is not part of `charts/s5n`: a release
 stays namespace-scoped and carries no cluster RBAC.
 
 The render is `internal/admission`: a chart directory and one grant in, the
-objects below out, with no cluster access and no client-go. `box adduser` calls
-it as root (and again at `box install`, `box update` and `box bootstrap`); until
-`box` exists, `hack/render-grant` is that same render as a command. For one user
-it prints:
+objects below out, with no cluster access and no client-go. No box command calls it
+yet; `hack/render-grant` is that same render as a command. For one user it prints:
 
 1. `ConfigMap s5n-grant-<namespace>` in **`s5n-system`** — the grant as params:
    the blessed repositories, the granted Service type and the torrent nodePort.
@@ -79,7 +76,7 @@ A test renders the real `charts/s5n/variants.yaml` and compares the result with 
 committed golden, so changing the variants list fails the suite until the golden
 is regenerated: blessing another repository is a decision, not a side effect.
 
-Until `box` exists, the e2e is the caller:
+No box command applies a user's grant yet; the e2e does:
 
 ```sh
 kubectl apply -f install/platform/admission/policy.yaml

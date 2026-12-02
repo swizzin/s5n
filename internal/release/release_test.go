@@ -954,7 +954,7 @@ func TestMissingNamespaceWithoutCreatePermissionRefusesBeforeAnyWrite(t *testing
 	if err == nil {
 		t.Fatal("apply succeeded although the namespace is missing and cannot be created")
 	}
-	for _, want := range []string{"namespace testbox does not exist", "box adduser"} {
+	for _, want := range []string{"namespace testbox does not exist", "apply as root, or with a kubeconfig that may"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not say %q: %v", want, err)
 		}

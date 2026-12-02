@@ -104,7 +104,7 @@ func loadDoc(path string, required bool) (*Doc, error) {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			if required {
-				return nil, fmt.Errorf("seedbox grant %s does not exist: root creates it with `box configure` (or `box adduser` for someone else)", path)
+				return nil, fmt.Errorf("seedbox grant %s does not exist: root creates it with box configure", path)
 			}
 			return &Doc{Path: path, data: map[string]any{}, mode: 0o600}, nil
 		}
