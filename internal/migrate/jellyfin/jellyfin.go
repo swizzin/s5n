@@ -34,6 +34,9 @@ const (
 	dbFile = "data/jellyfin.db"
 	// baseItems is the entity's own mapped table name (BaseItemEntity.cs).
 	baseItems = "BaseItems"
+	// stateKey is the plan key a library's own options report under: the list is
+	// the state, and the .mblink is the path.
+	stateKey = "path"
 	// libraryRoot is where each library keeps its own options: a directory per
 	// library under the root folder, with options.xml and the .mblink naming the
 	// directory the library is (MediaBrowser.Controller/Entities/AggregateFolder.cs
@@ -255,10 +258,7 @@ func (a *analysis) libraries(in rewrite.Input) error {
 		if err != nil {
 			return fmt.Errorf("jellyfin: %s: %w", options, err)
 		}
-		rewrote, count, err := a.rewriteOptions(in, options, raw)
-		if err != nil {
-			return err
-		}
+		rewrote, count := a.rewriteOptions(in, options, raw)
 		if count > 0 {
 			a.libraryEdits = append(a.libraryEdits, fileEdit{file: options, stored: string(raw), rewrote: rewrote})
 			a.fileChanges = append(a.fileChanges, fileChange{file: options, where: "PathInfos", count: count})
@@ -277,7 +277,7 @@ func (a *analysis) libraries(in rewrite.Input) error {
 		}
 		moved, ok := in.Plan.Rewrite(in.App, stored)
 		if !ok {
-			a.uncover = append(a.uncover, plan.Uncovered{App: in.App, File: link, Key: "path", Path: stored})
+			a.uncover = append(a.uncover, plan.Uncovered{App: in.App, File: link, Key: stateKey, Path: stored})
 			continue
 		}
 		if moved == stored {
@@ -294,7 +294,7 @@ func (a *analysis) libraries(in rewrite.Input) error {
 // rewriteOptions rewrites every library path the options declare, leaving the
 // document's other bytes as they are: the app writes this file and reads it back,
 // and a shape this package re-serialised would be a file Jellyfin does not expect.
-func (a *analysis) rewriteOptions(in rewrite.Input, file string, raw []byte) (string, int, error) {
+func (a *analysis) rewriteOptions(in rewrite.Input, file string, raw []byte) (string, int) {
 	const open, close = "<Path>", "</Path>"
 	text := string(raw)
 	var out strings.Builder
@@ -329,7 +329,7 @@ func (a *analysis) rewriteOptions(in rewrite.Input, file string, raw []byte) (st
 		}
 		rest = rest[end:]
 	}
-	return out.String(), count, nil
+	return out.String(), count
 }
 
 // writeLibraries writes back every library file this pass rewrote, after the
