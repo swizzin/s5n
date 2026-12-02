@@ -17,8 +17,7 @@ Options:
   --minimal
         carry only each media server's state; it rebuilds the rest
   --plain
-        ask with plain line prompts instead of forms (for a screen reader or a
-        flaky terminal)
+        ask with plain line prompts, not forms
 
 Advanced:
   --kubeconfig <file>

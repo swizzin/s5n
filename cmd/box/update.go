@@ -36,12 +36,12 @@ func addUpdateFlags(fs *flag.FlagSet) *updateFlags {
 	o := &updateFlags{
 		applyFlags: addApplyFlags(fs),
 		check:      fs.Bool("check", false, "show what update would do; change nothing"),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		timer:      fs.Bool("timer", false, "run as the update timer: check only when one is due, and post notices"),
 		// The record is bootstrap's; update writes its state beside it. apply and
 		// rollback write no state and take no such flag.
 		record:      fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
-		holdBox:     fs.Bool("hold-box", false, "keep this box when a newer one is out; update only the seedbox"),
+		holdBox:     fs.Bool("hold-box", false, "update the seedbox only, and keep this box"),
 		rollbackBox: fs.Bool("rollback-box", false, "put back the box the last update replaced, and nothing else (root only)"),
 	}
 	// apply's --chart-version means "installed"; update's means "move to".

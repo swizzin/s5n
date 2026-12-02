@@ -24,12 +24,11 @@ Answers:
 
 Options:
   --yes
-        ask nothing: answers come from flags and the values file
+        ask nothing: the flags answer
   --dry-run
-        print what bootstrap would decide, and why; change nothing
+        print what bootstrap would decide; change nothing
   --plain
-        ask with plain line prompts instead of forms (for a screen reader or a
-        flaky terminal)
+        ask with plain line prompts, not forms
 
 Advanced:
   --namespace <namespace>
@@ -41,7 +40,7 @@ Advanced:
         the gid that owns the data path's files, never 0 (default: their current
         group, else $SUDO_GID, else yours)
   --gateway-class <name>
-        the GatewayClass to use when the cluster has several
+        the GatewayClass to use
   --values <file>
         your values file (default: ~/.config/box/values.yaml)
   --grant <file>

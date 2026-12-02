@@ -43,8 +43,8 @@ func (d *Decision) askNoticeURL(ask bool) (string, error) {
 	d.step(d.steps, "where should box post notices?")
 	answer, err := d.Prompt.Secret(Secret{
 		Key:      "notices.url",
-		Prompt:   "Where should box post notices? A URL, or Enter to skip",
-		Help:     "box POSTs a JSON notice after an update and when an app stops being healthy",
+		Prompt:   "Where should box post notices?",
+		Help:     "a URL · empty: none",
 		Optional: true,
 	})
 	if err != nil {

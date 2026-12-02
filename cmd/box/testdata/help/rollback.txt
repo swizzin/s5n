@@ -13,8 +13,7 @@ Options:
   --yes
         apply without asking
   --plain
-        ask with plain line prompts instead of forms (for a screen reader or a
-        flaky terminal)
+        ask with plain line prompts, not forms
 
 Advanced:
   --values <file>

@@ -60,4 +60,4 @@ sudo box bootstrap --yes --domain box.example.com \
   --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr
 ```
 
-`box bootstrap --dry-run` prints what it would decide, and why, without changing anything.
+`box bootstrap --dry-run` prints what it would decide, without changing anything.

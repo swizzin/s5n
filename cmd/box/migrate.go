@@ -165,7 +165,7 @@ func runMigrateDiscover(ctx context.Context, args []string) {
 	// The read names its release the same way the install it leads to does.
 	o.chart = addChartFlags(fs, chartVersionInstalls)
 	rehearsal := fs.Bool("rehearsal", false, "for a rehearsal box: the apps' configs, media servers' state only")
-	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
+	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)

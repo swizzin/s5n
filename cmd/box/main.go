@@ -328,12 +328,12 @@ func runBootstrap(ctx context.Context, args []string) {
 	}
 	fs := flag.NewFlagSet("bootstrap", flag.ExitOnError)
 	usageFor(fs, bootstrapHelp)
-	dryRun := fs.Bool("dry-run", false, "print what bootstrap would decide, and why; change nothing")
+	dryRun := fs.Bool("dry-run", false, "print what bootstrap would decide; change nothing")
 	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
-	yes := fs.Bool("yes", false, "ask nothing: answers come from flags and the values file")
-	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
-	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use when the cluster has several")
+	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
+	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
+	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use")
 	initFlags := addInitFlags(fs)
 	if err := parseNoArgs(fs, "bootstrap", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -847,8 +847,8 @@ func runConfigure(ctx context.Context, args []string) {
 	usageFor(fs, configureHelp)
 	initFlags := addInitFlags(fs)
 	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
-	yes := fs.Bool("yes", false, "ask nothing: answers come from flags and the values file")
-	plain := fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)")
+	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
+	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	if err := parseNoArgs(fs, configureCmd, args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)

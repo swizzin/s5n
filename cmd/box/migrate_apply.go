@@ -65,7 +65,7 @@ func addMigrateApplyFlags(fs *flag.FlagSet) *migrateApplyFlags {
 	return &migrateApplyFlags{
 		applyFlags: addApplyFlags(fs),
 		install:    addInstallFlags(fs),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		details:    fs.Bool("details", false, "print every change instead of a summary"),
 		yolo:       fs.Bool("yolo", false, "allow a downgrade: an older app on config a newer one wrote"),
 	}

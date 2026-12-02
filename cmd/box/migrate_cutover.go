@@ -62,8 +62,8 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	// One release for the read and the install: apply's flags supply it.
 	o.chart = o.apply.chart
 	o.ValuesPath = *o.apply.valuesPath
-	replace := fs.Bool("replace-cluster", false, "stop after the snapshot and print how to remove this cluster; finish with migrate apply")
-	export := fs.Bool("export", false, "carry everything in the snapshot, to apply it on another machine (default: Plex's metadata stays on this host and is copied from there)")
+	replace := fs.Bool("replace-cluster", false, "stop after the snapshot and print how to remove this cluster")
+	export := fs.Bool("export", false, "carry everything in the snapshot, Plex's metadata too (default: Plex's metadata stays on this host)")
 	noPrior := fs.Bool("no-prior-discover", false, "cut over without an earlier discover to compare against")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -340,7 +340,7 @@ func addCutoverApplyFlags(fs *flag.FlagSet, kubeconfig *string) *migrateApplyFla
 	o := &migrateApplyFlags{
 		applyFlags: &applyFlags{chart: addChartFlags(fs, chartVersionApplies)},
 		install:    addInstallFlags(fs),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		details:    fs.Bool("details", false, "print every change instead of a summary"),
 		yolo:       fs.Bool("yolo", false, "allow a downgrade: an older app on config a newer one wrote"),
 	}

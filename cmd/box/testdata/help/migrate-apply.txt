@@ -9,16 +9,13 @@ Arguments:
 
 Answers:
   --domain <name>
-        the box's domain, e.g. box.example.com (asked if not given; required
-        with --yes)
+        the box's domain, e.g. box.example.com (default: asked)
   --login <name>
-        the login's account (asked if not given; required with --yes)
+        the login's account (default: asked)
   --password-file <file>
-        read the login's password from a file, or stdin with - (asked if not
-        given; required with --yes)
+        read the login's password from a file, or stdin with - (default: asked)
   --config-path <dir>
-        where the apps keep their settings (asked if not given; required with
-        --yes)
+        where the apps keep their settings (default: asked)
   --box-namespace <namespace>
         the seedbox's namespace (default: s5n-<login>)
 
@@ -28,8 +25,7 @@ Options:
   --yes
         apply without asking
   --plain
-        ask with plain line prompts instead of forms (for a screen reader or a
-        flaky terminal)
+        ask with plain line prompts, not forms
 
 Advanced:
   --yolo

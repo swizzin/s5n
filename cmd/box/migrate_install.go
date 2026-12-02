@@ -51,10 +51,10 @@ type installFlags struct {
 
 func addInstallFlags(fs *flag.FlagSet) *installFlags {
 	return &installFlags{
-		domain:     fs.String("domain", "", "the box's domain, e.g. box.example.com (asked if not given; required with --yes)"),
-		login:      fs.String("login", "", "the login's account (asked if not given; required with --yes)"),
-		password:   fs.String("password-file", "", "read the login's password from a file, or stdin with - (asked if not given; required with --yes)"),
-		configPath: fs.String("config-path", "", "where the apps keep their settings (asked if not given; required with --yes)"),
+		domain:     fs.String("domain", "", "the box's domain, e.g. box.example.com (default: asked)"),
+		login:      fs.String("login", "", "the login's account (default: asked)"),
+		password:   fs.String("password-file", "", "read the login's password from a file, or stdin with - (default: asked)"),
+		configPath: fs.String("config-path", "", "where the apps keep their settings (default: asked)"),
 		namespace:  fs.String("box-namespace", "", "the seedbox's namespace (default: s5n-<login>)"),
 		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
 	}

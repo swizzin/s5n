@@ -9,12 +9,11 @@ Options:
   --yes
         apply without asking
   --hold-box
-        keep this box when a newer one is out; update only the seedbox
+        update the seedbox only, and keep this box
   --rollback-box
         put back the box the last update replaced, and nothing else (root only)
   --plain
-        ask with plain line prompts instead of forms (for a screen reader or a
-        flaky terminal)
+        ask with plain line prompts, not forms
 
 Advanced:
   --timer

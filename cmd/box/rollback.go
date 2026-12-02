@@ -23,7 +23,7 @@ func addRollbackFlags(fs *flag.FlagSet) *rollbackFlags {
 	o := &rollbackFlags{
 		applyFlags: addApplyFlags(fs),
 		pin:        fs.Bool("pin", false, "pin the old image in your values instead of holding it"),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 	}
 	// The chart flag is refused, not ignored, so --help says the installed release
 	// is used.

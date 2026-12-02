@@ -122,7 +122,7 @@ apps:
     questions:
       - key: secrets.plexClaimToken
         prompt: Plex claim token
-        help: press enter to skip and claim the server yourself later; the token is at https://plex.tv/claim
+        help: "empty: claim it later at https://plex.tv/claim"
         kind: transient
         optional: true
 

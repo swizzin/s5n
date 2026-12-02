@@ -697,11 +697,11 @@ which is before k0s, because at boot the API is not up yet. `box.yaml`'s `guard.
 `on` or `off`; absent, bootstrap decides by who installed the cluster. A host box sets up
 itself is not asked: the install is the acknowledgement, the plan carries the step as
 `+ host guard: restricts pod network access from the host`, box turns it on and writes the
-answer, and the run ends with a row saying it is on and one row saying how to turn it off,
-`set guard.host to off in box.yaml, then`, with `sudo box bootstrap` under it as a command. On a cluster box did
-not install, bootstrap shows the step with its networks and uids and asks once, default yes,
-before the platform's own question (`--yes` answers yes), and the answer is written either
-way. On a fresh host that one question installs the platform and the seedbox together, so
+answer, and the run ends with a row saying it is on and one row saying how to turn it
+off, `set guard.host to off in box.yaml, then`, with `sudo box bootstrap` under it as a
+command. On a cluster box did not install, bootstrap shows the step with its networks
+and uids and asks once, default yes, before the platform's own question (`--yes` answers
+yes), and the answer is written either way. On a fresh host that one question installs the platform and the seedbox together, so
 the guard's question, where there is one, comes first and the single question follows it; a
 host with no answer that bootstrap cannot detect (no pod network, an address outside one)
 gets the step's own warning instead of a question. An update also answers for a box that

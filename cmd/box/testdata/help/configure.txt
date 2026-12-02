@@ -24,10 +24,9 @@ Answers:
 
 Options:
   --yes
-        ask nothing: answers come from flags and the values file
+        ask nothing: the flags answer
   --plain
-        ask with plain line prompts instead of forms (for a screen reader or a
-        flaky terminal)
+        ask with plain line prompts, not forms
 
 Advanced:
   --namespace <namespace>

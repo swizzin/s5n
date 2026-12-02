@@ -271,7 +271,7 @@ type pinFlags struct {
 func addPinFlags(fs *flag.FlagSet) *pinFlags {
 	o := &pinFlags{
 		applyFlags: addApplyFlags(fs),
-		plain:      fs.Bool("plain", false, "ask with plain line prompts instead of forms (for a screen reader or a flaky terminal)"),
+		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
 	}
 	return o

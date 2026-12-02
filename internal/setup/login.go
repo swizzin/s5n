@@ -90,7 +90,7 @@ func (d *Decision) askLogin(opts Options, base, grantNow map[string]any, puid in
 	return d.Prompt.Input(Input{
 		Key:      "login",
 		Prompt:   "login name",
-		Help:     "the account this box's login page admits; it does not have to be the account that owns the files",
+		Help:     "the account the login page admits",
 		Default:  def,
 		Validate: validate,
 		Record:   "web login",
@@ -145,9 +145,9 @@ func (d *Decision) askPassword(opts Options, login string) (password string, new
 		return password, true, password, nil
 	}
 
-	help := "empty lets box make one, and it is shown once at the end"
+	help := "empty: box makes one"
 	if have {
-		help = "empty keeps the password this box already has"
+		help = "empty: keep the current one"
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		first, err := d.Prompt.Secret(Secret{Key: "login.password", Prompt: "password", Help: help, Optional: true})
