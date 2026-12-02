@@ -137,11 +137,14 @@ func ancestors(dir string) []string {
 // and writable by nobody else, and so is every directory above it. A unit that
 // runs a file another user can change runs that user's code as root.
 func RootFile(path string) error {
-	if err := rootsAlone(path); err != nil {
-		return err
-	}
 	info, err := os.Lstat(path)
 	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file: a unit runs the file itself, never a link to one", path)
+	}
+	if err := rootsAlone(path); err != nil {
 		return err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)

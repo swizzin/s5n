@@ -127,3 +127,14 @@ func TestRootFileIsRootsAlone(t *testing.T) {
 		t.Skipf("this host has no root-owned /usr/bin/env to stand in for a system file: %v", err)
 	}
 }
+
+// A link is refused even when root owns it: what a unit runs is the file it names.
+func TestRootFileRefusesALink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "box")
+	if err := os.Symlink("/usr/bin/env", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := RootFile(link); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("RootFile(%s -> /usr/bin/env) = %v, want a refusal naming the link", link, err)
+	}
+}
