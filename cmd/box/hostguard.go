@@ -78,14 +78,10 @@ func (h hostGuard) Prove(ctx context.Context, targets []string) (platform.Proof,
 	if len(targets) == 0 {
 		return platform.Proof{Warning: "no app address to dial"}, nil
 	}
-	self, err := boxPath()
-	if err != nil {
-		return platform.Proof{Warning: err.Error()}, nil
-	}
 	proof := platform.Proof{RootConnected: true}
 	var untested []string
 	for _, target := range targets {
-		code, detail := runGuardProbe(ctx, self, target, nil)
+		code, detail := runGuardProbe(ctx, runningExe, target, nil)
 		switch code {
 		case 0:
 		case 3:
@@ -100,7 +96,7 @@ func (h hostGuard) Prove(ctx context.Context, targets []string) (platform.Proof,
 	}
 	if proof.RootConnected {
 		for _, target := range targets {
-			code, detail := runGuardProbe(ctx, self, target, &syscall.Credential{Uid: guardProbeUID, Gid: guardProbeUID})
+			code, detail := runGuardProbe(ctx, runningExe, target, &syscall.Credential{Uid: guardProbeUID, Gid: guardProbeUID})
 			switch code {
 			case 0:
 				proof.UnprivilegedConnected = true
@@ -116,12 +112,20 @@ func (h hostGuard) Prove(ctx context.Context, targets []string) (platform.Proof,
 	return proof, nil
 }
 
+// runningExe is the binary that is running: a child box is started from it, not
+// from the path this process was started with, which a file can have replaced.
+const runningExe = "/proc/self/exe"
+
+// guardProbe is exec.CommandContext, a variable so a test reads the child a proof
+// starts before it runs.
+var guardProbe = exec.CommandContext
+
 // runGuardProbe runs one dial in a child process and returns its answer: 0
 // connected, 3 refused, 4 could not test with the child's words.
 func runGuardProbe(ctx context.Context, self, target string, cred *syscall.Credential) (int, string) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, self, "host-guard", "probe", "--address", target, "--timeout", "3s")
+	cmd := guardProbe(ctx, self, "host-guard", "probe", "--address", target, "--timeout", "3s")
 	if cred != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	}

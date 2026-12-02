@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -359,5 +360,32 @@ func TestTheGuardUnitIsNotWrittenForABoxThisHostCannotTrust(t *testing.T) {
 	want := "! the host guard is not scheduled: box is not at /usr/local/bin/box and the running one is not root's alone"
 	if !strings.Contains(buf.String(), want) {
 		t.Fatalf("the warning is not %q:\n%s", want, buf.String())
+	}
+}
+
+// The proof's child is the binary that is running, not the path this process was
+// started from, which a file may have replaced.
+func TestTheGuardProofRunsTheRunningBox(t *testing.T) {
+	previous := guardProbe
+	var argv [][]string
+	guardProbe = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		argv = append(argv, append([]string{name}, args...))
+		return exec.CommandContext(ctx, "/bin/true")
+	}
+	t.Cleanup(func() { guardProbe = previous })
+
+	if _, err := (hostGuard{}).Prove(context.Background(), []string{"127.0.0.1:1"}); err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+	if len(argv) == 0 {
+		t.Fatal("the proof ran no child")
+	}
+	for _, got := range argv {
+		if got[0] != runningExe {
+			t.Errorf("the proof ran %q, want %q", got[0], runningExe)
+		}
+		if len(got) < 2 || got[1] != "host-guard" {
+			t.Errorf("the proof ran %v, want the host-guard probe", got)
+		}
 	}
 }
