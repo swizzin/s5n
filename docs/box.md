@@ -2110,11 +2110,12 @@ all from cheap reads -- no registry, no app API, no chart pull. Two header lines
 
 1. box's own version from `main.version`, the box's own name from the grant's
    `gateway.host`, and the installed release: `box 0.7.0 · tv.example.com · s5n 0.7.0`,
-   or `s5n ? (cluster not reachable)` when the cluster can't be read, or `s5n ? (no
-   release is deployed)`. Everything below still prints when the cluster isn't
-   reachable;
+   or `s5n ? (cluster not reachable)` when the cluster can't be read, `s5n ? (revision
+   1, failed)` when Helm's newest revision is not deployed, or `s5n ? (no release is
+   deployed)`. Everything below still prints when the cluster isn't reachable;
 2. the summary, two spaces in and its segments three spaces apart: the problem count
-   (`● ok`, `● 1 problem`, `● 3 problems`), then the guard, the last update, the next
+   (`● ok`, `● 1 problem`, `● 3 problems`, or `● unknown` when the cluster can't be
+   read), then the guard, the last update, the next
    check and what's held: `guard on`, `guard off`, `guard not set (box bootstrap sets
    it)`; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
    (health)`, `... ok, radarr rolled back`, or `last update none`; `timer off` (root's
@@ -2136,7 +2137,8 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   <namespace> logs statefulset/<instance>`, the same command a health notice gives. A
   scaled-to-zero instance is `scaled to zero`. A box with no apps prints the heading
   and `none`.
-- **seedbox** holds the two rows that are not apps, wiring and storage:
+- **seedbox** holds the rows that are not apps: the release when it failed, with the
+  command that clears it, then wiring and storage:
   - **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
     3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
     sonarr/downloadclient`.
@@ -2144,7 +2146,7 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
     (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
     data path gives what is used because it is the one that fills; the config path gives
     what is free because it is the one that grows a database.
-**A problem is four things (proposed).** An instance that is not Ready (no pod counts),
+**A problem is five things (proposed).** A failed release, an instance that is not Ready (no pod counts),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.
 Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown
 and are not problems.

@@ -45,6 +45,9 @@ type statusFacts struct {
 	// Installed is the chart version; Unreachable means no cluster read at all.
 	Installed   string
 	Unreachable bool
+	// Failed is the release Helm does not read as deployed, as the row a person
+	// reads: the revision, its status and the command that clears it.
+	Failed *say.Subject
 	// State is update.json: last step, last check and failures.
 	State update.State
 	// Timer is `update.timer`; TimerInstalled says the unit is here.
@@ -90,7 +93,14 @@ func statusScreen(f statusFacts, out *say.Plain) {
 		out.Rows(rows)
 	}
 	out.Phase("seedbox")
-	out.Rows([]say.Row{statusWiringRow(f), statusStorageRow(f)})
+	seedbox := []say.Row{statusWiringRow(f), statusStorageRow(f)}
+	if f.Failed != nil {
+		seedbox = append([]say.Row{{
+			Mark: say.MarkFailed, Name: f.Failed.Name, Facts: f.Failed.Facts,
+			Why: f.Failed.Why, Command: f.Failed.Command,
+		}}, seedbox...)
+	}
+	out.Rows(seedbox)
 }
 
 // statusCode is the command's answer: 0 healthy, 1 a problem listed, 2 nothing
@@ -105,11 +115,14 @@ func statusCode(f statusFacts) int {
 	return 0
 }
 
-// statusProblemCount is what the summary counts and the exit code reports: a
-// not-ready instance, a failed wiring run, a volume at 90% used, a failed update.
-// A pin, a hold, the guard not set and restarts on a ready app are information.
+// statusProblemCount is what the summary counts and the exit code reports: a failed
+// release, a not-ready instance, a failed wiring run, a volume at 90% used, a failed
+// update. A pin, a hold, the guard not set and restarts on a ready app are information.
 func statusProblemCount(f statusFacts) int {
 	n := 0
+	if f.Failed != nil {
+		n++
+	}
 	if f.AppsReason == "" {
 		for _, app := range f.Apps {
 			if !app.Ready {
@@ -155,8 +168,11 @@ func statusSummary(f statusFacts) string {
 }
 
 // statusProblems is the count a person reads first: a glyph and a noun, never a
-// phrase.
+// phrase. A cluster that cannot be read is neither ok nor a count.
 func statusProblems(f statusFacts) string {
+	if f.Unreachable {
+		return "● unknown"
+	}
 	n := statusProblemCount(f)
 	if n == 0 {
 		return "● ok"
@@ -172,6 +188,8 @@ func statusRelease(f statusFacts) string {
 	switch {
 	case f.Unreachable:
 		return f.Name + " ? (cluster not reachable)"
+	case f.Failed != nil:
+		return f.Name + " ? (" + strings.Join(f.Failed.Facts, ", ") + ")"
 	case f.Installed == "":
 		return f.Name + " ? (no release is deployed)"
 	default:
@@ -607,7 +625,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 		facts.AppsReason, facts.WiringReason = "cluster not reachable", "cluster not reachable"
 		return facts, nil
 	}
-	facts.Installed = cluster.Release.ChartVersion
+	facts.Installed, facts.Failed = cluster.Release.ChartVersion, cluster.Failed
 	facts.Apps, facts.AppsReason = cluster.Apps, cluster.AppsReason
 	facts.Wiring, facts.WiringReason = cluster.Wiring, cluster.WiringReason
 	return facts, nil
@@ -662,6 +680,8 @@ func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
 // clusterFacts is what one cluster read answers.
 type clusterFacts struct {
 	Release release.ReleaseState
+	// Failed is the release when Helm does not read it as deployed.
+	Failed *say.Subject
 	// Apps is every instance; AppsReason is the block's clause when the list
 	// could not be read.
 	Apps       []update.Instance
@@ -687,11 +707,14 @@ func clusterReader(o *statusFlags) statusRead {
 		if err != nil {
 			return clusterFacts{}, err
 		}
-		state, err := helm.State(ctx)
-		if err != nil {
+		var out clusterFacts
+		out.Release, err = helm.State(ctx)
+		// A failed release is a cluster that answered, and its subject is the answer.
+		if failed, ok := say.SubjectOf(err); ok {
+			out.Failed = &failed
+		} else if err != nil {
 			return clusterFacts{}, err
 		}
-		out := clusterFacts{Release: state}
 		cfg, err := kube.Config(kc)
 		if err != nil {
 			return clusterFacts{}, err

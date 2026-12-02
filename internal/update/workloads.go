@@ -471,16 +471,13 @@ func containerImage(set *appsv1.StatefulSet, app string) string {
 	return containers[0].Image
 }
 
-// appImage is the image the app container runs: the pod's report first, then the
-// pod's own spec, and the StatefulSet's asked-for image while no pod is there.
+// appImage is the image the app container runs: the pod's own spec, and the
+// StatefulSet's asked-for image while no pod is there. The pod's status is not read:
+// containerd reports an image pulled by digest as its bare config ID, which names
+// neither the tag nor the repository.
 func appImage(pod *corev1.Pod, set *appsv1.StatefulSet, app string) string {
 	if pod != nil {
 		name := appContainer(pod, app)
-		for _, status := range pod.Status.ContainerStatuses {
-			if status.Name == name && status.Image != "" {
-				return status.Image
-			}
-		}
 		for _, container := range pod.Spec.Containers {
 			if container.Name == name && container.Image != "" {
 				return container.Image

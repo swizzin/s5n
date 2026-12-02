@@ -85,6 +85,13 @@ func TestStatusHeader(t *testing.T) {
 			want: "box 0.7.0 · tv.example.com · s5n ? (cluster not reachable)",
 		},
 		{
+			name: "the release failed",
+			edit: func(f *statusFacts) {
+				f.Installed, f.Failed = "", &say.Subject{Name: "s5n", Facts: []string{"revision 1", "failed"}}
+			},
+			want: "box 0.7.0 · tv.example.com · s5n ? (revision 1, failed)",
+		},
+		{
 			name: "no release is deployed",
 			edit: func(f *statusFacts) { f.Installed = "" },
 			want: "box 0.7.0 · tv.example.com · s5n ? (no release is deployed)",
@@ -590,6 +597,10 @@ func TestStatusExitCode(t *testing.T) {
 			f.Apps = f.Apps[:1]
 			f.Unreachable = true
 		}, 2},
+		{"a failed release", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.Failed = &say.Subject{Name: "s5n", Facts: []string{"revision 1", "failed"}}
+		}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := statusTest()
@@ -773,5 +784,31 @@ func TestStatusGuardIsOnOffOrTheQuestion(t *testing.T) {
 				t.Fatalf("statusGuard = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestStatusNeverSaysOkWithoutAnAnswer: an unread cluster and a failed release are
+// both on the summary, and the failed one names the command that clears it.
+func TestStatusNeverSaysOkWithoutAnAnswer(t *testing.T) {
+	f := statusTest()
+	f.Apps = f.Apps[:1]
+	f.Unreachable = true
+	if got := statusProblems(f); got != "● unknown" {
+		t.Fatalf("an unread cluster's summary = %q, want ● unknown", got)
+	}
+
+	f.Unreachable, f.Installed = false, ""
+	f.Failed = &say.Subject{Name: "s5n", Facts: []string{"revision 1", "failed"},
+		Why:     "there is no earlier revision to roll back to",
+		Command: "helm uninstall s5n -n s5n && box apply"}
+	if got := statusProblems(f); got != "● 1 problem" {
+		t.Fatalf("a failed release's summary = %q, want ● 1 problem", got)
+	}
+	var buf bytes.Buffer
+	statusScreen(f, &say.Plain{W: &buf})
+	for _, want := range []string{"revision 1", "failed", "$ helm uninstall s5n -n s5n && box apply"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("the screen does not have %q:\n%s", want, buf.String())
+		}
 	}
 }

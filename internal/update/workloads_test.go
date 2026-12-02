@@ -596,14 +596,15 @@ func TestInstancesReadsEveryInstanceReadyOrNot(t *testing.T) {
 }
 
 // TestInstancesReadsTheImageEachInstanceRuns: the tag a status row shows is the
-// image the pod reports, and an instance with no pod yet names what its
+// image the pod's spec names, whatever the runtime reports for it, and an instance with no pod yet names what its
 // StatefulSet asks for.
 func TestInstancesReadsTheImageEachInstanceRuns(t *testing.T) {
 	sonarr := statefulSet("sonarr", "sonarr", 1, 1, 1, 1)
 	sonarr.Spec.Template.Spec.Containers = []corev1.Container{{Name: "sonarr", Image: "ghcr.io/example/sonarr:4.0.14"}}
 	pod := instancePod("sonarr", "sonarr", true, time.Now(), 0, time.Time{}, "")
-	pod.Spec.Containers = []corev1.Container{{Name: "sonarr", Image: "ghcr.io/example/sonarr:4.0.15"}}
-	pod.Status.ContainerStatuses[0].Image = "ghcr.io/example/sonarr:4.0.15"
+	pod.Spec.Containers = []corev1.Container{{Name: "sonarr", Image: "ghcr.io/example/sonarr:4.0.15@sha256:abcdef"}}
+	// What containerd reports for an image pulled by digest: its config's ID.
+	pod.Status.ContainerStatuses[0].Image = "sha256:b59416ac98d4ea1b31ddf3359ef405663c8989abe5e4553d04e1f770eafc73f0"
 
 	// No pod: the StatefulSet's own image is the one that would run.
 	qbt := statefulSet("qbittorrent", "qbittorrent", 1, 1, 0, 1)
@@ -615,7 +616,7 @@ func TestInstancesReadsTheImageEachInstanceRuns(t *testing.T) {
 		t.Fatalf("Instances: %v", err)
 	}
 	want := map[string]snapshot.ImageRef{
-		"sonarr":      {Repository: "ghcr.io/example/sonarr", Tag: "4.0.15"},
+		"sonarr":      {Repository: "ghcr.io/example/sonarr", Tag: "4.0.15", Digest: "sha256:abcdef"},
 		"qbittorrent": {Repository: "ghcr.io/example/qbittorrent", Tag: "5.3.1-lt2.1", Digest: "sha256:abcdef"},
 	}
 	for _, inst := range got {

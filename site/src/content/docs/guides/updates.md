@@ -69,7 +69,7 @@ command that shows the logs, and a box with no apps says `none`. Under `seedbox`
 is the last run and what it changed, and `storage` is both host paths: what the data path is
 using and how much room the config path has.
 
-A problem is an app that is not ready, a wiring run that failed, a storage path at 90%
+A problem is a release that failed, an app that is not ready, a wiring run that failed, a storage path at 90%
 used or more, or an update that failed. `box status` exits 0 when you are fine, 1 when it
 listed a problem, and 2 when it could not read the box -- so a script can ask it without
 reading the screen:
