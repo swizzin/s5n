@@ -109,13 +109,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps or all)" >&2
       exit 2
       ;;
   esac
@@ -163,7 +163,7 @@ take_slot() {
   done
 }
 
-ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrate migrate-keep)
+ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrate migrate-keep migrate-apps)
 
 # ---- the key a chart is checked against --------------------------------------
 # box verifies a chart's manifest digest with the key compiled into it, and this run
@@ -279,6 +279,7 @@ case "$SCENARIO" in
   upgrade) CLUSTER=s5n-box-upgrade; DOMAIN=box.upgrade.example.test ;;
   migrate) CLUSTER=s5n-box-migrate; DOMAIN=box.migrate.example.test ;;
   migrate-keep) CLUSTER=s5n-box-migrate-keep; DOMAIN=box.keep.example.test ;;
+  migrate-apps) CLUSTER=s5n-box-apps; DOMAIN=box.apps.example.test ;;
 esac
 # The id last, so a kind cluster still reads scenario first in `kind get clusters`.
 CLUSTER="${CLUSTER}-${E2E_ID}"
@@ -317,7 +318,7 @@ REGISTRY=""
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-apps ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -6823,6 +6824,7 @@ release_port() {
   case "${1%%-*}" in
     sonarr) echo 8989 ;;
     radarr) echo 7878 ;;
+    lidarr) echo 8686 ;;
     *) echo "release_port: ${1} is not an Arr" >&2; return 1 ;;
   esac
 }
@@ -6834,6 +6836,7 @@ arr_facts() {
   case "$1" in
     sonarr)    ARR_PORT=8989; ARR_DOWNLOAD=TV;        ARR_FOLDER=/library/TV;        ARR_CATEGORY=tv ;;
     radarr)    ARR_PORT=7878; ARR_DOWNLOAD=Movies;    ARR_FOLDER=/library/Movies;    ARR_CATEGORY=movies ;;
+    lidarr)    ARR_PORT=8686; ARR_DOWNLOAD=lidarr;    ARR_FOLDER=/library/Music;    ARR_CATEGORY=music ;;
     sonarr-4k) ARR_PORT=8990; ARR_DOWNLOAD=4K/TV;     ARR_FOLDER=/library/4K/TV;     ARR_CATEGORY=tv-4k ;;
     radarr-4k) ARR_PORT=7879; ARR_DOWNLOAD=4K/Movies; ARR_FOLDER=/library/4K/Movies; ARR_CATEGORY=movies-4k ;;
     *) echo "arr_facts: unknown instance ${1}" >&2; return 1 ;;
@@ -8678,8 +8681,8 @@ migrate_check_plex_identity() { # migrate_check_plex_identity
 # through the Gateway. /<urlbase>/api must reach the app without a portal session and
 # the app must refuse a keyless request -- that is what proves the API reached the
 # app rather than being served open. The rules are generated from the app set.
-migrate_check_login_bypass() { # migrate_check_login_bypass <instance> <key file>
-  local instance=$1 keyfile=$2 key addr code location no_key ui_code ui_location
+migrate_check_login_bypass() { # migrate_check_login_bypass <instance> <key file> [api version]
+  local instance=$1 keyfile=$2 version=${3:-v3} key addr code location no_key ui_code ui_location
   key=$(cat "$keyfile")
   addr=$($K -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)
   if [ -z "$addr" ]; then
@@ -8691,7 +8694,7 @@ migrate_check_login_bypass() { # migrate_check_login_bypass <instance> <key file
   code=$(curl -sS -o "$WORK/${instance}-api.json" -D "$WORK/${instance}-api.headers" \
     -w '%{http_code}' --max-time 20 -k --resolve "${DOMAIN}:443:${addr}" \
     -H "X-Api-Key: ${key}" \
-    "https://${DOMAIN}/${instance}/api/v3/system/status" 2>/dev/null || true)
+    "https://${DOMAIN}/${instance}/api/${version}/system/status" 2>/dev/null || true)
   location=$(grep -i '^location:' "$WORK/${instance}-api.headers" 2>/dev/null | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
   if [ "$code" != 200 ] || [ -n "$location" ]; then
     echo "${instance}'s API answered ${code:-nothing} through the Gateway with its own key${location:+ (-> ${location})}: the login is not letting the app's API through"
@@ -8703,7 +8706,7 @@ migrate_check_login_bypass() { # migrate_check_login_bypass <instance> <key file
   fi
   no_key=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -k \
     --resolve "${DOMAIN}:443:${addr}" \
-    "https://${DOMAIN}/${instance}/api/v3/system/status" 2>/dev/null || true)
+    "https://${DOMAIN}/${instance}/api/${version}/system/status" 2>/dev/null || true)
   # The app's own refusal, not the portal's redirect and not an open API.
   case "$no_key" in
     401 | 403) ;;
@@ -10897,6 +10900,1475 @@ PY
   fi
 }
 
+# ---- scenario: migrate-apps ----------------------------------------------------
+# The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
+# Jellyfin, FileBrowser Quantum, Seerr and Maintainerr. The source install and the
+# flow are `migrate`'s (docs/box.md "migrate"); what this adds is a seed through
+# each app's own API and a read-back through it, because a rewriter that does not do
+# what it promises is what the scenario exists to catch.
+#
+# The source's versions are the ones each rewriter reads: the chart's pins for
+# Lidarr, Bazarr, SABnzbd, Jellyfin, FileBrowser, Seerr and Maintainerr, and the
+# Sonarr and Radarr the `migrate` scenario pins, which Bazarr and Prowlarr read.
+# Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names -- so the chart's
+# 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
+
+# The source Prowlarr: the release the rewriter's schema is taken from, older than
+# the chart's. Digest-pinned with no renovate comment: a bump would stop exercising
+# that upgrade.
+MIGRATE_APPS_PROWLARR_IMAGE=ghcr.io/home-operations/prowlarr:2.7.0.5723@sha256:fcf7498692f97698ea8b8f7078a0f81120a16e7354e4c232b5e3810e3e783dff
+# The source Jellyfin's one account, made by its own first-run wizard. Deliberately
+# not box's account (s5n): a migrated server keeps the accounts it had, and that is
+# what the assertions read.
+MIGRATE_APPS_JF_USER=sourceuser
+MIGRATE_APPS_JF_PASSWORD=jellyfin-source-password
+# The source's library mount, as an operator's install names it, and Bazarr's own
+# view of the same tree: a directory the Arr does not have, which is what makes its
+# path mapping a mapping rather than a no-op.
+MIGRATE_APPS_LIBRARY=/library
+MIGRATE_APPS_BAZARR_MEDIA=/media
+
+# migrate_apps_source_app <file> <name> <image> <port> <config mount> <trees> <cache> [env NAME=VALUE]...
+# trees says which host tree the source mounts: library, downloads, both, media or
+# none. cache adds the emptyDir the two apps that keep one need.
+migrate_apps_source_app() { # migrate_apps_source_app <file> <name> <image> <port> <cfg> <trees> <cache> [env]...
+  local file=$1 name=$2 image=$3 port=$4 cfg=$5 trees=$6 cache=$7
+  shift 7
+  local nl=$'\n' env_lines="" mount_lines="" volume_lines="" kv
+  for kv in "$@"; do
+    env_lines+="            - name: ${kv%%=*}${nl}              value: \"${kv#*=}\"${nl}"
+  done
+  mount_lines="            - name: config${nl}              mountPath: ${cfg}${nl}"
+  volume_lines="        - name: config${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/${name}${nl}            type: Directory${nl}"
+  case "$trees" in
+    library)
+      mount_lines+="            - name: library${nl}              mountPath: ${MIGRATE_APPS_LIBRARY}${nl}"
+      volume_lines+="        - name: library${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/library${nl}            type: Directory${nl}"
+      ;;
+    downloads)
+      mount_lines+="            - name: downloads${nl}              mountPath: /downloads${nl}"
+      volume_lines+="        - name: downloads${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/Downloads${nl}            type: Directory${nl}"
+      ;;
+    both)
+      # Bazarr's own view of the same library, beside the Arr's: a directory the Arr
+      # does not have, which is what makes its path mapping a mapping.
+      mount_lines+="            - name: library${nl}              mountPath: ${MIGRATE_APPS_LIBRARY}${nl}            - name: media${nl}              mountPath: ${MIGRATE_APPS_BAZARR_MEDIA}${nl}            - name: downloads${nl}              mountPath: /downloads${nl}"
+      volume_lines+="        - name: library${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/library${nl}            type: Directory${nl}        - name: media${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/library${nl}            type: Directory${nl}        - name: downloads${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/Downloads${nl}            type: Directory${nl}"
+      ;;
+    trees)
+      # The two trees a file manager is pointed at, each under its own name.
+      mount_lines+="            - name: library${nl}              mountPath: ${MIGRATE_APPS_LIBRARY}${nl}            - name: downloads${nl}              mountPath: /downloads${nl}"
+      volume_lines+="        - name: library${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/library${nl}            type: Directory${nl}        - name: downloads${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/Downloads${nl}            type: Directory${nl}"
+      ;;
+  esac
+  if [ "$cache" = cache ]; then
+    mount_lines+="            - name: cache${nl}              mountPath: /cache${nl}"
+    volume_lines+="        - name: cache${nl}          emptyDir: {}${nl}"
+  fi
+  cat >>"$file" <<EOF
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${name}
+  namespace: ${MIGRATE_LEGACY_NS}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ${name}
+  template:
+    metadata:
+      labels:
+        app: ${name}
+    spec:
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsUser: ${MIGRATE_APPS_UID}
+        runAsGroup: ${MIGRATE_APPS_GID}
+        fsGroup: ${MIGRATE_APPS_GID}
+      containers:
+        - name: ${name}
+          image: ${image}
+          env:
+            - name: TZ
+              value: UTC
+${env_lines}          ports:
+            - name: http
+              containerPort: ${port}
+          # Ready means listening: the seed that follows asks the app through its own
+          # API, which a container still starting answers nothing to.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+            failureThreshold: 150
+          volumeMounts:
+${mount_lines}      volumes:
+${volume_lines}---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${name}
+  namespace: ${MIGRATE_LEGACY_NS}
+spec:
+  selector:
+    app: ${name}
+  ports:
+    - name: http
+      port: ${port}
+      targetPort: ${port}
+EOF
+}
+
+# migrate_apps_manifests <file> <src> <uid> <gid>: the source install, one
+# Deployment and Service per app over the host directories the plan will name.
+# Every pod runs as the seedbox's user, so discovery reads one owner and apply hands
+# the tree back to it.
+migrate_apps_manifests() { # migrate_apps_manifests <file> <src> <uid> <gid>
+  local file=$1 img
+  MIGRATE_APPS_SRC=$2
+  MIGRATE_APPS_UID=$3
+  MIGRATE_APPS_GID=$4
+  cat >"$file" <<EOF
+# The source install: what box finds, not what box makes, thrown away with the cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${MIGRATE_LEGACY_NS}
+  labels:
+    # An install box has never seen. Nothing here is held to a seedbox's rules.
+    pod-security.kubernetes.io/enforce: privileged
+EOF
+  # qBittorrent, Sonarr and Radarr are the three the migrate scenario already runs
+  # and every rewriter names; the rest are this scenario's.
+  migrate_apps_source_app "$file" qbittorrent "$MIGRATE_QBITTORRENT_IMAGE" "$MIGRATE_QBIT_PORT" /config downloads no
+  migrate_apps_source_app "$file" sonarr "$MIGRATE_SONARR_IMAGE" 8989 /config library no
+  migrate_apps_source_app "$file" radarr "$MIGRATE_RADARR_IMAGE" 7878 /config library no
+  for app in lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    case "$app" in
+      lidarr) port=8686; trees=library; cache=no; env=() ;;
+      prowlarr) port=9696; trees=none; cache=no; env=() ;;
+      # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory
+      # of its own, so its path mapping maps.
+      bazarr) port=6767; trees=both; cache=no; env=() ;;
+      sabnzbd) port=8080; trees=downloads; cache=no; env=() ;;
+      jellyfin)
+        port=8096; trees=library; cache=cache
+        env=(JELLYFIN_DATA_DIR=/config JELLYFIN_CONFIG_DIR=/config/config JELLYFIN_CACHE_DIR=/cache)
+        ;;
+      filebrowser) port=8080; trees=trees; cache=cache; env=(FILEBROWSER_CONFIG=/config/config.yaml) ;;
+      # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
+      seerr) port=5055; trees=none; cache=no; env=(PORT=5055) ;;
+      maintainerr) port=6246; trees=none; cache=no; env=(UI_HOSTNAME=0.0.0.0 UI_PORT=6246 DATA_DIR=/config TELEMETRY=off) ;;
+    esac
+    if [ "$app" = prowlarr ]; then
+      img=$MIGRATE_APPS_PROWLARR_IMAGE
+    else
+      img=$(chart_image "$app") ||
+        { echo "could not read the chart's ${app} pin from charts/s5n/variants.yaml"; return 1; }
+    fi
+    migrate_apps_source_app "$file" "$app" "$img" "$port" \
+      "$([ "$app" = seerr ] && echo /app/config || echo /config)" "$trees" "$cache" ${env[@]+"${env[@]}"}
+  done
+}
+
+# migrate_apps_src_read_key <config.xml>: one Arr's API key, waiting for the app to
+# write it.
+migrate_apps_src_read_key() { # migrate_apps_src_read_key <config.xml>
+  local i
+  for i in $(seq 1 180); do
+    if grep -q "<ApiKey>" "$1" 2>/dev/null; then
+      sed -n 's:.*<ApiKey>\([^<]*\)</ApiKey>.*:\1:p' "$1" | head -1
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# migrate_apps_source_lidarr <src> <key out> <client id out> <password file>: the
+# third Arr's state through its own API -- a root folder on the source's mount and a
+# qBittorrent client whose music category is the one Lidarr defaults to.
+migrate_apps_source_lidarr() { # migrate_apps_source_lidarr <src> <key out> <client id out>
+  local src=$1 keyout=$2 idout=$3 key out
+  key=$(migrate_apps_src_read_key "$src/var/data/lidarr/config.xml") ||
+    { echo "the source lidarr wrote no <ApiKey>: the app never started"; return 1; }
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/lidarr 8686 || return 1
+  out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api/v1" "$key" \
+    "qbittorrent.${MIGRATE_LEGACY_NS}" "$MIGRATE_QBIT_PORT" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base, key, qbit_host, qbit_port = sys.argv[1:5]
+
+def api(path, body=None, method="GET"):
+    headers = {"Content-Type": "application/json", "X-Api-Key": key}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
+    return json.loads(raw) if raw.strip() else None
+
+for _ in range(120):
+    try:
+        api("/system/status")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("lidarr's API never answered")
+
+quality = api("/qualityprofile")
+metadata = api("/metadataprofile")
+if not quality or not metadata:
+    sys.exit("lidarr named no quality or metadata profile, and a root folder needs both")
+folder = "/library/Music"
+if not [f for f in api("/rootfolder") if f.get("path") == folder]:
+    api("/rootfolder", {
+        "name": "Music",
+        "path": folder,
+        "defaultQualityProfileId": quality[0]["id"],
+        "defaultMetadataProfileId": metadata[0]["id"],
+        "defaultMonitorOption": "all",
+        "defaultNewItemMonitorOption": "all",
+        "defaultTags": [],
+        "isCalibreLibrary": False,
+    }, "POST")
+
+schema = api("/downloadclient/schema")
+impl = next((e for e in schema if (e.get("implementation") or "").lower() == "qbittorrent"), None)
+if impl is None:
+    sys.exit("lidarr's download client schema has no qBittorrent")
+fields = []
+for field in impl.get("fields") or []:
+    item = {"name": field["name"], "value": field.get("value")}
+    name = field["name"].lower()
+    if name == "host":
+        item["value"] = qbit_host
+    elif name == "port":
+        item["value"] = int(qbit_port)
+    elif name == "usessl":
+        item["value"] = False
+    elif name == "urlbase":
+        item["value"] = ""
+    elif name in ("username", "password"):
+        # No credential, as migrate's own Arrs: the release's qBittorrent admits the
+        # private ranges without a login, so a source that matches it adopts as it is.
+        item["value"] = ""
+    elif name == "musiccategory":
+        # The one Lidarr's client defaults to (QBittorrentSettings.cs at v3.1.2.4902:
+        # MusicCategory), which is the category its torrents are already in.
+        item["value"] = "lidarr"
+    fields.append(item)
+body = {k: impl.get(k) for k in ("implementation", "implementationName", "configContract", "protocol", "priority", "enable")}
+body["enable"] = True
+body.update({"name": "qBT", "fields": fields, "tags": []})
+created = api("/downloadclient?forceSave=true", body, "POST")
+if not created or not created.get("id"):
+    sys.exit(f"lidarr did not return the download client it created: {created!r}")
+print(key, created["id"])
+PY
+  ) || { migrate_forward_stop; return 1; }
+  migrate_forward_stop
+  printf '%s\n' "${out%% *}" >"$keyout"
+  printf '%s\n' "${out##* }" >"$idout"
+}
+
+# migrate_apps_source_prowlarr <src> <key out> <sonarr key> <radarr key> <lidarr key>:
+# the source Prowlarr's applications, one per Arr at the source's own Service, each
+# saved through Prowlarr's own validation -- which dials the Arr and syncs its
+# indexers, so the rows the migration rewrites are real ones.
+migrate_apps_source_prowlarr() { # migrate_apps_source_prowlarr <src> <key out> <sonarr> <radarr> <lidarr>
+  local src=$1 keyout=$2 key out
+  key=$(migrate_apps_src_read_key "$src/var/data/prowlarr/config.xml") ||
+    { echo "the source prowlarr wrote no <ApiKey>: the app never started"; return 1; }
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/prowlarr 9696 || return 1
+  out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$WORK/source" \
+    "prowlarr.${MIGRATE_LEGACY_NS}" "$2" "$3" "$4" <<'PY'
+import json, os, sys, time, urllib.error, urllib.request
+
+base, key, work, prowlarr_host, sonarr_key, radarr_key, lidarr_key = sys.argv[1:8]
+
+def api(path, body=None, method="GET"):
+    headers = {"Content-Type": "application/json", "X-Api-Key": key}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
+    return json.loads(raw) if raw.strip() else None
+
+for _ in range(120):
+    try:
+        api("/api/v1/system/status")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("prowlarr's API never answered")
+
+apps = [
+    ("Sonarr", "sonarr", 8989, sonarr_key, [5000, 5010, 5020, 5030, 5040, 5045, 5050, 5060]),
+    ("Radarr", "radarr", 7878, radarr_key, [2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]),
+    ("Lidarr", "lidarr", 8686, lidarr_key, [3000, 3010, 3020, 3030, 3040]),
+]
+schema = {row["implementation"]: row for row in api("/api/v1/applications/schema")}
+for implementation, host, port, arr_key, categories in apps:
+    if implementation not in schema:
+        sys.exit(f"prowlarr has no {implementation} application schema: {sorted(schema)}")
+    fields = []
+    for field in schema[implementation].get("fields") or []:
+        item = {"name": field["name"], "value": field.get("value")}
+        if field["name"] == "prowlarrUrl":
+            item["value"] = "http://%s:9696" % prowlarr_host
+        elif field["name"] == "baseUrl":
+            item["value"] = "http://%s:%d" % (host, port)
+        elif field["name"] == "apiKey":
+            item["value"] = arr_key
+        elif field["name"] == "syncCategories":
+            item["value"] = categories
+        fields.append(item)
+    body = {
+        "name": implementation,
+        "implementation": implementation,
+        "implementationName": schema[implementation].get("implementationName"),
+        "configContract": schema[implementation].get("configContract"),
+        "syncLevel": "fullSync",
+        "fields": fields,
+        "tags": [],
+    }
+    created = api("/api/v1/applications?forceSave=true", body, "POST")
+    if not created or not created.get("id"):
+        sys.exit(f"prowlarr did not return the {implementation} application it created: {created!r}")
+    with open(os.path.join(work, "prowlarr-%s.app-id" % implementation.lower()), "w") as fh:
+        fh.write(str(created["id"]))
+    print("  prowlarr: %s application %s at http://%s:%d" % (implementation, created["id"], host, port), file=sys.stderr)
+print(key)
+PY
+  ) || { migrate_forward_stop; return 1; }
+  migrate_forward_stop
+  printf '%s\n' "$out" >"$keyout"
+}
+
+# migrate_apps_source_bazarr <src> <key out> <sonarr key> <radarr key>: the two Arrs
+# Bazarr reads and the path mapping of each, through the settings page's own request
+# (api/system/settings, save_settings). The app writes config.yaml itself; the sync
+# the save starts is what fills its database, so the file is what the check reads.
+migrate_apps_source_bazarr() { # migrate_apps_source_bazarr <src> <key out> <sonarr> <radarr>
+  local src=$1 keyout=$2 sonarr=$3 radarr=$4 i key
+  for i in $(seq 1 180); do
+    key=$(sed -n 's/^  apikey: //p' "$src/var/data/bazarr/config/config.yaml" 2>/dev/null | head -1)
+    [ -n "$key" ] && break
+    sleep 1
+  done
+  [ -n "${key:-}" ] || { echo "the source bazarr wrote no api key: the app never started"; return 1; }
+  printf '%s\n' "$key" >"$keyout"
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/bazarr 6767 || return 1
+  # The save's own sync can outlive the request, and Bazarr writes the file before it
+  # starts one, so the answer is not trusted and the file is polled for.
+  curl -sS -o /dev/null --max-time 150 -H "X-API-KEY: ${key}" -X POST \
+    --data-urlencode "settings-sonarr-ip=sonarr.${MIGRATE_LEGACY_NS}" \
+    --data-urlencode "settings-sonarr-port=8989" \
+    --data-urlencode "settings-sonarr-apikey=${sonarr}" \
+    --data-urlencode "settings-sonarr-base_url=/" \
+    --data-urlencode "settings-general-use_sonarr=true" \
+    --data-urlencode "settings-radarr-ip=radarr.${MIGRATE_LEGACY_NS}" \
+    --data-urlencode "settings-radarr-port=7878" \
+    --data-urlencode "settings-radarr-apikey=${radarr}" \
+    --data-urlencode "settings-radarr-base_url=/" \
+    --data-urlencode "settings-general-use_radarr=true" \
+    --data-urlencode "settings-general-path_mappings=${MIGRATE_APPS_LIBRARY}/TV,${MIGRATE_APPS_BAZARR_MEDIA}/TV" \
+    --data-urlencode "settings-general-path_mappings_movie=${MIGRATE_APPS_LIBRARY}/Movies,${MIGRATE_APPS_BAZARR_MEDIA}/Movies" \
+    "http://127.0.0.1:${MIGRATE_PF_PORT}/api/system/settings" 2>/dev/null || true
+  migrate_forward_stop
+  for i in $(seq 1 60); do
+    if python3 - "$src/var/data/bazarr/config/config.yaml" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1])) or {}
+sonarr, radarr = d.get("sonarr") or {}, d.get("radarr") or {}
+mappings = d.get("general") or {}
+ok = (sonarr.get("port") == 8989 and radarr.get("port") == 7878
+      and bool(sonarr.get("apikey")) and bool(radarr.get("apikey"))
+      and mappings.get("path_mappings") and mappings.get("path_mappings_movie"))
+raise SystemExit(0 if ok else 1)
+PY
+    then
+      echo "  bazarr: reads sonarr and radarr at the source's Services, with a mapping for each"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "the source bazarr never wrote the two Arr connections into its config.yaml"
+  return 1
+}
+
+# migrate_apps_source_sabnzbd <src> <key out>: SABnzbd's folders, two categories, a
+# server that is never contacted and a web login, all through its own config API,
+# the only writer of sabnzbd.ini.
+migrate_apps_source_sabnzbd() { # migrate_apps_source_sabnzbd <src> <key out>
+  local src=$1 keyout=$2 i key base
+  for i in $(seq 1 180); do
+    key=$(sed -n 's/^api_key = //p' "$src/var/data/sabnzbd/sabnzbd.ini" 2>/dev/null | head -1)
+    [ -n "$key" ] && break
+    sleep 1
+  done
+  [ -n "${key:-}" ] || { echo "the source sabnzbd wrote no api_key: the app never started"; return 1; }
+  printf '%s\n' "$key" >"$keyout"
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/sabnzbd 8080 || return 1
+  base="http://127.0.0.1:${MIGRATE_PF_PORT}/api"
+  sab_set() { # sab_set <section> [<key>=<value>]...
+    local section=$1 arg
+    shift
+    local args=()
+    for arg in "$@"; do args+=(--data-urlencode "$arg"); done
+    curl -sS -o /dev/null --max-time 30 --get \
+      --data-urlencode "mode=set_config" --data-urlencode "section=${section}" \
+      --data-urlencode "apikey=${key}" ${args[@]+"${args[@]}"} "$base" || true
+  }
+  sab_set misc keyword=complete_dir value=/downloads/complete
+  sab_set misc keyword=download_dir value=/downloads/incomplete
+  sab_set misc keyword=script_dir value=/downloads/scripts
+  # A web login the migration has to switch off; the chart's own box has none.
+  sab_set misc keyword=username value=source
+  sab_set misc keyword=password value=source-password
+  # The two categories the Arrs download into, each with a directory of its own.
+  sab_set categories name=TV dir=/downloads/complete/TV
+  sab_set categories name=Movies dir=/downloads/complete/Movies
+  # A server that is never contacted: the fixture talks no NNTP, and the migration
+  # reads no server field.
+  sab_set servers name=news.example.test host=news.example.test port=119 \
+    connections=8 username=fake password=fake enable=1
+  migrate_forward_stop
+  if ! python3 - "$src/var/data/sabnzbd/sabnzbd.ini" <<'PY'
+import sys
+raw = open(sys.argv[1]).read()
+want = ["complete_dir = /downloads/complete", "download_dir = /downloads/incomplete",
+        "script_dir = /downloads/scripts", "username = source",
+        "[[tv]]", "[[movies]]", "[[news.example.test]]"]
+missing = [line for line in want if line not in raw]
+if missing:
+    sys.exit("sabnzbd.ini is missing %r" % missing)
+PY
+  then
+    echo "the source sabnzbd never wrote its folders and categories into sabnzbd.ini"
+    return 1
+  fi
+  echo "  sabnzbd: complete_dir /downloads/complete, two categories, one server, its own web login on"
+}
+
+# migrate_apps_source_jellyfin <user> <password>: the first-run wizard through the
+# app's own API, the two libraries an operator's server has, and one API key per app
+# that dials it. GET /Startup/User is what makes the default account exist
+# (UserManager.InitializeAsync at v12.4); a POST before it answers 404.
+migrate_apps_source_jellyfin() { # migrate_apps_source_jellyfin <user> <password>
+  local user=$1 password=$2 out jf_seerr_key jf_maintainerr_key
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/jellyfin 8096 || return 1
+  out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" \
+    "${MIGRATE_APPS_LIBRARY}/Movies" "${MIGRATE_APPS_LIBRARY}/TV" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base, user, password, movies, tv = sys.argv[1:6]
+AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
+
+def call(path, body=None, token=None, method="GET"):
+    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+def as_json(raw):
+    return json.loads(raw) if raw and raw.strip() else None
+
+for _ in range(150):
+    code, raw = call("/System/Info/Public")
+    if code == 200:
+        break
+    time.sleep(2)
+else:
+    sys.exit("jellyfin never answered /System/Info/Public")
+
+for _ in range(60):
+    code, _ = call("/Startup/User")
+    if code == 200:
+        break
+    time.sleep(2)
+else:
+    sys.exit("jellyfin never offered its first user (%d)" % code)
+
+for _ in range(60):
+    code, raw = call("/Startup/User", {"Name": user, "Password": password}, method="POST")
+    if code in (200, 204, 403):
+        break
+    time.sleep(2)
+else:
+    sys.exit("jellyfin refused to name its first user (%d): %r" % (code, raw[:200]))
+call("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False}, method="POST")
+call("/Startup/Complete", method="POST")
+
+code, raw = call("/Users/AuthenticateByName", {"Username": user, "Pw": password}, method="POST")
+if code != 200:
+    sys.exit("jellyfin refused the account its wizard made (%d): %r" % (code, raw[:200]))
+token = as_json(raw)["AccessToken"]
+
+for name, kind, path in (("Movies", "movies", movies), ("TV", "tvshows", tv)):
+    code, raw = call("/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=true"
+                     % (name, kind, path), token=token, method="POST")
+    if code not in (200, 204):
+        sys.exit("jellyfin refused the %s library (%d): %r" % (name, code, raw[:200]))
+
+# One key per app that dials it, minted the way the chart's own Job mints one.
+for app in ("seerr", "maintainerr"):
+    call("/Auth/Keys?app=%s" % app, token=token, method="POST")
+code, raw = call("/Auth/Keys", token=token)
+items = (as_json(raw) or {}).get("Items") or []
+found = {}
+for item in items:
+    name = (item.get("AppName") or "").lower()
+    if name in ("seerr", "maintainerr") and item.get("AccessToken"):
+        found[name] = item["AccessToken"]
+if len(found) != 2:
+    sys.exit("jellyfin minted no key for %r: %r" % (sorted({"seerr", "maintainerr"} - set(found)), items))
+print(found["seerr"], found["maintainerr"])
+PY
+  ) || { migrate_forward_stop; return 1; }
+  migrate_forward_stop
+  read -r jf_seerr_key jf_maintainerr_key <<<"$out"
+  printf '%s\n' "$jf_seerr_key" >"$WORK/source/jellyfin-seerr.key"
+  printf '%s\n' "$jf_maintainerr_key" >"$WORK/source/jellyfin-maintainerr.key"
+  echo "  jellyfin: the wizard is complete, ${user} is its one account, Movies and TV are libraries"
+}
+
+# migrate_apps_source_seerr <jellyfin key>: Seerr in Jellyfin mode, the way its setup
+# page makes it -- a Jellyfin sign-in (which creates its first admin), the two Arrs,
+# and an override rule over a root folder, the one row a fixture without metadata can
+# make that carries a path.
+migrate_apps_source_seerr() { # migrate_apps_source_seerr <jellyfin key>
+  local jfkey=$1 jar="$WORK/source/seerr.jar" rc
+  : >"$jar"
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/seerr 5055 || return 1
+  MIGRATE_SEERR_JAR="$jar" python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$MIGRATE_APPS_JF_USER" \
+    "$MIGRATE_APPS_JF_PASSWORD" "$jfkey" "$MIGRATE_LEGACY_NS" <<'PY'
+import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
+
+base, user, password, jfkey, ns = sys.argv[1:6]
+jar = http.cookiejar.MozillaCookieJar(os.environ["MIGRATE_SEERR_JAR"])
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path, body=None, method="GET"):
+    data, headers = None, {}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + "/api/v1" + path, data=data, headers=headers, method=method)
+    try:
+        with opener.open(request, timeout=120) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
+    return json.loads(raw) if raw.strip() else None
+
+for _ in range(120):
+    try:
+        api("/settings/public")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("seerr never answered")
+
+# The setup page's own call: it dials Jellyfin, creates the first admin and records
+# mediaServerType=2 in settings.json.
+owner = api("/auth/jellyfin", {
+    "username": user, "password": password,
+    "hostname": "jellyfin.%s" % ns, "port": 8096, "urlBase": "", "useSsl": False, "serverType": 2,
+}, "POST")
+if not owner or owner.get("id") != 1:
+    sys.exit(f"seerr did not make the first user an admin: {owner!r}")
+jar.save(ignore_discard=True, ignore_expires=True)
+
+# The Arrs at the source's own Services. Seerr keeps these bodies as its settings and
+# asks nothing of a live Arr, so the fixture needs no reachable one to save them.
+api("/settings/radarr", {
+    "name": "Radarr", "hostname": "radarr.%s" % ns, "port": 7878,
+    "apiKey": "source-radarr-key", "useSsl": False, "baseUrl": "",
+    "activeProfileId": 1, "activeProfileName": "HD", "activeDirectory": "/library/Movies",
+    "is4k": False, "minimumAvailability": "released", "isDefault": True,
+    "syncEnabled": True, "preventSearch": False, "tags": [],
+}, "POST")
+api("/settings/sonarr", {
+    "name": "Sonarr", "hostname": "sonarr.%s" % ns, "port": 8989,
+    "apiKey": "source-sonarr-key", "useSsl": False, "baseUrl": "",
+    "activeProfileId": 1, "activeProfileName": "HD", "activeDirectory": "/library/TV",
+    "is4k": False, "enableSeasonFolders": True, "isDefault": True,
+    "syncEnabled": True, "preventSearch": False, "tags": [],
+}, "POST")
+api("/overrideRule", {"users": "1", "rootFolder": "/library/Movies", "radarrServiceId": 0}, "POST")
+public = api("/settings/public")
+if not public or not public.get("initialized") or public.get("mediaServerType") != 2:
+    sys.exit(f"seerr is not set up against Jellyfin: {public!r}")
+PY
+  rc=$?
+  migrate_forward_stop
+  [ "$rc" = 0 ] || return 1
+  echo "  seerr: set up against the source Jellyfin, both Arrs at the source's Services, one override rule"
+}
+
+# migrate_apps_source_maintainerr <jellyfin key>: the Jellyfin connection, the two
+# Arrs and the download client, through the app's own settings API, each validated by
+# it against the thing it names.
+migrate_apps_source_maintainerr() { # migrate_apps_source_maintainerr <jellyfin key>
+  local jfkey=$1 rc
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/maintainerr 6246 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api" "$jfkey" "$MIGRATE_LEGACY_NS" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base, jfkey, ns = sys.argv[1:4]
+
+def api(path, body=None, method="GET"):
+    data, headers = None, {}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
+    return json.loads(raw) if raw.strip() else None
+
+for _ in range(120):
+    try:
+        api("/settings")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(3)
+else:
+    sys.exit("maintainerr never answered")
+
+steps = [
+    ("/settings/jellyfin", {
+        "jellyfin_url": "http://jellyfin.%s:8096" % ns,
+        "jellyfin_api_key": jfkey,
+        "jellyfin_user_id": "source",
+        "jellyfin_server_name": "legacy",
+    }),
+    ("/settings/radarr", {"serverName": "Radarr", "url": "http://radarr.%s:7878" % ns, "apiKey": "source-radarr-key"}),
+    ("/settings/sonarr", {"serverName": "Sonarr", "url": "http://sonarr.%s:8989" % ns, "apiKey": "source-sonarr-key"}),
+    ("/settings/download-client", {
+        "download_client_type": "qbittorrent",
+        "download_client_url": "http://qbittorrent.%s:8080" % ns,
+        "download_client_username": "admin",
+        "download_client_password": "source",
+        "download_client_delete_data": True,
+        "download_client_fallback_ratio": 1,
+    }),
+]
+for path, body in steps:
+    answer = api(path, body, "POST")
+    if not answer or answer.get("status") != "OK":
+        sys.exit("%s answered %r" % (path, answer))
+print("  maintainerr: jellyfin, radarr, sonarr and the download client are connected", file=sys.stderr)
+PY
+  rc=$?
+  migrate_forward_stop
+  [ "$rc" = 0 ] || return 1
+}
+
+# ---- the assertions, one per app -------------------------------------------
+# Each reads the app's own answer after the install: the addresses and ids the
+# rewriter promised, through the same API the source was seeded with.
+
+# migrate_apps_check_lidarr <key file> <client id file>
+migrate_apps_check_lidarr() { # migrate_apps_check_lidarr <key> <client id>
+  local key rc
+  key=$(cat "$1")
+  migrate_forward "$NS" svc/lidarr 8686 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/lidarr/api/v1" "$key" "$(cat "$2")" <<'PY'
+import json, sys, urllib.request
+
+base, key, want_id = sys.argv[1:4]
+
+def api(path):
+    request = urllib.request.Request(base + path, headers={"X-Api-Key": key})
+    with urllib.request.urlopen(request, timeout=30) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+folders = [f.get("path") for f in api("/rootfolder")]
+if folders != ["/data/media/music"]:
+    sys.exit(f"lidarr's root folders are {folders}, want ['/data/media/music']")
+clients = api("/downloadclient")
+if len(clients) != 1:
+    sys.exit(f"lidarr has {len(clients)} download clients ({[c.get('name') for c in clients]}), want exactly the one it was migrated with")
+client = clients[0]
+if str(client.get("id")) != str(want_id):
+    sys.exit(f"lidarr's download client is id {client.get('id')}, and the source's was {want_id}: wiring created a second one instead of adopting the one the migration rewrote")
+fields = {f["name"]: f.get("value") for f in client.get("fields") or []}
+if client.get("name") != "qBT":
+    sys.exit(f"lidarr's download client is named {client.get('name')!r}, want the operator's own qBT: the name is theirs and is never rewritten")
+if fields.get("host") != "qbittorrent" or str(fields.get("port")) != "8080":
+    sys.exit(f"lidarr's download client dials {fields.get('host')}:{fields.get('port')}, want the release's qbittorrent:8080")
+if fields.get("musicCategory") != "lidarr":
+    sys.exit(f"lidarr's download client downloads into {fields.get('musicCategory')!r}, want the category its torrents are in (lidarr), not the library's (music)")
+if fields.get("useSsl") not in (False, None):
+    sys.exit(f"lidarr's download client still asks for TLS: {fields.get('useSsl')!r}")
+print(f"  lidarr: root folder /data/media/music, the source's client (id {client.get('id')}) at qbittorrent:8080, category lidarr")
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_prowlarr <key file>
+migrate_apps_check_prowlarr() { # migrate_apps_check_prowlarr <key>
+  local key rc
+  key=$(cat "$1")
+  migrate_forward "$NS" svc/prowlarr 9696 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/prowlarr/api/v1" "$key" "$WORK/source" <<'PY'
+import json, os, sys, urllib.request
+
+base, key, work = sys.argv[1:4]
+
+def api(path):
+    request = urllib.request.Request(base + path, headers={"X-Api-Key": key})
+    with urllib.request.urlopen(request, timeout=30) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+rows = api("/applications")
+want = {"Sonarr": "http://sonarr:8989/sonarr", "Radarr": "http://radarr:7878/radarr", "Lidarr": "http://lidarr:8686/lidarr"}
+if len(rows) != len(want):
+    sys.exit(f"prowlarr has {len(rows)} applications ({[r.get('name') for r in rows]}), want the three it was migrated with")
+problems = []
+for row in rows:
+    fields = {f["name"]: f.get("value") for f in row.get("fields") or []}
+    name = row.get("name")
+    host = want.get(name)
+    if host is None:
+        problems.append(f"{name!r} is an application the source did not have")
+        continue
+    try:
+        with open(os.path.join(work, "prowlarr-%s.app-id" % name.lower())) as fh:
+            source_id = fh.read().strip()
+    except OSError:
+        source_id = ""
+    if source_id and str(row.get("id")) != source_id:
+        problems.append(f"{name}: id {row.get('id')}, and the source's was {source_id}: wiring created a second application")
+    if (fields.get("baseUrl") or "").rstrip("/") != host:
+        problems.append(f"{name}: baseUrl {fields.get('baseUrl')!r}, want {host!r}")
+    if (fields.get("prowlarrUrl") or "").rstrip("/") != "http://prowlarr:9696/prowlarr":
+        problems.append(f"{name}: prowlarrUrl {fields.get('prowlarrUrl')!r}, want the release's own address")
+    if row.get("syncLevel") != "fullSync":
+        problems.append(f"{name}: syncLevel {row.get('syncLevel')!r}, want fullSync as the source had it")
+    print(f"  prowlarr: {name} (id {row.get('id')}) -> {fields.get('baseUrl')}")
+if problems:
+    sys.exit("\n  ".join(["prowlarr:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_bazarr <key file>: the two Arr addresses the file holds, and the
+# path mappings the rewrite collapses -- on the box both apps read one /data.
+migrate_apps_check_bazarr() { # migrate_apps_check_bazarr <key>
+  local key rc
+  key=$(cat "$1")
+  migrate_forward "$NS" svc/bazarr 6767 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/bazarr" "$key" <<'PY'
+import json, sys, urllib.request
+
+base, key = sys.argv[1:3]
+request = urllib.request.Request(base + "/api/system/settings", headers={"X-API-KEY": key})
+with urllib.request.urlopen(request, timeout=30) as resp:
+    settings = json.loads(resp.read() or b"{}")
+
+problems = []
+for side, port, host in (("sonarr", 8989, "sonarr"), ("radarr", 7878, "radarr")):
+    section = settings.get(side) or {}
+    if section.get("ip") != host:
+        problems.append(f"{side}.ip is {section.get('ip')!r}, want the release's {host!r}")
+    if int(section.get("port") or 0) != port:
+        problems.append(f"{side}.port is {section.get('port')!r}, want {port}")
+    base_url = (section.get("base_url") or "/").rstrip("/") or "/"
+    if base_url != "/" + side:
+        problems.append(f"{side}.base_url is {section.get('base_url')!r}, want the chart's /{side}")
+    if section.get("ssl") not in (False, None):
+        problems.append(f"{side}.ssl is {section.get('ssl')!r}: a pod calling a pod needs no TLS")
+    print(f"  bazarr: {side} -> {section.get('ip')}:{section.get('port')}{section.get('base_url')} (ssl {section.get('ssl')})")
+general = settings.get("general") or {}
+for key_name in ("path_mappings", "path_mappings_movie"):
+    pairs = general.get(key_name) or []
+    if pairs:
+        problems.append(f"general.{key_name} is {pairs}, want it dropped: on the box both sides read /data")
+if problems:
+    sys.exit("\n  ".join(["bazarr:"] + problems))
+print("  bazarr: both Arrs' path mappings are gone, because one filesystem needs no mapping")
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_sabnzbd <key file>: the folders under /data/downloads, the
+# categories that follow them, and the login the migration switches off.
+migrate_apps_check_sabnzbd() { # migrate_apps_check_sabnzbd <key>
+  local key rc
+  key=$(cat "$1")
+  migrate_forward "$NS" svc/sabnzbd 8080 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/sabnzbd/api" "$key" <<'PY'
+import json, sys, urllib.parse, urllib.request
+
+base, key = sys.argv[1:3]
+
+def api(**params):
+    params.update({"apikey": key, "output": "json"})
+    with urllib.request.urlopen(base + "?" + urllib.parse.urlencode(params), timeout=30) as resp:
+        return json.loads(resp.read() or b"{}")
+
+def config(section, keyword="*"):
+    return (api(mode="get_config", section=section, keyword=keyword).get("config") or {}).get(section)
+
+problems = []
+misc = config("misc") or {}
+# script_dir is the one folder the chart does not seal, so the value the app reports
+# is the migration's own; complete_dir and download_dir are the chart's data
+# contract, sealed before the app starts, and this proves the release is coherent.
+for name, value in (("script_dir", "/data/downloads/scripts"),
+                    ("complete_dir", "/data/downloads"),
+                    ("download_dir", "/data/downloads/incomplete")):
+    if (misc.get(name) or "").rstrip("/") != value:
+        problems.append(f"misc/{name} is {misc.get(name)!r}, want {value}")
+for name in ("username", "password"):
+    if misc.get(name):
+        problems.append(f"misc/{name} is set: the box's login is the only one")
+categories = config("categories") or []
+by_name = {}
+for row in categories if isinstance(categories, list) else [categories]:
+    by_name[row.get("name")] = row
+for name in ("tv", "movies"):
+    if name not in by_name:
+        problems.append(f"SABnzbd lost the source's category {name!r}: {sorted(by_name)}")
+servers = config("servers") or []
+names = [row.get("name") for row in (servers if isinstance(servers, list) else [servers])]
+if "news.example.test" not in names:
+    problems.append(f"the source's news server is gone: {names}")
+print(f"  sabnzbd: script_dir {misc.get('script_dir')}, complete_dir {misc.get('complete_dir')}, categories {sorted(by_name)}, server {names}, own login off")
+if problems:
+    sys.exit("\n  ".join(["sabnzbd:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_jellyfin <box password file>: the libraries the server adopted
+# by path (a second one is a rewrite that missed), and the account the source had.
+migrate_apps_check_jellyfin() { # migrate_apps_check_jellyfin <user> <password>
+  local rc
+  migrate_forward "$NS" svc/jellyfin 8096 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PY'
+import json, sys, urllib.error, urllib.request
+
+base, source_user, password = sys.argv[1:4]
+AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
+
+def call(path, body=None, token=None, method="GET"):
+    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=60) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+token = call("/Users/AuthenticateByName", {"Username": source_user, "Pw": password}, method="POST")["AccessToken"]
+libraries = {l.get("Name"): sorted(l.get("Locations") or []) for l in call("/Library/VirtualFolders", token=token)}
+problems = []
+want = {"Movies": ["/data/media/movies"], "TV": ["/data/media/tv"]}
+for name, locations in want.items():
+    got = libraries.get(name)
+    if got is None:
+        problems.append(f"the server has no {name} library: {sorted(libraries)}")
+    elif got != locations:
+        problems.append(f"{name} is at {got}, want {locations}")
+for name, locations in libraries.items():
+    for location in locations:
+        if location.startswith("/library") or location.startswith("/media"):
+            problems.append(f"{name} still reads the source's {location}")
+users = [u.get("Name") for u in call("/Users", token=token)]
+if source_user not in users:
+    problems.append(f"the source's account {source_user!r} is gone: the server has {users}")
+print(f"  jellyfin: libraries {libraries}, accounts {users}")
+if problems:
+    sys.exit("\n  ".join(["jellyfin:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_filebrowser: the app answers on the database the migration
+# rewrote, and every source path in it is the box's one /data.
+migrate_apps_check_filebrowser() { # migrate_apps_check_filebrowser
+  local rc
+  migrate_forward "$NS" svc/filebrowser 8080 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/filebrowser" "$CONFIG_PATH/filebrowser/database.sqlite" <<'PY'
+import json, sqlite3, sys, urllib.request
+
+base, db_path = sys.argv[1:3]
+with urllib.request.urlopen(base + "/api/health", timeout=30) as resp:
+    health = json.loads(resp.read() or b"{}")
+if health.get("message") != "ok":
+    sys.exit(f"filebrowser does not answer its own health check: {health!r}")
+
+db = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
+problems = []
+rows = list(db.execute("SELECT username, user_data FROM users"))
+if not rows:
+    problems.append("the database holds no user row: the migration carried none")
+for username, data in rows:
+    try:
+        doc = json.loads(data)
+    except Exception:
+        problems.append(f"{username}: user_data is not JSON")
+        continue
+    scopes = doc.get("backendScopes") or doc.get("sourcePermissions") or []
+    paths = sorted({s.get("path") for s in scopes if isinstance(s, dict)})
+    if paths != ["/data"]:
+        problems.append(f"{username}: scopes {paths}, want the box's one source [/data]")
+    for path in (doc.get("backendSourcePermissions") or {}):
+        if path != "/data":
+            problems.append(f"{username}: a permission still names {path}")
+    for link in ((doc.get("settings") or {}).get("sidebarLinks") or []):
+        if link.get("category") == "source" and link.get("sourceName") not in ("data", "/data", None):
+            problems.append(f"{username}: a sidebar link still names the source {link.get('sourceName')!r}")
+    print(f"  filebrowser: {username} reads the box's one source (/data)")
+if problems:
+    sys.exit("\n  ".join(["filebrowser:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_seerr: the app answers, its settings name the release's Services
+# with the chart's bases, and its root folder followed the Arr it belongs to. Seerr's
+# settings API needs a Seerr admin session and the box signs people in through its
+# Jellyfin, so the state is read from the files the app itself wrote.
+migrate_apps_check_seerr() { # migrate_apps_check_seerr
+  local rc
+  migrate_forward "$NS" svc/seerr 5055 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/seerr" <<'PY'
+import json, sqlite3, sys, urllib.request
+
+base, config = sys.argv[1:3]
+with urllib.request.urlopen(base + "/api/v1/status", timeout=30) as resp:
+    status = json.loads(resp.read() or b"{}")
+if not status.get("version"):
+    sys.exit(f"seerr does not answer its own status: {status!r}")
+
+settings = json.load(open(config + "/settings.json"))
+problems = []
+for name, host, port in (("radarr", "radarr", 7878), ("sonarr", "sonarr", 8989)):
+    rows = settings.get(name) or []
+    if len(rows) != 1:
+        problems.append(f"{name}: {len(rows)} entries, want the one it was migrated with")
+        continue
+    row = rows[0]
+    if row.get("hostname") != host or int(row.get("port") or 0) != port:
+        problems.append(f"{name} dials {row.get('hostname')}:{row.get('port')}, want {host}:{port}")
+    if (row.get("baseUrl") or "").rstrip("/") != "/" + name:
+        problems.append(f"{name} baseUrl is {row.get('baseUrl')!r}, want the chart's /{name}")
+    if row.get("useSsl") not in (False, None):
+        problems.append(f"{name} useSsl is {row.get('useSsl')!r}")
+    print(f"  seerr: {name} -> {row.get('hostname')}:{row.get('port')}{row.get('baseUrl') or ''}")
+jellyfin = settings.get("jellyfin") or {}
+if jellyfin.get("ip") != "jellyfin" or int(jellyfin.get("port") or 0) != 8096:
+    problems.append(f"jellyfin is {jellyfin.get('ip')}:{jellyfin.get('port')}, want the release's jellyfin:8096")
+if settings.get("main", {}).get("mediaServerType") != 2:
+    problems.append(f"mediaServerType is {settings.get('main', {}).get('mediaServerType')!r}, want 2 (Jellyfin)")
+
+db = sqlite3.connect("file:%s/db/db.sqlite3?mode=ro" % config, uri=True)
+rows = list(db.execute("SELECT id, rootFolder, radarrServiceId FROM override_rule"))
+if len(rows) != 1:
+    problems.append(f"{len(rows)} override rules, want the one the source had")
+for row in rows:
+    if row[1] != "/data/media/movies":
+        problems.append(f"override rule {row[0]} rootFolder is {row[1]!r}, want /data/media/movies (the Arr's category)")
+print(f"  seerr: mediaServerType 2 (Jellyfin), override rule {rows}")
+if problems:
+    sys.exit("\n  ".join(["seerr:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_maintainerr: the Arrs and the download client point at the
+# release, and the media server the rewriter does not migrate is left and named.
+migrate_apps_check_maintainerr() { # migrate_apps_check_maintainerr
+  local rc
+  migrate_forward "$NS" svc/maintainerr 6246 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/maintainerr/api" "$MIGRATE_LEGACY_NS" <<'PY'
+import json, sys, urllib.request
+
+base, ns = sys.argv[1:3]
+
+def api(path):
+    with urllib.request.urlopen(base + path, timeout=30) as resp:
+        return json.loads(resp.read() or b"{}")
+
+problems = []
+settings = api("/settings")
+for name, want in (("radarr", "http://radarr:7878/radarr"), ("sonarr", "http://sonarr:8989/sonarr")):
+    rows = api("/settings/" + name)
+    if len(rows) != 1:
+        problems.append(f"{name}: {len(rows)} servers, want the one it was migrated with")
+        continue
+    url = (rows[0].get("url") or "").rstrip("/")
+    if url != want:
+        problems.append(f"{name} dials {url!r}, want {want!r}")
+    print(f"  maintainerr: {name} -> {url}")
+client = (settings.get("download_client_url") or "").rstrip("/")
+if client != "http://qbittorrent:8080":
+    problems.append(f"the download client is {client!r}, want the release's qbittorrent:8080")
+# The media server is settingsExternal in the rewriter: a Jellyfin it does not
+# migrate is left where it points and named on the report, never pointed at a
+# release whose own server is not what the source's Maintainerr was set up against.
+jellyfin = settings.get("jellyfin_url") or ""
+if jellyfin != "http://jellyfin.%s:8096" % ns:
+    problems.append(f"jellyfin_url is {jellyfin!r}, and the rewriter leaves a media server it does not migrate as the source had it")
+print(f"  maintainerr: download client {client}, jellyfin_url left at {jellyfin}")
+if problems:
+    sys.exit("\n  ".join(["maintainerr:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# ---- scenario: migrate-apps, the flow -------------------------------------
+migrate_apps_box() {
+  local src="$WORK/hostfs/legacy" puid pgid instance folder app expected key snapshot revision
+  local report apply_report rc
+  # The seedbox's user is this run's user, so the source's configs stay readable to
+  # discover and cutover. box itself runs as root, as on a real host, so a file the
+  # migration fails to hand over stays root's and the assertions catch it.
+  puid=$(id -u)
+  pgid=$(id -g)
+  [ "$puid" != 0 ] && [ "$pgid" != 0 ] || {
+    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0; }
+  mkdir -p "$WORK/boxroot"
+  cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
+  printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
+  docker build -q -t "$BOX_ROOT_IMAGE" "$WORK/boxroot" >/dev/null || {
+    echo "could not build the image box runs in as root"; fail=1; return 0; }
+  DATA_PATH="$src/var/data"
+  CONFIG_PATH="$WORK/hostfs/config"
+  mkdir -p "$WORK/source"
+  # The temporary directory box gets: a size that holds eleven configs and one
+  # chart, so a run that kept a snapshot there would still fail on the larger tree
+  # and this one is not the fixture.
+  BOX_TMP="$WORK/box-tmp"
+  rm -rf "$BOX_TMP"
+  mkdir -p "$BOX_TMP"
+  chmod 700 "$BOX_TMP"
+  BOX_ROOT_TMPFS=64m
+
+  log "the source install's host tree under ${src}"
+  docker exec "${CLUSTER}-control-plane" bash -c "
+    rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
+    mkdir -p '$CONFIG_PATH'
+    chown -R '${puid}:${pgid}' '$WORK/hostfs'"
+  mkdir -p "$src/var/data/qbittorrent" "$src/var/data/Downloads" "$src/var/data/library" \
+    "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
+    "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" \
+    "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr"
+  # Neither tree is box's layout: the downloads keep their capital, the library is
+  # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
+  for instance in sonarr radarr lidarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    folder=${ARR_FOLDER#/library/}
+    mkdir -p "$src/var/data/Downloads/${ARR_DOWNLOAD}" "$src/var/data/library/${folder}"
+    printf 's5n e2e: a downloaded file, and the import that is the same inode\n' \
+      >"$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv"
+    ln -f "$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv" \
+      "$src/var/data/library/${folder}/${instance}.mkv"
+  done
+  # A marker per config tree the migration carries whole.
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
+  done
+  # An operator's script is one that runs: its execute bit travels.
+  migrate_seed_script "$src/var/data/qbittorrent"
+  MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
+  printf '%s' "$MIGRATE_QBIT_PASSWORD" >"$WORK/source/qbittorrent-password"
+  chmod 600 "$WORK/source/qbittorrent-password"
+  migrate_legacy_conf "$src/var/data/qbittorrent/qBittorrent/qBittorrent.conf" "$MIGRATE_QBIT_PASSWORD" ||
+    { echo "could not write the source qBittorrent's config"; fail=1; return 0; }
+  # The categories this source's downloads are in: two Arrs' and Lidarr's own, which
+  # is the one its client defaults to.
+  MIGRATE_DOWNLOAD_CATEGORIES="TV Movies lidarr"
+  # FileBrowser Quantum's config is its installer's, not the app's: the chart writes
+  # it from a ConfigMap in box's install, so the source's is written here the same
+  # way. The app makes its admin and its scopes per source from it.
+  cat >"$src/var/data/filebrowser/config.yaml" <<'EOF'
+http:
+  port: 8080
+server:
+  cacheDir: /cache
+  database:
+    path: /config/database.sqlite
+  sources:
+    - path: /library
+      name: media
+      config:
+        defaultEnabled: true
+    - path: /downloads
+      config:
+        defaultEnabled: true
+auth:
+  methods:
+    password:
+      enabled: true
+EOF
+
+  # The source cluster is the one this run made, and its volumes are this host's
+  # tree: the only way a migration can read what a pod wrote.
+  grep -qF "containerPath: ${WORK}" "$KIND_CONFIG" ||
+    { echo "the kind config has no mount for ${WORK}: the source's files would be inside the node only"; fail=1; return 0; }
+  # From here the apps own the tree, as on a host where the source created it.
+  node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
+    find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
+    find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" || {
+    echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
+
+  log "the source install: eleven apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  migrate_apps_manifests "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" ||
+    { fail=1; return 0; }
+  if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
+    cat "$WORK/source-apply.txt"; fail=1; return 0
+  fi
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
+      echo "${app} never became ready in the source install"
+      $K -n "$MIGRATE_LEGACY_NS" get pods
+      fail=1; return 0
+    fi
+  done
+
+  # ---- the seed, each through the app's own API ---------------------------
+  log "seeding the source: qBittorrent, three Arrs and their root folders and clients"
+  if ! migrate_source_qbittorrent "$WORK/source/qbittorrent-password"; then
+    fail=1; return 0
+  fi
+  for instance in sonarr radarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    if ! migrate_source_arr "$instance" "$ARR_PORT" "$ARR_DOWNLOAD" "$ARR_FOLDER" \
+      "$src/var/data/${instance}/config.xml" "$WORK/source/${instance}.key" \
+      "$WORK/source/qbittorrent-password"; then
+      echo "could not seed the source ${instance}"
+      fail=1; return 0
+    fi
+    echo "  ${instance}: root folder ${ARR_FOLDER}, download category ${ARR_DOWNLOAD}, download client $(cat "$WORK/source/${instance}.client-id")"
+  done
+  if ! migrate_apps_source_lidarr "$src" "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id"; then
+    echo "could not seed the source lidarr"; fail=1; return 0
+  fi
+  echo "  lidarr: root folder /library/Music, download category lidarr, download client $(cat "$WORK/source/lidarr.client-id")"
+  if ! migrate_apps_source_prowlarr "$src" "$WORK/source/prowlarr.key" \
+    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")" "$(cat "$WORK/source/lidarr.key")"; then
+    echo "could not seed the source prowlarr"; fail=1; return 0
+  fi
+  if ! migrate_apps_source_bazarr "$src" "$WORK/source/bazarr.key" \
+    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")"; then
+    echo "could not seed the source bazarr"; fail=1; return 0
+  fi
+  if ! migrate_apps_source_sabnzbd "$src" "$WORK/source/sabnzbd.key"; then
+    echo "could not seed the source sabnzbd"; fail=1; return 0
+  fi
+  if ! migrate_apps_source_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
+    echo "could not seed the source jellyfin"; fail=1; return 0
+  fi
+  if ! migrate_apps_source_seerr "$(cat "$WORK/source/jellyfin-seerr.key")"; then
+    echo "could not seed the source seerr"; fail=1; return 0
+  fi
+  if ! migrate_apps_source_maintainerr "$(cat "$WORK/source/jellyfin-maintainerr.key")"; then
+    echo "could not seed the source maintainerr"; fail=1; return 0
+  fi
+  [ "$fail" = 0 ] || return 0
+  # The apps write their databases as they run, and the snapshot copies them live.
+  sleep 10
+
+  # ---- stopping the source, the way an operator cuts over ------------------
+  log "stopping the source, and taking the plan and the final snapshot"
+  $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
+  done
+  snapshot="$WORK/final.tar.gz"
+  log "box migrate cutover --replace-cluster: the final snapshot, the reset recipe, the next command"
+  if ! box_migrate migrate cutover --replace-cluster --yes --out "$snapshot" \
+    --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
+    --record "$WORK/cluster.yaml" >"$WORK/cutover.txt" 2>&1; then
+    cat "$WORK/cutover.txt"; fail=1; return 0
+  fi
+  cat "$WORK/cutover.txt"
+  [ -f "$snapshot" ] || { echo "cutover took no final snapshot at ${snapshot}"; fail=1; return 0; }
+  tar -xzOf "$snapshot" plan.yaml >"$WORK/plan.yaml" 2>/dev/null ||
+    { echo "the snapshot holds no plan.yaml"; fail=1; return 0; }
+  tar -xzOf "$snapshot" report.txt >"$WORK/report.txt" 2>/dev/null ||
+    { echo "the snapshot holds no report.txt"; fail=1; return 0; }
+  report="$WORK/report.txt"
+  rows_of "$report" >"$WORK/report-rows.txt"
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
+      { echo "the report does not name ${app}, and the source runs it:";
+        grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
+    tar -tzf "$snapshot" "config/${app}/" >/dev/null 2>&1 ||
+      { echo "the snapshot carries no config tree for ${app}"; fail=1; }
+  done
+  grep -qE '^  renames +Downloads → downloads · library → media$' "$WORK/report-rows.txt" ||
+    { echo "the report does not name the two directories the run renames:";
+      sed -n '/^data$/,/^$/p' "$report"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # ---- a fresh cluster, with box's roots bound in --------------------------
+  log "deleting the source cluster (the host directories stay) and creating a fresh one"
+  $KIND delete cluster --name "$CLUSTER" >/dev/null
+  $KIND create cluster --name "$CLUSTER" --config "$KIND_CONFIG" --wait 120s
+  $KIND load docker-image --name "$CLUSTER" "$IMAGE" >/dev/null
+  $KIND get kubeconfig --name "$CLUSTER" >"$WORK/kubeconfig"
+  # The login's state directory is on this node's filesystem, new a minute ago.
+  docker exec -i "${CLUSTER}-control-plane" bash -c '
+    mkdir -p /var/lib/s5n/authelia
+    cat >/var/lib/s5n/authelia/users_database.yml
+    chown -R 65532:65532 /var/lib/s5n/authelia
+    chmod 700 /var/lib/s5n/authelia
+    chmod 600 /var/lib/s5n/authelia/users_database.yml
+  ' <"$WORK/users_database.yml"
+  # What `box configure` creates: the config root, owned by the seedbox's user. It
+  # creates no app directory -- migrate moves those in.
+  node_root "$CLUSTER" "chown '$puid:$pgid' '$CONFIG_PATH'" || {
+    echo "could not give the config root to ${puid}:${pgid}"; fail=1; return 0; }
+  for d in "$DATA_PATH/downloads" "$DATA_PATH/media"; do
+    if [ -e "$d" ]; then
+      echo "${d} exists before the install: the source is not in the layout migrate expects"; fail=1
+    fi
+  done
+  [ "$fail" = 0 ] || return 0
+
+  # ---- the installer: one command on a host with no box -------------------
+  log "box migrate apply: the installer on a host with no box, then the adoption"
+  MIGRATE_UNITS="$WORK/migrate-units"
+  apply_migrate() { # apply_migrate <transcript> [extra flags...]
+    local transcript=$1
+    shift
+    box_root "$CLUSTER" migrate apply "$snapshot" --yes --host-guard-plan-only \
+      --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+      --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+      --kubeconfig "$WORK/kubeconfig" --record "$WORK/cluster.yaml" \
+      --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
+      --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$MIGRATE_UNITS" \
+      "$@" >"$transcript" 2>&1
+  }
+  if ! apply_migrate "$WORK/apply-migrate.txt"; then
+    cat "$WORK/apply-migrate.txt"
+    $K -n "$NS" get pods >&2 || true
+    $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.summary\.txt}' >&2 2>/dev/null || true
+    fail=1; return 0
+  fi
+  cat "$WORK/apply-migrate.txt"
+  # The run's own page, beside the snapshot: every row in full, 0600 like its
+  # neighbours, and no secret in it.
+  apply_report="${snapshot%.tar.gz}-apply-report.txt"
+  [ -f "$apply_report" ] || { echo "migrate apply wrote no report beside the snapshot"; fail=1; }
+  config_read "$CLUSTER" "$apply_report" >"$WORK/apply-page.txt" 2>/dev/null ||
+    { echo "could not read the run's report"; fail=1; }
+  rows_of "$WORK/apply-page.txt" >"$WORK/apply-report-rows.txt" 2>/dev/null || true
+  rows_of "$WORK/apply-migrate.txt" >"$WORK/apply-migrate-rows.txt" 2>/dev/null || true
+  for app in sonarr radarr lidarr prowlarr sabnzbd; do
+    grep -qE "^  ${app} +.*keeps its API key$" "$WORK/apply-report-rows.txt" ||
+      { echo "the plan did not say it keeps ${app}'s API key";
+        grep -E "^  ${app} " "$WORK/apply-report-rows.txt" | head -3; fail=1; }
+  done
+  for app in sonarr radarr lidarr; do
+    grep -qE "^  ${app} +.*keeps download client \"qBT\"" "$WORK/apply-report-rows.txt" ||
+      { echo "the plan did not say it adopts ${app}'s download client by id";
+        grep -E "^  ${app} " "$WORK/apply-report-rows.txt" | head -3; fail=1; }
+  done
+  for app in Sonarr Radarr Lidarr; do
+    grep -qE "^  prowlarr +.*keeps Prowlarr application \"${app}\"" "$WORK/apply-report-rows.txt" ||
+      { echo "the plan did not say it adopts Prowlarr's ${app} application";
+        grep -E "^  prowlarr " "$WORK/apply-report-rows.txt" | head -3; fail=1; }
+  done
+  # The thing Maintainerr's rewriter will not migrate: the media server it was set
+  # up against, named once on the page rather than pointed somewhere else.
+  grep -qE "^  jellyfin_url.*store media servers box does not migrate; they are left as stored$" \
+    "$WORK/apply-report-rows.txt" ||
+    { echo "the plan does not name Maintainerr's media server as one box does not migrate:";
+      sed -n '/^notes$/,/^$/p' "$WORK/apply-page.txt" | head -6; fail=1; }
+  has_receipt "$WORK/apply-migrate.txt" ||
+    { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
+  # Every path the migration left in the config root belongs to the seedbox's user.
+  migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr ||
+    { fail=1; return 0; }
+  box_files_back "$CLUSTER" "$CONFIG_PATH"
+  # The timer, which a real migrated box needs: bootstrap's own bytes.
+  for unit in box-update.service box-update.timer; do
+    [ -f "$MIGRATE_UNITS/$unit" ] ||
+      { echo "migrate apply wrote no ${unit}: the box it installed would never update itself"; fail=1; }
+  done
+  # The install picked the port, and qBittorrent's own preferences must report it.
+  assert_torrent_port "the migrate-apps install"
+  [ "$fail" = 0 ] || return 0
+
+  # ---- each app, on the chart's own image, answers what its rewriter promised
+  log "the migrated apps, on the chart's images"
+  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    app=${instance%%-*}
+    expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
+    wait_image_ready "${instance}-0" "$expected" ||
+      { echo "${instance}-0 is not ready on the chart's ${expected} (it runs $(pod_image "${instance}-0" || true))"; fail=1; }
+  done
+  [ "$fail" = 0 ] || return 0
+
+  # The keys the source had, for the five apps whose key is the chart's from the
+  # Secret.
+  log "keys: the Arrs and SABnzbd answer the key they had before the migration"
+  for app in sonarr radarr lidarr prowlarr sabnzbd; do
+    key=$(cat "$WORK/source/${app}.key")
+    secret=$($K -n "$NS" get secret s5n-keys -o jsonpath="{.data.${app}-apikey}" 2>/dev/null | base64 -d || true)
+    [ "$secret" = "$key" ] ||
+      { echo "the release Secret's ${app}-apikey is not the key the source had"; fail=1; }
+  done
+  # Bazarr's key is the chart's own (its init container seals it), so the proof is
+  # that the app answers it under the chart's prefix.
+  bazarr_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' 2>/dev/null | base64 -d || true)
+  [ -n "$bazarr_secret" ] ||
+    { echo "the release Secret holds no bazarr-apikey"; fail=1; }
+  if [ -n "$bazarr_secret" ]; then
+    printf '%s\n' "$bazarr_secret" >"$WORK/source/bazarr.secret"
+  fi
+  [ "$fail" = 0 ] || return 0
+
+  log "sonarr and radarr: root folders, download clients, categories"
+  for instance in sonarr radarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    migrate_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
+      "$(cat "$WORK/source/${instance}.client-id")" "$WORK/source/${instance}.key" || fail=1
+  done
+  migrate_apps_check_lidarr "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id" || fail=1
+  migrate_apps_check_prowlarr "$WORK/source/prowlarr.key" || fail=1
+  migrate_apps_check_bazarr "$WORK/source/bazarr.secret" || fail=1
+  migrate_apps_check_sabnzbd "$WORK/source/sabnzbd.key" || fail=1
+  migrate_apps_check_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
+  migrate_apps_check_filebrowser || fail=1
+  migrate_apps_check_seerr || fail=1
+  migrate_apps_check_maintainerr || fail=1
+  [ "$fail" = 0 ] || return 0
+
+  # The two apps whose first conversation is the Job's. A migrated Seerr is the
+  # person's, so it is left alone; a migrated Jellyfin keeps its own accounts, so the
+  # Job holds no password for it and says so once instead of inventing one -- the
+  # libraries the rewriter moved are the ones the server serves, which the check
+  # above read back with the account the source had.
+  seerr_setup=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='seerr/setup'][0]" 2>/dev/null || true)
+  case "$seerr_setup" in
+    "already initialized"*) ;;
+    *) echo "the receipt's seerr/setup says ${seerr_setup:-nothing}, want the migrated Seerr left as it is"; fail=1 ;;
+  esac
+  jellyfin_login=$(status_field "[s['result'] for s in d['steps'] if s['name']=='jellyfin/login'][0]" 2>/dev/null || true)
+  jellyfin_login_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='jellyfin/login'][0]" 2>/dev/null || true)
+  echo "  receipt: jellyfin/login ${jellyfin_login:-missing}"
+  [ "$jellyfin_login" = pending ] ||
+    { echo "the receipt's jellyfin/login is ${jellyfin_login:-missing}, want pending: this server's accounts are its own, and box holds no password for one"; fail=1; }
+  case "$jellyfin_login_detail" in
+    *"jellyfin-box-password"*) ;;
+    *) echo "the receipt's jellyfin/login does not name the way forward: ${jellyfin_login_detail:-nothing}"; fail=1 ;;
+  esac
+  [ "$(status_field 'd["status"]')" = ok ] ||
+    { echo "the wiring receipt is not ok: $(status_field 'd.get("error")')"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # ---- paths on disk: the renames, and the hardlinks that survived them ----
+  log "paths: the two renames on disk, and one inode per Arr's pair"
+  for pair in "Downloads downloads" "library media"; do
+    read -r from to <<<"$pair"
+    [ -d "$DATA_PATH/${to}" ] ||
+      { echo "the data root has no ${to} directory: the rename of ${from} did not happen"; fail=1; }
+    if [ -e "$DATA_PATH/${from}" ]; then
+      echo "${DATA_PATH}/${from} is still there: the rename left the source's directory behind"; fail=1
+    fi
+  done
+  for instance in sonarr radarr lidarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    links=$(stat -c '%h' "$DATA_PATH/downloads/${ARR_DOWNLOAD}/${instance}.mkv" 2>/dev/null | head -1) || true
+    [ "${links:-0}" -eq 2 ] ||
+      { echo "${DATA_PATH}/downloads/${ARR_DOWNLOAD}/${instance}.mkv: link count is ${links:-none}, want 2 -- the download and the import it was hardlinked to are not one file any more"; fail=1; }
+    [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
+      { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
+  done
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+    [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
+      { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
+  done
+  migrate_check_script "$CONFIG_PATH/qbittorrent" || fail=1
+
+  # ---- the login: each Arr's API through the Gateway, its UI through the portal
+  log "the login: each migrated Arr's API is bypassed through the Gateway, and its UI is not"
+  for instance in sonarr radarr; do
+    migrate_check_login_bypass "$instance" "$WORK/source/${instance}.key" || fail=1
+  done
+  migrate_check_login_bypass lidarr "$WORK/source/lidarr.key" v1 || fail=1
+  migrate_check_login_bypass prowlarr "$WORK/source/prowlarr.key" v1 || fail=1
+  [ "$fail" = 0 ] || return 0
+
+  # ---- a second apply of the finished plan does nothing -------------------
+  log "a second box migrate apply of the finished plan: one apply, nothing else"
+  revision=$(helm_revision "$NS") || true
+  if ! apply_migrate "$WORK/apply-migrate-again.txt"; then
+    cat "$WORK/apply-migrate-again.txt"; fail=1; return 0
+  fi
+  box_files_back "$CLUSTER" "$CONFIG_PATH"
+  grep -qF "s5n in ${NS}: the plan is already applied" "$WORK/apply-migrate-again.txt" ||
+    { echo "a second run did not say the plan was already applied:"; grep -v '^$' "$WORK/apply-migrate-again.txt" | head -8; fail=1; }
+  grep -qF "nothing to change" "$WORK/apply-migrate-again.txt" ||
+    { echo "a second run wrote the release again: the apps it moved already render what it applied"; fail=1; }
+  after=$(helm_revision "$NS") || true
+  [ "$after" = "$revision" ] ||
+    { echo "a second run of the same plan added Helm revision ${after} (was ${revision})"; fail=1; }
+  echo "  the release stayed at revision ${after}"
+  # Nothing of the snapshot was made in the system's temporary directory.
+  left=$(find "$BOX_TMP" -mindepth 1 -print 2>/dev/null | head -5) || true
+  if [ -n "$left" ]; then
+    echo "box left these in \$TMPDIR, and a migrate run keeps nothing there:"
+    printf '%s\n' "$left" | sed 's/^/    /'
+    fail=1
+  else
+    echo "  \$TMPDIR (${BOX_TMP}) held nothing of the snapshot"
+  fi
+}
+
 no_klog() {
   # Every transcript this run wrote: a new command names its file, and a
   # hand-written list once hid a klog line.
@@ -10948,6 +12420,8 @@ elif [ "$SCENARIO" = migrate ]; then
   migrate_box
 elif [ "$SCENARIO" = migrate-keep ]; then
   migrate_keep_box
+elif [ "$SCENARIO" = migrate-apps ]; then
+  migrate_apps_box
 else
   foreign_gateway
 fi
@@ -10967,7 +12441,7 @@ echo "wall time (${SCENARIO}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-apps ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"
