@@ -11,7 +11,9 @@ that question, for one — and writes nothing.
 ## The update timer
 
 On a host with systemd, bootstrap leaves a timer behind; anywhere else it prints the cron
-line that does the same job. Root's `/etc/s5n/box.yaml` says whether it runs
+line that does the same job. The timer runs `/usr/local/bin/box`, and bootstrap copies the
+binary it is running there when it isn't already, so a run from a download directory still
+leaves a timer systemd will start. Root's `/etc/s5n/box.yaml` says whether it runs
 (`update.timer: off` stops it), how often it checks (`update.interval`, an hour by default),
 and where notices go.
 

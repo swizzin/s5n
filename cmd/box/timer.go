@@ -9,6 +9,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/say"
+	"github.com/swizzin/s5n/internal/selfupdate"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -122,18 +123,85 @@ func boxPath() (string, error) {
 	return path, nil
 }
 
-// scheduleUpdates writes the timer's units for the files this run installed, and
-// says what it did. A failure is a follow-up row, not a failed bootstrap: the
-// seedbox is installed and serving, and the row names the cron command that
-// does the same job. The rows are the caller's to print with whatever else the
-// run left a person.
-func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string, out say.Reporter) []say.Row {
-	units, why := timerUnits(unitDir)
+// timerHost is the facts scheduleUpdates decides from, so a test drives a root
+// run on systemd without being either.
+type timerHost struct {
+	unitDir string
+	root    bool
+	systemd bool
+	// files is timerUnitsFor; a test points the units at a directory so no
+	// systemctl runs.
+	files func(unitDir string, root, systemd bool) (hostconf.Units, string)
+	// own is boxPath.
+	own func() (string, error)
+	// install is selfupdate.InstallRunning.
+	install func(selfupdate.InstallOptions) (selfupdate.Installed, error)
+	// installedVersion is the install's version reader.
+	installedVersion func(path string) (string, error)
+	// target is where an install goes; empty is selfupdate.InstallPath.
+	target string
+	// version is the running box's version.
+	version string
+}
+
+// binary is the path the unit runs. Where systemd will run it, that is the
+// installed box: a unit that execs a file in a home or download directory is
+// refused by SELinux, and a root job running a file another user can replace is
+// the same mistake. A --unit-dir unit is for another host and names this
+// process's own box.
+func (h timerHost) binary(units hostconf.Units, out say.Reporter) (string, error) {
+	if du, ok := units.(hostconf.DirUnits); !ok || du.EnableWith == nil {
+		return h.ownPath()
+	}
+	target := h.target
+	if target == "" {
+		target = selfupdate.InstallPath
+	}
+	install := h.install
+	if install == nil {
+		install = selfupdate.InstallRunning
+	}
+	got, err := install(selfupdate.InstallOptions{
+		Path:             target,
+		Version:          h.version,
+		InstalledVersion: h.installedVersion,
+	})
+	if err != nil {
+		out.Rows([]say.Row{{Mark: say.MarkNeeds, Name: boxName, Facts: []string{"not installed at " + target + ": " + err.Error()}}})
+		return h.ownPath()
+	}
+	switch {
+	case got.Changed:
+		out.Rows([]say.Row{{Mark: say.MarkDone, Name: boxName, Facts: []string{"installed at " + got.Path}}})
+	case got.Kept != "":
+		out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{got.Kept + " is newer, so it runs from " + got.Path}}})
+	}
+	return got.Path, nil
+}
+
+func (h timerHost) ownPath() (string, error) {
+	if h.own != nil {
+		return h.own()
+	}
+	return boxPath()
+}
+
+func (h timerHost) unitFiles() (hostconf.Units, string) {
+	if h.files != nil {
+		return h.files(h.unitDir, h.root, h.systemd)
+	}
+	return timerUnitsFor(h.unitDir, h.root, h.systemd)
+}
+
+// schedule is the run: the units, the binary they run, and the rows a missed
+// timer leaves.
+func (h timerHost) schedule(ctx context.Context, record, grant, values string, out say.Reporter) []say.Row {
+	units, why := h.unitFiles()
 	if units == nil {
 		out.Detail(why)
 		return []say.Row{timerFollowUp(why)}
 	}
-	path, err := boxPath()
+	path, err := h.binary(units, out)
 	if err != nil {
 		out.Detail(noTimerLine + " (" + err.Error() + ")")
 		return []say.Row{timerFollowUp(noTimerLine)}
@@ -156,6 +224,24 @@ func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string,
 	}
 	out.Muted(fmt.Sprintf("updates: already scheduled · checked every %s", every))
 	return nil
+}
+
+// scheduleUpdates writes the timer's units for the files this run installed, and
+// says what it did. A failure is a follow-up row, not a failed bootstrap: the
+// seedbox is installed and serving, and the row names the cron command that
+// does the same job. The rows are the caller's to print with whatever else the
+// run left a person.
+func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string, out say.Reporter) []say.Row {
+	host := timerHost{
+		unitDir: unitDir,
+		root:    os.Geteuid() == 0,
+		systemd: systemdRunning(),
+		own:     boxPath,
+		install: selfupdate.InstallRunning,
+		target:  selfupdate.InstallPath,
+		version: version,
+	}
+	return host.schedule(ctx, record, grant, values, out)
 }
 
 // timerFollowUp is the row a host with no update timer gets: what is missing,

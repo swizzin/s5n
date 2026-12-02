@@ -1945,6 +1945,14 @@ token is needed to learn that something moved.
   A wake that is due reads health after the check whatever it did, and once: a check
   that failed leaves the last one unwritten, so every wake would be due again and a
   registry outage would otherwise silence every health notice while it lasted.
+- **The unit runs the installed box (decided).** A run whose binary is not
+  `/usr/local/bin/box` copies the binary that is running there before it writes the
+  timer, and the unit names it: a unit that execs a file in a home or download
+  directory is refused by SELinux, and a root timer must not run a file another user
+  can replace. The box it replaces is kept as `box.previous`, so
+  `box update --rollback-box` still has one step back. An installed box of the same
+  version or newer is left where it is and the timer runs it; either way it is one
+  row, and `--unit-dir` installs nothing because those files are for another host.
 - **Where box cannot schedule itself, it says so (decided).** The units are installed
   only when the run that installs a box -- bootstrap, or `box migrate apply` on a host
   with none -- is root on a host whose systemd is up. Anywhere else --

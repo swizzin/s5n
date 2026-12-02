@@ -309,6 +309,7 @@ install the platform and alice's seedbox? [Y/n] y
 ✓ admission policies  2s
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
 ✓ wiring         38 checks
+✓ box            installed at /usr/local/bin/box
 ```
 
 A box that already has a platform is not that decision: it asks about each half
