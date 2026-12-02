@@ -105,6 +105,23 @@ func main() {
 		os.Exit(2)
 	}
 	hostGuardPlanOnly = planOnly
+	// The commands that write hold the lock until the process ends; a busy one says
+	// which command has it and stops. A timer's wake exits 0: the next one retries.
+	lock, busy, code, err := takeCommandLock(os.Args[1], args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
+		os.Exit(1)
+	}
+	if busy != "" {
+		fmt.Fprintln(os.Stderr, busy)
+		os.Exit(code)
+	}
+	heldLock = lock
+	if heldLock != nil {
+		// A command that returns normally (help does) releases here; os.Exit
+		// leaves the descriptor to the kernel, which is the same thing.
+		defer heldLock.Close()
+	}
 	switch os.Args[1] {
 	case "bootstrap":
 		runBootstrap(ctx, args)
