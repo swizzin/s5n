@@ -9,7 +9,7 @@ WORKDIR /src
 # starts with. Neither mount changes the image that is produced. The release
 # workflow builds this with `docker buildx build` (linux/amd64 + linux/arm64)
 # after setup-buildx-action, which is BuildKit too.
-COPY go.mod ./
+COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 COPY . .
