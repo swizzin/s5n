@@ -37,6 +37,10 @@
         "dracula-alucard"
       ]
     },
+    "login": {
+      "type": "string",
+      "description": "The account root's own login admits, written here by box from the grant. The chart renders no login of its own; it is here because an app that keeps its own accounts (Jellyfin) names the person's first account after it, so the box has one name to teach them. No values file may set it."
+    },
     "rehearsal": {
       "type": "boolean",
       "description": "A rehearsal box: no public-internet egress, proven from inside the namespace before any app starts. box sets it in the grant when it applies a rehearsal snapshot, and no file may set it; a rehearsal box is disposable and the real run starts from a final snapshot on a clean host."
@@ -147,7 +151,7 @@
     "tls": {
       "type": "object",
       "additionalProperties": false,
-      "description": "TLS issuer for this seedbox. The chart renders nothing from it; box init reads it, and an empty value lets init decide from the domain.",
+      "description": "TLS issuer for this seedbox. The chart renders nothing from it; box configure reads it, and an empty value lets configure decide from the domain.",
       "properties": {
         "issuer": {
           "type": "string",
@@ -234,7 +238,7 @@
         },
         "plexClaimToken": {
           "type": "string",
-          "description": "The claim token from plex.tv/claim, mounted as the Secret's plex-claim-token key. It expires minutes after issue, so box init asks it last and passes it to one apply instead of writing it to a file. Plex only uses it while the server is unclaimed."
+          "description": "The claim token from plex.tv/claim, mounted as the Secret's plex-claim-token key. It expires minutes after issue, so box configure asks it last and passes it to one apply instead of writing it to a file. Plex only uses it while the server is unclaimed."
         }
       }
     },
@@ -264,6 +268,15 @@
             "webuiUsername": {
               "type": "string",
               "minLength": 1
+            },
+            "authBypass": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])|(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,7}:|([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:((:[0-9A-Fa-f]{1,4}){1,6})|:((:[0-9A-Fa-f]{1,4}){1,7}|:))/(12[0-8]|1[01][0-9]|[0-9]{1,2}))$"
+              },
+              "description": "The subnets the WebUI admits without a login. Empty keeps the private ranges a plain install has used; box writes the cluster's pod network with this host's own address removed on every apply, so a host process is asked for the login."
             },
             "rewritePath": {
               "type": "boolean"
@@ -325,6 +338,42 @@
         },
         "radarr": {
           "$ref": "#/definitions/arr"
+        },
+        "lidarr": {
+          "$ref": "#/definitions/arr"
+        },
+        "bazarr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port",
+            "instances"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "instances": {
+              "$ref": "#/definitions/bazarrInstances"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
         },
         "prowlarr": {
           "type": "object",
@@ -392,6 +441,9 @@
             },
             "env": {
               "$ref": "#/definitions/env"
+            },
+            "host": {
+              "$ref": "#/definitions/hostName"
             }
           }
         },
@@ -399,7 +451,78 @@
           "$ref": "#/definitions/simpleApp"
         },
         "seerr": {
-          "$ref": "#/definitions/simpleApp"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port",
+            "instances"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "instances": {
+              "$ref": "#/definitions/seerrInstances"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
+        "jellyfin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "knownProxies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+              },
+              "default": [],
+              "description": "The peers whose X-Forwarded-For Jellyfin honours (network.xml KnownProxies), as addresses or subnets. Empty makes the app ignore the header, so every request through the Gateway counts as local; box writes the cluster pod network here from the Nodes' podCIDRs at init, and the chart puts it in network.xml before the app starts because the app reads it once."
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            },
+            "host": {
+              "$ref": "#/definitions/hostName"
+            }
+          }
         },
         "qui": {
           "$ref": "#/definitions/simpleApp"
@@ -411,6 +534,12 @@
           "$ref": "#/definitions/simpleApp"
         },
         "pbh": {
+          "$ref": "#/definitions/simpleApp"
+        },
+        "sabnzbd": {
+          "$ref": "#/definitions/simpleApp"
+        },
+        "filebrowser": {
           "$ref": "#/definitions/simpleApp"
         }
       }
@@ -483,6 +612,9 @@
         },
         "env": {
           "$ref": "#/definitions/env"
+        },
+        "host": {
+          "$ref": "#/definitions/hostName"
         }
       }
     },
@@ -578,6 +710,66 @@
           "$ref": "#/definitions/env"
         }
       }
+    },
+    "bazarrInstances": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "suffix",
+          "enabled"
+        ],
+        "properties": {
+          "suffix": {
+            "type": "string",
+            "pattern": "^[a-z0-9]*$",
+            "description": "Appended to the app name: bazarr + \"4k\" = bazarr-4k. Empty for the primary instance. The instance reads the Sonarr and Radarr with the same suffix, so bazarr-4k is sonarr-4k and radarr-4k."
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "seerrInstances": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "suffix",
+          "enabled"
+        ],
+        "properties": {
+          "suffix": {
+            "type": "string",
+            "pattern": "^[a-z0-9]*$",
+            "description": "Appended to the app name: seerr + \"jellyfin\" = seerr-jellyfin, served at seerr-jellyfin.<domain>. Empty for the primary instance."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "mediaServer": {
+            "type": "string",
+            "enum": [
+              "plex",
+              "jellyfin"
+            ],
+            "description": "The one media server this Seerr is set up against. Absent means plex when the release runs Plex, and jellyfin otherwise; a server this release does not run is refused."
+          },
+          "host": {
+            "$ref": "#/definitions/hostName"
+          }
+        }
+      }
+    },
+    "hostName": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+      "description": "The name this workload is served at, when its app is served at a host of its own: a label (`requests`), giving requests.<domain>, or a name under the box's domain (`requests.example.com`). Absent means <instance>.<domain>. Box refuses a name two instances share, the box's own name, and a name outside the domain -- the login's session cookie is the domain's."
     }
   }
 }

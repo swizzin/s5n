@@ -1,0 +1,20 @@
+---
+title: Tautulli
+description: Watch history and stats for Plex.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="tautulli" />
+
+## What box sets up
+
+- **Its link to Plex,** with the server's own token. It waits for Plex to be claimed: see
+  [Claiming it](/apps/plex/#claiming-it). Until then the receipt says *pending*, and the
+  next `box apply` after the claim connects it.
+- **Its own login, switched off.** box's login is in front of it, and Tautulli is served
+  under `/tautulli`.
+
+## What's yours
+
+- Notification agents, and what Tautulli tells you about.

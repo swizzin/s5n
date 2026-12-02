@@ -10,11 +10,15 @@ package apply
 // refused by name.
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 func TestCopyTreePreservesWhatAnAppReads(t *testing.T) {
@@ -41,11 +45,12 @@ func TestCopyTreePreservesWhatAnAppReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dst := filepath.Join(t.TempDir(), "copy")
+	base := t.TempDir()
+	dst := filepath.Join(base, "copy")
 	// The copy is as read-only as the source; the test's own cleanup needs the
 	// directory writable again before it can remove it.
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dst, "readonly"), 0o755) })
-	st, err := copyTree(dst, src, os.Geteuid(), os.Getegid())
+	st, err := copyTree(anchorFor(t, base), "copy", src, os.Geteuid(), os.Getegid())
 	if err != nil {
 		t.Fatalf("copy: %v", err)
 	}
@@ -128,8 +133,8 @@ func TestCopyTreeRefusesWhatCanLeave(t *testing.T) {
 			src := t.TempDir()
 			writeFile(t, filepath.Join(src, "keep.txt"), "keep", 0o600)
 			tc.make(t, src)
-			dst := filepath.Join(t.TempDir(), "copy")
-			_, err := copyTree(dst, src, os.Geteuid(), os.Getegid())
+			base := t.TempDir()
+			_, err := copyTree(anchorFor(t, base), "copy", src, os.Geteuid(), os.Getegid())
 			if err == nil {
 				t.Fatal("the copy went ahead")
 			}
@@ -140,12 +145,6 @@ func TestCopyTreeRefusesWhatCanLeave(t *testing.T) {
 	}
 }
 
-// TestCopyTreeSkipsAKernelLink: the images point their log at the container's
-// own stdout, so every qBittorrent config directory a real host holds carries a
-// link into /proc. That is the pod's plumbing, not a file in the tree: the copy
-// leaves it out and the app writes it again on start. Refusing it made a real
-// qBittorrent install uncopyable, which is how this was found (hack/e2e-box.sh,
-// migrate).
 func TestCopyTreeSkipsAKernelLink(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, "qBittorrent", "qBittorrent.conf"), "conf", 0o600)
@@ -156,8 +155,9 @@ func TestCopyTreeSkipsAKernelLink(t *testing.T) {
 	if err := os.Symlink("/proc/self/fd/1", filepath.Join(logs, "qbittorrent.log")); err != nil {
 		t.Fatal(err)
 	}
-	dst := filepath.Join(t.TempDir(), "copy")
-	if _, err := copyTree(dst, src, os.Geteuid(), os.Getegid()); err != nil {
+	base := t.TempDir()
+	dst := filepath.Join(base, "copy")
+	if _, err := copyTree(anchorFor(t, base), "copy", src, os.Geteuid(), os.Getegid()); err != nil {
 		t.Fatalf("a config whose log is the container's stdout was refused: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dst, "qBittorrent", "logs", "qbittorrent.log")); !os.IsNotExist(err) {
@@ -168,14 +168,13 @@ func TestCopyTreeSkipsAKernelLink(t *testing.T) {
 	}
 }
 
-// TestCopyTreeChownsToTheRelease: every entry belongs to the release's uid, not
-// to whoever ran box.
 func TestCopyTreeChownsToTheRelease(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, "a", "b.txt"), "b", 0o600)
-	dst := filepath.Join(t.TempDir(), "copy")
+	base := t.TempDir()
+	dst := filepath.Join(base, "copy")
 	uid, gid := os.Geteuid(), os.Getegid()
-	if _, err := copyTree(dst, src, uid, gid); err != nil {
+	if _, err := copyTree(anchorFor(t, base), "copy", src, uid, gid); err != nil {
 		t.Fatalf("copy: %v", err)
 	}
 	for _, rel := range []string{"", "a", "a/b.txt"} {
@@ -191,4 +190,51 @@ func TestCopyTreeChownsToTheRelease(t *testing.T) {
 			t.Errorf("%s is owned %d:%d, want %d:%d", rel, st.Uid, st.Gid, uid, gid)
 		}
 	}
+}
+
+// The copy opens the file it checked, not whatever is at that name by then: a file
+// swapped for a link to something the copy may not carry (/etc/shadow, as root) or
+// for another file entirely is refused, and nothing is written.
+func TestCopyFileRefusesAFileSwappedAfterItsCheck(t *testing.T) {
+	src := t.TempDir()
+	checked := filepath.Join(src, "checked.conf")
+	writeFile(t, checked, "mine", 0o600)
+	secret := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, secret, "not mine", 0o600)
+	other := filepath.Join(src, "other.conf")
+	writeFile(t, other, "other", 0o600)
+	info, err := os.Lstat(checked)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(src, "link.conf")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	c := &copier{src: openTree(t, src), dst: openTree(t, dst)}
+	for _, swapped := range []string{"link.conf", "other.conf"} {
+		if _, err := c.copyFile(filepath.Base(swapped), swapped, info); err == nil {
+			t.Fatalf("%s was copied in place of the file that was checked", swapped)
+		}
+		if _, err := os.Lstat(filepath.Join(dst, swapped)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("a copy of %s was written: %v", swapped, err)
+		}
+	}
+	if _, err := c.copyFile("checked.conf", "checked.conf", info); err != nil {
+		t.Fatalf("the checked file itself: %v", err)
+	}
+}
+
+// openTree opens a directory as the copier does, for a test that drives one call
+// rather than a whole copy.
+func openTree(t *testing.T, dir string) *safefs.Tree {
+	t.Helper()
+	tree, err := safefs.OpenAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tree.Close() })
+	return tree
 }

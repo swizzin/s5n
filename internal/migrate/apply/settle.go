@@ -1,29 +1,14 @@
 package apply
 
-// settle.go is the read-only pass that runs before an install: every rewriter's
-// Check over a copy of every app's config, and the plan that comes out of it.
-//
-// Apply's first write is on a host that has already been prepared, and its
-// refusal is the first thing that ever reads the addresses and paths an app
-// stores (docs/box.md, "Only local addresses are rewritten"). So the gaps a
-// migration meets are met at apply, after the install, which is too late to ask
-// about and too late to be a surprise. Settle runs the same checks earlier, on
-// the same bytes, where nothing is written and nothing can break: every value
-// the plan does not settle becomes a decision in the plan (a default rule with a
-// reason) and a line in the list this function returns, so the operator sees
-// what happens to it before the downtime rather than as a refusal after it.
-//
-// A default is a decision, not a guess. Where the field a value was found in
-// says which app it can only mean, the rule points there (a PeerBanHelper
-// downloader of type qBittorrent is the box's qBittorrent). Everywhere else the
-// only safe rewrite is none at all, so the rule is an identity: the path or
-// address is left exactly as it is, and the reason says so. A default never
-// suggests a rewrite that would write a broken config.
-//
-// What Settle cannot check is recorded, not failed: the one app whose database
-// only its own image may read is "checked at apply" when this run has no runner.
-// What a rewriter left on purpose (a disabled client, a client of a type box
-// does not run) is passed through with the rewriter's own reason.
+// settle.go is the read-only pass before an install: every rewriter's Check over a
+// copy of every app's config, and the plan that comes out. Apply's refusal is the
+// first thing that reads what an app stored, and after the install is too late to
+// ask; Settle meets the gaps where nothing is written, turning each unsettled
+// value into a defaulted rule with a reason and a line in its list. A default is a
+// decision, not a guess: where the field fixes the app the rule points there, and
+// everywhere else it is an identity, since no rewrite is safer than a broken one.
+// What only apply can check is recorded as such, and a rewriter's Left passes
+// through with its reason.
 
 import (
 	"context"
@@ -37,10 +22,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/work"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 // The three decisions the called-out list groups by.
@@ -55,31 +41,23 @@ const (
 
 // SettleInput is everything Settle needs that the plan does not hold.
 type SettleInput struct {
-	// Catalog is this chart's app names: how an instance name becomes the
-	// rewriter that reads it (CatalogApp).
+	// Catalog is the chart's app names, how an instance becomes its rewriter.
 	Catalog []string
-	// Configs answers the host path one instance's source config is at. nil
-	// reads the plan's own app.Config, which is right when the host the plan
-	// describes is this host.
+	// Configs answers an instance's source config path; nil reads app.Config,
+	// right when the plan's host is this host.
 	Configs func(instance string) string
-	// Targets is where every instance answers on the box (Targets). Every app
-	// in the plan needs one: a rewriter writes every address it settles, so an
-	// endpoint this run does not know is a check it cannot make.
+	// Targets is where every instance answers; a rewriter writes every address it
+	// settles, so a missing endpoint is a check it cannot make.
 	Targets map[string]rewrite.Endpoint
-	// Run is the runner a rewriter needs for a format only the app's own image
-	// may write. nil records those apps as checked at apply.
+	// Run is the runner a rewriter needs; nil records those apps as checked at
+	// apply.
 	Run rewrite.Runner
-	// Work is the directory the private copies are made in: the run's own working
-	// directory beside its snapshot (internal/migrate/work), never the system's
-	// temporary directory. A config tree is where a real source kept 8.5 GiB, and
-	// /tmp is a tmpfs on a Fedora or an Arch host.
+	// Work is where private copies are made, beside the snapshot
+	// (internal/migrate/work), never /tmp, which is a tmpfs on some hosts.
 	Work string
 }
 
-// Settled is what Settle called out, grouped by decision: one line per host or
-// path, and beneath it every place that holds it. It is data, so a caller can
-// print it, count it or keep it in report.txt; Lines is the text a report
-// carries.
+// Settled is what Settle called out, grouped by decision; Lines is its text.
 type Settled []SettledGroup
 
 // SettledGroup is one decision, with every value that decision was made about.
@@ -92,24 +70,19 @@ type SettledGroup struct {
 
 // SettledItem is one host, path or app the decision is about.
 type SettledItem struct {
-	// Value is what the decision is about: an address as stored, a path, or
-	// the instance name of a check.
+	// Value is what the decision is about: an address, a path or an instance.
 	Value string
-	// Why is the reason, one line, without the action in front of it.
+	// Why is the reason, without the action in front of it.
 	Why string
-	// Holds is where the value is stored: one entry per app, file and place.
+	// Holds is where the value is stored, one entry per app, file and place.
 	Holds []SettledHold
-	// Host and Port are the address a decision is about, as stored: what a
-	// guided run asks about and what the plan's rule matches. Empty for a path
-	// and for a check, which are not addresses.
+	// Host and Port are the stored address, which a guided run asks about.
 	Host string
 	Port int
-	// App is what a rewrite points the value at, and empty for a leave and a
-	// check.
+	// App is what a rewrite points at; empty for a leave and a check.
 	App string
-	// Default says box chose this decision. A guided run clears it when the
-	// operator answers, so the summary of defaults taken names only what
-	// nobody looked at.
+	// Default says box chose this; a guided run clears it when answered, so the
+	// defaults taken name only what nobody looked at.
 	Default bool
 }
 
@@ -135,8 +108,7 @@ func (h SettledHold) String() string {
 // Empty reports whether Settle called nothing out.
 func (s Settled) Empty() bool { return len(s) == 0 }
 
-// Defaults is the decisions box took without the operator answering: what an
-// unattended run has to name, and what the end of a guided run still lists.
+// Defaults is the decisions taken without an answer.
 func (s Settled) Defaults() Settled {
 	var out Settled
 	for _, g := range s {
@@ -153,8 +125,8 @@ func (s Settled) Defaults() Settled {
 	return out
 }
 
-// Lines is the called-out list as text: one header per decision, then one line
-// per host or path with its reason, then the places that hold it.
+// Lines is one header per decision, one line per value with its reason, then the
+// places that hold it.
 func (s Settled) Lines() []string {
 	var out []string
 	for _, g := range s {
@@ -211,12 +183,7 @@ func (s Settled) sort() {
 
 // Settle runs every rewriter's Check over a private copy of every app's config,
 // and returns the plan with everything the checks did not settle written into it
-// as a default, plus the list of what it called out.
-//
 // The plan handed in is never modified: the one returned is a copy. Settle writes
-// nothing outside its own working directory -- which is the caller's, beside the
-// snapshot the run is reading -- so a run that stops here leaves the source
-// exactly as it was.
 func Settle(ctx context.Context, p *plan.Plan, in SettleInput) (*plan.Plan, Settled, error) {
 	if p == nil {
 		return nil, nil, errors.New("settle: no plan: there is nothing to settle")
@@ -226,7 +193,12 @@ func Settle(ctx context.Context, p *plan.Plan, in SettleInput) (*plan.Plan, Sett
 		return nil, nil, fmt.Errorf("settle: %w", err)
 	}
 	defer done()
-	s := &settler{in: in, plan: copyPlan(p), dir: dir}
+	root, err := safefs.OpenAnchor(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("settle: %w", err)
+	}
+	defer root.Close()
+	s := &settler{in: in, plan: copyPlan(p), dir: dir, root: root}
 	if err := s.checkAll(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -244,16 +216,17 @@ func Settle(ctx context.Context, p *plan.Plan, in SettleInput) (*plan.Plan, Sett
 // settler is one Settle run: the plan it is building, the private copies of the
 // configs, and the reports they produced.
 type settler struct {
-	in      SettleInput
-	plan    *plan.Plan
+	in   SettleInput
+	plan *plan.Plan
+	// dir is the private work directory on the host, root the same directory
+	// held open: every copy is made inside it by name, never by path.
 	dir     string
+	root    *safefs.Anchor
 	reports []rewrite.Report
 	settled Settled
 }
 
 // copyPlan is the plan Settle hands back. The apps' path tables and the host
-// rules are copied so a rule can be added to one app without touching another,
-// and the caller's plan keeps exactly what it was read from.
 func copyPlan(p *plan.Plan) *plan.Plan {
 	out := *p
 	out.Apps = make(map[string]plan.App, len(p.Apps))
@@ -301,21 +274,17 @@ func (s *settler) checkAll(ctx context.Context) error {
 		}
 		if !isDir(src) {
 			// A read with no source tree behind it (--from-dir, or a survey on
-			// a host that does not hold the configs) has no bytes to check.
-			// That is recorded, not failed: it is what apply checks, and a
 			// survey that refused to be written would be a read with nothing
-			// to show for it.
 			s.settled.add(actionAtApply, SettledItem{
 				Value: name, Default: true,
 				Why: fmt.Sprintf("its config is not at %s on this host, so the addresses and paths it stores are checked at apply", src),
 			})
 			continue
 		}
-		dir := filepath.Join(s.dir, name)
-		if err := s.stageForCheck(catalog, dir, src); err != nil {
+		if err := s.stageForCheck(catalog, name, src); err != nil {
 			return fmt.Errorf("settle %s from %s: %w", name, src, err)
 		}
-		rep, err := rw.Check(ctx, rewrite.Input{App: name, Dir: dir, Plan: s.plan, Targets: s.in.Targets, Runs: runs, Run: s.in.Run})
+		rep, err := rw.Check(ctx, rewrite.Input{App: name, Dir: filepath.Join(s.dir, name), Plan: s.plan, Targets: s.in.Targets, Runs: runs, Run: s.in.Run})
 		if err != nil {
 			return fmt.Errorf("settle %s: %w", name, err)
 		}
@@ -332,12 +301,13 @@ func (s *settler) checkAll(ctx context.Context) error {
 // read of a source filled a host's disk. The copy is taken as a reader takes it
 // (stageTrimmed's rule: kernel files left out, links carried or skipped by
 // internal/linktree), because the source may still be running.
-func (s *settler) stageForCheck(app, dst, src string) error {
-	if app == appPlex {
-		_, err := stageTrimmed(dst, src, plex.Snapshot(false), os.Geteuid(), os.Getegid())
+func (s *settler) stageForCheck(app, name, src string) error {
+	names, ok := carry.CheckFiles(app, src)
+	if !ok {
+		_, err := copyForCheck(s.root, name, src, os.Geteuid(), os.Getegid())
 		return err
 	}
-	_, err := copyForCheck(dst, src, os.Geteuid(), os.Getegid())
+	_, err := copyFiles(s.root, name, src, names, os.Geteuid(), os.Getegid())
 	return err
 }
 
@@ -366,8 +336,6 @@ func (s *settler) settleAddresses() error {
 		}
 	}
 	// A proposal is about an address some app reported, and the app that
-	// proposed it may not be the app that reported it, so they are matched once
-	// every address is known.
 	for _, rep := range s.reports {
 		for _, d := range rep.Defaults {
 			if g, ok := groups[addressKey(d.Host, d.Port)]; ok {
@@ -396,7 +364,6 @@ func (s *settler) settleAddresses() error {
 		}
 		if app, why, ok := proposal(g.apps); ok {
 			// A proposal names an app, and a rule may only name one the plan
-			// has: a rewriter that proposed something else is a proposal this
 			// plan cannot carry, so it is left rather than written as a file
 			// the plan validation refuses.
 			if _, ok := s.plan.Apps[app]; ok {
@@ -428,7 +395,6 @@ func (s *settler) settleAddresses() error {
 }
 
 // proposal is the one app every proposal for an address names. Two apps
-// proposing different ones is a disagreement, and a disagreement is a leave.
 func proposal(defaults []rewrite.Default) (string, string, bool) {
 	app, why := "", ""
 	for _, d := range defaults {
@@ -514,8 +480,6 @@ func (s *settler) settleExisting() {
 }
 
 // ruleReason is a rule's why without the action a rule writes in front of it:
-// discovery and Settle both begin with the decision, and the called-out list
-// already says it in the group's header.
 func ruleReason(why string) string {
 	for _, action := range []string{actionLeave + ": ", "rewrite to "} {
 		if !strings.HasPrefix(why, action) {
@@ -534,7 +498,6 @@ func ruleReason(why string) string {
 }
 
 // addressKey is how two reports' addresses are known to be the same one: DNS
-// names are case-insensitive, and the port is part of the address.
 func addressKey(host string, port int) string {
 	return strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), ".")) + ":" + strconv.Itoa(port)
 }

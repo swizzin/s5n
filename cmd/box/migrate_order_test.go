@@ -1,15 +1,6 @@
 package main
 
-// migrate_order_test.go proves the order `box migrate apply` takes on a host with
-// no box: the whole run is decided and shown first, the one question is asked,
-// and only then is anything installed. It is the one thing about this command
-// that no single step can show: a run that installed the cluster, the platform
-// and the empty release before asking left a host nobody agreed to when the
-// answer was no.
-//
-// The survey is driven twice: once with a fake, to read the order of the calls,
-// and once with the real pre-install pass, to prove what it does is confined to a
-// directory it removes.
+// migrate_order_test.go proves decide, ask, then install on a fresh host.
 
 import (
 	"bytes"
@@ -43,9 +34,6 @@ func (a *stepAsker) Ask(question string, _ bool) (bool, error) {
 	return a.yes, nil
 }
 
-// TestTheQuestionComesBeforeAnythingIsInstalled: the pre-install pass, then the
-// question, then the install -- and the answer is what decides whether the
-// install happens at all.
 func TestTheQuestionComesBeforeAnythingIsInstalled(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -121,10 +109,6 @@ func migrationSummaryForOrder() apply.Summary {
 	}}}
 }
 
-// TestThePreInstallPassWritesOnlyWhereItIsThrownAway: the real pass, over a real
-// snapshot, against a config root and a grant path that must survive it
-// untouched. The run's state directory under the config root is the adoption's,
-// and it is not created until the answer is yes.
 func TestThePreInstallPassWritesOnlyWhereItIsThrownAway(t *testing.T) {
 	snapshot := preInstallSnapshot(t)
 	p, raw, opened := snapshot.plan(t)

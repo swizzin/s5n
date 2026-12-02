@@ -56,6 +56,12 @@ apps:
     paths:
       - from: /downloads
         to: /data/downloads
+  sabnzbd:
+    kind: kubernetes
+    source: sabnzbd
+    config: /srv/apps/sabnzbd
+    ports: [8090]
+    paths: []
   plex:
     kind: kubernetes
     source: plex
@@ -65,12 +71,15 @@ apps:
 hosts:
   - host: 192.0.2.50
     leave: true
+  - host: 192.0.2.70
+    app: sabnzbd
 `
 
 // targets is what the release serves each app at.
 var targets = map[string]rewrite.Endpoint{
 	"sonarr":      {Host: "sonarr", Port: 8989, URLBase: "/sonarr"},
 	"qbittorrent": {Host: "qbittorrent", Port: 8080},
+	"sabnzbd":     {Host: "sabnzbd", Port: 8080, URLBase: "/sabnzbd"},
 	"plex":        {Host: "plex", Port: 32400},
 }
 
@@ -207,6 +216,28 @@ func input(t *testing.T, dir, app, doc string) rewrite.Input {
 func sonarrSchema() []string {
 	return []string{
 		`CREATE TABLE Series (Id INTEGER PRIMARY KEY, Path TEXT)`,
+		`CREATE TABLE RootFolders (Id INTEGER PRIMARY KEY, Path TEXT)`,
+		`CREATE TABLE ImportLists (Id INTEGER PRIMARY KEY, Name TEXT, EnableAutomaticAdd INTEGER, Implementation TEXT, Settings TEXT, RootFolderPath TEXT)`,
+		`CREATE TABLE RemotePathMappings (Id INTEGER PRIMARY KEY, Host TEXT, RemotePath TEXT, LocalPath TEXT)`,
+		`CREATE TABLE DownloadClients (Id INTEGER PRIMARY KEY, Name TEXT, Enable INTEGER, Implementation TEXT, Settings TEXT)`,
+		`CREATE TABLE Notifications (Id INTEGER PRIMARY KEY, Name TEXT, Implementation TEXT, Settings TEXT)`,
+		`CREATE TABLE Config (Id INTEGER PRIMARY KEY, Key TEXT, Value TEXT)`,
+		`CREATE TABLE Commands (Id INTEGER PRIMARY KEY, Name TEXT, Status INTEGER, Body TEXT)`,
+		`CREATE TABLE History (Id INTEGER PRIMARY KEY, SourceTitle TEXT, Data TEXT)`,
+		`CREATE TABLE DownloadHistory (Id INTEGER PRIMARY KEY, SourceTitle TEXT, Data TEXT)`,
+	}
+}
+
+// lidarrSchema is Lidarr's tables at v3.1.2.4902, trimmed to the columns this
+// rewriter reads. It differs from Sonarr's and Radarr's in two ways that matter
+// here: the media table is Artists, and TrackFiles keeps the absolute path of
+// every file (migration 030 dropped RelativePath), where Sonarr's and Radarr's
+// file paths are computed from the library folder.
+func lidarrSchema() []string {
+	return []string{
+		`CREATE TABLE Artists (Id INTEGER PRIMARY KEY, Path TEXT)`,
+		`CREATE TABLE Albums (Id INTEGER PRIMARY KEY, Title TEXT)`,
+		`CREATE TABLE TrackFiles (Id INTEGER PRIMARY KEY, Path TEXT, AlbumId INTEGER)`,
 		`CREATE TABLE RootFolders (Id INTEGER PRIMARY KEY, Path TEXT)`,
 		`CREATE TABLE ImportLists (Id INTEGER PRIMARY KEY, Name TEXT, EnableAutomaticAdd INTEGER, Implementation TEXT, Settings TEXT, RootFolderPath TEXT)`,
 		`CREATE TABLE RemotePathMappings (Id INTEGER PRIMARY KEY, Host TEXT, RemotePath TEXT, LocalPath TEXT)`,
@@ -369,8 +400,7 @@ func TestSonarrRewritesEveryPath(t *testing.T) {
 	assertSonarrDatabase(t, dir)
 	assertSonarrConfig(t, dir)
 
-	// Nothing left to do: a second check finds no change, which is what "write
-	// makes exactly what check reported" means for the next run.
+	// A second check finds no change.
 	rep2, err := (rewriter{kind: kindSonarr}).Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("second Check: %v", err)
@@ -564,8 +594,7 @@ func TestUnclassifiedClientReported(t *testing.T) {
 			(1, 'seedbox', 'QBittorrent', '{"host":"192.0.2.77","port":8080,"useSsl":true,"tvCategory":"tv"}')`,
 	)...)
 	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")
-	// The plan from above leaves 192.0.2.50 alone; this client is another
-	// address, so nothing settles it.
+	// The plan leaves 192.0.2.50 alone; this client is another unsettled address.
 	in := input(t, dir, "sonarr", sonarrPlan)
 
 	rep, err := (rewriter{kind: kindSonarr}).Check(context.Background(), in)
@@ -583,9 +612,8 @@ func TestUnclassifiedClientReported(t *testing.T) {
 	}
 }
 
-// TestDisabledClientIsLeft: a client the app never dials is not a gap. Its
-// address stays exactly as it was, the report says so, and the run is not
-// stopped by an address no rule settles.
+// TestDisabledClientIsLeft: a client never dialled is not a gap; its address
+// stays, the report says so, and the run goes on.
 func TestDisabledClientIsLeft(t *testing.T) {
 	dir := t.TempDir()
 	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
@@ -616,11 +644,8 @@ func TestDisabledClientIsLeft(t *testing.T) {
 	}
 }
 
-// TestDisabledSyncIsLeft: an import list or a Prowlarr application the app has
-// switched off is never dialled either, and each app stores that flag in its own
-// column (ImportListDefinition.Enable is EnableAutomaticAdd,
-// ApplicationDefinition.Enable is SyncLevel). A base URL nothing settles there is
-// left and called out, not a refusal.
+// TestDisabledSyncIsLeft: a switched-off list or application stores its flag in
+// EnableAutomaticAdd or SyncLevel, and its unsettled base URL is left, not refused.
 func TestDisabledSyncIsLeft(t *testing.T) {
 	ctx := context.Background()
 	t.Run("import list", func(t *testing.T) {
@@ -668,9 +693,8 @@ func TestDisabledSyncIsLeft(t *testing.T) {
 	})
 }
 
-// TestClientTypeBoxDoesNotRunExistsIsLeft: box runs qBittorrent and nothing
-// else. A client of another type is left exactly as it is and called out,
-// because a rewrite would point it at an app that does not speak its protocol.
+// TestClientTypeBoxDoesNotRunExistsIsLeft: another type is left and called out;
+// rewriting it would point at an app that does not speak its protocol.
 func TestClientTypeBoxDoesNotRunExistsIsLeft(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -716,14 +740,13 @@ func TestRemoteMappingUsesEachSideItsOwnTable(t *testing.T) {
 	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
 		`INSERT INTO DownloadClients (Id, Name, Implementation, Settings) VALUES
 			(1, 'qBit', 'QBittorrent', '{"host":"localhost","port":8080,"tvCategory":"TV"}')`,
-		// qBittorrent's /downloads/tv is the Arr's /library/Downloads/tv, and
-		// after migration the two sit under different box directories only
-		// because the test plan says so.
+		// The client's /downloads/tv is the Arr's /library/Downloads/tv; only the
+		// test plan separates them after migration.
 		`INSERT INTO RemotePathMappings (Id, Host, RemotePath, LocalPath) VALUES (1, 'localhost', '/downloads/tv', '/library/Downloads/tv')`,
 	)...)
 	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")
-	// This plan maps the client's downloads somewhere the Arr does not see, so
-	// the mapping survives and both sides are rewritten from different tables.
+	// The plan maps the client's downloads elsewhere, so the row survives and each
+	// side uses its own table.
 	doc := strings.Replace(sonarrPlan, "      - from: /downloads\n        to: /data/downloads",
 		"      - from: /downloads\n        to: /data/torrents", 1)
 	in := input(t, dir, "sonarr", doc)
@@ -774,8 +797,7 @@ func TestRadarrTables(t *testing.T) {
 	}
 }
 
-// prowlarrPlan is the target-side shape §6.2 describes: Prowlarr holds an
-// application to a Sonarr and a download client, and no library.
+// prowlarrPlan is §6.2's shape: an application, a client and no library.
 const prowlarrPlan = `version: 2
 apps:
   prowlarr:
@@ -803,6 +825,120 @@ apps:
         to: /data/downloads
 `
 
+// lidarrPlan: music under /library/media/music, downloads in /library/Downloads.
+const lidarrPlan = `version: 2
+apps:
+  lidarr:
+    kind: kubernetes
+    source: lidarr
+    config: /srv/apps/lidarr
+    namespace: media
+    ports: [8686]
+    paths:
+      - from: /library/media
+        to: /data/media
+      - from: /library/Downloads
+        to: /data/downloads
+      - from: /library/scripts
+        to: /config/scripts
+      - from: /data/media
+        to: /data/media
+      - from: /data/downloads
+        to: /data/downloads
+      - from: /config/scripts
+        to: /config/scripts
+  qbittorrent:
+    kind: kubernetes
+    source: qbittorrent
+    config: /srv/apps/qbittorrent
+    ports: [8080]
+    paths:
+      - from: /downloads
+        to: /data/downloads
+`
+
+// TestLidarrTables: TrackFiles.Path is a real column in Lidarr, unlike Sonarr's
+// EpisodeFiles and Radarr's MovieFiles, because migration 30 stores the full path
+// (Datastore/Migration/030_add_mediafilerepository_mtime.cs at v3.1.2.4902).
+func TestLidarrTables(t *testing.T) {
+	dir := t.TempDir()
+	newDB(t, filepath.Join(dir, "lidarr.db"), append(lidarrSchema(),
+		`INSERT INTO Artists (Id, Path) VALUES (1, '/library/media/music/Harbour Lights')`,
+		`INSERT INTO Artists (Id, Path) VALUES (2, '/library/media/music/The Long Way')`,
+		`INSERT INTO Albums (Id, Title) VALUES (1, 'First Light')`,
+		`INSERT INTO TrackFiles (Id, Path, AlbumId) VALUES
+			(1, '/library/media/music/Harbour Lights/First Light/01 - Breakwater.flac', 1),
+			(2, '/library/media/music/The Long Way/Open Road/01 - Mile Zero.flac', 1)`,
+		`INSERT INTO RootFolders (Id, Path) VALUES (1, '/library/media/music')`,
+		`INSERT INTO ImportLists (Id, Name, Implementation, Settings, RootFolderPath) VALUES
+			(1, 'Another Lidarr', 'Lidarr', '{"baseUrl":"http://localhost:8686","apiKey":"k","rootFolderPaths":["/library/media/music"]}', '/library/media/music')`,
+		`INSERT INTO DownloadClients (Id, Name, Enable, Implementation, Settings) VALUES
+			(1, 'qBit', 1, 'QBittorrent', '{"host":"localhost","port":8080,"useSsl":true,"musicCategory":"lidarr"}')`,
+		`INSERT INTO Config (Id, Key, Value) VALUES (1, 'scriptimportpath', '/library/scripts/import.sh')`,
+		`INSERT INTO History (Id, SourceTitle, Data) VALUES
+			(1, '/library/media/music/Harbour Lights/First Light/01 - Breakwater.flac',
+			 '{"droppedPath":"/library/Downloads/lidarr/First.Light","importedPath":"/library/media/music/Harbour Lights/First Light/01 - Breakwater.flac"}')`,
+		`INSERT INTO DownloadHistory (Id, SourceTitle, Data) VALUES
+			(1, '/library/Downloads/lidarr/First.Light', '{"sourcePath":"/library/Downloads/lidarr/First.Light"}')`,
+	)...)
+	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8686</Port>\n</Config>")
+	in := input(t, dir, "lidarr", lidarrPlan)
+	in.Targets = map[string]rewrite.Endpoint{
+		"lidarr":      {Host: "lidarr", Port: 8686, URLBase: "/lidarr"},
+		"qbittorrent": {Host: "qbittorrent", Port: 8080},
+		"sabnzbd":     {Host: "sabnzbd", Port: 8080, URLBase: "/sabnzbd"},
+	}
+
+	rep, err := (rewriter{kind: kindLidarr}).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("Check blocked: %v", rep.Uncovered)
+	}
+	assertChanges(t, rep.Changes, map[string]int{
+		"lidarr.db Artists.Path":                    2,
+		"lidarr.db TrackFiles.Path":                 2,
+		"lidarr.db RootFolders.Path":                1,
+		"lidarr.db ImportLists.RootFolderPath":      1,
+		"lidarr.db DownloadClients.Settings":        1,
+		"lidarr.db Config.scriptimportpath":         1,
+		"lidarr.db History.Data.droppedPath":        1,
+		"lidarr.db History.Data.importedPath":       1,
+		"lidarr.db DownloadHistory.Data.sourcePath": 1,
+		"lidarr.db DownloadHistory.SourceTitle":     1,
+		"lidarr.db History.SourceTitle":             1,
+		"lidarr.db ImportLists.Settings":            1,
+		"config.xml BindAddress":                    1,
+		"config.xml EnableSsl":                      1,
+		"config.xml UrlBase":                        1,
+	})
+	if _, err := (rewriter{kind: kindLidarr}).Write(context.Background(), in); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	db := filepath.Join(dir, "lidarr.db")
+	if got := one(t, db, "SELECT Path FROM Artists ORDER BY Id"); !reflect.DeepEqual(got,
+		[]string{"/data/media/music/Harbour Lights", "/data/media/music/The Long Way"}) {
+		t.Errorf("Artists.Path = %v", got)
+	}
+	if got := one(t, db, "SELECT Path FROM TrackFiles ORDER BY Id"); !reflect.DeepEqual(got,
+		[]string{"/data/media/music/Harbour Lights/First Light/01 - Breakwater.flac",
+			"/data/media/music/The Long Way/Open Road/01 - Mile Zero.flac"}) {
+		t.Errorf("TrackFiles.Path = %v", got)
+	}
+	if got := one(t, db, "SELECT Path FROM RootFolders"); !reflect.DeepEqual(got, []string{"/data/media/music"}) {
+		t.Errorf("RootFolders.Path = %v", got)
+	}
+	if got := one(t, db, "SELECT RootFolderPath FROM ImportLists"); !reflect.DeepEqual(got, []string{"/data/media/music"}) {
+		t.Errorf("ImportLists.RootFolderPath = %v", got)
+	}
+	// The client's category is not a path.
+	settings := setting(t, db, "SELECT Settings FROM DownloadClients WHERE Id = 1")
+	if settings["musicCategory"] != "lidarr" {
+		t.Errorf("musicCategory = %v, want it left as it is", settings["musicCategory"])
+	}
+}
+
 func TestProwlarrApplications(t *testing.T) {
 	dir := t.TempDir()
 	newDB(t, filepath.Join(dir, "prowlarr.db"), append(prowlarrSchema(),
@@ -819,6 +955,7 @@ func TestProwlarrApplications(t *testing.T) {
 		"prowlarr":    {Host: "prowlarr", Port: 9696, URLBase: "/prowlarr"},
 		"sonarr":      {Host: "sonarr", Port: 8989, URLBase: "/sonarr"},
 		"qbittorrent": {Host: "qbittorrent", Port: 8080},
+		"sabnzbd":     {Host: "sabnzbd", Port: 8080, URLBase: "/sabnzbd"},
 	}
 
 	rep, err := (rewriter{kind: kindProwlarr}).Check(context.Background(), in)
@@ -849,8 +986,7 @@ func TestProwlarrApplications(t *testing.T) {
 	if got := one(t, db, "SELECT Value FROM Config"); !reflect.DeepEqual(got, []string{"/config/backups"}) {
 		t.Errorf("backupfolder = %v", got)
 	}
-	// Prowlarr's config file has no SslKeyPath, and this pass must not invent
-	// one.
+	// Prowlarr has no SslKeyPath, and this pass must not invent one.
 	if conf := readFile(t, filepath.Join(dir, "config.xml")); strings.Contains(conf, "SslKeyPath") {
 		t.Errorf("config.xml gained a key Prowlarr does not have:\n%s", conf)
 	}
@@ -981,9 +1117,6 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-// TestEveryDownloadClientPathField writes one client per implementation the
-// table names, each path field under the source's downloads root, and proves
-// the pass rewrites every one of them.
 func TestEveryDownloadClientPathField(t *testing.T) {
 	dir := t.TempDir()
 	statements := sonarrSchema()
@@ -1031,10 +1164,6 @@ func TestEveryDownloadClientPathField(t *testing.T) {
 	}
 }
 
-// TestSonarrFollowsTheLibrarysCategory: a migrated library is renamed onto box's
-// own category, so the root folder the source had becomes /data/media/<category>
-// and every series under it moves with it. That is what makes wiring's root
-// folder step find the folder it expects instead of adding a second one.
 func TestSonarrFollowsTheLibrarysCategory(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "config.xml"), sonarrConfig())
@@ -1052,9 +1181,8 @@ func TestSonarrFollowsTheLibrarysCategory(t *testing.T) {
 		`CREATE TABLE History (Id INTEGER PRIMARY KEY, Data TEXT, SourceTitle TEXT)`,
 		`CREATE TABLE DownloadHistory (Id INTEGER PRIMARY KEY, Data TEXT, SourceTitle TEXT)`,
 	)
-	// The plan discovery writes once the library has been mapped onto the
-	// category the instance has: a rule for the directory itself, more
-	// specific than the library's, and one for everything else under it.
+	// Discovery's rules once the library is mapped onto the instance's category:
+	// one for that directory, more specific than the library's.
 	const mapped = `version: 2
 apps:
   sonarr:
@@ -1077,5 +1205,45 @@ apps:
 	}
 	if got := query(t, filepath.Join(dir, "sonarr.db"), `SELECT Path FROM Series`)[0][0]; got != "/data/media/tv/Night Shift" {
 		t.Errorf("series path = %q, want /data/media/tv/Night Shift", got)
+	}
+}
+
+// TestSabnzbdClientIsRewrittenToTheBox: SABnzbd is a client box runs, so the
+// source's row points at the release's, host, port, base and TLS; the row wiring
+// then adopts by address, so leaving it would duplicate it.
+func TestSabnzbdClientIsRewrittenToTheBox(t *testing.T) {
+	dir := t.TempDir()
+	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
+		`INSERT INTO DownloadClients (Id, Name, Implementation, Settings) VALUES
+			(1, 'SAB', 'Sabnzbd', '{"host":"192.0.2.70","port":8080,"useSsl":true,"urlBase":"/","tvCategory":"TV"}')`,
+	)...)
+	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")
+	in := input(t, dir, "sonarr", sonarrPlan)
+
+	rep, err := (rewriter{kind: kindSonarr}).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("the SAB client blocked the run: %v", addressStrings(rep.Unclassified))
+	}
+	if len(rep.Left) != 0 {
+		t.Fatalf("Left = %+v, want SABnzbd to be a client this box runs", rep.Left)
+	}
+	if _, err := (rewriter{kind: kindSonarr}).Write(context.Background(), in); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	got := setting(t, filepath.Join(dir, "sonarr.db"), "SELECT Settings FROM DownloadClients WHERE Id = 1")
+	if got["host"] != "sabnzbd" || got["port"] != float64(8080) {
+		t.Errorf("client = %v, want the release's SABnzbd Service", got)
+	}
+	if got["urlBase"] != "/sabnzbd" {
+		t.Errorf("urlBase = %v, want the chart's prefix", got["urlBase"])
+	}
+	if got["useSsl"] != false {
+		t.Errorf("useSsl = %v, want false (the pod's own listener is plain HTTP)", got["useSsl"])
+	}
+	if got["apiKey"] != nil {
+		t.Errorf("apiKey was invented: %v", got["apiKey"])
 	}
 }

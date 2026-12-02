@@ -1,0 +1,39 @@
+---
+title: Seerr
+description: A request page for the people you share with.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="seerr" />
+
+Seerr is served at a name of its own, and people sign in to it with their media-server
+account, so box's login is not in front of it. One Seerr talks to one media server: a box
+with both Plex and Jellyfin runs `seerr` for Plex and `seerr-jellyfin` for Jellyfin, each
+at its own name.
+
+## With Plex
+
+Seerr's first administrator can only be made by signing in with Plex in a browser, so that
+step is yours: open `https://seerr.<domain>` and sign in with the Plex account that owns the
+server. The receipt says so until it is done.
+
+:::caution
+On a Plex server nobody has claimed yet, whoever signs in first owns it. Claim Plex first:
+see [Claiming it](/apps/plex/#claiming-it).
+:::
+
+## With Jellyfin
+
+box does the whole setup: it signs in as your Jellyfin account, which makes it Seerr's
+administrator, syncs the server's libraries, switches on the ones box made, stores the
+address people reach Jellyfin at, and finishes the setup.
+
+A Seerr that is already set up, migrated or configured by you, is left as it is.
+
+## What's yours
+
+- **Sonarr and Radarr.** Add them in Seerr's settings, at the addresses on their pages
+  (`http://sonarr:8989/sonarr`, `http://radarr:7878/radarr`), with their API keys.
+- **Tautulli,** if you want watch history in Seerr.
+- Who may request what.

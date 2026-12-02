@@ -29,6 +29,10 @@ apps:
     instances: false
     default: false
     exposure: host
+    # It reads alpha, so configure's picker refuses it without alpha: the one
+    # entry the requirement refusals are exercised with.
+    requires:
+      - [alpha]
     # It signs its own users in, so the login must be told to leave its host
     # alone: init carries the catalog's list to the login it installs.
     login: own

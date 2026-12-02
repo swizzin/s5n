@@ -1,10 +1,6 @@
 package main
 
-// migrate_confirm_test.go proves the run asks one question. A migrate apply on
-// a host with no box installs a cluster, a platform and an empty seedbox, and
-// then adopts into it: the platform plan and the migration's own summary are
-// one decision, so they are one form, shown once, and --yes answers it without
-// asking at all.
+// migrate_confirm_test.go proves a fresh install asks one question.
 
 import (
 	"bytes"
@@ -20,13 +16,16 @@ import (
 	"github.com/swizzin/s5n/internal/say"
 )
 
-// countingAsker answers yes and remembers every question it was asked.
+// countingAsker answers yes and remembers every question it was asked, and the
+// default each carried.
 type countingAsker struct {
 	questions []string
+	defaults  []bool
 }
 
-func (c *countingAsker) Ask(question string, _ bool) (bool, error) {
+func (c *countingAsker) Ask(question string, def bool) (bool, error) {
 	c.questions = append(c.questions, question)
+	c.defaults = append(c.defaults, def)
 	return true, nil
 }
 
@@ -66,10 +65,6 @@ func migratingSummary() apply.Summary {
 	}
 }
 
-// TestOneConfirmForTheWholeRun: a guided run is asked once, and the platform
-// plan is the first thing in that question -- not a question of its own and not
-// printed outside it. The first line says nothing has been installed yet, which
-// is what makes the answer the whole run's.
 func TestOneConfirmForTheWholeRun(t *testing.T) {
 	var out bytes.Buffer
 	ask := &countingAsker{}
@@ -87,6 +82,10 @@ func TestOneConfirmForTheWholeRun(t *testing.T) {
 	}
 	if want := "install, then move these 1 app in?"; ask.questions[0] != want {
 		t.Errorf("question = %q, want %q", ask.questions[0], want)
+	}
+	// The fresh host's run exists for this decision, so a bare enter installs.
+	if !ask.defaults[0] {
+		t.Error("the fresh host's question defaults to no, and that is the one decision the run exists for")
 	}
 	printed := out.String()
 	// The screen says the run has not written anything yet, before it shows
@@ -127,9 +126,6 @@ func TestOneConfirmForTheWholeRun(t *testing.T) {
 	}
 }
 
-// TestTheOneConfirmWithoutAPlatform: a run that adopted into an existing box
-// installed no platform, so the question shows only the migration -- and does not
-// claim it is about to install anything.
 func TestTheOneConfirmWithoutAPlatform(t *testing.T) {
 	var out bytes.Buffer
 	ask := &countingAsker{}
@@ -141,6 +137,10 @@ func TestTheOneConfirmWithoutAPlatform(t *testing.T) {
 	if len(ask.questions) != 1 {
 		t.Fatalf("the run asked %d questions (%v), want one", len(ask.questions), ask.questions)
 	}
+	// A question that changes a box already serving defaults to no.
+	if ask.defaults[0] {
+		t.Error("the question on a host with a box defaults to yes")
+	}
 	if strings.Contains(out.String(), "platform:") {
 		t.Errorf("a run that installed no platform shows a platform block:\n%s", out.String())
 	}
@@ -149,10 +149,6 @@ func TestTheOneConfirmWithoutAPlatform(t *testing.T) {
 	}
 }
 
-// TestTheAgreedSummaryIsNotAskedAgain: on a host that had no box the question was
-// asked before anything was installed, so the run that follows holds itself to
-// that answer. It asks nothing, it refuses a summary that is not the one agreed
-// to, and it fills in the rows the question deferred.
 func TestTheAgreedSummaryIsNotAskedAgain(t *testing.T) {
 	agreed := apply.Summary{
 		Instances: []apply.InstanceSummary{
@@ -207,9 +203,36 @@ func TestTheAgreedSummaryIsNotAskedAgain(t *testing.T) {
 	}
 }
 
-// TestTheQuestionNamesOnlyWhatThisRunInstalls: a host with no cluster is told the
-// answer installs one; a host whose cluster is already there is told the platform
-// layer and the box, which is the whole of what box would do to it.
+func TestTheMigrateQuestionsShowTheirDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		plat *platform.Plan
+		opts askOptions
+		want bool
+		hint string
+	}{
+		{name: "a fresh host", plat: installedPlatform(t), want: true, hint: "[Y/n]"},
+		{name: "a box already serving", want: false, hint: "[y/N]"},
+		{name: "a rehearsal", opts: askOptions{Rehearsal: true}, want: false, hint: "[y/N]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			// A bare enter, which is the default the prompt shows.
+			ask := &say.Plain{W: &out, In: strings.NewReader("\n")}
+			got, err := migrateConfirm(&say.Plain{W: &out}, ask, "s5n-alice", tc.opts, tc.plat, "", confirmScreen{})(migratingSummary())
+			if err != nil {
+				t.Fatalf("confirm: %v\n%s", err, out.String())
+			}
+			if got != tc.want {
+				t.Errorf("a bare enter answered %v, want %v: %s", got, tc.want, out.String())
+			}
+			if !strings.Contains(out.String(), tc.hint+" ") {
+				t.Errorf("the prompt does not show %s:\n%s", tc.hint, out.String())
+			}
+		})
+	}
+}
+
 func TestTheQuestionNamesOnlyWhatThisRunInstalls(t *testing.T) {
 	if got := confirmLead(true); !strings.Contains(got, "installs the cluster and the platform layer") {
 		t.Errorf("a clean host's lead says %q, want it to name the cluster", got)
@@ -226,10 +249,6 @@ func TestTheQuestionNamesOnlyWhatThisRunInstalls(t *testing.T) {
 	}
 }
 
-// TestAHostWithABoxAsksInsideTheRun: nothing was agreed to before an install that
-// did not happen, so the run asks its one question itself -- after every check,
-// including the one Plex's image makes (internal/migrate/apply proves the order;
-// this is the choice between the two).
 func TestAHostWithABoxAsksInsideTheRun(t *testing.T) {
 	grant, values := "/etc/s5n/seedboxes/root.yaml", "/root/.config/box/values.yaml"
 	o := &migrateApplyFlags{applyFlags: &applyFlags{grantPath: &grant, valuesPath: &values, yes: new(bool)}, details: new(bool)}
@@ -246,23 +265,15 @@ func TestAHostWithABoxAsksInsideTheRun(t *testing.T) {
 	}
 }
 
-// TestTheMigratingInitCannotAskItsOwnRelease: init's hand-over asks its release
-// question on a box a person installed, and never when a migration runs init as
-// one step of its own: the run's single confirm is asked after this, and a form
-// here would be a second one.
 func TestTheMigratingInitCannotAskItsOwnRelease(t *testing.T) {
 	if _, ok := initApplyConfirmer(true, &say.Plain{W: &bytes.Buffer{}}, false).(answered); !ok {
 		t.Fatal("a migrating init kept its own release question, so a guided migrate asks twice")
 	}
 	if _, ok := initApplyConfirmer(false, &say.Plain{W: &bytes.Buffer{}}, true).(answered); ok {
-		t.Fatal("a plain `box init --yes` was handed the migration's already-answered confirmer")
+		t.Fatal("a plain `box configure --yes` was handed the migration's already-answered confirmer")
 	}
 }
 
-// TestEveryPathThatBuildsTheApplyFlagsHasTheDetailsSwitch: a cutover that
-// keeps its cluster continues into `migrate apply`, and it builds its own copy
-// of that command's flags. A switch missing there is a nil dereference in the
-// confirm on the one path a keep-cluster cutover takes.
 func TestEveryPathThatBuildsTheApplyFlagsHasTheDetailsSwitch(t *testing.T) {
 	fs := flag.NewFlagSet("cutover apply", flag.ContinueOnError)
 	kubeconfig := ""

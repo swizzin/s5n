@@ -2,78 +2,194 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
+	"github.com/swizzin/s5n/internal/kube"
+	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/setup"
 	"github.com/swizzin/s5n/internal/snapshot"
 	"github.com/swizzin/s5n/internal/update"
+	"github.com/swizzin/s5n/internal/wiring"
 )
 
-// `box status` is one line, and it is the line docs/box.md decided: what the box
-// is on, what the last update did, when box checks again, and anything held. It
-// reads what is already written -- Helm's deployed release, update.json, root's
-// config, the holds -- and asks no registry, so it is cheap enough to run from a
-// shell prompt.
-//
-// The line is built by a function of the facts, because it is a contract: the
-// e2e greps it and a person reads it, so every variant is pinned by a test.
+// `box status` is the one screen that answers "is my box okay?": a header and a
+// summary, then a block per thing it read. Every read is cheap -- files, the
+// release's own workloads, one receipt and two statfs -- and the cluster gets one
+// ten-second budget. The screen and the exit code are a contract, pinned by a test.
 
-// statusFacts is everything the line says, read before it is written.
+// statusFacts is everything the screen says, read before it is written.
 type statusFacts struct {
-	// Name is the chart's name ("s5n") and Installed the release Helm has
-	// deployed. Unreachable says the cluster could not be read at all.
-	Name        string
+	// BoxVersion is the box this screen is printed by, from main.version.
+	BoxVersion string
+	// Name is the release and Domain the box's own name; Namespace is where the
+	// release runs, for the command a not-ready app names.
+	Name      string
+	Domain    string
+	Namespace string
+	// Installed is the chart version; Unreachable means no cluster read at all.
 	Installed   string
 	Unreachable bool
-	// State is update.json: the last step, the last check and the releases box
-	// failed on.
+	// Failed is the release Helm does not read as deployed, as the row a person
+	// reads: the revision, its status and the command that clears it.
+	Failed *say.Subject
+	// State is update.json: last step, last check and failures.
 	State update.State
-	// Timer is root's `update.timer`, and TimerInstalled whether the unit that
-	// wakes box is on this host.
+	// Timer is `update.timer`; TimerInstalled says the unit is here.
 	Timer          bool
 	TimerInstalled bool
 	Interval       time.Duration
-	// HoldBox is root's `update.hold-box`, Holds are the apps a rollback holds,
-	// and Pins are the apps the values file pins.
+	// HoldBox and Holds are what is kept where it is; Pins are the values'
+	// image pins.
 	HoldBox bool
 	Holds   []snapshot.Hold
-	Pins    map[string]string
-	// Now is the clock the next check is judged against.
+	Pins    map[string]valuePin
+	// Now is the clock ages are measured against.
 	Now time.Time
+	// Guard is root's answer about the host guard.
+	Guard    bool
+	GuardSet bool
+	// Apps is every instance the release runs, ready ones included; AppsReason
+	// is the block's one clause when it could not be read.
+	Apps       []update.Instance
+	AppsReason string
+	// Wiring is the last run's receipt; WiringReason is the block's clause when
+	// the receipt could not be read.
+	Wiring       wiring.Result
+	WiringReason string
+	// Storage is the grant's two host paths.
+	Storage []statusStorage
 }
 
-// statusLine is the one line, in the order docs/box.md lists the segments. The
-// held segment is left out when nothing is held, so a healthy box is three
-// segments and an operator can tell the fourth apart.
-func statusLine(f statusFacts) string {
-	segments := []string{
-		statusRelease(f),
-		statusLastUpdate(f.State),
-		statusNextCheck(f),
+// statusScreen writes the screen: the header, the summary, then one block per
+// thing read. A box with no apps still prints the heading and says none, because an
+// empty box is an answer; wiring and storage are the seedbox's, under their own heading.
+func statusScreen(f statusFacts, out *say.Plain) {
+	out.Line(statusHeader(f))
+	out.Line(statusSummary(f))
+	out.Line("")
+	out.Phase("apps")
+	switch rows := statusAppRows(f); {
+	case f.AppsReason != "":
+		out.Rows([]say.Row{{Facts: []string{statusUnreadable(f.AppsReason)}}})
+	case len(rows) == 0:
+		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"none"}}})
+	default:
+		out.Rows(rows)
 	}
+	out.Phase("seedbox")
+	seedbox := []say.Row{statusWiringRow(f), statusStorageRow(f)}
+	if f.Failed != nil {
+		seedbox = append([]say.Row{{
+			Mark: say.MarkFailed, Name: f.Failed.Name, Facts: f.Failed.Facts,
+			Why: f.Failed.Why, Command: f.Failed.Command,
+		}}, seedbox...)
+	}
+	out.Rows(seedbox)
+}
+
+// statusCode is the command's answer: 0 healthy, 1 a problem listed, 2 nothing
+// could be read. The screen itself does not change with it.
+func statusCode(f statusFacts) int {
+	switch {
+	case f.Unreachable:
+		return 2
+	case statusProblemCount(f) > 0:
+		return 1
+	}
+	return 0
+}
+
+// statusProblemCount is what the summary counts and the exit code reports: a failed
+// release, a not-ready instance, a failed wiring run, a volume at 90% used, a failed
+// update. A pin, a hold, the guard not set and restarts on a ready app are information.
+func statusProblemCount(f statusFacts) int {
+	n := 0
+	if f.Failed != nil {
+		n++
+	}
+	if f.AppsReason == "" {
+		for _, app := range f.Apps {
+			if !app.Ready {
+				n++
+			}
+		}
+	}
+	if f.WiringReason == "" && f.Wiring.Status != "" && f.Wiring.Status != "ok" {
+		n++
+	}
+	for _, v := range f.Storage {
+		if v.Full() {
+			n++
+		}
+	}
+	if step := f.State.LastStep; step != nil && step.Outcome == update.OutcomeFailed {
+		n++
+	}
+	return n
+}
+
+// statusHeader is line one: box's own version, what the box is called, and what
+// it is on.
+func statusHeader(f statusFacts) string {
+	segments := []string{"box"}
+	if f.BoxVersion != "" {
+		segments[0] += " " + f.BoxVersion
+	}
+	if f.Domain != "" {
+		segments = append(segments, f.Domain)
+	}
+	return strings.Join(append(segments, statusRelease(f)), " · ")
+}
+
+// statusSummary is line two: the problem count, then the segments the one line had,
+// in docs/box.md's order. The held segment is omitted when nothing is held.
+func statusSummary(f statusFacts) string {
+	segments := []string{statusProblems(f), statusGuard(f), statusLastUpdate(f.State), statusNextCheck(f)}
 	if held := statusHeld(f); held != "" {
 		segments = append(segments, held)
 	}
-	return strings.Join(segments, " · ")
+	return "  " + strings.Join(segments, "   ")
 }
 
-// statusRelease is what is running: Helm's deployed version, or an honest "?"
-// when the cluster could not be read. The rest of the line still prints, because
-// the two questions the other segments answer need no cluster.
+// statusProblems is the count a person reads first: a glyph and a noun, never a
+// phrase. A cluster that cannot be read is neither ok nor a count.
+func statusProblems(f statusFacts) string {
+	if f.Unreachable {
+		return "● unknown"
+	}
+	n := statusProblemCount(f)
+	if n == 0 {
+		return "● ok"
+	}
+	if n == 1 {
+		return "● 1 problem"
+	}
+	return fmt.Sprintf("● %d problems", n)
+}
+
+// statusRelease is Helm's version or "?"; the rest of the screen needs no cluster.
 func statusRelease(f statusFacts) string {
 	switch {
 	case f.Unreachable:
 		return f.Name + " ? (cluster not reachable)"
+	case f.Failed != nil:
+		return f.Name + " ? (" + strings.Join(f.Failed.Facts, ", ") + ")"
 	case f.Installed == "":
 		return f.Name + " ? (no release is deployed)"
 	default:
@@ -81,8 +197,12 @@ func statusRelease(f statusFacts) string {
 	}
 }
 
-// statusLastUpdate is the last step box attempted, in local time, with how it
-// ended: "ok", "ok, radarr rolled back", or "failed (health)".
+// statusUnreadable is a block that could not be read: one clause, in brackets.
+func statusUnreadable(reason string) string {
+	return "? (" + reason + ")"
+}
+
+// statusLastUpdate is the last step in local time and how it ended.
 func statusLastUpdate(state update.State) string {
 	step := state.LastStep
 	if step == nil {
@@ -99,8 +219,7 @@ func statusLastUpdate(state update.State) string {
 	return line
 }
 
-// statusNextCheck is when box next asks the registry: off, not installed, within
-// the wake interval, or the clock time it is due.
+// statusNextCheck is off, not installed, within the interval, or a clock time.
 func statusNextCheck(f statusFacts) string {
 	switch {
 	case !f.Timer:
@@ -114,9 +233,20 @@ func statusNextCheck(f statusFacts) string {
 	}
 }
 
-// statusHeld is what is being kept where it is: the box itself, the releases it
-// failed on, the apps a rollback holds, and the apps the values pin. Each names
-// why, because "held" alone does not tell anyone what to do about it.
+// statusGuard is the guard's line: on, off, or the question box has not asked
+// yet.
+func statusGuard(f statusFacts) string {
+	switch {
+	case !f.GuardSet:
+		return "guard not set (box bootstrap sets it)"
+	case !f.Guard:
+		return "guard off"
+	default:
+		return "guard on"
+	}
+}
+
+// statusHeld names each held thing and why: "held" alone says nothing to do.
 func statusHeld(f statusFacts) string {
 	var parts []string
 	if f.HoldBox {
@@ -128,23 +258,241 @@ func statusHeld(f statusFacts) string {
 	for _, h := range f.Holds {
 		parts = append(parts, fmt.Sprintf("%s (rolled back from %s)", h.App, h.Avoiding.Label()))
 	}
-	apps := make([]string, 0, len(f.Pins))
-	for app := range f.Pins {
-		apps = append(apps, app)
-	}
-	sort.Strings(apps)
-	for _, app := range apps {
-		parts = append(parts, app+" (pinned)")
-	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return "held: " + strings.Join(parts, ", ")
 }
 
-// statusFlags are `box status`'s: the record, the two seedbox files, the
-// kubeconfig, and the development switch that says where the timer's unit would
-// be on a host that is not this one.
+// statusAppRows lists every instance the release runs, ready ones included: the
+// image it is on, then its state, then what keeps it there. A row that is not
+// ready names the command that shows why: there is no `box logs`.
+func statusAppRows(f statusFacts) []say.Row {
+	rows := make([]say.Row, 0, len(f.Apps))
+	for _, app := range f.Apps {
+		row := say.Row{Mark: say.MarkNote, Name: app.Name, State: statusImageTag(app.Image)}
+		switch {
+		case app.Scaled:
+			row.Facts = []string{"scaled to zero"}
+		case app.NoPod:
+			row.Mark, row.Facts = say.MarkFailed, []string{"not ready: no pod"}
+			row.Command = logsCommand(f.Namespace, app.Name)
+		case app.Ready:
+			row.Facts = []string{statusReadyFact(app, f.Now)}
+		default:
+			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now)}
+			row.Command = logsCommand(f.Namespace, app.Name)
+		}
+		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App)} {
+			if fact != "" {
+				row.Facts = append(row.Facts, fact)
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// statusImageTag is a row's image column: the tag the app runs, or the digest
+// when the image names only one, short enough for a column.
+func statusImageTag(image snapshot.ImageRef) string {
+	if image.Tag != "" {
+		return image.Tag
+	}
+	if image.Digest == "" {
+		return ""
+	}
+	hex := strings.TrimPrefix(image.Digest, "sha256:")
+	if len(hex) > 8 {
+		hex = hex[:8]
+	}
+	return "@sha256:" + hex
+}
+
+// statusPin is what a pinned app says at the end of its row: the tag it follows,
+// or just that it is pinned when a digest freezes it.
+func statusPin(f statusFacts, app string) string {
+	p, ok := f.Pins[app]
+	switch {
+	case !ok:
+		return ""
+	case p.Tag != "":
+		return "pinned (follows " + p.Tag + ")"
+	default:
+		return "pinned"
+	}
+}
+
+// statusHold is a held app's row ending, worded as the summary's held segment is.
+func statusHold(f statusFacts, app string) string {
+	for _, h := range f.Holds {
+		if h.App == app {
+			return "held: rolled back from " + h.Avoiding.Label()
+		}
+	}
+	return ""
+}
+
+// statusReadyFact is how long the pod has been ready, and how often its container
+// restarted on the way there: a restarted ready app is information, not a problem.
+func statusReadyFact(app update.Instance, now time.Time) string {
+	line := "ready"
+	if age := statusAge(app.Since, now); age != "" {
+		line += " " + age
+	}
+	if app.Restarts > 0 {
+		line += ", " + statusCount(int(app.Restarts), "restart")
+	}
+	return line
+}
+
+// statusNotReadyFact is why, from the container's own state.
+func statusNotReadyFact(app update.Instance, now time.Time) string {
+	switch {
+	case app.Restarts > 0:
+		line := fmt.Sprintf("not ready: restarting (%d×", app.Restarts)
+		if !app.LastRestart.IsZero() {
+			line += ", last " + statusAgo(app.LastRestart, now)
+		}
+		return line + ")"
+	case app.Reason != "":
+		return "not ready: " + app.Reason
+	default:
+		return "not ready"
+	}
+}
+
+// statusWiringRow is the last run: when it ended, and what it did or where it
+// stopped.
+func statusWiringRow(f statusFacts) say.Row {
+	row := say.Row{Name: "wiring"}
+	switch {
+	case f.WiringReason != "":
+		row.Facts = []string{statusUnreadable(f.WiringReason)}
+	case f.Wiring.Status == "ok":
+		row.Mark = say.MarkDone
+		row.Facts = []string{"ok " + statusAt(f.Wiring.FinishedAt) + ", " + statusWiringDid(f.Wiring)}
+	case f.Wiring.Status == "":
+		row.Facts = []string{statusUnreadable("no wiring receipt")}
+	default:
+		row.Mark = say.MarkFailed
+		row.Facts = []string{f.Wiring.Status + " " + statusAt(f.Wiring.FinishedAt) + ", " + statusWiringStopped(f.Wiring)}
+	}
+	return row
+}
+
+// statusWiringDid is what a passing run changed, folded to one clause.
+func statusWiringDid(res wiring.Result) string {
+	if n := res.Writes.Created + res.Writes.Updated; n > 0 {
+		return statusCount(n, "write")
+	}
+	return "nothing to change"
+}
+
+// statusWiringStopped names the check a failed run stopped at.
+func statusWiringStopped(res wiring.Result) string {
+	for _, step := range res.Steps {
+		if step.Result == "failed" {
+			return step.Name
+		}
+	}
+	if res.Error != "" {
+		return res.Error
+	}
+	return "a check failed"
+}
+
+// statusStorageRow is both host paths on one line: what each holds, or where it
+// could not be read.
+func statusStorageRow(f statusFacts) say.Row {
+	row := say.Row{Name: "storage"}
+	facts := make([]string, 0, len(f.Storage))
+	for _, v := range f.Storage {
+		if v.Err != "" {
+			facts = append(facts, v.Kind+" "+v.Path+" "+statusUnreadable(v.Err))
+			continue
+		}
+		if v.Kind == "config" {
+			facts = append(facts, v.Kind+" "+v.Path+" "+space.Human(v.Free)+" free")
+			continue
+		}
+		facts = append(facts, fmt.Sprintf("%s %s %s of %s (%d%%)",
+			v.Kind, v.Path, space.Human(v.Used), space.Human(v.Total), v.Percent()))
+	}
+	if len(facts) == 0 {
+		facts = []string{statusUnreadable("the grant names no storage")}
+	}
+	row.Facts = facts
+	if statusStorageFull(f) {
+		row.Mark = say.MarkNeeds
+	}
+	return row
+}
+
+// statusStorageFull says whether any volume the row prints is at the problem
+// threshold, which also makes the run exit 1.
+func statusStorageFull(f statusFacts) bool {
+	for _, v := range f.Storage {
+		if v.Full() {
+			return true
+		}
+	}
+	return false
+}
+
+// statusCount is "1 write" and "3 writes": the regular ending, which is every noun
+// the screen counts with.
+func statusCount(n int, noun string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, noun)
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// statusAt is a moment in local time, to the minute.
+func statusAt(at time.Time) string {
+	if at.IsZero() {
+		return "?"
+	}
+	return at.Local().Format("Jan 2 15:04")
+}
+
+// statusAge is how long something has been up: days once there are days, because an
+// app ready for a week reads better than one that has been ready 168h.
+func statusAge(since, now time.Time) string {
+	if since.IsZero() {
+		return ""
+	}
+	d := now.Sub(since)
+	if d < 0 {
+		d = 0
+	}
+	if days := int(d.Hours()) / 24; days >= 1 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return say.Duration(d)
+}
+
+// statusAgo is when something last happened, from now.
+func statusAgo(at, now time.Time) string {
+	d := now.Sub(at)
+	if d < 0 {
+		d = 0
+	}
+	if days := int(d.Hours()) / 24; days >= 1 {
+		return fmt.Sprintf("%dd ago", days)
+	}
+	return say.Duration(d) + " ago"
+}
+
+// logsCommand is the command that shows why an app is not ready: there is no `box
+// logs`, so it is kubectl's, naming the workload the chart renders (one StatefulSet
+// per instance).
+func logsCommand(namespace, instance string) string {
+	return fmt.Sprintf("kubectl -n %s logs statefulset/%s", namespace, instance)
+}
+
+// statusFlags are status's flags, including the dev unit directory.
 type statusFlags struct {
 	record     *string
 	grantPath  *string
@@ -158,17 +506,15 @@ func addStatusFlags(fs *flag.FlagSet) *statusFlags {
 		valuesDefault = seedbox.ValuesPath(home)
 	}
 	return &statusFlags{
-		record:     fs.String("record", bootstrap.RecordPath, "where box recorded the cluster decision; update's record is read beside it"),
-		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the root-owned grant file"),
-		valuesPath: fs.String("values", valuesDefault, "the user's values file"),
-		kubeconfig: fs.String("kubeconfig", "", "explicit kubeconfig to use, or fail with no fallback"),
+		record:     fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")"),
+		grantPath:  fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")"),
+		valuesPath: fs.String("values", valuesDefault, valuesUsage),
+		kubeconfig: fs.String("kubeconfig", "", "use this kubeconfig and no other"),
 	}
 }
 
 func runStatus(ctx context.Context, args []string) {
-	// --unit-dir is where the timer's unit would be, for a host whose systemd is
-	// not this one. It is a development switch, out of the arguments the same
-	// way --acme-server is: --help must not offer it.
+	// --unit-dir is a dev switch: the unit location on another host.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -178,29 +524,54 @@ func runStatus(ctx context.Context, args []string) {
 		unitDir = hostconf.UnitDir
 	}
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	usageFor(fs, statusHelp)
 	o := addStatusFlags(fs)
 	if err := parseNoArgs(fs, "status", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
 	out := &say.Plain{W: os.Stdout, Err: os.Stderr}
-	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
-	facts, err := readStatus(ctx, o, unitDir)
-	if err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-	out.Line(statusLine(facts))
+	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom}))
 }
 
-// readStatus reads every fact the line is built from. Nothing it reads asks a
-// registry: the release is Helm's deployed one, and the rest are files.
-func readStatus(ctx context.Context, o *statusFlags, unitDir string) (statusFacts, error) {
-	facts := statusFacts{Name: release.ReleaseName, Now: time.Now()}
+// statusRun is the command without its process: it writes the screen and answers
+// with the exit code, so a test can read both.
+func statusRun(ctx context.Context, o *statusFlags, unitDir string, out *say.Plain, src statusSources) int {
+	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
+		out.Error(err)
+		return 2
+	}
+	facts, err := readStatus(ctx, o, unitDir, src)
+	if err != nil {
+		out.Error(err)
+		return 2
+	}
+	statusScreen(facts, out)
+	return statusCode(facts)
+}
+
+// statusSources are the two reads a test hands a fake: the cluster and the host's
+// free space.
+type statusSources struct {
+	Cluster statusRead
+	StatFS  statusFS
+}
+
+// statusFS is one path's total and available bytes, as statfs answers.
+type statusFS func(path string) (total, free int64, err error)
+
+// hostRoom is the host's statfs for one path.
+func hostRoom(path string) (int64, int64, error) {
+	info, err := setup.LinuxPathHost{}.StatFS(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return info.Total, info.Free, nil
+}
+
+// readStatus reads files and, under one deadline, the cluster.
+func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusSources) (statusFacts, error) {
+	facts := statusFacts{BoxVersion: version, Name: release.ReleaseName, Now: time.Now()}
 
 	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
 	if err != nil {
@@ -210,11 +581,13 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string) (statusFact
 	if err != nil {
 		return facts, err
 	}
+	facts.Namespace, facts.Domain = namespace, grantDomain(sb)
 	conf, _, err := hostconf.Load(hostconf.Path(*o.record))
 	if err != nil {
 		return facts, err
 	}
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
+	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
 	facts.Pins = valuePins(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {
 		facts.TimerInstalled = true
@@ -225,8 +598,13 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string) (statusFact
 	}
 	facts.State = state
 
-	// The holds live beside the config root, under the grant's config path. A
-	// box without one holds nothing: that is the same read a rollback makes.
+	volumes, err := sb.Storage()
+	if err != nil {
+		return facts, err
+	}
+	facts.Storage = readStorage(volumes, src.StatFS)
+
+	// Holds live beside the config root; no grant holds nothing.
 	if root, err := update.ConfigRoot(sb); err == nil {
 		holds, err := snapshot.LoadHolds(root)
 		if err != nil {
@@ -235,75 +613,219 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string) (statusFact
 		facts.Holds = holds
 	}
 
-	// The cluster is the one read that can fail without the line being wrong:
-	// "cluster not reachable" is an answer, and the other three segments are
-	// what someone looking at an unreachable box needs to see.
-	deployed, unreachable, err := readDeployed(ctx, statusClusterTimeout, func(ctx context.Context) (release.ReleaseState, error) {
-		kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: *o.record})
-		if err != nil {
-			return release.ReleaseState{}, err
-		}
-		helm, err := release.NewHelmWithTimeout(kc, namespace, release.ReleaseName, statusClusterTimeout)
-		if err != nil {
-			return release.ReleaseState{}, err
-		}
-		return helm.State(ctx)
+	// A failed cluster read is an answer; the other blocks still print.
+	cluster, unreachable, err := readCluster(ctx, statusClusterTimeout, func(ctx context.Context) (clusterFacts, error) {
+		return src.Cluster(ctx, namespace)
 	})
 	if err != nil {
 		return facts, err
 	}
 	facts.Unreachable = unreachable
-	facts.Installed = deployed.ChartVersion
+	if unreachable {
+		facts.AppsReason, facts.WiringReason = "cluster not reachable", "cluster not reachable"
+		return facts, nil
+	}
+	facts.Installed, facts.Failed = cluster.Release.ChartVersion, cluster.Failed
+	facts.Apps, facts.AppsReason = cluster.Apps, cluster.AppsReason
+	facts.Wiring, facts.WiringReason = cluster.Wiring, cluster.WiringReason
 	return facts, nil
 }
 
-// statusClusterTimeout bounds the one cluster read the line makes. Helm's
-// release storage reads with a context of its own (context.Background()), so it
-// is set as client-go's per-request timeout as well as this deadline: the
-// deadline is what the read is judged by, the timeout is what stops a server
-// that never answers.
-const statusClusterTimeout = 10 * time.Second
+// statusStorage is one host volume: what statfs answered, or why it could not.
+type statusStorage struct {
+	Kind  string
+	Path  string
+	Used  int64
+	Total int64
+	Free  int64
+	Err   string
+}
 
-// statusState is that read: the deployed release. It is a value so a test can
-// hand it a server that never answers.
-type statusState func(context.Context) (release.ReleaseState, error)
+// statusFullAt is where a volume is a problem: at or above this share used.
+const statusFullAt = 90
 
-// readDeployed is the cluster read under the deadline, with the deadline's
-// answer being the line's: a server that ran out of time is "cluster not
-// reachable", not an error, so the other segments still print. A Ctrl-C stays
-// an error -- it is not an answer about the cluster.
-func readDeployed(ctx context.Context, timeout time.Duration, read statusState) (release.ReleaseState, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	state, err := read(ctx)
-	switch {
-	case err == nil:
-		return state, false, nil
-	case errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return release.ReleaseState{}, false, err
-	default:
-		return release.ReleaseState{}, true, nil
+// Percent is how much of the volume is used, as the screen prints it.
+func (s statusStorage) Percent() int {
+	if s.Total <= 0 {
+		return 0
+	}
+	return int(math.Round(100 * float64(s.Used) / float64(s.Total)))
+}
+
+// Full says whether the volume is at the problem threshold.
+func (s statusStorage) Full() bool {
+	return s.Err == "" && s.Total > 0 && s.Percent() >= statusFullAt
+}
+
+// readStorage is the host's room for each volume, one statfs each. A volume it
+// cannot read is that path's `?`: the other path still answers.
+func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
+	out := make([]statusStorage, 0, len(volumes))
+	for _, v := range volumes {
+		s := statusStorage{Kind: v.Kind, Path: v.Path}
+		total, free, err := statfs(v.Path)
+		switch {
+		case err != nil:
+			s.Err = statusClause(err)
+		case total <= 0:
+			s.Err = "the filesystem reports no room"
+		default:
+			s.Total, s.Free, s.Used = total, free, total-free
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// clusterFacts is what one cluster read answers.
+type clusterFacts struct {
+	Release release.ReleaseState
+	// Failed is the release when Helm does not read it as deployed.
+	Failed *say.Subject
+	// Apps is every instance; AppsReason is the block's clause when the list
+	// could not be read.
+	Apps       []update.Instance
+	AppsReason string
+	// Wiring is the receipt; WiringReason is the block's clause when it could not
+	// be read.
+	Wiring       wiring.Result
+	WiringReason string
+}
+
+// statusRead is the cluster read; a test hands it one that never answers.
+type statusRead func(ctx context.Context, namespace string) (clusterFacts, error)
+
+// clusterReader is the real read: the release from Helm, then one clientset for the
+// workloads and the receipt, so all three share the caller's deadline.
+func clusterReader(o *statusFlags) statusRead {
+	return func(ctx context.Context, namespace string) (clusterFacts, error) {
+		kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: *o.record})
+		if err != nil {
+			return clusterFacts{}, err
+		}
+		helm, err := release.NewHelmWithTimeout(kc, namespace, release.ReleaseName, statusClusterTimeout)
+		if err != nil {
+			return clusterFacts{}, err
+		}
+		var out clusterFacts
+		out.Release, err = helm.State(ctx)
+		// A failed release is a cluster that answered, and its subject is the answer.
+		if failed, ok := say.SubjectOf(err); ok {
+			out.Failed = &failed
+		} else if err != nil {
+			return clusterFacts{}, err
+		}
+		cfg, err := kube.Config(kc)
+		if err != nil {
+			return clusterFacts{}, err
+		}
+		cs, err := kubernetes.NewForConfig(cfg)
+		if err != nil {
+			return clusterFacts{}, fmt.Errorf("cluster client for %s: %w", namespace, err)
+		}
+		out.Apps, err = update.NewWorkloadsFor(namespace, release.ReleaseName, cs).Instances(ctx)
+		if err != nil {
+			out.AppsReason = clientClause(err)
+		}
+		out.Wiring, out.WiringReason = readWiring(ctx, cs, namespace)
+		return out, nil
 	}
 }
 
-// valuePins is the apps the user's values file pins an image for, and the label
-// each pin is: the tag when it pins one, else the digest. It is read from the
-// values document itself, not from a chart's effective values, because status
+// readWiring is `<release>-wiring`'s status.json, parsed with the Job's own type.
+func readWiring(ctx context.Context, cs kubernetes.Interface, namespace string) (wiring.Result, string) {
+	cm, err := cs.CoreV1().ConfigMaps(namespace).Get(ctx, release.ReleaseName+"-wiring", metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return wiring.Result{}, "no wiring receipt"
+	case err != nil:
+		return wiring.Result{}, clientClause(err)
+	}
+	raw := cm.Data["status.json"]
+	if strings.TrimSpace(raw) == "" {
+		return wiring.Result{}, "no wiring receipt"
+	}
+	var res wiring.Result
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return wiring.Result{}, "the receipt is not status.json"
+	}
+	return res, ""
+}
+
+// clientClause is an API error as the one clause a block prints: the cause, never
+// the object path the row already names.
+func clientClause(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the cluster did not answer in " + statusClusterTimeout.String()
+	case apierrors.IsForbidden(err):
+		return "not allowed to read it"
+	case apierrors.IsUnauthorized(err):
+		return "the kubeconfig is not accepted"
+	case apierrors.IsNotFound(err):
+		return "it is not there"
+	default:
+		return "can't read it"
+	}
+}
+
+// statusClause is a host error as its one clause: a path error's cause, not its
+// path.
+func statusClause(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err.Error()
+	}
+	return err.Error()
+}
+
+// statusClusterTimeout bounds the screen's one cluster read, all three of its
+// requests together. Helm's release storage reads with a context of its own
+// (context.Background()), so it is set as client-go's per-request timeout as well
+// as this deadline: the deadline is what the read is judged by, the timeout is what
+// stops a server that never answers.
+const statusClusterTimeout = 10 * time.Second
+
+// readCluster runs the one cluster read under the budget. A server that ran out of
+// time is "cluster not reachable", not an error, so the rest of the screen still
+// prints. A Ctrl-C stays an error -- it is not an answer about the cluster.
+func readCluster(ctx context.Context, timeout time.Duration, read func(context.Context) (clusterFacts, error)) (clusterFacts, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	facts, err := read(ctx)
+	switch {
+	case err == nil:
+		return facts, false, nil
+	case errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return clusterFacts{}, false, err
+	default:
+		return clusterFacts{}, true, nil
+	}
+}
+
+// valuePin is one app's image pin as the values file writes it: a tag to follow, or
+// a digest to freeze.
+type valuePin struct {
+	Tag    string
+	Digest string
+}
+
+// valuePins is the apps the user's values file pins an image for. It is read from
+// the values document itself, not from a chart's effective values, because status
 // asks no registry.
-func valuePins(sb *seedbox.Seedbox) map[string]string {
-	pins := map[string]string{}
+func valuePins(sb *seedbox.Seedbox) map[string]valuePin {
+	pins := map[string]valuePin{}
 	apps, _ := sb.Values.Map()["apps"].(map[string]any)
 	for app, entry := range apps {
 		fields, _ := entry.(map[string]any)
 		image, _ := fields["image"].(map[string]any)
 		tag, _ := image["tag"].(string)
 		digest, _ := image["digest"].(string)
-		switch {
-		case strings.TrimSpace(tag) != "":
-			pins[app] = strings.TrimSpace(tag)
-		case strings.TrimSpace(digest) != "":
-			pins[app] = strings.TrimSpace(digest)
+		tag, digest = strings.TrimSpace(tag), strings.TrimSpace(digest)
+		if tag == "" && digest == "" {
+			continue
 		}
+		pins[app] = valuePin{Tag: tag, Digest: digest}
 	}
 	return pins
 }

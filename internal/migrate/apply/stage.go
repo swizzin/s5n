@@ -1,20 +1,10 @@
 package apply
 
-// stage.go is step 2: one app's config directory copied verbatim into the
-// staging tree.
-//
-// The copy is generic on purpose. Apply knows no per-app file lists; an app's
-// config directory is whatever the app wrote there, and the rewriter for that
-// app decides what inside it matters (internal/migrate/rewrite). A stale layout
-// beside the current one, an old backup, a log from last week: they ride along
-// inert, because excluding one of them would be this package deciding what an
-// app reads.
-//
-// What the copy will not carry is anything the app's own process could use to
-// write outside its config directory: a device, a socket or a fifo is a
-// message to another process, and a symlink that leaves the directory would
-// after the move name a path on the source host that the pod cannot see. Both
-// are refused, by name, before anything is written.
+// stage.go is step 2: an app's config directory copied verbatim into staging. The
+// copy is generic -- stale layouts and backups ride along inert, since excluding
+// one would be deciding what the app reads. A device, socket, fifo or escaping
+// symlink is refused by name before anything is written, since each could reach
+// outside the config the pod can see.
 
 import (
 	"errors"
@@ -22,117 +12,184 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/swizzin/s5n/internal/linktree"
+	"github.com/swizzin/s5n/internal/migrate/carry"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
-// Staged is what one instance's copy cost: how many files, and how many bytes
-// of them. The summary prints it because a Plex config tree is tens of
-// gigabytes of metadata, and the operator should see that before the copy
-// starts rather than after.
+// beforeHand and beforeDirs are test seams: the first runs as one copied file has
+// been written and is about to get its owner and mode, the second once the walk is
+// done and the directories are given theirs. Both are the moments the copy's tree
+// can change under it.
+var (
+	beforeHand = func(file string) error { return nil }
+	beforeDirs = func(dir string) error { return nil }
+)
+
+// Staged is what a copy cost, printed before it starts: a Plex tree is tens of
+// gigabytes.
 type Staged struct {
 	App   string
 	Files int64
 	Bytes int64
 }
 
-// copyTree copies src into dst, which must not exist, and returns what it
-// copied.
-//
-// Modes and modification times are preserved, so an app that compares either
-// sees the same tree it left; every entry is chowned to uid:gid, because the
-// pod's user is not whoever ran box. The directory's own times are set after
-// its children, or writing them would move it again.
-func copyTree(dst, src string, uid, gid int) (Staged, error) {
-	return copy(dst, src, uid, gid, false, true)
+// copyTree copies src into dst, a name inside the run's config root, which must not
+// exist: modes and mtimes kept, every file and directory owned by uid:gid, and kernel
+// files refused.
+func copyTree(at *safefs.Anchor, dst, src string, uid, gid int) (Staged, error) {
+	return copy(at, dst, src, uid, gid, false, true)
 }
 
-// copyForCheck copies a config tree for a pass that only reads it (Settle's
-// checks), which is taken from a source that may still be running: a socket or
-// fifo the app holds open is left out rather than refused, because a reader can
-// do nothing with one and a running source always has one (qBittorrent's
-// ipc-socket). A snapshot's own copy applies the same rule, and reports what it
-// left (internal/archive).
-func copyForCheck(dst, src string, uid, gid int) (Staged, error) {
-	return copy(dst, src, uid, gid, true, true)
+// copyForCheck copies a tree for a read-only pass, from a source that may still be
+// running: a device, socket or fifo is left out rather than refused.
+func copyForCheck(at *safefs.Anchor, dst, src string, uid, gid int) (Staged, error) {
+	return copy(at, dst, src, uid, gid, true, true)
 }
 
-// measureTree copies src into dst for a pass that only measures it: the copy is
-// thrown away, so nothing is handed to the seedbox's user and no owner is
-// needed. It is what the summary before an install counts, and the one
-// difference from what that run then stages.
-func measureTree(dst, src string) (Staged, error) {
-	return copy(dst, src, 0, 0, false, false)
+// measureTree copies for measurement only: no owner is needed, and it is what a
+// pass before an install does to count a tree it does not keep.
+func measureTree(at *safefs.Anchor, dst, src string) (Staged, error) {
+	return copy(at, dst, src, 0, 0, false, false)
 }
 
-// copyFiles copies the named files out of src into dst, which must not exist,
-// with the directories above them: one app's state out of a config directory that
-// holds its whole library as well (apply's room for a full carry, carry.go).
-//
-// The rules are copyTree's -- modes and times kept, every entry owned by uid:gid,
-// links carried as links -- and a named file that is not there is not a refusal:
-// a database's -wal exists only while something has it open.
-func copyFiles(dst, src string, files []string, uid, gid int) (Staged, error) {
-	c := &copier{dst: dst, src: src, uid: uid, gid: gid, skipKernel: true, own: true}
+// copyFiles copies the named files with their directories, under copyTree's rules;
+// a missing one is not a refusal, since a -wal exists only while the database has
+// it open.
+func copyFiles(at *safefs.Anchor, dst, src string, files []string, uid, gid int) (Staged, error) {
+	c, err := newCopier(at, dst, src, uid, gid, true, true)
+	if err != nil {
+		return Staged{}, err
+	}
+	defer c.close()
 	return c.files(src, files)
 }
 
 // measureFiles is copyFiles for a pass that throws the copy away: the same files,
-// counted, with no owner handed to anybody (measureTree's rule).
-func measureFiles(dst, src string, files []string) (Staged, error) {
-	c := &copier{dst: dst, src: src, skipKernel: true}
+// counted.
+func measureFiles(at *safefs.Anchor, dst, src string, files []string) (Staged, error) {
+	c, err := newCopier(at, dst, src, 0, 0, true, false)
+	if err != nil {
+		return Staged{}, err
+	}
+	defer c.close()
 	return c.files(src, files)
+}
+
+// newCopier opens both trees. The one written stays box's own, 0700, until the last
+// entry is in it, and every read and write below goes through its os.Root: the
+// source is the seedbox's user's, and the copy's own tree hangs off a config root it
+// can write, so a path resolved twice is a link followed once.
+func newCopier(at *safefs.Anchor, dst, src string, uid, gid int, skipKernel, own bool) (*copier, error) {
+	from, err := safefs.OpenAt(src)
+	if err != nil {
+		return nil, err
+	}
+	to, err := safefs.Make(at, dst, 0o700)
+	if err != nil {
+		from.Close()
+		return nil, fmt.Errorf("create %s: %w", at.Path(dst), err)
+	}
+	return &copier{src: from, dst: to, uid: uid, gid: gid, skipKernel: skipKernel, own: own}, nil
+}
+
+// openCopier is newCopier over a tree that is already there, which is how one app's
+// config is copied in two parts: every name it creates is resolved from the tree's
+// own handle, so a directory the first part handed to the user cannot steer it out.
+func openCopier(at *safefs.Anchor, dst, src string, uid, gid int, skipKernel, own bool) (*copier, error) {
+	from, err := safefs.OpenAt(src)
+	if err != nil {
+		return nil, err
+	}
+	to, err := safefs.Open(at, dst)
+	if err != nil {
+		from.Close()
+		return nil, err
+	}
+	return &copier{src: from, dst: to, uid: uid, gid: gid, skipKernel: skipKernel, own: own, into: true}, nil
 }
 
 // files is the copy of a named set: everything above it made, every file under
 // the same rules as a whole tree, and the directories' own times set last.
 func (c *copier) files(src string, files []string) (Staged, error) {
-	info, err := os.Lstat(src)
+	info, err := c.src.Root().Stat(".")
 	if err != nil {
-		return Staged{}, err
+		return c.st, c.src.Err(".", err)
 	}
 	if !info.IsDir() {
-		return Staged{}, fmt.Errorf("%s is not a directory", src)
+		return c.st, fmt.Errorf("%s is not a directory", src)
 	}
-	dst := c.dst
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return c.st, fmt.Errorf("create %s: %w", dst, err)
-	}
-	c.dirs = append(c.dirs, dirTime{dst, info})
+	c.held = append(c.held, step{".", info, false})
 	made := map[string]bool{}
 	for _, rel := range files {
 		if err := c.copyNamed(rel, made); err != nil {
 			return c.st, err
 		}
 	}
-	if err := c.finishDirs(); err != nil {
+	if err := c.handOff(); err != nil {
 		return c.st, err
 	}
 	return c.st, nil
 }
 
-// finishDirs is the last thing a copy does to its directories: own them, give
-// them back the mode the widening took, and set the times, because a directory's
-// own mtime is the last child put in it.
-func (c *copier) finishDirs() error {
-	for _, m := range c.dirs {
-		if err := c.chown(m.path, false); err != nil {
-			return fmt.Errorf("own %s: %w", m.path, err)
-		}
-		if err := os.Chmod(m.path, m.info.Mode().Perm()); err != nil {
-			return fmt.Errorf("chmod %s: %w", m.path, err)
-		}
-		if err := os.Chtimes(m.path, m.info.ModTime(), m.info.ModTime()); err != nil {
-			return fmt.Errorf("touch %s: %w", m.path, err)
-		}
+// copy is the walk, with kernel files left out or refused.
+func copy(at *safefs.Anchor, dst, src string, uid, gid int, skipKernel, own bool) (Staged, error) {
+	c, err := newCopier(at, dst, src, uid, gid, skipKernel, own)
+	if err != nil {
+		return Staged{}, err
 	}
-	return nil
+	defer c.close()
+	if err := fs.WalkDir(c.src.Root().FS(), ".", c.entry); err != nil {
+		return c.st, err
+	}
+	if err := c.handOff(); err != nil {
+		return c.st, err
+	}
+	return c.st, nil
 }
 
-// copyNamed makes the directories above one named file and copies the file. A
-// directory above it that is not there means the file is not either.
+// copier is one copy: the tree it reads, the tree it writes, and the entries whose
+// owner, mode and times wait for the end.
+type copier struct {
+	src, dst *safefs.Tree
+	uid, gid int
+	st       Staged
+	// held is every directory and link waiting for the end, by name inside the
+	// copy.
+	held []step
+	// skipKernel leaves a device, socket or fifo out; only a running source has one.
+	skipKernel bool
+	// own is false for a copy nobody keeps: measureTree's.
+	own bool
+	// into says dst is a tree that already exists, which the copy fills rather
+	// than makes.
+	into bool
+	// left, when set, is a copy of what a snapshot left on the host: only that
+	// tree's part of the source is copied, relative to the sets it names.
+	left *carry.Left
+}
+
+// step is one entry of the copy whose owner, mode and times are given once nothing
+// more is written: a directory's all three, a link's owner alone.
+type step struct {
+	rel  string
+	info fs.FileInfo
+	link bool
+}
+
+// close releases both trees.
+func (c *copier) close() {
+	c.src.Close()
+	c.dst.Close()
+}
+
+// copyNamed makes the directories above one named file and copies it.
 func (c *copier) copyNamed(rel string, made map[string]bool) error {
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts); i++ {
@@ -140,36 +197,32 @@ func (c *copier) copyNamed(rel string, made map[string]bool) error {
 		if made[parent] {
 			continue
 		}
-		from := filepath.Join(c.src, filepath.FromSlash(parent))
-		info, err := os.Lstat(from)
+		info, err := c.src.Root().Lstat(parent)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			return err
+			return c.src.Err(parent, err)
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("%s: %s is not a directory, so nothing can be carried under it", c.src, parent)
+			return fmt.Errorf("%s: %s is not a directory, so nothing can be carried under it", c.src.Dir(), parent)
 		}
-		into := filepath.Join(c.dst, filepath.FromSlash(parent))
-		if err := os.Mkdir(into, info.Mode().Perm()|0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("create %s: %w", into, err)
+		if err := c.dst.Root().Mkdir(parent, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("create %s: %w", c.dst.Path(parent), c.dst.Err(parent, err))
 		}
-		c.dirs = append(c.dirs, dirTime{into, info})
+		c.held = append(c.held, step{parent, info, false})
 		made[parent] = true
 	}
-	from := filepath.Join(c.src, filepath.FromSlash(rel))
-	info, err := os.Lstat(from)
+	info, err := c.src.Root().Lstat(rel)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return err
+		return c.src.Err(rel, err)
 	}
-	into := filepath.Join(c.dst, filepath.FromSlash(rel))
 	switch {
 	case info.Mode().IsRegular():
-		n, err := c.copyFile(into, from, info)
+		n, err := c.copyFile(rel, rel, info)
 		if err != nil {
 			return err
 		}
@@ -177,92 +230,44 @@ func (c *copier) copyNamed(rel string, made map[string]bool) error {
 		c.st.Bytes += n
 		return nil
 	case info.Mode()&fs.ModeSymlink != 0:
-		return c.copyLink(into, from, rel)
+		return c.copyLink(rel, rel)
 	}
 	// A directory or a kernel file where a state file was expected: the app's
 	// rewriter is what refuses that, in its own words.
 	return nil
 }
 
-// copy is every copy: the same walk, with the kernel's own files either left out
-// or refused, and with or without an owner.
-func copy(dst, src string, uid, gid int, skipKernel, own bool) (Staged, error) {
-	c := &copier{dst: dst, src: src, uid: uid, gid: gid, skipKernel: skipKernel, own: own}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return Staged{}, fmt.Errorf("create %s: %w", dst, err)
-	}
-	if err := filepath.WalkDir(src, c.entry); err != nil {
-		return c.st, err
-	}
-	if err := c.finishDirs(); err != nil {
-		return c.st, err
-	}
-	return c.st, nil
-}
-
-// chown hands one entry of the copy to the seedbox's user, and does nothing at
-// all when this copy has no owner (measureTree). link is a symlink, which is
-// owned with Lchown so the copy never follows it.
-func (c *copier) chown(path string, link bool) error {
-	if !c.own {
-		return nil
-	}
-	if link {
-		return os.Lchown(path, c.uid, c.gid)
-	}
-	return os.Chown(path, c.uid, c.gid)
-}
-
-// copier is one walk's state: where the copy goes, who owns it, and the
-// directories whose mtime has to wait for their children.
-type copier struct {
-	dst, src string
-	uid, gid int
-	st       Staged
-	dirs     []dirTime
-	// skipKernel leaves a device, socket or fifo out instead of refusing it:
-	// only a copy taken from a running source meets one.
-	skipKernel bool
-	// own is false for a copy nobody keeps: measureTree's.
-	own bool
-}
-
-// dirTime is one directory of the copy, and the times it has to end up with.
-type dirTime struct {
-	path string
-	info fs.FileInfo
-}
-
 // entry copies one entry the walk met.
-func (c *copier) entry(path string, d fs.DirEntry, err error) error {
+func (c *copier) entry(rel string, d fs.DirEntry, err error) error {
 	if err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(c.src, path)
+	info, err := d.Info()
 	if err != nil {
-		return err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
+		return c.src.Err(rel, err)
 	}
 	if rel == "." {
-		c.dirs = append(c.dirs, dirTime{c.dst, info})
+		c.held = append(c.held, step{".", info, false})
 		return nil
 	}
-	target := filepath.Join(c.dst, rel)
+	if c.left != nil && c.leave(rel) {
+		if d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
+	}
 	switch {
 	case d.IsDir():
-		// The mode is widened while the children are written and restored
-		// afterwards: a directory the app made read-only would otherwise
-		// refuse the copy of its own contents.
-		if err := os.Mkdir(target, info.Mode().Perm()|0o700); err != nil {
-			return fmt.Errorf("create %s: %w", target, err)
+		// 0700 while the children are written, and the source's mode once they
+		// are: a directory the app made read-only would otherwise refuse the copy
+		// of its own contents.
+		if err := c.mkdir(rel); err != nil {
+			return err
 		}
-		c.dirs = append(c.dirs, dirTime{target, info})
+		c.held = append(c.held, step{rel, info, false})
 		return nil
 	case info.Mode().IsRegular():
-		n, err := c.copyFile(target, path, info)
+		n, err := c.copyFile(rel, rel, info)
 		if err != nil {
 			return err
 		}
@@ -270,77 +275,201 @@ func (c *copier) entry(path string, d fs.DirEntry, err error) error {
 		c.st.Bytes += n
 		return nil
 	case info.Mode()&fs.ModeSymlink != 0:
-		return c.copyLink(target, path, rel)
+		return c.copyLink(rel, rel)
 	}
 	if c.skipKernel && info.Mode()&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeSocket|fs.ModeNamedPipe|fs.ModeIrregular) != 0 {
 		return nil
 	}
 	return fmt.Errorf("%s is a %s: migrate copies files, directories and links inside the config directory, not devices or sockets",
-		path, modeName(info.Mode()))
+		c.src.Path(rel), modeName(info.Mode()))
 }
 
-// copyFile copies one regular file, preserving its mode and mtime and owning it
-// as the release's uid. It returns the bytes written.
+// leave reports whether one entry of a copy the snapshot left behind is not part of
+// it: outside the app's home, a directory it rebuilds, a directory the bulk is not
+// in, or the state the snapshot carries itself.
+func (c *copier) leave(rel string) bool {
+	left := c.left
+	if !inside(rel, left.Sub) && !above(rel, left.Sub) {
+		return true
+	}
+	for _, dir := range left.Rebuild {
+		if inside(rel, path.Join(left.Sub, dir)) {
+			return true
+		}
+	}
+	if len(left.Only) > 0 {
+		// A minimal carry that is a tree less Skip leaves those directories and
+		// the ones above them, and nothing else.
+		for _, dir := range left.Only {
+			if at := path.Join(left.Sub, dir); inside(rel, at) || above(rel, at) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, name := range left.State {
+		if rel == path.Join(left.Sub, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// mkdir makes one directory of the copy, or accepts the one a first copy made.
+func (c *copier) mkdir(rel string) error {
+	err := c.dst.Root().Mkdir(rel, 0o700)
+	if err == nil || (c.into && errors.Is(err, fs.ErrExist)) {
+		return nil
+	}
+	return fmt.Errorf("create %s: %w", c.dst.Path(rel), c.dst.Err(rel, err))
+}
+
+// inside reports whether rel is dir itself or something under it.
+func inside(rel, dir string) bool {
+	return dir == "" || rel == dir || strings.HasPrefix(rel, dir+"/")
+}
+
+// above reports whether rel is a directory leading to dir.
+func above(rel, dir string) bool {
+	return rel == "" || rel == "." || dir == "" || rel == dir || strings.HasPrefix(dir, rel+"/")
+}
+
+// copyFile copies one regular file, preserving its mode and mtime and owning it as
+// the release's uid. It returns the bytes written.
+//
+// info is the Lstat the caller decided on, so the open must reach that same file:
+// O_NOFOLLOW refuses a link swapped in since, O_NONBLOCK keeps a fifo from holding
+// the open, and the descriptor's own stat must still be info's regular file. The
+// copy is owned and given its mode through that same descriptor, before it is
+// closed, so a destination swapped for a link after it was created is not followed.
 func (c *copier) copyFile(dst, src string, info fs.FileInfo) (int64, error) {
-	in, err := os.Open(src)
+	in, err := c.src.Root().OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, c.src.Err(src, err)
+	}
+	defer in.Close()
+	opened, err := in.Stat()
 	if err != nil {
 		return 0, err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return 0, fmt.Errorf("%s changed while it was being copied: migrate copies the file it checked, so run apply again", c.src.Path(src))
+	}
+	out, err := c.dst.Root().OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return 0, fmt.Errorf("create %s: %w", dst, err)
+		return 0, fmt.Errorf("create %s: %w", c.dst.Path(dst), c.dst.Err(dst, err))
 	}
 	n, err := io.Copy(out, in)
+	if err == nil {
+		err = beforeHand(c.dst.Path(dst))
+	}
+	if err == nil && c.own {
+		if cerr := out.Chown(c.uid, c.gid); cerr != nil {
+			err = fmt.Errorf("own %s: %w", c.dst.Path(dst), cerr)
+		}
+	}
+	if err == nil {
+		if cerr := out.Chmod(info.Mode().Perm()); cerr != nil {
+			err = fmt.Errorf("chmod %s: %w", c.dst.Path(dst), cerr)
+		}
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return n, fmt.Errorf("copy %s: %w", src, err)
+		return n, fmt.Errorf("copy %s: %w", c.src.Path(src), err)
 	}
-	if err := c.chown(dst, false); err != nil {
-		return n, fmt.Errorf("own %s: %w", dst, err)
-	}
-	if err := os.Chtimes(dst, info.ModTime(), info.ModTime()); err != nil {
-		return n, fmt.Errorf("touch %s: %w", dst, err)
+	if err := c.dst.Root().Chtimes(dst, info.ModTime(), info.ModTime()); err != nil {
+		return n, fmt.Errorf("touch %s: %w", c.dst.Path(dst), c.dst.Err(dst, err))
 	}
 	return n, nil
 }
 
-// copyLink copies one symlink, and refuses one that resolves outside the config
-// directory. The rule itself is internal/linktree's, because a snapshot's
-// config/ tree is copied under the same one: what a staging copy would carry and
-// a snapshot would not (or the other way round) would make the two trees differ.
-//
-// A link is copied as a link: the app reads it the same way, and following it
-// would turn one file into two copies that then drift. An absolute link that
-// points inside the directory is rewritten to the relative form, because the
-// tree it names is about to move and the absolute text would still name the
-// source host's path after the move.
-//
-// One link is not a path at all and is left out of the copy: the images point
-// their log at the container's own stdout, so a qBittorrent config directory
-// holds qBittorrent/logs/qbittorrent.log as a link to /proc/self/fd/1. /proc,
-// /dev and /sys are the pod's own kernel filesystems, never somewhere a config
-// tree keeps a file, and the app writes the link again on start. Refusing it
-// made every real qBittorrent install uncopyable (hack/e2e-box.sh, migrate).
-func (c *copier) copyLink(dst, src, rel string) error {
-	target, err := os.Readlink(src)
+// copyLink copies a symlink under internal/linktree's rule, so staging and a
+// snapshot agree. Following a link would make two copies that drift; an absolute
+// inside link is written relative because the tree moves. The log link to
+// /proc/self/fd/1 is left out: a kernel filesystem is never a config file, and
+// refusing it made every real qBittorrent uncopyable.
+func (c *copier) copyLink(dst, src string) error {
+	target, err := c.src.Root().Readlink(src)
 	if err != nil {
-		return err
+		return c.src.Err(src, err)
 	}
-	res, err := linktree.Resolve(c.src, rel, target)
+	res, err := linktree.Resolve(c.src.Dir(), filepath.FromSlash(src), target)
 	if err != nil {
 		return err
 	}
 	if res.Skip {
 		return nil
 	}
-	if err := os.Symlink(res.Target, dst); err != nil {
-		return fmt.Errorf("link %s: %w", dst, err)
+	if err := c.dst.Root().Symlink(res.Target, dst); err != nil {
+		return fmt.Errorf("link %s: %w", c.dst.Path(dst), c.dst.Err(dst, err))
 	}
-	if err := c.chown(dst, true); err != nil {
-		return fmt.Errorf("own %s: %w", dst, err)
+	c.held = append(c.held, step{dst, nil, true})
+	return nil
+}
+
+// handOff is the last thing a copy does: it gives every directory and link to the
+// seedbox's user, deepest first, and the copy's own directory last, with the mode
+// and times the source had. Until then the tree is box's own and 0700, so the user
+// cannot reach in to swap what is being written, and no chown or chmod is done
+// through a parent it already owns.
+func (c *copier) handOff() error {
+	if err := beforeDirs(c.dst.Dir()); err != nil {
+		return err
+	}
+	order := make([]step, 0, len(c.held))
+	order = append(order, c.held...)
+	sort.SliceStable(order, func(i, j int) bool {
+		ti, tj := order[i].rel == ".", order[j].rel == "."
+		if ti != tj {
+			return tj
+		}
+		di, dj := strings.Count(order[i].rel, "/"), strings.Count(order[j].rel, "/")
+		if di != dj {
+			return di > dj
+		}
+		return order[i].rel < order[j].rel
+	})
+	for _, s := range order {
+		if err := c.give(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// give gives one entry to the owner, sets its mode and time, and never follows a
+// link: a directory that is one by now is not the directory that was copied.
+func (c *copier) give(s step) error {
+	if s.rel == "." {
+		mode := s.info.Mode().Perm()
+		if c.own {
+			if err := c.dst.Give(c.uid, c.gid, mode); err != nil {
+				return fmt.Errorf("own %s: %w", c.dst.Dir(), err)
+			}
+		} else if err := c.dst.Root().Chmod(".", mode); err != nil {
+			return fmt.Errorf("chmod %s: %w", c.dst.Dir(), c.dst.Err(".", err))
+		}
+		if err := c.dst.Root().Chtimes(".", s.info.ModTime(), s.info.ModTime()); err != nil {
+			return fmt.Errorf("touch %s: %w", c.dst.Dir(), c.dst.Err(".", err))
+		}
+		return nil
+	}
+	root := c.dst.Root()
+	if c.own {
+		if err := root.Lchown(s.rel, c.uid, c.gid); err != nil {
+			return fmt.Errorf("own %s: %w", c.dst.Path(s.rel), c.dst.Err(s.rel, err))
+		}
+	}
+	if s.link {
+		return nil
+	}
+	if err := root.Chmod(s.rel, s.info.Mode().Perm()); err != nil {
+		return fmt.Errorf("chmod %s: %w", c.dst.Path(s.rel), c.dst.Err(s.rel, err))
+	}
+	if err := root.Chtimes(s.rel, s.info.ModTime(), s.info.ModTime()); err != nil {
+		return fmt.Errorf("touch %s: %w", c.dst.Path(s.rel), c.dst.Err(s.rel, err))
 	}
 	return nil
 }
@@ -360,40 +489,46 @@ func modeName(m fs.FileMode) string {
 	return "special file"
 }
 
-// emptyDir reports whether path is a directory with nothing in it. A path that
-// is not a directory is not empty: the caller refuses it rather than deleting
-// something it did not create.
-func emptyDir(path string) (bool, error) {
-	entries, err := os.ReadDir(path)
+// rootEmptyDir reports whether name inside root is a directory with nothing in it. A
+// name that is not a directory is not empty: the caller refuses it rather than
+// deleting something it did not create.
+func rootEmptyDir(root *os.Root, name string) (bool, error) {
+	f, err := root.Open(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
 		return false, err
 	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return false, err
+	}
 	return len(entries) == 0, nil
 }
 
-// emptyTree reports whether path holds nothing but directories, recursively: no
-// file, symlink or special file anywhere under it. That is a rename target this
-// box made itself -- the wiring Job creates /data/{downloads,media}/<category>
-// for every Arr the release runs (internal/wiring/dirs.go) -- and a target with
-// nothing in it is one the rename may remove. A path that is not there is not
-// empty, like emptyDir: the caller then has nothing to remove and renames into
-// the name.
-func emptyTree(path string) (bool, error) {
-	entries, err := os.ReadDir(path)
+// rootEmptyTree reports whether name inside root holds only directories: a box-made
+// rename target (internal/wiring/dirs.go) may be removed, while an absent one is not
+// empty.
+func rootEmptyTree(root *os.Root, name string) (bool, error) {
+	f, err := root.Open(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
+		return false, err
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
 		return false, err
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			return false, nil
 		}
-		ok, err := emptyTree(filepath.Join(path, e.Name()))
+		ok, err := rootEmptyTree(root, path.Join(name, e.Name()))
 		if err != nil || !ok {
 			return false, err
 		}
@@ -401,36 +536,45 @@ func emptyTree(path string) (bool, error) {
 	return true, nil
 }
 
-// removeEmptyTree removes path and every empty directory under it, and never a
-// file: each removal is os.Remove, which fails on a directory that stopped being
-// empty after emptyTree proved it, so a file that appears in between is an error
-// rather than something deleted. Only an emptyTree caller may pass its answer
-// here.
-func removeEmptyTree(path string) error {
-	entries, err := os.ReadDir(path)
+// rootRemoveEmptyTree removes empty directories only: Root.Remove fails if one
+// stopped being empty, and that is the answer rather than a reason to force it.
+func rootRemoveEmptyTree(root *os.Root, name string) error {
+	f, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
-			return fmt.Errorf("%s holds %s, which is not a directory", filepath.Join(path, e.Name()), e.Name())
+			return fmt.Errorf("%s holds %s, which is not a directory", path.Join(name, e.Name()), e.Name())
 		}
-		if err := removeEmptyTree(filepath.Join(path, e.Name())); err != nil {
+		if err := rootRemoveEmptyTree(root, path.Join(name, e.Name())); err != nil {
 			return err
 		}
 	}
-	return os.Remove(path)
+	return root.Remove(name)
 }
 
-// isDir reports whether path is a directory, without an error: callers are
-// asking a yes/no question about a path the operator named.
-func isDir(path string) bool {
-	info, err := os.Stat(path)
+// rootIsDir reports whether name inside root is a directory, without an error:
+// callers are asking whether there is a directory there at all.
+func rootIsDir(root *os.Root, name string) bool {
+	info, err := root.Stat(name)
 	return err == nil && info.IsDir()
 }
 
-// exists reports whether anything is at path.
-func exists(path string) bool {
-	_, err := os.Lstat(path)
+// rootExists reports whether anything is at name inside root, following nothing.
+func rootExists(root *os.Root, name string) bool {
+	_, err := root.Lstat(name)
 	return err == nil
+}
+
+// isDir reports whether path is a directory, without an error: callers are
+// asking whether there is a config there at all.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

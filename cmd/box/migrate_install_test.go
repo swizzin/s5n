@@ -1,14 +1,12 @@
 package main
 
-// migrate_install_test.go proves the answers a host with no box is installed
-// from: the plan holds the apps, the data root and the owner, and the four a
-// plan cannot know are refused by name, together, when they were not given.
-// Nothing here touches a host: installAnswers is the whole decision.
+// migrate_install_test.go proves the four answers a fresh install needs.
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -132,9 +130,6 @@ func TestInstallAnswersRefuseALoginThatCannotBeASeedbox(t *testing.T) {
 	}
 }
 
-// With --box-namespace given the login names nothing but the account, so any
-// login Authelia accepts goes through: the namespace rule is the derived
-// namespace's, not the account's.
 func TestInstallAnswersTakeAnyLoginWithAnExplicitNamespace(t *testing.T) {
 	o, inst := installFlagSet(t)
 	*inst.domain = "box.example.com"
@@ -161,9 +156,6 @@ func TestInstallAnswersNeedADataRoot(t *testing.T) {
 	}
 }
 
-// TestInstallAnswersLeaveTheOwnerToHostFoundations: a plan with no recorded
-// owner names no uid, so init settles it the way host foundations does rather
-// than being told 0.
 func TestInstallAnswersLeaveTheOwnerToHostFoundations(t *testing.T) {
 	o, inst := installFlagSet(t)
 	*inst.domain = "box.example.com"
@@ -183,11 +175,6 @@ func TestInstallAnswersLeaveTheOwnerToHostFoundations(t *testing.T) {
 	}
 }
 
-// TestMigrationInitTellsInitTheAppsAreComing: init runs here with every app
-// off, because the migration switches on what it moved, so the flags it is
-// given say so -- otherwise a migrating install tells the operator that
-// nothing runs yet, one step before it switches everything on. Everything else
-// is init's own: the plan's answers, and the release this run already loaded.
 func TestMigrationInitTellsInitTheAppsAreComing(t *testing.T) {
 	o, inst := installFlagSet(t)
 	*inst.domain = "box.example.com"
@@ -205,39 +192,32 @@ func TestMigrationInitTellsInitTheAppsAreComing(t *testing.T) {
 		t.Fatalf("migrationInit: %v", err)
 	}
 	if !flags.adopting {
-		t.Error("the migrating init was not told the apps are coming, so it would say nothing runs yet")
+		t.Error("the migrating configure was not told the apps are coming, so it would say nothing runs yet")
 	}
 	if *flags.apps != "none" {
 		t.Errorf("apps = %q, want none: the migration switches on what it moved", *flags.apps)
 	}
 	if *flags.domain != "box.example.com" || *flags.configPath != "/srv/config" {
-		t.Errorf("the plan's answers did not reach init: domain %q, config %q", *flags.domain, *flags.configPath)
+		t.Errorf("the plan's answers did not reach configure: domain %q, config %q", *flags.domain, *flags.configPath)
 	}
 	if flags.charts != charts {
-		t.Error("the migrating init would pull its own chart, and this run already loaded one")
+		t.Error("the migrating configure would pull its own chart, and this run already loaded one")
 	}
-	// A bare init is not adopting into anything: `box init` with every app off
+	// A bare init is not adopting into anything: `box configure` with every app off
 	// keeps its line.
 	var bare initFlags
 	if bare.adopting {
-		t.Error("a bare init would say nothing about an empty box")
+		t.Error("a bare configure would say nothing about an empty box")
 	}
 	// An answer init's own flags cannot read is still the installer's refusal,
 	// and it names what it was trying to do.
 	if _, err := migrationInit(inst, charts, []string{"--no-such-flag"}, nil, 0); err == nil {
-		t.Fatal("an answer init has no flag for was accepted")
-	} else if !strings.Contains(err.Error(), "init's flags") {
-		t.Errorf("the refusal = %v, want it to say the plan does not read as init's flags", err)
+		t.Fatal("an answer configure has no flag for was accepted")
+	} else if !strings.Contains(err.Error(), "configure's flags") {
+		t.Errorf("the refusal = %v, want it to say the plan does not read as configure's flags", err)
 	}
 }
 
-// TestInstallAnswersTakeThePlansOwnerOrNone: the uid:gid the source's files
-// belonged to is the plan's (`source.owner`, which discovery writes when every
-// planned app agrees), and init is handed it as its own flags so the data root
-// and the copied configs keep the owner they had. A plan with no owner names
-// neither flag: init then settles the ids the way it does on any host -- the
-// flag, the data path's owner, $SUDO_UID, the invoking user -- rather than
-// being handed a zero the grant would keep.
 func TestInstallAnswersTakeThePlansOwnerOrNone(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -275,11 +255,25 @@ func TestInstallAnswersTakeThePlansOwnerOrNone(t *testing.T) {
 	}
 }
 
-// TestInstallAnswersAskOnlyWhatTheRunLacks: on a terminal without --yes the
-// four answers a plan cannot hold are init's own questions, so the ones this
-// run has are handed over and the ones it does not are simply left off. The
-// old refusal named all four on a terminal, which is the run a person on a
-// console actually makes.
+// A plan's root id is refused before bootstrap naming the plan: migrate install
+// has no --puid/--pgid, so init's refusal would name flags nobody can pass.
+func TestInstallAnswersRefuseARootOwner(t *testing.T) {
+	for _, owner := range []plan.Owner{{UID: 1000, GID: 0}, {UID: 0, GID: 1000}} {
+		o, inst := installFlagSet(t)
+		*inst.domain = "box.example.com"
+		*inst.login = "someone"
+		*inst.password = "/run/password"
+		*inst.configPath = "/srv/config"
+		p := planWithData()
+		p.Source.Owner = &owner
+		_, err := installAnswers(o, inst, p, false)
+		want := fmt.Sprintf("the plan's source.owner is %d:%d, and the apps do not run as root", owner.UID, owner.GID)
+		if err == nil || err.Error() != want {
+			t.Errorf("owner %d:%d: refusal = %v, want %q", owner.UID, owner.GID, err, want)
+		}
+	}
+}
+
 func TestInstallAnswersAskOnlyWhatTheRunLacks(t *testing.T) {
 	o, inst := installFlagSet(t)
 	*inst.login = "someone"
@@ -287,7 +281,7 @@ func TestInstallAnswersAskOnlyWhatTheRunLacks(t *testing.T) {
 	*inst.configPath = "/srv/config"
 	got, err := installAnswers(o, inst, planWithData(), true)
 	if err != nil {
-		t.Fatalf("a guided run with two answers left for init was refused: %v", err)
+		t.Fatalf("a guided run with two answers left for configure was refused: %v", err)
 	}
 	joined := strings.Join(got, " ")
 	for _, want := range []string{"--login someone", "--password-file /run/password", "--config-path /srv/config"} {
@@ -296,12 +290,10 @@ func TestInstallAnswersAskOnlyWhatTheRunLacks(t *testing.T) {
 		}
 	}
 	if strings.Contains(joined, "--domain") {
-		t.Errorf("the answers carry a --domain this run was not given, so init would not ask for it: %v", got)
+		t.Errorf("the answers carry a --domain this run was not given, so configure would not ask for it: %v", got)
 	}
 }
 
-// TestInstallAnswersRefuseAnEmptyGuidedRun: guided asks for what is missing and
-// still refuses the one thing no question can supply -- the plan's data root.
 func TestInstallAnswersRefuseAPlanWithNoDataRootEvenGuided(t *testing.T) {
 	o, inst := installFlagSet(t)
 	p := planWithData()
@@ -312,10 +304,6 @@ func TestInstallAnswersRefuseAPlanWithNoDataRootEvenGuided(t *testing.T) {
 	}
 }
 
-// TestInstallTargetNamesTheBoxTheFlagsDecide: the question a host with no box
-// asks names the namespace the install will have -- the flag, or the one init
-// derives from the login. A guided run with neither has not chosen it yet, and
-// the question says "this box" rather than inventing a name.
 func TestInstallTargetNamesTheBoxTheFlagsDecide(t *testing.T) {
 	_, inst := installFlagSet(t)
 	if got := installTarget(inst); got != "seedbox" {
@@ -331,21 +319,13 @@ func TestInstallTargetNamesTheBoxTheFlagsDecide(t *testing.T) {
 	}
 	*inst.login = ""
 	if got := installTarget(inst); got != "" {
-		t.Errorf("with no login, the target is %q, and init has not chosen a namespace", got)
+		t.Errorf("with no login, the target is %q, and configure has not chosen a namespace", got)
 	}
 	if got := confirmTarget(installTarget(inst)); got != "this box" {
 		t.Errorf("the question with no namespace reads %q, want it to name the box it is about", got)
 	}
 }
 
-// TestTheInstallerSchedulesTheTimerLast: the install a migration makes ends the
-// way bootstrap's does -- init's flow over the plan's answers, and then the
-// update timer for the record, grant and values that run used, which is what
-// makes a migrated box update itself. A box whose install never finished is
-// never on a schedule: a failed adoption schedules nothing.
-//
-// Both halves are fakes, so this reads the order and the paths without a host,
-// a cluster or a systemd.
 func TestTheInstallerSchedulesTheTimerLast(t *testing.T) {
 	var order, got []string
 	fin := installFinish{
@@ -353,10 +333,10 @@ func TestTheInstallerSchedulesTheTimerLast(t *testing.T) {
 			order = append(order, "install")
 			return nil
 		},
-		schedule: func(_ context.Context, unitDir, record, grant, values string, _ say.Reporter) []say.Row {
+		schedule: func(_ context.Context, unitDir, record, grant, values string, _ say.Reporter) ([]say.Row, []say.Row) {
 			order = append(order, "timer")
 			got = []string{unitDir, record, grant, values}
-			return nil
+			return nil, nil
 		},
 	}
 	o, inst := installFlagSet(t)
@@ -387,9 +367,9 @@ func TestTheInstallerSchedulesTheTimerLast(t *testing.T) {
 			order = append(order, "install")
 			return stopped
 		},
-		schedule: func(context.Context, string, string, string, string, say.Reporter) []say.Row {
+		schedule: func(context.Context, string, string, string, string, say.Reporter) ([]say.Row, []say.Row) {
 			order = append(order, "timer")
-			return nil
+			return nil, nil
 		},
 	}
 	err := failed.run(context.Background(), inst, iflg, &say.Plain{W: &bytes.Buffer{}})
@@ -409,11 +389,6 @@ func planWithQbittorrent() *plan.Plan {
 	return p
 }
 
-// TestMigrationInitTellsInitWhatThePlanWillSwitchOn: init installs the box with
-// every app off, and the migration switches the plan's apps on afterwards. The
-// torrent port belongs to the box qBittorrent is coming to, so init has to know
-// the plan's apps as well as its own empty --apps, or a migrated box keeps the
-// chart's fixed port for good.
 func TestMigrationInitTellsInitWhatThePlanWillSwitchOn(t *testing.T) {
 	o, inst := installFlagSet(t)
 	*inst.domain = "box.example.com"
@@ -440,10 +415,6 @@ func TestMigrationInitTellsInitWhatThePlanWillSwitchOn(t *testing.T) {
 	}
 }
 
-// TestSourceTorrentPortReadsTheSnapshotsQbittorrent: the port comes from the
-// copy the snapshot carries, because a snapshot applied on another host has no
-// access to the source's own config directory. The plan's other apps hold no
-// qBittorrent config, so they say nothing rather than stopping the install.
 func TestSourceTorrentPortReadsTheSnapshotsQbittorrent(t *testing.T) {
 	dir := t.TempDir()
 	opened := &bundle.Opened{Dir: dir, Configs: map[string]string{}}

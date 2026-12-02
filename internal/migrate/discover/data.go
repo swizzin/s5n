@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -19,19 +18,12 @@ import (
 	"github.com/swizzin/s5n/internal/qbtconf"
 )
 
-// findData decides where the source kept the downloads and the library, which is
-// the one fact the whole path table is built from: box adopts the data where it
-// is, so the plan names the root and the two directories under it, and apply
-// renames those to box's names (plan.Data).
-//
-// The downloads are where qBittorrent saved, read from its own config: the
-// library is where the Arrs' root folders are, read from their databases. The
-// two have to be two directories directly under one parent, or a download and
-// the copy imported from it cannot share an inode -- which is the one thing this
-// migration exists to keep.
-//
-// The library's own directories are the categories box's release lays out, so
-// the same read maps each Arr's root folder onto the one its instance has.
+// findData decides where the source kept downloads and library, the one fact the
+// path table is built from. Downloads come from qBittorrent's save path, the
+// library from the Arrs' root folders, and both must be directories directly under
+// one root: otherwise a download and its import cannot share an inode, the one
+// thing this migration keeps. The library's directories map onto box's
+// categories.
 func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
 	qbit := d.byApp("qbittorrent")
 	if qbit == nil {
@@ -85,10 +77,8 @@ type placed struct {
 	host string
 }
 
-// rootFolderPaths is every library instance's root folders, as the app saw
-// them and as they are on this host. They are read once, here, because two
-// things need the same list: the directory the library lives in, and the
-// category each instance's library becomes.
+// rootFolderPaths is every library root folder as the app saw it and on this host;
+// both the library directory and the categories come from it.
 func (d *discovery) rootFolderPaths(ctx context.Context) ([]placed, error) {
 	var out []placed
 	for _, in := range d.instances {
@@ -112,9 +102,7 @@ func (d *discovery) rootFolderPaths(ctx context.Context) ([]placed, error) {
 	return out, nil
 }
 
-// mediaFolders is the plan's library mapping: one entry per instance, from the
-// directory the source's library keeps that instance's media in to the category
-// box's own release does.
+// mediaFolders maps each instance's library directory onto its box category.
 //
 // One root folder under the library per instance is the normal case. Two is a
 // decision rather than a guess: the first in name order is taken, marked as a
@@ -179,8 +167,6 @@ func (d *discovery) categoryOf(instance string) string {
 }
 
 // mediaName is the one directory under the data root the Arrs' root folders live
-// in. A root folder is a category inside it (/library/media/TV), so it is the
-// first segment below the root, and every root folder has to agree on it.
 func mediaName(root string, hosts []string) (string, error) {
 	var name string
 	var problems []string
@@ -209,13 +195,8 @@ func mediaName(root string, hosts []string) (string, error) {
 }
 
 // movedByHand is the one refusal a data layout box cannot adopt gets: the
-// operator moves one of the two directories so that both sit directly under one
-// parent, and runs discovery again.
-//
 // A rename keeps every hardlink, so it is the only way the data moves; a move
 // between filesystems copies, and the copy an Arr imports would stop sharing an
-// inode with the download it came from. That is why this is a stop rather than
-// something apply does with a copy (docs/box.md, "Data is adopted by renaming,
 // never by moving").
 func movedByHand(root, downloadsHost string, mediaHosts []string, problem string) error {
 	where := ""
@@ -242,7 +223,7 @@ func (d *discovery) byApp(app string) *instance {
 // qbtSavePath is the directory qBittorrent saved into, as qBittorrent saw it,
 // and whether it came from the mount rather than from the app's config.
 func (d *discovery) qbtSavePath(qbit *instance) (string, bool, error) {
-	data, ok, err := readConfigFile(d.opt.ConfigFS, qbit.configDir, "qBittorrent/qBittorrent.conf")
+	data, ok, err := appConfig{d: d, dir: qbit.configDir}.file("qBittorrent/qBittorrent.conf")
 	if err != nil {
 		return "", false, fmt.Errorf("read qBittorrent's config: %w", err)
 	}
@@ -252,8 +233,6 @@ func (d *discovery) qbtSavePath(qbit *instance) (string, bool, error) {
 			// Session/DefaultSavePath, escaped as QSettings writes it.
 			{"BitTorrent", `Session\DefaultSavePath`},
 			// The chart's init container seeds that section, and an install
-			// that was started by an older chart can still carry the spelling
-			// (internal/qbtconf/conf.go, Seal).
 			{preferencesSection, `Session\DefaultSavePath`},
 			// Pre-4.2, folded forward on first start.
 			{preferencesSection, `Downloads\SavePath`},
@@ -331,7 +310,6 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 }
 
 // placedHosts is every root folder's host directory, for a refusal that names
-// what it found.
 func placedHosts(placed []placed) []string {
 	out := make([]string, len(placed))
 	for i, p := range placed {
@@ -348,13 +326,17 @@ func placedHosts(placed []placed) []string {
 // would be a wrong answer rather than a stale one.
 func (d *discovery) readLibrary(ctx context.Context, in *instance) ([]string, string, error) {
 	dbName := in.app + ".db"
-	tmp, err := os.MkdirTemp(d.opt.TempDir, "discover-")
+	tmp, err := os.MkdirTemp(d.opt.TempDir, "discover-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
 	if err != nil {
 		return nil, "", fmt.Errorf("copy %s's database: %w", in.name, err)
 	}
-	defer os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
 	copyPath := filepath.Join(tmp, dbName)
-	if err := copyDatabase(d.opt.ConfigFS, in.configDir, dbName, copyPath); err != nil {
+	if err := copyDatabase(appConfig{d: d, dir: in.configDir}, dbName, copyPath); err != nil {
+		var out *linkOutside
+		if errors.As(err, &out) {
+			return nil, "", fmt.Errorf("%s's %s was not read: %s leads outside %s, and discovery reads the root folders from it", in.name, dbName, path.Join(in.configDir, out.file), in.configDir)
+		}
 		return nil, "", fmt.Errorf("%s keeps no %s under %s: discovery reads its root folders from it (%w)", in.name, dbName, in.configDir, err)
 	}
 	db, err := sqlitedb.OpenReadOnly(ctx, copyPath)
@@ -384,8 +366,6 @@ func (d *discovery) readLibrary(ctx context.Context, in *instance) ([]string, st
 }
 
 // queryRootFolders reads the one table discovery needs: the Arr's root folders,
-// absolute as the app saw them (RootFolder.cs:8 at v5.0.0.2907 for Sonarr,
-// Movie.cs's sibling at v7.0.0.10815 for Radarr).
 func queryRootFolders(ctx context.Context, db *sql.DB) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT "Path" FROM "RootFolders" ORDER BY "Path"`)
 	if err != nil {
@@ -408,14 +388,6 @@ func queryRootFolders(ctx context.Context, db *sql.DB) ([]string, error) {
 // queryDownloadCategory reads the category the Arr's own download client
 // downloads into: the one enabled qBittorrent client's category, because that
 // is the directory the app's torrents are in and a migrated box never moves
-// them.
-//
-// The category is a field of the client's settings, and which of the two a
-// client has is its own: a Sonarr client stores tvCategory, a Radarr one
-// movieCategory (Download/Clients/QBittorrent/QBittorrentSettings.cs at the
-// versions this package names). A client that names no category downloads into
-// the client's save path with no category at all, and that is no answer: the
-// caller then keeps box's own.
 func queryDownloadCategory(ctx context.Context, db *sql.DB, app string) (string, error) {
 	found, err := hasTable(ctx, db, "DownloadClients")
 	if err != nil || !found {
@@ -453,8 +425,6 @@ func queryDownloadCategory(ctx context.Context, db *sql.DB, app string) (string,
 }
 
 // settingsCategory is the category one client's settings name, read out of the
-// JSON blob the Arr stores it in. The key is camel-cased on disk whatever the
-// class calls it, so it is matched without case.
 func settingsCategory(settings, app string) string {
 	if strings.TrimSpace(settings) == "" {
 		return ""
@@ -466,6 +436,11 @@ func settingsCategory(settings, app string) string {
 	key := "tvCategory"
 	if app == "radarr" {
 		key = "movieCategory"
+	}
+	if app == "lidarr" {
+		// A Lidarr client has one category and it is the one its downloads are
+		// in (QBittorrentSettings.MusicCategory at v3.1.2.4902).
+		key = "musicCategory"
 	}
 	for k, v := range f {
 		if !strings.EqualFold(k, key) {
@@ -479,7 +454,6 @@ func settingsCategory(settings, app string) string {
 
 // hasTable reports whether a database has a table of that name. A schema is the
 // app's, not this package's: a synthetic one, and an app before it wrote its
-// first client, have none.
 func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
 	rows, err := db.QueryContext(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, name)
 	if err != nil {
@@ -490,26 +464,23 @@ func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
 }
 
 // copyDatabase copies a SQLite database and the two companion files a WAL-mode
-// database needs, through the read-only config filesystem. The WAL holds the
-// app's most recent writes -- the root folder it added yesterday is in it -- so
-// copying the database alone would read an older state than the app has.
-//
-// It streams rather than reads: an Arr's database is hundreds of megabytes and
-// discovery runs on the host that holds it.
-func copyDatabase(fsys fs.FS, dir, name, dest string) error {
+// database needs, through the handle on the app's config directory. The WAL holds
+// the copying the database alone would read an older state than the app has.
+func copyDatabase(conf appConfig, name, dest string) error {
+	tree, err := conf.d.opt.Config.Open(conf.dir)
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
 	found := false
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		rel := strings.TrimPrefix(path.Join(dir, name+suffix), "/")
-		src, err := fsys.Open(rel)
+		err := copyOne(tree, name+suffix, dest+suffix)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) && suffix != "" {
+				// A database with no journal beside it is one the app is not
+				// writing, and copying it alone is the whole of it.
 				continue
 			}
-			return err
-		}
-		err = copyFile(dest+suffix, src)
-		src.Close()
-		if err != nil {
 			return err
 		}
 		found = true
@@ -520,15 +491,19 @@ func copyDatabase(fsys fs.FS, dir, name, dest string) error {
 	return nil
 }
 
-// copyFile is a whole file into a new one, without holding it in memory.
-func copyFile(dst string, src fs.File) error {
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+// copyOne copies one file of the database into dest, and leaves nothing behind when
+// it could not be read.
+func copyOne(tree ConfigReader, name, dest string) error {
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:forbidigo // dest sits inside the 0700 directory this run made under a random name
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, src); err != nil {
-		out.Close()
-		return err
+	err = tree.ReadTo(name, out)
+	if cerr := out.Close(); err == nil {
+		err = cerr
 	}
-	return out.Close()
+	if err != nil {
+		os.Remove(dest) //nolint:forbidigo // the file this run just made, inside the same 0700 directory
+	}
+	return err
 }

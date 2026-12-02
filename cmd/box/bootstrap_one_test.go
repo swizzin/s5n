@@ -1,10 +1,6 @@
 package main
 
-// bootstrap_one_test.go proves the one question a guided fresh install asks: a
-// person is asked once, for the platform and the seedbox, and the layer is
-// installed only after that answer. The two halves are fakes -- the platform here,
-// init's flow in internal/setup's beforewrite_test.go -- so the order, the "no"
-// and a failure in either half are read without a cluster.
+// bootstrap_one_test.go proves a fresh install asks once, for platform and seedbox.
 
 import (
 	"bytes"
@@ -68,9 +64,6 @@ func (h *oneHarness) answers() setup.Answers {
 	return setup.Answers{Login: "alice", Apps: []string{"qbittorrent"}, Namespace: "s5n-alice"}
 }
 
-// TestOneQuestionInstallsThePlatformAfterTheAnswer: the question comes first, once,
-// and the layer is installed after it. That order is the whole flow: a person who
-// said no to the platform must not have one.
 func TestOneQuestionInstallsThePlatformAfterTheAnswer(t *testing.T) {
 	h := newOneHarness(true)
 	if err := h.flow().beforeWrite(context.Background(), h.answers()); err != nil {
@@ -96,8 +89,6 @@ func TestOneQuestionInstallsThePlatformAfterTheAnswer(t *testing.T) {
 	}
 }
 
-// TestOneQuestionLeavesTheHostAloneWhenTheAnswerIsNo: nothing of the platform is
-// written, and the run says so in the words a refused question uses.
 func TestOneQuestionLeavesTheHostAloneWhenTheAnswerIsNo(t *testing.T) {
 	h := newOneHarness(false)
 	err := h.flow().beforeWrite(context.Background(), h.answers())
@@ -112,8 +103,6 @@ func TestOneQuestionLeavesTheHostAloneWhenTheAnswerIsNo(t *testing.T) {
 	}
 }
 
-// TestOneQuestionInstallsNothingWhenTheQuestionCannotBeAsked: a terminal that went
-// away (Ctrl-D) is a cancellation, not an answer, and it installs nothing either.
 func TestOneQuestionInstallsNothingWhenTheQuestionCannotBeAsked(t *testing.T) {
 	h := newOneHarness(true)
 	h.ask.err = setup.ErrCancelled
@@ -126,10 +115,6 @@ func TestOneQuestionInstallsNothingWhenTheQuestionCannotBeAsked(t *testing.T) {
 	}
 }
 
-// TestOneQuestionStopsOnThePlatformItCouldNotInstall: the answer was yes and the
-// platform half failed. The failure is the run's, and the seedbox half never
-// starts -- a half-installed platform is what the next run finds and finishes,
-// which is why this refunds nothing.
 func TestOneQuestionStopsOnThePlatformItCouldNotInstall(t *testing.T) {
 	h := newOneHarness(true)
 	failed := errors.New("cert-manager's webhook refused the ClusterIssuer")
@@ -143,9 +128,48 @@ func TestOneQuestionStopsOnThePlatformItCouldNotInstall(t *testing.T) {
 	}
 }
 
-// TestGuidedFreshIsAFreshPlatformAndATerminal: --yes and a pipe ask nothing (they
-// are unattended, and their answers are the flags), and a box that has a platform
-// keeps asking per half. Only a person on a host with none is asked once.
+// The guard's question comes before the one that installs platform and seedbox:
+// the plan printed above carries it, and its answer is root's.
+func TestTheGuardQuestionComesBeforeTheOneQuestion(t *testing.T) {
+	h := newOneHarness(true)
+	var order []string
+	h.ask.onAnswer = func() { order = append(order, "one") }
+	q := h.flow()
+	q.guard = func(context.Context) error {
+		order = append(order, "guard")
+		return nil
+	}
+	q.platform = func(context.Context) error {
+		order = append(order, "platform")
+		return nil
+	}
+	if err := q.beforeWrite(context.Background(), h.answers()); err != nil {
+		t.Fatalf("the flow: %v\n%s", err, h.out.String())
+	}
+	if got, want := strings.Join(order, ","), "guard,one,platform"; got != want {
+		t.Errorf("the order was %s, want %s", got, want)
+	}
+}
+
+// A guard answer that cannot be kept stops the run before the question that
+// installs anything.
+func TestAGuardQuestionThatFailedStopsBeforeTheInstallQuestion(t *testing.T) {
+	h := newOneHarness(true)
+	failed := errors.New("keep the host guard's answer: permission denied")
+	q := h.flow()
+	q.guard = func(context.Context) error { return failed }
+	err := q.beforeWrite(context.Background(), h.answers())
+	if !errors.Is(err, failed) {
+		t.Fatalf("the guard's failure came back as %v", err)
+	}
+	if len(h.ask.asked) != 0 {
+		t.Errorf("the run asked %v after the guard's question failed", h.ask.asked)
+	}
+	if h.platform != 0 {
+		t.Error("the platform was installed after the guard's question failed")
+	}
+}
+
 func TestGuidedFreshIsAFreshPlatformAndATerminal(t *testing.T) {
 	fresh := []bootstrap.ComponentResult{
 		{Component: bootstrap.ComponentGatewayAPI, Action: "install"},

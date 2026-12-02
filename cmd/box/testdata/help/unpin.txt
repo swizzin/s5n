@@ -1,0 +1,33 @@
+Remove an app's pin from your values file, then apply. The app follows the
+release again.
+
+Usage:
+  box unpin <app> [flags]
+
+Arguments:
+  <app>
+        the app, by its catalog name, e.g. qbittorrent or sonarr-4k
+
+Options:
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # move qBittorrent back to the release's image
+  box unpin qbittorrent
+
+Docs: https://s5n.swizzin.ltd/guides/updates/#pin-an-app

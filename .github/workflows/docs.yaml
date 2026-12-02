@@ -1,0 +1,82 @@
+# The website, s5n.swizzin.ltd: site/ built with Starlight. A pull request that touches it
+# builds it, so a broken page fails before it lands; a push to main builds it and deploys it
+# to GitHub Pages, so the site always describes what has been released. develop never
+# deploys.
+#
+# The paths are the site's own and the files it reads from outside site/: the logo
+# (docs/brand, written by hack/brand), the chart's catalog.yaml and variants.yaml (each app
+# page's facts), and its values.yaml and Chart.yaml (the values reference, the apps' ports
+# and the helm page's --version). A release bumps Chart.yaml, so every chart
+# release redeploys the site.
+#
+# Actions are pinned by commit; the comment names the tag the commit belongs to.
+name: docs
+
+on:
+  pull_request:
+    paths:
+      - site/**
+      - docs/brand/**
+      - charts/s5n/catalog.yaml
+      - charts/s5n/variants.yaml
+      - charts/s5n/values.yaml
+      - charts/s5n/Chart.yaml
+      - .github/workflows/docs.yaml
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docs/brand/**
+      - charts/s5n/catalog.yaml
+      - charts/s5n/variants.yaml
+      - charts/s5n/values.yaml
+      - charts/s5n/Chart.yaml
+      - .github/workflows/docs.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  # A newer push to a pull request supersedes its build; a deploy from main is never cut
+  # off half way.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Build
+        working-directory: site
+        run: |
+          npm ci --no-fund --no-audit
+          npm run build
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

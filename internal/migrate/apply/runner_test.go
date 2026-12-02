@@ -1,9 +1,5 @@
 package apply
 
-// runner_test.go drives the Job runner against client-go's fake: the Job's spec,
-// the file protocol box and the pod pass each other, and the three ways a run
-// ends (success, a non-zero exit, a cancellation).
-
 import (
 	"context"
 	"fmt"
@@ -43,9 +39,6 @@ type runnerFixture struct {
 	onCreated func()
 }
 
-// newRunnerFixture builds a runner with a fake cluster whose "pod" answers the
-// file protocol the moment the Job is created: it writes stdout, stderr and the
-// exit status it was told to.
 func newRunnerFixture(t *testing.T, stdout, stderr string, code int) *runnerFixture {
 	t.Helper()
 	root := t.TempDir()
@@ -103,8 +96,6 @@ func newRunnerFixture(t *testing.T, stdout, stderr string, code int) *runnerFixt
 	return f
 }
 
-// extraGroups is the invoking user's groups other than its effective one: a
-// non-root process may only give a file away to a group it belongs to.
 func extraGroups() []int {
 	var out []int
 	groups, err := os.Getgroups()
@@ -223,12 +214,6 @@ func TestRunnerJobSpec(t *testing.T) {
 	}
 }
 
-// TestRunnerHandsTheExchangeToThePod is the one thing a Job cannot work around:
-// box and the pod are different users. On a host box is root and the Job runs as
-// the seedbox's uid, so an exchange directory box left owned by itself is one
-// the pod cannot write its result into, and an input file written 0600 for box
-// is one it cannot read at all. The modes and the owner are asserted as the pod
-// would find them, at the moment the Job is created.
 func TestRunnerHandsTheExchangeToThePod(t *testing.T) {
 	f := newRunnerFixture(t, "rows", "", 0)
 	var problems []string

@@ -107,6 +107,21 @@ func TestDocsOnly(t *testing.T) {
 		{"a rename inside docs", []change{
 			{status: 'R', old: "docs/one.md", path: "docs/two.md"},
 		}, false},
+		{"the website", []change{
+			{status: 'M', path: "site/astro.config.mjs"},
+			{status: 'A', path: "site/src/content/docs/index.mdx"},
+			{status: 'M', path: "site/package-lock.json"},
+		}, false},
+		{"the website's workflow", []change{
+			{status: 'M', path: "site/astro.config.mjs"},
+			{status: 'M', path: ".github/workflows/docs.yaml"},
+		}, true},
+		{"a rename out of the website", []change{
+			{status: 'R', old: "site/notes.txt", path: "hack/notes.txt"},
+		}, true},
+		{"a path that only starts like the website", []change{
+			{status: 'M', path: "sitecheck/main.go"},
+		}, true},
 		{"a copy out of docs", []change{
 			{status: 'C', old: "docs/box.md", path: "charts/notes.txt"},
 		}, true},
@@ -191,6 +206,66 @@ func TestE2EFromGit(t *testing.T) {
 	// A base this checkout does not have: nothing to diff, so nothing to skip.
 	if v, err := repo.e2e(strings.Repeat("a", 40), rewritten); err != nil || v.Run != true {
 		t.Fatalf("unknown base: %+v, %v; want the e2e to run", v, err)
+	}
+}
+
+// TestPRFromGit is a pull request's half: the base is the merge base of its two
+// shas, so code develop gained after the branch point is not the pull request's
+// to answer for.
+func TestPRFromGit(t *testing.T) {
+	dir, seed := newRepo(t)
+	r := repo{root: dir}
+
+	// The branch: one documentation commit off the seed.
+	gitIn(t, dir, "checkout", "-q", "-b", "feature")
+	writeFile(t, dir, "docs/guide.md", "two\n")
+	commitAll(t, dir, "docs: a second paragraph")
+	docs := headOf(t, dir)
+
+	// develop moves on with code while the pull request is open, so its tip is
+	// not an ancestor of the branch's head and a two-dot diff would be empty.
+	gitIn(t, dir, "checkout", "-q", "develop")
+	writeFile(t, dir, "code.go", "package main\n\n// more\n")
+	commitAll(t, dir, "code: a line")
+	develop := headOf(t, dir)
+
+	if v, err := r.pr(develop, docs); err != nil || v.Run != false {
+		t.Fatalf("documentation-only pull request: %+v, %v; want the e2e skipped", v, err)
+	}
+
+	// The same branch with one code commit: the merge base still is the seed,
+	// and the code path is the pull request's own.
+	gitIn(t, dir, "checkout", "-q", "feature")
+	writeFile(t, dir, "code.go", "package main\n\n// theirs\n")
+	commitAll(t, dir, "code: a line")
+	code := headOf(t, dir)
+	if v, err := r.pr(develop, code); err != nil || v.Run != true {
+		t.Fatalf("a code change: %+v, %v; want the e2e to run", v, err)
+	}
+
+	// Nothing between the branch point and the head: no evidence to skip on.
+	if v, err := r.pr(seed, seed); err != nil || v.Run != true {
+		t.Fatalf("empty diff: %+v, %v; want the e2e to run", v, err)
+	}
+
+	// Shas the event did not carry: an unset base is not a branch point.
+	if v, err := r.pr("", docs); err != nil || v.Run != true {
+		t.Fatalf("no base sha: %+v, %v; want the e2e to run", v, err)
+	}
+	if v, err := r.pr(develop, strings.Repeat("0", 40)); err != nil || v.Run != true {
+		t.Fatalf("all-zero head: %+v, %v; want the e2e to run", v, err)
+	}
+
+	// A base this checkout does not have: nothing to diff, so nothing to skip.
+	if v, err := r.pr(strings.Repeat("a", 40), docs); err != nil || v.Run != true {
+		t.Fatalf("unknown base: %+v, %v; want the e2e to run", v, err)
+	}
+
+	// Unrelated histories: no merge base to diff from.
+	gitIn(t, dir, "checkout", "-q", "--orphan", "stranger")
+	commitAll(t, dir, "an unrelated root")
+	if v, err := r.pr(develop, headOf(t, dir)); err != nil || v.Run != true {
+		t.Fatalf("no merge base: %+v, %v; want the e2e to run", v, err)
 	}
 }
 

@@ -128,7 +128,7 @@ the name still fits once a Usenet client shares it. The download directory is
 - box creates them: a static PersistentVolume (reclaim `Retain`, bound to exactly one
   claim, `type: Directory`) and its claim, from the host paths in the grant, before the
   release. Capacity is nominal and never enforced; the disk is the limit, and there is
-  no quota. `box init` creates the paths. The data outlives the release: the claims are
+  no quota. `box configure` creates the paths. The data outlives the release: the claims are
   not release objects, so `helm uninstall` cannot delete them.
 - `puid`/`pgid`: set once for the whole release. Per-app overrides are possible but need
   a value written out explicitly.
@@ -136,7 +136,7 @@ the name still fits once a Usenet client shares it. The download directory is
   any application it creates `downloads/<category>` and `media/<category>` for every
   instance, as the release's `puid`/`pgid`. An Arr refuses a root folder whose directory
   does not exist, and qBittorrent's category save paths are the other half of the same
-  contract, so both are made up front, under the one `/data` mount. `box init` creates the
+  contract, so both are made up front, under the one `/data` mount. `box configure` creates the
   volume roots and `config/<instance>`, and says the categories follow on the first run.
 A category may be one qBittorrent subcategory level (`4K/Movies`), so a seedbox
 migrating from another install keeps the names it already had; the Job creates the
@@ -174,8 +174,8 @@ recorded in the wiring ConfigMap, not by name and not by tag (see AGENTS.md inva
 - Arr API keys are injected by env (`SONARR__AUTH__APIKEY`, …), so nothing has to be
   scraped from `config.xml`.
 - The qBittorrent WebUI password is seeded as a PBKDF2 hash by an init container and
-  handed to no app: qBittorrent bypasses its login for private addresses, behind the
-  edge's login and the NetworkPolicy (docs/box.md, Logins). One category is created per
+  handed to no app: qBittorrent skips its login for the pod network less the host's own
+  address, behind the edge's login and the NetworkPolicy (docs/box.md, Logins). One category is created per
   Arr instance. Save path, temp path and category paths are set
   through the API and read back, because the image re-applies its own default at runtime.
 - qBittorrent performance settings (send-buffer watermarks, async I/O threads, disk
@@ -194,7 +194,7 @@ recorded in the wiring ConfigMap, not by name and not by tag (see AGENTS.md inva
 - Prowlarr: Arr applications registered, so indexers sync out; each registration is
   likewise proven with Prowlarr's test endpoint before it is written.
 - Seerr: connected to the Arrs and the media server.
-- Plex: claimed with the token prompted at install (it expires in 4 minutes, so `box init`
+- Plex: claimed with the token prompted at install (it expires in 4 minutes, so `box configure`
   asks for it last). Jellyfin is the alternative media server.
 - Tautulli: connected to Plex with the server token (`plex-token` in the release Secret,
   `secrets.plexToken`, the same token a claimed server hands out). The token is proven
@@ -297,7 +297,7 @@ box's start and upgrade still belong to `box update`; an `external` cluster's li
 is never touched. `box` owns the lifecycle of exactly what it installed.
 
 The rest of the bootstrap: the platform layer by mode, `/srv/s5n/{data,config}` owned by
-puid:pgid, then `box init`. Every step is safe to re-run.
+puid:pgid, then `box configure`. Every step is safe to re-run.
 
 ### Default hardening (the community box finally gets it)
 
@@ -310,7 +310,7 @@ puid:pgid, then `box init`. Every step is safe to re-run.
   `externalTrafficPolicy: Local`; hostPort is forbidden under `restricted`) are reachable
   from outside.
 - The Gateway is the only address a user ever has to remember. The torrent port is
-  plumbing: `box init` picks a free port at random from the NodePort range's lower band,
+  plumbing: `box configure` picks a free port at random from the NodePort range's lower band,
   which Kubernetes does not auto-assign from, records it in the grant, and the chart
   hands the same number to qBittorrent and the Service. Peers learn
   it from the tracker announce, so nobody types it. `box migrate` re-randomizes rather

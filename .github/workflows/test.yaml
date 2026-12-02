@@ -1,16 +1,17 @@
 # The test jobs: Go, lint, chart, the release rehearsal, and the two e2e suites (the
 # chart's own install, and box's), for one ref. ci.yaml calls this for every PR and
-# push, and again for develop after a release's back-merge. A push to develop whose
-# whole change is documentation runs the first four and skips the e2e. It is its own
-# file because GitHub resolves called workflows before evaluating any `if:`, so a
-# workflow that called itself would recurse to the depth limit.
+# push, and again for develop after a release's back-merge. A push to develop or a
+# pull request into develop whose whole change is documentation runs the first four
+# and skips the e2e. It is its own file because GitHub resolves called workflows
+# before evaluating any `if:`, so a workflow that called itself would recurse to the
+# depth limit.
 #
 # overlay-ref is how an image-bump pull request is tested by the tree it lands on:
-# ci.yaml checks out develop here and lays the pull request's own two files over it.
-# The file list is hack/release's (`release overlay`, the same releasedFiles `decide`
-# releases on), so a file added to that set is overlaid without a second list here.
-# Every job that reads the chart, its images or its pins runs the overlay; `changes`
-# does not, because it reads no file the overlay touches.
+# ci.yaml checks out develop here and merges the pull request's own two files into
+# it, as a back-merge would. The file list is hack/release's (`release overlay`, the
+# same releasedFiles `decide` releases on), so a file added to that set is merged
+# without a second list here. Every job that reads the chart, its images or its pins
+# runs the overlay; `changes` does not, because it reads no file the overlay touches.
 #
 # Actions are pinned by commit; the comment names the tag the commit belongs to.
 name: test
@@ -88,9 +89,14 @@ jobs:
           path: ~/.cache/go-build
           key: go-test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-test-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
-      - name: lay the pull request's release files over this ref
+      - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # A requirement nobody chose: `-diff` prints what tidy would change and
+      # exits non-zero, writing nothing. Renovate edits go.mod without the
+      # imports a new module path needs, so this is where such a pull request fails.
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
@@ -127,7 +133,7 @@ jobs:
           path: ~/.cache/go-build
           key: go-lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-lint-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
-      - name: lay the pull request's release files over this ref
+      - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -167,7 +173,7 @@ jobs:
           echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
           mkdir -p "$HOME/.local/bin" && tar -xzf kubeconform.tgz -C "$HOME/.local/bin" kubeconform && rm kubeconform.tgz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: lay the pull request's release files over this ref
+      - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - run: hack/validate-chart.sh "${{ matrix.kubernetes }}"
@@ -205,30 +211,38 @@ jobs:
           echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
           mkdir -p "$HOME/.local/bin" && tar -xzf kubeconform.tgz -C "$HOME/.local/bin" kubeconform && rm kubeconform.tgz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: lay the pull request's release files over this ref
+      - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - run: hack/release-rehearsal.sh
 
   # ---- whether an e2e is worth a runner --------------------------------------
   #
-  # A push to develop that changed nothing but documentation skips both e2e
-  # jobs, because a documentation commit cannot change what they assert and on
-  # develop that is the common case. Every pull request and every push to main
-  # runs them, and so does the back-merge's call (it passes a ref, and it is a
-  # job inside main's run).
+  # A run whose whole change is documentation skips both e2e jobs, because such a
+  # change cannot alter what they assert and on develop that is the common case:
+  # a push to develop and a pull request into develop. Every other run has them:
+  # a push to main may be cutting a release, a pull request into main tests main's
+  # own tree, and the back-merge's call passes a ref and is a job inside main's
+  # run.
   #
-  # The diff is against develop's last green run, not github.event.before: a
+  # A push diffs against develop's last green run, not github.event.before: a
   # push to develop cancels the run before it, so the commit it replaced may
   # never have finished its e2e (or failed it), and a documentation commit on
   # top must not wave that code through. A green run either ran the e2e or was
   # itself documentation on top of one that did, so everything since it is what
   # this push has to answer for.
   #
+  # A pull request diffs from the merge base of its base and head shas to its
+  # head sha: the branch's own commits, without what develop gained after the
+  # branch point. Its base sha is develop's tip when the event fired, so a
+  # two-dot diff against it would be empty for a branch that has not merged
+  # develop back, and a diff to the merge commit GitHub checks out would carry
+  # develop's own commits.
+  #
   # The decision is hack/changes, which is tested, and not a `paths:` filter:
   # a force push, a branch's first push, a rename out of docs/ and an empty diff
   # all run the e2e, and a workflow cannot test its own `if:`. This job fetches
-  # the whole history because the base is an older commit a shallow checkout
+  # the whole history because both bases are older commits a shallow checkout
   # does not have; it compiles one small command and nothing else, so it costs
   # seconds.
   #
@@ -240,14 +254,14 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # develop's last green run, the base of the diff
+      actions: read # a push's base: develop's last green run
     outputs:
       e2e: ${{ steps.changes.outputs.e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 0 # github.event.before has to be an object here
+          fetch-depth: 0 # a push's base is an old commit; a pull request's merge base needs both shas
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -260,28 +274,43 @@ jobs:
           REF_INPUT: ${{ inputs.ref }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
-          # Only a push to develop may skip. A pull request has no base commit
-          # of its own, a push to main may be cutting a release, and the
-          # back-merge's test-develop call passes a ref and runs in main's run.
-          if [ "$REF_INPUT" != "" ] || [ "$EVENT_NAME" != push ] || [ "$REF" != refs/heads/develop ]; then
-            echo "not a push to develop: everything runs" >&2
+          mode=""
+          base=""
+          head=""
+          if [ -n "$REF_INPUT" ]; then
+            reason="a called run for another ref"
+          elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = develop ]; then
+            mode=pr
+            base=$PR_BASE
+            head=$PR_HEAD
+          elif [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/develop ]; then
+            mode=e2e
+            head=$HEAD
+            # The base: the newest push to develop whose whole ci run passed. A
+            # cancelled or failed run is not one, so its commits stay in the diff.
+            if ! base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?branch=develop&event=push&status=success&per_page=1" \
+                  --jq '.workflow_runs[0].head_sha // empty') || [ -z "$base" ]; then
+              echo "::warning::no green run on develop to diff against; running the e2e"
+              echo "e2e=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "base: ${base}, develop's last green run" >&2
+          else
+            reason="not a push to develop or a pull request into develop"
+          fi
+          if [ -z "$mode" ]; then
+            echo "${reason}: everything runs" >&2
             echo "e2e=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # The base: the newest push to develop whose whole ci run passed. A
-          # cancelled or failed run is not one, so its commits stay in the diff.
-          if ! base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?branch=develop&event=push&status=success&per_page=1" \
-                --jq '.workflow_runs[0].head_sha // empty') || [ -z "$base" ]; then
-            echo "::warning::no green run on develop to diff against; running the e2e"
-            echo "e2e=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "base: ${base}, develop's last green run" >&2
           # stdout is KEY=VALUE for $GITHUB_OUTPUT; the reason on stderr is this
           # log, and a command that fails to build or run must not decide.
-          if ! verdict=$(go run ./hack/changes e2e "$base" "$HEAD" 2>"${RUNNER_TEMP}/changes.err"); then
+          if ! verdict=$(go run ./hack/changes "$mode" "$base" "$head" 2>"${RUNNER_TEMP}/changes.err"); then
             sed 's/^/changes: /' "${RUNNER_TEMP}/changes.err" >&2
             echo "::warning::hack/changes could not decide; running the e2e"
             echo "e2e=true" >> "$GITHUB_OUTPUT"
@@ -325,7 +354,7 @@ jobs:
           echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kind"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: lay the pull request's release files over this ref
+      - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - run: hack/e2e-kind.sh
@@ -349,7 +378,7 @@ jobs:
   # maintainer runs locally.
   #
   # One job per scenario, because a scenario owns its own kind cluster, registry
-  # container and work directory (hack/e2e-box.sh): on one runner the seven are
+  # container and work directory (hack/e2e-box.sh): on one runner the eight are
   # a queue and the job costs their sum. fail-fast is off so one
   # scenario's failure does not hide the others: they disagree about what is
   # on the cluster before box runs, and a maintainer wants every verdict
@@ -357,7 +386,8 @@ jobs:
   #
   # Each timeout is twice the scenario's observed time rounded up, and covers
   # the checkout, the tool installs and the cluster it builds before asserting:
-  # fresh 10.3 min -> 25, preinstalled 11.1 -> 25, foreign-gateway 1.0 -> 15,
+  # fresh 10.3 min -> 25, jellyfin 3.2 -> 20 (six apps: the platform layer, the
+  # install and the Job), preinstalled 11.1 -> 25, foreign-gateway 1.0 -> 15,
   # update 5.3 -> 15 (three install-and-update rounds of the same stack --
   # bootstrap, then two releases -- one of them spent waiting for a crashloop
   # box has to see three exits of), migrate 5.0 -> 30 (three clusters: a source
@@ -368,10 +398,13 @@ jobs:
   # three times, by the source node, the release node and this host),
   # migrate-keep 13.0 -> 30 (the same source install,
   # then the whole platform layer and an install onto the cluster it runs on, and
-  # two rows of cutover refusals before that), upgrade 4.1 -> 15 (the platform
-  # layer and one install, then the steps a published box's update takes: the
-  # whole stack moving under it, after the charts are mirrored and the published
-  # binary downloaded).
+  # two rows of cutover refusals before that), migrate-apps 6.7 -> 30 (eleven apps
+  # in the source and in the release: the two clusters, a seed through each app's
+  # own API, the plan, and a bootstrap between them; the 6.7 is a warm-cache
+  # measurement and the runner pulls eleven images), upgrade 4.1 -> 15 (the
+  # platform layer and one install, then the steps a published box's update takes:
+  # the whole stack moving under it, after the charts are mirrored and the
+  # published binary downloaded).
   e2e-box:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -382,6 +415,8 @@ jobs:
         include:
           - scenario: fresh
             timeout: 25
+          - scenario: jellyfin
+            timeout: 20
           - scenario: preinstalled
             timeout: 25
           - scenario: foreign-gateway
@@ -393,6 +428,8 @@ jobs:
           - scenario: migrate
             timeout: 30
           - scenario: migrate-keep
+            timeout: 30
+          - scenario: migrate-apps
             timeout: 30
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
@@ -431,7 +468,7 @@ jobs:
           echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kubectl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: lay the pull request's release files over this ref
+      - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - run: hack/e2e-box.sh ${{ matrix.scenario }}

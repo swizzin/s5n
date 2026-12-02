@@ -1,8 +1,7 @@
 package archive
 
-// writer.go is the write half: the caller adds the files it has in memory and
-// the trees it wants carried, and Close writes the manifest last and makes the
-// file appear. Nothing is left at the path until then.
+// writer.go is the write half: the caller adds files and trees, Close writes the
+// manifest last, and nothing is at the path until then.
 
 import (
 	"archive/tar"
@@ -19,11 +18,18 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/linktree"
+	"github.com/swizzin/s5n/internal/safefs"
 )
+
+// beforeRead is a test's seam: it runs as one file of a tree is about to be read,
+// which is when the tree -- the seedbox's user writes it -- can change under the
+// walk that listed it.
+var beforeRead = func(file string) error { return nil }
 
 // Skipped is one link a tree carried that is not in the archive.
 type Skipped struct {
@@ -36,9 +42,9 @@ type Skipped struct {
 	Why string
 }
 
-// Writer writes one archive. A caller that abandons it leaves nothing at the
-// path it named: the bytes go to a temporary file beside it, as in
-// internal/atomicfile, and only Close renames it into place.
+// Writer writes one archive. A caller that abandons it leaves nothing at the path
+// it named: the bytes go to a temporary file beside it, as in internal/atomicfile,
+// and only Close renames it into place.
 type Writer struct {
 	path string
 	file *atomicfile.File
@@ -55,11 +61,10 @@ type Writer struct {
 }
 
 // Create starts an archive at path, which must not exist. The manifest's Format
-// defaults to Format and its Created to now; its Entries are the writer's, added
-// as the caller adds content.
+// defaults to Format and its Created to now; its Entries are added as content is.
 //
-// The file is 0600 from the first byte: it holds the source's API keys, the Plex
-// token and qBittorrent's password hash.
+// The file is 0600 from the first byte: it holds the source's API keys, the Plex token
+// and qBittorrent's password hash.
 func Create(path string, m Manifest) (*Writer, error) {
 	if len(m.Entries) != 0 {
 		return nil, fmt.Errorf("create %s: the manifest's entries are added as content is", path)
@@ -90,7 +95,6 @@ func Create(path string, m Manifest) (*Writer, error) {
 	}, nil
 }
 
-// joinProblems is a manifest's problems as one sentence.
 func joinProblems(problems []string) string {
 	out := problems[0]
 	for _, p := range problems[1:] {
@@ -111,29 +115,27 @@ func (w *Writer) AddFile(name string, data []byte, mode fs.FileMode) error {
 // AddTree adds dir's contents under prefix ("config/<instance>", "source").
 //
 // The tree is copied under internal/linktree's rule, the one apply's staging copy
-// uses: a link that stays inside the tree is carried, one that names the kernel's
-// own filesystems (an app's log at the pod's stdout) is left out and returned in
-// skipped, and one that leaves the tree stops the archive, because it would name
-// a path no receiving host has.
+// uses: an inside link is carried, one naming the kernel's own filesystems (an app's
+// log at the pod's stdout) is left out and returned in skipped, and one that leaves
+// the tree stops the archive, because it would name a path no receiving host has.
 //
-// Nothing of the tree's ownership is recorded: the extracted tree is box's, and
-// apply re-owns what it stages.
+// Ownership is not recorded: the extracted tree is box's, and apply re-owns what it
+// stages.
 func (w *Writer) AddTree(prefix, dir string) ([]Skipped, error) {
 	return w.AddTreeExcept(prefix, dir, "", nil)
 }
 
-// AddTreeExcept adds dir's contents under prefix, with two limits a full carry of
-// an app's config directory needs (internal/migrate/plex):
+// AddTreeExcept adds dir's contents under prefix, with the two limits a full carry of
+// an app's config directory needs (internal/migrate/plex): sub names one directory
+// inside dir whose contents travel, everything beside it left out, and skip names
+// directories to leave out with everything beneath them (the caches Plex rebuilds).
 //
-//   - sub names one directory inside dir whose contents travel, in slash form;
-//     the directories above it are added so the extracted tree has the path,
-//     and everything beside it is left out. Empty means all of dir.
-//   - skip names directories inside dir (relative to it in slash form) to leave
-//     out with everything beneath them: the caches Plex rebuilds.
+// A skip entry that is not a directory inside dir is a refusal, not a silent no-op: a
+// path spelled wrong would put a library back into a snapshot somebody left it out of.
 //
-// A skip entry that is not a directory inside dir is a refusal, not a silent
-// no-op: a path spelled wrong would put a library back into a snapshot somebody
-// decided to leave it out of.
+// The walk and every read below it go through the tree's os.Root: the directory is
+// the seedbox's, so an entry or a parent swapped for a symlink after the walk listed
+// it would otherwise be read out of, or copied from, wherever it now points.
 func (w *Writer) AddTreeExcept(prefix, dir, sub string, skip []string) ([]Skipped, error) {
 	if err := w.ready(prefix); err != nil {
 		return nil, err
@@ -144,10 +146,9 @@ func (w *Writer) AddTreeExcept(prefix, dir, sub string, skip []string) ([]Skippe
 	if sub != "" && !safeName(sub) {
 		return nil, fmt.Errorf("add %s: %q is not a directory inside it", dir, sub)
 	}
-	// A left-out directory is named relative to the subtree a snapshot carries,
-	// which is where the app's data is: Plex's caches are under its home. The
-	// set's keys are the walk's own, so a left-out path is matched where the
-	// walk meets it.
+	// A left-out directory is named relative to the subtree a snapshot carries, which is
+	// where the app's data is; the set's keys are the walk's own, so a left-out path is
+	// matched where the walk meets it.
 	skipped, err := skipSet(joinSub(dir, sub), sub, skip)
 	if err != nil {
 		return nil, err
@@ -159,12 +160,17 @@ func (w *Writer) AddTreeExcept(prefix, dir, sub string, skip []string) ([]Skippe
 	if !info.IsDir() {
 		return nil, fmt.Errorf("add %s: not a directory", dir)
 	}
+	tree, err := openThrough(dir)
+	if err != nil {
+		return nil, fmt.Errorf("add %s: %w", dir, err)
+	}
+	defer tree.Close()
 	if err := w.addDir(prefix, info); err != nil {
 		return nil, err
 	}
 	var left []Skipped
-	t := &treeWalk{w: w, prefix: prefix, dir: dir, sub: sub, skip: skipped, left: &left}
-	if err := filepath.WalkDir(dir, t.entry); err != nil {
+	t := &treeWalk{w: w, prefix: prefix, tree: tree, sub: sub, skip: skipped, left: &left}
+	if err := fs.WalkDir(tree.Root().FS(), ".", t.entry); err != nil {
 		w.fail(err)
 		return nil, err
 	}
@@ -176,7 +182,7 @@ func (w *Writer) AddTreeExcept(prefix, dir, sub string, skip []string) ([]Skippe
 type treeWalk struct {
 	w      *Writer
 	prefix string
-	dir    string
+	tree   *safefs.Tree
 	// sub is the one directory of the tree whose contents travel, and skip the
 	// directories inside it that do not.
 	sub  string
@@ -185,38 +191,33 @@ type treeWalk struct {
 }
 
 // entry is one entry the walk met. A directory beside the subtree a snapshot
-// carries is not entered, and neither is a left-out one: everything under them
-// is another program's or something Plex rebuilds.
-func (t *treeWalk) entry(p string, d fs.DirEntry, err error) error {
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(t.dir, p)
+// carries is not entered, and neither is a left-out one: everything under them is
+// another program's or something Plex rebuilds.
+func (t *treeWalk) entry(rel string, d fs.DirEntry, err error) error {
 	if err != nil {
 		return err
 	}
 	if rel == "." {
 		return nil
 	}
-	slash := filepath.ToSlash(rel)
-	if t.sub != "" && !within(slash, t.sub) {
+	if t.sub != "" && !within(rel, t.sub) {
 		return leave(d)
 	}
-	if t.skip[slash] {
+	if t.skip[rel] {
 		return leave(d)
 	}
-	name := path.Join(t.prefix, slash)
-	info, err := os.Lstat(p)
+	name := path.Join(t.prefix, rel)
+	info, err := d.Info()
 	if err != nil {
-		return err
+		return t.tree.Err(rel, err)
 	}
 	switch {
 	case d.IsDir():
 		return t.w.addDir(name, info)
 	case info.Mode().IsRegular():
-		return t.w.addFileFrom(name, p, info)
+		return t.w.addFileFrom(name, t.tree, rel, info)
 	case info.Mode()&fs.ModeSymlink != 0:
-		skip, err := t.w.addLink(name, p, t.dir, rel)
+		skip, err := t.w.addLink(name, t.tree, rel)
 		if err != nil {
 			return err
 		}
@@ -225,11 +226,9 @@ func (t *treeWalk) entry(p string, d fs.DirEntry, err error) error {
 		}
 		return nil
 	case info.Mode()&(fs.ModeSocket|fs.ModeNamedPipe) != 0:
-		// A running app keeps its own IPC in its config directory --
-		// qBittorrent's qBittorrent/ipc-socket is one -- and a socket is not
-		// something an archive can carry or a receiving host restore. The app
-		// makes it again when it starts, so it is left out with the reason, as
-		// a link at the pod's stdout is.
+		// A running app keeps its own IPC in its config directory (qBittorrent's
+		// qBittorrent/ipc-socket), which no archive can carry and no receiving
+		// host restore; the app makes it again when it starts.
 		*t.left = append(*t.left, Skipped{
 			Path:   name,
 			Target: "",
@@ -238,11 +237,9 @@ func (t *treeWalk) entry(p string, d fs.DirEntry, err error) error {
 		return nil
 	}
 	return fmt.Errorf("%s is a %s: an archive carries files, directories and links inside the tree, not devices",
-		p, modeName(info.Mode()))
+		t.tree.Path(rel), modeName(info.Mode()))
 }
 
-// leave is how a walk skips an entry: a directory with everything under it, or a
-// file that is not part of what travels.
 func leave(d fs.DirEntry) error {
 	if d.IsDir() {
 		return filepath.SkipDir
@@ -250,7 +247,6 @@ func leave(d fs.DirEntry) error {
 	return nil
 }
 
-// joinSub is the subtree a snapshot carries, as the path it is on disk.
 func joinSub(dir, sub string) string {
 	if sub == "" {
 		return dir
@@ -264,10 +260,9 @@ func within(rel, sub string) bool {
 	return rel == sub || strings.HasPrefix(rel, sub+"/") || strings.HasPrefix(sub, rel+"/")
 }
 
-// skipSet is the directories a tree is walked without: each one a path inside
-// dir (which is base inside the walked root), checked once before the walk so a
-// spelling that names nothing is a refusal. The keys are paths from the walked
-// root, which is what the walk compares.
+// skipSet is the directories a tree is walked without: each one a path inside dir,
+// checked once before the walk so a spelling that names nothing is a refusal. The
+// keys are paths from the walked root, which is what the walk compares.
 func skipSet(dir, base string, skip []string) (map[string]bool, error) {
 	if len(skip) == 0 {
 		return nil, nil
@@ -295,8 +290,8 @@ func skipSet(dir, base string, skip []string) (map[string]bool, error) {
 	return out, nil
 }
 
-// Carried is what AddFiles added: which of the named files went in, which were
-// not there, and which links it left out.
+// Carried is what AddFiles added: which of the named files went in, which were not
+// there, and which links it left out.
 type Carried struct {
 	// Added are the files it added, by the path they were named by, relative to
 	// the tree.
@@ -307,22 +302,16 @@ type Carried struct {
 	Skipped []Skipped
 }
 
-// AddFiles adds only the files named, and the directories above them under
-// prefix. It is AddTree's other half, for a tree an archive carries a part of:
-// Plex's Preferences.xml and its databases are the state a migration needs, and
-// its Metadata tree is tens of gigabytes of covers Plex rebuilds from the data
-// it is given.
+// AddFiles adds only the files named, and the directories above them under prefix. It
+// is AddTree's other half, for a tree an archive carries a part of: Plex's
+// Preferences.xml and databases are the state a migration needs, and its Metadata
+// tree is tens of gigabytes of covers Plex rebuilds.
 //
-// sub names the directory the files are in, relative to dir in slash form (empty
-// for dir itself); it and the directories above it are added, so the extracted
-// tree has the app's path. The rules are AddTree's: the same link rule, the same
-// modes, and the same sha256 per entry, so a carried subset is as verifiable as a
-// whole tree. The files are named relative to sub, in slash form.
+// sub names the directory the files are in, relative to dir in slash form. The rules
+// are AddTree's, so a carried subset is as verifiable as a whole tree.
 //
 // A named file that is not there is returned in Missing and is not an error: a
-// SQLite database's -wal and -shm exist only while a writer has the database
-// open. Which of the set an app cannot do without is the caller's rule, and this
-// is one pass with one answer.
+// SQLite database's -wal and -shm exist only while a writer has it open.
 func (w *Writer) AddFiles(prefix, dir, sub string, files []string) (Carried, error) {
 	var res Carried
 	if err := w.ready(prefix); err != nil {
@@ -341,26 +330,30 @@ func (w *Writer) AddFiles(prefix, dir, sub string, files []string) (Carried, err
 	if !info.IsDir() {
 		return res, fmt.Errorf("add %s: not a directory", dir)
 	}
+	tree, err := openThrough(dir)
+	if err != nil {
+		return res, fmt.Errorf("add %s: %w", dir, err)
+	}
+	defer tree.Close()
 	if err := w.addDir(prefix, info); err != nil {
 		return res, err
 	}
-	// The app's own directory, and the ones that lead to it: a file list is
-	// inside a tree, and the tree has to be in the archive for the extract to
+	// The app's own directory, and the ones that lead to it: the extract has to
 	// put the files where the app looks for them.
-	base, at := dir, prefix
+	base, at := "", prefix
 	if sub != "" {
 		parts := strings.Split(sub, "/")
 		for i := 1; i <= len(parts); i++ {
 			rel := strings.Join(parts[:i], "/")
-			info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+			info, err := tree.Root().Lstat(rel)
 			if err != nil {
-				return res, fmt.Errorf("add %s: %w", filepath.Join(dir, filepath.FromSlash(rel)), err)
+				return res, fmt.Errorf("add %s: %w", tree.Path(rel), tree.Err(rel, err))
 			}
 			if err := w.addDir(path.Join(prefix, rel), info); err != nil {
 				return res, err
 			}
 		}
-		base, at = filepath.Join(dir, filepath.FromSlash(sub)), path.Join(prefix, sub)
+		base, at = sub, path.Join(prefix, sub)
 	}
 	// made is every directory of the tree already in the archive: a set of files
 	// shares them, and an entry asked for twice is a refusal rather than two.
@@ -369,7 +362,7 @@ func (w *Writer) AddFiles(prefix, dir, sub string, files []string) (Carried, err
 		if !safeName(rel) {
 			return res, fmt.Errorf("%q is not a file inside %s: a carried file is a relative path with no .. in it", rel, dir)
 		}
-		skip, added, err := w.addCarried(at, base, rel, made)
+		skip, added, err := w.addCarried(at, tree, base, rel, made)
 		switch {
 		case err != nil:
 			return res, err
@@ -386,36 +379,36 @@ func (w *Writer) AddFiles(prefix, dir, sub string, files []string) (Carried, err
 
 // addCarried adds one named file and the directories above it. A nil skip with
 // added false is the tree not having it.
-func (w *Writer) addCarried(prefix, dir, rel string, made map[string]bool) (skip *Skipped, added bool, err error) {
-	if err := w.addCarryDirs(prefix, dir, rel, made); err != nil {
+func (w *Writer) addCarried(prefix string, tree *safefs.Tree, dir, rel string, made map[string]bool) (skip *Skipped, added bool, err error) {
+	if err := w.addCarryDirs(prefix, tree, dir, rel, made); err != nil {
 		if errors.Is(err, errAbsent) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	full := filepath.Join(dir, filepath.FromSlash(rel))
-	info, err := os.Lstat(full)
+	full := path.Join(dir, rel)
+	info, err := tree.Root().Lstat(full)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
 		}
-		return nil, false, fmt.Errorf("add %s: %w", full, err)
+		return nil, false, fmt.Errorf("add %s: %w", tree.Path(full), tree.Err(full, err))
 	}
 	name := path.Join(prefix, rel)
 	switch {
 	case info.Mode().IsRegular():
-		return nil, true, w.addFileFrom(name, full, info)
+		return nil, true, w.addFileFrom(name, tree, full, info)
 	case info.Mode()&fs.ModeSymlink != 0:
-		skip, err := w.addLink(name, full, dir, rel)
+		skip, err := w.addLink(name, tree, full)
 		if err != nil {
 			return nil, false, err
 		}
 		return skip, skip == nil, nil
 	}
 	if info.IsDir() {
-		return nil, false, fmt.Errorf("%s is a directory: a carried file is a file or a link inside the tree", full)
+		return nil, false, fmt.Errorf("%s is a directory: a carried file is a file or a link inside the tree", tree.Path(full))
 	}
-	return nil, false, fmt.Errorf("%s is a %s: a carried file is a file or a link inside the tree", full, modeName(info.Mode()))
+	return nil, false, fmt.Errorf("%s is a %s: a carried file is a file or a link inside the tree", tree.Path(full), modeName(info.Mode()))
 }
 
 // errAbsent is a directory above a carried file not being there, which makes the
@@ -424,23 +417,23 @@ var errAbsent = errors.New("not in the tree")
 
 // addCarryDirs adds the directories above one carried file, once each, so the
 // subset's shape is in the archive before the file that names it.
-func (w *Writer) addCarryDirs(prefix, dir, rel string, made map[string]bool) error {
+func (w *Writer) addCarryDirs(prefix string, tree *safefs.Tree, dir, rel string, made map[string]bool) error {
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts); i++ {
 		parent := strings.Join(parts[:i], "/")
 		if made[parent] {
 			continue
 		}
-		full := filepath.Join(dir, filepath.FromSlash(parent))
-		info, err := os.Lstat(full)
+		full := path.Join(dir, parent)
+		info, err := tree.Root().Lstat(full)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return errAbsent
 			}
-			return fmt.Errorf("add %s: %w", full, err)
+			return fmt.Errorf("add %s: %w", tree.Path(full), tree.Err(full, err))
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("add %s: %s is not a directory, so nothing can be carried under it", full, parent)
+			return fmt.Errorf("add %s: %s is not a directory, so nothing can be carried under it", tree.Path(full), parent)
 		}
 		if err := w.addDir(path.Join(prefix, parent), info); err != nil {
 			return err
@@ -451,7 +444,7 @@ func (w *Writer) addCarryDirs(prefix, dir, rel string, made map[string]bool) err
 }
 
 // Close writes the manifest as the archive's last entry and makes the file
-// appear. It is the only thing that commits, so a run that stops before it leaves
+// appear: it is the only thing that commits, so a run that stops before it leaves
 // no archive to mistake for one.
 func (w *Writer) Close() error {
 	switch {
@@ -488,8 +481,8 @@ func (w *Writer) Close() error {
 		w.fail(err)
 		return fmt.Errorf("write %s: %w", ManifestName, err)
 	}
-	// The tar's own end marker, then gzip's trailer, then the rename: each
-	// layer has to finish before the one under it.
+	// The tar's own end marker, then gzip's trailer, then the rename: each layer
+	// has to finish before the one under it.
 	if err := w.tw.Close(); err != nil {
 		w.fail(err)
 		return fmt.Errorf("write %s: %w", w.path, err)
@@ -511,8 +504,8 @@ func (w *Writer) Discard() {
 	w.fail(errors.New("discarded"))
 }
 
-// ready refuses an add after Close, after a failure, or a name that is not a
-// path inside the archive.
+// ready refuses an add after Close, after a failure, or a name that is not a path
+// inside the archive.
 func (w *Writer) ready(name string) error {
 	switch {
 	case w.err != nil:
@@ -543,8 +536,8 @@ func (w *Writer) fail(err error) {
 	}
 }
 
-// claim records one entry and refuses a name that collides with what is already
-// in the archive: the same path twice, a file where a directory has to be, or a
+// claim records one entry and refuses a name that collides with what is already in
+// the archive: the same path twice, a file where a directory has to be, or a
 // directory where a file already is.
 func (w *Writer) claim(name string, dir bool) error {
 	if w.seen[name] {
@@ -568,7 +561,6 @@ func (w *Writer) claim(name string, dir bool) error {
 	return nil
 }
 
-// addDir records one directory.
 func (w *Writer) addDir(name string, info fs.FileInfo) error {
 	if err := w.claim(name, true); err != nil {
 		return err
@@ -590,44 +582,74 @@ func (w *Writer) addDir(name string, info fs.FileInfo) error {
 // smallFile is the size up to which a file is read whole before it is entered.
 const smallFile = 8 << 20
 
-// addFileFrom records one regular file.
+// addFileFrom records one regular file of the tree.
 //
-// A small one is read whole and entered as what was read. A rehearsal reads a
-// source that is still running, and a running app rewrites its small files (a
-// cookie jar, a settings file) whenever it likes, so the size the walk saw is
-// not always the size the read finds; the entry is the bytes that were read, and
-// the archive and its manifest agree.
+// A small one is read whole and entered as what was read: a rehearsal reads a
+// running source, and a running app rewrites its cookie jar whenever it likes, while
+// the entry has to agree with the manifest.
 //
-// A large one is streamed -- an app's config tree can hold a database of
-// gigabytes -- and one that changed under the copy is a refusal rather than a
-// torn entry.
-func (w *Writer) addFileFrom(name, file string, info fs.FileInfo) error {
-	if info.Size() <= smallFile {
-		raw, err := readSmall(file)
-		if err != nil {
-			return err
-		}
-		if raw != nil {
-			return w.write(name, bytes.NewReader(raw), int64(len(raw)), info.Mode().Perm(), info.ModTime())
-		}
-		// It grew past the small size since its stat: streamed like any
-		// large file, under the same refusal.
+// A large one is streamed (a database of gigabytes) and one that changed under the
+// copy is a refusal rather than a torn entry.
+func (w *Writer) addFileFrom(name string, tree *safefs.Tree, rel string, info fs.FileInfo) error {
+	if err := beforeRead(tree.Path(rel)); err != nil {
+		return err
 	}
-	f, err := os.Open(file)
+	f, err := openSource(tree, rel, info)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if info.Size() <= smallFile {
+		raw, err := io.ReadAll(io.LimitReader(f, smallFile+1))
+		if err != nil {
+			return fmt.Errorf("add %s: %w", tree.Path(rel), err)
+		}
+		if int64(len(raw)) <= smallFile {
+			return w.write(name, bytes.NewReader(raw), int64(len(raw)), info.Mode().Perm(), info.ModTime())
+		}
+		// It grew past the small size since its stat: streamed like any
+		// large file, under the same refusal.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("add %s: %w", tree.Path(rel), err)
+		}
+	}
 	return w.write(name, f, info.Size(), info.Mode().Perm(), info.ModTime())
 }
 
-// addLink records one symlink, or says it is left out.
-func (w *Writer) addLink(name, file, root, rel string) (*Skipped, error) {
-	target, err := os.Readlink(file)
+// openThrough opens the tree an AddTree walks, through the directory that holds it:
+// someone else's config directory is a tree box only reads, and a tree whose name is
+// a link out of that directory is refused rather than read.
+func openThrough(dir string) (*safefs.Tree, error) { return safefs.OpenAt(dir) }
+
+// openSource opens one file of a tree: the descriptor has to be the regular file the
+// walk listed, or a link, a fifo or another file swapped in since would be read into
+// the archive in its place -- /etc/shadow, as root, out of a tree the seedbox's user
+// writes. O_NOFOLLOW refuses a link at the name and O_NONBLOCK keeps a fifo from
+// holding the open.
+func openSource(tree *safefs.Tree, rel string, info fs.FileInfo) (*os.File, error) {
+	f, err := tree.Root().OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return nil, tree.Err(rel, err)
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		f.Close()
 		return nil, err
 	}
-	res, err := linktree.Resolve(root, rel, target)
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, fmt.Errorf("%s changed while it was being added: box carries the file it checked, so run the command again", tree.Path(rel))
+	}
+	return f, nil
+}
+
+// addLink records one symlink, or says it is left out.
+func (w *Writer) addLink(name string, tree *safefs.Tree, rel string) (*Skipped, error) {
+	target, err := tree.Root().Readlink(rel)
+	if err != nil {
+		return nil, tree.Err(rel, err)
+	}
+	res, err := linktree.Resolve(tree.Dir(), filepath.FromSlash(rel), target)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -657,8 +679,8 @@ func (w *Writer) addLink(name, file, root, rel string) (*Skipped, error) {
 	return nil, nil
 }
 
-// write streams one regular entry, hashing as it goes so the manifest's sum is
-// the bytes that went into the archive.
+// write streams one regular entry, hashing as it goes so the manifest's sum is the
+// bytes that went into the archive.
 func (w *Writer) write(name string, r io.Reader, size int64, mode fs.FileMode, mtime time.Time) error {
 	if err := w.claim(name, false); err != nil {
 		return err
@@ -686,31 +708,11 @@ func (w *Writer) write(name string, r io.Reader, size int64, mode fs.FileMode, m
 	return nil
 }
 
-// readSmall reads a file that was small when it was stat'ed, and returns nil
-// when it is no longer small: the caller streams that one instead.
-func readSmall(file string) ([]byte, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, smallFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > smallFile {
-		return nil, nil
-	}
-	return raw, nil
-}
-
-// digest is the manifest's sum of a handful of bytes.
 func digest(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
-// modeName names a file's type the way a refusal reads it.
 func modeName(m fs.FileMode) string {
 	switch {
 	case m&fs.ModeDevice != 0 && m&fs.ModeCharDevice != 0:

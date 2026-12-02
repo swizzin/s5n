@@ -1,0 +1,35 @@
+---
+title: Bazarr
+description: Subtitles for the TV and films the Arrs already have.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="bazarr" />
+
+Bazarr reads exactly one Sonarr and one Radarr, so a box with a 4K pair runs `bazarr-4k`
+beside `bazarr`, reading `sonarr-4k` and `radarr-4k`.
+
+## What box sets up
+
+- **Sonarr and Radarr,** each instance's pair, with their API keys. A side this box has no
+  Arr for is switched off rather than left pointing at nothing.
+- **Jellyfin,** when the box runs it: the server's in-release address, the API key box
+  already keeps for its own account, and the libraries that hold this instance's pair. A
+  subtitle download refreshes the episode or film there.
+- **Plex,** when the box runs it: the server address and the release Secret's server
+  token, with the sections that hold this instance's pair, so a download refreshes them.
+  A Plex nobody has claimed yet is reported `pending`, not wired with a token it refuses.
+- **Its URL base,** set on every start, and its own login left off: box's login is in
+  front of it.
+
+## What's yours
+
+- Subtitle providers and languages.
+- Anything else in the media-server sections: Bazarr's refresh method, extra libraries,
+  and its own Plex sign-in settings.
+
+## A 4K instance
+
+Switch the `4k` entry on under `apps.bazarr.instances` in the grant, as for
+[Sonarr](/apps/sonarr/#a-4k-instance), then run `box apply`.

@@ -25,6 +25,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 // The synthetic source's API key. It is in the fixture so a test can prove the
@@ -51,8 +52,6 @@ const sonarrConfigXML = `<?xml version="1.0" encoding="utf-8"?>
 </Config>
 `
 
-// qbitConf is a qBittorrent 5 settings file: the two save paths it acts on, one
-// path in a cosmetic list, and its WebUI section.
 const qbitConf = `[BitTorrent]
 Session\DefaultSavePath="/downloads"
 Session\TempPath="/downloads/temp"
@@ -136,8 +135,6 @@ func (f *fixture) writeSonarr() {
 	)
 }
 
-// writeQbittorrent builds the client's config directory: its settings file and
-// one SQLite resume row, the store qBittorrent 5 writes.
 func (f *fixture) writeQbittorrent() {
 	dir := filepath.Join(f.configs, "qbittorrent")
 	writeFile(f.t, filepath.Join(dir, "qBittorrent", "qBittorrent.conf"), qbitConf, 0o600)
@@ -183,8 +180,6 @@ hosts:
 `, f.dataRoot, sonarrConfig, qbitConfig)
 }
 
-// plan parses the fixture's plan and returns it with the bytes it was read
-// from, which is what the plan id is computed over.
 func (f *fixture) plan() (*plan.Plan, []byte) {
 	f.t.Helper()
 	p, err := plan.Parse([]byte(f.doc))
@@ -240,7 +235,7 @@ type fakeValues struct {
 	failed bool
 }
 
-func (f *fakeValues) Enable(instance, downloadCategory string) error {
+func (f *fakeValues) Enable(instance string, _ plan.App) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil {
@@ -302,11 +297,29 @@ func (f *fakeOwned) Write(_ context.Context, data []byte) error {
 // state is the record the run left, read back through the real loader.
 func (f *fixture) state(id string) *State {
 	f.t.Helper()
-	st, err := loadState(stateDir(f.configRoot, id))
+	st, err := loadState(anchorFor(f.t, f.configRoot), stateName(id))
 	if err != nil {
 		f.t.Fatalf("read the state: %v", err)
 	}
 	return st
+}
+
+// anchorFor opens dir as the root a test names things inside, which is how a run
+// holds the config root it works in.
+func anchorFor(t *testing.T, dir string) *safefs.Anchor {
+	t.Helper()
+	anchor, err := safefs.OpenOwned(dir, os.Geteuid())
+	if err != nil {
+		t.Fatalf("open %s: %v", dir, err)
+	}
+	t.Cleanup(func() { anchor.Close() })
+	return anchor
+}
+
+// exists reports whether anything is at path: a test asking the host, not a run.
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // readFile reads one file of the fixture, failing the test when it is absent.

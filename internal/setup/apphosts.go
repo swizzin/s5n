@@ -6,56 +6,58 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/catalog"
+	"github.com/swizzin/s5n/internal/seedbox"
 )
 
-// Host is one certificate host init decided: the box's own domain, and one per
-// enabled app whose catalog entry says it is served at a name of its own
-// (`exposure: host`).
-//
-// App is empty for the box's domain. Why is the sentence init prints for the
-// name ("resolves to 203.0.113.7: using Let's Encrypt"), and NoDNS says the
-// name did not answer and the self-signed issuer was chosen because of it: it
-// is what the final card repeats, because a record that does not exist yet is
-// a fix the operator can make and re-run, not a failure.
+// Host is one certificate host init decided: the box's domain, and one per enabled
+// app served at a name of its own (`exposure: host`). App is empty for the domain;
+// Why is the sentence init prints; NoDNS says the name did not answer and the
+// self-signed issuer was chosen, which the final card repeats as a fix to make and
+// re-run rather than a failure.
 type Host struct {
 	Host   string
 	App    string
 	Issuer string
 	Why    string
 	NoDNS  bool
-	// Record is the fix a NoDNS host names: the DNS record to add, in both
-	// forms for an app host. The final card repeats it.
+	// Record is the DNS record to add, in both forms for an app host.
 	Record string
-	// Detail is the resolver's own answer, for the run log: the screen says
-	// "does not resolve", which is one fact for every name that has no record.
+	// Detail is the resolver's own answer, for the run log: the screen says "does not
+	// resolve", one fact for every name with no record.
 	Detail string
 }
 
-// appHostsFor resolves every name an enabled app is served at (in catalog order) and checks
-// it answers where the box's domain does. The check is the one thing that stops
-// a run for a name: a certificate for a name that does not point at the box can
-// never issue, so the run ends naming the record to add instead of leaving a
-// box that is half served.
+// appHostsFor resolves every name an enabled workload is served at and checks it answers
+// where the domain does: a certificate for a name not pointing at the box can never
+// issue, so the run ends naming the record rather than leaving a box half served.
 //
-// It is one function rather than init's method because apply runs the same
-// decision for a host that has no listener yet (TLSHosts.Ensure): the two
-// commands must not disagree about which name is servable, and command is only
-// the one box command the stop tells the operator to run again.
+// A name is the instance's, not its app's (`s5n.appHost`), and the instance's `host`
+// override wins: a second instance of an app that lives at a host of its own is reached at
+// <instance>.<domain>, or at the name its values chose.
 //
-// The two empty answers are a match on purpose. A test box with a made-up name
-// resolves nothing, and so does every name under it; that is not a mismatch,
-// it is a box that will get self-signed certificates until its records exist
-// (docs/box.md, "Which issuer a host gets"). A real mismatch is one name
-// answering and the other not, or two names answering with different
-// addresses.
-func appHostsFor(ctx context.Context, resolver Resolver, cat *catalog.Catalog, domain string, dom hostAnswer, forced, command string, apps []string) ([]Host, error) {
-	var out []Host
-	for _, app := range apps {
-		entry, ok := cat.App(app)
-		if !ok || entry.Exposure != catalog.ExposureHost {
-			continue
+// A plain function because apply makes the same decision (TLSHosts.Ensure). Two empty
+// answers are a match on purpose: a made-up name resolves nothing under it, so a test box
+// goes self-signed until its records exist. A real mismatch is one answering and the
+// other not.
+func appHostsFor(ctx context.Context, resolver Resolver, cat *catalog.Catalog, domain string, dom hostAnswer, forced, command string, instances []seedbox.Instance) ([]Host, error) {
+	hosted := make([]seedbox.Instance, 0, len(instances))
+	for _, inst := range instances {
+		entry, ok := cat.App(inst.App)
+		if ok && entry.Exposure == catalog.ExposureHost {
+			hosted = append(hosted, inst)
 		}
-		host := app + "." + domain
+	}
+	// Two instances on one name is one certificate and one login rule for both, and a
+	// name outside the domain cannot work at all: both stop before the first resolution.
+	if err := seedbox.CheckHosts(hosted, domain); err != nil {
+		return nil, err
+	}
+	var out []Host
+	for _, inst := range hosted {
+		host, err := inst.HostName(domain)
+		if err != nil {
+			return nil, err
+		}
 		ans := resolveHost(ctx, resolver, host)
 		if err := appHostProblem(domain, dom, host, ans, command); err != nil {
 			return nil, err
@@ -68,7 +70,6 @@ func appHostsFor(ctx context.Context, resolver Resolver, cat *catalog.Catalog, d
 		}
 		out = append(out, Host{
 			Host:   host,
-			App:    app,
 			Issuer: issuer,
 			Why:    why,
 			NoDNS:  noDNS,
@@ -79,11 +80,9 @@ func appHostsFor(ctx context.Context, resolver Resolver, cat *catalog.Catalog, d
 	return out, nil
 }
 
-// appHostProblem is the comparison, as one sentence naming the record to add.
-// Both forms are named every time: a wildcard record is one line in most DNS
-// panels and covers every app, and a per-name record is what an operator who
-// cannot use a wildcard needs, so the choice is theirs and the message never
-// assumes one.
+// appHostProblem is the comparison as one sentence naming the record to add. Both
+// forms are named every time: the wildcard covers every app in one line, and the
+// choice of one is the operator's.
 func appHostProblem(domain string, dom hostAnswer, host string, ans hostAnswer, command string) error {
 	domOK, appOK := dom.resolves(), ans.resolves()
 	if !domOK && !appOK {
@@ -119,10 +118,9 @@ func sameAddresses(a, b []string) bool {
 	return true
 }
 
-// hostIssuers is the per-name decision init hands its apply: the issuer for
-// each host it decided, so the apply's plan compares every Certificate that
-// already answers with this run's own answer rather than with tls.issuer (which
-// is empty when DNS decided) or with a second resolution.
+// hostIssuers is the per-name decision init hands its apply, so the plan compares
+// every answering Certificate with this run's answer rather than with tls.issuer
+// (empty when DNS decided) or a second resolution.
 func hostIssuers(hosts []Host) map[string]string {
 	out := make(map[string]string, len(hosts))
 	for _, h := range hosts {
@@ -133,14 +131,13 @@ func hostIssuers(hosts []Host) map[string]string {
 	return out
 }
 
-// appHostApps is the catalog names of the apps served at a name of their own,
-// for the caller that only needs to know which apps left the path (the login's
-// rules).
-func appHostApps(hosts []Host) []string {
+// appHostNames is the names that left the path, for the login's rules: the rule is the
+// whole <instance>.<domain>, so the name is what they are keyed by.
+func appHostNames(hosts []Host) []string {
 	var out []string
 	for _, h := range hosts {
-		if h.App != "" {
-			out = append(out, h.App)
+		if h.Host != "" {
+			out = append(out, h.Host)
 		}
 	}
 	return out

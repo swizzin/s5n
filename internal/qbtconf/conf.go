@@ -1,18 +1,11 @@
 // Package qbtconf seeds qBittorrent's WebUI section into qBittorrent.conf
-// before the app's first start: the credentials it is given, the data
-// contract's save paths, and the private ranges its login skips.
+// before the app's first start: credentials, the data contract's save paths and
+// the subnets its login skips.
 //
-// qBittorrent 5 stores the WebUI password as a QSettings QByteArray:
-//
-//	[WebUI]
-//	Username=admin
-//	Password_PBKDF2="@ByteArray(<salt-b64>:<hash-b64>)"
-//
-// where hash = PBKDF2-HMAC-SHA512(password, salt, 100000 iterations, 64 bytes),
-// salt is 16 random bytes, and Qt's INI writer wraps non-trivial QByteArray values
-// in @ByteArray(...) with double quotes. The layout is verified against
-// src/base/utils/password.cpp and src/base/preferences.cpp upstream; the formatting
-// is verified against a live qBittorrent container (see hack/e2e-kind.sh).
+// qBittorrent 5 stores the password as a QSettings QByteArray holding
+// PBKDF2-HMAC-SHA512(password, 16-byte salt, 100000 iterations, 64 bytes):
+// `Password_PBKDF2="@ByteArray(<salt-b64>:<hash-b64>)"`. The layout is verified
+// against src/base/utils/password.cpp and src/base/preferences.cpp upstream.
 package qbtconf
 
 import (
@@ -21,16 +14,18 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/apps"
 )
 
-// saveRoot is where qBittorrent puts torrents that carry no category. The
-// chart mounts the release's data claim at /data; see PLAN.md's data
-// contract. internal/apps.SaveRoot is the one place this path is defined.
+// saveRoot is where uncategorised torrents go; internal/apps.SaveRoot is the
+// one place the path is defined.
 const saveRoot = apps.SaveRoot
 
 const (
@@ -41,16 +36,9 @@ const (
 	SaltLength = 16
 )
 
-// AuthBypassSubnets is the private address space qBittorrent's WebUI admits
-// without a login. qBittorrent cannot switch its login off, so it skips it for
-// these ranges (and for loopback, below) instead; what arrives is then either
-// Envoy, which forwards only what the edge's login already admitted — the
-// chart's Authelia rules give qBittorrent's paths no bypass, unlike an Arr's
-// /api — or a pod the release's NetworkPolicy lets in. That is the same
-// boundary the Arrs sit behind with External authentication, and it is why no
-// caller has to hold a credential. It is the same list the release's egress
-// policy already treats as internal.
-var authBypassSubnets = []string{
+// defaultAuthBypass is what a plain `helm install` gets: no box ran to read the
+// cluster, so the WebUI keeps admitting the private ranges it always has.
+var defaultAuthBypass = []string{
 	"10.0.0.0/8",
 	"172.16.0.0/12",
 	"192.168.0.0/16",
@@ -58,14 +46,135 @@ var authBypassSubnets = []string{
 	"fc00::/7",
 }
 
-// subnetListValue renders authBypassSubnets the way QSettings writes a
-// QStringList to an INI file: the elements joined with ", ", unquoted, because
-// Qt only quotes an element containing ';', ',', '=' or a leading/trailing
-// space (qsettings.cpp, iniEscapedStringList/iniEscapedString). Quoting the
-// whole value here would make QSettings read it back as one string, and
-// qBittorrent would then hold a single bogus subnet.
-func subnetListValue() string {
-	return strings.Join(authBypassSubnets, ", ")
+// BypassSubnets is qBittorrent's login-skip list for a cluster: podCIDRs with
+// every hostAddrs address carved out, as the smallest set of prefixes covering
+// the rest. A host process reaches a pod from an address inside the pod network,
+// so the host's own source is not admitted.
+func BypassSubnets(podCIDRs, hostAddrs []string) ([]string, error) {
+	excluded := make(map[netip.Addr]bool, len(hostAddrs))
+	for _, raw := range hostAddrs {
+		addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("host address %q: %w", raw, err)
+		}
+		excluded[addr.Unmap()] = true
+	}
+	seen := map[netip.Prefix]bool{}
+	var networks []netip.Prefix
+	for _, raw := range podCIDRs {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("pod network %q: %w", raw, err)
+		}
+		p = p.Masked()
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		networks = append(networks, p)
+	}
+	sort.Slice(networks, func(i, j int) bool { return prefixesLess(networks[i], networks[j]) })
+	out := make([]netip.Prefix, 0, len(networks))
+	for _, p := range networks {
+		out = append(out, subtract(p, excluded)...)
+	}
+	sort.Slice(out, func(i, j int) bool { return prefixesLess(out[i], out[j]) })
+	if len(out) == 0 {
+		return nil, nil
+	}
+	list := make([]string, 0, len(out))
+	for _, p := range out {
+		list = append(list, p.String())
+	}
+	return list, nil
+}
+
+// subtract returns the prefixes that cover p except the excluded addresses.
+func subtract(p netip.Prefix, excluded map[netip.Addr]bool) []netip.Prefix {
+	hit := false
+	for addr := range excluded {
+		if p.Contains(addr) {
+			hit = true
+			break
+		}
+	}
+	if !hit {
+		return []netip.Prefix{p}
+	}
+	if p.IsSingleIP() {
+		return nil
+	}
+	lo := netip.PrefixFrom(p.Addr(), p.Bits()+1)
+	hi := netip.PrefixFrom(upperHalf(p), p.Bits()+1)
+	return append(subtract(lo, excluded), subtract(hi, excluded)...)
+}
+
+// upperHalf is the address one past the half-way point of p: the start of the
+// prefix's other child.
+func upperHalf(p netip.Prefix) netip.Addr {
+	bit := p.Addr().BitLen() - p.Bits() - 1
+	if p.Addr().Is4() {
+		b := p.Addr().As4()
+		var out [4]byte
+		binary.BigEndian.PutUint32(out[:], binary.BigEndian.Uint32(b[:])+uint32(1)<<uint(bit))
+		return netip.AddrFrom4(out)
+	}
+	b := p.Addr().As16()
+	hi := binary.BigEndian.Uint64(b[:8])
+	lo := binary.BigEndian.Uint64(b[8:])
+	if bit >= 64 {
+		hi += uint64(1) << uint(bit-64)
+	} else {
+		lo += uint64(1) << uint(bit)
+	}
+	var out [16]byte
+	binary.BigEndian.PutUint64(out[:8], hi)
+	binary.BigEndian.PutUint64(out[8:], lo)
+	return netip.AddrFrom16(out)
+}
+
+func prefixesLess(a, b netip.Prefix) bool {
+	if c := a.Addr().Compare(b.Addr()); c != 0 {
+		return c < 0
+	}
+	return a.Bits() < b.Bits()
+}
+
+// loginBypass is the list Seal writes: the caller's, or the default when there is
+// none, with every entry masked to its network and duplicates dropped.
+func loginBypass(given []string) ([]string, error) {
+	if len(given) == 0 {
+		return defaultAuthBypass, nil
+	}
+	seen := map[netip.Prefix]bool{}
+	var list []string
+	for _, raw := range given {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("login-skip subnet %q: %w", raw, err)
+		}
+		p = p.Masked()
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		list = append(list, p.String())
+	}
+	if len(list) == 0 {
+		return defaultAuthBypass, nil
+	}
+	return list, nil
+}
+
+// subnetListValue renders the login-skip list as QSettings writes a QStringList:
+// joined with ", ", unquoted, because Qt quotes only an element containing ';',
+// ',' or '=' (qsettings.cpp, iniEscapedStringList). Quoting it whole would read
+// back as one bogus subnet.
+func subnetListValue(subnets []string) string {
+	return strings.Join(subnets, ", ")
 }
 
 // Hash derives the qBittorrent password hash in its on-disk form
@@ -78,8 +187,7 @@ func Hash(password string) (string, error) {
 	return HashWithSalt(password, salt)
 }
 
-// HashWithSalt is Hash with a caller-supplied salt, for tests and for re-deriving
-// a hash to check whether the stored credential already matches.
+// HashWithSalt is Hash with a caller-supplied salt.
 func HashWithSalt(password string, salt []byte) (string, error) {
 	key, err := pbkdf2.Key(sha512.New, password, salt, Iterations, KeyLength)
 	if err != nil {
@@ -120,11 +228,9 @@ func quote(v string) string {
 	return `"` + r.Replace(v) + `"`
 }
 
-// Unquote reads a QSettings INI value as the app wrote it: Qt quotes only
-// what it has to, and inside the quotes it escapes a backslash, a quote and a
-// control character. Every reader of a qBittorrent.conf value that is a path
-// or a list goes through this one function, so discovery and the rewriter
-// cannot disagree about what a stored path is.
+// Unquote reads a QSettings INI value as the app wrote it: Qt quotes only what
+// it has to. Every reader of a stored path or list goes through it, so
+// discovery and the rewriter cannot disagree.
 func Unquote(raw string) string {
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return raw
@@ -151,14 +257,14 @@ func Unquote(raw string) string {
 	return b.String()
 }
 
-// PasswordValue is the exact text to place after "Password_PBKDF2=" so that
+// PasswordValue is the exact text after "Password_PBKDF2=" so that
 // qBittorrent reads the hash back as a QByteArray.
 func PasswordValue(hash string) string {
 	return quote("@ByteArray(" + hash + ")")
 }
 
 // ParsePasswordValue extracts the hash from a stored Password_PBKDF2 value,
-// accepting both the quoted @ByteArray form and a bare hash.
+// accepting the quoted @ByteArray form and a bare hash.
 func ParsePasswordValue(value string) (string, error) {
 	v := Unquote(strings.TrimSpace(value))
 	if strings.HasPrefix(v, "@ByteArray(") {
@@ -179,16 +285,16 @@ type section struct {
 	lines []string
 }
 
-// Document is a minimal line-preserving INI document. Everything the caller did
-// not ask to change is written back byte for byte, so comments, ordering and
-// keys written by qBittorrent itself survive.
+// Document is a line-preserving INI document: everything the caller did not
+// change is written back byte for byte, so comments, ordering and keys written
+// by qBittorrent itself survive.
 type Document struct {
 	prefix []string // lines before the first section header
 	secs   []section
 }
 
-// Parse reads an INI document. Invalid lines are kept as-is rather than rejected:
-// the file belongs to qBittorrent, and this tool only edits two keys.
+// Parse reads an INI document. Invalid lines are kept as-is: the file belongs
+// to qBittorrent, and this tool only edits a few keys.
 func Parse(data []byte) *Document {
 	doc := &Document{}
 	var cur *section
@@ -209,8 +315,6 @@ func Parse(data []byte) *Document {
 		}
 		key, _, ok := strings.Cut(trimmed, "=")
 		if ok && strings.TrimSpace(key) != "" {
-			// A key: it belongs to the current section (or to the implicit global
-			// section, which qBittorrent never writes).
 			if cur == nil {
 				doc.secs = append(doc.secs, section{})
 				cur = &doc.secs[len(doc.secs)-1]
@@ -224,9 +328,8 @@ func Parse(data []byte) *Document {
 		}
 		cur.lines = append(cur.lines, line)
 	}
-	// Blank lines around section boundaries are render's business: trim them at
-	// the edges of every section so Render can re-emit exactly one separator.
-	// Interior blank lines (deliberate grouping) are preserved.
+	// Blank lines at section edges are trimmed so Render can emit one separator;
+	// interior ones are kept.
 	for i := range doc.secs {
 		lines := doc.secs[i].lines
 		for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
@@ -285,8 +388,8 @@ func (d *Document) Set(sectionName, key, value string) {
 	s.lines = append(s.lines, key+"="+value)
 }
 
-// Render serialises the document. Sections are separated by a blank line and the
-// file ends with a newline, matching what qBittorrent writes itself.
+// Render serialises the document with one blank line between sections and a
+// final newline, matching what qBittorrent writes itself.
 func (d *Document) Render() []byte {
 	var b strings.Builder
 	for _, line := range d.prefix {
@@ -311,16 +414,20 @@ func (d *Document) Render() []byte {
 	return []byte(b.String())
 }
 
-// Seal writes the WebUI section qBittorrent should run with. The app's image only
-// generates its config file when none exists, so the init container is the
-// authority here: seeding the file first would otherwise leave the section with
-// nothing but credentials and hand the rest to whatever defaults this build ships.
-//
-// It returns the new contents plus whether anything actually changed. Existing
-// credentials for the same password are reused, so running it on every start is
-// cheap and does not rewrite the file.
-func Seal(existing []byte, username, password string, port int) (out []byte, changed bool, err error) {
+// iniTrue is how QSettings writes a boolean that is on.
+const iniTrue = "true"
+
+// Seal writes the WebUI section qBittorrent should run with. The image only
+// generates its config when none exists, so the init container is the authority:
+// a file seeded with nothing but credentials would leave the rest to the build's
+// defaults. A stored credential for the same password is reused, so a start
+// rewrites nothing. An empty authBypass keeps the default private ranges.
+func Seal(existing []byte, username, password string, port int, authBypass []string) (out []byte, changed bool, err error) {
 	doc := Parse(existing)
+	bypass, err := loginBypass(authBypass)
+	if err != nil {
+		return nil, false, err
+	}
 
 	storedHash := ""
 	if v, ok := doc.Get("WebUI", "Password_PBKDF2"); ok {
@@ -331,33 +438,31 @@ func Seal(existing []byte, username, password string, port int) (out []byte, cha
 
 	desired := []struct{ section, key, value string }{
 		{"WebUI", "Username", quote(username)},
-		// The data contract in one setting each. qBittorrent defaults its save path
-		// to a directory on the config volume, and ignores a category's path unless
-		// automatic torrent management is on — so a download from an Arr would land
-		// outside /data and could never be hardlinked into the library.
-		// qBittorrent 5 nests these under [Preferences] with QSettings-escaped keys,
-		// not in a [Session] section of their own.
-		{"Preferences", `Session\DefaultSavePath`, saveRoot},
-		{"Preferences", `Session\TempPath`, saveRoot + "/temp"},
-		{"Preferences", `Session\UseCategoryPathsInManualMode`, "true"},
+		// The data contract: qBittorrent defaults its save path onto the config
+		// volume and ignores a category's path unless manual-mode category paths
+		// are on, so a download would never be hardlinkable. The session reads both
+		// from [BitTorrent] (sessionimpl.cpp:610,613 at release-5.3.1). The
+		// incomplete directory is the operator's and is never written: absent, it
+		// defaults to <save path>/temp.
+		{"BitTorrent", `Session\DefaultSavePath`, saveRoot},
+		{"BitTorrent", `Session\UseCategoryPathsInManualMode`, iniTrue},
 		{"WebUI", "Address", "*"},
 		{"WebUI", "Port", strconv.Itoa(port)},
 		{"WebUI", "ServerDomains", "*"},
-		// The WebUI answers Envoy, which forwards the request's own Host (the
-		// box's domain), and ServerDomains is "*"; validating the Host here
-		// would only reject a caller the subnet whitelist already admits.
+		// The WebUI answers Envoy, which forwards the request's own Host; host
+		// validation here would reject a caller the subnet whitelist admits.
 		{"WebUI", "HostHeaderValidation", "false"},
 		// qBittorrent can't switch its login off, so it skips it instead: for
-		// loopback (`kubectl port-forward`) and for the private ranges every
-		// pod and the Gateway sit in. See authBypassSubnets for why that is the
-		// release's boundary and not a second door.
+		// loopback (port-forward) and for the subnets the chart hands in. Box
+		// derives those as the cluster's pod network minus this host's address.
 		{"WebUI", "LocalHostAuth", "false"},
-		{"WebUI", "AuthSubnetWhitelistEnabled", "true"},
-		{"WebUI", "AuthSubnetWhitelist", subnetListValue()},
-		// The API is cookie-authenticated; CSRF protection only breaks non-browser
-		// clients, and nothing here is served to a browser we do not control.
-		{"WebUI", "CSRFProtection", "false"},
-		{"LegalNotice", "Accepted", "true"},
+		{"WebUI", "AuthSubnetWhitelistEnabled", iniTrue},
+		{"WebUI", "AuthSubnetWhitelist", subnetListValue(bypass)},
+		// A same-site page holding the edge's cookie could POST here, the WebUI's own
+		// login being skipped for the Gateway's address; a client with neither Origin
+		// nor Referer passes (src/webui/webapplication.cpp:969 at release-5.3.1).
+		{"WebUI", "CSRFProtection", iniTrue},
+		{"LegalNotice", "Accepted", iniTrue},
 	}
 	if storedHash != "" {
 		desired = append(desired, struct{ section, key, value string }{
@@ -395,3 +500,22 @@ func Seal(existing []byte, username, password string, port int) (out []byte, cha
 
 // FormatIterations exists so callers can log the cost; it is not configurable.
 func FormatIterations() string { return strconv.Itoa(Iterations) }
+
+// Seed writes the tuning a variant was measured with into qBittorrent.conf, only where
+// the file has no value of its own: one there is the person's, or an earlier seed's, so it
+// stays and a later variant change keeps it (docs/box.md, "qBittorrent's own builds").
+//
+// Today that is [BitTorrent] Session\DiskQueueSize, which qBittorrent passes to libtorrent
+// as max_queued_disk_bytes (src/base/bittorrent/sessionimpl.cpp:2120 at release-5.3.1), the
+// size of 2.1's write cache (src/pread_disk_io.cpp:497 at v2.1.3). A size of 0 seeds nothing.
+func Seed(existing []byte, diskQueueSize int64) (out []byte, changed bool) {
+	if diskQueueSize <= 0 {
+		return existing, false
+	}
+	doc := Parse(existing)
+	if _, ok := doc.Get("BitTorrent", `Session\DiskQueueSize`); ok {
+		return existing, false
+	}
+	doc.Set("BitTorrent", `Session\DiskQueueSize`, strconv.FormatInt(diskQueueSize, 10))
+	return doc.Render(), true
+}

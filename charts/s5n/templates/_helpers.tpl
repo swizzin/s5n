@@ -19,17 +19,15 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 app.kubernetes.io/name: {{ .inst.name }}
 {{- end -}}
 
-{{- /*
-s5n.image: the image reference for one app (or for s5n itself), resolved from
-the chart's variant list. The repository is never a value: values choose a
-variant by name and may pin a tag or a digest inside that variant's
-repository, so a release cannot be pointed at an image the chart has not seen.
+{{- /* s5n.image: the image reference for one app (or for s5n itself), resolved from the
+       chart's variants.yaml. A value chooses a variant by name and may pin a tag or a digest
+       inside that variant's repository, never a repository, so a release cannot be pointed
+       at an image the chart has not seen.
 
-  include "s5n.image" (dict "root" $ "app" "sonarr" "path" "apps.sonarr.image" "image" $cfg.image)
+         include "s5n.image" (dict "root" $ "app" "sonarr" "path" "apps.sonarr.image" "image" $cfg.image)
 
-Pinning a tag drops the variant's digest, because the digest belongs to the
-variant's own tag; pin both to hold an exact image at a new tag.
-*/}}
+       Pinning a tag drops the variant's digest, which belongs to the variant's own tag; pin
+       both to hold an exact image at a new tag. */}}
 {{- define "s5n.image" -}}
 {{- $variants := .root.Files.Get "variants.yaml" | fromYaml -}}
 {{- $app := get $variants .app -}}
@@ -57,12 +55,18 @@ variant's own tag; pin both to hold an exact image at a new tag.
 {{- if $digest -}}{{ $v.repository }}:{{ $tag }}@{{ $digest }}{{- else -}}{{ $v.repository }}:{{ $tag }}{{- end -}}
 {{- end -}}
 
-{{- /*
-The claims every pod mounts. The chart creates no storage: both claims must exist
-before install. Box creates them from the grant's host paths; a plain `helm install`
-expects the operator to have created them. A host path is therefore never in a pod
-spec, and Pod Security "restricted" still admits every pod.
-*/ -}}
+{{- /* s5n.qbtDiskQueueSize: the disk write queue the 10 Gbit libtorrent 2.1 builds are
+       seeded with, in bytes, and empty for every other variant, which keeps qBittorrent's
+       own 100 MiB default (src/base/bittorrent/sessionimpl.cpp:502 at release-5.3.1). */}}
+{{- define "s5n.qbtDiskQueueSize" -}}
+{{- if has (toString (default "default" .image.variant)) (list "lt2.1-10g" "lt2.1-10g-znver3") -}}
+536870912
+{{- end -}}
+{{- end -}}
+
+{{- /* The claims every pod mounts. The chart creates no storage: box creates them from the
+       grant's host paths, and a plain `helm install` expects the operator to have. So no host
+       path is in a pod spec, and Pod Security "restricted" admits every pod. */}}
 {{- define "s5n.dataClaim" -}}
 {{- required "storage.data.existingClaim: create the PersistentVolumeClaim before helm install; the chart creates no storage (box does)" .Values.storage.data.existingClaim -}}
 {{- end -}}
@@ -71,22 +75,14 @@ spec, and Pod Security "restricted" still admits every pod.
 {{- required "storage.config.existingClaim: create the PersistentVolumeClaim before helm install; the chart creates no storage (box does)" .Values.storage.config.existingClaim -}}
 {{- end -}}
 
-{{- /*
-s5n.claimsExist: the claims the pods mount must exist before install. The schema
-requires both keys, but a claim name is only a promise: without this check a
-missing claim renders a Pending pod minutes later, far from the values line that
-named it.
+{{- /* s5n.claimsExist: the claims the pods mount must exist before install. Without this check
+       a missing claim renders a Pending pod minutes later, far from the values line that
+       named it.
 
-The check runs only where a cluster answers. It lists the release namespace's
-claims once: a cluster answers a list with a typed (possibly empty) list even for
-a namespace that does not exist yet, while `lookup` returns an empty map under
-`helm template`, `helm lint` and a client-side dry-run, so those renders are
-unchanged. The list needs only `list persistentvolumeclaims` in the release
-namespace, which any identity that can install the release already has; a
-cluster-scoped read (the Namespace itself) would refuse a namespace-scoped
-kubeconfig with Forbidden. `helm install --create-namespace` into a namespace
-with no claims fails here, as it should: the pods could never start.
-*/ -}}
+       It is one read of the release namespace's claims, which any identity that can install
+       the release already has; a cluster-scoped read would refuse a namespace-scoped
+       kubeconfig. `lookup` answers nothing under `helm template`, `helm lint` and a
+       client-side dry-run, so those renders are unchanged. */}}
 {{- define "s5n.claimsExist" -}}
 {{- $found := lookup "v1" "PersistentVolumeClaim" .Release.Namespace "" -}}
 {{- if $found.kind -}}
@@ -101,12 +97,9 @@ with no claims fails here, as it should: the pods could never start.
 {{- end -}}
 {{- end -}}
 
-{{- /*
-s5n.authEdge: the operator's statement that a login sits in front of this
-release. The chart ships no login of its own and there is no default, so a plain
-install must set auth.edge=true; box always does. False is refused as well: a
-release whose admin apps nobody signs in to is not a release this chart renders.
-*/ -}}
+{{- /* s5n.authEdge: the operator's statement that a login sits in front of this release.
+       There is no default, so a plain install must set auth.edge=true (box always does), and
+       false is refused too: a release nobody signs in to is not one this chart renders. */}}
 {{- define "s5n.authEdge" -}}
 {{- $auth := .Values.auth -}}
 {{- if not (and $auth (kindIs "bool" $auth.edge) $auth.edge) -}}
@@ -118,32 +111,23 @@ release whose admin apps nobody signs in to is not a release this chart renders.
 {{- default (printf "%s-keys" (include "s5n.fullname" .)) .Values.secrets.existingSecret -}}
 {{- end -}}
 
-{{/*
-s5n.wiringAccount: the one account the wiring Job signs in with, in the apps
-that keep their own user table (qui, autobrr). Both apps hand an API key only to
-a signed-in session, so an unattended install needs an account it owns; the
-chart generates its password in the release Secret and the app's init container
-writes it into the app's own table on every start (docs/box.md, "An app that
-keeps its own user table has one account box owns").
-
-It is one name for both apps because it is one thing -- the automation account,
-not a person -- and because the Job's config, the init container and the
-operator's `kubectl rollout restart` all have to name the same account. `s5n` is
-the product's name, so a row in either app's user list says what it is for.
-*/ -}}
+{{- /* s5n.wiringAccount: the one account the wiring Job signs in with, in the apps that keep
+       their own user table (qui, autobrr): both hand an API key only to a signed-in session,
+       so an unattended install needs an account it owns (docs/box.md). One name for both
+       because it is one thing, and the Job's config, the init container and an operator's
+       `kubectl rollout restart` all have to name the same account. */}}
 {{- define "s5n.wiringAccount" -}}
 s5n
 {{- end -}}
 
-{{- /*
-s5n.instances: the flat list of workloads, as JSON, built from the keys under `apps:`.
-Every key there is an app -- values.schema.json rejects anything else -- so a new
-catalog app needs a values entry and its schema definition, never a template edit.
-Arr apps have `instances:` and expand into one entry per enabled instance (sonarr,
-sonarr-4k, ...); every other app contributes one entry. Helm ranges map keys in
-sorted order, so the list is alphabetical by app name; nothing downstream depends on
-that order (wiring.json's instance list is per-Arr work with no cross-entry ordering).
-*/}}
+{{- /* s5n.instances: the flat list of workloads, as JSON, built from the keys under `apps:` --
+       values.schema.json rejects anything else, so a new catalog app needs a values entry and
+       its schema definition, never a template edit. An app with `instances:` expands into one
+       entry per enabled instance; every other app contributes one.
+
+       `arr` is a property of the app, not of having instances: the Arrs' own convention (a
+       `<PREFIX>__SERVER__*` environment, a URL base, an API key the chart mints). `envPrefix`
+       is that convention's switch, so Bazarr takes instances without being one. */}}
 {{- define "s5n.instances" -}}
 {{- $out := list -}}
 {{- range $app, $cfg := $.Values.apps -}}
@@ -152,56 +136,221 @@ that order (wiring.json's instance list is per-Arr work with no cross-entry orde
       {{- range $i := $cfg.instances -}}
         {{- if $i.enabled -}}
           {{- $name := ternary $app (printf "%s-%s" $app $i.suffix) (empty $i.suffix) -}}
-          {{- $out = append $out (dict "name" $name "app" $app "cfg" $cfg "category" $i.category
-                "downloadCategory" (default $i.category $i.downloadCategory) "arr" true) -}}
+          {{- $out = append $out (dict "name" $name "app" $app "cfg" $cfg "suffix" $i.suffix
+                "category" (default "" $i.category)
+                "downloadCategory" (default "" (default $i.category $i.downloadCategory))
+                "host" (default "" $i.host)
+                "arr" (hasKey $cfg "envPrefix")) -}}
         {{- end -}}
       {{- end -}}
     {{- else -}}
-      {{- $out = append $out (dict "name" $app "app" $app "cfg" $cfg "category" "" "arr" (hasKey $cfg "envPrefix")) -}}
+      {{- $out = append $out (dict "name" $app "app" $app "cfg" $cfg "suffix" "" "category" ""
+            "host" (default "" $cfg.host)
+            "arr" (hasKey $cfg "envPrefix")) -}}
     {{- end -}}
   {{- end -}}
+{{- end -}}
+{{- /* An app's `requires` (catalog.yaml) is what has to run for it to work: each entry is a
+       set of apps, one of which must be enabled. configure and apply refuse the same
+       selection from the same file, so a release they would refuse does not render either. */ -}}
+{{- $catalog := (.Files.Get "catalog.yaml" | fromYaml).apps | default dict -}}
+{{- $on := dict -}}
+{{- range $inst := $out -}}
+{{- $_ := set $on $inst.app true -}}
+{{- end -}}
+{{- range $inst := $out -}}
+{{- $entry := get $catalog $inst.app | default dict -}}
+{{- range $group := ($entry.requires | default list) -}}
+{{- $met := false -}}
+{{- range $need := $group -}}
+{{- if hasKey $on $need }}{{ $met = true }}{{ end -}}
+{{- end -}}
+{{- if not $met -}}
+{{- $names := join " or " $group -}}
+{{- if eq (len $group) 1 -}}
+{{- fail (printf "apps.%s.enabled: %s needs %s: switch %s on, or switch %s off" $inst.app $inst.app $names $names $inst.app) -}}
+{{- else -}}
+{{- fail (printf "apps.%s.enabled: %s needs %s: switch one on, or switch %s off" $inst.app $inst.app $names $inst.app) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}
 
-{{- /*
-s5n.exposure: how the chart serves one app, from the catalog manifest, which
-ships inside the chart and values cannot override. "path" is the default;
-"host" means the app is served at <app>.<domain> with a listener and
-certificate of its own, because its UI writes absolute asset paths. The chart
-owns this, not a values file: an operator choosing it wrongly gets a broken UI,
-not tuning. internal/catalog validates the value box reads; the chart trusts
-the file it ships.
-*/ -}}
+{{- /* s5n.libraryName: the name a person reads on a Jellyfin library, from the Arr's
+       kind and the instance's suffix: "TV", "Movies", "Music", and "4K TV", "Kids
+       Movies" for an instance. A suffix that is a resolution token keeps its capitals
+       (4k -> 4K); any other is title-cased. The receipt keeps the instance name as the
+       key, not this. */}}
+{{- define "s5n.libraryName" -}}
+{{- $base := dict "sonarr" "TV" "radarr" "Movies" "lidarr" "Music" -}}
+{{- $name := get $base .app -}}
+{{- $prefix := "" -}}
+{{- if hasPrefix (printf "%s-" .app) .name -}}
+{{- $suffix := trimPrefix (printf "%s-" .app) .name -}}
+{{- if $suffix -}}
+{{- if regexMatch "^[0-9]+[kp]$" $suffix -}}
+{{- $prefix = upper $suffix -}}
+{{- else -}}
+{{- $prefix = title $suffix -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $prefix -}}{{ printf "%s %s" $prefix $name }}{{- else -}}{{ $name }}{{- end -}}
+{{- end -}}
+
+{{- /* s5n.bazarrs: every Bazarr instance and the Arr pair it reads, as JSON. Upstream Bazarr
+       has one Sonarr and one Radarr per instance, so a 4K pair is a second pod and
+       `bazarr-4k` reads `sonarr-4k` and `radarr-4k`; a side switched off is a side this
+       Bazarr does not read.
+
+       An instance with neither side is refused before anything renders: Bazarr would run and
+       fetch nothing, and a skipped instance is a values line saying bazarr is on while no pod
+       exists. */}}
+{{- define "s5n.bazarrs" -}}
+{{- $out := list -}}
+{{- $all := include "s5n.instances" . | fromJsonArray -}}
+{{- $byName := dict -}}
+{{- range $i := $all -}}
+{{- $_ := set $byName $i.name $i -}}
+{{- end -}}
+{{- range $inst := $all -}}
+{{- if eq $inst.app "bazarr" -}}
+{{- $suffix := $inst.suffix -}}
+{{- $names := dict "sonarr" (ternary "sonarr" (printf "sonarr-%s" $suffix) (empty $suffix)) "radarr" (ternary "radarr" (printf "radarr-%s" $suffix) (empty $suffix)) -}}
+{{- $entry := dict "name" $inst.name "port" $inst.cfg.port -}}
+{{- range $side := list "sonarr" "radarr" -}}
+{{- $want := get $names $side -}}
+{{- with (get $byName $want) -}}
+{{- $_ := set $entry $side (dict "host" .name "port" .cfg.port "urlBase" (printf "/%s" .name)
+      "apiKeyFile" (printf "/etc/s5n/keys/%s-apikey" .name) "instance" .name) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not (hasKey $entry "sonarr")) (not (hasKey $entry "radarr")) -}}
+{{- fail (printf "apps.bazarr.instances: %s reads one Sonarr and one Radarr, and neither %s nor %s is enabled; switch one on, or switch %s off" $inst.name (get $names "sonarr") (get $names "radarr") $inst.name) -}}
+{{- end -}}
+{{- $out = append $out $entry -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- /* s5n.seerrs: every Seerr instance and the media server it is set up against, as JSON.
+       A Seerr talks to exactly one server (settings.main.mediaServerType) and its first admin
+       is a sign-in to that server, so a box with both servers runs one Seerr per server:
+       `seerr` and `seerr-jellyfin`, each at its own name. An instance that does not name a
+       server gets Plex when the release runs it, and Jellyfin otherwise.
+
+       A server this release does not run is refused with the app to switch on: Seerr on a box
+       with neither has no account anyone could sign in to it with. */}}
+{{- define "s5n.seerrs" -}}
+{{- $cfg := .Values.apps.seerr -}}
+{{- $plex := and .Values.apps.plex .Values.apps.plex.enabled -}}
+{{- $jellyfin := and .Values.apps.jellyfin .Values.apps.jellyfin.enabled -}}
+{{- if not (or $plex $jellyfin) -}}
+{{- fail "apps.seerr: Seerr requests from one media server and this release runs neither; switch plex or jellyfin on, or switch seerr off" -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range $i := $cfg.instances -}}
+{{- if $i.enabled -}}
+{{- $name := ternary "seerr" (printf "seerr-%s" $i.suffix) (empty $i.suffix) -}}
+{{- $media := default (ternary "plex" "jellyfin" $plex) $i.mediaServer -}}
+{{- if eq $media "jellyfin" -}}
+{{- if not $jellyfin -}}
+{{- fail (printf "apps.seerr.instances: %s is set up against jellyfin and apps.jellyfin is off; switch jellyfin on, or make %s a plex one" $name $name) -}}
+{{- end -}}
+{{- else if eq $media "plex" -}}
+{{- if not $plex -}}
+{{- fail (printf "apps.seerr.instances: %s is set up against plex and apps.plex is off; switch plex on, or make %s a jellyfin one" $name $name) -}}
+{{- end -}}
+{{- else -}}
+{{- fail (printf "apps.seerr.instances: %s names mediaServer %q, and Seerr is set up against one server: plex or jellyfin" $name $media) -}}
+{{- end -}}
+{{- /* publicUrl is where a person opens Seerr, not where the Job dials it. Seerr stores
+       mediaServerUrl as the Jellyfin external URL it builds its links from, so it is the
+       address people reach the server at. */ -}}
+{{- $publicURL := include "s5n.appHost" (dict "root" $ "app" "seerr" "name" $name "host" (default "" $i.host)) -}}
+{{- $entry := dict "name" $name "url" (printf "http://%s:%v" $name $cfg.port) "publicUrl" (trim $publicURL) "mediaServer" $media -}}
+{{- if eq $media "jellyfin" -}}
+{{- $serverURL := include "s5n.appHost" (dict "root" $ "app" "jellyfin" "name" "jellyfin" "host" (default "" $.Values.apps.jellyfin.host)) -}}
+{{- $_ := set $entry "mediaServerUrl" (printf "https://%s" (trim $serverURL)) -}}
+{{- end -}}
+{{- $out = append $out $entry -}}
+{{- end -}}
+{{- end -}}
+{{- if not $out -}}
+{{- fail "apps.seerr.instances: Seerr is on and no instance is enabled; switch one on, or switch seerr off" -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- /* s5n.exposure: how the chart serves one app, from the catalog manifest values cannot
+       override. "path" is the default; "host" serves it at <app>.<domain> with a listener and
+       certificate of its own, because its UI writes absolute asset paths. The chart owns the
+       choice: a wrong one is a broken UI, not tuning. */}}
 {{- define "s5n.exposure" -}}
 {{- $catalog := .root.Files.Get "catalog.yaml" | fromYaml -}}
 {{- $entry := get $catalog.apps .app | default dict -}}
 {{- default "path" $entry.exposure -}}
 {{- end -}}
 
-{{- /*
-s5n.oidc: whether the catalog marks one app as a client of the login's own OIDC
-provider. It is the chart's half of the same flag box reads (`oidc: true` in
-catalog.yaml), and the flag is the whole decision: an app that speaks OIDC is one
-entry there plus its own environment, never a name written into a template.
-"true" or "" -- a template compares it to "true" rather than trusting truthiness,
-because include hands back a string.
-*/ -}}
+{{- /* s5n.oidc: whether the catalog marks one app as a client of the login's own OIDC
+       provider (`oidc: true` in catalog.yaml), which is the whole decision. "true" or "" --
+       callers compare the string, because include hands back a string. */}}
 {{- define "s5n.oidc" -}}
 {{- $catalog := .root.Files.Get "catalog.yaml" | fromYaml -}}
 {{- $entry := get $catalog.apps .app | default dict -}}
 {{- if $entry.oidc -}}true{{- end -}}
 {{- end -}}
 
-{{- /*
-s5n.appHost: the name one app is served on when it has a host of its own,
-<app>.<domain>. A domain is required: a route on a name that is not there would
-serve nothing, so a plain install that leaves gateway.host empty is refused
-with the app named.
-*/ -}}
+{{- /* s5n.appHost: the name one workload is served on when its app has a host of its own
+       (`exposure: host`). The name is the instance's, not the app's, so a second Seerr is
+       reachable under a name of its own; the first instance is named after the app, which is
+       every name a one-instance box has. `host` is the instance's override: a label
+       (`requests` -> requests.<domain>), or a name under this box's domain. A name outside it
+       is refused -- the login's session cookie is the domain's -- and so is the box's own
+       name, which the domain's certificate already answers. A domain is required: a route on
+       a name that is not there serves nothing. */}}
 {{- define "s5n.appHost" -}}
-{{- $domain := required (printf "gateway.host: apps.%s is served at its own host name (<app>.<domain>), so set gateway.host to the box's domain" .app) .root.Values.gateway.host -}}
-{{- printf "%s.%s" .app $domain -}}
+{{- $domain := required (printf "gateway.host: apps.%s is served at its own host name (<instance>.<domain>), so set gateway.host to the box's domain" .app) .root.Values.gateway.host -}}
+{{- $override := trim (default "" .host) -}}
+{{- if not $override -}}
+{{- printf "%s.%s" .name $domain -}}
+{{- else if not (contains "." $override) -}}
+{{- printf "%s.%s" $override $domain -}}
+{{- else -}}
+{{- if eq $override $domain -}}
+{{- fail (printf "apps.%s: host %q is the box's own name, which its own certificate already answers; give this instance a name of its own" .app $override) -}}
+{{- end -}}
+{{- $suffix := printf ".%s" $domain -}}
+{{- if not (hasSuffix $suffix $override) -}}
+{{- fail (printf "apps.%s: host %q is not under %s; a hosted instance is reached at a name under the box's domain, because the login's session cookie is the domain's" .app $override $domain) -}}
+{{- end -}}
+{{- if contains "." (trimSuffix $suffix $override) -}}
+{{- fail (printf "apps.%s: host %q has more than one label before %s; a hosted instance is one name under the box's domain" .app $override $domain) -}}
+{{- end -}}
+{{- $override -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* s5n.checkHosts: every hosted instance's name, refused when two of them are one name.
+       A name two instances share is two Certificates, two listeners and one login rule: the
+       first host served would answer for both. */}}
+{{- define "s5n.checkHosts" -}}
+{{- $seen := dict -}}
+{{- range $inst := include "s5n.instances" . | fromJsonArray -}}
+{{- if and $inst.host (ne (include "s5n.exposure" (dict "root" $ "app" $inst.app) | trim) "host") -}}
+{{- fail (printf "apps.%s.host: %s is served under a path, so it has no name of its own; drop the key, or stop serving it at a path (catalog.yaml decides)" $inst.app $inst.name) -}}
+{{- end -}}
+{{- if eq (include "s5n.exposure" (dict "root" $ "app" $inst.app) | trim) "host" -}}
+{{- $name := include "s5n.appHost" (dict "root" $ "app" $inst.app "name" $inst.name "host" $inst.host) | trim -}}
+{{- if hasKey $seen $name -}}
+{{- fail (printf "apps.%s.host: %s names %q, which %s already serves; two workloads on one name is one certificate and one login rule for both" $inst.app $inst.name $name (get $seen $name)) -}}
+{{- end -}}
+{{- $_ := set $seen $name $inst.name -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- /* Restricted-profile container security context, shared by every container. */}}
@@ -225,29 +374,21 @@ seccompProfile:
   type: RuntimeDefault
 {{- end -}}
 
-{{- /*
-s5n.readinessPath: the path an app's readinessProbe asks for, or "" for an app
-whose readiness stays a TCP connect (the chart's default). Chart-owned, like the
-security contexts: a probe a user can point at any path is a probe that can call
-a dead app Ready.
+{{- /* s5n.readinessPath: the path an app's readinessProbe asks for, or "" for a TCP connect
+       (the chart's default). Chart-owned like the security contexts: a probe a user can point
+       anywhere can call a dead app Ready.
 
-The paths are the app's own, at the tag variants.yaml pins. qui's is not under
-its baseUrl: it registers /healthz/readiness on the root router and mounts only
-/api and the UI under the prefix (internal/api/server.go), so a prefixed request
-lands on the SPA's catch-all and answers HTML, not health. autobrr and
-Maintainerr apply their base path to every route, health included: autobrr's is
-/api/healthz/readiness, because at v1.90.0 the whole API router is mounted under
-baseUrl + "/api" (internal/http/server.go:226,302) and the UI's router under the
-base URL alone.
+       The paths are the app's own at the pinned tag. qui's is on the root router, not under
+       its baseUrl (internal/api/server.go), where a prefixed request lands on the SPA's
+       catch-all and answers HTML. autobrr and Maintainerr apply their base path to every
+       route, health included (autobrr's API router sits under baseUrl + "/api",
+       internal/http/server.go:226,302 at v1.90.0).
 
-PeerBanHelper has no health path of its own: its index answers 200 for every
-unknown path, so `/` would only prove the listener is up, and a database that
-never loaded still serves the SPA. /api/downloaders is the route the wiring Job
-writes through, and it answers without a token only because the chart switches
-this app's own WebUI login off (catalog: exposure host; the chart sets
-PBH_WEB_REQUIRELOGIN=false). Everything that reaches this port is behind the
-edge's login: the NetworkPolicy admits the Gateway and the wiring Job alone.
-*/ -}}
+       PeerBanHelper has no health path: its index answers 200 for any unknown path, so /
+       would prove only the listener, and a database that never loaded still serves the SPA.
+       /api/downloaders is the route the wiring Job writes through, answering without a token
+       only because this app's own login is off (PBH_WEB_REQUIRELOGIN); everything reaching
+       the port is behind the edge's login and the NetworkPolicy. */}}
 {{- define "s5n.readinessPath" -}}
 {{- if eq .app "qui" -}}
 /healthz/readiness
@@ -257,5 +398,17 @@ edge's login: the NetworkPolicy admits the Gateway and the wiring Job alone.
 {{ printf "/%s/api/health/ready" .name }}
 {{- else if eq .app "pbh" -}}
 /api/downloaders
+{{- else if eq .app "bazarr" -}}
+{{ printf "/%s/api/system/ping" .name }}
+{{- else if eq .app "sabnzbd" -}}
+{{ printf "/%s/api?mode=version&output=json" .name }}
+{{- else if eq .app "filebrowser" -}}
+{{ printf "/%s/health" .name }}
+{{- else if eq .app "jellyfin" -}}
+{{- /* /System/Info/Public carries no [Authorize] at v12.4
+       (Jellyfin.Api/Controllers/SystemController.cs) and there is no /health
+       route in that tag: the public info is what a client discovers a server
+       with, so it answers before the wizard is complete too. */ -}}
+/system/info/public
 {{- end -}}
 {{- end -}}

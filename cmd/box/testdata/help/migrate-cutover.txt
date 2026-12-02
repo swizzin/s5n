@@ -1,0 +1,68 @@
+Take the final snapshot once the source's apps are stopped, then set up the box.
+
+Usage:
+  sudo box migrate cutover [flags]
+
+Answers:
+  --domain <name>
+        the box's domain, e.g. box.example.com (default: asked)
+  --login <name>
+        the login's account (default: asked)
+  --password-file <file>
+        read the login's password from a file, or stdin with - (default: asked)
+  --config-path <dir>
+        where the apps keep their settings (default: asked)
+  --box-namespace <namespace>
+        the seedbox's namespace (default: s5n-<login>)
+
+Options:
+  --replace-cluster
+        stop after the snapshot and print how to remove this cluster
+  --export
+        carry everything in the snapshot, Plex's metadata too (default: Plex's
+        metadata stays on this host)
+  --out <file>
+        the final snapshot to write (default:
+        /var/lib/s5n/migrate/migrate-<time>-final.tar.gz)
+  --namespace <namespace>
+        read only this namespace (repeatable; default: every namespace)
+  --from-dir <dir>
+        read saved manifests from this directory instead of a cluster
+  --minimal
+        carry only each media server's state; it rebuilds the rest
+  --details
+        print every change instead of a summary
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts, not forms
+  --no-prior-discover
+        cut over without an earlier discover to compare against
+
+Advanced:
+  --yolo
+        allow a downgrade: an older app on config a newer one wrote
+  --root <dir>
+        read the apps' config directories under this root (default: /)
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --record <file>
+        the cluster record (default: /etc/s5n/cluster.yaml)
+  --kubeconfig <file>
+        the source cluster's kubeconfig; no other is tried
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # print the stop commands; run again once the apps are stopped
+  sudo box migrate cutover
+
+  # snapshot, then print how to remove this cluster
+  sudo box migrate cutover --replace-cluster
+
+Docs: https://s5n.swizzin.ltd/guides/migrate/

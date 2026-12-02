@@ -1,27 +1,17 @@
 // Package discover reads an install box did not make and works out the plan
-// `box migrate` applies.
-//
-// Discovery is migrate's read half, and it changes nothing: the source cluster
-// is only ever got and listed, each app's config directory is read through a
-// read-only view of the host's filesystem, and a database is copied before it
-// is opened so the running app keeps its own file. What discovery works out
-// goes into a plan.Plan -- which catalog apps the source ran and what box will
-// call them, where their config came from, the namespaces and ports, the path
-// table per app and the Services the apps reached each other by -- and
-// everything else it saw is in the Report, so the operator reads one page
-// before apply writes one byte (docs/box.md, "migrate").
-//
-// Nothing here decides an app-specific rewrite: the rewriters do that, on the
-// staged copy, against the plan this package writes. What discovery owns is
-// where things were, which is the part the stopped source will still answer
-// when apply runs.
+// `box migrate` applies. It changes nothing: the cluster is only got and listed,
+// each app's config is read through a handle on that app's directory, and a database
+// is copied before it is opened. Its output is a plan.Plan -- apps and box's names for
+// them, config origins, namespaces and ports, per-app path tables, the Services the
+// apps reached each other by -- and a Report of everything else, so the operator reads
+// one page before apply writes a byte (docs/box.md, "migrate"). App-specific rewrites
+// are the rewriters' job; discovery owns where things were.
 package discover
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"path"
 	"sort"
 	"strings"
@@ -31,9 +21,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/plan"
 )
 
-// The workload kinds discovery reads, by the name the object carries. A kind is
-// on Workload because everything after the read is kind-neutral -- an app is an
-// app wherever it ran -- and what the kind decides is which pods are the
+// The workload kinds discovery reads; the kind decides only which pods are the
 // workload's own.
 const (
 	kindDeployment  = "Deployment"
@@ -43,43 +31,31 @@ const (
 	kindPod         = "Pod"
 )
 
-// Workload is one pod template the source runs and nothing above it owns, or a
-// bare Pod, flattened to what discovery reads: the pod template's labels, which
-// a Service selects by, its containers, and the volumes their mounts name.
-//
-// The kind is on it because discovery reads every one: a Deployment, a
-// StatefulSet, a DaemonSet, a ReplicaSet nothing owns, and a Pod nothing owns.
-// Everything after the read is kind-neutral -- an app is an app wherever it ran.
+// Workload is one pod template nothing above it owns, or a bare Pod, flattened to
+// what discovery reads: labels, containers and volumes.
 type Workload struct {
 	Namespace string
 	Name      string
-	// Kind is the object's Kubernetes kind: kindDeployment, kindStatefulSet,
-	// kindDaemonSet, kindReplicaSet or kindPod.
+	// Kind is kindDeployment, kindStatefulSet, kindDaemonSet, kindReplicaSet or
+	// kindPod.
 	Kind   string
 	Labels map[string]string
-	// Selector is what this workload's pods carry, which is how a pod the
-	// source still holds is known to be one of its replicas. For a bare Pod it
-	// is the pod's own labels, because that pod is itself.
+	// Selector is what its pods carry, which says a pod is a replica; a bare Pod's
+	// selector is its own labels.
 	Selector map[string]string
-	// Replicas is how many replicas the workload asks for, -1 for a kind with
-	// no count of its own: a DaemonSet runs one pod per node, and a bare Pod is
-	// the pod. With the pods the source still holds (Owns), it is what says a
-	// workload is stopped.
+	// Replicas is what the workload asks for, -1 for a kind without a count; with
+	// Owns it says whether the workload is stopped.
 	Replicas int
-	// RunAsUser and RunAsGroup are the pod's securityContext as the source
-	// wrote it, -1 when it pins neither. RunAsGroup is the pod's runAsGroup, or
-	// its fsGroup when that is unset: the group a container is given is the one
-	// it writes files as.
+	// RunAsUser and RunAsGroup are the pod's securityContext, -1 when unpinned;
+	// the group falls back to fsGroup, since that is what it writes files as.
 	RunAsUser  int
 	RunAsGroup int
 	Containers []Container
 	Volumes    map[string]Volume
 }
 
-// Owns reports whether one of the source's pods is a replica of this workload:
-// a pod carrying its selector in its namespace, or, for a bare Pod, that pod
-// itself. A pod that is terminating is still a pod -- the kubelet has it until
-// it is gone -- so a caller proving a workload stopped counts it.
+// Owns reports whether a pod is a replica of this workload, or the bare Pod
+// itself. A terminating pod still counts: the kubelet has it until it is gone.
 func (wl Workload) Owns(p Pod) bool {
 	if p.Namespace != wl.Namespace {
 		return false
@@ -96,12 +72,10 @@ type Container struct {
 	Image string
 	Env   map[string]string
 	Ports []int
-	// PortNames are the ports the container declares a name for, which is what
-	// a Service's targetPort resolves through.
+	// PortNames are the ports declared with a name, what a targetPort resolves.
 	PortNames map[string]int
 	Mounts    []Mount
-	// RunAsUser and RunAsGroup are the container's own securityContext, -1 when
-	// it pins neither: a pod-level setting is Workload's.
+	// RunAsUser and RunAsGroup are the container's own, -1 when the pod's applies.
 	RunAsUser  int
 	RunAsGroup int
 }
@@ -115,18 +89,15 @@ type Mount struct {
 
 // Volume is where one of a workload's volumes keeps its bytes.
 type Volume struct {
-	// Kind names the volume the way the operator has to think about it:
-	// "hostPath", "claim", "emptyDir", "configMap", "secret", "projected",
-	// "csi", ... It is what a report prints, and all a non-host volume is.
+	// Kind is what the report prints: "hostPath", "claim", "emptyDir", "configMap",
+	// "secret", "csi" and so on.
 	Kind string
-	// HostPath is the host directory behind the volume, "" when the volume
-	// holds no host directory: an emptyDir, a config map, or a claim a
-	// provisioner filled.
+	// HostPath is the host directory, "" when the volume has none.
 	HostPath string
-	// Claim is the claim the mount went through, when it went through one.
+	// Claim is the claim the mount went through, when it did.
 	Claim string
-	// Persistent says the volume's contents outlive the pod, so a persistent
-	// volume with no host path is data discovery cannot adopt where it is.
+	// Persistent says the contents outlive the pod, so a persistent volume with no
+	// host path is data box cannot adopt.
 	Persistent bool
 }
 
@@ -145,13 +116,10 @@ type Service struct {
 	Namespace string
 	Name      string
 	Selector  map[string]string
-	// Ports are the Service's own ports. A Service beside an app's pod is not
-	// necessarily an address of that app -- a metrics sidecar, the torrent
-	// port -- so a rule is made only for the ports that reach the app.
+	// Ports are the Service's ports; only one that reaches the app gets a rule,
+	// since a metrics sidecar is not an address of the app.
 	Ports []ServicePort
-	// ClusterIPs are the addresses the Service answers at, its cluster IP and
-	// any others the cluster gave it. An app that stored one of these stored an
-	// address of this Service, which is why it resolves outright.
+	// ClusterIPs are the addresses it answers at: a stored one resolves outright.
 	ClusterIPs []string
 }
 
@@ -161,20 +129,17 @@ type ServicePort struct {
 	// Name is what the Service calls this port, which is how an Ingress rule's
 	// backend names it. Empty for an unnamed port.
 	Name string
-	// Port is the Service's port: the number another app stored in an address.
+	// Port is the number another app stored in an address.
 	Port int
-	// TargetPort is the container port it forwards to, and TargetName is the
-	// name the container declares that port under when the Service names it
-	// instead of numbering it. Exactly one is set.
+	// TargetPort or TargetName: the container port, or the name it is declared
+	// under. Exactly one is set.
 	TargetPort int
 	TargetName string
 }
 
-// target is the container port this Service port forwards to, as the workload's
-// own pod declares it. A name that no container of the pod declares forwards to
-// nothing, which is what the kubelet does with it too: a named targetPort is
-// looked up in the target pod's container ports
-// (k8s.io/api@v0.37.1:core/v1/types.go:6553).
+// target is the container port this forwards to. A name no container declares
+// forwards to nothing, as the kubelet finds it (k8s.io/api@v0.37.1:core/v1/
+// types.go:6553).
 func (p ServicePort) target(wl Workload) (int, bool) {
 	if p.TargetName != "" {
 		return wl.portNamed(p.TargetName)
@@ -191,8 +156,7 @@ func (p ServicePort) String() string {
 	return fmt.Sprintf("%d->%d", p.Port, p.TargetPort)
 }
 
-// Ingress is one Ingress of the source, flattened to what a host rule needs: the
-// public names and paths it serves, and the Service behind each.
+// Ingress is one Ingress: its public names and paths, and the Service behind each.
 type Ingress struct {
 	Namespace string
 	Name      string
@@ -211,8 +175,6 @@ type IngressRule struct {
 	// Service is the name of the backend Service, in the Ingress's namespace.
 	Service string
 	// Port is the backend port's number, and PortName is the name the Service's
-	// own port is declared under, when the Ingress names it that way instead.
-	// Exactly one is set, as a ServicePort's target is.
 	Port     int
 	PortName string
 }
@@ -260,11 +222,8 @@ type Source interface {
 	Ingresses(ctx context.Context) ([]Ingress, error)
 	// Pods are the pods the source still has, for the two things a workload's
 	// template cannot say: the addresses the app answered on, and whether any
-	// pod of a workload is left.
 	Pods(ctx context.Context) ([]Pod, error)
 	// Nodes are the source cluster's nodes. Its error is not fatal: a
-	// kubeconfig scoped to a namespace may not read a cluster-scoped object,
-	// and the host a single-node source ran on only decorates the plan.
 	Nodes(ctx context.Context) ([]Node, error)
 	Raw(ctx context.Context) (map[string][]byte, error)
 }
@@ -272,25 +231,16 @@ type Source interface {
 // Options is what discovery is told that the source cannot say.
 type Options struct {
 	// Namespaces limits discovery to these source namespaces; empty means
-	// every namespace. A workload outside them is neither migrated nor
-	// reported: the operator said it is not part of this migration.
 	Namespaces []string
 	// Variants is the chart's variants.yaml: the blessed image list a source
-	// image is mapped to a variant through (charts/s5n/variants.yaml, read the
-	// way internal/admission reads it). Nil when the caller has no chart to
 	// hand over, which maps nothing and says so.
 	Variants []byte
 	// Categories is the directory box's values lay each instance's library out
-	// in, by box's instance name (charts/s5n/values.yaml, an instance's
-	// `category`). It is what the source's library directories are renamed
-	// onto and what every app that stored one is rewritten to. Nil when the
-	// caller has no chart: nothing is renamed then, and the report says so.
 	Categories map[string]string
-	// ConfigFS is the host's filesystem rooted at its /, read-only. Discovery
-	// opens each app's config directory and the Arrs' databases through it and
-	// writes nothing anywhere. It is required: the mounts name host
-	// directories, and without it there is nothing to read them from.
-	ConfigFS fs.FS
+	// Config is where each app's config directory is read: one handle on that
+	// directory, so a link inside it that leads out is refused rather than
+	// followed.
+	Config ConfigHost
 	// TempDir is where a database is copied before it is opened; empty uses
 	// the system's temporary directory. The source's own file is never opened,
 	// because a read of a running Arr's database can leave a -shm beside it.
@@ -298,20 +248,21 @@ type Options struct {
 	// Now is the clock the plan's `source.taken` comes from. Empty means
 	// time.Now: a test that compares whole plans hands it one.
 	Now func() time.Time
+	// MachineID is this host's machine-id, which the plan records beside the
+	// directories it read: a run that leaves a tree here is only copied from it
+	// on the host that names itself the same. Empty is a host without one.
+	MachineID string
 }
 
 // Report is everything the operator should see that the plan does not hold.
 type Report struct {
 	// Skipped are the source's workloads that are not in the plan, with the
-	// reason, and the containers of a migrated app's pod that the chart's pod
-	// does not carry. They are also the plan's Outside list, which is what
 	// apply prints; the reason is why discovery refused them.
 	Skipped []Skipped
 	// Ignored are the mounts discovery did not turn into a path rule.
 	Ignored []Ignored
 	// Notes are the decisions and fallbacks that stop nothing: a port read
 	// from the pod because the app's config did not say, a Service that
-	// selects two apps, the library found without an Arr to ask.
 	Notes []string
 	// Raw is the source's manifests as Source.Raw returned them, for the
 	// caller to write into the plan directory.
@@ -341,8 +292,6 @@ type discovery struct {
 	opt Options
 	rep Report
 	// svcs is the source's Services, kept for the fallback that needs them (an
-	// app whose config names no port takes the ports a Service that selects
-	// only it forwards to) and for the rules a Service's own addresses earn.
 	svcs []Service
 	// ings are the source's Ingress rules, which turn a public address into an
 	// app and give the plan its domain default.
@@ -351,8 +300,6 @@ type discovery struct {
 	// a workload's pods are what says it is stopped.
 	pods []Pod
 	// nodes are the source cluster's nodes, and nodeErr why there are none:
-	// the host the source ran on is a single node's name, and the distribution
-	// that installed it is the marker in its kubelet's version.
 	nodes   []Node
 	nodeErr error
 	// served are the Ingress hosts that reach a planned app, which the plan's
@@ -368,20 +315,17 @@ type discovery struct {
 
 // Discover reads a source and returns the plan that migrates it, with what it
 // could not settle in the report. Nothing is written anywhere, here or by the
-// filesystem it reads.
-//
-// An error means no plan: the caller gets the report as far as it got, and the
-// message names the workload, directory or app that stopped it. A source
 // discovery cannot map onto the chart's data contract is refused here rather
-// than half-migrated, which is why the checks name the move the operator has to
 // make by hand (docs/box.md, "Data is adopted by renaming, never by moving").
 func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report, error) {
 	d := &discovery{opt: opt}
 	if src == nil {
 		return nil, d.rep, errors.New("discover: no source to read")
 	}
-	if opt.ConfigFS == nil {
-		return nil, d.rep, errors.New("discover: no config filesystem: the apps' config directories and databases are read through one rooted at the host's /")
+	// Config is where every app's config directory is read from; without it
+	// nothing can be planned, since a port and a library are both in it.
+	if opt.Config == nil {
+		return nil, d.rep, errors.New("discover: no config filesystem: each app's config directory and database is read through a handle on that directory")
 	}
 	wls, err := src.Workloads(ctx)
 	if err != nil {
@@ -403,8 +347,6 @@ func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report,
 	}
 	d.pods = pods
 	// The node list is the one read discovery can do without: a kubeconfig
-	// scoped to a namespace may not read a cluster-scoped object, and the host
-	// only decorates the plan, so its failure is a line in the report.
 	if nodes, err := src.Nodes(ctx); err != nil {
 		d.nodeErr = err
 	} else {
@@ -483,9 +425,10 @@ type instance struct {
 	// ports are the ports the app listened on in the source.
 	ports []int
 	// downloadCategory is the qBittorrent category this app's own download
-	// client uses, read from its database: the directory its torrents are in,
-	// which a migrated box keeps.
 	downloadCategory string
+	// mediaServer is the server a Seerr signs in to, plex or jellyfin, read
+	// from its settings; empty for every other app.
+	mediaServer string
 }
 
 // classify decides which workloads are catalog apps, and what box will call
@@ -525,7 +468,6 @@ func (d *discovery) classify(wls []Workload) error {
 
 // classifyWorkload maps one workload onto a catalog app and box's instance
 // name, or says why it is not one. An error is two apps in one pod, which no
-// instance name can express.
 func classifyWorkload(wl Workload) (*instance, string, error) {
 	app, container, other, ok := wl.catalogContainer()
 	if !ok {
@@ -593,9 +535,7 @@ func (wl Workload) images() []string {
 }
 
 // trimDir returns what p has after dir when dir covers it whole at a segment
-// boundary, and false otherwise. It is the plan's rule: /downloads2 is not
 // under /downloads, and mapping it as though it were would point an app at a
-// directory holding nothing it knows.
 func trimDir(p, dir string) (string, bool) {
 	p, dir = path.Clean(p), path.Clean(dir)
 	if dir == "/" {
@@ -611,24 +551,6 @@ func trimDir(p, dir string) (string, bool) {
 		return rest, true
 	}
 	return "", false
-}
-
-// readConfigFile reads one file under a host directory through the config
-// filesystem, which is rooted at the host's /. ok is false when the file is
-// absent, which is a normal state for an app that has never started.
-func readConfigFile(fsys fs.FS, dir, name string) ([]byte, bool, error) {
-	p := strings.TrimPrefix(path.Join(dir, name), "/")
-	if p == "" {
-		return nil, false, nil
-	}
-	data, err := fs.ReadFile(fsys, p)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	return data, true, nil
 }
 
 // mountAt returns the container's mount whose path is dir, cleaned.

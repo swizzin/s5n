@@ -1,24 +1,10 @@
-// Package apply is the write half of `box migrate`: it adopts a source install
-// into a seedbox box has installed.
-//
-// The order is fixed and every step refuses before it writes: the plan and the
-// seedbox are read, every problem is collected, each app's config is copied into
-// a staging tree and checked there, the operator sees the whole change once, and
-// only then does anything move. A rewriter's Check pass writes nothing, and no
-// app's Write runs until every app's Check has passed, so one uncovered path in
-// the last app stops the migration before its first write (docs/box.md,
-// "Shown before it's done").
-//
-// The source is never written. It is copied, the copy is rewritten, and the copy
-// is what the release runs: the source stays the rollback the operator tears
-// down after the box has proved itself.
-//
-// What lives here is everything testable without a cluster: the staging copy,
-// the preflight, the state file, the summary, the two passes, the data renames,
-// the move into place, the ownership seed and the switch-on. cmd/box builds the
-// dependencies (Env) and hands over to `box apply` afterwards. The one piece
-// that talks to a cluster is the Job runner (runner.go), and it is written
-// against a clientset so a fake drives it.
+// Package apply is the write half of `box migrate`: it adopts a source into an
+// installed seedbox. Every step refuses before it writes -- plan and seedbox read,
+// problems collected, configs staged and checked, one confirm -- and no app's
+// Write runs until every Check passed, so one uncovered path stops the migration
+// before its first write (docs/box.md, "Shown before it's done"). The source is
+// never written: the copy is what the release runs, and the source stays the
+// rollback. Only runner.go talks to a cluster, through a clientset a fake drives.
 package apply
 
 import (
@@ -31,10 +17,11 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/space"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 // ErrCancelled says the operator answered no, or could not be asked. Nothing
@@ -44,134 +31,91 @@ var ErrCancelled = errors.New("cancelled")
 // Env is everything apply touches outside the plan directory, injected so every
 // refusal and every write is testable without a cluster or an installed box.
 type Env struct {
-	// ConfigRoot and DataRoot are the grant's two host paths. ConfigRoot is
-	// where each instance's directory goes (the claim's subPath), DataRoot is
-	// the tree the release mounts at /data and the one a rename happens in.
+	// ConfigRoot and DataRoot are the grant's two host paths: an instance's
+	// directory goes under the first, renames happen in the second.
 	ConfigRoot, DataRoot string
-	// Configs is the directory holding one config tree per planned app, as the
-	// snapshot carries them: `<Configs>/<instance>/` is what this run stages
-	// and rewrites. The plan's own `config:` key is where the source kept it
-	// and is informational: apply never reads the source host.
+	// Configs holds one config tree per app, as the snapshot carries them; the
+	// plan's `config:` is informational, since apply never reads the source host.
 	Configs string
-	// PUID and PGID are the values' global.puid and global.pgid: everything
-	// staged is owned by them, because the pod's user is not box's.
+	// PUID and PGID own everything staged: the pod's user is not box's.
 	PUID, PGID int
-	// Chown hands one path of a staged config tree to the seedbox's user,
-	// never following a link (own.go). Nil means os.Lchown; a test that
-	// cannot change an owner records the calls instead.
+	// Chown hands a staged path to the seedbox's user, never following a link
+	// (own.go). Nil means the staged tree's own Lchown, which is what box runs.
 	Chown func(path string, uid, gid int) error
-	// Disk answers the one question a run asks about room: an app whose whole
-	// data the snapshot carries is staged whole only when the config root can
-	// hold it (carry.go). Nil means the host's own filesystems; a test that
-	// needs a short disk hands over its own.
+	// Disk answers the room question (carry.go); nil means the host's own.
 	Disk space.Disk
-	// Bulk is the rest of the snapshot's copy of an app's config: the whole data
-	// a full carry holds, which no check reads and which is never extracted
-	// beside them. A run stages it once, straight from the snapshot into the
-	// staging tree, and asks it for the numbers a summary prints rather than
-	// walking a tree that is not on this host. Nil means the extract under
-	// Configs is the whole of every app's config.
+	// HostID is this host's machine-id, which a snapshot's record by reference is
+	// only used against: a directory at the same path on another host is another
+	// tree. Empty when box could not read one, and no reference is used.
+	HostID string
+	// Bulk is the rest of a full carry's config, staged once from the snapshot
+	// rather than extracted beside the checks; nil means Configs is all of it.
 	Bulk Bulk
 	// Targets is where every instance answers inside the release (chart.go,
 	// Targets).
 	Targets map[string]rewrite.Endpoint
 	// Run executes a tool inside an app's pinned image. nil when this caller
 	// cannot run one: the one rewriter that needs it (Plex) then refuses with
-	// its own message, and preflight says so before anything is staged.
 	Run rewrite.Runner
 	// Enabled reports whether the seedbox already switches an instance on.
 	Enabled func(instance string) bool
 	// Owned is the release's wiring ownership record. nil on a run that only
 	// wants the files moved (the tests, and a box whose migration cannot seed
-	// it): an app that adopted a connection then stops the run rather than
-	// dropping the ids on the floor.
 	Owned OwnedStore
 	// Secret is the release Secret, where each app's own API key is written so
-	// the chart hands the app the key it has today (keys.go). nil on a run
-	// whose apps have no key of their own.
 	Secret KeyStore
 	// Values turns an instance on in the seedbox's files.
 	Values ValuesEditor
-	// Confirm shows the summary and asks the one question. A nil Confirm is
-	// refused by Run: an unattended run has to say --yes, which cmd/box turns
-	// into a Confirm that answers yes without printing anything.
+	// Confirm shows the summary and asks the one question; nil is refused, and
+	// unattended runs say --yes, which cmd/box turns into an answering Confirm.
 	Confirm func(summary Summary) (bool, error)
-	// Catalog is the app names of the chart release being applied into: what
-	// says whether this box can migrate an app at all. It is the one field
-	// this package adds to the design's Env, because the chart is not part of
-	// the plan and applying into a chart that has no such app is a refusal
-	// before the first write rather than a surprise after it.
+	// Catalog is the chart release's app names: applying into a chart without a
+	// planned app is a refusal before the first write.
 	Catalog []string
-	// Image is the image this release runs for one catalog app, or "" when the
-	// chart has none for it. It is what the confirm's version column compares
-	// the source's image against (versions.go); nil leaves every row `?`, which
-	// is what a caller with no chart to ask wants.
+	// Image is the release's image for an app ("" when it has none), for the
+	// confirm's version column (versions.go); nil leaves every row `?`.
 	Image func(app string) string
-	// Rehearsal says this run applies a rehearsal snapshot: the release is
-	// locked (the box's grant carries the flag, so its egress policy has no
-	// internet), the data is neither adopted nor renamed, and a rewriter whose
-	// app would act on the network with nothing else to stop it writes its
-	// state quiet.
+	// Rehearsal applies a rehearsal snapshot: the release is locked, data is
+	// neither adopted nor renamed, and a rewriter that would act on the network
 	Rehearsal bool
-	// deferred is Survey's mode, set by Survey itself and never by a caller: an
-	// app whose rewriter needs its own image (NeedsRunner) is checked after the
-	// install instead, because this pass runs before there is a box to run one
-	// in. Its row carries the sentence (InstanceSummary.Deferred).
+	// deferred is Survey's mode: an app needing its own image is checked after the
+	// install. Its row carries InstanceSummary.Deferred.
 	deferred bool
 }
 
-// OwnedStore and ValuesEditor are the two halves of the seedbox this package
-// does not own. OwnedStore is in owned.go; ValuesEditor is the other.
-
-// ValuesEditor turns one instance on in the seedbox's files.
-//
-// It is called only for instances the values do not already enable, and its
-// implementation edits the files the way `box init` does: apps.<app>.enabled,
-// and for an app that takes instances an entry in apps.<app>.instances. Both
-// are grant keys (internal/seedbox/grant.go), so the implementation writes the
-// grant, not the user's values file.
-//
-// downloadCategory is the qBittorrent category the instance's torrents are
-// already in (plan.App.DownloadCategory), empty when the source said nothing
-// about it: the instance then downloads into its own category.
+// ValuesEditor turns one instance on in the seedbox's files, only when the values
+// do not already enable it. It edits apps.<app>.enabled or adds an
+// apps.<app>.instances entry -- both grant keys (internal/seedbox/grant.go) -- the
+// way `box configure` does. From the plan's entry it carries DownloadCategory, the
+// torrents' existing category (empty when the source said nothing and the
+// instance gets its own), and MediaServer, the server a Seerr signs in to.
 type ValuesEditor interface {
-	Enable(instance, downloadCategory string) error
+	Enable(instance string, app plan.App) error
 }
 
 // Summary is everything the operator sees before anything moves.
 type Summary struct {
 	// Instances are the plan's apps, sorted by name.
 	Instances []InstanceSummary
-	// Renames are the data directories apply would rename, source to contract
-	// name (plan.Data.Renames).
-	Renames []string
-	// MediaRenames are the library's own directories, source to the box
-	// category they become (plan.Data.MediaRenames): the directories a person
-	// sees in the Arrs, Plex and Seerr.
+	// Renames and MediaRenames are the data and library renames (plan.Data).
+	Renames      []string
 	MediaRenames []string
-	// Defaults are the plan's own decisions: the rules discovery wrote and
-	// nobody answered (plan.Defaults). A default is never silent, so the
-	// confirm screen names every one of them.
+	// Defaults are the plan's own decisions (plan.Defaults), never silent: the
+	// confirm names every one.
 	Defaults []string
-	// Outside are the source's workloads box has no app for: they are not
-	// migrated, and the operator brings them back by hand.
+	// Outside are the source's workloads box has no app for.
 	Outside []string
-	// Rehearsal says this run is a rehearsal: nothing leaves the box and no
-	// data is renamed. It is a property of the run, not of the plan.
+	// Rehearsal says nothing leaves the box and no data is renamed.
 	Rehearsal bool
-	// Stopped is how many torrents this run writes stopped, which is the one
-	// change no config file shows.
+	// Stopped is how many torrents this run writes stopped.
 	Stopped int
-	// DefaultRules are the plan's own decisions in a form a grouped screen can
-	// count them by: Defaults is the same list as the lines a report prints.
+	// DefaultRules is Defaults in a form a grouped screen counts by.
 	DefaultRules []plan.Default
-	// Carried are the notes about what each app's staged config holds, the
-	// app's own words: Plex's is its whole data, or its state alone.
+	// Carried are the notes about what each staged config holds.
 	Carried []Carried
 }
 
-// Carried is one app's note about what its staged config holds: its whole data,
-// or the state alone with what the app builds again.
+// Carried is one app's note about what its staged config holds.
 type Carried struct {
 	App  string
 	Note string
@@ -183,51 +127,34 @@ type InstanceSummary struct {
 	Staged  Staged
 	Changes []rewrite.Change
 	Notes   []string
-	// Left are the values the app stores and box will not touch, with their
-	// reasons: a client it never dials, a client of a type box does not run,
-	// a folder history never reads again. They stop nothing, so they are
-	// shown before the confirm rather than after the run.
+	// Left are the values box will not touch, with reasons; they stop nothing, so
+	// they are shown before the confirm.
 	Left []rewrite.Left
-	// Accounts are the app's own account rows this run renames to box's account
-	// (rewrite.Account): the app's single account, which the init container then
-	// signs in as, so it is box's rather than the source owner's.
+	// Accounts are the account rows renamed to box's (rewrite.Account).
 	Accounts []rewrite.Account
 	// Enable says this run switches the instance on.
 	Enable bool
-	// Keys are the release Secret's key names for the keys this instance keeps:
-	// names only, because a key is never printed.
+	// Keys are the release Secret's key names kept, never their values.
 	Keys []string
-	// Token is the release Secret's key name for this instance's Plex server
-	// token, when the run keeps one: plex-token, and only ever on the Plex row.
+	// Token is the release Secret's name for the Plex token, on the Plex row only.
 	Token string
 	// Owned are the connections that will be adopted by id.
 	Owned []rewrite.Owned
-	// Stopped is how many of this app's stored objects this run writes stopped:
-	// a rehearsal's torrents.
+	// Stopped is how many stored objects this run writes stopped.
 	Stopped int
-	// Deferred is the sentence a pre-install pass left on this row instead of a
-	// check: the app's config is checked once its image runs, after the install.
-	// It is empty for every app the pass checked, and for every row a run after
-	// the install shows.
+	// Deferred is the sentence a pre-install pass left instead of a check.
 	Deferred string
-	// Carry is what this run stages out of an app whose config is more than its
-	// state: its whole data, or the state it cannot rebuild. Empty for every app
-	// whose config is its state.
+	// Carry is what this run stages of a config that is more than its state.
 	Carry string
-	// Short is the line with the numbers, when this run carries less than the
-	// plan says because there is no room at the config root. It is the one thing
-	// a summary shows that the plan did not: the confirm owes the operator it.
+	// Short names the numbers when the run carries less than the plan says for
+	// lack of room; the confirm owes the operator that.
 	Short string
-	// Version is what the source ran and what this release runs for it: the
-	// column a person decides a downgrade on (versions.go). Both sides empty
-	// when the caller had no chart to ask.
+	// Version is the source's image against this release's (versions.go).
 	Version AppVersion
 }
 
-// Lines renders the summary as rows: one per change, note, rename, instance
-// switched on, adopted connection, default the plan took and outside workload,
-// in that order. What box leaves as it is comes right after the changes, which
-// is where the operator looks for what will not move.
+// Lines renders the summary as rows in reading order: changes, what box leaves,
+// renames, switches, keys, adoptions, defaults, leftovers.
 func (s Summary) Lines() []string {
 	var rows []string
 	if s.Rehearsal {
@@ -283,9 +210,8 @@ func (s Summary) Lines() []string {
 			rows = append(rows, fmt.Sprintf("%s: keep its API key (%s)", in.App, key))
 		}
 		if in.Token != "" {
-			// The one credential that is not an app's own key: the migrated
-			// server's token, which every Plex-dependent app reads from the
-			// release Secret. Named as the token it is, never printed.
+			// Not an app's own key: the server token every Plex-dependent app
+			// reads. Named as the token, never printed.
 			rows = append(rows, fmt.Sprintf("%s: keep its Plex token (%s)", in.App, in.Token))
 		}
 	}
@@ -306,8 +232,7 @@ func (s Summary) Lines() []string {
 // Result is what one run did, for the caller to report and a test to assert.
 type Result struct {
 	PlanID string
-	// Done says an earlier run of this same plan finished every step, so this
-	// run did nothing; the caller goes straight to the apply.
+	// Done says an earlier run of this plan finished, so nothing was done.
 	Done    bool
 	Staged  []Staged
 	Reports []rewrite.Report
@@ -322,15 +247,12 @@ type Result struct {
 	Owned []rewrite.Owned
 	// Enabled are the instances this run switched on.
 	Enabled []string
-	// Notes are lines the operator only learns after the writes: a note a
-	// Write pass reported, and anything a later step could not do. The caller
-	// prints them when the run returns.
+	// Notes are lines the operator learns after the writes.
 	Notes []string
 }
 
-// problems is one refusal with every problem found in it. A plan and a
-// seedbox are each a page an operator edits, so one pass has to say everything
-// that is wrong rather than the first thing.
+// problems is one refusal with every problem in it: an operator fixes one page,
+// not one line.
 type problems struct {
 	lead  string
 	items []string
@@ -343,34 +265,56 @@ func (p *problems) Error() string {
 	return p.lead + ":\n  " + strings.Join(p.items, "\n  ")
 }
 
-// migration is one run's state: the plan, its environment, the staging
-// directory and the record of what is already done.
+// migration is one run's state: plan, environment, staging and the record.
 type migration struct {
 	p   *plan.Plan
 	env Env
 	id  string
-	// dir is `<config>/.box/migrate/<plan-id>`: staging, the runner's files
-	// and the state record.
-	dir string
-	st  *State
-	res Result
-	// checks is every app's Check report, which the Write pass is held to.
+	// root is the config root opened once for the whole run: staging, the record and
+	// the move into place are all named inside it, so a .box swapped for a link
+	// cannot steer a create, a write or a rename out of the tree.
+	root *safefs.Anchor
+	// dir is `<config>/.box/migrate/<plan-id>` on the host, name the same
+	// directory inside root: staging is one app's copy in it.
+	dir  string
+	name string
+	st   *State
+	res  Result
+	// checks is every app's Check report, which Write is held to.
 	checks map[string]rewrite.Report
-	// deferred are the apps a Survey pass could not check: their rewriter runs
-	// the app's own image, and this pass runs before the box that has one.
+	// deferred are the apps whose rewriter needs the app's image, checked later.
 	deferred map[string]bool
-	// carry is what this run stages for each app whose config is more than its
-	// state (carry.go), settled before the first byte is copied.
+	// carry is what this run stages of a config that is more than its state,
+	// settled before the first byte.
 	carry map[string]carryDecision
-	// keys are the API keys read out of the staged copies, waiting for step 8,
-	// and keyNames is the same set as names for the summary.
+	// keys are the API keys read from the staged copies; keyNames is for the
+	// summary.
 	keys     []keptKey
 	keyNames []string
 }
 
-// Run performs steps 2 to 10 of a migration. A plan whose every step is already
-// recorded returns Done without touching anything, which is what makes a second
-// run of the same plan a no-op instead of a re-rename.
+// open anchors the run on its config root, which it works in until close.
+func (m *migration) open() error {
+	config, err := openRoot(m.env.ConfigRoot, m.env)
+	if err != nil {
+		return err
+	}
+	m.root = config
+	m.dir = stateDir(m.env.ConfigRoot, m.id)
+	m.name = stateName(m.id)
+	return nil
+}
+
+// close releases the root the run worked in.
+func (m *migration) close() {
+	if m.root != nil {
+		m.root.Close()
+		m.root = nil
+	}
+}
+
+// Run performs steps 2 to 10. A plan whose steps are recorded returns Done
+// untouched, so a second run is a no-op, not a re-rename.
 func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, error) {
 	res := Result{PlanID: PlanID(planBytes)}
 	if env.Confirm == nil {
@@ -381,14 +325,17 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	if err := Preflight(p, planBytes, env); err != nil {
 		return res, err
 	}
-	m.dir = stateDir(env.ConfigRoot, m.id)
-	st, err := loadState(m.dir)
+	if err := m.open(); err != nil {
+		return res, err
+	}
+	defer m.close()
+	st, err := loadState(m.root, m.name)
 	if err != nil {
 		return res, err
 	}
 	st.Plan = PlanDigest(planBytes)
 	m.st = st
-	if st.Values {
+	if st.Finished() {
 		res.Done = true
 		return res, nil
 	}
@@ -432,40 +379,21 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	return m.res, nil
 }
 
-// StoppedBeforeWrite reports whether an error is one Run returns before its first
-// write outside the staging tree: a preflight refusal, or a Check that found
-// something the plan does not settle. A caller that installed a box first says so
-// only with this, because "nothing has been moved" is what it tells the operator,
-// and it is only true here.
+// StoppedBeforeWrite reports an error returned before the first write outside
+// staging -- a preflight refusal or a Check gap -- which is the only case where
 func StoppedBeforeWrite(err error) bool {
 	var p *problems
 	return errors.As(err, &p)
 }
 
-// Preflight is step 1: every problem the plan and the seedbox have together,
-// before anything is staged. It writes nothing, so a refusal leaves the host
-// exactly as it was and the source's own tree untouched.
+// Preflight is step 1: every problem found together, writing nothing.
 func Preflight(p *plan.Plan, planBytes []byte, env Env) error {
 	if p == nil {
 		return errors.New("no plan: migrate applies a plan written by `box migrate discover`")
 	}
-	var items []string
-	id := PlanID(planBytes)
-	dir := stateDir(env.ConfigRoot, id)
-	st, err := loadState(dir)
+	items, err := preflight(p, planBytes, env)
 	if err != nil {
 		return err
-	}
-	if err := otherPlan(filepath.Join(env.ConfigRoot, ".box", "migrate"), id, PlanDigest(planBytes)); err != nil {
-		items = append(items, err.Error())
-	}
-	if !isDir(env.ConfigRoot) {
-		items = append(items, fmt.Sprintf("storage.config.path %s is not a directory: migrate adopts into the config root an installed seedbox already has, so run `box init` first", env.ConfigRoot))
-	}
-	items = append(items, preflightData(p, env, st)...)
-	names := planApps(p)
-	for _, name := range names {
-		items = append(items, preflightApp(p, env, st, name)...)
 	}
 	if len(items) > 0 {
 		return &problems{lead: "this plan cannot be applied to this seedbox", items: items}
@@ -473,45 +401,94 @@ func Preflight(p *plan.Plan, planBytes []byte, env Env) error {
 	return nil
 }
 
-// preflightData checks the data root and the two directories a rename moves.
-func preflightData(p *plan.Plan, env Env, st *State) []string {
+// openRoot opens a host directory as the root a pass works in: for a run, one the
+// seedbox's user or root owns; for a survey, box's own private directory beside the
+// snapshot, where nothing is the seedbox's yet (surveyEnv).
+func openRoot(dir string, env Env) (*safefs.Anchor, error) {
+	if env.deferred {
+		return safefs.OpenAnchor(dir)
+	}
+	return safefs.OpenOwned(dir, env.PUID)
+}
+
+// preflight is every check, writing nothing. The two roots are opened as the run
+// opens them, so a config root that is a link, or one somebody else owns, is a
+// refusal before the first read rather than a surprise after the question.
+func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
+	id := PlanID(planBytes)
+	config, err := openRoot(env.ConfigRoot, env)
+	if err != nil {
+		if !isDir(env.ConfigRoot) {
+			return []string{fmt.Sprintf("storage.config.path %s is not a directory: migrate adopts into the config root an installed seedbox already has, so run `box configure` first", env.ConfigRoot)}, nil
+		}
+		return []string{err.Error()}, nil
+	}
+	defer config.Close()
+	var items []string
+	st, err := loadState(config, stateName(id))
+	if err != nil {
+		return nil, err
+	}
+	if err := otherPlan(config, id, PlanDigest(planBytes)); err != nil {
+		items = append(items, err.Error())
+	}
+	data, derr := dataRoot(p, env)
+	if derr != nil {
+		items = append(items, derr.Error())
+	}
+	if data != nil {
+		defer data.Close()
+	}
+	items = append(items, preflightData(p, env, st, data)...)
+	for _, name := range planApps(p) {
+		items = append(items, preflightApp(p, env, st, config, name)...)
+	}
+	return items, nil
+}
+
+// dataRoot opens the data root a plan renames in, or nothing when it renames nothing:
+// a rehearsal moves no data, so it needs no root.
+func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
+	if p.Data == nil || env.Rehearsal {
+		return nil, nil
+	}
+	if path.Clean(env.DataRoot) != path.Clean(p.Data.Root) {
+		return nil, fmt.Errorf("data.root is %s and this seedbox's storage.data.path is %s: a migration adopts the data where it is, so the plan's root has to be the grant's path", p.Data.Root, env.DataRoot)
+	}
+	data, err := openRoot(env.DataRoot, env)
+	if err != nil {
+		return nil, fmt.Errorf("storage.data.path %s is not a directory migrate can rename in: %w", env.DataRoot, err)
+	}
+	return data, nil
+}
+
+// preflightData checks the two directories a rename moves, and the library's own,
+// naming each inside the data root's handle: a path the plan's user could have
+// pointed elsewhere is never what is checked.
+func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []string {
 	d := p.Data
-	if d == nil {
+	if d == nil || data == nil {
 		return nil
-	}
-	if env.Rehearsal {
-		// A rehearsal adopts no data: it never renames, and the copy may not
-		// have the source's tree at all. Torrents start stopped precisely so
-		// that nothing reads it back, and the paths in the configs are still
-		// rewritten to where box would find the data on a real run.
-		return nil
-	}
-	root := path.Clean(env.DataRoot)
-	if root != path.Clean(d.Root) {
-		return []string{fmt.Sprintf("data.root is %s and this seedbox's storage.data.path is %s: a migration adopts the data where it is, so the plan's root has to be the grant's path", d.Root, env.DataRoot)}
 	}
 	var items []string
 	for _, pair := range [][2]string{{d.Downloads, plan.DownloadsDir}, {d.Media, plan.MediaDir}} {
-		from, to := filepath.Join(env.DataRoot, pair[0]), filepath.Join(env.DataRoot, pair[1])
-		if has(st.Renamed, pair[0]) {
-			// An earlier run of this plan made the rename; the source name is
-			// gone by design.
+		from, to := pair[0], pair[1]
+		if has(st.Renamed, from) {
+			// An earlier run made the rename; the source name is gone by design.
 			continue
 		}
-		if !isDir(from) {
-			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says the source downloaded into %s under %s", from, pair[0], env.DataRoot))
+		if !rootIsDir(data.Root(), from) {
+			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says the source downloaded into %s under %s", data.Path(from), from, env.DataRoot))
 			continue
 		}
-		if pair[0] == pair[1] || !exists(to) {
+		if from == to || !rootExists(data.Root(), to) {
 			continue
 		}
-		// The box's own /data/{downloads,media}/<category> directories are
-		// empty, and the rename removes them: only a target with a file
-		// anywhere under it is the operator's data, and moving that by hand is
-		// the refusal's business.
-		if empty, err := emptyTree(to); err != nil || !empty {
+		// Only a target holding a file is the operator's data; an empty box-made
+		// directory is removed by the rename.
+		if empty, err := rootEmptyTree(data.Root(), to); err != nil || !empty {
 			items = append(items, fmt.Sprintf("data: %s already exists and is not empty, and %s has to become %s: move its contents into %s by hand first",
-				to, pair[0], pair[1], from))
+				data.Path(to), from, to, data.Path(from)))
 		}
 	}
 	// The library's own directories: one rename each, inside the media
@@ -520,23 +497,22 @@ func preflightData(p *plan.Plan, env Env, st *State) []string {
 		if has(st.Renamed, mediaKey(pair[0])) {
 			continue
 		}
-		from, to, ok := mediaRename(env.DataRoot, d, pair)
+		from, to, ok := mediaRename(data.Root(), d, pair)
 		if !ok {
-			if exists(to) {
+			if rootExists(data.Root(), to) {
 				// A rename an earlier run made without recording it.
 				continue
 			}
-			problems := fmt.Sprintf("data: %s is not a directory: the plan says %s becomes media/%s, so name the directory the source's library has",
-				from, pair[0], pair[1])
-			items = append(items, problems)
+			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says %s becomes media/%s, so name the directory the source's library has",
+				data.Path(from), pair[0], pair[1]))
 			continue
 		}
-		if !exists(to) {
+		if !rootExists(data.Root(), to) {
 			continue
 		}
-		if empty, err := emptyTree(to); err != nil || !empty {
+		if empty, err := rootEmptyTree(data.Root(), to); err != nil || !empty {
 			items = append(items, fmt.Sprintf("data: %s already exists and is not empty, and %s has to become %s: move its contents into %s by hand first",
-				to, from, to, from))
+				data.Path(to), from, to, data.Path(from)))
 		}
 	}
 	return items
@@ -544,8 +520,7 @@ func preflightData(p *plan.Plan, env Env, st *State) []string {
 
 // preflightApp checks one instance: that this box can rewrite the app at all,
 // that the seedbox is not already running it, that its source config is there,
-// and that the directory it moves into is free.
-func preflightApp(p *plan.Plan, env Env, st *State, name string) []string {
+func preflightApp(p *plan.Plan, env Env, st *State, config *safefs.Anchor, name string) []string {
 	app := p.Apps[name]
 	catalog := CatalogApp(name, env.Catalog)
 	if catalog == "" {
@@ -569,10 +544,10 @@ func preflightApp(p *plan.Plan, env Env, st *State, name string) []string {
 	dst := filepath.Join(env.ConfigRoot, name)
 	if !has(st.Moved, name) {
 		if env.Enabled != nil && env.Enabled(name) {
-			items = append(items, fmt.Sprintf("apps.%s: this seedbox already runs %s; migrate adopts into a seedbox whose apps are off, so run `box init` with %s left off and apply again", name, name, name))
+			items = append(items, fmt.Sprintf("apps.%s: this seedbox already runs %s; migrate adopts into a seedbox whose apps are off, so run `box configure` with %s left off and apply again", name, name, name))
 		}
-		if exists(dst) {
-			if empty, err := emptyDir(dst); err != nil || !empty {
+		if rootExists(config.Root(), name) {
+			if empty, err := rootEmptyDir(config.Root(), name); err != nil || !empty {
 				items = append(items, fmt.Sprintf("apps.%s: %s is not empty; the plan moves %s's config there, so move what is in it first", name, dst, name))
 			}
 		}
@@ -583,10 +558,15 @@ func preflightApp(p *plan.Plan, env Env, st *State, name string) []string {
 	return items
 }
 
+// trimmed reports whether an app's config is more than its state, so a pass that
+// counts it instead of staging it leaves its check nothing to read.
+func trimmed(app string) bool {
+	_, ok := carry.For(app, true)
+	return ok
+}
+
 // NeedsRunner reports whether an app's rewriter can only work with a runner:
-// the rewriter says so itself (rewrite.RunnerUser), so this package names no
 // app. Preflight refuses a plan naming one on a run that cannot start images,
-// before anything is staged.
 func NeedsRunner(app string) bool {
 	r, ok := rewrite.For(app)
 	if !ok {
@@ -610,8 +590,8 @@ func planApps(p *plan.Plan) []string {
 // the staging tree; less, for an app whose config is more than its state, when
 // this run finds no room for the whole of it (carry.go).
 func (m *migration) stage(ctx context.Context) error {
-	if err := os.MkdirAll(m.dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", m.dir, err)
+	if err := m.root.Root().MkdirAll(m.name, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", m.dir, m.root.Err(m.name, err))
 	}
 	if err := m.decideCarry(); err != nil {
 		return err
@@ -620,9 +600,9 @@ func (m *migration) stage(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		dst := m.staging(name)
-		if err := os.RemoveAll(dst); err != nil {
-			return fmt.Errorf("clear %s: %w", dst, err)
+		dst := m.stagingName(name)
+		if err := m.root.Root().RemoveAll(dst); err != nil {
+			return fmt.Errorf("clear %s: %w", m.staging(name), m.root.Err(dst, err))
 		}
 		src := filepath.Join(m.env.Configs, name)
 		staged, err := m.copyInto(name, dst, src)
@@ -645,47 +625,45 @@ func (m *migration) stage(ctx context.Context) error {
 // walk rather than copied, because a library of covers is tens of gigabytes and
 // that pass stages into a working directory it removes.
 func (m *migration) copyInto(name, dst, src string) (Staged, error) {
-	treeApp := CatalogApp(name, m.env.Catalog) == appPlex
-	carry := m.carryOf(name)
+	app := m.appOf(name)
+	d := m.carryOf(name)
+	scope, trimmed := carry.For(app, d.Full)
 	if m.env.deferred {
-		if treeApp {
-			// The pass before an install stages nothing for this app: its check
-			// runs once the box that can run its image exists, so all this row
-			// needs is what the snapshot holds, which is what the pass that
-			// verified it counted.
-			if m.env.Bulk != nil {
-				return m.env.Bulk.Measure(name)
-			}
-			state := plex.Snapshot(false)
-			if carry.Full {
-				files, bytes, err := space.Tally(src, nil)
-				if err != nil {
-					return Staged{}, err
-				}
-				return Staged{Files: files, Bytes: bytes}, nil
-			}
-			names := make([]string, len(state.Files))
-			for i, f := range state.Files {
-				names[i] = f.Path
-			}
-			return measureFiles(dst, carriedDir(src, state.Sub), names)
+		if !trimmed {
+			return measureTree(m.root, dst, src)
 		}
-		return measureTree(dst, src)
+		if d.From != "" {
+			// A copy by reference is counted from the record: the tree stays where
+			// it is until the box exists, so this pass writes nothing of it.
+			return m.referenceSize(name)
+		}
+		// The pass before an install stages nothing for this app: its check
+		if m.env.Bulk != nil {
+			return m.env.Bulk.Measure(name)
+		}
+		return measureState(m.root, dst, src, app, scope)
 	}
-	if treeApp && !carry.Full {
-		return stageTrimmed(dst, src, plex.Snapshot(false), m.env.PUID, m.env.PGID)
+	if !trimmed {
+		return copyTree(m.root, dst, src, m.env.PUID, m.env.PGID)
 	}
-	if treeApp && m.env.Bulk != nil {
+	if d.From != "" {
+		// The snapshot carried the state; the tree streams in from where the read
+		// left it, which is this host.
+		return stageFromSource(m.root, dst, src, d.From, app, m.env.PUID, m.env.PGID)
+	}
+	if d.Full && m.env.Bulk != nil {
 		// The whole of it, once, out of the snapshot: the bulk was never
-		// extracted beside the checks, so this is the only copy the config root
-		// gets.
-		return m.env.Bulk.Stage(name, dst, m.env.PUID, m.env.PGID)
+		return m.env.Bulk.Stage(name, m.root, dst, m.env.PUID, m.env.PGID)
 	}
-	return copyTree(dst, src, m.env.PUID, m.env.PGID)
+	return stageState(m.root, dst, src, app, scope, m.env.PUID, m.env.PGID)
 }
 
-// staging is one instance's staged config directory.
+// staging is one instance's staged config directory on the host, which is what a
+// rewriter is handed and what a message prints.
 func (m *migration) staging(name string) string { return filepath.Join(m.dir, name) }
+
+// stagingName is the same directory inside the run's config root.
+func (m *migration) stagingName(name string) string { return path.Join(m.name, name) }
 
 // check is step 3: every app's Check pass, all of them, before any Write. A
 // Survey pass (before the install) leaves the apps whose rewriter runs the app's
@@ -702,10 +680,10 @@ func (m *migration) check(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("apps.%s: no rewriter for %s", name, app)
 		}
-		if m.env.deferred && NeedsRunner(app) {
-			// The check is a query through the app's pinned image, and there is
-			// no release to run one in yet: the row says so, and Run makes it
-			// before anything of the snapshot moves.
+		if m.env.deferred && (NeedsRunner(app) || trimmed(app)) {
+			// A check through the app's image has no image here, and one over a
+			// trimmed config has no bytes: this pass counts that tree, it does not
+			// stage it. Both read the run after the install.
 			m.deferred[name] = true
 			continue
 		}
@@ -802,9 +780,6 @@ func (m *migration) summary() Summary {
 		}
 	}
 	// A rehearsal renames nothing (renameData), so its rows say what the real
-	// run renames rather than leaving the library out of the screen a person
-	// reviews: the plan's renames are listed either way, and the screen's
-	// wording is the run's (grouped.go).
 	if m.p.Data != nil {
 		for _, pair := range m.p.Data.Renames() {
 			if has(m.st.Renamed, pair[0]) {
@@ -920,7 +895,6 @@ func appendNotes(into, wrote, checked []string) []string {
 }
 
 // sameReport compares a Check and a Write report: the same changes, counted the
-// same way, and the same adopted connections.
 func sameReport(check, write rewrite.Report) (string, bool) {
 	a, b := flattenChanges(check.Changes), flattenChanges(write.Changes)
 	if len(a) != len(b) {
@@ -961,7 +935,6 @@ func sameReport(check, write rewrite.Report) (string, bool) {
 }
 
 // flattenChanges renders changes as one sorted line each, so two reports with
-// the same counts in another order compare equal.
 func flattenChanges(changes []rewrite.Change) []string {
 	out := make([]string, 0, len(changes))
 	for _, c := range changes {
@@ -975,43 +948,50 @@ func flattenChanges(changes []rewrite.Change) []string {
 // names box's contract uses, and then the library's own directories, renamed to
 // the categories the release lays out. A rename is the only write migrate makes
 // to the data, and it is a rename because that is what keeps the hardlinks.
+//
+// Every name is resolved from one handle on the data root: that root is the
+// seedbox's user's, so a parent swapped for a link under it would otherwise make
+// root rename whatever the link names.
 func (m *migration) renameData() error {
 	if m.p.Data == nil || m.env.Rehearsal {
 		// A rehearsal never renames: the source may be live, and the data may
 		// not even be on this host.
 		return nil
 	}
+	data, err := safefs.OpenOwned(m.env.DataRoot, m.env.PUID)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
 	for _, pair := range m.p.Data.Renames() {
-		from, to := filepath.Join(m.env.DataRoot, pair[0]), filepath.Join(m.env.DataRoot, pair[1])
-		if has(m.st.Renamed, pair[0]) {
+		from, to := pair[0], pair[1]
+		if has(m.st.Renamed, from) {
 			continue
 		}
-		if !exists(from) && exists(to) {
+		if !rootExists(data.Root(), from) && rootExists(data.Root(), to) {
 			// A re-run of a run that renamed but did not record it: the
 			// target is what this step leaves behind, so it is done.
-			if err := m.recordRenamed(pair[0]); err != nil {
+			if err := m.recordRenamed(from); err != nil {
 				return err
 			}
 			continue
 		}
-		if exists(to) {
+		if rootExists(data.Root(), to) {
 			// A box's own release makes /data/downloads/<category> for every
 			// Arr it runs, so a target of empty directories is the box's, not
-			// the operator's data: it goes, and the source is renamed into the
-			// name. A target with a file anywhere under it stops the run.
-			if err := m.removeEmptyTarget(to); err != nil {
+			if err := removeEmptyTarget(data, to); err != nil {
 				return err
 			}
 		}
-		if err := os.Rename(from, to); err != nil {
-			return fmt.Errorf("rename %s to %s: %w", from, to, err)
+		if err := data.Root().Rename(from, to); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", data.Path(from), data.Path(to), data.Err(from, err))
 		}
-		if err := m.recordRenamed(pair[0]); err != nil {
+		if err := m.recordRenamed(from); err != nil {
 			return err
 		}
-		m.res.Renamed = append(m.res.Renamed, pair[0]+" to "+pair[1])
+		m.res.Renamed = append(m.res.Renamed, from+" to "+to)
 	}
-	return m.renameLibrary()
+	return m.renameLibrary(data)
 }
 
 // renameLibrary is the second half of step 6: every directory the source kept an
@@ -1022,16 +1002,16 @@ func (m *migration) renameData() error {
 // the library, the folders move in the one box gives it. A parent a rename
 // emptied -- the source's 4K/ holding 4K/Movies and 4K/TV -- goes too, and only
 // when it is empty.
-func (m *migration) renameLibrary() error {
+func (m *migration) renameLibrary(data *safefs.Anchor) error {
 	var parents []string
 	for _, pair := range m.p.Data.MediaRenames() {
 		key := mediaKey(pair[0])
 		if has(m.st.Renamed, key) {
 			continue
 		}
-		from, to, ok := mediaRename(m.env.DataRoot, m.p.Data, pair)
+		from, to, ok := mediaRename(data.Root(), m.p.Data, pair)
 		if !ok {
-			if exists(to) {
+			if rootExists(data.Root(), to) {
 				// A rename an earlier run made without recording it: the
 				// target is what this step leaves behind.
 				if err := m.recordRenamed(key); err != nil {
@@ -1039,32 +1019,32 @@ func (m *migration) renameLibrary() error {
 				}
 				continue
 			}
-			return fmt.Errorf("%s is not a directory, and the plan says %s becomes media/%s", from, pair[0], pair[1])
+			return fmt.Errorf("%s is not a directory, and the plan says %s becomes media/%s", data.Path(from), pair[0], pair[1])
 		}
-		if exists(to) {
-			if err := m.removeEmptyTarget(to); err != nil {
+		if rootExists(data.Root(), to) {
+			if err := removeEmptyTarget(data, to); err != nil {
 				return err
 			}
 		}
-		if err := os.Rename(from, to); err != nil {
-			return fmt.Errorf("rename %s to %s: %w", from, to, err)
+		if err := data.Root().Rename(from, to); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", data.Path(from), data.Path(to), data.Err(from, err))
 		}
 		if err := m.recordRenamed(key); err != nil {
 			return err
 		}
 		m.res.Renamed = append(m.res.Renamed, "media/"+pair[0]+" to media/"+pair[1])
-		if parent := filepath.Dir(from); parent != filepath.Dir(to) {
+		if parent := path.Dir(from); parent != path.Dir(to) {
 			parents = append(parents, parent)
 		}
 	}
 	// Deepest first, so 4K/Movies and 4K/TV leaving 4K empty removes it once.
 	sort.Slice(parents, func(i, j int) bool { return len(parents[i]) > len(parents[j]) })
 	for _, parent := range parents {
-		empty, err := emptyDir(parent)
+		empty, err := rootEmptyDir(data.Root(), parent)
 		if err != nil || !empty {
 			continue
 		}
-		_ = os.Remove(parent)
+		_ = data.Root().Remove(parent)
 	}
 	return nil
 }
@@ -1072,16 +1052,16 @@ func (m *migration) renameLibrary() error {
 // removeEmptyTarget removes a rename's target when it holds nothing but empty
 // directories, which is what a box's own release leaves behind, and refuses one
 // that holds a file.
-func (m *migration) removeEmptyTarget(to string) error {
-	empty, err := emptyTree(to)
+func removeEmptyTarget(data *safefs.Anchor, to string) error {
+	empty, err := rootEmptyTree(data.Root(), to)
 	if err != nil {
-		return fmt.Errorf("inspect %s: %w", to, err)
+		return fmt.Errorf("inspect %s: %w", data.Path(to), data.Err(to, err))
 	}
 	if !empty {
-		return fmt.Errorf("%s appeared while this migration ran and is not empty; what has to become a rename of another directory, so move that directory's contents elsewhere by hand", to)
+		return fmt.Errorf("%s appeared while this migration ran and is not empty; what has to become a rename of another directory, so move that directory's contents elsewhere by hand", data.Path(to))
 	}
-	if err := removeEmptyTree(to); err != nil {
-		return fmt.Errorf("remove the empty %s: %w", to, err)
+	if err := rootRemoveEmptyTree(data.Root(), to); err != nil {
+		return fmt.Errorf("remove the empty %s: %w", data.Path(to), data.Err(to, err))
 	}
 	return nil
 }
@@ -1091,49 +1071,48 @@ func (m *migration) removeEmptyTarget(to string) error {
 func mediaKey(from string) string { return plan.MediaDir + "/" + from }
 
 // mediaRename is one library directory as apply moves it: the directory the
-// source has, and the one box's category is, in the library's directory --
-// whichever name this run gives that directory, which is the source's until the
-// rename of step 6 above has run.
-func mediaRename(dataRoot string, d *plan.Data, pair [2]string) (from, to string, ok bool) {
-	base := filepath.Join(dataRoot, plan.MediaDir)
-	if !isDir(filepath.Join(base, pair[0])) {
-		base = filepath.Join(dataRoot, d.Media)
+// source kept it in, and the one box's release uses, both named inside the data
+// root a handler resolved.
+func mediaRename(root *os.Root, d *plan.Data, pair [2]string) (from, to string, ok bool) {
+	base := plan.MediaDir
+	if !rootIsDir(root, path.Join(base, pair[0])) {
+		base = d.Media
 	}
-	from = filepath.Join(base, pair[0])
-	return from, filepath.Join(base, pair[1]), isDir(from)
+	from = path.Join(base, pair[0])
+	return from, path.Join(base, pair[1]), rootIsDir(root, from)
 }
 
 // recordRenamed writes one rename into the state before the next step starts.
 func (m *migration) recordRenamed(name string) error {
 	m.st.Renamed = append(m.st.Renamed, name)
-	return saveState(m.dir, m.st)
+	return saveState(m.root, m.name, m.st)
 }
 
 // move is step 7: each staged config becomes the instance's directory under the
-// config root.
+// config root, both names inside the run's one handle on it.
 func (m *migration) move() error {
 	for _, name := range planApps(m.p) {
 		if has(m.st.Moved, name) {
 			continue
 		}
-		src, dst := m.staging(name), filepath.Join(m.env.ConfigRoot, name)
-		if exists(dst) {
-			empty, err := emptyDir(dst)
+		src, dst := m.stagingName(name), name
+		if rootExists(m.root.Root(), dst) {
+			empty, err := rootEmptyDir(m.root.Root(), dst)
 			if err != nil {
-				return fmt.Errorf("inspect %s: %w", dst, err)
+				return fmt.Errorf("inspect %s: %w", m.root.Path(dst), m.root.Err(dst, err))
 			}
 			if !empty {
-				return fmt.Errorf("%s appeared while this migration ran and is not empty; migrate moves %s there and will not replace it", dst, name)
+				return fmt.Errorf("%s appeared while this migration ran and is not empty; migrate moves %s there and will not replace it", m.root.Path(dst), name)
 			}
-			if err := os.Remove(dst); err != nil {
-				return fmt.Errorf("remove the empty %s: %w", dst, err)
+			if err := m.root.Root().Remove(dst); err != nil {
+				return fmt.Errorf("remove the empty %s: %w", m.root.Path(dst), m.root.Err(dst, err))
 			}
 		}
-		if err := os.Rename(src, dst); err != nil {
-			return fmt.Errorf("move %s into %s: %w", src, dst, err)
+		if err := m.root.Root().Rename(src, dst); err != nil {
+			return fmt.Errorf("move %s into %s: %w", m.staging(name), m.root.Path(dst), m.root.Err(src, err))
 		}
 		m.st.Moved = append(m.st.Moved, name)
-		if err := saveState(m.dir, m.st); err != nil {
+		if err := saveState(m.root, m.name, m.st); err != nil {
 			return err
 		}
 		m.res.Moved = append(m.res.Moved, name)
@@ -1174,7 +1153,7 @@ func (m *migration) adoptOwned(ctx context.Context) error {
 	}
 	m.res.Owned = seeded
 	m.st.Owned = true
-	return saveState(m.dir, m.st)
+	return saveState(m.root, m.name, m.st)
 }
 
 // apps is the instance-to-catalog-app map the ownership seed needs.
@@ -1197,28 +1176,33 @@ func (m *migration) enable() error {
 		if m.alreadyEnabled(name) {
 			continue
 		}
-		if err := m.env.Values.Enable(name, m.p.Apps[name].DownloadCategory); err != nil {
+		if err := m.env.Values.Enable(name, m.p.Apps[name]); err != nil {
 			return fmt.Errorf("enable %s: %w", name, err)
 		}
 		m.res.Enabled = append(m.res.Enabled, name)
 	}
 	m.st.Values = true
-	return saveState(m.dir, m.st)
+	return saveState(m.root, m.name, m.st)
 }
 
 // cleanStaging removes the staged copies and the runner's files once every step
 // is recorded. The record stays: it is what makes a re-run a no-op and what
 // stops a second plan from starting over a migration that did not finish.
 func (m *migration) cleanStaging() {
-	entries, err := os.ReadDir(m.dir)
+	f, err := m.root.Root().Open(m.name)
+	if err != nil {
+		return
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.Name() == "state.json" {
+		if e.Name() == stateFileName {
 			continue
 		}
-		os.RemoveAll(filepath.Join(m.dir, e.Name()))
+		_ = m.root.Root().RemoveAll(path.Join(m.name, e.Name()))
 	}
 }
 

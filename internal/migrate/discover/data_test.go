@@ -8,9 +8,6 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/plan"
 )
 
-// categories is the chart's own directory for each instance of the source
-// install's Arrs, which is what a caller hands discovery so the library it
-// finds can be renamed onto box's layout.
 func categories() map[string]string {
 	return map[string]string{
 		"sonarr": "tv", "sonarr-4k": "tv-4k",
@@ -73,17 +70,11 @@ func arrInstall(t *testing.T) *fixture {
 	return f
 }
 
-// withCategories hands discovery the chart's directories, the way cmd/box hands
-// over the categories its values name.
 func (f *fixture) withCategories() *fixture {
 	f.categories = categories()
 	return f
 }
 
-// TestDiscoverMapsTheLibraryOntoBoxCategories: every root folder under the
-// media directory becomes the box category of the instance that keeps it, and
-// the path table says so -- which is what makes the rewriter, Plex and the
-// rename all agree about where a film is.
 func TestDiscoverMapsTheLibraryOntoBoxCategories(t *testing.T) {
 	f := arrInstall(t).withCategories()
 	p, _ := f.discover(t)
@@ -134,9 +125,6 @@ func TestDiscoverMapsTheLibraryOntoBoxCategories(t *testing.T) {
 	}
 }
 
-// TestDiscoverRecordsTheDownloadCategory: the category the source's own
-// qBittorrent client downloads into is what the Arr keeps, because its torrents
-// are already in that directory.
 func TestDiscoverRecordsTheDownloadCategory(t *testing.T) {
 	f := arrInstall(t).withCategories()
 	p, _ := f.discover(t)
@@ -156,9 +144,6 @@ func TestDiscoverRecordsTheDownloadCategory(t *testing.T) {
 	}
 }
 
-// TestDiscoverIgnoresAClientItDoesNotDial: only the enabled qBittorrent client
-// is the one the instance downloads into. A disabled row, or a client of a type
-// box does not run, says nothing about the files on the disk.
 func TestDiscoverIgnoresAClientItDoesNotDial(t *testing.T) {
 	f := arrInstall(t).withCategories()
 	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, []clientRow{
@@ -172,9 +157,6 @@ func TestDiscoverIgnoresAClientItDoesNotDial(t *testing.T) {
 	}
 }
 
-// TestDiscoverChoosesBetweenTwoRootFoldersWithAReason: an Arr keeping two
-// folders under the library is a decision, and the plan says which one it took
-// and why rather than guessing silently.
 func TestDiscoverChoosesBetweenTwoRootFoldersWithAReason(t *testing.T) {
 	f := arrInstall(t).withCategories()
 	f.bytes(t, "/srv/apps/radarr/radarr.db", arrDBWith(t, []string{"/library/Movies", "/library/Old"}, []clientRow{
@@ -200,9 +182,6 @@ func TestDiscoverChoosesBetweenTwoRootFoldersWithAReason(t *testing.T) {
 	}
 }
 
-// TestDiscoverLeavesARootFolderOutsideTheLibrary: a library on another
-// filesystem is not the one box adopts, so it is not renamed and the operator
-// hears about it once.
 func TestDiscoverLeavesARootFolderOutsideTheLibrary(t *testing.T) {
 	f := arrInstall(t).withCategories()
 	f.app(t, appSpec{
@@ -225,9 +204,6 @@ func TestDiscoverLeavesARootFolderOutsideTheLibrary(t *testing.T) {
 	}
 }
 
-// TestDiscoverMapsABoxNamedLibraryToItself: a source that already uses box's
-// names maps each directory onto itself, which is what makes the apply a no-op
-// on disk.
 func TestDiscoverMapsABoxNamedLibraryToItself(t *testing.T) {
 	f := arrInstall(t).withCategories()
 	f.bytes(t, "/srv/apps/radarr/radarr.db", arrDBWith(t, []string{"/library/movies"}, []clientRow{
@@ -248,9 +224,6 @@ func TestDiscoverMapsABoxNamedLibraryToItself(t *testing.T) {
 	}
 }
 
-// TestDiscoverWithoutChartCategoriesKeepsTheLibrary: a read with no chart to ask
-// cannot know what box would call a directory, so it renames nothing and says
-// so once.
 func TestDiscoverWithoutChartCategoriesKeepsTheLibrary(t *testing.T) {
 	f := arrInstall(t)
 	p, rep := f.discover(t)
@@ -272,10 +245,54 @@ func mentions(notes []string, want string) bool {
 }
 
 // clientRow is one row of an Arr's DownloadClients table, as the database
-// stores it: the implementation, whether the app dials it, and the category its
-// settings name.
 type clientRow struct {
 	implementation string
 	enabled        bool
 	category       string
+}
+
+// A Seerr's settings say which server it signs in to; the plan carries it, so the
+// instance box runs it as is that server's and not the default one. A server box
+// does not run is a note, and an unset one says nothing.
+func TestDiscoverRecordsTheServerASeerrRequestsFrom(t *testing.T) {
+	for _, c := range []struct {
+		name, settings, want, note string
+	}{
+		{name: "jellyfin", settings: `{"main":{"mediaServerType":2}}`, want: "jellyfin"},
+		{name: "plex", settings: `{"main":{"mediaServerType":1}}`, want: "plex"},
+		{name: "never set up", settings: `{"main":{"mediaServerType":4}}`},
+		{name: "older than the key", settings: `{"main":{"apiKey":"x"}}`},
+		{name: "emby", settings: `{"main":{"mediaServerType":3}}`, note: "Emby"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := sourceInstall(t)
+			f.app(t, appSpec{
+				name: "jellyseerr", image: "fallenbagel/jellyseerr:2.7.3", port: 5055,
+				mounts: []mount{{volume: "config", path: "/app/config", host: "/srv/apps/jellyseerr"}},
+			})
+			f.file(t, "/srv/apps/jellyseerr/settings.json", c.settings)
+			p, rep := f.discover(t)
+			if got := p.Apps["seerr"].MediaServer; got != c.want {
+				t.Errorf("mediaServer %q, want %q", got, c.want)
+			}
+			notes := strings.Join(rep.Notes, "\n")
+			if c.note != "" && !strings.Contains(notes, c.note) {
+				t.Errorf("no note names %s:\n%s", c.note, notes)
+			}
+			if got := roundTrip(t, p).Apps["seerr"].MediaServer; got != c.want {
+				t.Errorf("the plan file reads back mediaServer %q, want %q", got, c.want)
+			}
+		})
+	}
+	// Settings Seerr cannot have written stop discovery: the config it carries is
+	// that file, and a guess at its server is a Seerr nobody can sign in to.
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "jellyseerr", image: "fallenbagel/jellyseerr:2.7.3", port: 5055,
+		mounts: []mount{{volume: "config", path: "/app/config", host: "/srv/apps/jellyseerr"}},
+	})
+	f.file(t, "/srv/apps/jellyseerr/settings.json", `{"main":`)
+	if err := f.discoverErr(t); err == nil || !strings.Contains(err.Error(), "settings.json") {
+		t.Fatalf("broken settings: %v, want a refusal naming settings.json", err)
+	}
 }

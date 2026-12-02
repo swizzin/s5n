@@ -8,9 +8,8 @@ import (
 	"testing"
 )
 
-// TestUnitFiles pins the two files systemd runs: the service is the run nobody
-// watches, so its command line, its timeout and the timer's wake schedule are
-// the whole behaviour of the feature.
+// The service is the run nobody watches, so its command line, its timeout and the
+// timer's wake schedule are the whole behaviour of the feature.
 func TestUnitFiles(t *testing.T) {
 	service, timer := UnitFiles("/usr/local/bin/box", "/etc/s5n/cluster.yaml",
 		"/etc/s5n/seedboxes/root.yaml", "/root/.config/box/values.yaml")
@@ -44,8 +43,8 @@ WantedBy=timers.target
 	}
 }
 
-// TestUnitFilesQuoteAPathWithSpaces: ExecStart is split on whitespace, so a box
-// in a directory with a space in its name would be started as two commands.
+// ExecStart is split on whitespace, so a box in a directory with a space would be
+// started as two commands.
 func TestUnitFilesQuoteAPathWithSpaces(t *testing.T) {
 	service, _ := UnitFiles("/opt/my box/box", "/etc/s5n/cluster.yaml", "/etc/s5n/root.yaml", "/root/values.yaml")
 	if !strings.Contains(string(service), `ExecStart="/opt/my box/box" update --timer `) {
@@ -56,9 +55,12 @@ func TestUnitFilesQuoteAPathWithSpaces(t *testing.T) {
 // fakeUnits is a Units a test watches: no directory, no systemctl.
 type fakeUnits struct {
 	service, timer []byte
+	guard          []byte
 	installs       int
 	enables        int
 	enableErr      error
+	guardEnables   int
+	guardRemoved   int
 	// same says the bytes it is given are already there.
 	same bool
 }
@@ -74,8 +76,23 @@ func (f *fakeUnits) Enable(context.Context) error {
 	return f.enableErr
 }
 
-// TestInstallWritesThenEnables: the first run installs both files and starts the
-// timer, and a re-run whose bytes are the same does neither.
+func (f *fakeUnits) InstallGuard(unit []byte) (bool, error) {
+	f.guard = unit
+	return !f.same, nil
+}
+
+func (f *fakeUnits) EnableGuard(context.Context) error {
+	f.guardEnables++
+	return f.enableErr
+}
+
+func (f *fakeUnits) RemoveGuard(context.Context) (bool, error) {
+	f.guardRemoved++
+	return true, nil
+}
+
+// The first run installs both files and starts the timer; a re-run whose bytes are
+// the same does neither.
 func TestInstallWritesThenEnables(t *testing.T) {
 	f := &fakeUnits{}
 	changed, err := Install(context.Background(), f, "/usr/local/bin/box", "/etc/s5n/cluster.yaml", "/etc/s5n/root.yaml", "/root/values.yaml")
@@ -106,8 +123,8 @@ func TestInstallWritesThenEnables(t *testing.T) {
 	}
 }
 
-// TestInstallReportsAFailedEnable: a unit file box wrote but could not turn on is
-// an error bootstrap says out loud, not a silent timer that never runs.
+// A unit file written but not turned on is an error bootstrap says out loud, not a
+// silent timer that never runs.
 func TestInstallReportsAFailedEnable(t *testing.T) {
 	f := &fakeUnits{enableErr: os.ErrPermission}
 	if _, err := Install(context.Background(), f, "/usr/local/bin/box", "c", "g", "v"); err == nil {
@@ -115,9 +132,8 @@ func TestInstallReportsAFailedEnable(t *testing.T) {
 	}
 }
 
-// TestDirUnitsWriteModeAndSkipUnchanged proves the write half without systemd: the
-// files land 0644 (systemd reads them, not root alone) and a second install
-// leaves their bytes and mtimes alone.
+// The write half without systemd: files land 0644 (systemd reads them, not root
+// alone) and a second install leaves their mtimes alone.
 func TestDirUnitsWriteModeAndSkipUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	u := DirUnits{Dir: dir}
@@ -160,5 +176,67 @@ func TestDirUnitsWriteModeAndSkipUnchanged(t *testing.T) {
 	// And --unit-dir runs no systemctl: Enable has nothing to run.
 	if err := u.Enable(context.Background()); err != nil {
 		t.Fatalf("DirUnits with no Enable func: %v", err)
+	}
+}
+
+// The guard unit is the ordering: the table must be up before the network and
+// before k0s, and the unit stopping is what takes it down.
+func TestGuardUnitLoadsBeforeTheNetworkAndUnloadsOnStop(t *testing.T) {
+	unit := string(GuardUnit("/usr/local/bin/box", "/etc/s5n/cluster.yaml"))
+	for _, want := range []string{
+		"[Unit]\n",
+		"DefaultDependencies=no\n",
+		"After=local-fs.target\n",
+		"Before=network-pre.target\n",
+		"Wants=network-pre.target\n",
+		"Type=oneshot\n",
+		"RemainAfterExit=yes\n",
+		"ExecStart=/usr/local/bin/box host-guard load --record /etc/s5n/cluster.yaml \n",
+		"ExecStop=/usr/local/bin/box host-guard unload --record /etc/s5n/cluster.yaml \n",
+		"WantedBy=multi-user.target\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("the guard unit has no %q:\n%s", want, unit)
+		}
+	}
+	before := strings.Index(unit, "Before=network-pre.target")
+	after := strings.Index(unit, "After=local-fs.target")
+	if after < 0 || before < 0 || before < after {
+		t.Errorf("the unit does not order local-fs before network-pre:\n%s", unit)
+	}
+}
+
+func TestDirUnitsInstallAndRemoveTheGuard(t *testing.T) {
+	dir := t.TempDir()
+	u := DirUnits{Dir: dir}
+	changed, err := u.InstallGuard(GuardUnit("/usr/local/bin/box", "/etc/s5n/cluster.yaml"))
+	if err != nil {
+		t.Fatalf("InstallGuard: %v", err)
+	}
+	if !changed {
+		t.Fatal("the first guard install said nothing changed")
+	}
+	info, err := os.Stat(filepath.Join(dir, GuardFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o644 {
+		t.Errorf("mode = %v, want 0644", mode)
+	}
+	if changed, _ := u.InstallGuard(GuardUnit("/usr/local/bin/box", "/etc/s5n/cluster.yaml")); changed {
+		t.Error("a second guard install with the same bytes reported a change")
+	}
+	removed, err := u.RemoveGuard(context.Background())
+	if err != nil {
+		t.Fatalf("RemoveGuard: %v", err)
+	}
+	if !removed {
+		t.Error("RemoveGuard said it removed nothing")
+	}
+	if _, err := os.Stat(filepath.Join(dir, GuardFile)); !os.IsNotExist(err) {
+		t.Errorf("the unit is still there: %v", err)
+	}
+	if removed, _ := u.RemoveGuard(context.Background()); removed {
+		t.Error("RemoveGuard on a host with no unit reported a change")
 	}
 }

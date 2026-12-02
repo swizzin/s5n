@@ -1,0 +1,42 @@
+Read a seedbox box did not install and write a snapshot of the plan. Changes
+nothing.
+
+Usage:
+  sudo box migrate discover [flags]
+
+Options:
+  --out <file>
+        write the snapshot here (default:
+        /var/lib/s5n/migrate/migrate-<time>-survey.tar.gz)
+  --namespace <namespace>
+        read only this namespace (repeatable; default: every namespace)
+  --from-dir <dir>
+        read saved manifests from this directory instead of a cluster
+  --rehearsal
+        for a rehearsal box: the apps' configs, media servers' state only
+  --minimal
+        carry only each media server's state; it rebuilds the rest
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --kubeconfig <file>
+        the source cluster's kubeconfig; no other is tried
+  --root <dir>
+        read the apps' config directories under this root (default: /)
+  --chart-version <version>
+        the chart release to install (default: the newest this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # read the cluster and plan the move
+  sudo box migrate discover
+
+  # plan from saved manifests
+  sudo box migrate discover --from-dir ./manifests
+
+  # plan a rehearsal on a throwaway host
+  sudo box migrate discover --rehearsal
+
+Docs: https://s5n.swizzin.ltd/guides/migrate/

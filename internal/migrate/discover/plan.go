@@ -12,26 +12,23 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/plan"
 )
 
-// plan assembles the whole file: one entry per app with its own path table, the
-// data root, the addresses the apps reached each other by, and the workloads
-// left behind.
+// plan assembles the file: apps with their path tables, the data root, addresses
+// and leftovers.
 func (d *discovery) plan(data *plan.Data) *plan.Plan {
-	// The rules are what the domain default is read from, so they come first:
-	// the hosts an Ingress serves an app at are the names this box will have to
-	// answer to as well.
+	// Host rules come first: the Ingress names are the domain box must answer to.
 	hosts := d.hostRules()
 	p := &plan.Plan{
 		Version: plan.Version,
-		// Only the cluster reader exists so far, and it is the one that
-		// answered; a docker or swizzin reader adds its kind here.
+		// Only the cluster reader exists; another reader adds its kind here.
 		Source: &plan.Source{
 			Taken: d.now().UTC().Format(time.RFC3339),
 			Kinds: []string{plan.Kubernetes},
 			Host:  d.sourceHost(),
 			Owner: d.owner(),
-			// The scope this read was asked for, which is half of what makes
-			// two reads of one host the same source: a cutover matches its own
-			// read against an earlier one on the host and on this.
+			// The identity of the host whose directories these are.
+			MachineID: d.opt.MachineID,
+			// The scope asked for: half of what makes two reads one source, which
+			// cutover matches on.
 			Namespaces: sortedNamespaces(d.opt.Namespaces),
 		},
 		Domain: d.domain(),
@@ -51,6 +48,7 @@ func (d *discovery) plan(data *plan.Data) *plan.Plan {
 			Ports:            in.ports,
 			Category:         d.categoryOf(in.name),
 			DownloadCategory: in.downloadCategory,
+			MediaServer:      in.mediaServer,
 			Paths:            d.pathRules(in, data),
 		}
 	}
@@ -61,9 +59,8 @@ func (d *discovery) plan(data *plan.Data) *plan.Plan {
 	return p
 }
 
-// sortedNamespaces is the run's --namespace list, deduped and in one order: the
-// plan is compared with another read's by its namespaces, so the order the
-// operator typed them in must not make two reads of one source differ.
+// sortedNamespaces is --namespace deduped and sorted: the operator's order must
+// not make two reads of one source differ.
 func sortedNamespaces(list []string) []string {
 	seen := make(map[string]bool, len(list))
 	var out []string
@@ -79,10 +76,8 @@ func sortedNamespaces(list []string) []string {
 	return out
 }
 
-// sourceHost is the host the source ran on: a single-node cluster is named by
-// its one node, and a cluster with more than one -- or one discovery could not
-// read -- names no host at all rather than picking a node that may hold none of
-// the data.
+// sourceHost is the single node's name; several nodes, or none readable, name no
+// host rather than picking one that may hold none of the data.
 func (d *discovery) sourceHost() string {
 	switch {
 	case len(d.nodes) == 1:
@@ -96,11 +91,8 @@ func (d *discovery) sourceHost() string {
 	return ""
 }
 
-// owner is the uid:gid the planned apps run as, when every one of them says the
-// same thing: the plan's answer for who the data root and the configs belong to
-// after the migration. A source whose apps disagree, or one that says nothing
-// (no PUID/PGID in its environment, no securityContext), names no owner and
-// leaves the question to the run.
+// owner is the uid:gid every planned app agrees on; disagreement or silence names
+// none and leaves the question to the run.
 func (d *discovery) owner() *plan.Owner {
 	type appUser struct {
 		name     string
@@ -114,9 +106,12 @@ func (d *discovery) owner() *plan.Owner {
 			return nil
 		}
 		if uid == 0 {
-			// box never runs an app as root, so root's files are not an owner
-			// it could adopt: the run asks who they should become.
+			// box never runs an app as root, so root's files are not adoptable.
 			d.note("%s's pod runs as root, which box does not, so the plan names no owner", in.name)
+			return nil
+		}
+		if gid == 0 {
+			d.note("%s's pod runs with gid 0 (root), which box does not, so the plan names no owner", in.name)
 			return nil
 		}
 		users = append(users, appUser{name: in.name, uid: uid, gid: gid})
@@ -138,10 +133,8 @@ func (d *discovery) owner() *plan.Owner {
 	return &plan.Owner{UID: users[0].uid, GID: users[0].gid}
 }
 
-// appIDs is the uid:gid one app runs as. A pod's securityContext is what the
-// container actually runs as, so it answers first; a linuxserver image with none
-// takes the account it writes as from PUID and PGID, which is the only place a
-// source that never set a securityContext says it.
+// appIDs is one app's uid:gid: the container's securityContext, then the pod's,
+// then PUID/PGID, the only place a linuxserver source says it.
 func appIDs(in *instance) (uid, gid int, ok bool) {
 	uid, gid = in.container.RunAsUser, in.container.RunAsGroup
 	if uid < 0 {
@@ -174,18 +167,12 @@ func envID(env map[string]string, name string) (int, bool) {
 	return n, true
 }
 
-// pathRules is one app's table: the paths it stored, as it stored them, mapped
-// onto the paths box's release gives it.
-//
-// The table is per app because every app saw its own paths: the client mounted
-// the downloads at /downloads while an Arr may have mounted the same data at
-// /library, and one app's table applied to another app's files would move a path
-// that app never had (internal/migrate/plan).
+// pathRules is one app's table. It is per app because each mounted the same data
+// differently, and one app's table on another's files would move a path it never
+// had (internal/migrate/plan).
 func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
-	// An app stores paths into its own config directory too (Plex's metadata
-	// paths, Tautulli's backups, qui's), so the config mount maps to where box
-	// puts it. It is the same directory either way, which is a rule and not a
-	// gap: apply copies the config into box's config root.
+	// The config mount maps to box's /config: the same directory, a rule rather
+	// than a gap.
 	rules := []plan.PathRule{{From: in.configMount, To: "/config"}}
 	seen := map[string]bool{in.configMount: true}
 	for _, m := range in.container.Mounts {
@@ -197,10 +184,8 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 			continue
 		}
 		if vol.HostPath == "" {
-			// A mount that holds no host directory is not data: an emptyDir's
-			// scratch space, a config map, a secret. A persistent volume with
-			// none is data box cannot reach, and the operator has to hear
-			// about it.
+			// No host directory is not data -- scratch, a config map, a secret --
+			// unless it is persistent, which is data box cannot reach.
 			if vol.Persistent {
 				d.rep.Ignored = append(d.rep.Ignored, Ignored{
 					App: in.name, Mount: path.Clean(m.Path), Volume: vol.String(),
@@ -219,18 +204,16 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 		}
 		for _, r := range mountRules(path.Clean(m.Path), rel, data) {
 			if seen[r.From] {
-				// One container path can only be one directory; a second rule
-				// for it would leave the winner to the order of the list.
+				// One container path is one directory; a second rule would leave
+				// the winner to the list's order.
 				continue
 			}
 			seen[r.From] = true
 			rules = append(rules, r)
 		}
 	}
-	// The release mounts the app's scratch directories at the same paths, so a
-	// path the app stored under one (Plex's transcoder directory) is a rule onto
-	// itself, not a gap the operator has to settle. A source that kept data
-	// there under the data root already has its rule above, and that one wins.
+	// Scratch directories are mounted at the same paths in the release, so a stored
+	// one is a rule onto itself, not a gap; a data rule above wins.
 	for _, dir := range in.info.scratch {
 		if !seen[dir] {
 			seen[dir] = true
@@ -240,15 +223,7 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 	return rules
 }
 
-// mountRules turns one mount into the rules its app needs, given where the host
-// directory sits under the data root.
-//
-// A mount of the root itself is the whole data directory under another name, so
-// the app saw both of the contract's directories: the rules name each of them
-// under that mount, and every library directory mapped onto a box category. A
-// mount of one of them, or of something below one, is one rule, and its target
-// is what apply's renames leave behind -- a source whose downloads are in
-// Downloads/ files under /data/downloads/ once apply has renamed the directory.
+// mountRules turns one mount into its rules. A mount of the data root names both
 func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 	if rel == "" {
 		return append([]plan.PathRule{
@@ -265,8 +240,6 @@ func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 }
 
 // folderRules is every library directory under mediaPath, mapped onto the
-// category it becomes. A directory already named as its category needs no rule:
-// the media directory's own rule covers it.
 func folderRules(mediaPath string, data *plan.Data) []plan.PathRule {
 	out := make([]plan.PathRule, 0, len(data.Folders))
 	for _, f := range data.Folders {
@@ -279,10 +252,6 @@ func folderRules(mediaPath string, data *plan.Data) []plan.PathRule {
 }
 
 // contractPath maps a path relative to the data root onto the path the app will
-// see, as apply's renames leave it: the downloads directory is called
-// /data/downloads whatever the source called it, and everything below it keeps
-// its name -- except the library's own directories, which are the categories
-// box lays out.
 func contractPath(rel string, data *plan.Data) string {
 	for _, d := range []struct{ from, to string }{
 		{data.Downloads, plan.DownloadsDir},
@@ -299,7 +268,6 @@ func contractPath(rel string, data *plan.Data) string {
 }
 
 // folderRest maps what is left of a path under the media directory onto the
-// category it became, and leaves everything else as it was.
 func folderRest(rest string, data *plan.Data) string {
 	for _, f := range data.Folders {
 		if rest == f.From {
@@ -345,8 +313,6 @@ func (d *discovery) hostRules() []plan.HostRule {
 		switch len(picked) {
 		case 0:
 			// A Service beside the apps that selects none of them is some
-			// other part of the install (a database, a proxy), and no rule
-			// can name an app for it.
 		case 1:
 			in := picked[0]
 			rules := reachingRules(svc, in)
@@ -387,10 +353,7 @@ func (d *discovery) inNamespaces(namespace string) bool {
 }
 
 // clusterIPRules is one Service rule's cluster addresses: an app that stored
-// 10.96.0.14:8989 stored sonarr.media's address. A cluster IP outlives the pods
-// behind it, so it resolves outright rather than as a hint, and the port is the
 // Service port the rule already names, because that is the number an address
-// carries.
 func clusterIPRules(svc Service, rule plan.HostRule) []plan.HostRule {
 	out := make([]plan.HostRule, 0, len(svc.ClusterIPs))
 	for _, ip := range svc.ClusterIPs {
@@ -495,7 +458,6 @@ func (d *discovery) ingressPathRules(host string, apps map[string][]string) []pl
 }
 
 // ingressPath is an Ingress path as a rule carries it: one prefix starting with
-// "/", and "/" for the path that covers the whole host.
 func ingressPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -511,7 +473,6 @@ func ingressPath(p string) string {
 }
 
 // ingressWhy is one Ingress rule's reason, one line, saying the action: the
-// address is rewritten to the app, and the public path it named is why.
 func ingressWhy(app, host string, paths []string) string {
 	places := ingressPlaces(host, paths)
 	if len(places) == 1 {
@@ -521,8 +482,6 @@ func ingressWhy(app, host string, paths []string) string {
 }
 
 // ingressPlaces is a host and its paths as one address each: panel.example.com
-// serving /qbittorrent is panel.example.com/qbittorrent, and a host serving /
-// is the host on its own.
 func ingressPlaces(host string, paths []string) []string {
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
@@ -593,7 +552,6 @@ func (d *discovery) ingressOwner(ing Ingress, rule IngressRule) (*instance, bool
 }
 
 // ingressServicePort is the Service port an Ingress rule's backend names, by
-// number or by the name the Service declares it under.
 func ingressServicePort(svc Service, rule IngressRule) (ServicePort, bool) {
 	for _, p := range svc.Ports {
 		if rule.PortName != "" && p.Name == rule.PortName {
@@ -615,7 +573,6 @@ func ingressPortName(rule IngressRule) string {
 }
 
 // forwarded is what a Service port forwards to, as a note says it: the name it
-// declares when nothing answers to that name, the port when something does.
 func forwarded(port ServicePort, target int, reached bool) string {
 	if !reached {
 		return port.TargetName
@@ -691,12 +648,7 @@ func (d *discovery) domain() string {
 }
 
 // domainFrom is the DNS name every one of these hosts shares, when they share
-// one box can serve: the longest run of trailing labels all of them end in, with
-// a name above the hosts. A wildcard names its domain outright (*.example.com is
-// example.com), and one name is the domain itself: a source that serves every
-// app on media.example.net, under a path each, is the shape box installs, so
 // that name is what the seedbox is served under. A single name that is not a
-// domain a certificate can name -- "media" -- gives none, and the run asks.
 func domainFrom(hosts []string) string {
 	var names []string
 	wildcards := 0
@@ -725,7 +677,6 @@ func domainFrom(hosts []string) string {
 	}
 	if wildcards == 0 {
 		// The shared part has to leave a name above a host: if every host is
-		// only as long as it, the common part is a host's own name rather than
 		// a domain over the hosts.
 		above := false
 		for _, name := range names {
@@ -817,10 +768,6 @@ func (d *discovery) variant(in *instance, variants map[string]map[string]admissi
 		return candidates[0]
 	}
 	// Several of the chart's variants are the same repository, which is how one
-	// project publishes its builds: the digest and then the tag is what says
-	// which of them the source ran. Failing that, on the one repository whose
-	// tags name a build beside qBittorrent's version, the tag's own name does
-	// (libtorrentRepo).
 	if name := named(candidates, byVariant, func(image admission.Image) bool {
 		return digest != "" && image.Digest == digest
 	}); name != "" {
@@ -840,21 +787,14 @@ func (d *discovery) variant(in *instance, variants map[string]map[string]admissi
 		}
 	}
 	// Nothing of the source's is one of them, and the note says what box
-	// compared rather than claiming the variants carry no tag: they do, and the
-	// one the source ran is not any of them.
 	d.note("%s runs %s, and no blessed variant for that repository has its tag or digest (%s), so the chart's default runs: apps.%s.image.variant names one of %s",
 		in.name, in.container.Image, comparedTags(candidates, byVariant), in.app, variantList(byVariant))
 	return ""
 }
 
-// named is the variant a picker answers among the chart's variants that share
-// the source's repository: the one name, or none.
-//
-// One image answers with two names when the chart keeps it under its former name
-// as well, because both entries are that image, so the variant's own name wins
-// over the alias values may still say. Two names that are different variants
-// carrying one digest or tag are the chart contradicting itself, and box names
-// none rather than picking one of two.
+// named is the variant a picker answers among the chart's variants that share a
+// repository: one name is the answer, and otherwise a build's name wins over "default"
+// (the chart's pick, not a build) and over a former name of the same image.
 func named(candidates []string, byVariant map[string]admission.Image, pick func(admission.Image) bool) string {
 	var matching []string
 	for _, name := range candidates {
@@ -864,6 +804,20 @@ func named(candidates []string, byVariant map[string]admission.Image, pick func(
 	}
 	if len(matching) == 1 {
 		return matching[0]
+	}
+	// The default is the same image as a named build (the chart's own default is lt2.1),
+	// so the digest and tag both name two variants: the build is what the plan says.
+	var builds []string
+	for _, name := range matching {
+		if name != "default" {
+			builds = append(builds, name)
+		}
+	}
+	if len(builds) == 1 {
+		return builds[0]
+	}
+	if len(builds) > 1 {
+		matching = builds
 	}
 	var own []string
 	for _, name := range matching {
@@ -894,12 +848,6 @@ var legacyVariants = map[string]string{
 }
 
 // libtorrentVariant is the variant a swizzin qBittorrent tag names, whatever
-// qBittorrent version the tag carries: the tag is that version, a dash, then the
-// build's own name (5.3.1-lt1.2-10g is lt1.2-10g), with libtorrent's patch
-// release folded back to its line and a name the project has since renamed
-// mapped onto today's. So a source on an older qBittorrent of a build box ships
-// is that build: the chart's release of it is what runs.
-//
 // Empty when the tag does not begin with a version, or names no build at all:
 // box does not guess at what a tag it does not know means.
 func libtorrentVariant(tag string) string {
@@ -918,7 +866,6 @@ func libtorrentVariant(tag string) string {
 }
 
 // qbittorrentVersion is the version a swizzin tag begins with (5.3.1 in
-// 5.3.1-lt1.2), or "" when it begins with none.
 func qbittorrentVersion(tag string) string {
 	i := 0
 	for i < len(tag) && (tag[i] == '.' || (tag[i] >= '0' && tag[i] <= '9')) {
@@ -929,9 +876,6 @@ func qbittorrentVersion(tag string) string {
 
 // libtorrentLine folds libtorrent's patch release back into its line: the build
 // 1.2.20 is the 1.2 line, so lt1.2.20-10g names the variant lt1.2-10g, because a
-// later 1.2.21 is a new digest on that same variant rather than a new variant
-// (charts/s5n/variants.yaml). ok is false for a name with no such release to
-// fold, which is already the chart's spelling.
 func libtorrentLine(name string) (string, bool) {
 	rest, ok := strings.CutPrefix(name, "lt")
 	if !ok {
@@ -962,9 +906,6 @@ func (d *discovery) variantVersionNote(in *instance, tag, name string, image adm
 }
 
 // comparedTags is the tags of the variants that share the source's repository,
-// as the note that matched none of them says them. An image the chart keeps
-// under its former name too has that name's tag and the current one's, which are
-// one tag: the note says each tag once.
 func comparedTags(candidates []string, byVariant map[string]admission.Image) string {
 	out := make([]string, 0, len(candidates))
 	seen := make(map[string]bool, len(candidates))
@@ -987,8 +928,6 @@ func comparedTags(candidates []string, byVariant map[string]admission.Image) str
 }
 
 // splitImageRef splits an image reference into the repository, its tag and its
-// digest. The repository is compared as written: box's variants name their own
-// registry, and a reference to another one is a different image.
 func splitImageRef(image string) (repo, tag, digest string) {
 	repo = image
 	if i := strings.IndexByte(repo, '@'); i >= 0 {
@@ -1028,8 +967,6 @@ func sortedKeysOf[V any](m map[string]V) []string {
 }
 
 // sortHostRules is the order a plan file is written in: Services first, then the
-// hosts, each by name, with the app and port breaking a tie, and the path last
-// so one host serving an app at several paths reads the same twice.
 func sortHostRules(rules []plan.HostRule) {
 	sort.Slice(rules, func(i, j int) bool {
 		a, b := rules[i], rules[j]
@@ -1048,11 +985,7 @@ func sortHostRules(rules []plan.HostRule) {
 }
 
 // reachingRules is the rules one Service that selects one app earns: one per
-// Service port whose target port is one the app listens on.
-//
 // The rule's port is the Service's own, because that is the number the address
-// an app stored carries; a Service on 80 forwarding to 8080 is reached as :80,
-// and no app ever stored 8080 for it.
 func reachingRules(svc Service, in *instance) []plan.HostRule {
 	var out []plan.HostRule
 	for _, sp := range svc.Ports {
@@ -1075,7 +1008,6 @@ func whyNoRule(svc Service, in *instance) string {
 }
 
 // portList renders a Service's ports the way a note says them: what each
-// answers on, and what it forwards to.
 func portList(ports []ServicePort) string {
 	parts := make([]string, len(ports))
 	for i, p := range ports {
@@ -1095,8 +1027,6 @@ func hasPort(ports []int, p int) bool {
 }
 
 // selects reports whether a Service's selector matches a pod's labels. An empty
-// selector selects nothing: a Service with none is an ExternalName or one an
-// operator points at addresses by hand, and neither is an app.
 func selects(selector, labels map[string]string) bool {
 	if len(selector) == 0 {
 		return false

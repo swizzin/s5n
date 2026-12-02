@@ -1,0 +1,515 @@
+package platform
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/swizzin/s5n/internal/hostguard"
+	"github.com/swizzin/s5n/internal/say"
+)
+
+type fakeGuardCluster struct {
+	spec    hostguard.Spec
+	exempt  []hostguard.Exempt
+	outside string
+	targets []string
+	err     error
+	tr      *trace
+}
+
+func (f *fakeGuardCluster) Networks(context.Context) (hostguard.Spec, error) {
+	return f.spec, f.err
+}
+
+func (f *fakeGuardCluster) Exemptions(context.Context) ([]hostguard.Exempt, error) {
+	return f.exempt, f.err
+}
+
+func (f *fakeGuardCluster) Outside(context.Context, hostguard.Spec) (string, error) {
+	return f.outside, f.err
+}
+
+func (f *fakeGuardCluster) Targets(context.Context) ([]string, error) {
+	f.tr.add("guard-targets")
+	return f.targets, f.err
+}
+
+type fakeGuardHost struct {
+	written *hostguard.Spec
+	removed int
+	proof   Proof
+	// writeErr refuses the write as a host without root would.
+	writeErr error
+	proved   int
+}
+
+func (f *fakeGuardHost) Write(_ context.Context, spec hostguard.Spec) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.written = &spec
+	return nil
+}
+
+func (f *fakeGuardHost) Remove(context.Context) error {
+	f.removed++
+	return nil
+}
+
+func (f *fakeGuardHost) Prove(context.Context, []string) (Proof, error) {
+	f.proved++
+	return f.proof, nil
+}
+
+// guardFixture is a platform run with the guard's seam wired to records.
+func guardFixture(state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+	reads := &fakeGuardCluster{
+		spec:    hostguard.Spec{V4: []string{"10.244.0.0/16", "10.96.0.0/12"}},
+		exempt:  []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}},
+		targets: []string{"10.96.50.1:80", "10.244.0.7:10000"},
+		tr:      f.tr,
+	}
+	host := &fakeGuardHost{proof: Proof{RootConnected: true}}
+	f.d.Guard = state
+	f.d.GuardReads = func() (GuardCluster, error) { return reads, nil }
+	f.d.HostGuard = host
+	return f, host, reads
+}
+
+func TestGuardPlanNamesTheNetworksAndWritesOneRule(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, Trusted: []int{972, 973}})
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Fatalf("Result.Guard = %v, want on", res.Guard)
+	}
+	if host.written == nil {
+		t.Fatal("the guard was never written")
+	}
+	if got, want := strings.Join(host.written.V4, " "), "10.96.0.0/12 10.244.0.0/16"; got != want {
+		t.Errorf("networks = %q, want %q", got, want)
+	}
+	if got, want := strings.Join(host.written.Networks(), " "), "10.96.0.0/12 10.244.0.0/16"; got != want {
+		t.Errorf("Networks = %q, want %q", got, want)
+	}
+	if len(host.written.Trusted) != 3 || host.written.Trusted[1] != 972 || host.written.Trusted[2] != 973 {
+		t.Errorf("trusted uids = %v, want root and the two control-plane uids", host.written.Trusted)
+	}
+	if len(host.written.Exempt) != 1 || host.written.Exempt[0].Port != 443 {
+		t.Errorf("exemptions = %v, want the API server", host.written.Exempt)
+	}
+	if host.proved != 1 {
+		t.Errorf("proof ran %d times, want once", host.proved)
+	}
+	// The proof's addresses are read when the step runs, after the Gateway this
+	// run installed: at the top of the plan there is no pod and Service to dial.
+	steps := f.tr.String()
+	if !strings.Contains(steps, "guard-targets") {
+		t.Fatalf("the proof dialled without reading targets: %s", steps)
+	}
+	lastInstall := strings.LastIndex(steps, "install:")
+	targetsAt := strings.Index(steps, "guard-targets")
+	if targetsAt < lastInstall {
+		t.Errorf("targets read before the installs: %s", steps)
+	}
+	// The plan's own line names what the rule covers, and it is the first step.
+	var planLine string
+	for _, s := range res.Plan.Steps {
+		if s.Kind == StepGuard {
+			planLine = s.What
+		}
+	}
+	if !strings.Contains(planLine, "10.244.0.0/16") || !strings.Contains(planLine, "972") {
+		t.Errorf("the plan's guard line = %q, want the networks and uids", planLine)
+	}
+	if last := res.Plan.Steps[len(res.Plan.Steps)-1]; last.Kind != StepGuard {
+		t.Errorf("the guard is not the plan's last step: %v", last.Kind)
+	}
+}
+
+func TestGuardOffRemovesTheTable(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Off: true})
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.removed != 1 || host.written != nil {
+		t.Fatalf("off removed %d times and wrote %v times, want one removal and no write", host.removed, host.written != nil)
+	}
+	if res.Guard == nil || *res.Guard {
+		t.Fatalf("Result.Guard = %v, want off", res.Guard)
+	}
+	if res.Plan.Steps[0].Kind != StepGuardRemove {
+		t.Errorf("the plan's first step is %v, want the removal", res.Plan.Steps[0].Kind)
+	}
+}
+
+func TestGuardQuestionComesBeforeTheLayerAndItsAnswerIsKept(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	confirm := &scriptedConfirm{answers: map[string]bool{
+		"keep host processes out of the pod network?": true,
+		"install the platform layer?":                 true,
+	}}
+	f.d.Confirm = confirm
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if len(confirm.questions) < 2 || !strings.Contains(confirm.questions[0], "host processes") {
+		t.Fatalf("questions = %v, want the guard's first", confirm.questions)
+	}
+	if len(saved) != 1 || !saved[0] {
+		t.Fatalf("saved answers = %v, want one yes", saved)
+	}
+	if host.written == nil {
+		t.Fatal("a yes wrote nothing")
+	}
+}
+
+func TestGuardQuestionNoWritesNothing(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	confirm := &scriptedConfirm{answers: map[string]bool{
+		"keep host processes out of the pod network?": false,
+		"install the platform layer?":                 true,
+	}}
+	f.d.Confirm = confirm
+	f.d.Guard.Save = func(bool) error { return nil }
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil {
+		t.Fatal("a no still wrote the guard")
+	}
+	if res.Guard != nil {
+		t.Errorf("Result.Guard = %v, want no step", *res.Guard)
+	}
+}
+
+func TestGuardDetectionOutsideAnAddressMeansNoRule(t *testing.T) {
+	f, host, reads := guardFixture(GuardState{On: true})
+	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil {
+		t.Fatal("a rule was written for an address the sets do not cover")
+	}
+	if len(res.Plan.Warnings) == 0 || !strings.Contains(res.Plan.Warnings[0], "192.0.2.9") {
+		t.Fatalf("plan warnings = %v, want the address named", res.Plan.Warnings)
+	}
+	for _, s := range res.Plan.Steps {
+		if s.Kind == StepGuard {
+			t.Errorf("the plan still has a guard step")
+		}
+	}
+}
+
+func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		installed bool
+		proof     Proof
+		wantErr   bool
+	}{
+		{"root refused", true, Proof{RootConnected: false}, false},
+		{"unprivileged still connects", true, Proof{RootConnected: true, UnprivilegedConnected: true}, true},
+		{"unprivileged still connects on someone else's cluster", false, Proof{RootConnected: true, UnprivilegedConnected: true}, false},
+		{"no target", false, Proof{Warning: "no address to dial"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, host, _ := guardFixture(GuardState{On: true, Installed: tc.installed})
+			host.proof = tc.proof
+			_, err := f.d.Apply(context.Background(), allInstall)
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("Apply = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestGuardPlanOnlyWritesAndProvesNothing(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, PlanOnly: true})
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil || host.proved != 0 {
+		t.Fatalf("plan-only wrote %v and proved %d times", host.written != nil, host.proved)
+	}
+	if last := res.Plan.Steps[len(res.Plan.Steps)-1]; last.Kind != StepGuard {
+		t.Errorf("plan-only did not plan the guard step: %v", last.Kind)
+	}
+}
+
+// scriptedConfirm answers by question, remembering the order.
+type scriptedConfirm struct {
+	answers   map[string]bool
+	questions []string
+}
+
+func (s *scriptedConfirm) Ask(question string, _ bool) (bool, error) {
+	s.questions = append(s.questions, question)
+	if answer, ok := s.answers[question]; ok {
+		return answer, nil
+	}
+	return false, nil
+}
+
+// A guided fresh install's plan is Apply's plan: the guard's detected step and its
+// question are in it, so the flow shows what the run will do before it asks.
+func TestAGuidedPlanIsThePlansApplyMakes(t *testing.T) {
+	f, _, _ := guardFixture(GuardState{Ask: true})
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guardItem *say.Item
+	items := plan.Items()
+	for i := range items {
+		if strings.Contains(items[i].Text, "host guard") {
+			guardItem = &items[i]
+		}
+	}
+	if guardItem == nil {
+		t.Fatalf("the shown plan has no guard line:\n%s", strings.Join(texts(items), "\n"))
+	}
+	if guardItem.Mark != say.Question {
+		t.Errorf("the guard's plan line is marked %q, want the question it is", guardItem.Mark)
+	}
+
+	// The same plan Apply builds, step for step: a flow that shows one thing and
+	// applies another is the defect this closes.
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Plan.Steps) != len(plan.Steps) {
+		t.Fatalf("Apply planned %d steps and the shown plan %d", len(res.Plan.Steps), len(plan.Steps))
+	}
+	for i := range plan.Steps {
+		if got, want := res.Plan.Steps[i].Kind, plan.Steps[i].Kind; got != want {
+			t.Errorf("step %d is %q in the shown plan and %q in Apply's", i, want, got)
+		}
+	}
+}
+
+// The guard's question is asked once, through the flow's confirmer, and ApplyPlan
+// asks nothing again.
+func TestTheGuardQuestionIsAskedOnceAndTheApplyAsksNothing(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	f.d.CallerConfirms = true
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := f.d.AskGuard(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asked {
+		t.Error("the flow was not told there was a question to ask")
+	}
+	if f.confirm.asked != 1 || !strings.Contains(f.confirm.questions[0], "host processes") {
+		t.Fatalf("asked %d questions (%v), want the guard's own and nothing else", f.confirm.asked, f.confirm.questions)
+	}
+	if len(saved) != 1 || !saved[0] {
+		t.Fatalf("saved answers = %v, want one yes kept where root's file is", saved)
+	}
+
+	res, err := f.d.ApplyPlan(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.confirm.asked != 1 {
+		t.Errorf("the apply asked %d more questions, want none: the flow asked already", f.confirm.asked-1)
+	}
+	if host.written == nil {
+		t.Error("the answer yes ran no guard step")
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Errorf("Result.Guard = %v, want on", res.Guard)
+	}
+}
+
+// A no drops the step before the apply, and nothing guard-related is written.
+func TestAGuidedAnswerOfNoLeavesTheGuardAlone(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Ask: true})
+	f.d.CallerConfirms = true
+	f.confirm.answer = false
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.AskGuard(&plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range plan.Steps {
+		if s.Kind == StepGuard {
+			t.Error("the plan still has the step the person said no to")
+		}
+	}
+	res, err := f.d.ApplyPlan(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written != nil || host.removed != 0 {
+		t.Error("a no wrote or removed the host's table")
+	}
+	if res.Guard != nil {
+		t.Errorf("Result.Guard = %v, want no step", *res.Guard)
+	}
+	if len(saved) != 1 || saved[0] {
+		t.Fatalf("saved answers = %v, want one no kept", saved)
+	}
+}
+
+// Detection that cannot answer is the plan's warning, and no question: the same
+// sentence the layer's own path prints.
+func TestAGuidedPlanWithoutDetectionAsksNothing(t *testing.T) {
+	f, _, reads := guardFixture(GuardState{Ask: true})
+	f.d.CallerConfirms = true
+	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := f.d.AskGuard(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked || f.confirm.asked != 0 {
+		t.Errorf("the guard was asked about although detection refused: %v", f.confirm.questions)
+	}
+	if len(plan.Warnings) == 0 || !strings.Contains(plan.Warnings[0], "the host guard is not available: ") {
+		t.Fatalf("plan warnings = %v, want the host guard's own sentence", plan.Warnings)
+	}
+	rendered := strings.Join(texts(plan.Items()), "\n")
+	if !strings.Contains(rendered, "192.0.2.9") {
+		t.Errorf("the shown plan does not carry the warning:\n%s", rendered)
+	}
+}
+
+// A guard this run decided itself is planned as a fact, not a question, and the
+// answer is written with no question put to anyone.
+func TestAFreshInstallsGuardIsPlannedAsAFactAndKept(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, SaveNow: true})
+	f.d.CallerConfirms = true
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guardItem *say.Item
+	items := plan.Items()
+	for i := range items {
+		if strings.Contains(items[i].Text, "host guard") {
+			guardItem = &items[i]
+		}
+	}
+	if guardItem == nil {
+		t.Fatalf("the shown plan has no guard line:\n%s", strings.Join(texts(items), "\n"))
+	}
+	if guardItem.Mark != say.Install {
+		t.Errorf("the guard's plan line is marked %q, want the + line box decided", guardItem.Mark)
+	}
+	if want := "host guard: restricts pod network access from the host"; guardItem.Text != want {
+		t.Errorf("the guard's plan line = %q, want %q", guardItem.Text, want)
+	}
+
+	asked, err := f.d.AskGuard(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked || f.confirm.asked != 0 {
+		t.Errorf("the guard was asked about: %v", f.confirm.questions)
+	}
+	if len(saved) != 1 || !saved[0] {
+		t.Fatalf("saved answers = %v, want one yes kept", saved)
+	}
+
+	res, err := f.d.ApplyPlan(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written == nil {
+		t.Fatal("the decided guard ran no step")
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Errorf("Result.Guard = %v, want on", res.Guard)
+	}
+	if len(saved) != 1 {
+		t.Errorf("the answer was written %d times, want once", len(saved))
+	}
+}
+
+// A plan-only run decides nothing and writes nothing, the guard's answer included:
+// the e2e must not touch root's file.
+func TestAPlanOnlyRunKeepsNoGuardAnswer(t *testing.T) {
+	f, _, _ := guardFixture(GuardState{On: true, SaveNow: true, PlanOnly: true})
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.AskGuard(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("a plan-only run wrote the answer %v", saved)
+	}
+}
+
+// A guard that cannot be planned takes its answer with it: there is nothing to
+// record, and a file saying on over no rule would be a lie.
+func TestAGuardThatCannotBePlannedRecordsNoAnswer(t *testing.T) {
+	f, _, reads := guardFixture(GuardState{On: true, SaveNow: true})
+	f.d.CallerConfirms = true
+	reads.err = context.DeadlineExceeded
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.AskGuard(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("an unplanned guard recorded the answer %v", saved)
+	}
+	if len(plan.Warnings) == 0 {
+		t.Error("an undetectable guard said nothing")
+	}
+}

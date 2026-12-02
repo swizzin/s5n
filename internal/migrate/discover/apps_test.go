@@ -11,12 +11,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestTableMatchesTheChart is what keeps discovery's app table honest. The table
-// is a compile-time copy of two chart files -- the catalog's app list, and the
-// config mount each app's pod carries -- because discovery reads a source
-// install, where no chart release is present to ask. A chart that adds an app,
-// renames one or moves an app's config must fail here, in the commit that does
-// it, rather than migrate the wrong directory on someone's box.
 func TestTableMatchesTheChart(t *testing.T) {
 	chart := filepath.Join("..", "..", "..", "charts", "s5n")
 	var catalog struct {
@@ -76,14 +70,7 @@ func TestTableMatchesTheChart(t *testing.T) {
 	}
 }
 
-// TestSnapshotCarryIsPlexsStateOrItsWholeData: a migration copies every planned
-// app's config whole, except Plex's, whose config directory is mostly a library
-// of covers, artwork, thumbnails and preview thumbnails it built from the media
-// it was given. What Plex's snapshot carries is either its whole data -- less the
-// caches and records it rebuilds or downloads again -- or the state it cannot
-// rebuild: Preferences.xml and the library databases, the two of which a
-// snapshot without refuses. Nothing else in the table has a scope of its own.
-func TestSnapshotCarryIsPlexsStateOrItsWholeData(t *testing.T) {
+func TestSnapshotCarryIsEachMediaServersStateOrItsWholeData(t *testing.T) {
 	full, ok := SnapshotCarry("plex", true)
 	if !ok {
 		t.Fatal("Plex's snapshot is its whole config directory whatever box is told: a full carry is a decision, not the only answer")
@@ -95,10 +82,21 @@ func TestSnapshotCarryIsPlexsStateOrItsWholeData(t *testing.T) {
 	checkFullCarry(t, full)
 	checkStateCarry(t, state)
 
+	fullJellyfin, ok := SnapshotCarry("jellyfin", true)
+	if !ok {
+		t.Fatal("Jellyfin's snapshot is its whole config directory whatever box is told")
+	}
+	stateJellyfin, ok := SnapshotCarry("jellyfin", false)
+	if !ok {
+		t.Fatal("Jellyfin has no state-only snapshot, and its artwork does not always fit")
+	}
+	checkJellyfinFullCarry(t, fullJellyfin)
+	checkJellyfinStateCarry(t, stateJellyfin)
+
 	// Every other app's config is its state: an archive that trimmed one would
 	// be one apply could not use.
 	for app := range catalogApps {
-		if app == "plex" {
+		if app == "plex" || app == "jellyfin" {
 			continue
 		}
 		if _, ok := SnapshotCarry(app, true); ok {
@@ -186,5 +184,79 @@ func checkStateCarry(t *testing.T, state Carry) {
 				t.Errorf("Plex's state-only snapshot carries %s, and Plex rebuilds it", f.Path)
 			}
 		}
+	}
+}
+
+// checkJellyfinStateCarry is the state-only scope: the whole config directory
+// less the artwork, caches and derived files the server builds again.
+func checkJellyfinStateCarry(t *testing.T, state Carry) {
+	t.Helper()
+	if state.Full {
+		t.Fatalf("Jellyfin's state-only snapshot is %+v", state)
+	}
+	if state.Sub != "" {
+		t.Errorf("Jellyfin's home is its config directory, and the state's Sub is %q", state.Sub)
+	}
+	if len(state.Files) != 0 {
+		t.Errorf("Jellyfin's state names %d files, and the rest of its config directory is state too", len(state.Files))
+	}
+	want := []string{
+		"cache",
+		"log",
+		"metadata",
+		"data/attachments",
+		"data/trickplay",
+		"data/keyframes",
+		"data/subtitles",
+		"data/backups",
+		"data/SQLiteBackups",
+	}
+	if !reflect.DeepEqual(state.Skip, want) {
+		t.Errorf("Jellyfin's state-only snapshot leaves out\n  %v\nwant\n  %v", state.Skip, want)
+	}
+	for _, kept := range []string{"config", "data/jellyfin.db", "data/playlists", "data/collections", "data/ScheduledTasks", "plugins", "root"} {
+		for _, left := range state.Skip {
+			if left == kept || strings.HasPrefix(kept, left+"/") {
+				t.Errorf("Jellyfin's state-only snapshot leaves out %s, which is state it cannot rebuild", kept)
+			}
+		}
+	}
+	if !reflect.DeepEqual(state.Required, []string{"config/system.xml", "data/jellyfin.db"}) {
+		t.Errorf("Jellyfin's state-only snapshot requires %v, want its setup and its database", state.Required)
+	}
+	if !strings.HasPrefix(state.Note, "jellyfin: carried its settings") {
+		t.Errorf("the line about Jellyfin's state-only snapshot is %q", state.Note)
+	}
+	if !strings.Contains(state.Summary, "its state only") {
+		t.Errorf("the confirm's row for Jellyfin's state-only snapshot is %q", state.Summary)
+	}
+}
+
+// checkJellyfinFullCarry is the whole-data scope: the tree less what a scan or a
+// cache rebuild makes again.
+func checkJellyfinFullCarry(t *testing.T, full Carry) {
+	t.Helper()
+	if !full.Full {
+		t.Error("a full carry of Jellyfin is not the tree")
+	}
+	want := []string{"cache", "log", "data/backups", "data/SQLiteBackups"}
+	if !reflect.DeepEqual(full.Skip, want) {
+		t.Errorf("a full carry leaves out\n  %v\nwant\n  %v", full.Skip, want)
+	}
+	for _, kept := range []string{"metadata", "data/trickplay", "data/playlists"} {
+		for _, left := range full.Skip {
+			if left == kept {
+				t.Errorf("a full carry leaves out %s, which is what the room is for", left)
+			}
+		}
+	}
+	if !reflect.DeepEqual(full.Required, []string{"config/system.xml", "data/jellyfin.db"}) {
+		t.Errorf("a full carry requires %v, want its setup and its database", full.Required)
+	}
+	if !strings.Contains(full.Note, "its whole data") || !strings.HasPrefix(full.Note, "jellyfin: ") {
+		t.Errorf("the line about a full Jellyfin carry is %q", full.Note)
+	}
+	if !strings.Contains(full.Summary, "its whole data") {
+		t.Errorf("the confirm's row for a full Jellyfin carry is %q", full.Summary)
 	}
 }

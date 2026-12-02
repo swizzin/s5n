@@ -1,9 +1,5 @@
 package apply
 
-// bulk_test.go proves the other half of a full carry: the tree the snapshot holds
-// and no check reads is written once, at the config root, out of the snapshot --
-// and the pass before an install counts it without staging it.
-
 import (
 	"context"
 	"os"
@@ -15,6 +11,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 // fakeBulk is a snapshot's copy of one app's config: the numbers the pass that
@@ -36,17 +33,14 @@ func (b *fakeBulk) Measure(instance string) (Staged, error) {
 	return Staged{Files: b.files, Bytes: b.bytes}, nil
 }
 
-func (b *fakeBulk) Stage(instance, dst string, uid, gid int) (Staged, error) {
+func (b *fakeBulk) Stage(instance string, config *safefs.Anchor, dst string, uid, gid int) (Staged, error) {
 	b.staged = append(b.staged, instance)
-	if _, err := copyTree(dst, b.tree, uid, gid); err != nil {
+	if _, err := copyTree(config, dst, b.tree, uid, gid); err != nil {
 		return Staged{}, err
 	}
 	return Staged{Files: b.files, Bytes: b.bytes}, nil
 }
 
-// plexSplitEnv is a snapshot of Plex as an apply reads it now: the extract holds
-// the state a check reads, and the tree -- the artwork Plex spent hours building
-// -- is what the snapshot holds for the staging step.
 func plexSplitEnv(t *testing.T) (Env, *plan.Plan, []byte, *fakeBulk) {
 	t.Helper()
 	root := t.TempDir()
@@ -124,9 +118,6 @@ apps:
 	return env, p, doc, env.Bulk.(*fakeBulk)
 }
 
-// TestTheTreeIsStagedOutOfTheSnapshotOnce: the run with room writes the snapshot's
-// tree at the config root, through the one call that does it, and the artwork the
-// library keeps is what the release runs.
 func TestTheTreeIsStagedOutOfTheSnapshotOnce(t *testing.T) {
 	env, p, raw, bulk := plexSplitEnv(t)
 	env.Disk = shortDisk{free: 1 << 40}
@@ -156,8 +147,6 @@ func TestTheTreeIsStagedOutOfTheSnapshotOnce(t *testing.T) {
 	}
 }
 
-// TestAShortConfigRootStagesTheStateItExtracted: no room at the config root means
-// the state alone, out of the extract, and the snapshot's tree is never touched.
 func TestAShortConfigRootStagesTheStateItExtracted(t *testing.T) {
 	env, p, raw, bulk := plexSplitEnv(t)
 	env.Disk = shortDisk{free: 1 << 20}
@@ -187,10 +176,6 @@ func TestAShortConfigRootStagesTheStateItExtracted(t *testing.T) {
 	}
 }
 
-// TestThePassBeforeAnInstallCountsTheSnapshotAndStagesNoneOfIt: the question is
-// asked before there is a config root, and the app whose check runs its own image
-// is not staged there at all -- its row is the snapshot's numbers, and the run
-// after the install lands on the same row.
 func TestThePassBeforeAnInstallCountsTheSnapshotAndStagesNoneOfIt(t *testing.T) {
 	env, p, raw, bulk := plexSplitEnv(t)
 	env.Disk = shortDisk{free: 1 << 40}
@@ -233,9 +218,6 @@ func TestThePassBeforeAnInstallCountsTheSnapshotAndStagesNoneOfIt(t *testing.T) 
 	}
 }
 
-// TestAPlanThatSaysTheWholeDataOverAStateIsTheState: a plan says what its
-// snapshot took, and a hand edit that says the whole data over a snapshot that
-// carried the state is staged as the state -- the row follows the bytes.
 func TestAPlanThatSaysTheWholeDataOverAStateIsTheState(t *testing.T) {
 	env, p, raw, bulk := plexSplitEnv(t)
 	bulk.whole = false
@@ -274,9 +256,6 @@ func TestAPlanThatSaysTheWholeDataOverAStateIsTheState(t *testing.T) {
 	}
 }
 
-// TestTheCarrySizeIsTheSnapshotsNumbers keeps the two halves in step: what a run
-// checks the room against is the number the summary prints, both of them the
-// archive's.
 func TestTheCarrySizeIsTheSnapshotsNumbers(t *testing.T) {
 	env, p, raw, bulk := plexSplitEnv(t)
 	env.Disk = shortDisk{free: bulk.bytes}

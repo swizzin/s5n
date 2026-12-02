@@ -24,8 +24,7 @@ import (
 
 	"github.com/distribution/distribution/v3/configuration"
 	"github.com/distribution/distribution/v3/registry/handlers"
-	// The registry in this test stores everything in memory: no disk, no
-	// daemon. Importing the driver is how distribution registers it.
+	// In-memory registry: no disk, no daemon; importing registers the driver.
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/inmemory"
 
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
@@ -36,10 +35,8 @@ import (
 	"github.com/swizzin/s5n/internal/say"
 )
 
-// registryHandler is the in-process OCI registry's handler: distribution's app
-// over its in-memory driver. It is the same server Helm's own registry tests
-// run against, so the round trip below exercises the real push and pull paths,
-// not a fake of them.
+// registryHandler is distribution's app over its in-memory driver: the real
+// push and pull paths, not a fake.
 func registryHandler(t *testing.T) http.Handler {
 	t.Helper()
 	cfg := &configuration.Configuration{
@@ -64,8 +61,7 @@ func registry(t *testing.T) string {
 	return strings.TrimPrefix(srv.URL, "http://")
 }
 
-// pushChart packages charts/s5n from this checkout and pushes it, the way the
-// release workflow does with helm package and helm push.
+// pushChart packages this checkout's chart and pushes it, as the workflow does.
 func pushChart(t *testing.T, host string) []byte {
 	t.Helper()
 	data := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
@@ -84,9 +80,7 @@ func pushChart(t *testing.T, host string) []byte {
 	return data
 }
 
-// packageChart builds a chart archive in memory. helm package is not available
-// to a Go test, and an archive is what a registry carries: the files, under a
-// <name>/ prefix, gzipped and tarred.
+// packageChart builds the archive a registry carries: files under <name>/, tarred.
 func packageChart(t *testing.T, dir string) []byte {
 	t.Helper()
 	ch, err := loader.LoadDir(dir)
@@ -132,18 +126,12 @@ func packageChart(t *testing.T, dir string) []byte {
 	return buf.Bytes()
 }
 
-// TestOCIRoundTrip: the chart this checkout ships, pushed to a registry and
-// pulled by version, is the same Chart the fixture loader reads from the
-// directory. box reads one chart, not two dialects of it; the directory is a
-// test fixture, never a source box installs from.
 func TestOCIRoundTrip(t *testing.T) {
-	host := registry(t)
-	want := pushChart(t, host)
-	// The box a release ships is built at the chart's own version, so it
-	// meets the chart's min-box; a box older than that is refused, which is
-	// TestCheckMinBox's business, not this test's.
-	pulled, err := (&OCIChart{BoxVersion: chartVersion(t, want)}).Load(context.Background(), ChartRef{
-		Repo:    "oci://" + host + "/charts/s5n",
+	c := newCharts(t)
+	want := c.chart(t)
+	// The box is the chart's own version, so it meets min-box.
+	pulled, err := c.source(chartVersion(t, want)).Load(context.Background(), ChartRef{
+		Repo:    c.ref().Repo,
 		Version: chartVersion(t, want),
 	})
 	if err != nil {
@@ -166,8 +154,7 @@ func TestOCIRoundTrip(t *testing.T) {
 	if pulled.Annotations[MinBoxAnnotation] != fromDir.Annotations[MinBoxAnnotation] {
 		t.Fatalf("min-box = %q, want %q", pulled.Annotations[MinBoxAnnotation], fromDir.Annotations[MinBoxAnnotation])
 	}
-	// The pins carry the k0s checksums too, a map, so the comparison is by
-	// value rather than by struct identity.
+	// The pins include a map, so compare by value.
 	if !reflect.DeepEqual(pulled.Pins, fromDir.Pins) {
 		t.Fatalf("pins = %+v, want the directory's %+v", pulled.Pins, fromDir.Pins)
 	}
@@ -190,30 +177,26 @@ func TestOCIRoundTrip(t *testing.T) {
 	}
 }
 
-// TestOCINoPublishedRelease: a tag nobody published is box's sentence, not
-// Helm's error chain.
 func TestOCINoPublishedRelease(t *testing.T) {
-	host := registry(t)
-	pushChart(t, host)
-	_, err := (&OCIChart{BoxVersion: "0.0.0"}).Load(context.Background(), ChartRef{
-		Repo:    "oci://" + host + "/charts/s5n",
+	c := newCharts(t)
+	c.chart(t)
+	_, err := c.source("0.0.0").Load(context.Background(), ChartRef{
+		Repo:    c.ref().Repo,
 		Version: "9.9.9",
 	})
 	if err == nil {
 		t.Fatal("pull of a version nobody published succeeded")
 	}
-	want := "no published release 9.9.9 at oci://" + host + "/charts/s5n: nothing with that version has been published"
+	want := "no published release 9.9.9 at " + c.ref().Repo + ": nothing with that version has been published"
 	if err.Error() != want {
 		t.Fatalf("error = %q, want %q", err, want)
 	}
 }
 
-// TestOCIEmptyRepository: a repository nothing has been published to is box's
-// sentence, and it is not the same sentence as a version that is missing.
 func TestOCIEmptyRepository(t *testing.T) {
-	host := registry(t)
-	repo := "oci://" + host + "/charts/s5n"
-	_, err := (&OCIChart{BoxVersion: "0.1.0"}).Load(context.Background(), ChartRef{Repo: repo})
+	c := newCharts(t)
+	repo := c.ref().Repo
+	_, err := c.source("0.1.0").Load(context.Background(), ChartRef{Repo: repo})
 	if err == nil {
 		t.Fatal("pull from an empty repository succeeded")
 	}
@@ -223,14 +206,10 @@ func TestOCIEmptyRepository(t *testing.T) {
 	}
 }
 
-// TestOCIPicksTheNewestReleaseBoxCanUse: pushing two releases and adding a
-// floor to the newer one selects the older, and says which one it skipped and
-// why. The skip is on stdout, in box's voice.
 func TestOCIPicksTheNewestReleaseBoxCanUse(t *testing.T) {
-	host := registry(t)
-	// This box is the one the shipped chart was released with, so the shipped
-	// chart is the newest release it can use.
-	box := chartVersion(t, pushChart(t, host))
+	c := newCharts(t)
+	// This box matches the shipped chart, the newest it can use.
+	box := chartVersion(t, c.chart(t))
 
 	// A second release, 0.9.0, whose floor is above this box.
 	data := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
@@ -239,13 +218,12 @@ func TestOCIPicksTheNewestReleaseBoxCanUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	setChartVersion(t, ch, "0.9.0", "9.9.9")
-	if err := pushData(t, host+"/charts/s5n:0.9.0", archiveChart(t, ch)); err != nil {
-		t.Fatalf("push 0.9.0: %v", err)
-	}
+	c.push(t, "0.9.0", archiveChart(t, ch))
 
 	var log bytes.Buffer
-	src := &OCIChart{BoxVersion: box, Say: &say.Plain{W: &log}}
-	got, err := src.Load(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n"})
+	src := c.source(box)
+	src.Say = &say.Plain{W: &log}
+	got, err := src.Load(context.Background(), ChartRef{Repo: c.ref().Repo})
 	if err != nil {
 		t.Fatalf("pull: %v\n%s", err, log.String())
 	}
@@ -257,29 +235,25 @@ func TestOCIPicksTheNewestReleaseBoxCanUse(t *testing.T) {
 	}
 }
 
-// TestOCIRefusesAFloorAboveBox: an explicitly requested release box is too old
-// for is refused, naming both versions, and the refusal happens before apply
-// has a cluster client — so nothing can have been written.
 func TestOCIRefusesAFloorAboveBox(t *testing.T) {
-	host := registry(t)
-	pushChart(t, host)
+	c := newCharts(t)
+	c.chart(t)
 	data := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
 	ch, err := loader.LoadArchive(bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
 	setChartVersion(t, ch, "0.4.0", "0.5.0")
-	if err := pushData(t, host+"/charts/s5n:0.4.0", archiveChart(t, ch)); err != nil {
-		t.Fatalf("push 0.4.0: %v", err)
-	}
+	c.push(t, "0.4.0", archiveChart(t, ch))
 
 	f := newFakes(t)
-	f.app.Charts = &OCIChart{BoxVersion: "0.4.0"}
+	f.app.Charts = c.source("0.4.0")
 	_, err = f.app.Apply(context.Background(), Options{
-		ChartRepo:    "oci://" + host + "/charts/s5n",
+		ChartRepo:    c.ref().Repo,
 		ChartVersion: "0.4.0",
 		GrantPath:    f.grantPath,
 		ValuesPath:   f.values,
+		Dirs:         f.host,
 	})
 	if err == nil {
 		t.Fatal("apply installed a release that needs a newer box")
@@ -293,15 +267,14 @@ func TestOCIRefusesAFloorAboveBox(t *testing.T) {
 	}
 }
 
-// TestOCIDevBoxSkipsTheFloorOnce: a box built without a version cannot be
-// compared with a floor. It skips the check and says so exactly once per run.
 func TestOCIDevBoxSkipsTheFloorOnce(t *testing.T) {
-	host := registry(t)
-	pushChart(t, host)
+	c := newCharts(t)
+	c.chart(t)
 	var log bytes.Buffer
-	src := &OCIChart{BoxVersion: DevVersion, Say: &say.Plain{W: &log}}
+	src := c.source(DevVersion)
+	src.Say = &say.Plain{W: &log}
 	for i := 0; i < 2; i++ {
-		if _, err := src.Load(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n"}); err != nil {
+		if _, err := src.Load(context.Background(), ChartRef{Repo: c.ref().Repo}); err != nil {
 			t.Fatalf("pull %d: %v", i, err)
 		}
 	}
@@ -310,11 +283,8 @@ func TestOCIDevBoxSkipsTheFloorOnce(t *testing.T) {
 	}
 }
 
-// TestOCIReleasesListsTheFloorsUpdatePlansWith: `box update` decides its steps
-// from every published release's two annotations, so the listing has to carry
-// them, in semver order, without the tags that are not releases.
 func TestOCIReleasesListsTheFloorsUpdatePlansWith(t *testing.T) {
-	host := registry(t)
+	c := newCharts(t)
 	base := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
 	for _, rel := range []struct{ version, minBox, upgradeFrom string }{
 		{"0.7.0", "0.4.0", "0.4.0"},
@@ -326,13 +296,11 @@ func TestOCIReleasesListsTheFloorsUpdatePlansWith(t *testing.T) {
 			t.Fatal(err)
 		}
 		setChartFloors(t, ch, rel.version, rel.minBox, rel.upgradeFrom)
-		if err := pushData(t, host+"/charts/s5n:"+rel.version, archiveChart(t, ch)); err != nil {
-			t.Fatalf("push %s: %v", rel.version, err)
-		}
+		c.push(t, rel.version, archiveChart(t, ch))
 	}
 
-	src := &OCIChart{BoxVersion: "0.4.0"}
-	got, err := src.Releases(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n"}, "")
+	src := c.source("0.4.0")
+	got, err := src.Releases(context.Background(), ChartRef{Repo: c.ref().Repo}, "")
 	if err != nil {
 		t.Fatalf("Releases: %v", err)
 	}
@@ -345,10 +313,8 @@ func TestOCIReleasesListsTheFloorsUpdatePlansWith(t *testing.T) {
 	}
 }
 
-// vintageChart is this tree's chart as a release from before platform.yaml
-// shipped: an older version, and no platform pins at all. The published
-// repository still holds releases of that shape, and box cannot read one, which
-// is why a listing must pass over it rather than pull it.
+// vintageChart is a release from before platform.yaml: box cannot read it, so a
+// listing passes over it rather than pulling it.
 func vintageChart(t *testing.T, base []byte, version string) []byte {
 	t.Helper()
 	ch, err := loader.LoadArchive(bytes.NewReader(base))
@@ -366,13 +332,8 @@ func vintageChart(t *testing.T, base []byte, version string) []byte {
 	return archiveChart(t, ch)
 }
 
-// TestOCIReleasesNeverPullsBelowTheFloor: an update only ever steps forward, so
-// its listing starts at the release the box is on. A repository keeps every
-// chart ever published, and one from before platform.yaml cannot be read at
-// all: the floor is what lets the listing pass over history instead of failing
-// on it before an update has chosen a target.
 func TestOCIReleasesNeverPullsBelowTheFloor(t *testing.T) {
-	host := registry(t)
+	c := newCharts(t)
 	base := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
 	for _, rel := range []struct{ version, minBox, upgradeFrom string }{
 		{"0.5.0", "0.4.0", "0.4.0"},
@@ -383,16 +344,12 @@ func TestOCIReleasesNeverPullsBelowTheFloor(t *testing.T) {
 			t.Fatal(err)
 		}
 		setChartFloors(t, ch, rel.version, rel.minBox, rel.upgradeFrom)
-		if err := pushData(t, host+"/charts/s5n:"+rel.version, archiveChart(t, ch)); err != nil {
-			t.Fatalf("push %s: %v", rel.version, err)
-		}
+		c.push(t, rel.version, archiveChart(t, ch))
 	}
-	if err := pushData(t, host+"/charts/s5n:0.0.9", vintageChart(t, base, "0.0.9")); err != nil {
-		t.Fatalf("push a release from before the platform layer: %v", err)
-	}
+	c.push(t, "0.0.9", vintageChart(t, base, "0.0.9"))
 
-	src := &OCIChart{BoxVersion: "0.4.0"}
-	got, err := src.Releases(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n"}, "0.5.0")
+	src := c.source("0.4.0")
+	got, err := src.Releases(context.Background(), ChartRef{Repo: c.ref().Repo}, "0.5.0")
 	if err != nil {
 		t.Fatalf("Releases from 0.5.0 up: %v", err)
 	}
@@ -408,14 +365,11 @@ func TestOCIReleasesNeverPullsBelowTheFloor(t *testing.T) {
 	}
 }
 
-// TestOCIReleasesWithAFloorAboveEveryReleaseIsEmpty: a box on the newest release,
-// or ahead of every published one, has nothing to do. That is an empty listing,
-// not an error: the error is for a repository that publishes no release at all.
 func TestOCIReleasesWithAFloorAboveEveryReleaseIsEmpty(t *testing.T) {
-	host := registry(t)
-	pushChart(t, host)
-	src := &OCIChart{BoxVersion: "0.4.0"}
-	got, err := src.Releases(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n"}, "9.0.0")
+	c := newCharts(t)
+	c.chart(t)
+	src := c.source("0.4.0")
+	got, err := src.Releases(context.Background(), ChartRef{Repo: c.ref().Repo}, "9.0.0")
 	if err != nil {
 		t.Fatalf("Releases with a floor above every published release: %v", err)
 	}
@@ -427,17 +381,12 @@ func TestOCIReleasesWithAFloorAboveEveryReleaseIsEmpty(t *testing.T) {
 	}
 }
 
-// TestOCIReleasesFailsOnAnUnreadableReleaseAtOrAboveTheFloor: a release at or
-// above the installed one that cannot be read is a broken release, not history,
-// and stops the listing loudly.
 func TestOCIReleasesFailsOnAnUnreadableReleaseAtOrAboveTheFloor(t *testing.T) {
-	host := registry(t)
+	c := newCharts(t)
 	base := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
-	if err := pushData(t, host+"/charts/s5n:0.5.0", vintageChart(t, base, "0.5.0")); err != nil {
-		t.Fatalf("push: %v", err)
-	}
-	src := &OCIChart{BoxVersion: "0.4.0"}
-	_, err := src.Releases(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n"}, "0.4.0")
+	c.push(t, "0.5.0", vintageChart(t, base, "0.5.0"))
+	src := c.source("0.4.0")
+	_, err := src.Releases(context.Background(), ChartRef{Repo: c.ref().Repo}, "0.4.0")
 	if err == nil {
 		t.Fatal("a release with no platform.yaml was listed as readable")
 	}
@@ -455,17 +404,13 @@ func chartVersion(t *testing.T, data []byte) string {
 	return ch.Metadata.Version
 }
 
-// setChartVersion rewrites Chart.yaml's version, appVersion and min-box, so a
-// test can publish a release whose floor differs from the one in this checkout.
-// It edits the bytes the chart was loaded from, which is what helm package
-// ships.
+// setChartVersion rewrites the chart bytes helm package would ship.
 func setChartVersion(t *testing.T, ch *chartv2.Chart, version, minBox string) {
 	t.Helper()
 	setChartFloors(t, ch, version, minBox, "")
 }
 
-// setChartFloors is setChartVersion with upgrade-from as well, which is the
-// annotation `box update` steps through releases with.
+// setChartFloors adds upgrade-from, which update steps with.
 func setChartFloors(t *testing.T, ch *chartv2.Chart, version, minBox, upgradeFrom string) {
 	t.Helper()
 	annotations := "annotations:\n  " + MinBoxAnnotation + ": \"" + minBox + "\"\n"
@@ -491,8 +436,7 @@ func setChartFloors(t *testing.T, ch *chartv2.Chart, version, minBox, upgradeFro
 	t.Fatal("the chart has no Chart.yaml")
 }
 
-// archiveChart writes a modified chart back to an archive, the shape helm
-// package would produce.
+// archiveChart writes a modified chart as helm package would.
 func archiveChart(t *testing.T, ch *chartv2.Chart) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -533,8 +477,6 @@ func pushData(t *testing.T, ref string, data []byte) error {
 	return nil
 }
 
-// TestChartRepoRefusesAURL: --chart-repo is an OCI reference; an https URL is
-// a mistake box can explain rather than a TLS failure to decode.
 func TestChartRepoRefusesAURL(t *testing.T) {
 	_, _, err := chartRepo("https://ghcr.io/swizzin/charts/s5n")
 	if err == nil || !strings.Contains(err.Error(), "oci://") {
@@ -554,10 +496,6 @@ func TestChartRepoRefusesAURL(t *testing.T) {
 	}
 }
 
-// TestUnreadableRegistryIsNotAStackOfHelm: a registry that answers 500 is not
-// "no published release"; box says what it tried and keeps the cause. Two
-// attempts with no wait: the point is the sentence, and the backoff is the
-// other tests'.
 func TestUnreadableRegistryIsNotAStackOfHelm(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no", http.StatusInternalServerError)
@@ -577,16 +515,9 @@ func TestUnreadableRegistryIsNotAStackOfHelm(t *testing.T) {
 	}
 }
 
-// poisonRegistryHome writes the operator Helm state a pull must never read and
-// points the process environment at it. The registry config is not valid JSON:
-// Helm's registry client parses its credentials file when it is constructed, so
-// if box let that path default to helmpath.ConfigPath (HELM_REGISTRY_CONFIG,
-// then ~/.config/helm) the pull would fail before it reached the registry. A
-// stale repository entry and a plugin getter are there for the same reason they
-// are in the platform test: none of root's Helm environment decides what box
-// installs.
-//
-// It returns the root of the poisoned tree, for a before/after comparison.
+// poisonRegistryHome writes the operator Helm state a pull must never read: an
+// invalid registry config (parsed at client construction), a stale repository
+// entry and a plugin getter. It returns the tree root for a before/after check.
 func poisonRegistryHome(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -628,8 +559,8 @@ downloaders:
 	return root
 }
 
-// treeSnapshot renders every entry under root: path, mode, size, mtime and the
-// content hash of a file. Directory mtimes are included so a write Helm cleans
+// treeSnapshot renders every entry: path, mode, size, mtime and content hash.
+// Directory mtimes are included so a write Helm cleans
 // up again -- the shape of helmpath's scratch index -- is still visible.
 func treeSnapshot(t *testing.T, root string) string {
 	t.Helper()
@@ -665,18 +596,15 @@ func treeSnapshot(t *testing.T, root string) string {
 	return b.String()
 }
 
-// TestOCIPullIgnoresTheOperatorsRegistryConfig: root's Helm registry config is
-// unparseable and its repository state is stale, and box still pulls a public
-// chart anonymously. Nothing in that tree is read for a secret or written to.
 func TestOCIPullIgnoresTheOperatorsRegistryConfig(t *testing.T) {
-	host := registry(t)
-	want := pushChart(t, host)
+	c := newCharts(t)
+	want := c.chart(t)
 
 	poison := poisonRegistryHome(t)
 	before := treeSnapshot(t, poison)
 
-	pulled, err := (&OCIChart{BoxVersion: chartVersion(t, want)}).Load(context.Background(), ChartRef{
-		Repo:    "oci://" + host + "/charts/s5n",
+	pulled, err := c.source(chartVersion(t, want)).Load(context.Background(), ChartRef{
+		Repo:    c.ref().Repo,
 		Version: chartVersion(t, want),
 	})
 	if err != nil {
@@ -690,13 +618,9 @@ func TestOCIPullIgnoresTheOperatorsRegistryConfig(t *testing.T) {
 	}
 }
 
-// TestOCIPullLeavesNoTemporaryHelmHome: the private home lives for one pull.
-// TMPDIR is a sandbox, so a leftover directory is visible; the failure path is
-// checked too, because a missing release is the common case and a defer is easy
-// to miss on it.
 func TestOCIPullLeavesNoTemporaryHelmHome(t *testing.T) {
-	host := registry(t)
-	want := pushChart(t, host)
+	c := newCharts(t)
+	want := c.chart(t)
 	version := chartVersion(t, want)
 
 	root := t.TempDir()
@@ -706,15 +630,15 @@ func TestOCIPullLeavesNoTemporaryHelmHome(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", sandbox)
 
-	src := &OCIChart{BoxVersion: version}
-	if _, err := src.Load(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n", Version: version}); err != nil {
+	src := c.source(version)
+	if _, err := src.Load(context.Background(), ChartRef{Repo: c.ref().Repo, Version: version}); err != nil {
 		t.Fatalf("pull: %v", err)
 	}
 	if left := tempEntries(t, sandbox); len(left) != 0 {
 		t.Fatalf("a successful pull left %v behind in its temporary directory", left)
 	}
 
-	if _, err := src.Load(context.Background(), ChartRef{Repo: "oci://" + host + "/charts/s5n", Version: "9.9.9"}); err == nil {
+	if _, err := src.Load(context.Background(), ChartRef{Repo: c.ref().Repo, Version: "9.9.9"}); err == nil {
 		t.Fatal("a version nobody published must fail the pull")
 	}
 	if left := tempEntries(t, sandbox); len(left) != 0 {
@@ -783,17 +707,16 @@ func chartRequest(t *testing.T) *http.Request {
 	return req
 }
 
-// TestOCIPullRetriesATransientRegistryFailure: a registry that answers 503
-// once, in the middle of a pull, does not abort apply's chart pull. It is the
-// same rule bootstrap's downloads follow, and it is the failure that made a
-// first install fail right after a bootstrap that survived it.
 func TestOCIPullRetriesATransientRegistryFailure(t *testing.T) {
 	host, failures, served := unhealthyRegistry(t)
-	want := pushChart(t, host)
+	c := chartsAt(t, host)
+	want := c.chart(t)
 	failures.Store(1)
 
-	pulled, err := (&OCIChart{BoxVersion: chartVersion(t, want), Retry: instantRetry(4)}).Load(context.Background(), ChartRef{
-		Repo:    "oci://" + host + "/charts/s5n",
+	src := c.source(chartVersion(t, want))
+	src.Retry = instantRetry(4)
+	pulled, err := src.Load(context.Background(), ChartRef{
+		Repo:    c.ref().Repo,
 		Version: chartVersion(t, want),
 	})
 	if err != nil {
@@ -807,8 +730,6 @@ func TestOCIPullRetriesATransientRegistryFailure(t *testing.T) {
 	}
 }
 
-// TestChartTransportRetriesAServerError: a 503 once then a 200 is one retried
-// attempt, not a failed pull, and the body that arrives is the second one.
 func TestChartTransportRetriesAServerError(t *testing.T) {
 	stub := &stubTransport{reply: func(try int, req *http.Request) (*http.Response, error) {
 		if try == 1 {
@@ -834,8 +755,6 @@ func TestChartTransportRetriesAServerError(t *testing.T) {
 	}
 }
 
-// TestChartTransportDoesNotRetryANotFound: a 404 is the registry's answer. A
-// second attempt would get the same one, so the retry must not make it.
 func TestChartTransportDoesNotRetryANotFound(t *testing.T) {
 	stub := &stubTransport{reply: func(_ int, req *http.Request) (*http.Response, error) {
 		return stubResponse(req, http.StatusNotFound, `{"errors":[]}`, -1), nil
@@ -854,9 +773,6 @@ func TestChartTransportDoesNotRetryANotFound(t *testing.T) {
 	}
 }
 
-// TestChartTransportCapsTheBodyAfterARetry: the size cap is outside the retry,
-// so the body a retry landed on is capped exactly like a first attempt's --
-// both when the registry declares the length and when it streams it.
 func TestChartTransportCapsTheBodyAfterARetry(t *testing.T) {
 	const over = int64(MaxChartArchive) + 1
 	for name, reply := range map[string]func(req *http.Request) *http.Response{
@@ -893,9 +809,6 @@ func TestChartTransportCapsTheBodyAfterARetry(t *testing.T) {
 	}
 }
 
-// TestChartTransportStopsWhenThePullIsCancelled: a cancelled apply does not sit
-// out the backoff. Helm's registry client gives its requests no context, so the
-// transport installs the pull's; this is the proof it reaches the wait.
 func TestChartTransportStopsWhenThePullIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -1,0 +1,22 @@
+---
+title: Prowlarr
+description: One indexer list, kept in sync with the Arrs.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="prowlarr" />
+
+## What box sets up
+
+- **Every Arr as an application:** Sonarr, Radarr and Lidarr, each instance, with its API
+  key. Prowlarr tests each one as it registers it, and syncs the indexers you add into all
+  of them.
+
+box touches no indexer.
+
+## What's yours
+
+- **Your indexers.** Add them here, once; Prowlarr hands them to the Arrs.
+- **A download client,** only if you want to grab from Prowlarr's own search page. box gives
+  Prowlarr none, because the Arrs do the grabbing.

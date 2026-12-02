@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
-// A rehearsal reads a source that is still running, and a running app rewrites
-// its small files -- a cookie jar, a settings file -- whenever it likes. The size
-// a walk saw is then not the size the read finds. A small file is read whole
-// and entered as what was read, so the archive and its manifest agree and the
-// snapshot is not refused over a cookie.
+// A rehearsal reads a running source, and a running app rewrites its cookie jar
+// whenever it likes: the size a walk saw is not the size the read finds. A small
+// file is entered as what was read, so the snapshot is not refused over a cookie.
 func TestASmallFileThatChangedSinceItsStatIsEnteredAsRead(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "HTTPCookies")
@@ -32,7 +32,8 @@ func TestASmallFileThatChangedSinceItsStatIsEnteredAsRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := w.addFileFrom("config/plex/HTTPCookies", file, stale); err != nil {
+	tree := liveTree(t, dir)
+	if err := w.addFileFrom("config/plex/HTTPCookies", tree, "HTTPCookies", stale); err != nil {
 		t.Fatalf("a file that grew since its stat was refused: %v", err)
 	}
 	if err := w.Close(); err != nil {
@@ -50,8 +51,8 @@ func TestASmallFileThatChangedSinceItsStatIsEnteredAsRead(t *testing.T) {
 	}
 }
 
-// A large file is streamed, and a large file that changed under the copy is
-// still a refusal: it is a database, and a torn one is worse than none.
+// A large file that changed under the copy is still a refusal: it is a database,
+// and a torn one is worse than none.
 func TestALargeFileThatChangedSinceItsStatIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "library.db")
@@ -69,7 +70,19 @@ func TestALargeFileThatChangedSinceItsStatIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := w.addFileFrom("config/plex/library.db", file, stale); err == nil {
+	if err := w.addFileFrom("config/plex/library.db", liveTree(t, dir), "library.db", stale); err == nil {
 		t.Fatal("a large file that changed under the copy was entered")
 	}
+}
+
+// liveTree is a tree of a source that is still running, opened the way the writer
+// opens one.
+func liveTree(t *testing.T, dir string) *safefs.Tree {
+	t.Helper()
+	tree, err := safefs.OpenAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tree.Close() })
+	return tree
 }

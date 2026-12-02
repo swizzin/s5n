@@ -5,14 +5,21 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/say"
+	"github.com/swizzin/s5n/internal/selfupdate"
 	"github.com/swizzin/s5n/internal/setup"
+	"github.com/swizzin/s5n/internal/tui"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -62,9 +69,6 @@ func at(hour, minute int) time.Time {
 // fixed is a clock stopped at one moment.
 func fixed(t time.Time) func() time.Time { return func() time.Time { return t } }
 
-// TestTimerOffWritesNothingAndSaysWhere: turning the timer off is an edit in
-// root's file, and the wake that finds it says so without touching the registry,
-// the cluster or update.json.
 func TestTimerOffWritesNothingAndSaysWhere(t *testing.T) {
 	state := &timerState{}
 	body := &timerBody{}
@@ -88,8 +92,6 @@ func TestTimerOffWritesNothingAndSaysWhere(t *testing.T) {
 	}
 }
 
-// TestTimerNotDueReadsHealthOnly: the unit wakes every fifteen minutes and the
-// interval says once an hour, so most wakes read health and nothing else.
 func TestTimerNotDueReadsHealthOnly(t *testing.T) {
 	state := &timerState{state: update.State{LastCheck: at(3, 0)}}
 	body := &timerBody{}
@@ -112,9 +114,6 @@ func TestTimerNotDueReadsHealthOnly(t *testing.T) {
 	}
 }
 
-// TestTimerDueUpdatesThenReadsHealth: the due wake is the update and then the
-// reading, in that order, so the notice about an app is about the release it
-// just moved to.
 func TestTimerDueUpdatesThenReadsHealth(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -149,12 +148,6 @@ func TestTimerDueUpdatesThenReadsHealth(t *testing.T) {
 	}
 }
 
-// TestTimerReadsHealthEvenWhenTheUpdateFails: an update that returns an error
-// is still the wake's answer -- it exits 1 -- but the reading happens first.
-// A registry or release that failed is exactly when an app's readiness is worth
-// someone's attention, and a failed check leaves LastCheck unwritten, so the
-// next wake is due again within minutes: without this read a registry outage
-// would silence every health notice for as long as it lasts.
 func TestTimerReadsHealthEvenWhenTheUpdateFails(t *testing.T) {
 	state := &timerState{}
 	body := &timerBody{updateErr: errors.New("the registry is down")}
@@ -172,8 +165,6 @@ func TestTimerReadsHealthEvenWhenTheUpdateFails(t *testing.T) {
 	}
 }
 
-// TestTimerRefusesAStateItCannotRead: a record box cannot read is not "never
-// checked" -- guessing would re-check a release the last run already failed on.
 func TestTimerRefusesAStateItCannotRead(t *testing.T) {
 	body := &timerBody{}
 	_, err := body.run(t, timerRun{
@@ -190,9 +181,6 @@ func TestTimerRefusesAStateItCannotRead(t *testing.T) {
 	}
 }
 
-// TestTimerIsUnattended: the run nobody is watching answers yes and prints plain
-// lines. It is the flag mapping on its own, because the rest of the run needs a
-// cluster.
 func TestTimerIsUnattended(t *testing.T) {
 	for _, c := range []struct {
 		name              string
@@ -220,9 +208,6 @@ func TestTimerIsUnattended(t *testing.T) {
 	}
 }
 
-// TestUpdateHoldsTheBoxWhenRootsConfigSaysSo: `update.hold-box: true` is the
-// same switch as --hold-box, on every run, so a hand update and the timer's
-// agree about the box's own version.
 func TestUpdateHoldsTheBoxWhenRootsConfigSaysSo(t *testing.T) {
 	conf, _, err := hostconf.Load(writeHostConf(t, "update:\n  hold-box: true\n"))
 	if err != nil {
@@ -254,9 +239,6 @@ func writeHostConf(t *testing.T, data string) string {
 	return path
 }
 
-// TestTimerUnitsNeverSchedulesOnAHostThatCannotRunIt: the two units are only
-// installed by root on a host whose systemd is up, or into a directory a test
-// names. Everything else gets the one line naming cron.
 func TestTimerUnitsNeverSchedulesOnAHostThatCannotRunIt(t *testing.T) {
 	dir := t.TempDir()
 	for _, c := range []struct {
@@ -304,9 +286,6 @@ func TestTimerUnitsNeverSchedulesOnAHostThatCannotRunIt(t *testing.T) {
 	}
 }
 
-// TestScheduleUpdatesWritesTheFilesTheRunUsed: the unit's command carries the
-// record, grant and values this run installed, so the timer updates this seedbox
-// and not one a default path happens to name.
 func TestScheduleUpdatesWritesTheFilesTheRunUsed(t *testing.T) {
 	dir := t.TempDir()
 	var buf bytes.Buffer
@@ -332,41 +311,299 @@ func TestScheduleUpdatesWritesTheFilesTheRunUsed(t *testing.T) {
 			t.Errorf("the service's ExecStart does not carry %q:\n%s", want, service)
 		}
 	}
-	if !strings.Contains(buf.String(), "box checks for a newer release every 15 minutes: box-update.timer") {
-		t.Fatalf("bootstrap did not say what it installed: %q", buf.String())
+	// --unit-dir writes files for another host, so the unit runs this process's
+	// own box: the checkout's, not one this run installs.
+	own, err := boxPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(service), "ExecStart="+own+" update --timer") {
+		t.Errorf("the service does not run this process's box %s:\n%s", own, service)
+	}
+	// The rows are the check interval root's file holds, not the timer's wake: a
+	// wake that is not due checks nothing.
+	want := []say.Row{
+		{Mark: say.MarkDone, Name: "updates", Facts: []string{"on", "checked every 1h"}},
+		{Mark: say.MarkNote, Name: "turn them off", Facts: []string{"set update.timer to off in box.yaml"}},
+	}
+	rows, follow := scheduleUpdates(context.Background(), dir, "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", out)
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("bootstrap said %+v, want %+v", rows, want)
+	}
+	if len(follow) != 0 {
+		t.Fatalf("a scheduled timer left %+v to do", follow)
 	}
 
-	// A second bootstrap changes nothing and says so.
-	buf.Reset()
-	scheduleUpdates(context.Background(), dir, "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", out)
-	if !strings.Contains(buf.String(), "already installed and up to date") {
-		t.Fatalf("a second bootstrap said %q", buf.String())
+	// A second bootstrap writes nothing and reads the same state back.
+	again, follow := scheduleUpdates(context.Background(), dir, "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", out)
+	if !reflect.DeepEqual(again, want) || len(follow) != 0 {
+		t.Fatalf("a second bootstrap said %+v and left %+v, want the same rows", again, follow)
 	}
 }
 
-// TestScheduleUpdatesSaysCronWhenThereIsNowhereToSchedule is the row that keeps
-// an unschedulable host from being a box nobody updates: the command is the
-// row's, and the reason it could not install a timer is the log's.
+// The line is the interval root's file holds: a box set to check every 30m says
+// 30m, because a timer wake is not a check.
+func TestTheUpdateLineReadsTheIntervalRootSet(t *testing.T) {
+	units := t.TempDir()
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	if err := os.WriteFile(hostconf.Path(record), []byte("update:\n  timer: on\n  interval: 30m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rows, _ := scheduleUpdates(context.Background(), units, record, "grant", "values", &say.Plain{W: &buf})
+	if len(rows) == 0 || len(rows[0].Facts) < 2 || rows[0].Facts[1] != "checked every 30m" {
+		t.Fatalf("bootstrap said %+v, want the interval root set", rows)
+	}
+}
+
+// timerOnSystemd is a root run on systemd with the units in a directory and no
+// systemctl: what bootstrap writes without touching this machine's systemd.
+func timerOnSystemd(t *testing.T, box *unitBox) (timerHost, string) {
+	t.Helper()
+	units := t.TempDir()
+	if box != nil {
+		box.root, box.systemd = true, true
+	}
+	return timerHost{
+		root: true, systemd: true,
+		files: func(string, bool, bool) (hostconf.Units, string) {
+			return hostconf.DirUnits{Dir: units, EnableWith: func(context.Context) error { return nil }}, ""
+		},
+		box: box,
+	}, units
+}
+
+// TestScheduleUpdatesNamesTheBoxTheHostWillRun: a host unit names the box the
+// install decided on, not the path this process happened to start from.
+func TestScheduleUpdatesNamesTheBoxTheHostWillRun(t *testing.T) {
+	box := &unitBox{install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+		return selfupdate.Installed{Path: "/usr/local/bin/box"}, nil
+	}}
+	host, units := timerOnSystemd(t, box)
+	var buf bytes.Buffer
+	host.schedule(context.Background(), "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", &say.Plain{W: &buf})
+
+	service, err := os.ReadFile(filepath.Join(units, hostconf.ServiceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(service), "ExecStart=/usr/local/bin/box update --timer") {
+		t.Fatalf("the unit does not run the installed box:\n%s", service)
+	}
+}
+
+// TestScheduleUpdatesWritesNoUnitForABoxThisHostCannotTrust: an install that
+// failed with a start path a user owns leaves no unit, and one row says why.
+func TestScheduleUpdatesWritesNoUnitForABoxThisHostCannotTrust(t *testing.T) {
+	box := &unitBox{
+		own: func() (string, error) { return "/home/example/box", nil },
+		install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+			return selfupdate.Installed{}, errors.New("read-only file system")
+		},
+		rootFile: func(string) error { return errors.New("/home/example is not root's") },
+	}
+	host, units := timerOnSystemd(t, box)
+	var buf bytes.Buffer
+	rows, follow := host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
+	for _, name := range []string{hostconf.ServiceFile, hostconf.TimerFile} {
+		if _, err := os.Stat(filepath.Join(units, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was written for a box this host cannot trust: %v", name, err)
+		}
+	}
+	if len(rows) != 0 || len(follow) != 1 || follow[0].Command != "box update --timer" {
+		t.Fatalf("the rows = %+v and the follow-ups = %+v, want the cron command alone", rows, follow)
+	}
+	var screen bytes.Buffer
+	(&say.Plain{W: &screen}).ToFinish(follow)
+	want := "! to finish\n  updates  not scheduled: box is not at /usr/local/bin/box and the running one\n" +
+		"           is not root's alone\n           $ box update --timer\n"
+	if screen.String() != want {
+		t.Fatalf("the block = %q, want %q", screen.String(), want)
+	}
+}
+
+// TestScheduleUpdatesFallsBackToARootOwnedBox: a failed install on a host whose
+// own file only root can replace still writes the unit, naming that file.
+func TestScheduleUpdatesFallsBackToARootOwnedBox(t *testing.T) {
+	dir := t.TempDir()
+	own := filepath.Join(dir, "box")
+	box := &unitBox{
+		own: func() (string, error) { return own, nil },
+		install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+			return selfupdate.Installed{}, errors.New("read-only file system")
+		},
+		rootFile: func(string) error { return nil },
+	}
+	host, units := timerOnSystemd(t, box)
+	var buf bytes.Buffer
+	host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
+	service, err := os.ReadFile(filepath.Join(units, hostconf.ServiceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(service), "ExecStart="+own+" update --timer") {
+		t.Fatalf("the unit does not run the root-owned box %s:\n%s", own, service)
+	}
+	if !strings.Contains(buf.String(), "not installed at /usr/local/bin/box: read-only file system") {
+		t.Fatalf("bootstrap did not say the install failed:\n%s", buf.String())
+	}
+}
+
 func TestScheduleUpdatesSaysCronWhenThereIsNowhereToSchedule(t *testing.T) {
 	var buf bytes.Buffer
-	rows := scheduleUpdates(context.Background(), "", "c", "g", "v", &say.Plain{W: &buf})
-	if len(rows) != 1 {
-		t.Fatalf("an unschedulable host left %d rows, want one: %+v", len(rows), rows)
+	rows, follow := scheduleUpdates(context.Background(), "", "c", "g", "v", &say.Plain{W: &buf})
+	if len(rows) != 0 || len(follow) != 1 {
+		t.Fatalf("an unschedulable host left %d rows and %d follow-ups, want one follow-up: %+v %+v", len(rows), len(follow), rows, follow)
 	}
-	if got, want := rows[0].Command, "box update --timer"; got != want {
+	if got, want := follow[0].Command, "box update --timer"; got != want {
 		t.Fatalf("the follow-up's command = %q, want %q", got, want)
 	}
 	var screen bytes.Buffer
-	(&say.Plain{W: &screen}).ToFinish(rows)
+	(&say.Plain{W: &screen}).ToFinish(follow)
 	want := "! to finish\n  updates  run this from cron every 15 minutes\n           $ box update --timer\n"
 	if screen.String() != want {
 		t.Fatalf("the block = %q, want %q", screen.String(), want)
 	}
 }
 
-// What a name with no DNS record leaves a person is one row naming the records
-// and the command that moves the certificates once they exist; the run that
-// finds none leaves nothing (rule 4: a run with nothing to do says nothing).
+// The run's last screen is one block: the guard and the timer share a name column,
+// each fact hangs under the facts column, and the command is a command line -- no
+// backticked phrase in a sentence.
+func TestTheLastBlockIsTheGuardAndTheTimerInOneTable(t *testing.T) {
+	box := &unitBox{install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+		return selfupdate.Installed{Path: "/usr/local/bin/box"}, nil
+	}}
+	host, _ := timerOnSystemd(t, box)
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	if err := os.WriteFile(hostconf.Path(record), []byte("guard:\n  host: on\nupdate:\n  timer: on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	follow := []say.Row{{
+		Mark:    say.MarkNeeds,
+		Name:    "certificates",
+		Facts:   []string{"add a DNS record for box.example.test"},
+		Command: "sudo box configure",
+	}}
+	block, finish := finalRows(context.Background(), host, record, "grant", "values", follow, &say.Plain{W: &bytes.Buffer{}})
+
+	var screen bytes.Buffer
+	out := &say.Plain{W: &screen}
+	out.Rows(block)
+	out.ToFinish(finish)
+	want := "" +
+		"✓ host guard     on · restricts pod network access from the host\n" +
+		"· turn it off    set guard.host to off in box.yaml, then\n" +
+		"                 $ sudo box bootstrap\n" +
+		"✓ updates        on · checked every 1h\n" +
+		"· turn them off  set update.timer to off in box.yaml\n" +
+		"! to finish\n" +
+		"  certificates  add a DNS record for box.example.test\n" +
+		"                $ sudo box configure\n"
+	if got := screen.String(); got != want {
+		t.Fatalf("the last block:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(screen.String(), "`") {
+		t.Errorf("the block carries a backticked command:\n%s", screen.String())
+	}
+}
+
+// lastBlock is the run's last screen for a test: the guard and the timer, and one
+// row a person still has to clear.
+func lastBlock(t *testing.T, facts string) (block, finish []say.Row) {
+	t.Helper()
+	box := &unitBox{install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+		return selfupdate.Installed{Path: "/usr/local/bin/box"}, nil
+	}}
+	host, _ := timerOnSystemd(t, box)
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	if err := os.WriteFile(hostconf.Path(record), []byte("guard:\n  host: on\nupdate:\n  timer: on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	follow := []say.Row{{
+		Mark:    say.MarkNeeds,
+		Name:    "certificates",
+		Facts:   []string{facts},
+		Command: "sudo box configure",
+	}}
+	return finalRows(context.Background(), host, record, "grant", "values", follow, &say.Plain{W: &bytes.Buffer{}})
+}
+
+// blockLines renders the block and the to-finish list as a terminal shows them.
+func blockLines(t *testing.T, width int, block, finish []say.Row) []string {
+	t.Helper()
+	var out bytes.Buffer
+	r := tui.NewReporter(tui.ReporterOptions{Out: &out, Width: width, NoColor: true, Yes: true})
+	r.Rows(block)
+	r.ToFinish(finish)
+	r.Close()
+	return strings.Split(strings.TrimRight(stripColour(out.String()), "\n"), "\n")
+}
+
+// The same block on a phone: 44 columns keep the two columns of the table and wrap
+// the facts under their own column, never under the name.
+func TestTheLastBlockWrapsUnderItsOwnColumn(t *testing.T) {
+	block, finish := lastBlock(t, "add a DNS record for box.example.test, plex.box.example.test")
+	lines := blockLines(t, 44, block, finish)
+	for _, line := range lines {
+		if w := lipgloss.Width(line); w > 44 {
+			t.Errorf("%d-column line in a 44-column terminal: %q", w, line)
+		}
+	}
+	// The facts column is where the guard's first fact starts; a wrapped fact
+	// continues there, and the command after it does too.
+	at := strings.Index(lines[0], "on ·")
+	if at < 0 {
+		t.Fatalf("the first row does not carry its facts:\n%s", strings.Join(lines, "\n"))
+	}
+	col := strings.Repeat(" ", lipgloss.Width(lines[0][:at]))
+	if !containsLine(lines, col+"access from the host") {
+		t.Errorf("the guard's fact does not wrap under its own column (column %d):\n%s", len(col), strings.Join(lines, "\n"))
+	}
+	if !containsLine(lines, col+"$ sudo box bootstrap") {
+		t.Errorf("the turn-off command is not under the facts column:\n%s", strings.Join(lines, "\n"))
+	}
+	if got := strings.Join(lines, "\n"); strings.Contains(got, "`") {
+		t.Errorf("the block carries a backticked command:\n%s", got)
+	}
+}
+
+// Every width fits: the block is one table at 80 and the same table wrapped at 44.
+func TestTheLastBlockFitsTheTerminal(t *testing.T) {
+	block, finish := lastBlock(t, "add a DNS record for box.example.test, plex.box.example.test")
+	for _, width := range []int{80, 44} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			lines := blockLines(t, width, block, finish)
+			for _, line := range lines {
+				if w := lipgloss.Width(line); w > width {
+					t.Errorf("%d-column line in a %d-column terminal: %q", w, width, line)
+				}
+			}
+			for _, want := range []string{"host guard", "turn it off", "updates", "turn them off", "! to finish", "certificates"} {
+				if !strings.Contains(strings.Join(lines, "\n"), want) {
+					t.Errorf("the block does not name %q:\n%s", want, strings.Join(lines, "\n"))
+				}
+			}
+			if width == 80 && len(lines) < 8 {
+				t.Errorf("the block is %d lines at 80 columns:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+		})
+	}
+}
+
+// A timer this host cannot install is a follow-up, not a row in the block: one
+// row, its reason, and the command cron runs instead.
+func TestAnUnschedulableTimerIsOneFollowUp(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	host := timerHost{root: false, systemd: false}
+	block, finish := finalRows(context.Background(), host, record, "grant", "values", nil, &say.Plain{W: &bytes.Buffer{}})
+	if len(block) != 0 {
+		t.Fatalf("a host with no timer put %+v in the block", block)
+	}
+	if len(finish) != 1 || finish[0].Name != "updates" || finish[0].Command != "box update --timer" {
+		t.Fatalf("the follow-ups = %+v, want the cron row", finish)
+	}
+}
+
 func TestNoDNSFollowUpNamesTheRecordsAndTheCommand(t *testing.T) {
 	hosts := []setup.Host{
 		{Host: "box.example.test", Issuer: setup.IssuerSelfSigned, NoDNS: true},
@@ -380,10 +617,41 @@ func TestNoDNSFollowUpNamesTheRecordsAndTheCommand(t *testing.T) {
 	if got, want := strings.Join(row.Facts, " · "), "add a DNS record for box.example.test, plex.box.example.test"; got != want {
 		t.Fatalf("the row says %q, want %q", got, want)
 	}
-	if got, want := row.Command, "box init"; got != want {
+	if got, want := row.Command, "sudo box configure"; got != want {
 		t.Fatalf("the row's command = %q, want %q", got, want)
 	}
 	if _, ok := noDNSFollowUp([]setup.Host{{Host: "box.example.test", Issuer: setup.IssuerLetsEncrypt}}); ok {
 		t.Fatal("a name whose record exists left a follow-up")
 	}
+}
+
+// stripColour is a live reporter's stream as a terminal shows it, without colour
+// or cursor movement.
+func stripColour(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0x1b {
+			if s[i] != '\r' {
+				b.WriteByte(s[i])
+			}
+			continue
+		}
+		for i < len(s) && !isLetter(s[i]) {
+			i++
+		}
+	}
+	return b.String()
+}
+
+// isLetter ends an escape sequence.
+func isLetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+// containsLine reports whether one of lines is exactly want.
+func containsLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if line == want {
+			return true
+		}
+	}
+	return false
 }

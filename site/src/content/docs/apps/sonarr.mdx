@@ -1,0 +1,45 @@
+---
+title: Sonarr
+description: TV, from the tracker to the library.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="sonarr" />
+
+## What box sets up
+
+- **qBittorrent as its download client,** in the instance's own category, and SABnzbd
+  beside it when SABnzbd is on.
+- **Its root folder,** `/data/media/tv`, and hardlink imports switched on.
+- **Prowlarr,** which registers Sonarr as an application and syncs its indexers into it.
+- **Its URL base,** `/sonarr`, and its API key, kept in the box's own secret so the other
+  apps can use it.
+
+box only owns the fields it set. Anything else you change in a client or a root folder
+stays yours.
+
+## What's yours
+
+- Quality profiles, and the series you add.
+- **Connect** notifications to [Plex](/apps/plex/) or [Jellyfin](/apps/jellyfin/), so a
+  library refreshes after an import. Use the address in the facts above, with the media
+  server's token.
+
+## A 4K instance
+
+A second Sonarr, `sonarr-4k`, has its own library (`/data/media/tv-4k`), its own category
+and its own address (`/sonarr-4k`). Which instances exist is in the grant: switch the `4k`
+entry on in `/etc/s5n/seedboxes/root.yaml`, then run `box apply`.
+
+```yaml title="/etc/s5n/seedboxes/root.yaml"
+apps:
+  sonarr:
+    instances:
+      - suffix: ""
+        category: tv
+        enabled: true
+      - suffix: 4k
+        category: tv-4k
+        enabled: true
+```

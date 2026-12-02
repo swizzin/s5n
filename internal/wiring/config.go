@@ -1,10 +1,10 @@
-// Package wiring is the idempotent post-install step: it connects qBittorrent,
-// the Arrs and Prowlarr to each other, proves the /data hardlink contract, and
-// records what it verified in a ConfigMap.
+// Package wiring is the idempotent post-install step: it connects qBittorrent, the
+// Arrs and Prowlarr, proves the /data hardlink contract, and records what it
+// verified in a ConfigMap.
 //
-// It is swizzin's install.sh written as a reconciler: every step reads the live
-// state, changes only what differs, and proves the result. A second run on an
-// unchanged release performs zero writes, which the e2e asserts.
+// It is swizzin's install.sh as a reconciler: every step reads the live state,
+// changes only what differs, and proves the result; a second run on an unchanged
+// release performs zero writes, which the e2e asserts.
 package wiring
 
 import (
@@ -14,43 +14,77 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"strings"
 )
 
-// The field names the component blocks share. Each is both the JSON key the
-// chart writes and the name a validation error prints, so writing it once is
-// what keeps the two in step.
+// The field names the component blocks share: both the JSON key the chart writes
+// and the name a validation error prints.
 const (
 	fieldURL          = "url"
 	fieldURLBase      = "urlBase"
 	fieldAPIKeyFile   = "apiKeyFile"
 	fieldPasswordFile = "passwordFile"
 	fieldTokenFile    = "tokenFile"
+	fieldName         = "name"
 )
 
-// Config is rendered by the chart into /etc/s5n/wiring/wiring.json. It contains
-// no secrets: every credential is a file reference into the mounted Secret.
+// Config is rendered by the chart into /etc/s5n/wiring/wiring.json. It contains no
+// secrets: every credential is a file reference into the mounted Secret.
 type Config struct {
-	Namespace      string             `json:"namespace"`
-	ConfigMap      string             `json:"configMap"`
+	Namespace string `json:"namespace"`
+	ConfigMap string `json:"configMap"`
+	// Domain is the box's public domain (gateway.host), which a pending row names in
+	// a URL a person can open; empty is a plain install that matches any host.
+	Domain         string             `json:"domain,omitempty"`
 	TimeoutSeconds int                `json:"timeoutSeconds"`
 	Qbittorrent    *QbitConfig        `json:"qbittorrent,omitempty"`
 	Prowlarr       *ProwlarrConfig    `json:"prowlarr,omitempty"`
 	Plex           *PlexConfig        `json:"plex,omitempty"`
 	Tautulli       *TautulliConfig    `json:"tautulli,omitempty"`
-	Seerr          *SeerrConfig       `json:"seerr,omitempty"`
+	Seerrs         []SeerrConfig      `json:"seerrs,omitempty"`
 	Maintainerr    *MaintainerrConfig `json:"maintainerr,omitempty"`
 	Qui            *QuiConfig         `json:"qui,omitempty"`
+	Sabnzbd        *SabnzbdConfig     `json:"sabnzbd,omitempty"`
 	Autobrr        *AutobrrConfig     `json:"autobrr,omitempty"`
 	Pbh            *PbhConfig         `json:"pbh,omitempty"`
+	Jellyfin       *JellyfinConfig    `json:"jellyfin,omitempty"`
 	Instances      []Instance         `json:"instances"`
+	Bazarrs        []BazarrConfig     `json:"bazarrs,omitempty"`
 }
 
-// QuiConfig points at qui's API. PasswordFile is the release Secret's
-// qui-password: the chart generates it once and qui's init container writes it
-// into the app's own user table on every start, so this is the one account the
-// Job signs in with. No API key is minted or stored — qui only issues one to a
-// session, and a session is something this Job can open by itself.
+// JellyfinConfig carries what the Job needs to make the server usable: the
+// person's account, the automation account, the proxies the server honours, and the
+// libraries the Arrs write into.
+//
+// None of this can be sealed into a file before the app starts: users, API keys and
+// libraries are rows in data/jellyfin.db, and the first-run wizard is an API. The
+// chart's init container completes it inside the pod, and the Job checks it.
+//
+// Username is the account root's login admits, and UserPasswordFile is the first-run
+// administrator's password, needed once to make the box's own account.
+type JellyfinConfig struct {
+	URL              string            `json:"url"`
+	Username         string            `json:"username"`
+	UserPasswordFile string            `json:"userPasswordFile"`
+	BoxPasswordFile  string            `json:"boxPasswordFile"`
+	KnownProxies     []string          `json:"knownProxies,omitempty"`
+	Libraries        []JellyfinLibrary `json:"libraries,omitempty"`
+}
+
+// JellyfinLibrary is one virtual folder: the Arr instance it is for (the key the
+// receipt's row uses), the name a person reads in Jellyfin, its collection type, and
+// the directory itself (created by the data-contract step).
+type JellyfinLibrary struct {
+	Instance       string `json:"instance"`
+	Name           string `json:"name"`
+	CollectionType string `json:"collectionType"`
+	Path           string `json:"path"`
+}
+
+// QuiConfig points at qui's API. PasswordFile is the release Secret's qui-password,
+// which qui's init container writes into the app's user table on every start. No API
+// key is minted: qui issues one only to a session, and the Job can open one.
 type QuiConfig struct {
 	URL          string `json:"url"`
 	URLBase      string `json:"urlBase"`
@@ -58,9 +92,7 @@ type QuiConfig struct {
 	PasswordFile string `json:"passwordFile"`
 }
 
-// AutobrrConfig points at autobrr's API, with the same account arrangement as
-// qui's: autobrr-password in the release Secret, written into autobrr's own
-// user table by its init container at every start.
+// AutobrrConfig points at autobrr's API, with the same account arrangement as qui's.
 type AutobrrConfig struct {
 	URL          string `json:"url"`
 	URLBase      string `json:"urlBase"`
@@ -69,82 +101,84 @@ type AutobrrConfig struct {
 }
 
 // PbhConfig points at PeerBanHelper's WebAPI. TokenFile is the release Secret's
-// pbh-token, which is PBH's own WebUI token: the chart generates it once and
-// gives the app the same value through its environment, so this Job and the
-// app always agree. It is read from the mount like every other credential, and
-// sent as a Bearer header.
+// pbh-token, which is PBH's own WebUI token: the chart gives the app the same value
+// through its environment, and the Job sends it as a Bearer header.
 type PbhConfig struct {
 	URL       string `json:"url"`
 	TokenFile string `json:"tokenFile"`
 }
 
-// PlexConfig points at Plex. There is no API key: /identity answers
-// unauthenticated on every build, claimed or not (see internal/apps.Plex).
+// PlexConfig points at Plex. There is no API key: /identity answers unauthenticated
+// on every build, claimed or not (see internal/apps.Plex).
 type PlexConfig struct {
 	URL string `json:"url"`
 }
 
-// TautulliConfig points at Tautulli. APIKeyFile is a file reference into the
-// mounted Secret, seeded by the tautulli-config init container — the wiring
-// Job has no mount into Tautulli's own /config to read its generated key back.
+// TautulliConfig points at Tautulli. APIKeyFile is seeded by the tautulli-config
+// init container, because the Job has no mount into Tautulli's /config.
 //
-// PlexTokenFile is the Plex server token (X-Plex-Token) the PMS link uses, also
-// a file reference into the mounted Secret. It is optional: absent or empty
-// means "no token yet", which makes the PMS link pending rather than
-// configuring Tautulli against a Plex that trusts the pod network.
+// PlexTokenFile is the optional Plex server token the PMS link uses: absent means
+// "no token yet", which makes the link pending rather than configuring Tautulli
+// against a Plex that trusts the pod network.
 type TautulliConfig struct {
 	URL           string `json:"url"`
 	APIKeyFile    string `json:"apiKeyFile"`
 	PlexTokenFile string `json:"plexTokenFile"`
 }
 
-// MaintainerrConfig points at Maintainerr's API and at the Plex server token its
-// Plex connection uses.
+// MaintainerrConfig points at Maintainerr's API and at the Plex token its connection
+// uses.
 //
 // URLBase is the prefix the chart serves it under, and every route carries it:
-// Maintainerr applies its BASE_PATH to its API and its health route alike
-// (values.yaml's rewritePath comment, templates/workloads.yaml's BASE_PATH).
-//
-// PlexTokenFile is the same file Tautulli's PMS link reads — the release
-// Secret's plex-token — and is optional the same way: without it the Plex
-// connection is reported pending rather than configured without a credential.
+// Maintainerr applies BASE_PATH to its API and its health route alike
+// (templates/workloads.yaml). PlexTokenFile is the same file Tautulli reads, and
+// optional the same way.
 type MaintainerrConfig struct {
 	URL           string `json:"url"`
 	URLBase       string `json:"urlBase"`
 	PlexTokenFile string `json:"plexTokenFile"`
 }
 
-// SeerrConfig points at Seerr. There is no API key here either: every
-// settings endpoint needs an authenticated admin session the wiring Job
-// cannot create (see internal/apps.Seerr), so this is only ever used to wait
-// for readiness and to read whether an admin exists at all.
+// The media servers a Seerr is set up against. Seerr talks to exactly one, and which
+// one decides who its first admin is (catalog.yaml's seerr entry).
+const (
+	mediaServerPlex     = "plex"
+	mediaServerJellyfin = "jellyfin"
+)
+
+// SeerrConfig is one Seerr instance and the media server it is set up against. There is
+// no API key: every settings endpoint needs an authenticated admin session.
 //
-// PublicURL is the address a person opens Seerr at, which is not this URL:
-// Seerr's bundle loads its assets from the site root, so the chart serves it at
-// <app>.<domain> with a listener of its own (catalog.yaml's `exposure: host`).
-// The receipt's one row that asks a human to sign in there names this, never
-// the in-cluster Service.
+// PublicURL is where a person opens Seerr: its bundle loads assets from the site
+// root, so the chart serves it at <instance>.<domain> (catalog.yaml's `exposure: host`).
+//
+// MediaServer decides whether the Job can make that admin itself: on Jellyfin it is
+// the person's own server account, whose password is in the release Secret; on Plex
+// only an interactive sign-in creates one, which is a person's.
 type SeerrConfig struct {
+	Name      string `json:"name"`
 	URL       string `json:"url"`
 	PublicURL string `json:"publicUrl"`
+	// MediaServer is the server this instance is set up against: plex or jellyfin.
+	MediaServer string `json:"mediaServer"`
+	// MediaServerURL is where people reach that server (https://jellyfin.<domain>):
+	// Seerr stores it as the Jellyfin external URL its links are built from.
+	MediaServerURL string `json:"mediaServerUrl,omitempty"`
 }
 
-// QbitConfig points at the qBittorrent WebUI. It carries no credential: the
-// WebUI skips its login for the release's addresses (internal/qbtconf seals
-// that; docs/box.md, "Logins"), so this Job talks to it with an empty username
-// and password, like every other app that calls it.
+// QbitConfig points at the qBittorrent WebUI. It carries no credential: the WebUI
+// skips its login for the release's addresses (internal/qbtconf; docs/box.md,
+// "Logins").
 //
-// SavePath is the downloads root the data contract gives qBittorrent
-// (/data/downloads). A category with no save path of its own downloads into
-// <SavePath>/<category>, which is what a migrated category has and what makes
-// it already right.
+// SavePath is /data/downloads; a category with no save path of its own downloads
+// into <SavePath>/<category>, which is what a migrated category already has.
 type QbitConfig struct {
 	URL      string `json:"url"`
 	SavePath string `json:"savePath"`
 }
 
-// ProwlarrConfig points at Prowlarr. SelfURL is Prowlarr's own address as the
-// Arrs reach it, which Prowlarr hands to each application it registers.
+// ProwlarrConfig points at Prowlarr. SelfURL is Prowlarr's own address as the Arrs
+// reach it, which it hands to each application.
 type ProwlarrConfig struct {
 	URL        string `json:"url"`
 	URLBase    string `json:"urlBase"`
@@ -152,13 +186,51 @@ type ProwlarrConfig struct {
 	APIKeyFile string `json:"apiKeyFile"`
 }
 
+// SabnzbdConfig points at SABnzbd. SavePath is where a finished job is left for an
+// Arr to import, DownloadDir where it is unpacked. Both are on /data, so SAB's move
+// is a rename and the import a hardlink.
+type SabnzbdConfig struct {
+	URL         string `json:"url"`
+	URLBase     string `json:"urlBase"`
+	APIKeyFile  string `json:"apiKeyFile"`
+	SavePath    string `json:"savePath"`
+	DownloadDir string `json:"downloadDir"`
+}
+
+// BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
+// Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
+// and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
+// and turned off: one left pointing at nothing is a search that never runs.
+//
+// PlexTokenFile is the release Secret's plex-token, the same file Tautulli reads; it
+// may be absent, in which case the plex row is pending rather than tokenless.
+type BazarrConfig struct {
+	Name          string      `json:"name"`
+	URL           string      `json:"url"`
+	URLBase       string      `json:"urlBase"`
+	APIKeyFile    string      `json:"apiKeyFile"`
+	PlexTokenFile string      `json:"plexTokenFile,omitempty"`
+	Sonarr        *BazarrSide `json:"sonarr,omitempty"`
+	Radarr        *BazarrSide `json:"radarr,omitempty"`
+}
+
+// BazarrSide is one Arr a Bazarr instance reads: the Service it dials, the Arr's key,
+// and the instance those name (the chart's own instance name, which is how this Bazarr's
+// media-server libraries are matched).
+type BazarrSide struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	URLBase    string `json:"urlBase"`
+	APIKeyFile string `json:"apiKeyFile"`
+	Instance   string `json:"instance,omitempty"`
+}
+
 // Instance is one Arr instance (sonarr, sonarr-4k, radarr, ...).
 //
-// Category is the directory box lays this instance's library out in
-// (/data/media/<category>), and DownloadCategory is the qBittorrent category it
-// downloads into (/data/downloads/<downloadCategory>). They are the same value
-// on a fresh box; a migrated one keeps the source's download category, because
-// its torrents are already in that directory and box never moves them.
+// Category is its library directory (/data/media/<category>), DownloadCategory its
+// qBittorrent category (/data/downloads/<downloadCategory>). They are equal on a
+// fresh box; a migrated one keeps the source's download category, because box never
+// moves torrents.
 type Instance struct {
 	Name             string `json:"name"`
 	Kind             string `json:"kind"`
@@ -186,12 +258,27 @@ func Load(path string) (*Config, error) {
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = 300
 	}
-	// A release from before the download category existed, or a hand-written
-	// config, downloads into the directory its library is in: the one value is
-	// both.
+	// A config from before the download category existed downloads into its library
+	// directory: the one value is both.
 	for i := range c.Instances {
 		if c.Instances[i].DownloadCategory == "" {
 			c.Instances[i].DownloadCategory = c.Instances[i].Category
+		}
+	}
+	// A Jellyfin library from before the display name had an instance key is keyed
+	// by the name box wrote then, which is the instance's own.
+	if c.Jellyfin != nil {
+		for i := range c.Jellyfin.Libraries {
+			if c.Jellyfin.Libraries[i].Instance == "" {
+				c.Jellyfin.Libraries[i].Instance = c.Jellyfin.Libraries[i].Name
+			}
+		}
+	}
+	// A Seerr entry from before the media server was named is a Plex one: that is the
+	// only setup it could have had.
+	for i := range c.Seerrs {
+		if c.Seerrs[i].MediaServer == "" {
+			c.Seerrs[i].MediaServer = mediaServerPlex
 		}
 	}
 	if err := c.validate(); err != nil {
@@ -200,13 +287,10 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// validate checks the rendered config. An empty app list is valid, and the Job
-// must accept it: a seedbox is installed with apps off (`box init --apps`, which
-// is how `box migrate apply` finds a box whose plan's apps it switches on
-// itself), and a release with no Arr and no qBittorrent has nothing per-app to
-// reconcile. The Job is a Helm hook, so refusing it fails the release and
-// `box apply` waits on a receipt that can never come -- there is no install to
-// repair, only a shape to accept.
+// validate checks the rendered config. An empty app list is valid: a seedbox can be
+// installed with apps off, and a release with no Arr and no qBittorrent has nothing
+// to reconcile. The Job is a Helm hook, so refusing it fails the release and `box
+// apply` waits on a receipt that can never come.
 func (c *Config) validate() error {
 	for i, inst := range c.Instances {
 		if err := validateInstance(i, inst); err != nil {
@@ -216,6 +300,14 @@ func (c *Config) validate() error {
 	if c.Qbittorrent != nil {
 		if err := requireFields("qbittorrent", map[string]string{
 			fieldURL: c.Qbittorrent.URL,
+		}); err != nil {
+			return err
+		}
+	}
+	if c.Sabnzbd != nil {
+		if err := requireFields("sabnzbd", map[string]string{
+			fieldURL: c.Sabnzbd.URL, fieldURLBase: c.Sabnzbd.URLBase, fieldAPIKeyFile: c.Sabnzbd.APIKeyFile,
+			"savePath": c.Sabnzbd.SavePath, "downloadDir": c.Sabnzbd.DownloadDir,
 		}); err != nil {
 			return err
 		}
@@ -235,10 +327,8 @@ func (c *Config) validate() error {
 			return err
 		}
 	}
-	if c.Seerr != nil {
-		if err := requireFields("seerr", map[string]string{
-			fieldURL: c.Seerr.URL, "publicUrl": c.Seerr.PublicURL,
-		}); err != nil {
+	for i, s := range c.Seerrs {
+		if err := validateSeerr(i, s, c.Jellyfin); err != nil {
 			return err
 		}
 	}
@@ -264,14 +354,41 @@ func (c *Config) validate() error {
 		}); err != nil {
 			return err
 		}
-		if c.Plex == nil {
-			return fmt.Errorf("maintainerr is configured but plex is not")
+		// It acts on one media server, Plex or Jellyfin. The Job connects Plex; a
+		// Jellyfin box's is set up in Maintainerr's own UI (catalog.yaml).
+		if c.Plex == nil && c.Jellyfin == nil {
+			return fmt.Errorf("maintainerr is configured but neither plex nor jellyfin is")
 		}
 	}
 	if c.Pbh != nil {
 		if err := requireFields("pbh", map[string]string{
 			fieldURL: c.Pbh.URL, fieldTokenFile: c.Pbh.TokenFile,
 		}); err != nil {
+			return err
+		}
+	}
+	if c.Jellyfin != nil {
+		if err := requireFields("jellyfin", map[string]string{
+			fieldURL: c.Jellyfin.URL, "username": c.Jellyfin.Username,
+			"userPasswordFile": c.Jellyfin.UserPasswordFile, "boxPasswordFile": c.Jellyfin.BoxPasswordFile,
+		}); err != nil {
+			return err
+		}
+		for i, l := range c.Jellyfin.Libraries {
+			if err := requireFields(fmt.Sprintf("jellyfin libraries[%d]", i), map[string]string{
+				"instance": l.Instance, fieldName: l.Name, "collectionType": l.CollectionType, "path": l.Path,
+			}); err != nil {
+				return err
+			}
+			switch l.CollectionType {
+			case "movies", "tvshows", "music":
+			default:
+				return fmt.Errorf("jellyfin libraries[%d] (%s): %q is not a collection type Jellyfin has (movies, tvshows, music)", i, l.Name, l.CollectionType)
+			}
+		}
+	}
+	for i, b := range c.Bazarrs {
+		if err := validateBazarr(i, b); err != nil {
 			return err
 		}
 	}
@@ -290,11 +407,35 @@ func downloadCategory(inst Instance) string {
 	return inst.Category
 }
 
-// validateInstance checks one Arr instance: its kind must be one the wiring
-// job knows how to register, and every field it registers must be set.
+// validateSeerr checks one Seerr instance and the server it is set up against: the fields
+// the Job reads, and that a Jellyfin-mode instance has the server it signs in to.
+func validateSeerr(index int, s SeerrConfig, jellyfin *JellyfinConfig) error {
+	where := fmt.Sprintf("seerrs[%d] (%s)", index, s.Name)
+	if err := requireFields(where, map[string]string{
+		fieldName: s.Name, fieldURL: s.URL, "publicUrl": s.PublicURL,
+	}); err != nil {
+		return err
+	}
+	switch s.MediaServer {
+	case mediaServerPlex:
+	case mediaServerJellyfin:
+		if err := requireFields(where, map[string]string{"mediaServerUrl": s.MediaServerURL}); err != nil {
+			return err
+		}
+		if jellyfin == nil {
+			return fmt.Errorf("%s: mediaServer is jellyfin and jellyfin is not deployed, so this Seerr has no server to sign its owner in to", where)
+		}
+	default:
+		return fmt.Errorf("%s: mediaServer is %q, and a Seerr is set up against one server: plex or jellyfin", where, s.MediaServer)
+	}
+	return nil
+}
+
+// validateInstance checks one Arr instance: a kind the Job can register, and every
+// field it registers set.
 func validateInstance(index int, inst Instance) error {
 	switch inst.Kind {
-	case "sonarr", "radarr":
+	case "sonarr", "radarr", "lidarr":
 	default:
 		return fmt.Errorf("instance %d: unknown kind %q", index, inst.Kind)
 	}
@@ -304,8 +445,33 @@ func validateInstance(index int, inst Instance) error {
 	})
 }
 
-// validateTautulli checks the fields the Tautulli steps need, and the one
-// dependency those steps have: the PMS link has no meaning without Plex.
+// validateBazarr checks one Bazarr instance and that it has at least one Arr to read:
+// one with neither would run and do nothing.
+func validateBazarr(index int, b BazarrConfig) error {
+	where := fmt.Sprintf("bazarrs[%d] (%s)", index, b.Name)
+	if err := requireFields(where, map[string]string{
+		"name": b.Name, fieldURL: b.URL, fieldURLBase: b.URLBase, fieldAPIKeyFile: b.APIKeyFile,
+	}); err != nil {
+		return err
+	}
+	if b.Sonarr == nil && b.Radarr == nil {
+		return fmt.Errorf("%s: has no sonarr and no radarr to read, so it would fetch subtitles for nothing", where)
+	}
+	for name, side := range map[string]*BazarrSide{"sonarr": b.Sonarr, "radarr": b.Radarr} {
+		if side == nil {
+			continue
+		}
+		if err := requireFields(where+" "+name, map[string]string{
+			"host": side.Host, "port": strconv.Itoa(side.Port), fieldURLBase: side.URLBase,
+			fieldAPIKeyFile: side.APIKeyFile,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTautulli checks the fields the Tautulli steps need, and that Plex exists.
 func validateTautulli(t *TautulliConfig, plex *PlexConfig) error {
 	if err := requireFields("tautulli", map[string]string{
 		"url": t.URL, "apiKeyFile": t.APIKeyFile,
@@ -318,8 +484,8 @@ func validateTautulli(t *TautulliConfig, plex *PlexConfig) error {
 	return nil
 }
 
-// validateCategories refuses one download category pointing at two save paths,
-// because both instances would then write into the same downloads.
+// validateCategories refuses one download category pointing at two save paths: both
+// instances would write into the same downloads.
 func validateCategories(instances []Instance) error {
 	seen := map[string]string{}
 	for _, inst := range instances {
@@ -331,9 +497,7 @@ func validateCategories(instances []Instance) error {
 	return nil
 }
 
-// requireFields reports the first empty field, named with the component it
-// belongs to. The fields are a map because each component's set is written
-// once here, next to the struct it mirrors.
+// requireFields reports the first empty field, named with its component.
 func requireFields(component string, fields map[string]string) error {
 	for field, value := range fields {
 		if value == "" {
@@ -343,8 +507,7 @@ func requireFields(component string, fields map[string]string) error {
 	return nil
 }
 
-// ReadSecret reads a secret file, tolerating one trailing newline so that
-// hand-written Secrets behave like generated ones.
+// ReadSecret reads a secret file, tolerating one trailing newline.
 func ReadSecret(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -359,10 +522,9 @@ func ReadSecret(path string) (string, error) {
 
 // ReadOptionalSecret reads a secret file that may legitimately be absent.
 //
-// An unconfigured path, a missing file, or an empty one all mean "not supplied
-// yet" — the caller reports its dependent step as pending, which is a normal
-// state and not an error. Any other read error is returned: a credential that
-// cannot be read must never degrade into configuring the app without it.
+// An unconfigured path, a missing file or an empty one all mean "not supplied yet".
+// Any other read error is returned: a credential that cannot be read must never
+// degrade into configuring the app without it.
 func ReadOptionalSecret(path string) (string, bool, error) {
 	if path == "" {
 		return "", false, nil

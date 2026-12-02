@@ -102,7 +102,7 @@ func TestUpdateMapsTheBoxFlagsToTheOptions(t *testing.T) {
 	if fs.Lookup("box-releases") != nil {
 		t.Fatal("--box-releases is registered: it is a development switch and must not be in --help")
 	}
-	if f := fs.Lookup("hold-box"); f == nil || !strings.Contains(f.Usage, "newer") {
+	if f := fs.Lookup("hold-box"); f == nil || !strings.Contains(f.Usage, "keep this box") {
 		t.Fatalf("--hold-box usage = %v, want it to say what it holds back", f)
 	}
 }
@@ -281,7 +281,7 @@ func TestUpdateStopsWhenTheInstalledBoxWillNotStart(t *testing.T) {
 	if want := "box 0.5.0 is installed at /usr/local/bin/box, but starting it failed (permission denied)"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the run stopped with %q, want %q", err, want)
 	}
-	if !strings.Contains(err.Error(), "run `box update` again") {
+	if !strings.Contains(err.Error(), "run the update again") {
 		t.Fatalf("the run stopped with %q, want it to say what to do next", err)
 	}
 }
@@ -360,7 +360,7 @@ func TestUpdateNeverReplacesAUsersBox(t *testing.T) {
 	if charts := runBox(t, b); charts != 1 {
 		t.Fatalf("the chart work ran %d times, want once: a user's box still updates their seedbox", charts)
 	}
-	if want := "0.5.0 is out · root's next `box update` installs it"; !strings.Contains(transcript.String(), want) {
+	if want := "0.5.0 is out · root's next update installs it"; !strings.Contains(transcript.String(), want) {
 		t.Fatalf("transcript %q does not say %q", transcript.String(), want)
 	}
 }

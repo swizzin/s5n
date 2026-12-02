@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -16,10 +17,11 @@ import (
 	"helm.sh/helm/v4/pkg/storage"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/swizzin/s5n/internal/say"
 )
 
-// helmWithReleases is a Helm client over an in-memory release store: the real
-// accessor and the real storage code, with no API server.
+// helmWithReleases is a client over the real accessor and storage, in memory.
 func helmWithReleases(t *testing.T) *Helm {
 	t.Helper()
 	cs := k8sfake.NewClientset()
@@ -29,7 +31,7 @@ func helmWithReleases(t *testing.T) *Helm {
 	return &Helm{Namespace: "testbox", Release: ReleaseName, cfg: cfg, cs: cs}
 }
 
-// storedRelease writes one release record at a revision with a status.
+// storedRelease writes one record at a revision with a status.
 func storedRelease(t *testing.T, h *Helm, revision int, status common.Status, chartVersion string) {
 	t.Helper()
 	rel := &v1release.Release{
@@ -48,10 +50,6 @@ func storedRelease(t *testing.T, h *Helm, revision int, status common.Status, ch
 	}
 }
 
-// TestHelmStateNamesTheInstalledChart: an update moves from the chart version
-// the release was deployed with, and rolls back to the revision recorded before
-// its step. Both come from Helm's own record, never from the newest published
-// release or from box's idea of what it installed.
 func TestHelmStateNamesTheInstalledChart(t *testing.T) {
 	h := helmWithReleases(t)
 
@@ -73,8 +71,6 @@ func TestHelmStateNamesTheInstalledChart(t *testing.T) {
 	}
 }
 
-// TestHelmStateRefusesAFailedRelease: a release left failed is not one an
-// update may step, the same way apply refuses to install over it.
 func TestHelmStateRefusesAFailedRelease(t *testing.T) {
 	h := helmWithReleases(t)
 	storedRelease(t, h, 2, common.StatusFailed, "0.4.0")
@@ -85,9 +81,26 @@ func TestHelmStateRefusesAFailedRelease(t *testing.T) {
 	}
 }
 
-// TestHelmRollbackRefusesARevisionItCannotTrust: a zero revision is Helm's
-// "one back", which is not what update recorded; a cancelled run must not
-// start a rollback it cannot stop.
+// TestHelmExistsSeesAReleaseInAnyState: undo asks this, so a failed install must
+// answer yes where Deployed answers an error.
+func TestHelmExistsSeesAReleaseInAnyState(t *testing.T) {
+	h := helmWithReleases(t)
+
+	exists, err := h.Exists(context.Background())
+	if err != nil || exists {
+		t.Fatalf("Exists on an empty store = %v, %v, want false and no error", exists, err)
+	}
+
+	storedRelease(t, h, 1, common.StatusFailed, "0.4.0")
+	exists, err = h.Exists(context.Background())
+	if err != nil || !exists {
+		t.Fatalf("Exists with a failed release = %v, %v, want true and no error", exists, err)
+	}
+	if _, _, err := h.Deployed(context.Background()); err == nil {
+		t.Fatal("Deployed accepted a failed release")
+	}
+}
+
 func TestHelmRollbackRefusesARevisionItCannotTrust(t *testing.T) {
 	h := helmWithReleases(t)
 	if err := h.Rollback(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "not a revision") {
@@ -101,11 +114,6 @@ func TestHelmRollbackRefusesARevisionItCannotTrust(t *testing.T) {
 	}
 }
 
-// TestNewHelmWithTimeoutBoundsEveryRequest: `box status` reads the deployed
-// release without a wait of its own, and a context deadline bounds nothing
-// inside Helm, whose release storage reads with context.Background(). The
-// handle for that read therefore carries client-go's per-request timeout, and
-// every other handle leaves it at client-go's default.
 func TestNewHelmWithTimeoutBoundsEveryRequest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kubeconfig")
 	kubeconfig := `apiVersion: v1
@@ -149,5 +157,87 @@ users:
 				t.Fatalf("request timeout = %v, want %v", cfg.Timeout, c.want)
 			}
 		})
+	}
+}
+
+// The refusal is the one place a person learns the way out of a failed release,
+// and the way out differs by history: a first install has no revision to roll
+// back to. It is a ✗ row with its command under it (docs/output.md).
+func TestAFailedReleaseSaysHowToRecover(t *testing.T) {
+	h := helmWithReleases(t)
+	storedRelease(t, h, 1, common.StatusFailed, "0.4.0")
+
+	_, _, err := h.Deployed(context.Background())
+	if err == nil {
+		t.Fatal("a failed release was read as deployed")
+	}
+	var screen bytes.Buffer
+	(&say.Plain{W: &screen}).Error(err)
+	want := strings.Join([]string{
+		"✗ s5n            revision 1 · failed",
+		"                 there is no earlier revision to roll back to",
+		"                 $ helm uninstall s5n -n testbox && box apply",
+		"",
+	}, "\n")
+	if got := screen.String(); got != want {
+		t.Fatalf("refusal:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A failed upgrade does have one: the revision Helm last ran, which is what the
+// rollback names.
+func TestTheRefusalNamesTheRevisionToRollBackTo(t *testing.T) {
+	h := helmWithReleases(t)
+	storedRelease(t, h, 1, common.StatusSuperseded, "0.4.0")
+	storedRelease(t, h, 2, common.StatusFailed, "0.4.1")
+
+	for name, read := range map[string]func() error{
+		"Deployed": func() error { _, _, err := h.Deployed(context.Background()); return err },
+		"State":    func() error { _, err := h.State(context.Background()); return err },
+	} {
+		err := read()
+		if err == nil {
+			t.Fatalf("%s: a failed release was read as deployed", name)
+		}
+		subject, ok := say.SubjectOf(err)
+		if !ok {
+			t.Fatalf("%s = %v, want a refusal row", name, err)
+		}
+		if want := "helm rollback s5n 1 -n testbox --server-side=false && box apply"; subject.Command != want {
+			t.Fatalf("%s names %q, want %q", name, subject.Command, want)
+		}
+	}
+
+	// The newest revision Helm failed is the one the row names.
+	storedRelease(t, h, 3, common.StatusFailed, "0.4.2")
+	_, err := h.State(context.Background())
+	subject, ok := say.SubjectOf(err)
+	if !ok {
+		t.Fatalf("State = %v, want a refusal row", err)
+	}
+	if got := strings.Join(subject.Facts, " "); !strings.Contains(got, "3") {
+		t.Fatalf("the row names %q, want revision 3", got)
+	}
+	if want := "helm rollback s5n 1 -n testbox --server-side=false && box apply"; subject.Command != want {
+		t.Fatalf("the row names %q, want %q", subject.Command, want)
+	}
+}
+
+// A revision Helm left pending (an apply killed mid-write) has no deployed
+// revision to go back to either, so the uninstall is the way out.
+func TestAPendingRevisionWithNothingDeployedNamesTheUninstall(t *testing.T) {
+	h := helmWithReleases(t)
+	storedRelease(t, h, 1, common.StatusPendingUpgrade, "0.4.0")
+
+	_, _, err := h.Deployed(context.Background())
+	if err == nil {
+		t.Fatal("a pending release was read as deployed")
+	}
+	subject, ok := say.SubjectOf(err)
+	if !ok {
+		t.Fatalf("Deployed = %v, want a refusal row", err)
+	}
+	if want := "helm uninstall s5n -n testbox && box apply"; subject.Command != want {
+		t.Fatalf("the row names %q, want %q", subject.Command, want)
 	}
 }

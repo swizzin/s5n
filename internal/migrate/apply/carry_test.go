@@ -2,8 +2,6 @@ package apply
 
 // carry_test.go is the other end of the read's decision: what a run stages at the
 // config root, where a full carry may not fit even though the snapshot was taken
-// with room. A run that carries less than the plan says says so, and its staged
-// copy is the state alone.
 
 import (
 	"context"
@@ -14,8 +12,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
@@ -26,9 +24,6 @@ func (d shortDisk) Free(string) (int64, error) { return d.free, nil }
 
 func (d shortDisk) Same(string, string) (bool, error) { return true, nil }
 
-// plexCarryEnv is one plan naming Plex and the source's config tree, as a
-// snapshot's config/ directory holds it: the state, the artwork Plex built, and
-// the caches it rebuilds.
 func plexCarryEnv(t *testing.T) (Env, *plan.Plan, []byte) {
 	t.Helper()
 	root := t.TempDir()
@@ -113,8 +108,6 @@ func carriedFile(t *testing.T, env Env, rel string) bool {
 	return err == nil
 }
 
-// TestAFullCarryIsStagedWholeWhenTheConfigRootCanHoldIt: the tree the snapshot
-// carried is what the release runs, artwork included.
 func TestAFullCarryIsStagedWholeWhenTheConfigRootCanHoldIt(t *testing.T) {
 	env, p, raw := plexCarryEnv(t)
 	env.Disk = shortDisk{free: 1 << 40}
@@ -127,10 +120,6 @@ func TestAFullCarryIsStagedWholeWhenTheConfigRootCanHoldIt(t *testing.T) {
 	}
 }
 
-// TestAShortConfigRootCarriesTheStateAndSaysWhy: the snapshot has the tree and
-// the config root cannot hold it, so the run stages the state alone -- and the
-// summary the operator reads says so with the numbers, on the app's row and in
-// the notes.
 func TestAShortConfigRootCarriesTheStateAndSaysSo(t *testing.T) {
 	env, p, raw := plexCarryEnv(t)
 	env.Disk = shortDisk{free: 1 << 20}
@@ -168,9 +157,6 @@ func TestAShortConfigRootCarriesTheStateAndSaysSo(t *testing.T) {
 	}
 }
 
-// TestAPlanThatSaysTheStateNeverStagesTheTree: a snapshot keeps what the plan
-// says, so an apply of one whose plan carries the state does not grow a library
-// back on the way in.
 func TestAPlanThatSaysTheStateNeverStagesTheTree(t *testing.T) {
 	env, p, _ := plexCarryEnv(t)
 	env.Disk = shortDisk{free: 1 << 40}
@@ -193,8 +179,6 @@ func TestAPlanThatSaysTheStateNeverStagesTheTree(t *testing.T) {
 	}
 }
 
-// envelopeFor is the summary Survey shows for one snapshot, which is the read
-// that has no cluster.
 func envelopeFor(t *testing.T, env Env, p *plan.Plan, raw []byte) Summary {
 	t.Helper()
 	env.Run = func(context.Context, string, []string, []byte) ([]byte, error) {
@@ -219,11 +203,6 @@ func carriedPhrase(t *testing.T, s Summary) string {
 	return ""
 }
 
-// TestAnAgreementHoldsWhenTheConfigRootShortensTheCarry: the question is asked
-// before there is a config path (a host with no box asks for it during the
-// install), so the pre-install pass says the whole data travels and the run that
-// follows may find no room. That one difference is not a fault, and the row it
-// changed is printed where the operator read the promise.
 func TestAnAgreementHoldsWhenTheConfigRootShortensTheCarry(t *testing.T) {
 	env, p, raw := plexCarryEnv(t)
 	env.Disk = shortDisk{free: 1 << 40}
@@ -261,10 +240,8 @@ func TestAnAgreementHoldsWhenTheConfigRootShortensTheCarry(t *testing.T) {
 	}
 }
 
-// TestTheStateSetIsWhatTheSnapshotNames keeps the two halves in step: what apply
-// stages for a short run is discovery's state list, not a second list of files.
 func TestTheStateSetIsWhatTheSnapshotNames(t *testing.T) {
-	state := plex.Snapshot(false)
+	state, _ := carry.For("plex", false)
 	if len(state.Files) == 0 {
 		t.Fatal("Plex has no state-only set")
 	}
@@ -275,10 +252,6 @@ func TestTheStateSetIsWhatTheSnapshotNames(t *testing.T) {
 	}
 }
 
-// TestTheStateLandsWhereTheAppReadsIt: a state-only carry puts Plex's
-// Preferences.xml and its databases under the directory its image reads them
-// from, not at the top of the mount. Plex that finds no Preferences.xml writes
-// itself a new identity, which is the one thing a migration must not make it do.
 func TestTheStateLandsWhereTheAppReadsIt(t *testing.T) {
 	env, p, raw := plexCarryEnv(t)
 	env.Disk = shortDisk{free: 1 << 20}

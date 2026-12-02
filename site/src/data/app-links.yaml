@@ -1,0 +1,90 @@
+# Where each app lives upstream, shown in the Links row of its page's facts. One entry per
+# app in charts/s5n/catalog.yaml (the build fails on a missing or extra one); leave a field
+# empty and its link is left out.
+#
+#   home:   the project's own site
+#   github: its source repository
+#   docs:   its documentation
+#   lightIcon: true when the app's icon (src/assets/apps) is drawn in light colours, so the
+#              light theme sets it on an ink tile
+
+qbittorrent:
+  home: "https://www.qbittorrent.org/"
+  github: "https://github.com/qbittorrent/qBittorrent/"
+  docs: "https://github.com/qbittorrent/qBittorrent/wiki/"
+
+sonarr:
+  home: "https://sonarr.tv/"
+  github: "https://github.com/Sonarr/Sonarr"
+  docs: "https://wiki.servarr.com/sonarr"
+
+radarr:
+  home: "https://radarr.video/"
+  github: "https://github.com/Radarr/Radarr"
+  docs: "https://wiki.servarr.com/en/radarr"
+
+prowlarr:
+  home: "https://prowlarr.com/"
+  github: "https://github.com/Prowlarr/Prowlarr"
+  docs: "https://wiki.servarr.com/en/prowlarr"
+
+plex:
+  home: "https://plex.tv"
+  github: ""
+  docs: "https://support.plex.tv/articles/"
+
+tautulli:
+  home: "https://tautulli.com/"
+  github: "https://github.com/Tautulli/Tautulli"
+  docs: "https://github.com/Tautulli/Tautulli/wiki"
+
+seerr:
+  home: "https://seerr.dev/"
+  github: "https://github.com/seerr-team/seerr"
+  docs: "https://docs.seerr.dev/"
+
+jellyfin:
+  home: "https://jellyfin.org/"
+  github: "https://github.com/jellyfin/jellyfin"
+  docs: "https://jellyfin.org/docs"
+
+qui:
+  lightIcon: true
+  home: "https://getqui.com/"
+  github: "https://github.com/autobrr/qui"
+  docs: "https://getqui.com/docs/intro/"
+
+autobrr:
+  home: "https://autobrr.com/"
+  github: "https://github.com/autobrr/autobrr"
+  docs: "https://autobrr.com/introduction"
+
+pbh:
+  home: "https://docs.pbh-btn.com/en/"
+  github: "https://github.com/PBH-BTN/PeerBanHelper"
+  docs: "https://docs.pbh-btn.com/en/docs/intro"
+
+lidarr:
+  home: "https://lidarr.audio/"
+  github: "https://github.com/Lidarr/Lidarr"
+  docs: "https://wiki.servarr.com/en/lidarr"
+
+bazarr:
+  home: "https://www.bazarr.media/"
+  github: "https://github.com/morpheus65535/bazarr"
+  docs: "https://wiki.bazarr.media/"
+
+sabnzbd:
+  home: "https://sabnzbd.org/"
+  github: "https://github.com/sabnzbd/sabnzbd"
+  docs: "https://sabnzbd.org/wiki/"
+
+filebrowser:
+  home: "https://filebrowserquantum.com/en/"
+  github: "https://github.com/gtsteffaniak/filebrowser"
+  docs: https://filebrowserquantum.com/en/docs/"
+
+maintainerr:
+  home: "https://maintainerr.info/"
+  github: "https://github.com/maintainerr/maintainerr"
+  docs: "https://docs.maintainerr.info/"

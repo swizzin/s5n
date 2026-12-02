@@ -1,54 +1,45 @@
 package apply
 
-// carry.go is what one run stages out of an app whose config is more than its
-// state: the tree the snapshot carries, or -- when the plan says the tree and the
-// config path cannot hold it -- the state alone, with the numbers.
-//
-// The snapshot's own copy is the read's decision (cmd/box, `--plex-minimal`), and
-// it is in the plan. This is the other end: the config root the copy lands on,
-// which on a host that is both ends of the migration is the same machine and may
-// be a smaller filesystem. A run that finds no room there carries less than the
-// plan says and says so, because the alternative is failing after the box is
-// installed with a snapshot that cannot be used at all.
+// carry.go is what a run stages of a config that is more than its state: the tree,
+// or the state alone when the config root cannot hold it. The snapshot's copy is
+// the read's decision in the plan; this is the other end, which may be a smaller
+// filesystem. A run that finds no room carries less and says so, rather than
+// failing after the install with an unusable snapshot.
 
 import (
 	"fmt"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
-	"github.com/swizzin/s5n/internal/migrate/plex"
 	"github.com/swizzin/s5n/internal/migrate/space"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
-// Bulk is what a snapshot holds of one app's config beyond the extract apply's
-// checks read: the whole data of the one app whose config is a library as well as
-// its state (Plex's artwork and thumbnails), which is tens of gigabytes and which
-// no check reads.
-//
-// A migration stages that bulk once, out of the snapshot itself, straight into the
-// staging tree that becomes the app's config directory: it is never extracted
-// beside the checks, never copied into a second temporary tree, and its numbers
-// come from the pass that verified the archive rather than a walk of a tree that
-// is not on the host.
+// Bulk is what a snapshot holds beyond the extract the checks read: the artwork
+// and thumbnails a full carry adds. A run stages it once, straight from the
+// snapshot into the staging tree, and its numbers come from the verifying pass.
 type Bulk interface {
 	// HoldsTree reports whether the snapshot's copy of one instance is its whole
-	// data, and the extract apply reads kept the state alone. A run stages what
-	// Stage writes when it is true, and the state under Configs when it is not.
 	HoldsTree(instance string) bool
 	// Measure is what staging one instance writes at the config root, counted as
 	// the snapshot was verified.
 	Measure(instance string) (Staged, error)
-	// Stage writes the whole of one instance's config into dst, which must not
-	// exist, owned by uid:gid, and reports what it wrote.
-	Stage(instance, dst string, uid, gid int) (Staged, error)
+	// Stage writes one instance's whole config into dst, a name inside the run's
+	// config root, owned by uid:gid.
+	Stage(instance string, config *safefs.Anchor, dst string, uid, gid int) (Staged, error)
 }
 
 // carryDecision is one app's carry for this run: whether its whole data is
 // staged, and the sentence saying why it is not when the plan said it would be.
 type carryDecision struct {
 	Full bool
+	// From is the directory this run copies the bulk from, when the snapshot left
+	// it on this host; empty means the snapshot's bytes are all there is.
+	From string
 	// Short is the line with the numbers, empty when the run carries what the
 	// plan says.
 	Short string
@@ -58,16 +49,21 @@ type carryDecision struct {
 // the room at the config root. It reads; it writes nothing.
 func (m *migration) decideCarry() error {
 	for _, name := range planApps(m.p) {
-		if CatalogApp(name, m.env.Catalog) != appPlex {
+		catalogApp := CatalogApp(name, m.env.Catalog)
+		_, trimmed := carry.For(catalogApp, true)
+		if !trimmed {
 			continue
 		}
 		app := m.p.Apps[name]
 		d := carryDecision{Full: app.Carry == plan.CarryFull}
-		if d.Full && m.env.Bulk != nil && !m.env.Bulk.HoldsTree(name) {
-			// A plan that says the whole data over a snapshot that carried the
-			// state is a plan edited by hand: what this run stages is the state,
-			// and the row says what the bytes are rather than what the plan
-			// hoped.
+		if app.Carry == plan.CarryReference {
+			// The tree is not in the snapshot: this run copies it from the host
+			// that recorded it, or carries the state alone and says why.
+			d.Full, d.From, d.Short = m.reference(name, catalogApp, app)
+		}
+		if d.Full && d.From == "" && m.env.Bulk != nil && !m.env.Bulk.HoldsTree(name) {
+			// A hand-edited plan claiming whole data over a state snapshot: the run
+			// stages the state and says what the bytes are.
 			d.Full = false
 		}
 		if d.Full {
@@ -79,15 +75,13 @@ func (m *migration) decideCarry() error {
 			if err != nil {
 				return fmt.Errorf("apps.%s: the room its whole data needs at %s: %w", name, m.env.ConfigRoot, err)
 			}
-			// One copy: the snapshot is written already, and what lands here is
-			// the instance's directory. The staging tree it is written into is
-			// on the same filesystem and is what moves into place, so the two
-			// are one copy, not two. A run that extracted part of the snapshot
-			// beside it has already spent those bytes, and this asks what is left.
+			// One copy: the staging tree is what moves into place. Bytes already
+			// extracted beside it are spent, so the remaining room is asked.
 			if v := space.Choose(size, []space.Place{{Path: m.env.ConfigRoot, Free: free}}); !v.Fits() {
-				d.Full = false
-				d.Short = fmt.Sprintf("%s: its whole data needs %s and %s is free at %s; carrying its state instead, so Plex builds its artwork, thumbnails and detection again",
-					name, space.Human(v.Need), space.Human(v.Short.Free), v.Short.Path)
+				d.Full, d.From = false, ""
+				state, _ := carry.For(catalogApp, false)
+				d.Short = fmt.Sprintf("%s: its whole data needs %s and %s is free at %s; carrying its state instead, so %s",
+					name, space.Human(v.Need), space.Human(v.Short.Free), v.Short.Path, state.Rebuild)
 			}
 		}
 		if m.carry == nil {
@@ -98,10 +92,63 @@ func (m *migration) decideCarry() error {
 	return nil
 }
 
-// carrySize is how many bytes one app's whole data is: what the snapshot holds of
-// it when the caller can say (the pass that verified the archive counted it), and
-// the tree this run has beside its checks otherwise.
+// reference resolves the tree a snapshot recorded on the host it read: it is used
+// when this is that host, the path still holds a Plex home, and the tree is the one
+// walked. Anything else carries the state alone with a row saying what was missing,
+// because a stale directory at the same path is another tree.
+func (m *migration) reference(name, app string, planned plan.App) (full bool, from, short string) {
+	rec, scope := planned.Bulk, mustScope(app, false)
+	if rec == nil {
+		return false, "", fmt.Sprintf("%s: the plan says its whole data stayed on the host that read it, and records no tree; carrying its state alone, so %s", name, scope.Rebuild)
+	}
+	fall := func(why string) string {
+		return fmt.Sprintf("%s: %s; carrying its state alone, so %s", name, why, scope.Rebuild)
+	}
+	// The identity first: a directory at the same path on another machine is
+	// another tree, whatever it holds.
+	recorded := ""
+	if m.p.Source != nil {
+		recorded = m.p.Source.MachineID
+	}
+	switch {
+	case recorded == "":
+		return false, "", fall(fmt.Sprintf("the snapshot does not name the host it left its whole data on, and %s could be another machine's", rec.Path))
+	case m.env.HostID == "":
+		return false, "", fall(fmt.Sprintf("this host has no machine-id to match the record at %s against", rec.Path))
+	case recorded != m.env.HostID:
+		return false, "", fall(fmt.Sprintf("the snapshot left its whole data at %s on another host", rec.Path))
+	}
+	tree, err := carry.Bulk(app, rec.Path)
+	switch {
+	case err != nil && !isDir(rec.Path):
+		return false, "", fall(fmt.Sprintf("%s is gone, and the snapshot left its whole data there", rec.Path))
+	case err != nil:
+		return false, "", fall(fmt.Sprintf("%s is not the tree the snapshot recorded: %v", rec.Path, err))
+	}
+	if !tree.Same(carry.Tree{Files: rec.Files, Bytes: rec.Bytes, Fingerprint: rec.Fingerprint}) {
+		return false, "", fall(fmt.Sprintf("%s is not the tree the snapshot recorded: %s in %d files then, %s in %d now",
+			rec.Path, space.Human(rec.Bytes), rec.Files, space.Human(tree.Bytes), tree.Files))
+	}
+	return true, rec.Path, ""
+}
+
+// mustScope is an app's scope for a carry the caller has already checked.
+func mustScope(app string, full bool) carry.Scope {
+	scope, _ := carry.For(app, full)
+	return scope
+}
+
+// carrySize is the whole data's bytes, from the verifying pass when it can say.
 func (m *migration) carrySize(name string) (int64, error) {
+	if app := m.p.Apps[name]; app.Carry == plan.CarryReference && app.Bulk != nil {
+		// The record's numbers, and the state the snapshot carries that lands
+		// beside the copy: the tree is not in the snapshot to be counted.
+		staged, err := m.referenceSize(name)
+		if err != nil {
+			return 0, err
+		}
+		return staged.Bytes, nil
+	}
 	if m.env.Bulk != nil {
 		staged, err := m.env.Bulk.Measure(name)
 		if err != nil {
@@ -110,11 +157,28 @@ func (m *migration) carrySize(name string) (int64, error) {
 		return staged.Bytes, nil
 	}
 	dir := filepath.Join(m.env.Configs, name)
-	size, err := plex.Size(dir)
+	size, err := carry.Size(CatalogApp(name, m.env.Catalog), dir)
 	if err != nil {
 		return 0, fmt.Errorf("apps.%s: the plan carries its whole data, and this run cannot size %s: %w", name, dir, err)
 	}
 	return size, nil
+}
+
+// referenceSize is what a copy by reference writes at the config root: the tree the
+// snapshot recorded, and the state it carries that lands beside it.
+func (m *migration) referenceSize(name string) (Staged, error) {
+	rec := m.p.Apps[name].Bulk
+	staged := Staged{App: name, Files: rec.Files, Bytes: rec.Bytes}
+	if m.env.Bulk == nil {
+		return staged, nil
+	}
+	state, err := m.env.Bulk.Measure(name)
+	if err != nil {
+		return Staged{}, fmt.Errorf("apps.%s: the plan copies its whole data from this host, and this run cannot size the state the snapshot carries: %w", name, err)
+	}
+	staged.Files += state.Files
+	staged.Bytes += state.Bytes
+	return staged, nil
 }
 
 // carryOf is one app's carry, defaulting to the plan's answer for an app
@@ -136,68 +200,99 @@ func (m *migration) freeAt(path string) (int64, error) {
 	return disk.Free(path)
 }
 
-// carried is what one app's config holds once this run has staged it: the note a
-// report and a confirm say, and the phrase the app's row carries. Both are empty
-// for every app whose config is its state.
-//
-// What it says follows the bytes this run writes, not the plan alone: decideCarry
-// has already been through the snapshot's own copy (Bulk.HoldsTree, which is what
-// the archive holds) and the room at the config root, so Full is the tree when the
-// tree is what lands there, and the state when it is not.
+// carried is what an app's config holds after staging, following the bytes written
+// rather than the plan: tree when it lands, state when not.
 func (m *migration) carried(name string) (note, phrase string) {
-	if CatalogApp(name, m.env.Catalog) != appPlex {
+	if d := m.carryOf(name); d.From != "" && m.p.Apps[name].Bulk != nil {
+		rec := m.p.Apps[name].Bulk
+		return appText(name, carry.CopiedNote(m.appOf(name), d.From, rec.Bytes)), carry.RefSummary(d.From, rec.Bytes)
+	}
+	scope, ok := carry.For(m.appOf(name), m.carryOf(name).Full)
+	if !ok {
 		return "", ""
 	}
-	if m.carryOf(name).Full {
-		tree := plex.Snapshot(true)
-		return appText(name, tree.Note), tree.Summary
-	}
-	state := plex.Snapshot(false)
-	return appText(name, state.Note), state.Summary
+	return appText(name, scope.Note), scope.Summary
 }
 
 // appText is one line of a report with the instance it belongs to taken off:
-// the confirm names the app in its own column.
 func appText(name, line string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, name+": "))
 }
 
-// stageTrimmed stages one app's state out of a config directory that holds its
-// whole data: the files the plan's minimal carry names, under the directory the
-// app's home is in, with the directories above them, under the same rules as a
-// whole-tree copy (modes and times kept, links carried or skipped by
-// internal/linktree).
-//
-// The state is written where the app reads it. A config directory whose home is
-// one directory down (the image's own /config/Library/Application Support) stages
-// the state under that path, not at the top of the mount: an app that finds no
-// Preferences.xml writes itself a new identity, which is the one thing a
-// migration must not make it do.
-func stageTrimmed(dst, src string, state plex.Scope, uid, gid int) (Staged, error) {
-	names := make([]string, len(state.Files))
-	for i, f := range state.Files {
-		names[i] = path.Join(homeRelative(src, state), f.Path)
+// appOf is an instance's catalog app.
+func (m *migration) appOf(name string) string { return CatalogApp(name, m.env.Catalog) }
+
+// stageState stages an app's config as this run's carry says: the tree, or the
+// files its scope names under the app's home.
+func stageState(config *safefs.Anchor, dst, src, app string, scope carry.Scope, uid, gid int) (Staged, error) {
+	if len(scope.Files) == 0 {
+		return copyTree(config, dst, src, uid, gid)
 	}
-	return copyFiles(dst, src, names, uid, gid)
+	return copyFiles(config, dst, src, stateNames(app, src, scope), uid, gid)
 }
 
-// homeRelative is where one app's home is inside the config directory at dir, in
-// slash form: empty when it is the directory itself, which is a path.Join with
-// nothing in front of it.
-func homeRelative(dir string, state plex.Scope) string {
-	home, err := filepath.Rel(dir, carriedDir(dir, state.Sub))
-	if err != nil || home == "." {
-		return ""
+// stageFromSource stages an app's whole data as a snapshot that left it on this host
+// says: the state out of the snapshot, then the tree the snapshot did not carry,
+// streamed file by file from the directory the read recorded. The source is read and
+// never written, because it is the way back.
+func stageFromSource(config *safefs.Anchor, dst, src, from, app string, uid, gid int) (Staged, error) {
+	state, err := stageState(config, dst, src, app, mustScope(app, false), uid, gid)
+	if err != nil {
+		return Staged{}, err
 	}
-	return filepath.ToSlash(home)
+	bulk, err := copyLeftover(config, dst, from, app, uid, gid)
+	if err != nil {
+		return Staged{}, err
+	}
+	return Staged{Files: state.Files + bulk.Files, Bytes: state.Bytes + bulk.Bytes}, nil
 }
 
-// carriedDir is where one app's own data is inside the config directory the
-// snapshot carries: Plex's home, or the directory itself when the source kept its
-// files at the top of the mount.
-func carriedDir(dir, sub string) string {
-	if home, err := plex.Home(dir); err == nil {
-		return filepath.Join(dir, filepath.FromSlash(home))
+// copyLeftover copies what the snapshot left at from into dst, the tree the state
+// already made: the directories the app rebuilds and the state itself are left out,
+// so nothing the snapshot carries is copied over itself.
+func copyLeftover(config *safefs.Anchor, dst, from, app string, uid, gid int) (Staged, error) {
+	left, err := carry.Leftover(app, from)
+	if err != nil {
+		return Staged{}, err
 	}
-	return filepath.Join(dir, filepath.FromSlash(sub))
+	c, err := openCopier(config, dst, from, uid, gid, true, true)
+	if err != nil {
+		return Staged{}, err
+	}
+	defer c.close()
+	c.left = &left
+	if err := fs.WalkDir(c.src.Root().FS(), ".", c.entry); err != nil {
+		return c.st, err
+	}
+	if err := c.handOff(); err != nil {
+		return c.st, err
+	}
+	return c.st, nil
+}
+
+// measureState is stageState counted without a copy.
+func measureState(config *safefs.Anchor, dst, src, app string, scope carry.Scope) (Staged, error) {
+	if len(scope.Files) == 0 {
+		return measureTree(config, dst, src)
+	}
+	return measureFiles(config, dst, src, stateNames(app, src, scope))
+}
+
+// stateNames is a scope's files under the app's home, relative to its config
+// directory.
+func stateNames(app, dir string, scope carry.Scope) []string {
+	home := homeRelative(app, dir, scope.Sub)
+	names := make([]string, len(scope.Files))
+	for i, f := range scope.Files {
+		names[i] = path.Join(home, f.Path)
+	}
+	return names
+}
+
+// homeRelative is the app's home inside its config directory, empty for the root.
+func homeRelative(app, dir, sub string) string {
+	if home, err := carry.Home(app, dir); err == nil {
+		return filepath.ToSlash(home)
+	}
+	return sub
 }

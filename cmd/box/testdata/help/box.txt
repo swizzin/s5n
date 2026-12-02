@@ -1,0 +1,25 @@
+Manage an s5n seedbox.
+
+Usage:
+  box <command> [flags]
+
+Setup:
+  bootstrap   install a cluster if the host has none, then set up the seedbox
+  configure   answer the setup questions again, then apply
+
+Day to day:
+  apply       apply the changes in your values file
+  update      move box and the seedbox to the newest release
+  status      print what this box is: apps, wiring, storage, updates
+  rollback    put an app back on the image it ran before the last update
+  pin         pin an app to a version, tag or digest
+  unpin       let a pinned app follow the release again
+
+Moving in:
+  migrate     move a seedbox you run on Kubernetes onto s5n
+
+Other:
+  help        print help for a command: box help <command>
+  version     print box's version
+
+Docs: https://s5n.swizzin.ltd

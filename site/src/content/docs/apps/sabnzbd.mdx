@@ -1,0 +1,24 @@
+---
+title: SABnzbd
+description: The usenet download client; it fetches what the Arrs grab.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="sabnzbd" />
+
+## What box sets up
+
+- **Download folders on the data contract.** SABnzbd's own defaults are under `/config`,
+  where no import can be a hardlink; box moves its complete and incomplete folders under
+  `/data/downloads` and checks the running app agrees.
+- **The same categories as qBittorrent,** each with its folder.
+- **The Arrs,** each with SABnzbd as a second download client beside qBittorrent.
+- **Its own login, switched off.** box's login is in front of it.
+
+## What's yours
+
+- **Your news servers.** SABnzbd itself asks for one on first start, and the wiring
+  receipt says `pending` with the page (on this box, `/sabnzbd/config/server/`) until you
+  add it.
+- **Usenet indexers,** in [Prowlarr](/apps/prowlarr/), which passes them to the Arrs.

@@ -1,0 +1,45 @@
+---
+// Every app in the catalog, by name, from the chart (src/lib/apps.ts).
+import { getCollection } from 'astro:content';
+import { apps } from '../lib/apps';
+import AppIcon from './AppIcon.astro';
+
+const all = apps();
+// A new app in the catalog fails the build until it has a page here.
+const pages = new Set((await getCollection('docs')).map((e) => e.id));
+const missing = all.filter((a) => !pages.has(`apps/${a.name}`)).map((a) => a.name);
+if (missing.length > 0) {
+	throw new Error(`charts/s5n/catalog.yaml has apps with no page in site/src/content/docs/apps: ${missing.join(', ')}`);
+}
+const list = all;
+---
+
+<table>
+	<tbody>
+		{
+			list.map((a) => (
+				<tr>
+					<th scope="row">
+						<a class="app-name" href={`/apps/${a.name}/`}>
+							<AppIcon app={a} size={22} />
+							{a.displayName}
+						</a>
+					</th>
+					<td>{a.description.charAt(0).toUpperCase() + a.description.slice(1)}.</td>
+					<td>
+						<code>{a.name}</code>
+					</td>
+				</tr>
+			))
+		}
+	</tbody>
+</table>
+
+<style>
+	.app-name {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		white-space: nowrap;
+	}
+</style>

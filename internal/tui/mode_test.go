@@ -50,31 +50,43 @@ func TestThemePaintsAndDropsColour(t *testing.T) {
 	}
 }
 
-func TestMastheadIsAFixedWidthBox(t *testing.T) {
-	c := &chrome{step: 3, total: 4, question: "which apps should run here?"}
-	c.answers = []answered{{step: 1, value: "box.example.com"}, {step: 2, value: "/srv/s5n/data"}}
-	for _, noColor := range []bool{false, true} {
-		c.noColor = noColor
-		lines := strings.Split(c.masthead(), "\n")
-		if len(lines) != 5 {
-			t.Fatalf("noColor=%v: %d lines, want frame+3 rows+frame:\n%s", noColor, len(lines), c.masthead())
+// A step's header is one line, box · s5n · <section>, with no frame and no width of
+// its own: it fits the terminal at any width, and NO_COLOR draws the same text
+// without colour.
+func TestAStepHeaderIsOnePlainLine(t *testing.T) {
+	for _, width := range []int{40, 66, 80, 120} {
+		c := &chrome{width: width, noColor: true}
+		lines := strings.Split(c.phaseHead("platform"), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("width %d: the header is %d lines, want one:\n%s", width, len(lines), c.phaseHead("platform"))
 		}
-		for i, line := range lines {
-			if got := lipgloss.Width(line); got != mastheadWidth {
-				t.Fatalf("noColor=%v: line %d is %d wide, want %d: %q", noColor, i, got, mastheadWidth, line)
-			}
+		if got := lines[0]; got != "box · s5n · platform" {
+			t.Fatalf("width %d: the header is %q, want box · s5n · platform", width, got)
 		}
-		text := stripANSI(c.masthead())
-		for _, want := range []string{"b o x", "s5n · seedbox setup", "3/4", "which apps should run here?", "box.example.com"} {
-			if !strings.Contains(text, want) {
-				t.Fatalf("noColor=%v: the masthead is missing %q:\n%s", noColor, want, text)
-			}
+		if w := lipgloss.Width(lines[0]); w > width {
+			t.Fatalf("width %d: the header is %d columns wide", width, w)
 		}
+	}
+
+	// A question's header is the same line, with the step it belongs to.
+	c := &chrome{width: 80, step: 2, total: 4, question: "where should your data live?"}
+	shown := strings.Split(stripANSI(c.masthead()), "\n")
+	if got, want := shown[0], "box · s5n · seedbox setup · 2/4"; got != want {
+		t.Fatalf("the question's header = %q, want %q", got, want)
+	}
+	if strings.Contains(strings.Join(shown, "\n"), "╭") {
+		t.Fatalf("the header is still framed:\n%s", strings.Join(shown, "\n"))
+	}
+
+	// The accent colour, unless NO_COLOR asked for none.
+	c.noColor = false
+	if got := c.phaseHead("platform"); !strings.Contains(got, colourOf(accentStyle)) {
+		t.Fatalf("the header is not in the accent colour: %q", got)
 	}
 }
 
 func TestMastheadTrimsALongBreadcrumb(t *testing.T) {
-	c := &chrome{step: 3, total: 4, question: "which apps should run here?"}
+	c := &chrome{width: 80, step: 3, total: 4, question: "which apps should run here?"}
 	c.answers = []answered{
 		{step: 1, value: "box.example.com"},
 		{step: 2, value: "/srv/a/very/long/seedbox/data/path/that/keeps/going"},
@@ -82,34 +94,32 @@ func TestMastheadTrimsALongBreadcrumb(t *testing.T) {
 	}
 	shown := stripANSI(c.masthead())
 	for i, line := range strings.Split(shown, "\n") {
-		if got := lipgloss.Width(line); got != mastheadWidth {
-			t.Fatalf("line %d is %d wide, want %d: %q", i, got, mastheadWidth, line)
+		if got := lipgloss.Width(line); got > c.room() {
+			t.Fatalf("line %d is %d wide, want at most %d: %q", i, got, c.room(), line)
 		}
 	}
-	// The deep paths are shortened rather than allowed to push the domain out;
-	// the elision is itself the visible sign that the line was trimmed.
+	// Deep paths are shortened rather than pushing the domain out; the elision is
+	// the visible sign the line was trimmed.
 	if !strings.Contains(shown, "…") {
 		t.Fatalf("nothing says the breadcrumb was trimmed:\n%s", shown)
 	}
 }
 
-// TestMastheadElidesPathsBeforeDroppingItems is the case the 80-column capture
-// caught: the two paths filled the line, and the breadcrumb answered by
-// eliding the domain to "…" while showing both paths in full. A path's middle
-// is what can go.
+// Two paths fill the line, so the breadcrumb elides them rather than the domain: a
+// path's middle is what can go.
 func TestMastheadElidesPathsBeforeDroppingItems(t *testing.T) {
-	c := &chrome{step: 3, total: 4, question: "which apps should run here?"}
+	c := &chrome{width: 64, step: 3, total: 4, question: "which apps should run here?"}
 	c.answers = []answered{
 		{step: 1, value: "box.example.com"},
 		{step: 2, value: "/tmp/s5n-demo/data"},
 		{step: 2, value: "/tmp/s5n-demo/config"},
 	}
 	for i, line := range strings.Split(stripANSI(c.masthead()), "\n") {
-		if got := lipgloss.Width(line); got != mastheadWidth {
-			t.Fatalf("line %d is %d wide, want %d: %q", i, got, mastheadWidth, line)
+		if got := lipgloss.Width(line); got > c.room() {
+			t.Fatalf("line %d is %d wide, want at most %d: %q", i, got, c.room(), line)
 		}
 	}
-	trail := c.trail(textWidth() - 2)
+	trail := c.trail(c.room() - 4)
 	for _, want := range []string{"box.example.com", "/tmp/…/data", "/tmp/…/config"} {
 		if !strings.Contains(trail, want) {
 			t.Fatalf("the trail is missing %q: %s", want, trail)
@@ -118,23 +128,22 @@ func TestMastheadElidesPathsBeforeDroppingItems(t *testing.T) {
 	if strings.Contains(trail, "· … ·") || strings.HasPrefix(trail, "…") {
 		t.Fatalf("an answer was dropped when eliding the paths was enough: %s", trail)
 	}
-	if lipgloss.Width("→ "+trail) > textWidth()-2 {
-		t.Fatalf("the trail is %d wide, want at most %d: %s", lipgloss.Width("→ "+trail), textWidth()-2, trail)
+	if lipgloss.Width("→ "+trail) > c.room()-4 {
+		t.Fatalf("the trail is %d wide, want at most %d: %s", lipgloss.Width("→ "+trail), c.room()-4, trail)
 	}
 }
 
-// TestBreadcrumbKeepsTheDomainWhenItMustDrop: with a domain too long to sit
-// beside both paths even elided, the domain stays and the oldest path is the
-// one that goes.
+// A domain too long to sit beside both elided paths stays, and the oldest path
+// goes instead.
 func TestBreadcrumbKeepsTheDomainWhenItMustDrop(t *testing.T) {
 	domain := "box.a-rather-long-name.example.com"
-	c := &chrome{step: 3, total: 4}
+	c := &chrome{width: 64, step: 3, total: 4}
 	c.answers = []answered{
 		{step: 1, value: domain},
 		{step: 2, value: "/tmp/s5n-demo/data"},
 		{step: 2, value: "/tmp/s5n-demo/config"},
 	}
-	trail := c.trail(textWidth() - 2)
+	trail := c.trail(c.room() - 4)
 	if !strings.HasPrefix(trail, domain) {
 		t.Fatalf("the domain was not kept: %s", trail)
 	}
@@ -144,8 +153,8 @@ func TestBreadcrumbKeepsTheDomainWhenItMustDrop(t *testing.T) {
 	if !strings.Contains(trail, "…") {
 		t.Fatalf("the dropped answer is not marked: %s", trail)
 	}
-	if lipgloss.Width("→ "+trail) > textWidth()-2 {
-		t.Fatalf("the trail is %d wide, want at most %d: %s", lipgloss.Width("→ "+trail), textWidth()-2, trail)
+	if lipgloss.Width("→ "+trail) > c.room()-4 {
+		t.Fatalf("the trail is %d wide, want at most %d: %s", lipgloss.Width("→ "+trail), c.room()-4, trail)
 	}
 }
 

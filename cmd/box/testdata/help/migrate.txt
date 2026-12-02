@@ -1,0 +1,15 @@
+Move a seedbox you run on Kubernetes onto s5n.
+
+Usage:
+  box migrate <command> [flags]
+
+Commands:
+  discover   read the source and write a plan; changes nothing
+  cutover    take the final snapshot once the apps are stopped, then set up the box
+  apply      set up a box from a snapshot
+
+A move:
+  sudo box migrate discover    # make the plan
+  sudo box migrate cutover     # stop the apps it names, then run it again
+
+Docs: https://s5n.swizzin.ltd/guides/migrate/

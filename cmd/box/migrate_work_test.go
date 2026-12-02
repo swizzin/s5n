@@ -1,9 +1,6 @@
 package main
 
-// migrate_work_test.go proves where an apply works: beside the snapshot it is
-// reading, never in the system's temporary directory, which on a Fedora or an
-// Arch host is a tmpfs -- and what it extracts out of a full Plex carry, which is
-// the state its checks read and not the library they never do.
+// migrate_work_test.go proves work happens beside the snapshot, never /tmp.
 
 import (
 	"bytes"
@@ -15,7 +12,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/archive"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
-	"github.com/swizzin/s5n/internal/migrate/plex"
+	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/say"
 )
 
@@ -51,7 +48,7 @@ apps:
       - from: /srv/apps/plex
         to: /config
 `)
-	scope := plex.Snapshot(true)
+	scope, _ := carry.For("plex", true)
 	path := filepath.Join(dir, bundle.FileName(archive.ModeFinal, time.Now()))
 	if _, err := bundle.Write(path, bundle.Snapshot{
 		Mode:   archive.ModeFinal,
@@ -69,10 +66,6 @@ apps:
 	return path
 }
 
-// TestAnApplyWorksBesideItsSnapshotAndNeverInTmp: a read-only $TMPDIR does not
-// stop the run, the extraction lands under the snapshot's own directory, it holds
-// Plex's state and not its library, and the working directory is gone when the
-// run ends.
 func TestAnApplyWorksBesideItsSnapshotAndNeverInTmp(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes into a directory it cannot write, so the read-only $TMPDIR would prove nothing")
@@ -132,9 +125,6 @@ func TestAnApplyWorksBesideItsSnapshotAndNeverInTmp(t *testing.T) {
 	}
 }
 
-// TestAnApplyOfASnapshotThatCarriesTheStateKeepsAllOfIt: the plan says which carry
-// the snapshot took, so a snapshot that carries Plex's state is extracted whole
-// and has no tree to leave behind.
 func TestAnApplyOfASnapshotThatCarriesTheStateKeepsAllOfIt(t *testing.T) {
 	dir := t.TempDir()
 	tree := filepath.Join(dir, "source", "plex")
@@ -161,8 +151,9 @@ apps:
       - from: /srv/apps/plex
         to: /config
 `)
+	state, _ := carry.For("plex", false)
 	var files []bundle.File
-	for _, f := range plex.Snapshot(false).Files {
+	for _, f := range state.Files {
 		files = append(files, bundle.File{Path: f.Path, Required: f.Required})
 	}
 	path := filepath.Join(dir, bundle.FileName(archive.ModeFinal, time.Now()))
@@ -173,7 +164,7 @@ apps:
 		Configs: []bundle.Config{{
 			Instance: "plex",
 			Dir:      tree,
-			Sub:      plex.Snapshot(false).Sub,
+			Sub:      state.Sub,
 			Files:    files,
 		}},
 	}); err != nil {

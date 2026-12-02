@@ -1,0 +1,43 @@
+---
+title: qBittorrent
+description: The download client; it seeds what the Arrs grab.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="qbittorrent" />
+
+## What box sets up
+
+- **Save paths on the data contract.** Every category saves under `/data/downloads`, set
+  through qBittorrent's own API and then checked, so an Arr's import is always a hardlink.
+- **One category per download directory**, named after the Arr instance that uses it
+  (`tv`, `movies`, `tv-4k`, ...). A migrated box keeps the source's category names.
+- **No password between apps.** The WebUI skips its login for the box's own addresses, so
+  no app stores a qBittorrent credential. You reach it through box's login.
+- **The peer port.** `box configure` picks one in the lower NodePort band (30000-30085) and
+  records it in the grant; open it in your firewall. Peers reach it on the node's own
+  address, and their real source addresses are kept, so bans and per-peer limits work.
+
+## Builds
+
+`apps.qbittorrent.image.variant` picks the build, and `box apply` moves to it. Every build
+but `home-operations` is swizzin's own:
+
+| Variant | Build |
+| --- | --- |
+| `default` | libtorrent 2.1, the same image as `lt2.1` |
+| `lt1.2`, `lt2.1` | libtorrent 1.2 or 2.1 |
+| `lt1.2-10g`, `lt2.1-10g` | the same, with larger peer buffers for a 10 Gbit link and [mimalloc](https://github.com/microsoft/mimalloc) |
+| `lt1.2-10g-znver3`, `lt2.1-10g-znver3` | the 10 Gbit builds compiled for AMD Zen 3+ (amd64 only) |
+| `home-operations` | the home-operations libtorrent 2.x base -- direct drop-in |
+
+The Zen 3 builds stop with an illegal-instruction error on any other CPU. The `lt2.1-10g`
+builds also get a 512 MiB disk queue, the size a 10 Gbit link was measured with.
+
+```yaml title="~/.config/box/values.yaml"
+apps:
+  qbittorrent:
+    image:
+      variant: lt1.2
+```

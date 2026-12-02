@@ -3,7 +3,10 @@ package discover
 import (
 	"context"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -19,9 +22,6 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-// fixture is one source install in memory: the manifests saved to disk, and the
-// host's files as discovery reads them. Every path, name and image here is
-// invented; the shape is what a real install has.
 type fixture struct {
 	manifests fstest.MapFS
 	files     fstest.MapFS
@@ -40,14 +40,10 @@ func newFixture(t *testing.T) *fixture {
 	return &fixture{manifests: fstest.MapFS{}, files: fstest.MapFS{}}
 }
 
-// mount is one volume of a fixture app: the volume's name, where it appears in
-// the container and the host directory behind it.
 type mount struct {
 	volume, path, host string
 }
 
-// appSpec is one fixture app as a pod: one container, one image, the mounts the
-// test cares about.
 type appSpec struct {
 	name      string
 	namespace string
@@ -86,8 +82,6 @@ type ownerRef struct {
 	kind, name string
 }
 
-// app adds one app workload, shaped like the chart's own StatefulSet unless the
-// spec names another kind.
 func (f *fixture) app(t *testing.T, spec appSpec) {
 	t.Helper()
 	if spec.namespace == "" {
@@ -243,15 +237,11 @@ func (f *fixture) object(t *testing.T, name, doc string) {
 	f.manifests[fmt.Sprintf("manifests/%02d-%s.yaml", f.next, name)] = &fstest.MapFile{Data: []byte(doc)}
 }
 
-// servicePort is one port of a fixture Service: the port it answers on and what
-// it forwards to, a container port's number or the name it declares.
 type servicePort struct {
 	port   int
 	target string
 }
 
-// service adds one Service selecting a fixture app by its pod label, on port 80
-// forwarding to the app's named http port.
 func (f *fixture) service(t *testing.T, name, namespace, app string) {
 	t.Helper()
 	f.servicePorts(t, name, namespace, app, servicePort{port: 80, target: "http"})
@@ -276,7 +266,8 @@ spec:
 %s`, name, namespace, app, b.String()))
 }
 
-// file puts one file on the host, where discovery reads it through ConfigFS.
+// file puts one file on the host, where discovery reads it through its app's
+// directory.
 func (f *fixture) file(t *testing.T, hostPath, content string) {
 	t.Helper()
 	f.bytes(t, hostPath, []byte(content))
@@ -312,12 +303,57 @@ func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 	return Discover(context.Background(), NewDirectory(f.manifests), Options{
 		Variants:   f.variants,
 		Categories: f.categories,
-		ConfigFS:   f.files,
+		Config:     f.host(),
 		TempDir:    t.TempDir(),
 		// The plan records when the source was read; a whole-plan comparison
 		// needs the clock to be the test's, not the wall's.
 		Now: func() time.Time { return readAt },
 	})
+}
+
+// host is the fixture's source host: the files it filed, read per app directory
+// the way a real host's tree is.
+func (f *fixture) host() ConfigHost { return mapHost(f.files) }
+
+// mapHost is a source host whose files are a MapFS: each app's directory is a
+// subtree of it, and no link exists, so nothing leads outside one.
+type mapHost fstest.MapFS
+
+func (h mapHost) Open(dir string) (ConfigReader, error) {
+	return mapConfig{files: fstest.MapFS(h), dir: dir}, nil
+}
+
+// mapConfig is one app's directory of a mapHost.
+type mapConfig struct {
+	files fstest.MapFS
+	dir   string
+}
+
+func (c mapConfig) ReadFile(name string) ([]byte, error) {
+	return fs.ReadFile(c.files, c.name(name))
+}
+
+func (c mapConfig) ReadTo(name string, w io.Writer) error {
+	f, err := c.files.Open(c.name(name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
+}
+
+func (c mapConfig) Close() error { return nil }
+
+// name is one file of the directory as the MapFS holds it.
+func (c mapConfig) name(name string) string {
+	return strings.TrimPrefix(path.Join(c.dir, name), "/")
+}
+
+// mapFiles is the appConfig the port readers are tested with: the files a test
+// names, read as the app's own directory.
+func mapFiles(files map[string]string) appConfig {
+	return appConfig{d: &discovery{opt: Options{Config: mapHost(mapFS(files))}}, dir: "."}
 }
 
 // readAt is the time every fixture discovery says it read its source: the plan
@@ -331,8 +367,6 @@ func arrDB(t *testing.T, folders ...string) []byte {
 	return arrDBWith(t, folders, nil)
 }
 
-// arrDBWith is arrDB with the source's download clients: the rows that say
-// which category each instance downloads into.
 func arrDBWith(t *testing.T, folders []string, clients []clientRow) []byte {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "app.db")
@@ -439,8 +473,6 @@ func notesWithoutDefaults(t *testing.T, rep Report) []string {
 	return out
 }
 
-// chartVariants is the chart's own variants.yaml, which is what a caller hands
-// discovery so a source image can be mapped onto a blessed variant.
 func chartVariants(t *testing.T) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "s5n", "variants.yaml"))
@@ -463,8 +495,6 @@ func chartImages(t *testing.T) map[string]map[string]admission.Image {
 	return images
 }
 
-// qbittorrentImage is one build the chart blesses for qBittorrent: the only app
-// with a choice of variants, and so the only one a test reads by name.
 func qbittorrentImage(t *testing.T, variant string) admission.Image {
 	t.Helper()
 	image, ok := chartImages(t)["qbittorrent"][variant]
@@ -496,8 +526,6 @@ func chartRef(image admission.Image) string {
 	return image.Repository + ":" + image.Tag + "@" + image.Digest
 }
 
-// sortedStringKeys is a map's keys, sorted, so a fixture manifest reads the same
-// twice.
 func sortedStringKeys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -507,8 +535,6 @@ func sortedStringKeys(m map[string]string) []string {
 	return out
 }
 
-// planYAML is a plan as the file discovery writes, for a test that has to show
-// one.
 func planYAML(t *testing.T, p *plan.Plan) string {
 	t.Helper()
 	raw, err := yaml.Marshal(p)

@@ -49,6 +49,43 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+// The one thing a confirmation prompt may not do: a change under secrets. is
+// shown as a change, and its value is kept out of the screen and the run log.
+func TestFormatChangesNeverPrintsASecret(t *testing.T) {
+	before := map[string]any{
+		"secrets": map[string]any{
+			"plexClaimToken": "old-claim-token",
+			"plexToken":      "unchanged-but-still-secret",
+			"goneToken":      "a-token-being-removed",
+		},
+	}
+	after := map[string]any{
+		"secrets": map[string]any{
+			"plexClaimToken": "new-claim-token",
+			"plexToken":      "unchanged-but-still-secret",
+			"freshToken":     "a-token-being-added",
+		},
+	}
+	got := FormatChanges(Diff(before, after))
+	for _, leaked := range []string{
+		"old-claim-token", "new-claim-token", "a-token-being-removed",
+		"a-token-being-added", "unchanged-but-still-secret",
+	} {
+		if strings.Contains(got, leaked) {
+			t.Errorf("the diff printed a secret value %q:\n%s", leaked, got)
+		}
+	}
+	for _, want := range []string{
+		"+ secrets.freshToken: (secret)",
+		"- secrets.goneToken: (secret)",
+		"~ secrets.plexClaimToken: (secret changed)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("diff %q does not carry %q:\n%s", got, want, got)
+		}
+	}
+}
+
 func TestDiffOfIdenticalDocumentsIsEmpty(t *testing.T) {
 	a := map[string]any{"apps": map[string]any{"sonarr": map[string]any{"enabled": true}}, "n": 1}
 	if got := Diff(a, cloneMap(a)); len(got) != 0 {
@@ -56,8 +93,8 @@ func TestDiffOfIdenticalDocumentsIsEmpty(t *testing.T) {
 	}
 }
 
-// TestDiffAroundAnEdit is the shape box apply uses: effective values before,
-// one edit, effective values after, and one line of difference.
+// The shape box apply uses: effective values before, one edit, effective values
+// after, and one line of difference.
 func TestDiffAroundAnEdit(t *testing.T) {
 	path := copyFixture(t, "values.yaml")
 	s, err := Load(fixture(t, "grant.yaml"), path)

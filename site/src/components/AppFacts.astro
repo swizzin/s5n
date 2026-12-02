@@ -1,0 +1,124 @@
+---
+// The facts box at the top of an app's page, from the chart (src/lib/apps.ts).
+import { Code } from '@astrojs/starlight/components';
+import { app, displayNames } from '../lib/apps';
+import AppLinks from './AppLinks.astro';
+
+interface Props {
+	app: string;
+}
+
+const a = app(Astro.props.app);
+const link = (n: string) => ({ href: `/apps/${n}/`, label: displayNames[n] ?? n });
+const calls = a.calls.map(link);
+const calledBy = a.calledBy.map(link);
+
+// The files are relative to the app's config directory, /config in its pod. A directory they
+// all share goes in the block's title, so each line is only the part that differs.
+const dirs = a.snapshot.map((f) => f.split('/').slice(0, -1));
+let shared = dirs[0] ?? [];
+for (const d of dirs) {
+	let i = 0;
+	while (i < shared.length && i < d.length && shared[i] === d[i]) i++;
+	shared = shared.slice(0, i);
+}
+const prefix = shared.length > 0 ? shared.join('/') + '/' : '';
+const files = a.snapshot.map((f) => f.slice(prefix.length)).join('\n');
+---
+
+<AppLinks links={a.links} />
+
+<table class="app-facts">
+	<tbody>
+		<tr>
+			<th scope="row">Address</th>
+			<td><code>{a.address}</code></td>
+		</tr>
+		<tr>
+			<th scope="row">Internal address</th>
+			<td><code>{a.inCluster}</code></td>
+		</tr>
+		<tr>
+			<th scope="row">Sign-in</th>
+			<td>{a.signIn}</td>
+		</tr>
+		<tr>
+			<th scope="row">Multiple instances</th>
+			<td>{a.instances ? <span class="yes" aria-label="yes">✓</span> : <span class="no" aria-label="no">–</span>}</td>
+		</tr>
+		<tr>
+			<th scope="row">Talks to</th>
+			<td>
+				{calls.length === 0 ? '–' : calls.map((l, i) => <>{i > 0 && ', '}<a href={l.href}>{l.label}</a></>)}
+			</td>
+		</tr>
+		<tr>
+			<th scope="row">Called by</th>
+			<td>
+				{calledBy.length === 0 ? '–' : calledBy.map((l, i) => <>{i > 0 && ', '}<a href={l.href}>{l.label}</a></>)}
+			</td>
+		</tr>
+		<tr>
+			<th scope="row">Image</th>
+			<td>
+				<code>{a.tag ? `${a.image}:${a.tag}` : a.image}</code>
+				{a.variants.length > 1 && <> + {a.variants.length - 1} variants</>}
+			</td>
+		</tr>
+		<tr class="files-head">
+			<th scope="rowgroup" colspan="2"><a href="/guides/updates/#a-way-back">Managed by rollback</a></th>
+		</tr>
+		<tr class="files">
+			<td colspan="2"><Code code={files} lang="text" title={`/config/${prefix}`} /></td>
+		</tr>
+	</tbody>
+</table>
+
+<style>
+	/* Every page's table is the content column's width, whatever its rows hold. Starlight
+	   makes a Markdown table a block that sizes to its content; this one is a table again. */
+	.app-facts {
+		display: table;
+		width: 100%;
+		/* Fixed, so the label column is the same width on every app's page rather than the
+		   width of that page's longest value. */
+		table-layout: fixed;
+	}
+	.app-facts tr:first-child th {
+		width: 11rem;
+	}
+	@media (max-width: 30rem) {
+		.app-facts tr:first-child th {
+			width: 9.5rem;
+		}
+	}
+	.app-facts th {
+		text-align: start;
+		white-space: nowrap;
+		color: var(--sl-color-gray-2);
+		font-weight: 600;
+		vertical-align: top;
+	}
+	.app-facts th a {
+		color: inherit;
+		text-decoration-style: dotted;
+	}
+	.app-facts td {
+		overflow-wrap: anywhere;
+	}
+	/* The file list takes the table's whole width, under its own heading. */
+	.app-facts tr.files-head th {
+		border-bottom: none;
+		padding-bottom: 0;
+	}
+	.app-facts tr.files td {
+		overflow: hidden;
+	}
+	.app-facts .yes {
+		color: var(--sl-color-text-accent);
+		font-weight: 700;
+	}
+	.app-facts .no {
+		color: var(--sl-color-gray-4);
+	}
+</style>

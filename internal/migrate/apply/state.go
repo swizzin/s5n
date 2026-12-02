@@ -8,24 +8,25 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 
-	"github.com/swizzin/s5n/internal/atomicfile"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
-// State is `<config>/.box/migrate/<plan-id>/state.json`: what one plan has
-// already done.
-//
-// Apply writes to a running box's config root and its data root, two trees a
-// crash can leave half-changed: a config moved into place but the release not
-// yet applied, or the downloads renamed and the instances not moved. The file
-// is what makes the second run skip exactly the steps the first one finished
-// instead of renaming a directory that is no longer there or moving a config
-// over the app that already runs it.
+// stateRoot is the directory under the config root that holds every plan's staging
+// and record.
+const stateRoot = ".box/migrate"
+
+// stateFileName is the record inside one plan's directory.
+const stateFileName = "state.json"
+
+// State is `<config>/.box/migrate/<plan-id>/state.json`: what one plan has done. A
+// crash can leave the config and data roots half-changed, so this file makes the
+// second run skip exactly the finished steps.
 type State struct {
-	// Plan is the sha256 hex of the plan file this state belongs to. The
-	// directory is named by the first 12 hex of the same digest, so a
-	// mismatch means the directory was written by hand.
+	// Plan is the plan's sha256; the directory is its first 12 hex, so a mismatch
+	// means a hand-written directory.
 	Plan string `json:"plan"`
 	// Renamed are the data directories renamed under the data root, by their
 	// source name.
@@ -38,100 +39,127 @@ type State struct {
 	// Owned says the adopted connections were seeded into the release's
 	// owned.json.
 	Owned bool `json:"owned"`
-	// Values says the instances were switched on in the seedbox's files.
-	// It is the last step before apply, so a state with this set has nothing
-	// left to do; one without it is a migration that must be finished before
-	// another can start.
+	// Values says the instances were switched on, the last step: a state with it has
+	// nothing left, and one without must be finished before another starts.
 	Values bool `json:"values"`
 }
 
-// PlanID is the plan's short name: the first 12 hex of its sha256, which is
-// the directory under `<config>/.box/migrate` a run stages in and records to.
-// Short because it ends up in paths a person reads, long enough that two plans
-// never collide.
+// Finished reports whether every step is recorded, which is what makes a run of the
+// same plan a no-op (applied.go).
+func (st *State) Finished() bool { return st.Values }
+
+// PlanID is the first 12 hex of the plan's sha256: short for paths, long enough
+// not to collide.
 func PlanID(planBytes []byte) string { return PlanDigest(planBytes)[:12] }
 
 // PlanDigest is the full sha256 hex of the plan file, which is what State
-// records: the short id is a directory name, the digest is the identity.
 func PlanDigest(planBytes []byte) string {
 	sum := sha256.Sum256(planBytes)
 	return hex.EncodeToString(sum[:])
 }
 
-// stateDir is where one plan stages and records: `<config>/.box/migrate/<id>`.
-// It sits on the config claim, so the one app that has to write its own format
-// (Plex's database, through the image's shell) runs a Job that mounts a
+// stateDir is where one plan stages and records on the host: `<config>/.box/migrate/<id>`.
 // subPath of the same claim at /config and never a second volume.
 func stateDir(configRoot, id string) string {
 	return filepath.Join(configRoot, ".box", "migrate", id)
 }
 
-// stateFile is the record inside stateDir.
-func stateFile(dir string) string { return filepath.Join(dir, "state.json") }
+// stateName is the same directory named inside the config root's handle, which is
+// what every read and write of it is resolved from.
+func stateName(id string) string { return path.Join(stateRoot, id) }
 
-// loadState reads one plan's record. An absent file is an empty record: a plan
-// that has run nothing yet is the normal case.
-func loadState(dir string) (*State, error) {
-	raw, err := os.ReadFile(stateFile(dir))
+// stateFile is the record inside stateDir.
+func stateFile(dir string) string { return filepath.Join(dir, stateFileName) }
+
+// loadState reads one plan's record, by name inside the config root. An absent file
+// is an empty record: a plan
+func loadState(config *safefs.Anchor, dir string) (*State, error) {
+	name := path.Join(dir, stateFileName)
+	raw, err := config.Root().ReadFile(name)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return &State{}, nil
 		}
-		return nil, fmt.Errorf("read %s: %w", stateFile(dir), err)
+		return nil, fmt.Errorf("read %s: %w", config.Path(name), config.Err(name, err))
 	}
 	var st State
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return nil, fmt.Errorf("%s: %w; a half-written record cannot be trusted, so remove %s and run migrate again from the start",
-			stateFile(dir), err, dir)
+			config.Path(name), err, config.Path(dir))
 	}
 	return &st, nil
 }
 
 // saveState writes the record atomically, keeping the staging directory. Every
-// step that changes something on the host calls it before the next step starts,
 // so a crash loses at most the step in flight.
-func saveState(dir string, st *State) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
+//
+// The temporary file is a name inside the config root like any other, renamed into
+// place by the root itself: a state saved by host path lands wherever a swapped `.box`
+// points, and root would have written it there.
+func saveState(config *safefs.Anchor, dir string, st *State) error {
+	root := config.Root()
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", config.Path(dir), config.Err(dir, err))
 	}
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
-		return fmt.Errorf("record %s: %w", stateFile(dir), err)
+		return fmt.Errorf("record %s: %w", stateFile(config.Path(dir)), err)
 	}
-	if err := atomicfile.Write(stateFile(dir), append(raw, '\n'), 0o600); err != nil {
-		return err
+	name := path.Join(dir, stateFileName)
+	tmp := name + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", config.Path(tmp), config.Err(tmp, err))
+	}
+	_, err = f.Write(append(raw, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Chmod(tmp, 0o600)
+	}
+	if err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
+		return fmt.Errorf("write %s: %w", config.Path(name), config.Err(tmp, err))
 	}
 	return nil
 }
 
 // otherPlan refuses a run while another plan is half done.
-//
 // Two plans share the data root and the config root, and the second one would
-// rename a directory the first has already renamed, or move a config over the
-// instance the first put there. A plan whose last step (enabling the instances)
 // never ran is therefore a stop, not something to work around: the operator
-// finishes it, or removes its directory to say the source is untouched.
-func otherPlan(root, own string, digest string) error {
-	entries, err := os.ReadDir(root)
+func otherPlan(config *safefs.Anchor, own string, digest string) error {
+	root := config.Root()
+	f, err := root.Open(stateRoot)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("read %s: %w", root, err)
+		return fmt.Errorf("read %s: %w", config.Path(stateRoot), config.Err(stateRoot, err))
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("read %s: %w", config.Path(stateRoot), config.Err(stateRoot, err))
 	}
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == own {
 			continue
 		}
-		dir := filepath.Join(root, e.Name())
-		st, err := loadState(dir)
+		dir := path.Join(stateRoot, e.Name())
+		st, err := loadState(config, dir)
 		if err != nil {
 			return err
 		}
 		if st.Plan == "" || st.Values || st.Plan == digest {
 			continue
 		}
-		return fmt.Errorf("another migration is half done: %s; run `box migrate apply` on that plan again, or remove the directory if the source is untouched", dir)
+		return fmt.Errorf("another migration is half done: %s; run `box migrate apply` on that plan again, or remove the directory if the source is untouched", config.Path(dir))
 	}
 	return nil
 }

@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// The gutter and the columns: one mark, the name padded to the fixed column,
-// and the facts after it. A note has no name, so its text starts in the gutter's
-// own column; a refusal's reason and a row's command hang under the text.
+// The gutter and the columns: a note's text starts in the gutter's own column, and
+// a refusal's reason and a row's command hang under the text.
 func TestPlainRows(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
@@ -40,8 +39,7 @@ func TestPlainRows(t *testing.T) {
 	}
 }
 
-// A row with no mark is a note: nothing is left blank where a mark would be, and
-// nothing is left dangling where a name would be.
+// A row with no mark is a note: no blank where a mark would be.
 func TestPlainRowDefaultsTheMark(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
@@ -53,7 +51,7 @@ func TestPlainRowDefaultsTheMark(t *testing.T) {
 }
 
 // A name wider than the column takes the column with it: a truncated name is a
-// different name, and the facts still start one column past the longest one.
+// different name.
 func TestPlainRowKeepsALongNameWhole(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
@@ -64,8 +62,8 @@ func TestPlainRowKeepsALongNameWhole(t *testing.T) {
 	}
 }
 
-// Durations are numbers a person reads: 41s, 6s, 4m10s, 10m -- no trailing
-// zeros, and no unit a person does not need.
+// Durations are numbers a person reads: no trailing zeros, no unit they do not
+// need.
 func TestDuration(t *testing.T) {
 	cases := []struct {
 		d    time.Duration
@@ -87,9 +85,8 @@ func TestDuration(t *testing.T) {
 	}
 }
 
-// A waiting step's source is sampled, and only a line it has not already given
-// is new: a log that repeats itself for four minutes adds four minutes of noise
-// to the transcript otherwise.
+// Only a line the source has not already given is new: one that repeats itself for
+// four minutes would otherwise add four minutes of noise.
 func TestWatcherSaysEachLineOnce(t *testing.T) {
 	lines := []string{"pulling", " pulling ", "starting", "", "starting", "ready"}
 	i := 0
@@ -112,9 +109,8 @@ func TestWatcherSaysEachLineOnce(t *testing.T) {
 	}
 }
 
-// A named step ends as a row: the name in its column, what it did beside it, and
-// how long it took. The transcript never wraps, so the row is the same bytes
-// whatever the terminal was.
+// A named step ends as a row: what it did, and how long it took, in fixed
+// columns.
 func TestPlainNamedStepEndsAsARow(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
@@ -135,8 +131,23 @@ func TestPlainNamedStepEndsAsARow(t *testing.T) {
 	}
 }
 
-// A named wait puts each new line from its source in the log and nowhere else:
-// a transcript has no line to redraw, so the screen only sees the finish.
+// A step that gives the transcript a start line prints it once, then its row: the
+// guided flow's long steps say what they started doing, something a live line
+// says with a spinner and an elapsed time instead.
+func TestPlainStepWithAStartLinePrintsItOnce(t *testing.T) {
+	var buf bytes.Buffer
+	p := &Plain{W: &buf}
+	h := p.Start(Op{Name: "k0s v1.37.2", Label: "installing k0s v1.37.2", Plain: "installing k0s v1.37.2"})
+	h.Done("installed")
+	want := "installing k0s v1.37.2\n✓ k0s v1.37.2    installed · 0s\n"
+	if got := buf.String(); got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+}
+
+// A named wait's sampled lines go to the log and nowhere else: the transcript has
+// one line for the step starting, when the flow gives it one, and one for the step
+// finishing, and never redraws.
 func TestPlainWaitSamplesIntoTheLogOnly(t *testing.T) {
 	var screen, log bytes.Buffer
 	p := &Plain{W: &screen, Log: &log, Sample: 5 * time.Millisecond}
@@ -167,8 +178,7 @@ func TestPlainWaitSamplesIntoTheLogOnly(t *testing.T) {
 	}
 }
 
-// A failure is the one ✗ row: the subject in its column, the refusal beside it,
-// the reason under it -- and a failed run's last line is where its log is.
+// A failure is the one ✗ row, and a failed run's last line is where its log is.
 func TestPlainErrorIsOneRowAndTheLogPath(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf, LogPath: "/var/log/box/update-20261123T075500Z.log"}
@@ -187,8 +197,8 @@ func TestPlainErrorIsOneRowAndTheLogPath(t *testing.T) {
 	}
 }
 
-// An error a flow has already drawn says nothing more, and the log's path is
-// still the last line: the run failed, and the transcript is where the rest is.
+// An error a flow already drew says nothing more, and the log's path is still the
+// last line.
 func TestPlainReportedErrorOnlyNamesTheLog(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf, LogPath: "/var/log/box/update-20260101T000000Z.log"}
@@ -198,8 +208,7 @@ func TestPlainReportedErrorOnlyNamesTheLog(t *testing.T) {
 	}
 }
 
-// A run with no log says nothing about one, and a run with a log keeps the
-// screen and the transcript in step: every line, twice.
+// A run with a log keeps the screen and the transcript in step: every line, twice.
 func TestPlainWritesTheScreenAndTheLog(t *testing.T) {
 	var screen, log bytes.Buffer
 	p := &Plain{W: &screen, Log: &log}
@@ -213,11 +222,8 @@ func TestPlainWritesTheScreenAndTheLog(t *testing.T) {
 	}
 }
 
-// A block is read down a column: one name wider than the built-in column
-// widens the whole block, so the rows after it keep their facts in the same
-// column instead of drifting two columns to the right (rule 1). It is what
-// `admission policies` needed: every row of a run starts its facts in one
-// place, or none of them do.
+// A block is read down a column: one long name widens the whole block, so every
+// row's facts start in the same place, or none of them do (rule 1).
 func TestPlainRowsWidenTheWholeBlock(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
@@ -237,9 +243,26 @@ func TestPlainRowsWidenTheWholeBlock(t *testing.T) {
 	}
 }
 
-// Rows that differ only by their name are one fact and its size: the group's
-// name, the shared fact with the count on it, and the rest of the facts as they
-// were. Four names with one decision are one line, not four.
+// Rows that differ only by name are one fact and its size: four names with one
+// decision are one line, not four.
+func TestPlainRowsWidenTheStateColumnForTheWholeBlock(t *testing.T) {
+	var buf bytes.Buffer
+	p := &Plain{W: &buf}
+	p.Rows([]Row{
+		{Mark: MarkNote, Name: "qbittorrent", State: "5.3.1-lt2.1", Facts: []string{"ready 3m14s"}},
+		{Mark: MarkFailed, Name: "radarr", State: "6.2.0", Facts: []string{"not ready"}, Command: "kubectl -n s5n logs statefulset/radarr"},
+	})
+	want := strings.Join([]string{
+		"· qbittorrent    5.3.1-lt2.1  ready 3m14s",
+		"✗ radarr         6.2.0        not ready",
+		"                              $ kubectl -n s5n logs statefulset/radarr",
+		"",
+	}, "\n")
+	if got := buf.String(); got != want {
+		t.Fatalf("rows:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestFoldIsOneRowForNamesThatShareTheirFacts(t *testing.T) {
 	rows := []Row{
 		{Mark: MarkNote, Name: "box.example.test", Facts: []string{"Let's Encrypt", "tls.issuer=letsencrypt"}},
@@ -263,9 +286,8 @@ func TestFoldIsOneRowForNamesThatShareTheirFacts(t *testing.T) {
 	}
 }
 
-// A fold of one is the row itself, and rows that differ in anything but the
-// name are not folded at all: a different reason or a different mark is a
-// different fact, and counting them would lose it.
+// A fold of one is the row itself, and rows differing in anything but the name are
+// not folded: counting them would lose the difference.
 func TestFoldLeavesWhatDiffers(t *testing.T) {
 	one := []Row{{Mark: MarkNote, Name: "box.example.test", Facts: []string{"Let's Encrypt"}}}
 	if got := Fold("certificates", "host", one); len(got) != 1 || got[0].Name != "box.example.test" {
@@ -280,20 +302,19 @@ func TestFoldLeavesWhatDiffers(t *testing.T) {
 	}
 }
 
-// What a run leaves a person is one block at its end: the label carries the one
-// mark, each row says what is left, and the command that clears it hangs under
-// the row it belongs to (rules 1 and 3).
+// What a run leaves a person is one block at its end: one mark on the label, and
+// each command under the row it belongs to (rules 1 and 3).
 func TestPlainToFinishIsOneBlock(t *testing.T) {
 	var buf bytes.Buffer
 	p := &Plain{W: &buf}
 	p.ToFinish([]Row{
-		{Mark: MarkNeeds, Name: "certificates", Facts: []string{"add a DNS record for box.example.test"}, Command: "box init"},
+		{Mark: MarkNeeds, Name: "certificates", Facts: []string{"add a DNS record for box.example.test"}, Command: "box configure"},
 		{Mark: MarkNeeds, Name: "updates", Facts: []string{"run this from cron every 15 minutes"}, Command: "box update --timer"},
 	})
 	want := strings.Join([]string{
 		"! to finish",
 		"  certificates  add a DNS record for box.example.test",
-		"                $ box init",
+		"                $ box configure",
 		"  updates       run this from cron every 15 minutes",
 		"                $ box update --timer",
 		"",
@@ -301,11 +322,33 @@ func TestPlainToFinishIsOneBlock(t *testing.T) {
 	if got := buf.String(); got != want {
 		t.Fatalf("block:\n%s\nwant:\n%s", got, want)
 	}
-	// A run with nothing left prints nothing at all: no empty label, no
-	// heading with no rows.
+	// A run with nothing left prints nothing: no empty label.
 	buf.Reset()
 	p.ToFinish(nil)
 	if buf.String() != "" {
 		t.Fatalf("an empty block printed %q", buf.String())
+	}
+}
+
+// A refusal's command hangs under its reason, on its own line and marked $, the
+// same way a row's does (rule 3): a subject is a row a cmd/box flow returns.
+func TestPlainErrorCarriesTheCommandUnderTheRow(t *testing.T) {
+	var buf bytes.Buffer
+	p := &Plain{W: &buf}
+	p.Error(&Subject{
+		Name:    "s5n",
+		Facts:   []string{"revision 1 · failed"},
+		Why:     "there is no earlier revision to roll back to",
+		Command: "helm uninstall s5n -n box && box apply",
+		Err:     errors.New("a release named s5n exists in box but is not deployed"),
+	})
+	want := strings.Join([]string{
+		"✗ s5n            revision 1 · failed",
+		"                 there is no earlier revision to roll back to",
+		"                 $ helm uninstall s5n -n box && box apply",
+		"",
+	}, "\n")
+	if got := buf.String(); got != want {
+		t.Fatalf("failure:\n%s\nwant:\n%s", got, want)
 	}
 }

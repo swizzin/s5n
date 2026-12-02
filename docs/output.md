@@ -104,8 +104,9 @@ Finished, it is one row with its duration. Every wait goes through the same mech
 ✓ 0.6.3 → 0.6.4  4m11s
 ```
 
-The plain transcript does not redraw anything: it prints the finish row, and the log
-gets each distinct sampled line once.
+The plain transcript does not redraw anything: it prints the step's one start line when
+the flow gives it one, then the finish row, and the log gets each distinct sampled line
+once.
 
 ## 7. Fits 80 columns (decided)
 
@@ -147,10 +148,9 @@ Context above, as facts. One line of question. The answer collapses to `subject 
 answer`. No annotations telling the reader where their answer goes.
 
 ```
-s5n · cluster
-what domain will this box answer on?
-
-→ box.example.com
+box · s5n · cluster
+  what domain will this box answer on?
+  → box.example.com
 ```
 
 Not `Please enter the domain name you would like to use (this will also be used for
@@ -254,6 +254,8 @@ then the count is not printed.
                  claim it at https://plex.tv/claim
 ! seerr/plex     pending
                  Seerr has no admin account yet: sign in once at seerr.example.com
+! sabnzbd/servers pending
+                 add your news server at https://box.example.com/sabnzbd/config/server/
 ```
 
 A box built from a rehearsal snapshot has no internet, so its pending rows are the
@@ -275,15 +277,21 @@ the run log, which the failed run names.
 · log            /var/log/box/apply-20261123T055500Z.log
 ```
 
-## Reference screens: bootstrap, init, apply
+## Reference screens: bootstrap, configure, apply
 
 `box bootstrap` on a fresh host: the cluster it found in one row, the platform
 plan as what this run installs and the one thing it cannot decide yet, then
-init's own rows, and one question for both halves. The platform layer and the
+configure's own rows, and one question for both halves. The platform layer and the
 seedbox are one decision, so a fresh host is asked once: the platform's plan,
 what the seedbox will be (its paths, its host, the torrent port), and then the
 answer that installs both, in that order. The kubeconfig path, the four
 capability probes, the Helm releases and every Deployment wait are in the log.
+
+The live screen's header is one line, `box · s5n · platform`, in the accent colour and
+clipped to the terminal it is drawn on: no frame, so a narrow terminal reads the whole
+name. The transcript's heading is the lowercase noun the same section is called (rule 9).
+Every step that can take a moment says what it is doing while it runs, with how long it
+has taken, and ends as its row.
 
 ```
 cluster
@@ -291,16 +299,29 @@ cluster
 platform
   + cert-manager v1.21.3 · Envoy Gateway 1.9.3 · admission policies
   ? MetalLB 0.16.2, unless the Gateway gets an address without it
+  ? host guard: host processes cannot reach the pod network, unless you say no
   … the seedbox's own answers: its domain, both paths, its apps, the login
 install the platform and alice's seedbox? [Y/n] y
 ✓ Envoy Gateway  38s
 ✓ cert-manager   52s
 ✓ MetalLB        21s
+✓ the s5n Gateway  1s
+✓ ClusterIssuers: Let's Encrypt, plus self-signed  2s
 ✓ Envoy Gateway  172.18.0.4 · 38s
 ✓ admission policies  2s
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
 ✓ wiring         38 checks
+✓ box            installed at /usr/local/bin/box
+✓ host guard     on · restricts pod network access from the host
+· turn it off    set guard.host to off in box.yaml, then
+                 $ sudo box bootstrap
+✓ updates        on · checked every 1h
+· turn them off  set update.timer to off in box.yaml
 ```
+
+A platform step that ran leaves its row before the next one starts: a component's
+install is named as the plan names it, and the writes that follow it are named by
+their own plan line, so one name is not printed three times.
 
 A box that already has a platform is not that decision: it asks about each half
 of what it will change, and a half with nothing to do asks nothing. `--yes`, or
@@ -313,8 +334,10 @@ in the two files and the platform stays serving, so the next `box bootstrap`
 reads them back, finds the platform, asks only for what changed, and finishes the
 same install. Nothing is rolled back for a run that can simply be repeated.
 
-`box init` says where the two paths are as a table, one row per host's
-certificate, the port peers reach the box on, and one row per file it wrote:
+`box configure` says where the two paths are as a table, one row per host's
+certificate, the port peers reach the box on, and one row per thing it changed: the
+files, the directories it made, and the settings directories an older install left
+with another owner, which it gave to the box's ids:
 
 ```
 where things live
@@ -325,6 +348,7 @@ where things live
 ✓ grant          20 keys
 · values         already says this
 ✓ directories    12 made
+✓ ownership      2 given to 1000:1000
 ```
 
 `box apply` names the release it pulled, shows the diff as the review, and ends
@@ -339,6 +363,17 @@ apply s5n in s5n-alice? [y/N] y
 ✓ storage        4 objects · 1s
 ✓ s5n 0.6.3      from 0.6.2 · 11 apps · 41s
 ✓ wiring         38 checks
+```
+
+An app that is off before and after is one row naming the app and how many changes are
+its: its keys are the chart's defaults for an app that does not run, and listing them
+would bury the changes that are decisions. The count above the list still counts them all,
+and an app switched on or off in this run is listed in full.
+
+```
+s5n in s5n-alice · 11 changes
++ apps.lidarr: off · 10 changes
+~ wiring.timeoutSeconds: 300 -> 600
 ```
 
 A refusal is one `✗` row with its consequences under it, two columns in:
@@ -406,12 +441,19 @@ apps           carries    version             changes
                     not speak its protocol
 1 note · 2 other workloads stay behind · 2 values left as they are · --details
 
-install, then move these 6 apps in? [y/N]
+install, then move these 6 apps in? [Y/n]
 ```
 
 The apps past the eighth fold into one `+ 5 more` row that names them. The notes
 are a count, not a list: the page has them once each. `--details` prints the
 per-rewrite list for someone checking one row.
+
+A media server's changes cell says how much of it comes across: `its whole data: artwork
+too` when the snapshot holds it, `its whole data, 48.0 GiB copied from /srv/apps/plex on
+this host` when a cutover on this host left the tree where it was, and `its state only:
+Plex builds its artwork, thumbnails and detection again` for a minimal carry, a rehearsal,
+or a recorded tree box could not use. In that last case one note row names the path and
+what was missing.
 
 The version column is what the source ran and what this release runs, read from
 the source's image tag and the chart's pinned image. `↑` is an upgrade, a value
@@ -509,12 +551,19 @@ mark, each row says what is left, and the command that clears it hangs under
 the row it belongs to.
 
 ```
+✓ host guard     on · restricts pod network access from the host
+· turn it off    set guard.host to off in box.yaml, then
+                 $ sudo box bootstrap
+✓ updates        on · checked every 1h
+· turn them off  set update.timer to off in box.yaml
 ! to finish
   certificates  add a DNS record for box.example.test, plex.box.example.test
-                $ box init
-  updates       run this from cron every 15 minutes
-                $ box update --timer
+                $ sudo box configure
 ```
+
+The guard and the timer are one block: the same name column, each fact under the
+facts column, and a command on its own `$` line. A timer this host cannot install is
+the `!` block's row instead, with the cron command under it.
 
 The live path report is the same table the transcript prints, with the two
 facts that carry meaning coloured: whether the path is there, and the line that

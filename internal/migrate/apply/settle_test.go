@@ -78,9 +78,6 @@ func (r *rehearsal) path(app string) string {
 }
 
 // planDoc is the plan discovery would have written: the Arrs' library and the
-// shared downloads under one root, the apps' ports, and the Service rules it
-// resolved. hosts is the whole hosts block, so a test can add to it or replace
-// it.
 func (r *rehearsal) planDoc(hosts string, plex bool) string {
 	apps := []string{
 		`  qbittorrent:
@@ -162,8 +159,6 @@ func (r *rehearsal) plan() *plan.Plan {
 	return p
 }
 
-// settleInput is what a caller with no image runner has: the catalog, the
-// source paths, the chart's endpoints, and the directory the copies are made in.
 func (r *rehearsal) settleInput() SettleInput {
 	return SettleInput{
 		Catalog: rehearsalCatalog,
@@ -173,15 +168,15 @@ func (r *rehearsal) settleInput() SettleInput {
 	}
 }
 
-// snapshotConfigs is a snapshot's config/ tree: one directory per planned app,
-// copied from the source the way a snapshot copies it. It is the only place
-// apply reads an app's config from (Env.Configs), so a test that runs apply over
-// a plan settles the source and applies the snapshot.
 func (r *rehearsal) snapshotConfigs() string {
 	r.t.Helper()
 	dir := filepath.Join(r.dir, "snapshot", "config")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+	at := anchorFor(r.t, dir)
 	for app := range r.plan().Apps {
-		if _, err := copyTree(filepath.Join(dir, app), r.path(app), os.Geteuid(), os.Getegid()); err != nil {
+		if _, err := copyTree(at, app, r.path(app), os.Geteuid(), os.Getegid()); err != nil {
 			r.t.Fatalf("copy %s into the snapshot: %v", app, err)
 		}
 	}
@@ -270,9 +265,6 @@ func (r *rehearsal) writeQbittorrent() {
 	)
 }
 
-// writeAutobrr is autobrr's config.toml and its client table: the Arrs as the
-// whole URL autobrr stores for them, its qBittorrent, and a client it has
-// switched off.
 func (r *rehearsal) writeAutobrr() {
 	dir := r.path("autobrr")
 	writeFile(r.t, filepath.Join(dir, "config.toml"), `# config.toml
@@ -408,8 +400,6 @@ func (r *rehearsal) writeMaintainerr() {
 	)
 }
 
-// writePbh is PeerBanHelper's config.yml, with its downloader reached through
-// the public name of the very qBittorrent being migrated.
 func (r *rehearsal) writePbh() {
 	if err := os.MkdirAll(filepath.Join(r.path("pbh"), "config"), 0o755); err != nil {
 		r.t.Fatal(err)
@@ -431,8 +421,6 @@ client:
 `, 0o600)
 }
 
-// rehearsalHosts are the Service rules discovery resolved for the addresses the
-// apps store.
 func rehearsalHosts(plex bool) string {
 	hosts := `  - service: qbittorrent.media
     app: qbittorrent
@@ -449,9 +437,6 @@ func rehearsalHosts(plex bool) string {
 	return hosts
 }
 
-// TestSettleCallsOutEveryUnsettledValue is the case the first real run met,
-// settled: nothing blocks, every decision is in the plan with its reason, and the list
-// says what box will do with each one.
 func TestSettleCallsOutEveryUnsettledValue(t *testing.T) {
 	ctx := context.Background()
 	r := newRehearsal(t, rehearsalHosts(true), true)
@@ -488,10 +473,10 @@ func TestSettleCallsOutEveryUnsettledValue(t *testing.T) {
 		"checked at apply:",
 		"  plex (its database is only readable through its own image, and this run has no way to start one)",
 		"left as it is:",
-		"  172.17.0.1:10365 (Deluge client: this box runs qBittorrent)",
+		"  172.17.0.1:10365 (Deluge client: this box runs qBittorrent and SABnzbd)",
 		"    radarr: radarr.db DownloadClients.Settings.host",
 		"    sonarr: sonarr.db DownloadClients.Settings.host",
-		"  172.17.0.1:443 (RTorrent client: this box runs qBittorrent)",
+		"  172.17.0.1:443 (RTorrent client: this box runs qBittorrent and SABnzbd)",
 		"    radarr: radarr.db DownloadClients.Settings.host",
 		"    sonarr: sonarr.db DownloadClients.Settings.host",
 		"  192.0.2.10:8081 (switched off, so nothing dials it)",
@@ -511,9 +496,6 @@ func TestSettleCallsOutEveryUnsettledValue(t *testing.T) {
 	}
 }
 
-// TestSettledPlanIsAValidPlan: what Settle writes is a plan this box reads back,
-// with every default carrying its reason. A rule the plan validation refuses
-// would reach the operator as a broken file instead of a decision.
 func TestSettledPlanIsAValidPlan(t *testing.T) {
 	r := newRehearsal(t, rehearsalHosts(false), false)
 	settled, _, err := Settle(context.Background(), r.plan(), r.settleInput())
@@ -532,9 +514,6 @@ func TestSettledPlanIsAValidPlan(t *testing.T) {
 	}
 }
 
-// TestHandWrittenRuleIsNeverReplaced: a rule the operator wrote is the answer,
-// so a default is only ever added beside it, and the plan it was written in
-// comes back as it was.
 func TestHandWrittenRuleIsNeverReplaced(t *testing.T) {
 	ctx := context.Background()
 	hosts := rehearsalHosts(false) + `  - host: 198.51.100.20
@@ -571,11 +550,6 @@ func TestHandWrittenRuleIsNeverReplaced(t *testing.T) {
 	}
 }
 
-// TestSettleLeavesAnAmbiguousLocalhostAddressToThePlan: a localhost address is
-// settled by the apps' ports and by nothing else, and a rule may not name one
-// (the plan validation refuses it). A plan whose ports settle it twice is a plan
-// this box cannot apply, so Settle stops and says so rather than writing a rule
-// that would never be read.
 func TestSettleLeavesAnAmbiguousLocalhostAddressToThePlan(t *testing.T) {
 	r := newRehearsal(t, rehearsalHosts(false), false)
 	p := r.plan()
@@ -592,10 +566,6 @@ func TestSettleLeavesAnAmbiguousLocalhostAddressToThePlan(t *testing.T) {
 	}
 }
 
-// TestApplyWritesWhatSettleCalledOut: the settled plan is what apply runs with,
-// and it refuses nothing. What each decision says is what the migrated config
-// holds: the two rewrites point at the box, and every value left as it is is
-// exactly as the source stored it.
 func TestApplyWritesWhatSettleCalledOut(t *testing.T) {
 	ctx := context.Background()
 	r := newRehearsal(t, rehearsalHosts(true), true)
@@ -687,10 +657,6 @@ func TestApplyWritesWhatSettleCalledOut(t *testing.T) {
 	}
 }
 
-// TestSettleLeavesAnUncoveredPathAsItIs: a path no rule covers becomes an
-// identity rule — left exactly as it is, with the reason — in the table of the
-// app whose filesystem it is on. Two keys holding one directory make one rule,
-// because two rules for one From is a plan the validation refuses.
 func TestSettleLeavesAnUncoveredPathAsItIs(t *testing.T) {
 	ctx := context.Background()
 	r := newRehearsal(t, rehearsalHosts(false), false)
@@ -771,11 +737,6 @@ func TestSettleLeavesAnUncoveredPathAsItIs(t *testing.T) {
 	}
 }
 
-// TestSettleRecordsAConfigItCannotRead: a read with no source tree behind it (a
-// survey from saved manifests, or a host that does not hold the configs) has
-// nothing to check, and that is recorded rather than failed. A survey that
-// refused to be written would be a read with nothing to show for it, and the
-// addresses are still checked at apply, where the snapshot's bytes are.
 func TestSettleRecordsAConfigItCannotRead(t *testing.T) {
 	r := newRehearsal(t, rehearsalHosts(false), false)
 	in := r.settleInput()
@@ -810,9 +771,6 @@ func TestSettleRecordsAConfigItCannotRead(t *testing.T) {
 	}
 }
 
-// TestSummaryNamesEveryDefaultAndLeft: the screen before the one confirm names
-// what the plan decided by itself and what apply will leave exactly as it is.
-// A default is never silent, and neither is a value box refuses to touch.
 func TestSummaryNamesEveryDefaultAndLeft(t *testing.T) {
 	ctx := context.Background()
 	r := newRehearsal(t, rehearsalHosts(true), true)
@@ -849,8 +807,8 @@ func TestSummaryNamesEveryDefaultAndLeft(t *testing.T) {
 	for _, want := range []string{
 		"default: 10.244.0.56:32400 (rewritten to plex: it is Maintainerr's Plex connection, and this box runs one Plex)",
 		"default: example.com:443 (rewritten to qbittorrent: it is a qBittorrent downloader, and this box runs one qBittorrent)",
-		"sonarr: left as it is: 172.17.0.1:443 (RTorrent client: this box runs qBittorrent)",
-		"radarr: left as it is: 172.17.0.1:10365 (Deluge client: this box runs qBittorrent)",
+		"sonarr: left as it is: 172.17.0.1:443 (RTorrent client: this box runs qBittorrent and SABnzbd)",
+		"radarr: left as it is: 172.17.0.1:10365 (Deluge client: this box runs qBittorrent and SABnzbd)",
 		"autobrr: left as it is: 192.0.2.10:8081 (switched off, so nothing dials it)",
 	} {
 		if !strings.Contains(lines, want) {
@@ -862,12 +820,6 @@ func TestSummaryNamesEveryDefaultAndLeft(t *testing.T) {
 	}
 }
 
-// TestSettleReadsARunningAppsConfig: a check is taken from a source that may
-// still be running, and a running app's config directory holds what only its own
-// process can use: qBittorrent's ipc-socket. A check reads files, so the socket
-// is left out of its private copy rather than refused -- refusing it stopped a
-// rehearsal of a live source. apply's staging copy still refuses one, because
-// what apply carries becomes the release's config.
 func TestSettleReadsARunningAppsConfig(t *testing.T) {
 	r := newRehearsal(t, rehearsalHosts(false), false)
 	socket := filepath.Join(r.path("qbittorrent"), "qBittorrent", "ipc-socket")
@@ -886,7 +838,8 @@ func TestSettleReadsARunningAppsConfig(t *testing.T) {
 	}
 
 	// And apply's own copy still refuses what it would carry into the release.
-	if _, err := copyTree(filepath.Join(t.TempDir(), "staged"), r.path("qbittorrent"), os.Geteuid(), os.Getegid()); err == nil {
+	staged := t.TempDir()
+	if _, err := copyTree(anchorFor(t, staged), "staged", r.path("qbittorrent"), os.Geteuid(), os.Getegid()); err == nil {
 		t.Error("the staging copy carried a socket")
 	}
 }

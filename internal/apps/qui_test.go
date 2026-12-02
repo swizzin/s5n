@@ -5,15 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// quiFake is qui's instance API as the probe transcript found it: the login
-// answers a Secure session cookie, a create answers 201 before it tests
-// anything, a PUT without a password keeps the stored one, and the instance's
-// test answers 200 with a "connected" flag rather than a status.
+// quiFake is qui's instance API: a Secure cookie, a 201 before the connection test,
+// a PUT without a password keeping the stored one, and a 200 test with a flag.
 type quiFake struct {
 	mu       sync.Mutex
 	rows     []Item
@@ -26,6 +25,17 @@ type quiFake struct {
 	login    int
 	password string // what the app holds; a PUT without one keeps it
 	disabled bool   // QUI__AUTH_DISABLED: the API is open, the login refuses
+
+	// Arr rows: a create is refused 409 at an existing URL, the list never carries a
+	// key, and an update leaves unsent fields alone
+	// (internal/api/handlers/arr.go at v1.36.1).
+	arrRows     []Item
+	arrNext     int
+	arrWrites   int
+	arrCreated  []Item
+	arrUpdated  []Item
+	arrTested   int
+	arrTestFail bool
 }
 
 func (f *quiFake) handler() http.HandlerFunc {
@@ -46,6 +56,14 @@ func (f *quiFake) handler() http.HandlerFunc {
 			f.testHandler(w)
 		case strings.HasPrefix(path, "/api/instances/") && r.Method == http.MethodPut:
 			f.updateHandler(w, r)
+		case path == "/api/arr/instances" && r.Method == http.MethodGet:
+			f.arrListHandler(w)
+		case path == "/api/arr/instances" && r.Method == http.MethodPost:
+			f.arrCreateHandler(w, r)
+		case strings.HasPrefix(path, "/api/arr/instances/") && strings.HasSuffix(path, "/test"):
+			f.arrTestHandler(w)
+		case strings.HasPrefix(path, "/api/arr/instances/") && r.Method == http.MethodPut:
+			f.arrUpdateHandler(w, r)
 		default:
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 		}
@@ -70,8 +88,8 @@ func (f *quiFake) loginHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"error": "Invalid credentials"})
 		return
 	}
-	// The Secure attribute is the whole reason the client captures the cookie
-	// itself: a jar would refuse to replay it over http://.
+	// Secure is why the client captures the cookie: a jar would not replay it over
+	// http.
 	w.Header().Set("Set-Cookie", "qui_user_session=sess-abc; Path=/qui/; HttpOnly; Secure; SameSite=Lax")
 	writeJSON(w, map[string]any{"message": "Login successful"})
 }
@@ -151,6 +169,78 @@ func newQuiFake(t *testing.T) (*quiFake, *Qui) {
 	return f, NewQui(srv.URL, "/qui", "s5n", "qui-pass-123")
 }
 
+// arrListHandler is GET /api/arr/instances: no stored key at all
+// (internal/models/arr_instance.go marks it json:"-").
+func (f *quiFake) arrListHandler(w http.ResponseWriter) {
+	out := []Item{}
+	for _, row := range f.arrRows {
+		c := row.Clone()
+		delete(c, "api_key")
+		out = append(out, c)
+	}
+	writeJSON(w, out)
+}
+
+// arrCreateHandler is POST /api/arr/instances: UNIQUE on (type, base_url), answered
+// 409.
+func (f *quiFake) arrCreateHandler(w http.ResponseWriter, r *http.Request) {
+	var body Item
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	for _, row := range f.arrRows {
+		if strings.EqualFold(row.Str("type"), body.Str("type")) &&
+			strings.TrimRight(row.Str("base_url"), "/") == strings.TrimRight(body.Str("base_url"), "/") {
+			w.WriteHeader(http.StatusConflict)
+			writeJSON(w, map[string]string{"error": "An instance with this URL already exists for this type"})
+			return
+		}
+	}
+	f.arrCreated = append(f.arrCreated, body)
+	f.arrNext++
+	body["id"] = f.arrNext
+	body["last_test_status"] = "unknown"
+	f.arrRows = append(f.arrRows, body)
+	f.arrWrites++
+	w.WriteHeader(http.StatusCreated)
+	writeJSON(w, body)
+}
+
+// arrUpdateHandler is PUT /api/arr/instances/{id}: unsent fields stay, so "write only
+// the key" works.
+func (f *quiFake) arrUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/qui/api/arr/instances/"))
+	var body Item
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	for i, row := range f.arrRows {
+		if row.Int("id") != id {
+			continue
+		}
+		f.arrUpdated = append(f.arrUpdated, body)
+		for _, key := range []string{"name", "base_url", "api_key", "enabled", "priority", "timeout_seconds"} {
+			value, ok := body[key]
+			if !ok || (key == "api_key" && value == "") {
+				continue
+			}
+			row[key] = value
+		}
+		f.arrRows[i] = row
+		f.arrWrites++
+		writeJSON(w, row)
+		return
+	}
+	http.Error(w, "ARR instance not found", http.StatusNotFound)
+}
+
+// arrTestHandler is POST /api/arr/instances/{id}/test: 200 either way, with
+// {"success": false, "error": ...} when qui cannot reach the Arr.
+func (f *quiFake) arrTestHandler(w http.ResponseWriter) {
+	f.arrTested++
+	if f.arrTestFail {
+		writeJSON(w, map[string]any{"success": false, "error": "connection refused"})
+		return
+	}
+	writeJSON(w, map[string]any{"success": true})
+}
+
 // loginQui logs in and fails the test if the app refuses.
 func loginQui(t *testing.T, q *Qui) {
 	t.Helper()
@@ -159,8 +249,7 @@ func loginQui(t *testing.T, q *Qui) {
 	}
 }
 
-// The session cookie is Secure, so the client has to keep the name=value and
-// set Cookie itself: a jar would drop it over the plain http:// Service.
+// A Secure cookie over plain http means the client sets Cookie itself.
 func TestQuiLoginReplaysTheSecureCookieByHand(t *testing.T) {
 	f, q := newQuiFake(t)
 	loginQui(t, q)
@@ -180,8 +269,7 @@ func TestQuiLoginReplaysTheSecureCookieByHand(t *testing.T) {
 	}
 }
 
-// qui has no uniqueness on name or host, so a create that did not match first
-// would add a second row beside the user's own instance.
+// No uniqueness on name or host, so a create must match first.
 func TestQuiEnsureInstanceAdoptsByNameAndDoesNotDuplicate(t *testing.T) {
 	f, q := newQuiFake(t)
 	loginQui(t, q)
@@ -219,10 +307,7 @@ func TestQuiEnsureInstanceAdoptsByNameAndDoesNotDuplicate(t *testing.T) {
 	}
 }
 
-// A migrated box's qui holds the source's own instance, named by the operator,
-// already pointing at the release's qBittorrent: wiring must adopt it, record
-// its id and leave the name alone. Creating one would leave two rows polling
-// the same qBittorrent.
+// A migrated instance is adopted by its host, its id recorded, its name kept.
 func TestQuiEnsureInstanceAdoptsByHostAndKeepsTheOperatorsName(t *testing.T) {
 	f, q := newQuiFake(t)
 	loginQui(t, q)
@@ -300,8 +385,7 @@ func TestQuiEnsureInstanceCreatesWhenNothingIsThere(t *testing.T) {
 	}
 }
 
-// Two instances at the release's qBittorrent: qui allows both, and nothing
-// says which history to keep, so the run refuses and writes nothing.
+// Two at one host are a refusal that writes nothing.
 func TestQuiEnsureInstanceRefusesTwoAtTheHost(t *testing.T) {
 	f, q := newQuiFake(t)
 	loginQui(t, q)
@@ -327,9 +411,7 @@ func TestQuiEnsureInstanceRefusesTwoAtTheHost(t *testing.T) {
 	}
 }
 
-// The recorded id is authoritative even when another instance is at the same
-// host: a rename in qui's UI, or a second one the operator made, does not move
-// which row box owns.
+// The recorded id wins over a second instance at the host.
 func TestQuiEnsureInstanceOwnedIDWinsOverAHostMatch(t *testing.T) {
 	f, q := newQuiFake(t)
 	loginQui(t, q)
@@ -388,8 +470,7 @@ func TestQuiEnsureInstanceIsIdempotent(t *testing.T) {
 	}
 }
 
-// The create's 201 is not proof: qui tests the connection in a goroutine after
-// it answers, so the client's own test call is what decides.
+// The 201 is not proof: qui tests in a goroutine, so the client's own test decides.
 func TestQuiEnsureInstanceFailsWhenTheInstanceIsNotConnected(t *testing.T) {
 	f, q := newQuiFake(t)
 	loginQui(t, q)
