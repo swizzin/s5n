@@ -5,8 +5,8 @@ import (
 	"sync"
 )
 
-// space is the one empty line between the output above a masthead box and the box.
-// A masthead opens with it -- a last line hugging "b o x s5n · platform" reads as
+// space is the one empty line between the output above a header and the header.
+// A header opens with it -- a last line hugging "box · s5n · platform" reads as
 // crowded -- except when nothing is above it, and except when the output above
 // already ended blank, since two empty lines read as a break in the run.
 //

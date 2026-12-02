@@ -109,7 +109,7 @@ func NewReporter(o ReporterOptions) *Reporter {
 		out:     out,
 		errOut:  errOut,
 		width:   o.Width,
-		chrome:  chrome{noColor: o.NoColor},
+		chrome:  chrome{noColor: o.NoColor, width: o.Width},
 		ui:      ui,
 		space:   ui.space,
 		yes:     o.Yes,
@@ -1170,7 +1170,7 @@ func wrapKeepingBlanks(s string, width int) []string {
 // Banner closes a good run with the one fact worth repeating: the domain.
 func (r *Reporter) Banner(title, detail string) {
 	r.stopActive()
-	width := mastheadWidth
+	width := cardWidth
 	if r.width > 0 && r.width < width {
 		width = r.width
 	}

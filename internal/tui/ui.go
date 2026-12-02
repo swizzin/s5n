@@ -106,6 +106,7 @@ func New(o Options) *UI {
 		u.width = defaultWidth
 	}
 	u.chrome.noColor = o.NoColor
+	u.chrome.width = u.width
 	u.space = &space{}
 	u.painter = newPainter(out, variant, o.Background && !o.NoColor)
 	// Painted here, not at the first form: box prints its masthead and facts before

@@ -25,18 +25,17 @@ var (
 	bad      = lipgloss.Color(theme.Default().Dark.Bad)
 	onAccent = lipgloss.Color(theme.Default().Dark.OnAccent)
 
-	accentStyle   = lipgloss.NewStyle().Foreground(accent)
-	inkStyle      = lipgloss.NewStyle().Foreground(ink)
-	mutedStyle    = lipgloss.NewStyle().Foreground(muted)
-	badStyle      = lipgloss.NewStyle().Foreground(bad)
-	goodStyle     = lipgloss.NewStyle().Foreground(good)
-	wordmarkStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
-	boldInkStyle  = lipgloss.NewStyle().Foreground(ink).Bold(true)
+	accentStyle  = lipgloss.NewStyle().Foreground(accent)
+	inkStyle     = lipgloss.NewStyle().Foreground(ink)
+	mutedStyle   = lipgloss.NewStyle().Foreground(muted)
+	badStyle     = lipgloss.NewStyle().Foreground(bad)
+	goodStyle    = lipgloss.NewStyle().Foreground(good)
+	boldInkStyle = lipgloss.NewStyle().Foreground(ink).Bold(true)
 )
 
 // use paints the package's styles from one variant. Nothing else in this package
-// knows a colour: the wordmark, a ✓ and a warning name a role, and the theme
-// decides how it looks.
+// knows a colour: the header, a ✓ and a warning name a role, and the theme decides
+// how it looks.
 func use(p theme.Variant) {
 	accent = lipgloss.Color(p.Accent)
 	ink = lipgloss.Color(p.FG)
@@ -50,7 +49,6 @@ func use(p theme.Variant) {
 	mutedStyle = lipgloss.NewStyle().Foreground(muted)
 	badStyle = lipgloss.NewStyle().Foreground(bad)
 	goodStyle = lipgloss.NewStyle().Foreground(good)
-	wordmarkStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
 	boldInkStyle = lipgloss.NewStyle().Foreground(ink).Bold(true)
 }
 

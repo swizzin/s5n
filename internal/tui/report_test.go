@@ -139,9 +139,9 @@ func indexOf(lines []string, want string) int {
 	return -1
 }
 
-// Nothing the reporter prints sits at column 0 under a phase frame: only the
-// frames themselves are flush left, and every fact, plan, step, list, warning,
-// receipt row and continuation starts at box's two columns like huh's fields.
+// Nothing the reporter prints sits at column 0 under a phase header: only the header
+// lines are flush left, and every fact, plan, step, list, warning, receipt row and
+// continuation starts at box's two columns like huh's fields.
 func TestReporterNeverWritesAtColumnZero(t *testing.T) {
 	var buf bytes.Buffer
 	r := NewReporter(ReporterOptions{Out: &buf, Width: 96, NoColor: true, Yes: true})
@@ -169,6 +169,9 @@ func TestReporterNeverWritesAtColumnZero(t *testing.T) {
 			continue
 		}
 		if strings.HasPrefix(line, "╭") || strings.HasPrefix(line, "│") || strings.HasPrefix(line, "╰") {
+			continue
+		}
+		if strings.HasPrefix(line, "box · s5n · ") {
 			continue
 		}
 		if !strings.HasPrefix(line, "  ") {
@@ -236,7 +239,7 @@ func TestReporterLooksLikeBox(t *testing.T) {
 	r.Close()
 
 	got := buf.String()
-	for _, want := range []string{"b o x", "s5n · cluster", "✓ platform ready", "✓ install the platform layer?", "seedbox ready", "box.example.com"} {
+	for _, want := range []string{"box · s5n · cluster", "✓ platform ready", "✓ install the platform layer?", "seedbox ready", "box.example.com"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("output is missing %q:\n%s", want, got)
 		}
@@ -313,8 +316,8 @@ func TestReporterConfirmTakesTheDefaultTheFlowChose(t *testing.T) {
 	}
 }
 
-// A masthead opens with exactly one empty line and never two: a section's box is
-// the one the setup questions draw, so the gap is counted once for both.
+// A header opens with exactly one empty line and never two: a section's line is the
+// one the setup questions draw, so the gap is counted once for both.
 func TestEveryMastheadOpensWithOneBlankLine(t *testing.T) {
 	var buf bytes.Buffer
 	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Yes: true})
@@ -338,15 +341,15 @@ func TestEveryMastheadOpensWithOneBlankLine(t *testing.T) {
 	lines := strip(buf.String())
 	var heads []int
 	for i, line := range lines {
-		if strings.HasPrefix(line, "╭") {
+		if strings.HasPrefix(line, "box · s5n · ") {
 			heads = append(heads, i)
 		}
 	}
 	if len(heads) != 4 {
-		t.Fatalf("%d mastheads, want 4 (cluster, platform, apply, the setup question):\n%s", len(heads), strings.Join(lines, "\n"))
+		t.Fatalf("%d headers, want 4 (cluster, platform, apply, the setup question):\n%s", len(heads), strings.Join(lines, "\n"))
 	}
 	if heads[0] != 0 {
-		t.Fatalf("the first masthead is printed under %q", lines[0])
+		t.Fatalf("the first header is printed under %q", lines[0])
 	}
 	for _, at := range heads[1:] {
 		if lines[at-1] != "" {

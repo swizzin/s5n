@@ -120,8 +120,8 @@ func TestNoColorIgnoresTheTheme(t *testing.T) {
 	if strings.Contains(shown, "\x1b[38;2;") || strings.Contains(shown, "\x1b[48;2;") {
 		t.Fatalf("a themed run under NO_COLOR still emitted colour:\n%q", shown)
 	}
-	if !strings.Contains(stripANSI(shown), "b o x") {
-		t.Fatalf("the plain masthead lost its wordmark:\n%s", stripANSI(shown))
+	if !strings.Contains(stripANSI(shown), "box · s5n") {
+		t.Fatalf("the plain header lost box's name:\n%s", stripANSI(shown))
 	}
 }
 

@@ -41,7 +41,7 @@ func TestInputTakesTheAnswerAndShowsTheChrome(t *testing.T) {
 	text := stripANSI(out.String())
 	// huh's line mode prints titles but not descriptions, so a description is
 	// checked on the themed field, not here.
-	for _, want := range []string{"b o x", "1/3", "what domain will this box answer on?", "domain"} {
+	for _, want := range []string{"box · s5n · seedbox setup · 1/3", "what domain will this box answer on?", "domain"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the output is missing %q:\n%s", want, text)
 		}
@@ -459,8 +459,8 @@ func TestNoColorIsHonouredOnEveryLine(t *testing.T) {
 	if strings.Contains(shown, "\x1b[38;2;") || strings.Contains(shown, "\x1b[48;2;") {
 		t.Fatalf("NO_COLOR still emitted colour:\n%q", shown)
 	}
-	if !strings.Contains(stripANSI(shown), "b o x") {
-		t.Fatalf("the plain masthead lost its wordmark:\n%s", stripANSI(shown))
+	if !strings.Contains(stripANSI(shown), "box · s5n") {
+		t.Fatalf("the plain header lost box's name:\n%s", stripANSI(shown))
 	}
 }
 

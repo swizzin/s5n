@@ -7,20 +7,22 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// mastheadWidth is the box around the masthead: fixed rather than the terminal's
-// width, so a 100- and an 80-column terminal draw the same frame, and it fits the
-// narrowest terminal init supports.
-const mastheadWidth = 66
+// cardWidth is the frame around the closing card: fixed rather than the terminal's
+// width, so a 100- and an 80-column terminal draw the same card, and it fits the
+// narrowest terminal box supports.
+const cardWidth = 66
 
-// chrome is box's own furniture around huh: the masthead and the step counter,
+// chrome is box's own furniture around huh: the header line and the step counter,
 // kept apart from the forms so the copy and the frame are one place and the
 // NO_COLOR drawing is the same code with the colours dropped.
 type chrome struct {
 	noColor     bool
 	step, total int
 	question    string
-	// phase is the section name in the masthead; empty is "seedbox setup".
+	// phase is the section name in the header; empty is "seedbox setup".
 	phase string
+	// width is the terminal's columns; zero is the narrowest box supports.
+	width int
 	// answers are the text answers given so far. A secret never goes here: the
 	// breadcrumb is shown on screen.
 	answers []answered
@@ -62,9 +64,14 @@ func (c *chrome) paint(plain, styled string) string {
 	return styled
 }
 
-// textWidth is how many columns a masthead line has to work with, after the
-// frame and its padding.
-func textWidth() int { return mastheadWidth - 4 }
+// room is how many columns the header has to work with: the terminal's, or the
+// narrowest box supports when nobody measured it.
+func (c *chrome) room() int {
+	if c.width > 0 {
+		return c.width
+	}
+	return defaultWidth
+}
 
 // trail is the answers-so-far line, or "". It gives up as little as possible: a
 // path loses its middle first (/srv/…/data still says which tree and directory),
@@ -167,65 +174,47 @@ func elidePath(v string) string {
 	return "/" + parts[1] + "/…/" + parts[len(parts)-1]
 }
 
-// boxed draws the masthead frame: a rounded muted border, every line padded to the
-// same width. lipgloss.Width ignores escapes, so a styled line pads like a plain.
-func (c *chrome) boxed(lines []string) string {
-	edge := func(s string) string { return c.paint(s, mutedStyle.Render(s)) }
-	var b strings.Builder
-	b.WriteString(edge("╭" + strings.Repeat("─", mastheadWidth-2) + "╮"))
-	b.WriteString("\n")
-	for _, l := range lines {
-		gap := mastheadWidth - 4 - lipgloss.Width(l)
-		if gap < 0 {
-			gap = 0
-		}
-		b.WriteString(edge("│ "))
-		b.WriteString(l)
-		b.WriteString(strings.Repeat(" ", gap))
-		b.WriteString(edge(" │"))
-		b.WriteString("\n")
+// header is one line, no frame: box's name, the section, and where this question
+// sits in the run. A bordered header breaks on a narrow terminal, so the line is
+// clipped to the width instead.
+func (c *chrome) header(section string) string {
+	line := "box · s5n · " + section
+	if c.total > 0 {
+		line += fmt.Sprintf(" · %d/%d", c.step, c.total)
 	}
-	b.WriteString(edge("╰" + strings.Repeat("─", mastheadWidth-2) + "╯"))
-	return b.String()
+	line = clip(line, c.room())
+	return c.paint(line, accentStyle.Bold(true).Render(line))
 }
 
-// masthead is the chrome above every field: the wordmark, what this is, the step,
-// its question and, once answered, the answers so far, so the operator sees where
-// they are without scrolling back.
-func (c *chrome) masthead() string {
-	tag := "s5n · seedbox setup"
+// section is what this run calls the part it is in: the phase the reporter named, or
+// the setup questions' own name.
+func (c *chrome) section() string {
 	if c.phase != "" {
-		tag = "s5n · " + c.phase
+		return c.phase
 	}
-	mark := c.paint("b o x", wordmarkStyle.Render("b o x"))
-	tag = c.paint(tag, mutedStyle.Render(tag))
-	counter := ""
-	if c.total > 0 {
-		n := fmt.Sprintf("%d/%d", c.step, c.total)
-		counter = c.paint(n, mutedStyle.Render(n))
-	}
-	// Every row after the wordmark is indented two columns, so it has two fewer.
-	inner := textWidth() - 2
-	lines := []string{padTo("  "+mark+"   "+tag, counter, textWidth())}
+	return "seedbox setup"
+}
+
+// masthead is the chrome above every field: the header line, the step's question and,
+// once answered, the answers so far, so the operator sees where they are without
+// scrolling back.
+func (c *chrome) masthead() string {
+	lines := []string{c.header(c.section())}
+	inner := c.room() - 4
 	if c.question != "" {
 		q := clip(c.question, inner)
-		lines = append(lines, padTo("  "+c.paint(q, boldInkStyle.Render(q)), "", textWidth()))
+		lines = append(lines, "  "+c.paint(q, boldInkStyle.Render(q)))
 	}
 	if trail := c.trail(inner); trail != "" {
 		t := "→ " + trail
-		lines = append(lines, padTo("  "+c.paint(t, mutedStyle.Render(t)), "", textWidth()))
+		lines = append(lines, "  "+c.paint(t, mutedStyle.Render(t)))
 	}
-	return c.boxed(lines)
+	return strings.Join(lines, "\n")
 }
 
-// phaseHead is the masthead with only a section name: the same frame and wordmark,
-// so the run reads as one product. A question and a step counter belong to a
-// dialog, not a section.
+// phaseHead is the header line alone: a section has no question and no step counter.
 func (c *chrome) phaseHead(name string) string {
-	mark := c.paint("b o x", wordmarkStyle.Render("b o x"))
-	tag := "s5n · " + name
-	tag = c.paint(tag, mutedStyle.Render(tag))
-	return c.boxed([]string{padTo("  "+mark+"   "+tag, "", textWidth())})
+	return c.header(name)
 }
 
 // clip shortens a line to max columns with an ellipsis: the frame must never be
@@ -239,13 +228,4 @@ func clip(s string, max int) string {
 		r = r[:len(r)-1]
 	}
 	return string(r) + "…"
-}
-
-// padTo is a row with its left text and right text at the edges of w columns.
-func padTo(left, right string, w int) string {
-	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 0 {
-		gap = 0
-	}
-	return left + strings.Repeat(" ", gap) + right
 }
