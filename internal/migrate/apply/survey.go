@@ -52,6 +52,10 @@ func deferredSentence(app string) string {
 		// Plex's check needs its own image, not a read of the file.
 		return "its databases are checked once Plex's image runs"
 	}
+	if trimmed(app) {
+		// Its tree is counted here and staged by the run that installs.
+		return "its database is checked once the install has staged its config"
+	}
 	return "its config is checked once the app's image runs"
 }
 

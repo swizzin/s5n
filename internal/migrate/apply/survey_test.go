@@ -378,3 +378,71 @@ func TestCheckedRowsAreTheOnesTheQuestionDeferred(t *testing.T) {
 		t.Errorf("the filled row does not count the paths the check found: %v", rows[0].Facts)
 	}
 }
+
+// TestSurveyDefersAMediaServerWhoseTreeItOnlyMeasures is the second app whose
+// config is more than its state: Jellyfin has no rewriter that needs its image, so
+// its check runs in the pass before an install -- and that pass counts a trimmed
+// app's snapshot instead of staging it, so the check finds nothing to read.
+func TestSurveyDefersAMediaServerWhoseTreeItOnlyMeasures(t *testing.T) {
+	root := t.TempDir()
+	configRoot := filepath.Join(root, "seedbox", "config")
+	dataRoot := filepath.Join(root, "seedbox", "data")
+	configs := filepath.Join(root, "snapshot", "config")
+	for _, dir := range []string{
+		configRoot,
+		filepath.Join(dataRoot, "downloads"),
+		filepath.Join(dataRoot, "media"),
+		filepath.Join(configs, "jellyfin", "config"),
+		filepath.Join(configs, "jellyfin", "data"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The extract: the state alone, which is what a trimmed app's extraction keeps.
+	writeFile(t, filepath.Join(configs, "jellyfin", "config", "system.xml"),
+		`<?xml version="1.0" encoding="utf-8"?>`+"\n"+`<ServerConfiguration />`+"\n", 0o600)
+	newDB(t, filepath.Join(configs, "jellyfin", "data", "jellyfin.db"),
+		`CREATE TABLE BaseItems (Id TEXT PRIMARY KEY, Type TEXT, Name TEXT, Path TEXT, Data TEXT, IsFolder INTEGER, IsInMixedFolder INTEGER, IsLocked INTEGER, IsMovie INTEGER, IsRepeat INTEGER, IsSeries INTEGER, IsVirtualItem INTEGER)`,
+	)
+	doc := []byte(`version: 2
+apps:
+  jellyfin:
+    kind: kubernetes
+    source: jellyfin
+    config: /srv/apps/jellyfin
+    namespace: media
+    ports: [8096]
+    carry: full
+    paths:
+      - from: /srv/apps/jellyfin
+        to: /config
+`)
+	p, err := plan.Parse(doc)
+	if err != nil {
+		t.Fatalf("the fixture plan: %v", err)
+	}
+	env := Env{
+		ConfigRoot: configRoot,
+		DataRoot:   dataRoot,
+		Configs:    configs,
+		PUID:       os.Geteuid(),
+		PGID:       os.Getegid(),
+		Targets:    map[string]rewrite.Endpoint{"jellyfin": {Host: "jellyfin", Port: 8096}},
+		Enabled:    func(string) bool { return false },
+		Confirm:    func(Summary) (bool, error) { return true, nil },
+		Values:     &fakeValues{},
+		Catalog:    []string{"jellyfin"},
+		Bulk:       &fakeBulk{files: 2, bytes: 64, whole: true},
+	}
+	s, err := Survey(context.Background(), p, doc, env)
+	if err != nil {
+		t.Fatalf("survey: %v", err)
+	}
+	if len(s.Instances) != 1 {
+		t.Fatalf("the summary holds %d rows, want one", len(s.Instances))
+	}
+	if s.Instances[0].Deferred == "" {
+		t.Fatalf("the jellyfin row is %+v, want it deferred: the pass counts its tree instead of staging it, so its check reads the run after the install", s.Instances[0])
+	}
+}

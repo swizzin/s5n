@@ -11087,6 +11087,19 @@ migrate_apps_src_read_key() { # migrate_apps_src_read_key <config.xml>
   return 1
 }
 
+# migrate_apps_source_key_ok <instance> <port> <api version> <key file>: the source
+# Arr answers the key its config holds, through the Service the migration's
+# neighbours will dial -- Prowlarr's own application test does the same call.
+migrate_apps_source_key_ok() { # migrate_apps_source_key_ok <instance> <port> <v3|v1> <key file>
+  local code
+  migrate_forward "$MIGRATE_LEGACY_NS" "svc/$1" "$2" || return 1
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H "X-Api-Key: $(cat "$4")" \
+    "http://127.0.0.1:${MIGRATE_PF_PORT}/api/$3/system/status" 2>/dev/null || true)
+  migrate_forward_stop
+  echo "  $1 answers the key its config holds through its Service (${code:-nothing})"
+  [ "$code" = 200 ]
+}
+
 # migrate_apps_source_lidarr <src> <key out> <client id out> <password file>: the
 # third Arr's state through its own API -- a root folder on the source's mount and a
 # qBittorrent client whose music category is the one Lidarr defaults to.
@@ -11187,7 +11200,7 @@ migrate_apps_source_prowlarr() { # migrate_apps_source_prowlarr <src> <key out> 
     { echo "the source prowlarr wrote no <ApiKey>: the app never started"; return 1; }
   migrate_forward "$MIGRATE_LEGACY_NS" svc/prowlarr 9696 || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$WORK/source" \
-    "prowlarr.${MIGRATE_LEGACY_NS}" "$2" "$3" "$4" <<'PY'
+    "prowlarr.${MIGRATE_LEGACY_NS}" "$3" "$4" "$5" <<'PY'
 import json, os, sys, time, urllib.error, urllib.request
 
 base, key, work, prowlarr_host, sonarr_key, radarr_key, lidarr_key = sys.argv[1:8]
@@ -11366,7 +11379,7 @@ PY
 # that dials it. GET /Startup/User is what makes the default account exist
 # (UserManager.InitializeAsync at v12.4); a POST before it answers 404.
 migrate_apps_source_jellyfin() { # migrate_apps_source_jellyfin <user> <password>
-  local user=$1 password=$2 out jf_seerr_key jf_maintainerr_key
+  local user=$1 password=$2 out jf_seerr_key jf_maintainerr_key jf_user_id
   migrate_forward "$MIGRATE_LEGACY_NS" svc/jellyfin 8096 || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" \
     "${MIGRATE_APPS_LIBRARY}/Movies" "${MIGRATE_APPS_LIBRARY}/TV" <<'PY'
@@ -11420,7 +11433,8 @@ call("/Startup/Complete", method="POST")
 code, raw = call("/Users/AuthenticateByName", {"Username": user, "Pw": password}, method="POST")
 if code != 200:
     sys.exit("jellyfin refused the account its wizard made (%d): %r" % (code, raw[:200]))
-token = as_json(raw)["AccessToken"]
+account = as_json(raw)
+token = account["AccessToken"]
 
 for name, kind, path in (("Movies", "movies", movies), ("TV", "tvshows", tv)):
     code, raw = call("/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=true"
@@ -11440,13 +11454,14 @@ for item in items:
         found[name] = item["AccessToken"]
 if len(found) != 2:
     sys.exit("jellyfin minted no key for %r: %r" % (sorted({"seerr", "maintainerr"} - set(found)), items))
-print(found["seerr"], found["maintainerr"])
+print(found["seerr"], found["maintainerr"], account["User"]["Id"])
 PY
   ) || { migrate_forward_stop; return 1; }
   migrate_forward_stop
-  read -r jf_seerr_key jf_maintainerr_key <<<"$out"
+  read -r jf_seerr_key jf_maintainerr_key jf_user_id <<<"$out"
   printf '%s\n' "$jf_seerr_key" >"$WORK/source/jellyfin-seerr.key"
   printf '%s\n' "$jf_maintainerr_key" >"$WORK/source/jellyfin-maintainerr.key"
+  printf '%s\n' "$jf_user_id" >"$WORK/source/jellyfin-user-id"
   echo "  jellyfin: the wizard is complete, ${user} is its one account, Movies and TV are libraries"
 }
 
@@ -11515,6 +11530,9 @@ api("/settings/sonarr", {
     "syncEnabled": True, "preventSearch": False, "tags": [],
 }, "POST")
 api("/overrideRule", {"users": "1", "rootFolder": "/library/Movies", "radarrServiceId": 0}, "POST")
+# The setup page's last step: a Seerr nobody finished is one the install refuses to
+# treat as the person's.
+api("/settings/initialize", {}, "POST")
 public = api("/settings/public")
 if not public or not public.get("initialized") or public.get("mediaServerType") != 2:
     sys.exit(f"seerr is not set up against Jellyfin: {public!r}")
@@ -11528,13 +11546,13 @@ PY
 # migrate_apps_source_maintainerr <jellyfin key>: the Jellyfin connection, the two
 # Arrs and the download client, through the app's own settings API, each validated by
 # it against the thing it names.
-migrate_apps_source_maintainerr() { # migrate_apps_source_maintainerr <jellyfin key>
+migrate_apps_source_maintainerr() { # migrate_apps_source_maintainerr <jellyfin key> <jellyfin user id>
   local jfkey=$1 rc
   migrate_forward "$MIGRATE_LEGACY_NS" svc/maintainerr 6246 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api" "$jfkey" "$MIGRATE_LEGACY_NS" <<'PY'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api" "$jfkey" "$2" "$MIGRATE_LEGACY_NS" <<'PY'
 import json, sys, time, urllib.error, urllib.request
 
-base, jfkey, ns = sys.argv[1:4]
+base, jfkey, jf_user, ns = sys.argv[1:5]
 
 def api(path, body=None, method="GET"):
     data, headers = None, {}
@@ -11562,7 +11580,7 @@ steps = [
     ("/settings/jellyfin", {
         "jellyfin_url": "http://jellyfin.%s:8096" % ns,
         "jellyfin_api_key": jfkey,
-        "jellyfin_user_id": "source",
+        "jellyfin_user_id": jf_user,
         "jellyfin_server_name": "legacy",
     }),
     ("/settings/radarr", {"serverName": "Radarr", "url": "http://radarr.%s:7878" % ns, "apiKey": "source-radarr-key"}),
@@ -12092,6 +12110,15 @@ EOF
     echo "could not seed the source lidarr"; fail=1; return 0
   fi
   echo "  lidarr: root folder /library/Music, download category lidarr, download client $(cat "$WORK/source/lidarr.client-id")"
+  # The three Arrs answer their own keys before anything dials them: Prowlarr's
+  # application test is this call, and a key that only looks right fails there.
+  for instance in sonarr radarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    migrate_apps_source_key_ok "$instance" "$ARR_PORT" v3 "$WORK/source/${instance}.key" ||
+      { echo "the source ${instance} does not answer the key its config holds"; fail=1; return 0; }
+  done
+  migrate_apps_source_key_ok lidarr 8686 v1 "$WORK/source/lidarr.key" ||
+    { echo "the source lidarr does not answer the key its config holds"; fail=1; return 0; }
   if ! migrate_apps_source_prowlarr "$src" "$WORK/source/prowlarr.key" \
     "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")" "$(cat "$WORK/source/lidarr.key")"; then
     echo "could not seed the source prowlarr"; fail=1; return 0
@@ -12109,7 +12136,8 @@ EOF
   if ! migrate_apps_source_seerr "$(cat "$WORK/source/jellyfin-seerr.key")"; then
     echo "could not seed the source seerr"; fail=1; return 0
   fi
-  if ! migrate_apps_source_maintainerr "$(cat "$WORK/source/jellyfin-maintainerr.key")"; then
+  if ! migrate_apps_source_maintainerr "$(cat "$WORK/source/jellyfin-maintainerr.key")" \
+    "$(cat "$WORK/source/jellyfin-user-id")"; then
     echo "could not seed the source maintainerr"; fail=1; return 0
   fi
   [ "$fail" = 0 ] || return 0
@@ -12124,7 +12152,9 @@ EOF
   done
   snapshot="$WORK/final.tar.gz"
   log "box migrate cutover --replace-cluster: the final snapshot, the reset recipe, the next command"
-  if ! box_migrate migrate cutover --replace-cluster --yes --out "$snapshot" \
+  # --no-prior-discover: this scenario reads a source it built a minute ago, and the
+  # diff against an earlier read is migrate-keep's subject.
+  if ! box_migrate migrate cutover --replace-cluster --yes --no-prior-discover --out "$snapshot" \
     --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
     --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
     --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
@@ -12149,6 +12179,13 @@ EOF
   grep -qE '^  renames +Downloads → downloads · library → media$' "$WORK/report-rows.txt" ||
     { echo "the report does not name the two directories the run renames:";
       sed -n '/^data$/,/^$/p' "$report"; fail=1; }
+  # A media server's snapshot is its state: an install with no database has
+  # nothing to rewrite, so a snapshot missing it is refused here.
+  tar -tzf "$snapshot" >"$WORK/snapshot-entries.txt" 2>/dev/null ||
+    { echo "the snapshot's entries cannot be listed"; fail=1; return 0; }
+  grep -qxF "config/jellyfin/data/jellyfin.db" "$WORK/snapshot-entries.txt" ||
+    { echo "the snapshot carries no jellyfin database:";
+      grep jellyfin "$WORK/snapshot-entries.txt" | head -20; fail=1; }
   [ "$fail" = 0 ] || return 0
 
   # ---- a fresh cluster, with box's roots bound in --------------------------

@@ -558,6 +558,13 @@ func preflightApp(p *plan.Plan, env Env, st *State, config *safefs.Anchor, name 
 	return items
 }
 
+// trimmed reports whether an app's config is more than its state, so a pass that
+// counts it instead of staging it leaves its check nothing to read.
+func trimmed(app string) bool {
+	_, ok := carry.For(app, true)
+	return ok
+}
+
 // NeedsRunner reports whether an app's rewriter can only work with a runner:
 // app. Preflight refuses a plan naming one on a run that cannot start images,
 func NeedsRunner(app string) bool {
@@ -673,8 +680,10 @@ func (m *migration) check(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("apps.%s: no rewriter for %s", name, app)
 		}
-		if m.env.deferred && NeedsRunner(app) {
-			// The check is a query through the app's pinned image, and there is
+		if m.env.deferred && (NeedsRunner(app) || trimmed(app)) {
+			// A check through the app's image has no image here, and one over a
+			// trimmed config has no bytes: this pass counts that tree, it does not
+			// stage it. Both read the run after the install.
 			m.deferred[name] = true
 			continue
 		}
