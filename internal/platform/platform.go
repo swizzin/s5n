@@ -549,17 +549,17 @@ func (c *componentRuns) begin(i int, s Step) *componentRun {
 // that says what this run does to it. The transcript gets the same line once, since
 // a release install is the other long silence of a run.
 func componentOp(key string, s Step) say.Op {
+	if key == "" {
+		line := planText(s)
+		return say.Op{Name: line, Label: line, Plain: line}
+	}
 	name := componentName(key)
-	what := "applying " + name
+	what := "installing " + name
 	switch {
-	case key == "":
-		name, what = planText(s), planText(s)
 	case AtPin(s.InstalledVersion, s.Release.Version):
 		what = "verifying " + name
 	case s.InstalledVersion != "":
 		what = "upgrading " + name
-	default:
-		what = "installing " + name
 	}
 	return say.Op{Name: name, Label: what, Plain: what}
 }
