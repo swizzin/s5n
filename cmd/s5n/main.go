@@ -40,6 +40,8 @@ func main() {
 		err = runSabnzbdConfig(os.Args[2:])
 	case "jellyfin-config":
 		err = runJellyfinConfig(os.Args[2:])
+	case "wait-login":
+		err = runWaitLogin(os.Args[2:])
 	case "probe":
 		err = runProbe(os.Args[2:])
 	case "version":
@@ -63,6 +65,7 @@ commands:
   bazarr-config    seed Bazarr's api key and URL base into config/config.yaml
   sabnzbd-config   seed SABnzbd's URL base, download paths and API key into sabnzbd.ini
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
+  wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
 `)
