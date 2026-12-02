@@ -346,7 +346,8 @@ func statusReadyFact(app update.Instance, now time.Time) string {
 	return line
 }
 
-// statusNotReadyFact is why, from the container's own state.
+// statusNotReadyFact is why, from the container's own state and, when the pod waits for the
+// box's login, from the init container that holds it there.
 func statusNotReadyFact(app update.Instance, now time.Time) string {
 	switch {
 	case app.Restarts > 0:
@@ -354,7 +355,13 @@ func statusNotReadyFact(app update.Instance, now time.Time) string {
 		if !app.LastRestart.IsZero() {
 			line += ", last " + statusAgo(app.LastRestart, now)
 		}
-		return line + ")"
+		line += ")"
+		if app.LoginWait != "" {
+			line += ", " + app.LoginWait
+		}
+		return line
+	case app.LoginWait != "":
+		return "not ready: " + app.LoginWait
 	case app.Reason != "":
 		return "not ready: " + app.Reason
 	default:

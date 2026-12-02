@@ -265,6 +265,10 @@ type Instance struct {
 	// Restarts is the app container's exits and when the last one ended.
 	Restarts    int32
 	LastRestart time.Time
+	// LoginWait is what the pod's wait-for-login init container says: that it is still
+	// waiting for the box's login, or the line it left when it stopped waiting. Empty
+	// when the pod is ready or had no such container.
+	LoginWait string
 }
 
 // Instances reads every StatefulSet of the release with its pod: status lists all
@@ -310,6 +314,9 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 			inst.Ready = podReady(pod)
 			inst.Since = readySince(pod)
 			inst.Restarts, inst.LastRestart, inst.Reason = containerExits(pod, inst.App)
+			if !inst.Ready {
+				inst.LoginWait = loginWait(pod)
+			}
 		}
 		if inst.Scaled {
 			inst.Ready = true
@@ -318,6 +325,35 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// loginWaitContainer is the chart's init container for an app whose start is fatal when the
+// box's login is unreachable (workloads.yaml, filebrowser).
+const loginWaitContainer = "wait-for-login"
+
+// loginWait is that container's sentence: still waiting, or the line it left when it stopped
+// waiting so the app starts anyway. Its message is one line (cmd/s5n's wait-login).
+func loginWait(pod *corev1.Pod) string {
+	for _, status := range pod.Status.InitContainerStatuses {
+		if status.Name != loginWaitContainer {
+			continue
+		}
+		switch {
+		case status.State.Running != nil:
+			return "waiting for the login"
+		case status.State.Terminated != nil:
+			return firstLine(status.State.Terminated.Message)
+		}
+	}
+	return ""
+}
+
+// firstLine is a termination message as the one trimmed line a status row prints.
+func firstLine(message string) string {
+	if nl := strings.IndexByte(message, '\n'); nl >= 0 {
+		message = message[:nl]
+	}
+	return strings.TrimSpace(message)
 }
 
 // readySince is when a pod's Ready condition became true; a pod that is not ready

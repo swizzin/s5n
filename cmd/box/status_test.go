@@ -317,6 +317,24 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 			},
 		},
 		{
+			name: "waiting for the login replaces the pod's initializing reason",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Reason: "PodInitializing",
+				LoginWait: "waiting for the login"},
+			want: []string{
+				"✗ filebrowser    not ready: waiting for the login",
+				"                 $ kubectl -n s5n logs statefulset/filebrowser",
+			},
+		},
+		{
+			name: "restarting, and the login is why it waits now",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Restarts: 2,
+				LastRestart: now.Add(-4 * time.Minute),
+				LoginWait:   "the login at https://box.example.com/auth did not answer in 3m0s: status 503"},
+			want: []string{
+				"✗ filebrowser    not ready: restarting (2×, last 4m ago), the login at https://box.example.com/auth did not answer in 3m0s: status 503",
+			},
+		},
+		{
 			name: "no pod at all",
 			app:  update.Instance{App: "plex", Name: "plex", NoPod: true},
 			want: []string{

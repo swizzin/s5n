@@ -626,6 +626,59 @@ func TestInstancesReadsTheImageEachInstanceRuns(t *testing.T) {
 	}
 }
 
+// TestInstancesReadsTheWaitForTheLogin: an app whose pod waits for the box's login says so,
+// from the chart's own init container: still waiting, or the line it left when it stopped
+// waiting and the app started anyway. A ready pod has nothing to say about it.
+func TestInstancesReadsTheWaitForTheLogin(t *testing.T) {
+	running := &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	gaveUp := &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "" +
+		"the login at https://box.example.com/auth did not answer in 3m0s: status 503\n"}}
+	for _, c := range []struct {
+		name  string
+		ready bool
+		init  *corev1.ContainerStatus
+		want  string
+	}{
+		{
+			name: "still waiting",
+			init: &corev1.ContainerStatus{Name: loginWaitContainer, State: *running},
+			want: "waiting for the login",
+		},
+		{
+			name: "gave up and the app started",
+			init: &corev1.ContainerStatus{Name: loginWaitContainer, State: *gaveUp},
+			want: "the login at https://box.example.com/auth did not answer in 3m0s: status 503",
+		},
+		{
+			name: "another init container says nothing about the login",
+			init: &corev1.ContainerStatus{Name: "config", State: *running},
+			want: "",
+		},
+		{
+			name:  "a ready pod waits for nothing",
+			ready: true,
+			init:  &corev1.ContainerStatus{Name: loginWaitContainer, State: *gaveUp},
+			want:  "",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pod := instancePod("filebrowser", "filebrowser", c.ready, time.Now(), 0, time.Time{}, "PodInitializing")
+			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{*c.init}
+			got, err := NewWorkloadsFor("testbox", "s5n",
+				k8sfake.NewClientset(statefulSet("filebrowser", "filebrowser", 1, 1, 1, 1), pod)).Instances(context.Background())
+			if err != nil {
+				t.Fatalf("Instances: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("Instances = %+v, want one instance", got)
+			}
+			if got[0].LoginWait != c.want {
+				t.Fatalf("LoginWait = %q, want %q", got[0].LoginWait, c.want)
+			}
+		})
+	}
+}
+
 func TestInstancesAcceptsAScaledToZeroInstance(t *testing.T) {
 	set := statefulSet("sonarr", "sonarr", 1, 1, 0, 0)
 	zero := int32(0)
