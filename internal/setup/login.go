@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/swizzin/s5n/internal/authelia"
 	"github.com/swizzin/s5n/internal/catalog"
+	"github.com/swizzin/s5n/internal/setup/commonpw"
 )
 
 // The login's two questions: the name is a grant answer offered back on a re-run, the
@@ -95,6 +97,24 @@ func (d *Decision) askLogin(opts Options, base, grantNow map[string]any, puid in
 	})
 }
 
+// ValidatePassword is the rule for a login password NIST 800-63B states: at least
+// twelve runes, nothing on the common list, and no composition rules beyond that.
+// It runs only where a password is set: a stored one is a hash and is never
+// re-checked.
+func ValidatePassword(password string) error {
+	if utf8.RuneCountInString(password) < minPasswordRunes {
+		return fmt.Errorf("too short: at least %d characters", minPasswordRunes)
+	}
+	if commonpw.Is(password) {
+		return errors.New("too common: pick another")
+	}
+	return nil
+}
+
+// minPasswordRunes is the length box asks for: twelve characters, counted as runes
+// so a password in another script is not worth less.
+const minPasswordRunes = 12
+
 // askPassword is the password for one run: --password-file, asked twice, or generated.
 // An empty answer on a box with a row keeps it, so a re-run does not log everyone out;
 // with none, box makes one and returns it to print once.
@@ -103,6 +123,9 @@ func (d *Decision) askPassword(opts Options, login string) (password string, new
 		password, err := readPasswordFile(opts.PasswordFile)
 		if err != nil {
 			return "", false, "", err
+		}
+		if err := ValidatePassword(password); err != nil {
+			return "", false, "", fmt.Errorf("--password-file: %w", err)
 		}
 		return password, true, "", nil
 	}
@@ -140,6 +163,10 @@ func (d *Decision) askPassword(opts Options, login string) (password string, new
 		}
 		if first != again {
 			d.report().Line("the two passwords do not match; try again")
+			continue
+		}
+		if err := ValidatePassword(first); err != nil {
+			d.report().Line(err.Error())
 			continue
 		}
 		return first, true, "", nil

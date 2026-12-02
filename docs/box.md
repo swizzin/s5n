@@ -274,6 +274,17 @@ once, at the end of the run, the way swizzin always has. Credentials
 between apps (API keys, the qui and autobrr accounts the wiring Job signs in with) are
 generated, kept in the release Secret, and never the person's password.
 
+**The password has a length and a list, and nothing else (decided).** Setting the login's
+password means at least twelve characters, counted as characters and not bytes, and nothing
+on the ten thousand most common passwords (SecLists' `10-million-password-list-top-10000.txt`,
+MIT, embedded in box and compared without case). There are no composition rules: no digit,
+symbol or capital is required, and any combination is refused only by those two.
+`configure` refuses and asks again with one line naming the rule it broke
+(`too short: at least 12 characters`, `too common: pick another`); an unattended
+`--password-file` stops before anything is written and names the same rule. A password box
+generates is 32 characters and passes both. The rule applies only where a password is set,
+a first run or a change: a stored login is a hash and is never read back or re-checked.
+
 **Plex and Seerr sign in through Plex (decided).** Players talk to Plex
 directly, and Seerr's users are the Plex server's friends, so these two stay outside
 the provider. Skipping the Plex claim at `configure` stays allowed, with a warning that

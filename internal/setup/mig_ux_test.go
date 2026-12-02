@@ -29,7 +29,7 @@ func (h *harness) migrating(answers map[string]string) Options {
 func (h *harness) passwordFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(h.dir, "login-password")
-	if err := os.WriteFile(path, []byte("hunter2\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("migrated-passphrase\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
