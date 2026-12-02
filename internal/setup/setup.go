@@ -354,12 +354,12 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// What is at those paths and whether a missing one may be created; the report is
 	// read-only.
 	paths := []pathTarget{
-		{kind: "data", flag: "--data-path", path: dataPath},
+		{kind: dataKind, flag: "--data-path", path: dataPath},
 		{kind: "config", flag: "--config-path", path: configPath},
 	}
 	if !opts.PathsInNode {
 		d.step(2, "where should your data and settings live?")
-		if err := d.reportPaths(paths, puid, pgid, opts.Unattended); err != nil {
+		if err := d.reportPaths(paths, puid, pgid, opts.Unattended, fixed, opts.Adopting); err != nil {
 			return res, d.stop(err)
 		}
 	}
@@ -1330,8 +1330,10 @@ type pathTarget struct {
 }
 
 // reportPaths shows both paths and asks about each missing one in data-then-config
-// order; the answer is acted on after the last question.
-func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool) error {
+// order; the answer is acted on after the last question. An unattended run also
+// refuses a data path the apps cannot write, unless the box is installed or a
+// migration is about to take it.
+func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fixed, adopting bool) error {
 	var check PathCheck
 	for i := range paths {
 		rep, err := d.inspect(paths[i].kind, paths[i].path, uid, gid)
@@ -1353,10 +1355,15 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool
 	}
 	for i := range paths {
 		if paths[i].report.Exists {
+			if paths[i].kind == dataKind && unattended && !fixed && !adopting {
+				if err := d.writeRefusal(paths[i].path, uid, gid); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if unattended {
-			return fmt.Errorf("%s %s does not exist: create it (or mount its disk), then run configure again", paths[i].flag, paths[i].path)
+			return missingPathRefusal(paths[i].flag, paths[i].path)
 		}
 		ok, err := d.Prompt.Confirm(Confirm{
 			Prompt: "create " + paths[i].path + " on that filesystem?",

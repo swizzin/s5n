@@ -128,6 +128,10 @@ type PathHost interface {
 	// ReadDir lists at most max entries, plus whether there are more: the cap keeps
 	// the "what is already there" summary cheap on a tree with a million files.
 	ReadDir(path string, max int) ([]DirEntry, bool, error)
+	// CanWrite asks the kernel whether uid:gid can write and search root as a pod
+	// would, or name inside it when name is not empty: the modes, groups, ACLs and a
+	// read-only mount all count. A link at name is unknown, and unknown never refuses.
+	CanWrite(root, name string, uid, gid int) Access
 	// MakeRoot makes a root that is not there yet, and reports whether it made one:
 	// the nearest directory that exists is opened once and every level below it is
 	// made inside that handle, and the root itself is given to uid:gid.

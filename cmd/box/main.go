@@ -397,12 +397,24 @@ func runBootstrap(ctx context.Context, args []string) {
 		Prompt:  chooser,
 	}
 
-	res, err := d.Bootstrap(ctx, bootstrap.Options{
-		Kubeconfig:    *kubeconfig,
-		KubeconfigEnv: os.Getenv("KUBECONFIG"),
-		Platform:      bootstrap.DefaultPlatform(),
-		GatewayClass:  *gatewayClass,
-		DryRun:        *dryRun,
+	// A fresh, unattended install checks the data path before the cluster: a path
+	// the apps cannot write refuses now, not after k0s and the release exist.
+	preflight := bootstrapPreflight(*yes, *dryRun, isTerminal(os.Stdin), initFlags.pathsInNode, initFlags.given("data-path"), *initFlags.grantPath, setup.Options{
+		GrantPath: *initFlags.grantPath,
+		DataPath:  *initFlags.dataPath,
+		PUID:      *initFlags.puid,
+		PGID:      *initFlags.pgid,
+		PUIDSet:   initFlags.given("puid"),
+		PGIDSet:   initFlags.given("pgid"),
+	}, out)
+	res, err := preflightThenBootstrap(preflight, func() (bootstrap.Result, error) {
+		return d.Bootstrap(ctx, bootstrap.Options{
+			Kubeconfig:    *kubeconfig,
+			KubeconfigEnv: os.Getenv("KUBECONFIG"),
+			Platform:      bootstrap.DefaultPlatform(),
+			GatewayClass:  *gatewayClass,
+			DryRun:        *dryRun,
+		})
 	})
 	if err != nil {
 		out.Error(err)
@@ -938,6 +950,18 @@ func (o *initFlags) takeDev(d initDevFlags) {
 	o.dnsFile = d.dnsFile
 	o.pathsInNode = d.pathsInNode
 	o.caFile = d.caFile
+}
+
+// given says a flag was set on this run, which --yes runs use to tell a default
+// from an answer.
+func (o *initFlags) given(name string) bool {
+	set := false
+	o.fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 // run asks the questions, writes the files and hands over to apply. The

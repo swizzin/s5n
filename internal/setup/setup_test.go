@@ -33,6 +33,10 @@ type fakeHost struct {
 	// looks at what they point to.
 	links map[string]bool
 
+	// access overrides what CanWrite says; a path it does not name is writable when
+	// uid:gid owns it and denied otherwise.
+	access map[string]Access
+
 	mkdirs []string
 	chowns []string
 	reads  []string
@@ -59,6 +63,7 @@ func newFakeHost() *fakeHost {
 		owners:  map[string]owner{},
 		listing: map[string][]DirEntry{},
 		links:   map[string]bool{},
+		access:  map[string]Access{},
 		mounts:  []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}},
 		free:    1600 * 1024 * 1024 * 1024,
 	}
@@ -90,6 +95,26 @@ func (h *fakeHost) Lstat(path string) (FileInfo, error) {
 }
 
 func (h *fakeHost) StatFS(string) (FSInfo, error) { return FSInfo{Free: h.free}, nil }
+
+// CanWrite is the fixture's rule: an explicit answer wins, a link or a file is unknown,
+// and otherwise matching ids are writable and anyone else's are denied.
+func (h *fakeHost) CanWrite(root, name string, uid, gid int) Access {
+	path := filepath.Join(root, name)
+	if access, ok := h.access[path]; ok {
+		return access
+	}
+	if h.links[path] || !h.dirs[path] {
+		return AccessUnknown
+	}
+	o, ok := h.owners[path]
+	if !ok {
+		o = owner{1000, 1000}
+	}
+	if o.uid == uid && o.gid == gid {
+		return AccessWritable
+	}
+	return AccessDenied
+}
 
 func (h *fakeHost) MountInfo() ([]Mount, error) { return h.mounts, nil }
 

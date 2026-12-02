@@ -60,6 +60,8 @@ func TestFilesOwnerComesFromTheDataPath(t *testing.T) {
 // An empty data path is nobody's yet, so what sudo carried is the answer.
 func TestFilesOwnerFallsBackToTheInvokingUser(t *testing.T) {
 	h := newHarness(t)
+	// The empty path is still the invoking account's own directory.
+	h.host.owners["/srv/s5n/data"] = owner{1000, 1001}
 	opts := h.unattended()
 	opts.Apps = []string{"alpha"}
 	opts.PUID, opts.PGID = 1000, 1001
@@ -80,6 +82,9 @@ func TestFilesOwnerFallsBackToTheInvokingUser(t *testing.T) {
 func TestFilesFlagsBeatTheDataOwner(t *testing.T) {
 	h := newHarness(t)
 	dataWith(h.host, 1500, 1600)
+	// An ACL lets the flags' account write the older files, which only proves the
+	// grant's ids come from the flags.
+	h.host.access["/srv/s5n/data"] = AccessWritable
 	opts := h.unattended()
 	opts.Apps = []string{"alpha"}
 	opts.PUID, opts.PGID, opts.PUIDSet, opts.PGIDSet = 1000, 1000, true, true
@@ -276,7 +281,7 @@ func TestGuidedInitShowsTheLoginAndTheFileOwner(t *testing.T) {
 func TestTheHostSeamCannotCreateAnOSUser(t *testing.T) {
 	want := map[string]bool{
 		"Stat": true, "Lstat": true, "StatFS": true, "MountInfo": true,
-		"ReadDir": true, "MakeRoot": true, "Own": true,
+		"ReadDir": true, "MakeRoot": true, "Own": true, "CanWrite": true,
 	}
 	typ := reflect.TypeOf((*PathHost)(nil)).Elem()
 	for i := 0; i < typ.NumMethod(); i++ {
