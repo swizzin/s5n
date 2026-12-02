@@ -3610,9 +3610,9 @@ EOF
   [ "$revision_after_wake2" = "$revision_before_wake" ] ||
     { echo "a wake that is not due moved the release to revision ${revision_after_wake2}"; fail=1; }
 
-  # box status is the screen the four facts are read from: a header naming the box and
-  # the release, then one summary line with the guard, the update, the next check and
-  # anything held.
+  # box status is the screen the four facts are read from: a header naming box's own
+  # version, the box and the release, then one summary line with the guard, the
+  # update, the next check and anything held.
   log "box status: the header and the summary, from the files box already wrote"
   status_out=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$units" 2>&1) || true
@@ -3620,8 +3620,8 @@ EOF
   status_first=$(printf '%s\n' "$status_out" | sed -n 1p)
   status_summary=$(printf '%s\n' "$status_out" | sed -n 2p)
   case "$status_first" in
-    "box · "*) ;;
-    *) echo "box status does not open with 'box · ': ${status_first}"; fail=1 ;;
+    "box ${CHART_VERSION} · "*) ;;
+    *) echo "box status does not open with box's version, want 'box ${CHART_VERSION} · ': ${status_first}"; fail=1 ;;
   esac
   case "$status_first" in
     *"· s5n ${CHART_VERSION}") ;;
@@ -3635,9 +3635,13 @@ EOF
     *"last update none"*) ;;
     *) echo "box status names a last update on a box that has never stepped: ${status_summary}"; fail=1 ;;
   esac
-  # Every app is a row, ready ones included: the fresh box's qBittorrent is up.
-  printf '%s\n' "$status_out" | grep -qE '^· qbittorrent +ready ' ||
-    { echo "the apps block does not list qbittorrent as ready:"; printf '%s\n' "$status_out" | grep -iE 'qbittorrent' | head -3; fail=1; }
+  case "$status_summary" in
+    *"guard on ("*) echo "box status still prints the guard's networks: ${status_summary}"; fail=1 ;;
+  esac
+  # Every app is a row, ready ones included: the fresh box's qBittorrent is up, on
+  # the image it runs in its own column.
+  printf '%s\n' "$status_out" | grep -qE '^· qbittorrent +[^ ]+ +ready ' ||
+    { echo "the apps block does not list qbittorrent on its image and ready:"; printf '%s\n' "$status_out" | grep -iE 'qbittorrent' | head -3; fail=1; }
   # No timer file where status looks is "timer not installed", before any clock time.
   status_none=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$WORK/no-units" 2>&1) || true

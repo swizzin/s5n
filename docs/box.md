@@ -2103,14 +2103,14 @@ back, and when an app stops being healthy.
 **What `status` shows (decided).** A header, a summary, and a block per thing it read,
 all from cheap reads -- no registry, no app API, no chart pull. Two header lines:
 
-1. `box`, the box's own name from the grant's `gateway.host`, and the installed
-   release: `box · tv.example.com · s5n 0.7.0`, or `s5n ? (cluster not reachable)`
-   when the cluster can't be read, or `s5n ? (no release is deployed)`. Everything
-   below still prints when the cluster isn't reachable;
+1. box's own version from `main.version`, the box's own name from the grant's
+   `gateway.host`, and the installed release: `box 0.7.0 · tv.example.com · s5n 0.7.0`,
+   or `s5n ? (cluster not reachable)` when the cluster can't be read, or `s5n ? (no
+   release is deployed)`. Everything below still prints when the cluster isn't
+   reachable;
 2. the summary, two spaces in and its segments three spaces apart: the problem count
    (`● ok`, `● 1 problem`, `● 3 problems`), then the guard, the last update, the next
-   check and what's held, in the wording the one line always used: `guard on
-   (10.244.0.0/16, 10.96.0.0/12)`, `guard off`, ``guard not set (run `sudo box
+   check and what's held: `guard on`, `guard off`, ``guard not set (run `sudo box
    bootstrap` to choose)``; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
    (health)`, `... ok, radarr rolled back`, or `last update none`; `timer off` (root's
    config), `timer not installed` (no unit on this host), `next check within 15m` (due
@@ -2119,13 +2119,18 @@ all from cheap reads -- no registry, no app API, no chart pull. Two header lines
 
 The blocks are lowercase headings and rows: a mark, a name, and its facts.
 
-- **apps** lists every instance, ready ones included: `qbittorrent ready 12d`, and an
-  age measured from when the pod's Ready condition became true. Restarts on a ready pod
-  are information, not a problem: `ready 12d, 2 restarts`. A pod that is not ready says
-  why on the row (`not ready: restarting (3×, last 4m ago)`, `not ready: no pod`,
-  `not ready: ImagePullBackOff`) and names `kubectl -n <namespace> logs
-  statefulset/<instance>`, the same command a health notice gives. A scaled-to-zero
-  instance is `scaled to zero`. A box with no apps prints the heading and `none`.
+- **apps** lists every instance, ready ones included, with the image it runs in its own
+  column: `qbittorrent 5.3.1-lt2.1 ready 12d`, an image that names only a digest as
+  `@sha256:abcd1234`, and an age measured from when the pod's Ready condition became
+  true. A pinned app says so at the end of its row, `pinned (follows 5.3-lt2.1)` for a
+  tag or `pinned` for a digest, and a held one says `held: rolled back from 6.3`
+  instead; the values and the holds status already reads are the only sources.
+  Restarts on a ready pod are information, not a problem: `ready 12d, 2 restarts`. A
+  pod that is not ready says why on the row (`not ready: restarting (3×, last 4m
+  ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `kubectl -n
+  <namespace> logs statefulset/<instance>`, the same command a health notice gives. A
+  scaled-to-zero instance is `scaled to zero`. A box with no apps prints the heading
+  and `none`.
 - **seedbox** holds the two rows that are not apps, wiring and storage:
   - **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
     3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
@@ -2134,10 +2139,6 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
     (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
     data path gives what is used because it is the one that fills; the config path gives
     what is free because it is the one that grows a database.
-- **pins** is one row per pinned app, from the values and the record beside the
-  snapshots, never a registry: `follows 5.3-lt2.1 (sha256:abcd1234…, checked Nov 27)`
-  or `frozen at sha256:abcd1234…`. The block is left out when nothing is pinned.
-
 **A problem is four things (proposed).** An instance that is not Ready (no pod counts),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.
 Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown

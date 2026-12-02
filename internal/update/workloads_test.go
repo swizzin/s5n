@@ -595,6 +595,36 @@ func TestInstancesReadsEveryInstanceReadyOrNot(t *testing.T) {
 	}
 }
 
+// TestInstancesReadsTheImageEachInstanceRuns: the tag a status row shows is the
+// image the pod reports, and an instance with no pod yet names what its
+// StatefulSet asks for.
+func TestInstancesReadsTheImageEachInstanceRuns(t *testing.T) {
+	sonarr := statefulSet("sonarr", "sonarr", 1, 1, 1, 1)
+	sonarr.Spec.Template.Spec.Containers = []corev1.Container{{Name: "sonarr", Image: "ghcr.io/example/sonarr:4.0.14"}}
+	pod := instancePod("sonarr", "sonarr", true, time.Now(), 0, time.Time{}, "")
+	pod.Spec.Containers = []corev1.Container{{Name: "sonarr", Image: "ghcr.io/example/sonarr:4.0.15"}}
+	pod.Status.ContainerStatuses[0].Image = "ghcr.io/example/sonarr:4.0.15"
+
+	// No pod: the StatefulSet's own image is the one that would run.
+	qbt := statefulSet("qbittorrent", "qbittorrent", 1, 1, 0, 1)
+	qbt.Spec.Template.Spec.Containers = []corev1.Container{
+		{Name: "qbittorrent", Image: "ghcr.io/example/qbittorrent:5.3.1-lt2.1@sha256:abcdef"},
+	}
+	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(sonarr, qbt, pod)).Instances(context.Background())
+	if err != nil {
+		t.Fatalf("Instances: %v", err)
+	}
+	want := map[string]snapshot.ImageRef{
+		"sonarr":      {Repository: "ghcr.io/example/sonarr", Tag: "4.0.15"},
+		"qbittorrent": {Repository: "ghcr.io/example/qbittorrent", Tag: "5.3.1-lt2.1", Digest: "sha256:abcdef"},
+	}
+	for _, inst := range got {
+		if inst.Image != want[inst.Name] {
+			t.Errorf("%s's image = %+v, want %+v", inst.Name, inst.Image, want[inst.Name])
+		}
+	}
+}
+
 func TestInstancesAcceptsAScaledToZeroInstance(t *testing.T) {
 	set := statefulSet("sonarr", "sonarr", 1, 1, 0, 0)
 	zero := int32(0)

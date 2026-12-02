@@ -42,7 +42,8 @@ changes anything.
 
 `box update` checks a pinned tag on every run and moves the app when the tag was rebuilt,
 with the same copy and rollback as any update. It says when the release has moved past a
-pinned version. `box status` prints each pin: `follows 5.3-lt2.1` or `frozen at sha256:…`.
+pinned version. `box status` marks a pinned app at the end of its row: `pinned (follows
+5.3-lt2.1)`, or `pinned` when a digest freezes it.
 
 ## box itself
 
@@ -57,16 +58,16 @@ no app API. It opens with two lines: what the box is on, and a summary -- the pr
 count, the guard, the last update, the next check, and anything held.
 
 ```
-box · tv.example.com · s5n 0.7.0
-  ● 1 problem   guard on (10.244.0.0/16, 10.96.0.0/12)   last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:12   held: radarr (rolled back from 6.3)
+box 0.7.0 · tv.example.com · s5n 0.7.0
+  ● 1 problem   guard on   last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:12   held: radarr (rolled back from 6.3)
 ```
 
-Then a block per thing it read. `apps` lists every instance, ready ones included, with
-how long its pod has been ready; a pod that is not ready says why and names the command
-that shows the logs, and a box with no apps says `none`. Under `seedbox`, `wiring` is the
-last run and what it changed, and `storage` is both host paths: what the data path is
-using and how much room the config path has. `pins` is one row per pinned app, with what
-it is on and when box last checked the tag.
+Then a block per thing it read. `apps` lists every instance, ready ones included, with the
+image it runs, how long its pod has been ready, and `pinned (follows 5.3-lt2.1)` or `held:
+rolled back from 6.3` at the end of its row; a pod that is not ready says why and names the
+command that shows the logs, and a box with no apps says `none`. Under `seedbox`, `wiring`
+is the last run and what it changed, and `storage` is both host paths: what the data path is
+using and how much room the config path has.
 
 A problem is an app that is not ready, a wiring run that failed, a storage path at 90%
 used or more, or an update that failed. `box status` exits 0 when you are fine, 1 when it

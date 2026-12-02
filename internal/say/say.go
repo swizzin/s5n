@@ -88,9 +88,11 @@ type Row struct {
 	Why   string
 	// Command is a command that belongs to this row, hanging under it.
 	Command string
-	// width is the block's name column, set by Block: one long name widens the
-	// block rather than pushing its own facts aside. Zero is a row on its own.
+	// width and state are the block's columns, set by Block: one long name or
+	// state widens the block rather than pushing its own facts aside. Zero is a
+	// row on its own.
 	width int
+	state int
 }
 
 // TextCol is where a row's text starts, and where a continuation line hangs.
@@ -99,9 +101,9 @@ func (r Row) TextCol() int {
 	if r.Name == "" {
 		return col
 	}
-	col += NameCol + 2
+	col += r.nameWidth() + 2
 	if r.State != "" {
-		col += StateCol + 2
+		col += r.stateWidth() + 2
 	}
 	return col
 }
@@ -453,15 +455,18 @@ func (p *Plain) Rows(rows []Row) {
 // name and never narrower than NameCol. Both renderers pass through here, so the
 // transcript and the screen agree.
 func Block(rows []Row) []Row {
-	width := NameCol
+	width, state := NameCol, StateCol
 	for _, row := range rows {
 		if n := columns(row.Name); n > width {
 			width = n
 		}
+		if n := columns(row.State); n > state {
+			state = n
+		}
 	}
 	out := make([]Row, len(rows))
 	for i, row := range rows {
-		row.width = width
+		row.width, row.state = width, state
 		out[i] = row
 	}
 	return out
@@ -721,6 +726,9 @@ func (r Row) nameWidth() int {
 }
 
 func (r Row) stateWidth() int {
+	if r.state > 0 {
+		return r.state
+	}
 	if w := columns(r.State); w > StateCol {
 		return w
 	}

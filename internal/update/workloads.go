@@ -247,6 +247,9 @@ func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error)
 type Instance struct {
 	App  string
 	Name string
+	// Image is what the app container runs, or the image its StatefulSet asks
+	// for while no pod is there: the tag a status row shows.
+	Image snapshot.ImageRef
 	// Ready is the pod ready, or nothing asked for (Scaled).
 	Ready bool
 	// Scaled says the StatefulSet asks for no replicas: nothing should run.
@@ -300,6 +303,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 		set := &sets[i]
 		inst := Instance{App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0}
 		pod := newest[set.Name]
+		inst.Image = parseImage(appImage(pod, set, inst.App))
 		if pod == nil {
 			inst.NoPod = true
 		} else {
@@ -465,6 +469,25 @@ func containerImage(set *appsv1.StatefulSet, app string) string {
 		}
 	}
 	return containers[0].Image
+}
+
+// appImage is the image the app container runs: the pod's report first, then the
+// pod's own spec, and the StatefulSet's asked-for image while no pod is there.
+func appImage(pod *corev1.Pod, set *appsv1.StatefulSet, app string) string {
+	if pod != nil {
+		name := appContainer(pod, app)
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == name && status.Image != "" {
+				return status.Image
+			}
+		}
+		for _, container := range pod.Spec.Containers {
+			if container.Name == name && container.Image != "" {
+				return container.Image
+			}
+		}
+	}
+	return containerImage(set, app)
 }
 
 // podDigest is the part after `@` in imageID; the repository and an older

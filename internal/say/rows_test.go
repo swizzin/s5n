@@ -245,6 +245,24 @@ func TestPlainRowsWidenTheWholeBlock(t *testing.T) {
 
 // Rows that differ only by name are one fact and its size: four names with one
 // decision are one line, not four.
+func TestPlainRowsWidenTheStateColumnForTheWholeBlock(t *testing.T) {
+	var buf bytes.Buffer
+	p := &Plain{W: &buf}
+	p.Rows([]Row{
+		{Mark: MarkNote, Name: "qbittorrent", State: "5.3.1-lt2.1", Facts: []string{"ready 3m14s"}},
+		{Mark: MarkFailed, Name: "radarr", State: "6.2.0", Facts: []string{"not ready"}, Command: "kubectl -n s5n logs statefulset/radarr"},
+	})
+	want := strings.Join([]string{
+		"· qbittorrent    5.3.1-lt2.1  ready 3m14s",
+		"✗ radarr         6.2.0        not ready",
+		"                              $ kubectl -n s5n logs statefulset/radarr",
+		"",
+	}, "\n")
+	if got := buf.String(); got != want {
+		t.Fatalf("rows:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestFoldIsOneRowForNamesThatShareTheirFacts(t *testing.T) {
 	rows := []Row{
 		{Mark: MarkNote, Name: "box.example.test", Facts: []string{"Let's Encrypt", "tls.issuer=letsencrypt"}},

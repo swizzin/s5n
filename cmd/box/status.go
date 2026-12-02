@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
-	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/release"
@@ -37,6 +35,8 @@ import (
 
 // statusFacts is everything the screen says, read before it is written.
 type statusFacts struct {
+	// BoxVersion is the box this screen is printed by, from main.version.
+	BoxVersion string
 	// Name is the release and Domain the box's own name; Namespace is where the
 	// release runs, for the command a not-ready app names.
 	Name      string
@@ -52,18 +52,15 @@ type statusFacts struct {
 	TimerInstalled bool
 	Interval       time.Duration
 	// HoldBox and Holds are what is kept where it is; Pins are the values'
-	// image pins, with the digest box recorded for each.
-	HoldBox    bool
-	Holds      []snapshot.Hold
-	Pins       map[string]valuePin
-	PinRecords []snapshot.Pin
+	// image pins.
+	HoldBox bool
+	Holds   []snapshot.Hold
+	Pins    map[string]valuePin
 	// Now is the clock ages are measured against.
 	Now time.Time
-	// Guard is root's answer about the host guard, and the networks the record
-	// names when it is on.
-	Guard         bool
-	GuardSet      bool
-	GuardNetworks []string
+	// Guard is root's answer about the host guard.
+	Guard    bool
+	GuardSet bool
 	// Apps is every instance the release runs, ready ones included; AppsReason
 	// is the block's one clause when it could not be read.
 	Apps       []update.Instance
@@ -94,10 +91,6 @@ func statusScreen(f statusFacts, out *say.Plain) {
 	}
 	out.Phase("seedbox")
 	out.Rows([]say.Row{statusWiringRow(f), statusStorageRow(f)})
-	if pins := statusPinRows(f); len(pins) > 0 {
-		out.Phase("pins")
-		out.Rows(pins)
-	}
 }
 
 // statusCode is the command's answer: 0 healthy, 1 a problem listed, 2 nothing
@@ -138,9 +131,13 @@ func statusProblemCount(f statusFacts) int {
 	return n
 }
 
-// statusHeader is line one: what the box is called and what it is on.
+// statusHeader is line one: box's own version, what the box is called, and what
+// it is on.
 func statusHeader(f statusFacts) string {
 	segments := []string{"box"}
+	if f.BoxVersion != "" {
+		segments[0] += " " + f.BoxVersion
+	}
 	if f.Domain != "" {
 		segments = append(segments, f.Domain)
 	}
@@ -218,18 +215,16 @@ func statusNextCheck(f statusFacts) string {
 	}
 }
 
-// statusGuard is the guard's line: on with the networks it keeps host processes
-// out of, off, or the question box has not asked yet.
+// statusGuard is the guard's line: on, off, or the question box has not asked
+// yet.
 func statusGuard(f statusFacts) string {
 	switch {
 	case !f.GuardSet:
 		return "guard not set (run `sudo box bootstrap` to choose)"
 	case !f.Guard:
 		return "guard off"
-	case len(f.GuardNetworks) == 0:
-		return "guard on"
 	default:
-		return "guard on (" + strings.Join(f.GuardNetworks, ", ") + ")"
+		return "guard on"
 	}
 }
 
@@ -251,12 +246,13 @@ func statusHeld(f statusFacts) string {
 	return "held: " + strings.Join(parts, ", ")
 }
 
-// statusAppRows lists every instance the release runs, ready ones included. A row
-// that is not ready names the command that shows why: there is no `box logs`.
+// statusAppRows lists every instance the release runs, ready ones included: the
+// image it is on, then its state, then what keeps it there. A row that is not
+// ready names the command that shows why: there is no `box logs`.
 func statusAppRows(f statusFacts) []say.Row {
 	rows := make([]say.Row, 0, len(f.Apps))
 	for _, app := range f.Apps {
-		row := say.Row{Mark: say.MarkNote, Name: app.Name}
+		row := say.Row{Mark: say.MarkNote, Name: app.Name, State: statusImageTag(app.Image)}
 		switch {
 		case app.Scaled:
 			row.Facts = []string{"scaled to zero"}
@@ -269,9 +265,54 @@ func statusAppRows(f statusFacts) []say.Row {
 			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now)}
 			row.Command = logsCommand(f.Namespace, app.Name)
 		}
+		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App)} {
+			if fact != "" {
+				row.Facts = append(row.Facts, fact)
+			}
+		}
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// statusImageTag is a row's image column: the tag the app runs, or the digest
+// when the image names only one, short enough for a column.
+func statusImageTag(image snapshot.ImageRef) string {
+	if image.Tag != "" {
+		return image.Tag
+	}
+	if image.Digest == "" {
+		return ""
+	}
+	hex := strings.TrimPrefix(image.Digest, "sha256:")
+	if len(hex) > 8 {
+		hex = hex[:8]
+	}
+	return "@sha256:" + hex
+}
+
+// statusPin is what a pinned app says at the end of its row: the tag it follows,
+// or just that it is pinned when a digest freezes it.
+func statusPin(f statusFacts, app string) string {
+	p, ok := f.Pins[app]
+	switch {
+	case !ok:
+		return ""
+	case p.Tag != "":
+		return "pinned (follows " + p.Tag + ")"
+	default:
+		return "pinned"
+	}
+}
+
+// statusHold is a held app's row ending, worded as the summary's held segment is.
+func statusHold(f statusFacts, app string) string {
+	for _, h := range f.Holds {
+		if h.App == app {
+			return "held: rolled back from " + h.Avoiding.Label()
+		}
+	}
+	return ""
 }
 
 // statusReadyFact is how long the pod has been ready, and how often its container
@@ -379,36 +420,6 @@ func statusStorageFull(f statusFacts) bool {
 		}
 	}
 	return false
-}
-
-// statusPinRows is one row per pinned app: what it is on, and when box last
-// checked the tag. It reads the values and pins.json, never a registry.
-func statusPinRows(f statusFacts) []say.Row {
-	apps := make([]string, 0, len(f.Pins))
-	for app := range f.Pins {
-		apps = append(apps, app)
-	}
-	sort.Strings(apps)
-	rows := make([]say.Row, 0, len(apps))
-	for _, app := range apps {
-		p := f.Pins[app]
-		row := say.Row{Mark: say.MarkNote, Name: app}
-		if p.Digest != "" {
-			row.Facts = []string{"frozen at " + shortDigest(p.Digest)}
-			rows = append(rows, row)
-			continue
-		}
-		record, ok := snapshot.PinFor(f.PinRecords, app)
-		if !ok || record.Tag != p.Tag {
-			row.Facts = []string{fmt.Sprintf("follows %s (no digest yet)", p.Tag)}
-			rows = append(rows, row)
-			continue
-		}
-		row.Facts = []string{fmt.Sprintf("follows %s (%s, checked %s)",
-			p.Tag, shortDigest(record.Digest), record.Resolved.Local().Format("Jan 2"))}
-		rows = append(rows, row)
-	}
-	return rows
 }
 
 // statusCount is "1 write" and "3 writes": the regular ending, which is every noun
@@ -542,7 +553,7 @@ func hostRoom(path string) (int64, int64, error) {
 
 // readStatus reads files and, under one deadline, the cluster.
 func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusSources) (statusFacts, error) {
-	facts := statusFacts{Name: release.ReleaseName, Now: time.Now()}
+	facts := statusFacts{BoxVersion: version, Name: release.ReleaseName, Now: time.Now()}
 
 	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
 	if err != nil {
@@ -559,15 +570,6 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	}
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
 	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
-	if conf.GuardSet && conf.Guard {
-		// On is the answer; the networks are what the boot unit loads. A record
-		// that does not read is the line without them: status never fails over it.
-		if raw, err := os.ReadFile(hostguard.Path(*o.record)); err == nil {
-			if spec, err := hostguard.Parse(hostguard.Path(*o.record), raw); err == nil {
-				facts.GuardNetworks = spec.Networks()
-			}
-		}
-	}
 	facts.Pins = valuePins(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {
 		facts.TimerInstalled = true
@@ -584,18 +586,13 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	}
 	facts.Storage = readStorage(volumes, src.StatFS)
 
-	// Holds and pin records live beside the config root; no grant holds nothing.
+	// Holds live beside the config root; no grant holds nothing.
 	if root, err := update.ConfigRoot(sb); err == nil {
 		holds, err := snapshot.LoadHolds(root)
 		if err != nil {
 			return facts, err
 		}
 		facts.Holds = holds
-		records, err := snapshot.LoadPins(root)
-		if err != nil {
-			return facts, err
-		}
-		facts.PinRecords = records
 	}
 
 	// A failed cluster read is an answer; the other blocks still print.
