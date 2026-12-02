@@ -104,8 +104,9 @@ Finished, it is one row with its duration. Every wait goes through the same mech
 ✓ 0.6.3 → 0.6.4  4m11s
 ```
 
-The plain transcript does not redraw anything: it prints the finish row, and the log
-gets each distinct sampled line once.
+The plain transcript does not redraw anything: it prints the step's one start line when
+the flow gives it one, then the finish row, and the log gets each distinct sampled line
+once.
 
 ## 7. Fits 80 columns (decided)
 
@@ -147,8 +148,8 @@ Context above, as facts. One line of question. The answer collapses to `subject 
 answer`. No annotations telling the reader where their answer goes.
 
 ```
-s5n · cluster
-what domain will this box answer on?
+box · s5n · cluster
+  what domain will this box answer on?
 
 → box.example.com
 ```
@@ -284,6 +285,12 @@ seedbox are one decision, so a fresh host is asked once: the platform's plan,
 what the seedbox will be (its paths, its host, the torrent port), and then the
 answer that installs both, in that order. The kubeconfig path, the four
 capability probes, the Helm releases and every Deployment wait are in the log.
+
+The live screen's header is one line, `box · s5n · platform`, in the accent colour and
+clipped to the terminal it is drawn on: no frame, so a narrow terminal reads the whole
+name. The transcript's heading is the lowercase noun the same section is called (rule 9).
+Every step that can take a moment says what it is doing while it runs, with how long it
+has taken, and ends as its row.
 
 ```
 cluster
