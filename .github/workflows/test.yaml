@@ -398,9 +398,10 @@ jobs:
   # three times, by the source node, the release node and this host),
   # migrate-keep 13.0 -> 30 (the same source install,
   # then the whole platform layer and an install onto the cluster it runs on, and
-  # two rows of cutover refusals before that), migrate-apps N.N -> 35 (eleven apps
+  # two rows of cutover refusals before that), migrate-apps 6.7 -> 30 (eleven apps
   # in the source and in the release: the two clusters, a seed through each app's
-  # own API, the plan, and a bootstrap between them), upgrade 4.1 -> 15 (the
+  # own API, the plan, and a bootstrap between them; the 6.7 is a warm-cache
+  # measurement and the runner pulls eleven images), upgrade 4.1 -> 15 (the
   # platform layer and one install, then the steps a published box's update takes:
   # the whole stack moving under it, after the charts are mirrored and the
   # published binary downloaded).
@@ -429,7 +430,7 @@ jobs:
           - scenario: migrate-keep
             timeout: 30
           - scenario: migrate-apps
-            timeout: 35
+            timeout: 30
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     steps:
