@@ -198,9 +198,10 @@ func (u *UI) run(field huh.Field, answered func()) error {
 	return err
 }
 
-// record is the line a finished form leaves: what was asked, then the answer as a
-// person would say it (an option's label, a secret hidden). huh clears its own drawing,
-// and without this the transcript keeps the title and drops the answer.
+// record is the line a finished form leaves: what was asked, then the answer (an
+// option's label, a secret hidden). The title wraps at words and the answer takes its
+// own line under it when it does not fit: a column narrower than a word draws a hidden
+// password one glyph per line.
 func (u *UI) record(label, value string) {
 	label = strings.TrimSpace(label)
 	value = strings.TrimSpace(value)
@@ -208,17 +209,40 @@ func (u *UI) record(label, value string) {
 		return
 	}
 	mark := u.chrome.paint("✓", accentStyle.Render("✓"))
-	title := u.chrome.paint(label, mutedStyle.Render(label))
-	head := "  " + mark + " " + title + "  "
-	cont := strings.Repeat(" ", lipgloss.Width(head))
-	for i, line := range wrapText(value, u.width-lipgloss.Width(head)) {
-		body := u.chrome.paint(line, inkStyle.Render(line))
-		if i == 0 {
-			fmt.Fprintf(u.out, "%s%s\n", head, body)
-			continue
-		}
-		fmt.Fprintf(u.out, "%s%s\n", cont, body)
+	plainGutter := indent + "✓ "
+	gutter := indent + mark + " "
+	titleWidth := u.width - lipgloss.Width(plainGutter)
+	if titleWidth < 8 {
+		titleWidth = 8
 	}
+	titles := wrapText(label, titleWidth)
+	// Beside the last title line when it fits there, else under the title: indented
+	// two columns past the story it answers, and never into a column of no width.
+	beside := lipgloss.Width(titles[len(titles)-1])+2+lipgloss.Width(value) <= titleWidth
+	answerCol := lipgloss.Width(plainGutter) + 2
+	if u.width-answerCol < 8 {
+		answerCol = lipgloss.Width(plainGutter)
+	}
+	var b strings.Builder
+	cont := strings.Repeat(" ", lipgloss.Width(plainGutter))
+	for i, line := range titles {
+		head := cont
+		if i == 0 {
+			head = gutter
+		}
+		b.WriteString(head + u.chrome.paint(line, mutedStyle.Render(line)))
+		if i == len(titles)-1 && beside {
+			b.WriteString("  " + u.chrome.paint(value, inkStyle.Render(value)))
+		}
+		b.WriteString("\n")
+	}
+	if !beside {
+		pad := strings.Repeat(" ", answerCol)
+		for _, line := range wrapText(value, max(8, u.width-answerCol)) {
+			b.WriteString(pad + u.chrome.paint(line, inkStyle.Render(line)) + "\n")
+		}
+	}
+	fmt.Fprint(u.out, b.String())
 }
 
 // hidden is what the scrollback says in place of a secret's value.

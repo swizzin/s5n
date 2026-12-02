@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -97,6 +98,44 @@ func TestAnsweredFieldsLeaveTheirAnswerInTheScrollback(t *testing.T) {
 	}
 	if text := stripANSI(out.String()); !strings.Contains(text, "✓ apps  qbittorrent, radarr") {
 		t.Fatalf("the multi-select's record is missing:\n%s", text)
+	}
+}
+
+// A record line keeps its title on a word boundary and its answer in words: at a
+// phone's width the answer must never land in the column the title leaves, one
+// glyph per line.
+func TestARecordLineWrapsAndNeverDrawsOneGlyphPerLine(t *testing.T) {
+	for _, width := range []int{80, 44, 30} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			var out bytes.Buffer
+			u := New(Options{Out: &out, Width: width})
+			u.recordSecret("Where should box post notices? A URL, or Enter to skip")
+			u.record("login name", "example")
+			text := stripANSI(out.String())
+
+			for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+				if w := lipgloss.Width(line); w > width {
+					t.Errorf("%d-column line in a %d-column terminal: %q", w, width, line)
+				}
+				// A line that holds one glyph of the answer is the bug: the
+				// answer was wrapped in a column of nothing.
+				switch strings.TrimSpace(line) {
+				case "•", "(", ")", "h", "i", "d", "e", "n", "….", "…":
+					t.Errorf("a line holds one glyph: %q\n%s", line, text)
+				}
+			}
+			if !strings.Contains(text, hidden) {
+				t.Errorf("the hidden answer is not on one line at %d columns:\n%s", width, text)
+			}
+			// The title still reads as its words, on one line or across a wrap.
+			joined := strings.Join(strings.Fields(text), " ")
+			if !strings.Contains(joined, "Where should box post notices?") {
+				t.Errorf("the title does not wrap at words:\n%s", text)
+			}
+			if !strings.Contains(text, "✓ login name  example") {
+				t.Errorf("a short record does not keep its one line:\n%s", text)
+			}
+		})
 	}
 }
 

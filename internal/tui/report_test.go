@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -91,6 +92,34 @@ func TestANamedStepSaysItIsRunningWhileItRuns(t *testing.T) {
 		if !strings.Contains(done, want) {
 			t.Fatalf("the step did not end as its row, missing %q:\n%s", want, done)
 		}
+	}
+}
+
+// Two steps in a row each leave their ✓ row: a step whose live line is replaced by
+// the next one is still a step that happened, and the screen says so before it
+// moves on.
+func TestTwoStepsInARowEachLeaveTheirRow(t *testing.T) {
+	for _, width := range []int{44, 80} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			var buf bytes.Buffer
+			r := NewReporter(ReporterOptions{Out: &buf, Width: width, NoColor: true, Yes: true})
+			h := r.Start(say.Op{Name: "Envoy Gateway", Label: "installing Envoy Gateway"})
+			h.Done("")
+			h = r.Start(say.Op{Name: "cert-manager", Label: "installing cert-manager"})
+			h.Done("")
+			r.Close()
+
+			lines := strip(buf.String())
+			envoy := indexPrefix(lines, "✓ Envoy Gateway")
+			certs := indexPrefix(lines, "✓ cert-manager")
+			live := indexPrefix(lines, "  ⠋ installing cert-manager")
+			if envoy < 0 || certs < 0 {
+				t.Fatalf("a step left no row:\n%s", buf.String())
+			}
+			if live >= 0 && envoy > live {
+				t.Fatalf("Envoy Gateway's row came after cert-manager's live line:\n%s", buf.String())
+			}
+		})
 	}
 }
 
