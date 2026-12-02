@@ -134,6 +134,26 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/rehearsal-values.yaml 
 fi
 echo "== rehearsal render: every app pod gated first, on the grant's address; no gate, no render"
 
+# The wiring Job is told it runs in a rehearsal by one key, and only there: every other
+# release's wiring.json is the same bytes without it.
+wiring_json() { # wiring_json <helm argument>...: the wiring.json a render carries
+  helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml "$@" \
+    -s templates/wiring.yaml | awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+}
+wiring_plain=$(wiring_json)
+wiring_locked=$(wiring_json --set rehearsal=true --set rehearsalGate=10.96.0.10:9153)
+grep -q '"rehearsal"' <<<"$wiring_plain" &&
+  { echo "a box that is not a rehearsal has a rehearsal key in its wiring.json"; exit 1; }
+WIRING_PLAIN="$wiring_plain" WIRING_LOCKED="$wiring_locked" python3 - <<'PY' || exit 1
+import json, os, sys
+plain, locked = (json.loads(os.environ[k]) for k in ("WIRING_PLAIN", "WIRING_LOCKED"))
+if locked.pop("rehearsal", None) is not True:
+    sys.exit("the rehearsal render's wiring.json does not say rehearsal: true")
+if locked != plain:
+    sys.exit("a rehearsal changes more of wiring.json than its one key")
+PY
+echo "== rehearsal render: wiring.json gains the rehearsal key and nothing else"
+
 for values in charts/s5n/ci/*-values.yaml; do
   out=$(mktemp)
   helm template t charts/s5n -n seedbox -f "$values" \
