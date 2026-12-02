@@ -2049,7 +2049,7 @@ EOF
   if grep -q "systemctl" "$WORK/bootstrap1.txt"; then
     echo "--unit-dir ran systemctl: $(grep -m1 "systemctl" "$WORK/bootstrap1.txt")"; fail=1
   fi
-  grep -qF "box checks for a newer release every 15 minutes: box-update.timer" "$WORK/bootstrap1.txt" ||
+  grep -qF "updates: checked every 1h · off: update.timer: off in " "$WORK/bootstrap1.txt" ||
     { echo "bootstrap did not say what it scheduled"; fail=1; }
 
   # MetalLB is a release, its pool the node's /32, the Gateway reports that address, and it answered.
@@ -9534,7 +9534,7 @@ migrate_box() {
     */box\ update\ --timer\ --record\ "${WORK}/cluster.yaml"\ --grant\ "${WORK}/grant.yaml"\ --values\ "${WORK}/values.yaml") : ;;
     *) echo "migrate apply's box-update.service runs '${exec_start}', want box update --timer for this run's record, grant and values"; fail=1 ;;
   esac
-  grep -qF "box checks for a newer release every 15 minutes: box-update.timer" "$WORK/apply-migrate.txt" ||
+  grep -qF "updates: checked every 1h · off: update.timer: off in " "$WORK/apply-migrate.txt" ||
     { echo "migrate apply did not say what it scheduled"; fail=1; }
   # The same unit bytes bootstrap writes, from the same code.
   for line in TimeoutStartSec=0 OnBootSec=10min OnUnitActiveSec=15min RandomizedDelaySec=10min WantedBy=timers.target; do
@@ -10254,7 +10254,7 @@ PY
   # This host had a box, so the run adopts into it and writes no units.
   [ "$(migrate_unit_state)" = "$units_before" ] ||
     { echo "a second apply of a finished plan rewrote the update timer"; fail=1; }
-  if grep -qF "box checks for a newer release" "$WORK/apply-migrate-again.txt"; then
+  if grep -qF "updates: checked every 1h · off:" "$WORK/apply-migrate-again.txt"; then
     echo "a second apply of a finished plan scheduled the timer again, on a host that already had a box"; fail=1
   fi
   # And the port did not move: the grant is where the decision lives, so a run
@@ -10619,7 +10619,7 @@ migrate_keep_box() {
   echo "  ExecStart: ${exec_start}"
   [ "$exec_start" = "${WORK}/box update --timer --record ${WORK}/cluster.yaml --grant ${WORK}/grant.yaml --values ${WORK}/values.yaml" ] ||
     { echo "the keep install's box-update.service runs '${exec_start}', want box update --timer for this run's record, grant and values"; fail=1; }
-  grep -qF "box checks for a newer release every 15 minutes: box-update.timer" "$WORK/keep-cutover.txt" ||
+  grep -qF "updates: checked every 1h · off: update.timer: off in " "$WORK/keep-cutover.txt" ||
     { echo "the keep install did not say what it scheduled"; fail=1; }
   for line in TimeoutStartSec=0 OnBootSec=10min OnUnitActiveSec=15min RandomizedDelaySec=10min WantedBy=timers.target; do
     grep -qxF "$line" "$KEEP_UNITS"/box-update.* 2>/dev/null ||
@@ -10802,7 +10802,7 @@ PY
   # A second apply adopts into a box that already exists, so it writes no units.
   [ "$(keep_unit_state)" = "$keep_units_before" ] ||
     { echo "a second apply of a finished plan rewrote the update timer"; fail=1; }
-  if grep -qF "box checks for a newer release" "$WORK/keep-apply-again.txt"; then
+  if grep -qF "updates: checked every 1h · off:" "$WORK/keep-apply-again.txt"; then
     echo "a second apply of a finished plan scheduled the timer again, on a host that already had a box"; fail=1
   fi
   # Every run above pointed $TMPDIR here, and none left anything of it behind.

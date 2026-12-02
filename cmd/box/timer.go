@@ -143,12 +143,18 @@ func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string,
 		out.Detail("box's update timer is not running: " + err.Error())
 		return []say.Row{timerFollowUp("box's update timer is not running: " + err.Error())}
 	}
+	conf, _, err := hostconf.Load(hostconf.Path(record))
+	if err != nil {
+		// The caller parsed this file before it wrote anything; a file it can no
+		// longer read is the defaults' wake, not a reason to leave the timer unsaid.
+		conf = hostconf.Defaults()
+	}
+	every := say.Duration(conf.Interval)
 	if changed {
-		out.Muted(fmt.Sprintf("box checks for a newer release every %d minutes: %s, and update.timer in %s turns that off",
-			hostconf.WakeInterval, hostconf.TimerFile, hostconf.Path(record)))
+		out.Muted(fmt.Sprintf("updates: checked every %s · off: update.timer: off in %s", every, hostconf.Path(record)))
 		return nil
 	}
-	out.Muted(fmt.Sprintf("%s is already installed and up to date", hostconf.TimerFile))
+	out.Muted(fmt.Sprintf("updates: already scheduled · checked every %s", every))
 	return nil
 }
 

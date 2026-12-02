@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -304,15 +305,34 @@ func TestScheduleUpdatesWritesTheFilesTheRunUsed(t *testing.T) {
 			t.Errorf("the service's ExecStart does not carry %q:\n%s", want, service)
 		}
 	}
-	if !strings.Contains(buf.String(), "box checks for a newer release every 15 minutes: box-update.timer") {
-		t.Fatalf("bootstrap did not say what it installed: %q", buf.String())
+	// The line is the check interval root's file holds, not the timer's wake: a wake
+	// that is not due checks nothing.
+	want := "updates: checked every 1h · off: update.timer: off in /work/box.yaml"
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("bootstrap did not say %q: %q", want, buf.String())
 	}
 
 	// A second bootstrap changes nothing and says so.
 	buf.Reset()
 	scheduleUpdates(context.Background(), dir, "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", out)
-	if !strings.Contains(buf.String(), "already installed and up to date") {
-		t.Fatalf("a second bootstrap said %q", buf.String())
+	if got, want := buf.String(), "updates: already scheduled · checked every 1h\n"; got != want {
+		t.Fatalf("a second bootstrap said %q, want %q", got, want)
+	}
+}
+
+// The line is the interval root's file holds: a box set to check every 30m says
+// 30m, because a timer wake is not a check.
+func TestTheUpdateLineReadsTheIntervalRootSet(t *testing.T) {
+	units := t.TempDir()
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	if err := os.WriteFile(hostconf.Path(record), []byte("update:\n  timer: on\n  interval: 30m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	scheduleUpdates(context.Background(), units, record, "grant", "values", &say.Plain{W: &buf})
+	want := "updates: checked every 30m · off: update.timer: off in " + hostconf.Path(record)
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("bootstrap said %q, want %q", buf.String(), want)
 	}
 }
 
