@@ -1009,7 +1009,7 @@ func withSnapshotDirs(err error, dirs SnapshotDirs) error {
 func snapshotNotes(dirs SnapshotDirs) []string {
 	notes := make([]string, 0, len(dirs))
 	for _, app := range sortedKeys(dirs) {
-		notes = append(notes, fmt.Sprintf("the snapshot of %s is in %s; `box rollback %s` puts it back", app, dirs[app], app))
+		notes = append(notes, fmt.Sprintf("the snapshot of %s is in %s; box rollback %s puts it back", app, dirs[app], app))
 	}
 	return notes
 }

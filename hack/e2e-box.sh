@@ -6029,7 +6029,7 @@ PY
     echo "box apply --chart-version ${release_d} succeeded: only box update may move the release"; fail=1; return 0
   fi
   cat "$WORK/apply-release-d.txt"
-  grep -qF "apply keeps the installed release (${release_c}); \`box update\` moves it to ${release_d}" "$WORK/apply-release-d.txt" ||
+  grep -qF "apply keeps the installed release (${release_c}): box update moves it to ${release_d}" "$WORK/apply-release-d.txt" ||
     { echo "box did not refuse with the release it keeps and the command that moves it"; fail=1; }
   revision_after=$(helm_revision "$NS") || true
   [ "$revision_after" = "$revision_before" ] ||
@@ -6097,7 +6097,7 @@ PY
   fi
   grep -qF "sonarr: stopped and snapshotted before it moves from ${sonarr_tag} to ${APPLIED_TAG}" "$WORK/apply-pin.txt" ||
     { echo "apply's plan did not say it copies sonarr before the move:"; grep -i "sonarr" "$WORK/apply-pin.txt" | head -5; fail=1; }
-  grep -qF "\`box rollback sonarr\` puts it back" "$WORK/apply-pin.txt" ||
+  grep -qF "box rollback sonarr puts it back" "$WORK/apply-pin.txt" ||
     { echo "apply did not end by saying where the copy is and how to put it back:"; grep -i "snapshot" "$WORK/apply-pin.txt" | head -5; fail=1; }
   # The same box, a plain apply: the grant names no port, and the release keeps its own.
   grep -qF "torrent port: ${old_port} (already this box's; kept)" "$WORK/apply-pin.txt" ||

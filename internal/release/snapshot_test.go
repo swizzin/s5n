@@ -130,7 +130,7 @@ func TestApplyCopiesAMovingAppBeforeTheReleaseMoves(t *testing.T) {
 	for _, want := range []string{
 		"snapshots:\n  sonarr: stopped and snapshotted before it moves from 4.9.0 to 5.0.0\n",
 		// After the release, the run says where the copy is.
-		"the snapshot of sonarr is in " + snaps.dirs["sonarr"] + "; `box rollback sonarr` puts it back\n",
+		"the snapshot of sonarr is in " + snaps.dirs["sonarr"] + "; box rollback sonarr puts it back\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output does not contain %q:\n%s", want, out)
@@ -300,7 +300,7 @@ func TestAFailedUpgradeSaysWhereTheSnapshotIs(t *testing.T) {
 	if err == nil {
 		t.Fatal("apply succeeded although Helm refused the upgrade")
 	}
-	want := "the snapshot of sonarr is in " + snaps.dirs["sonarr"] + "; `box rollback sonarr` puts it back"
+	want := "the snapshot of sonarr is in " + snaps.dirs["sonarr"] + "; box rollback sonarr puts it back"
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("error does not say where the copy is:\n%v", err)
 	}
@@ -321,7 +321,7 @@ func TestAFailedWiringSaysWhereTheSnapshotIs(t *testing.T) {
 	if err == nil {
 		t.Fatal("apply succeeded although the wiring failed")
 	}
-	want := "the snapshot of sonarr is in " + snaps.dirs["sonarr"] + "; `box rollback sonarr` puts it back"
+	want := "the snapshot of sonarr is in " + snaps.dirs["sonarr"] + "; box rollback sonarr puts it back"
 	if !strings.Contains(err.Error(), "wiring failed: sonarr: not ready") || !strings.Contains(err.Error(), want) {
 		t.Fatalf("error does not say the wiring failed and where the copy is:\n%v", err)
 	}
