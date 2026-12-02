@@ -326,15 +326,15 @@ if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migr
   # real host box is root and the tree belongs to the seedbox user. Both must be able
   # to write here, and nothing depends on the mode.
   chmod 0777 "$WORK/hostfs" "$DATA_PATH" "$CONFIG_PATH"
-  # The whole work directory is mounted, since the node's root is the one user that can read
-  # a tree owned by the seedbox's user.
+  # The whole work directory is mounted (the node's root is the one user that can read the
+  # seedbox user's tree), with no propagation: a shared mount leaves every pod volume the
+  # node's kubelet mounts mounted on this host after the cluster is deleted.
   awk -v mount="$WORK" '
     { print }
     /^  - role: control-plane$/ {
       print "    extraMounts:"
       print "      - hostPath: " mount
       print "        containerPath: " mount
-      print "        propagation: Bidirectional"
     }
   ' hack/kind.yaml >"$KIND_CONFIG"
   grep -qF "containerPath: ${WORK}" "$KIND_CONFIG" || {
