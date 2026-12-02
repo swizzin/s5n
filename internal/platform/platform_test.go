@@ -604,6 +604,42 @@ func TestApplyRefusesWithoutAccess(t *testing.T) {
 	}
 }
 
+// Every platform step that showed a live line leaves its ✓ row before the next one
+// starts: a run where Envoy Gateway flashed by and collapsed into the MetalLB line
+// read as though the install never happened.
+func TestEachPlatformStepLeavesItsRowBeforeTheNextStarts(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	out := f.log.String()
+	for _, row := range []string{"✓ Envoy Gateway", "✓ cert-manager", "✓ MetalLB", "✓ admission policies"} {
+		if !strings.Contains(out, row) {
+			t.Errorf("no %q row:\n%s", row, out)
+		}
+	}
+	// Each component's row is on screen before the next component says what it is
+	// doing, so the live line it replaces is never the only thing that happened.
+	for _, pair := range [][2]string{
+		{"✓ Envoy Gateway ", "installing cert-manager"},
+		{"✓ cert-manager ", "installing MetalLB"},
+		{"✓ MetalLB ", "applying GatewayClass eg and Gateway"},
+	} {
+		row, next := strings.Index(out, pair[0]), strings.Index(out, pair[1])
+		if row < 0 || next < 0 {
+			t.Fatalf("%q or %q is missing:\n%s", pair[0], pair[1], out)
+		}
+		if row > next {
+			t.Errorf("%q comes after %q:\n%s", pair[0], pair[1], out)
+		}
+	}
+	// The Gateway's address is still a fact on its own row, at the end.
+	if !strings.Contains(out, "✓ Envoy Gateway  192.0.2.10 · ") {
+		t.Errorf("the Gateway's row does not carry the address it answers on:\n%s", out)
+	}
+}
+
 // The whole install in order, readiness after each component: the managed shape.
 func TestApplyInstallsInOrder(t *testing.T) {
 	f := newFixture()

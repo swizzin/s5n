@@ -373,12 +373,12 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 	// answered is what the plan's question found; every step with Unless runs or not
 	// depending on it.
 	answered := ""
-	runs := newComponentRuns(r, plan)
-	for i, s := range plan.Steps {
+	runs := newComponentRuns(r)
+	for _, s := range plan.Steps {
 		if s.Unless != "" && answered != "" {
 			continue
 		}
-		run := runs.begin(i, s)
+		run := runs.begin(s)
 		switch s.Kind {
 		case StepRelease:
 			if s.Foreign {
@@ -481,136 +481,128 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 			// The address is the one fact worth keeping: what the person types.
 			runs.fact(address)
 		}
-		runs.end(i)
+		runs.end()
 	}
 	runs.finish()
 	return res, nil
 }
 
-// componentRun is one component's row: started at its first step and finished at its
-// last, so cert-manager's install, waits and issuers read as one line (rule 4); the
-// steps are the log's (rule 5).
+// componentRun is one component's row: started at its first step and finished as
+// soon as another component's step needs the one live line, so an install that
+// flashed by leaves its row before the next one starts.
 type componentRun struct {
+	// key is the component's plan group; "" is a step that is its own row.
+	key    string
 	handle say.Handle
-	// last is the index of the component's last step.
-	last int
+	// own is a step in no component: it ends when the step does.
+	own bool
 	// facts are what the row says besides the duration.
 	facts []string
 }
 
 // componentRuns keeps one row per component for the length of one apply.
 type componentRuns struct {
-	r     say.Reporter
-	last  map[string]int
-	runs  map[string]*componentRun
-	order []string
-	// current is the component the step being applied belongs to, if any.
+	r say.Reporter
+	// current is the row the step being applied belongs to.
 	current *componentRun
-	// currentKey is that component's key, "" for a step of its own.
-	currentKey string
 }
 
-// newComponentRuns reads the plan once to find each component's last step.
-func newComponentRuns(r say.Reporter, plan Plan) *componentRuns {
-	c := &componentRuns{
-		r:    r,
-		last: make(map[string]int, len(planComponents)),
-		runs: make(map[string]*componentRun, len(planComponents)),
-	}
-	for i, s := range plan.Steps {
-		if key := planGroupOf(s); key != "" {
-			c.last[key] = i
-		}
-	}
-	return c
+// newComponentRuns is one apply's rows: there is one live line, so a component's
+// row is drawn when another component's step takes it.
+func newComponentRuns(r say.Reporter) *componentRuns {
+	return &componentRuns{r: r}
 }
 
-// begin starts this step's component row, or returns the one running; a step in no
-// component is its own row.
-func (c *componentRuns) begin(i int, s Step) *componentRun {
+// begin starts this step's component row, or returns the one already running; a
+// step in no component is its own row. A different component's row is finished
+// first: only one line animates, and a row that is no longer animating is done.
+func (c *componentRuns) begin(s Step) *componentRun {
 	key := planGroupOf(s)
-	c.currentKey = key
+	if c.current != nil && c.current.key != key {
+		c.done(c.current)
+	}
 	if key == "" {
-		c.current = &componentRun{last: i, handle: c.r.Start(componentOp("", s))}
+		c.current = &componentRun{own: true, handle: c.r.Start(componentOp("", s))}
 		return c.current
 	}
-	if run, ok := c.runs[key]; ok {
-		c.current = run
+	if run := c.current; run != nil && run.key == key {
 		return run
 	}
-	run := &componentRun{last: c.last[key], handle: c.r.Start(componentOp(key, s))}
-	c.runs[key] = run
-	c.order = append(c.order, key)
+	run := &componentRun{key: key, handle: c.r.Start(componentOp(key, s))}
 	c.current = run
 	return run
 }
 
 // componentOp is a component's step: the name its row will carry, and the live line
-// that says what this run does to it. The transcript gets the same line once: a Helm
-// install and its rollout wait are the longest step of a run.
+// that says what this run does to it. A component's own releases and the Gateway's
+// address carry its name; the writes after them are named by the plan, so a run
+// does not print one name three times.
 func componentOp(key string, s Step) say.Op {
+	what := planText(s)
 	if key == "" {
-		line := planText(s)
-		return say.Op{Name: line, Label: line, Plain: line}
+		return say.Op{Name: what, Label: what, Plain: what}
 	}
 	name := componentName(key)
-	what := "installing " + name
-	switch {
-	case AtPin(s.InstalledVersion, s.Release.Version):
-		what = "verifying " + name
-	case s.InstalledVersion != "":
-		what = "upgrading " + name
+	switch s.Kind {
+	case StepRelease:
+		row := "installing " + name
+		switch {
+		case AtPin(s.InstalledVersion, s.Release.Version):
+			row = "verifying " + name
+		case s.InstalledVersion != "":
+			row = "upgrading " + name
+		}
+		return say.Op{Name: name, Label: row, Plain: row}
+	case StepGatewayAddress, StepReachable:
+		return say.Op{Name: name, Label: what}
 	}
-	return say.Op{Name: name, Label: what, Plain: what}
+	return say.Op{Name: what, Label: what}
 }
 
-// end finishes the row of the step that just ran, when it was the component's
-// last step.
-func (c *componentRuns) end(i int) {
-	if c.current == nil || i != c.current.last {
+// end finishes a step that is its own row; a component's row ends when another
+// component's step begins, or at the end of the run.
+func (c *componentRuns) end() {
+	if c.current == nil || !c.current.own {
 		return
 	}
-	c.current.done()
+	c.done(c.current)
 }
 
-// fact adds one fact to the running component's row, or the Gateway's when it has
-// one: the address is what the Gateway answers on.
+// fact adds one fact to the running component's row: the Gateway's address is what
+// the row for its address step says.
 func (c *componentRuns) fact(text string) {
-	if text == "" {
+	if text == "" || c.current == nil {
 		return
 	}
-	target := c.current
-	if run, ok := c.runs[groupGateway]; ok {
-		target = run
-	}
-	if target == nil {
-		return
-	}
-	target.facts = append(target.facts, text)
+	c.current.facts = append(c.current.facts, text)
 }
 
 // finish closes a row whose last step never ran, so a stopped run leaves no
 // half-drawn component.
 func (c *componentRuns) finish() {
-	for _, key := range c.order {
-		c.runs[key].done()
+	if c.current != nil {
+		c.done(c.current)
 	}
 }
 
-func (c *componentRun) done() {
-	if c.handle == nil {
+func (c *componentRuns) done(run *componentRun) {
+	if run == nil || run.handle == nil {
 		return
 	}
-	c.handle.Done(strings.Join(c.facts, " · "))
-	c.handle = nil
+	run.handle.Done(strings.Join(run.facts, " · "))
+	run.handle = nil
+	if c.current == run {
+		c.current = nil
+	}
 }
 
-func (c *componentRun) fail(err error) {
-	if c.handle == nil {
+// fail ends a component's row as a ✗; the command renders the error once.
+func (run *componentRun) fail(err error) {
+	if run == nil || run.handle == nil {
 		return
 	}
-	c.handle.Failed(err)
-	c.handle = nil
+	run.handle.Failed(err)
+	run.handle = nil
 }
 
 // componentName is the name a component's row carries: the one the plan used.
