@@ -26,7 +26,7 @@ func applyRelease(ctx context.Context, opts release.Options, installed func(cont
 		return opts, nil
 	}
 	if want != state.ChartVersion {
-		return opts, fmt.Errorf("apply keeps the installed release (%s); `box update` moves it to %s",
+		return opts, fmt.Errorf("apply keeps the installed release (%s): box update moves it to %s",
 			state.ChartVersion, want)
 	}
 	// Helm's own spelling, not the operator's.

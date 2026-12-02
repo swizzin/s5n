@@ -158,7 +158,7 @@ func TestStatusSummary(t *testing.T) {
 		{
 			name: "the guard has not been asked about yet",
 			edit: func(f *statusFacts) { f.Apps = f.Apps[:1]; f.GuardSet = false },
-			want: "  ● ok   guard not set (run `sudo box bootstrap` to choose)   " +
+			want: "  ● ok   guard not set (box bootstrap sets it)   " +
 				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   next check ~04:14",
 		},
 		{
@@ -762,7 +762,7 @@ func TestStatusGuardIsOnOffOrTheQuestion(t *testing.T) {
 		want string
 	}{
 		{"not set", func(f *statusFacts) { f.GuardSet, f.Guard = false, false },
-			"guard not set (run `sudo box bootstrap` to choose)"},
+			"guard not set (box bootstrap sets it)"},
 		{"off", func(f *statusFacts) { f.GuardSet, f.Guard = true, false }, "guard off"},
 		{"on", func(f *statusFacts) { f.GuardSet, f.Guard = true, true }, "guard on"},
 	} {

@@ -290,7 +290,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	d.step(1, "what domain will this box answer on?")
 	domain, err := d.askText(textQuestion{
 		key: "gateway.host", flag: "--domain",
-		prompt: "domain", help: "the name this box is reached at, e.g. box.example.com",
+		prompt: "domain", help: "e.g. box.example.com",
 		value: opts.Domain, prefill: prefill(base, grantNow, "gateway.host"),
 		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.Domain) != "", validate: validDomain,
 	})
@@ -322,7 +322,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	d.step(2, "where should your data and settings live?")
 	dataPath, err := d.askRoot(textQuestion{
 		key: "storage.data.path", flag: "--data-path",
-		prompt: "data path", help: "where this user's downloads and media live",
+		prompt: "data path", help: "downloads and media",
 		value: opts.DataPath, prefill: prefill(base, grantNow, "storage.data.path"),
 		unattended: opts.Unattended, decided: opts.Adopting, validate: validHostPath,
 	}, fixed)
@@ -331,7 +331,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	configPath, err := d.askRoot(textQuestion{
 		key: "storage.config.path", flag: "--config-path",
-		prompt: "config path", help: "where this user's apps keep their settings",
+		prompt: "config path", help: "the apps' settings",
 		value: opts.ConfigPath, prefill: prefill(base, grantNow, "storage.config.path"),
 		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: validHostPath,
 	}, fixed)
@@ -372,7 +372,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if len(apps) == 0 && !opts.Adopting {
 		// Said once, not asked again: an empty box is a state; a migration says
 		// nothing.
-		d.report().Muted("nothing runs yet: this box has no apps. `box configure` adds one, `box migrate` brings an existing install")
+		d.report().Muted("nothing runs yet: this box has no apps. box configure adds one, box migrate brings an existing install")
 	}
 	// The app list decides whether there is a fifth step: correct the counter.
 	d.steps = 4
@@ -547,7 +547,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				// Only an app that is on now waits for it; a warning about an
 				// app nobody switched on is noise.
 				if len(d.Catalog.OIDCApps(apps)) > 0 {
-					d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run `box configure` again once `box bootstrap` has installed the Gateway")
+					d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway")
 				}
 			} else {
 				grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
@@ -568,7 +568,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				return res, err
 			}
 			if len(cidrs) == 0 {
-				d.report().Warn("Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run `box configure` again once one has its pod CIDR")
+				d.report().Warn("Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR")
 			} else {
 				list := make([]any, len(cidrs))
 				for i, c := range cidrs {
@@ -617,7 +617,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if d.Apply == nil {
-		return res, errors.New("no apply: configure edits the two files and hands over to `box apply`")
+		return res, errors.New("no apply: configure edits the two files and hands over to box apply")
 	}
 	req := ApplyOptions{
 		GrantPath:     opts.GrantPath,
@@ -900,12 +900,12 @@ func (d *Decision) usableIDs(opts Options, dataPath string, uid, gid id) (int, i
 	d.step(2, "who owns the files in "+dataPath+"?")
 	var err error
 	if puid <= 0 {
-		if puid, err = d.askID("global.puid", "file owner uid", "the uid of the account that owns the data path's files"); err != nil {
+		if puid, err = d.askID("global.puid", "file owner uid", "the account that owns the data path's files"); err != nil {
 			return 0, 0, err
 		}
 	}
 	if pgid <= 0 {
-		if pgid, err = d.askID("global.pgid", "file owner gid", "the gid of that account's group"); err != nil {
+		if pgid, err = d.askID("global.pgid", "file owner gid", "that account's group"); err != nil {
 			return 0, 0, err
 		}
 	}

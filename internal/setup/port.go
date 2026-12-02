@@ -152,7 +152,7 @@ func (d *Decision) torrentPort(ctx context.Context, namespace string, apps []str
 		return port, nil
 	}
 	if d.NodePorts == nil {
-		return nil, fmt.Errorf("%s is not set and box cannot read this cluster's Services to pick a free port: run `box configure` on the host `box bootstrap` set up, or as root", torrentPortKey)
+		return nil, fmt.Errorf("%s is not set and box cannot read this cluster's Services to pick a free port: run box configure on the host box bootstrap set up, or as root", torrentPortKey)
 	}
 	held, err := d.NodePorts(ctx)
 	if err != nil {

@@ -697,8 +697,8 @@ which is before k0s, because at boot the API is not up yet. `box.yaml`'s `guard.
 `on` or `off`; absent, bootstrap decides by who installed the cluster. A host box sets up
 itself is not asked: the install is the acknowledgement, the plan carries the step as
 `+ host guard: restricts pod network access from the host`, box turns it on and writes the
-answer, and the run ends with a row saying it is on and one line saying how to turn it off
-(``set guard.host to off in box.yaml and run `sudo box bootstrap` ``). On a cluster box did
+answer, and the run ends with a row saying it is on and one row saying how to turn it off,
+`set guard.host to off in box.yaml, then`, with `sudo box bootstrap` under it as a command. On a cluster box did
 not install, bootstrap shows the step with its networks and uids and asks once, default yes,
 before the platform's own question (`--yes` answers yes), and the answer is written either
 way. On a fresh host that one question installs the platform and the seedbox together, so
@@ -708,7 +708,7 @@ gets the step's own warning instead of a question. An update also answers for a 
 never did:
 on a box whose record says box installed the cluster, `box update` writes the same rule
 and boot unit, proves it, and writes `guard.host: on` with a comment naming the release
-and how to turn it off, ending with one row saying it is on and one line saying how to
+and how to turn it off, ending with one row saying it is on and one row saying how to
 turn it off; any failure there is one warning and one notice, never a failed update.
 `box update --check` says the same row without turning anything on, from the file and the
 record alone. A file that answers already, `on` or `off`, is never changed, and an update
@@ -2113,8 +2113,8 @@ all from cheap reads -- no registry, no app API, no chart pull. Two header lines
    reachable;
 2. the summary, two spaces in and its segments three spaces apart: the problem count
    (`● ok`, `● 1 problem`, `● 3 problems`), then the guard, the last update, the next
-   check and what's held: `guard on`, `guard off`, ``guard not set (run `sudo box
-   bootstrap` to choose)``; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
+   check and what's held: `guard on`, `guard off`, `guard not set (box bootstrap sets
+   it)`; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
    (health)`, `... ok, radarr rolled back`, or `last update none`; `timer off` (root's
    config), `timer not installed` (no unit on this host), `next check within 15m` (due
    or overdue), or `next check ~04:12`; and `held: box, release 0.7.1 (failed), radarr

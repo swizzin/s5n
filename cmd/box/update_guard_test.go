@@ -187,7 +187,7 @@ func TestAnUpdateSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 	if !strings.Contains(out, "✓ host guard") || !strings.Contains(out, "on · host processes cannot reach the pod network") {
 		t.Errorf("the update does not say the guard was turned on:\n%s", out)
 	}
-	if !strings.Contains(out, "set guard.host to off in box.yaml and run `sudo box bootstrap`") {
+	if !strings.Contains(out, "set guard.host to off in box.yaml, then") || !strings.Contains(out, "$ sudo box bootstrap") {
 		t.Errorf("the update does not say how to turn it off:\n%s", out)
 	}
 	lines := 0

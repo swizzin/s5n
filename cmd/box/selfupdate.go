@@ -80,7 +80,7 @@ func (b *boxUpdate) run(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if geteuid() != 0 {
-		b.reportNewer(ctx, "root's next `box update` installs it")
+		b.reportNewer(ctx, "root's next update installs it")
 		return true, nil
 	}
 	return b.updateAsRoot(ctx)
@@ -155,7 +155,7 @@ func (b *boxUpdate) updateAsRoot(ctx context.Context) (bool, error) {
 		// carrying on would move the seedbox under the box that was just
 		// replaced -- the one thing the order exists to prevent. The run stops
 		// with nothing moved; the next one starts on the new box.
-		return false, fmt.Errorf("box %s is installed at %s, but starting it failed (%v): nothing was moved, so run `box update` again", result.To, result.Path, err)
+		return false, fmt.Errorf("box %s is installed at %s, but starting it failed (%v): nothing was moved, so run the update again", result.To, result.Path, err)
 	}
 	return false, nil
 }

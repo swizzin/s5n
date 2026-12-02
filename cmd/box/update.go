@@ -306,7 +306,7 @@ func (g guardOnUpdate) run(ctx context.Context) {
 	// anyone answering, so it has to say how to undo it.
 	say.Or(g.out, nil).Rows([]say.Row{
 		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "host processes cannot reach the pod network"}},
-		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in box.yaml and run `sudo box bootstrap`"}},
+		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
 	})
 	if g.Post != nil {
 		g.Post(notice.Guard(g.Options, true, ""))

@@ -243,8 +243,8 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 	return finish.run(ctx, inst, iflg, out)
 }
 
-// scheduler is bootstrap's scheduleUpdates, a field so a test sees its inputs.
-type scheduler func(ctx context.Context, unitDir, record, grant, values string, out say.Reporter) []say.Row
+// scheduler is bootstrap's timer half, a field so a test sees its inputs.
+type scheduler func(ctx context.Context, unitDir, record, grant, values string, out say.Reporter) (rows, follow []say.Row)
 
 // installFinish is init's flow and then the timer. A failed install schedules
 // nothing, and the timer follows init so the units name files that exist.
@@ -262,7 +262,11 @@ func (f installFinish) run(ctx context.Context, inst *installFlags, iflg *initFl
 		return err
 	}
 	// The run's final block, as bootstrap ends.
-	out.ToFinish(append(iflg.followUps, f.schedule(ctx, inst.unitDir, *inst.record, *iflg.grantPath, *iflg.valuesPath, out)...))
+	block, finish := f.schedule(ctx, inst.unitDir, *inst.record, *iflg.grantPath, *iflg.valuesPath, out)
+	if len(block) > 0 {
+		out.Rows(block)
+	}
+	out.ToFinish(append(iflg.followUps, finish...))
 	return nil
 }
 

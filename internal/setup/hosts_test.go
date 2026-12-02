@@ -165,7 +165,7 @@ func TestTLSHostsStopsWhenThisIdentityCannotWriteTheListener(t *testing.T) {
 	if err == nil {
 		t.Fatal("the step wrote a listener this identity may not write")
 	}
-	want := "gamma.box.example.com has no listener yet, and only root can write one: run `box configure` as root for this seedbox, then apply again"
+	want := "gamma.box.example.com has no listener yet, and only root can write one: run box configure as root for this seedbox, then apply again"
 	if err.Error() != want {
 		t.Fatalf("error = %q\nwant    %q", err, want)
 	}

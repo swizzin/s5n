@@ -517,12 +517,25 @@ func runBootstrap(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	// The last block: the guard this run left on and the one edit that turns it
-	// off, then the timer, whose misses and any missing record end the run.
-	if rows, ok := guardSummary(hostconf.Path(*recordPath)); ok {
-		out.Rows(rows)
+	// The last block: the guard this run left on and the timer it scheduled, as one
+	// table so their columns line up, then what a person still has to do.
+	block, finish := finalRows(ctx, defaultTimerHost(unitDir), *recordPath, *initFlags.grantPath, *initFlags.valuesPath, initFlags.followUps, out)
+	if len(block) > 0 {
+		out.Rows(block)
 	}
-	out.ToFinish(append(initFlags.followUps, scheduleUpdates(ctx, unitDir, *recordPath, *initFlags.grantPath, *initFlags.valuesPath, out)...))
+	out.ToFinish(finish)
+}
+
+// finalRows is the run's last screen: the host guard and the update timer as one
+// block (one name column), and the things a person still has to do, each with the
+// command that clears it.
+func finalRows(ctx context.Context, host timerHost, record, grant, values string, followUps []say.Row, out say.Reporter) (block, finish []say.Row) {
+	if rows, ok := guardSummary(hostconf.Path(record)); ok {
+		block = append(block, rows...)
+	}
+	timer, missed := host.schedule(ctx, record, grant, values, out)
+	block = append(block, timer...)
+	return block, append(followUps, missed...)
 }
 
 // applyPlatform applies the platform layer. holdPlan means the caller showed the
@@ -642,7 +655,7 @@ func (c classChooser) ChooseGatewayClass(classes []bootstrap.GatewayClass) (stri
 	}
 	return c.prompt.Select(setup.Select{
 		Key:     "platform.gateway.className",
-		Prompt:  "Which GatewayClass should serve this box?",
+		Prompt:  "which GatewayClass?",
 		Options: options,
 	})
 }
@@ -1115,7 +1128,8 @@ func showJellyfinPassword(out say.Reporter, res release.Result) {
 }
 
 // noDNSFollowUp names the hosts without records and the command that moves them
-// to Let's Encrypt; the why is the run log's (rule 2).
+// to Let's Encrypt; the why is the run log's (rule 2). bootstrap is root's, so the
+// command it leaves a person carries the sudo that runs it.
 func noDNSFollowUp(hosts []setup.Host) (say.Row, bool) {
 	var names []string
 	for _, h := range hosts {
@@ -1130,7 +1144,7 @@ func noDNSFollowUp(hosts []setup.Host) (say.Row, bool) {
 		Mark:    say.MarkNeeds,
 		Name:    "certificates",
 		Facts:   []string{"add a DNS record for " + strings.Join(names, ", ")},
-		Command: "box " + configureCmd,
+		Command: "sudo box " + configureCmd,
 	}, true
 }
 

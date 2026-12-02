@@ -220,7 +220,7 @@ func statusNextCheck(f statusFacts) string {
 func statusGuard(f statusFacts) string {
 	switch {
 	case !f.GuardSet:
-		return "guard not set (run `sudo box bootstrap` to choose)"
+		return "guard not set (box bootstrap sets it)"
 	case !f.Guard:
 		return "guard off"
 	default:

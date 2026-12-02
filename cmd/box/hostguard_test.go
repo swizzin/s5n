@@ -142,8 +142,11 @@ func TestTheRunSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 	if rows[0].Facts[0] != "on" {
 		t.Errorf("the guard's state is %q, want on first", rows[0].Facts[0])
 	}
-	if facts := strings.Join(rows[1].Facts, " "); facts != "set guard.host to off in box.yaml and run `sudo box bootstrap`" {
+	if facts := strings.Join(rows[1].Facts, " · "); facts != "set guard.host to off in box.yaml, then" {
 		t.Errorf("the way off = %q, want the update's own words", facts)
+	}
+	if rows[1].Command != "sudo box bootstrap" {
+		t.Errorf("the way off's command = %q, want the one bootstrap runs", rows[1].Command)
 	}
 
 	for name, body := range map[string]string{

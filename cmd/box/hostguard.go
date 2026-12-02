@@ -242,13 +242,13 @@ func installGuardFor(ctx context.Context, host guardHost, on bool, record string
 	units, why := host.unitFiles()
 	if units == nil {
 		out.Detail(why)
-		out.Warn(guardUnitLine(record))
+		out.Rows([]say.Row{guardUnitRow(record)})
 		return
 	}
 	if !on {
 		if _, err := units.RemoveGuard(ctx); err != nil {
 			out.Detail("the host guard's boot unit is still there: " + err.Error())
-			out.Warn(guardUnitLine(record))
+			out.Rows([]say.Row{guardUnitRow(record)})
 			return
 		}
 		out.Muted("the host guard is off: " + hostconf.GuardFile + " is removed and box took the table away")
@@ -268,13 +268,13 @@ func installGuardFor(ctx context.Context, host guardHost, on bool, record string
 	changed, err := units.InstallGuard(hostconf.GuardUnit(path, record))
 	if err != nil {
 		out.Detail("the host guard's boot unit is not installed: " + err.Error())
-		out.Warn(guardUnitLine(record))
+		out.Rows([]say.Row{guardUnitRow(record)})
 		return
 	}
 	if changed {
 		if err := units.EnableGuard(ctx); err != nil {
 			out.Detail("the host guard's boot unit is written but not enabled: " + err.Error())
-			out.Warn(guardUnitLine(record))
+			out.Rows([]say.Row{guardUnitRow(record)})
 			return
 		}
 		out.Muted("the host guard loads at boot, before the cluster: " + hostconf.GuardFile)
@@ -283,18 +283,26 @@ func installGuardFor(ctx context.Context, host guardHost, on bool, record string
 	out.Muted(hostconf.GuardFile + " is already installed and up to date")
 }
 
-// guardUnitLine is the one line a host with no working unit gets: the fact, and
-// the command that does the same at boot.
-func guardUnitLine(record string) string {
-	return "the host guard will not survive a reboot: add `box host-guard load --record " + record + "` to this host's boot scripts"
+// guardUnitRow is the one row a host with no working unit gets: the fact, and the
+// command that does the same at boot, drawn as a command.
+func guardUnitRow(record string) say.Row {
+	return say.Row{
+		Mark:    say.MarkNeeds,
+		Facts:   []string{"the host guard will not survive a reboot"},
+		Command: "box host-guard load --record " + record,
+	}
 }
 
 // guardRowName is the guard's name in every row box prints about it.
 const guardRowName = "host guard"
 
+// sudoBootstrap is the command that answers the guard's question again: root's,
+// because the guard writes the host's packet filter.
+const sudoBootstrap = "sudo box bootstrap"
+
 // guardSummary is what a run that ends with the guard on says about it: the fact,
-// and the one line that turns it off, in the words root's file and an update's
-// turn-on already use.
+// and the one edit that turns it off, in the words root's file and an update's
+// turn-on already use. The command is a command, not a backticked phrase.
 func guardSummary(confPath string) ([]say.Row, bool) {
 	conf, _, err := hostconf.Load(confPath)
 	if err != nil || !conf.GuardSet || !conf.Guard {
@@ -302,7 +310,7 @@ func guardSummary(confPath string) ([]say.Row, bool) {
 	}
 	return []say.Row{
 		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "restricts pod network access from the host"}},
-		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in box.yaml and run `sudo box bootstrap`"}},
+		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
 	}, true
 }
 
@@ -352,7 +360,7 @@ func loadGuard(ctx context.Context, record string) error {
 	path := hostguard.Path(record)
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("host guard: read %s: %w (run `sudo box bootstrap` to write it)", path, err)
+		return fmt.Errorf("host guard: read %s: %w (box bootstrap writes it)", path, err)
 	}
 	if len(raw) == 0 {
 		return fmt.Errorf("host guard: %s is empty", path)

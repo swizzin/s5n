@@ -1366,7 +1366,7 @@ func TestAGatewayWithNoProxyAddressSaysWhatToRun(t *testing.T) {
 	if _, err := h.run(opts); err != nil {
 		t.Fatalf("init: %v\n%s", err, h.out)
 	}
-	want := "! no address for box's own name yet, so the OIDC apps cannot reach the login: run `box configure` again once `box bootstrap` has installed the Gateway"
+	want := "! no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway"
 	if !strings.Contains(h.out.String(), want) {
 		t.Fatalf("the screen does not carry the warning %q:\n%s", want, h.out)
 	}

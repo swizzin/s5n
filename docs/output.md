@@ -305,12 +305,23 @@ install the platform and alice's seedbox? [Y/n] y
 ✓ Envoy Gateway  38s
 ✓ cert-manager   52s
 ✓ MetalLB        21s
+✓ the s5n Gateway  1s
+✓ ClusterIssuers: Let's Encrypt, plus self-signed  2s
 ✓ Envoy Gateway  172.18.0.4 · 38s
 ✓ admission policies  2s
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
 ✓ wiring         38 checks
 ✓ box            installed at /usr/local/bin/box
+✓ host guard     on · restricts pod network access from the host
+· turn it off    set guard.host to off in box.yaml, then
+                 $ sudo box bootstrap
+✓ updates        on · checked every 1h
+· turn them off  set update.timer to off in box.yaml
 ```
+
+A platform step that ran leaves its row before the next one starts: a component's
+install is named as the plan names it, and the writes that follow it are named by
+their own plan line, so one name is not printed three times.
 
 A box that already has a platform is not that decision: it asks about each half
 of what it will change, and a half with nothing to do asks nothing. `--yes`, or
@@ -540,12 +551,19 @@ mark, each row says what is left, and the command that clears it hangs under
 the row it belongs to.
 
 ```
+✓ host guard     on · restricts pod network access from the host
+· turn it off    set guard.host to off in box.yaml, then
+                 $ sudo box bootstrap
+✓ updates        on · checked every 1h
+· turn them off  set update.timer to off in box.yaml
 ! to finish
   certificates  add a DNS record for box.example.test, plex.box.example.test
-                $ box configure
-  updates       run this from cron every 15 minutes
-                $ box update --timer
+                $ sudo box configure
 ```
+
+The guard and the timer are one block: the same name column, each fact under the
+facts column, and a command on its own `$` line. A timer this host cannot install is
+the `!` block's row instead, with the cron command under it.
 
 The live path report is the same table the transcript prints, with the two
 facts that carry meaning coloured: whether the path is there, and the line that

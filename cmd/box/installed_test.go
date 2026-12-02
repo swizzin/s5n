@@ -123,7 +123,7 @@ func TestApplyRefusesAChartVersionThatWouldMoveTheRelease(t *testing.T) {
 	if err == nil {
 		t.Fatal("a --chart-version that moves the release was accepted")
 	}
-	if got, want := err.Error(), "apply keeps the installed release (0.5.0); `box update` moves it to 0.6.0"; got != want {
+	if got, want := err.Error(), "apply keeps the installed release (0.5.0): box update moves it to 0.6.0"; got != want {
 		t.Fatalf("refusal = %q, want %q", got, want)
 	}
 	// The log is everything a run reached: the release read, and not the chart

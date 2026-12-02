@@ -257,12 +257,13 @@ func (h timerHost) unitFiles() (hostconf.Units, string) {
 }
 
 // schedule is the run: the units, the binary they run, and the rows a missed
-// timer leaves.
-func (h timerHost) schedule(ctx context.Context, record, grant, values string, out say.Reporter) []say.Row {
+// timer leaves. The timer's state is a row like the guard's; the follow-ups are
+// what a person still has to do, and never a sentence in the block.
+func (h timerHost) schedule(ctx context.Context, record, grant, values string, out say.Reporter) (rows, follow []say.Row) {
 	units, why := h.unitFiles()
 	if units == nil {
 		out.Detail(why)
-		return []say.Row{timerFollowUp(why)}
+		return nil, []say.Row{timerFollowUp(why)}
 	}
 	box := h.box
 	if box == nil {
@@ -272,12 +273,12 @@ func (h timerHost) schedule(ctx context.Context, record, grant, values string, o
 	path, ok := box.binary(out)
 	if !ok {
 		out.Detail(box.why)
-		return []say.Row{timerNotScheduled(box.why)}
+		return nil, []say.Row{timerNotScheduled(box.why)}
 	}
-	changed, err := hostconf.Install(ctx, units, path, record, grant, values)
+	_, err := hostconf.Install(ctx, units, path, record, grant, values)
 	if err != nil {
 		out.Detail("box's update timer is not running: " + err.Error())
-		return []say.Row{timerFollowUp("box's update timer is not running: " + err.Error())}
+		return nil, []say.Row{timerFollowUp("box's update timer is not running: " + err.Error())}
 	}
 	conf, _, err := hostconf.Load(hostconf.Path(record))
 	if err != nil {
@@ -285,13 +286,20 @@ func (h timerHost) schedule(ctx context.Context, record, grant, values string, o
 		// longer read is the defaults' wake, not a reason to leave the timer unsaid.
 		conf = hostconf.Defaults()
 	}
-	every := say.Duration(conf.Interval)
-	if changed {
-		out.Muted(fmt.Sprintf("updates: checked every %s · off: update.timer: off in %s", every, hostconf.Path(record)))
-		return nil
+	return timerRows(conf), nil
+}
+
+// timerRows is the timer's state in the guard's shape: on and its interval, and the
+// one edit that turns it off -- or, when root's file says off, the row that says so.
+// The units are written either way: the wake is what reads the file.
+func timerRows(conf hostconf.Config) []say.Row {
+	if !conf.Timer {
+		return []say.Row{{Mark: say.MarkNote, Name: "updates", Facts: []string{"off · update.timer is off in " + hostconf.FileName}}}
 	}
-	out.Muted(fmt.Sprintf("updates: already scheduled · checked every %s", every))
-	return nil
+	return []say.Row{
+		{Mark: say.MarkDone, Name: "updates", Facts: []string{"on", "checked every " + say.Duration(conf.Interval)}},
+		{Mark: say.MarkNote, Name: "turn them off", Facts: []string{"set update.timer to off in " + hostconf.FileName}},
+	}
 }
 
 // scheduleUpdates writes the timer's units for the files this run installed, and
@@ -299,13 +307,17 @@ func (h timerHost) schedule(ctx context.Context, record, grant, values string, o
 // seedbox is installed and serving, and the row names the cron command that
 // does the same job. The rows are the caller's to print with whatever else the
 // run left a person.
-func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string, out say.Reporter) []say.Row {
-	host := timerHost{
+func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string, out say.Reporter) (rows, follow []say.Row) {
+	return defaultTimerHost(unitDir).schedule(ctx, record, grant, values, out)
+}
+
+// defaultTimerHost is this run's systemd, or the reason there is none.
+func defaultTimerHost(unitDir string) timerHost {
+	return timerHost{
 		unitDir: unitDir,
 		root:    os.Geteuid() == 0,
 		systemd: systemdRunning(),
 	}
-	return host.schedule(ctx, record, grant, values, out)
 }
 
 // timerNotScheduled is the row for a box whose timer would run a file this host

@@ -154,7 +154,7 @@ func (t *TLSHosts) Ensure(ctx context.Context, hosts []string) error {
 // noAccess is the stop a user's run gets: the listener and Certificate are root's,
 // so naming the command that can write them is the whole fix.
 func (t *TLSHosts) noAccess(hosts []string) error {
-	return fmt.Errorf("%s has no listener yet, and only root can write one: run `box configure` as root for this seedbox, then apply again", strings.Join(hosts, ", "))
+	return fmt.Errorf("%s has no listener yet, and only root can write one: run box configure as root for this seedbox, then apply again", strings.Join(hosts, ", "))
 }
 
 // NoDNSWarning is the one sentence a run whose names have no DNS record gets: every
