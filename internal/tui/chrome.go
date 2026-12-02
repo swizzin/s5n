@@ -31,8 +31,8 @@ type chrome struct {
 	last string
 }
 
-// head is the masthead to print, or false when this step's is already on screen.
-func (c *chrome) head() (string, bool) {
+// pending is the header to print for this step, or false when it is already on screen.
+func (c *chrome) pending() (string, bool) {
 	key := fmt.Sprintf("%d/%d\x00%s\x00%s", c.step, c.total, c.phase, c.question)
 	if key == c.last {
 		return "", false

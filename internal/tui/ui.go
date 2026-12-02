@@ -152,7 +152,7 @@ func (u *UI) Step(n, total int, question string) {
 // drawn under the masthead. A step asked in several fields shows its masthead
 // once. The empty line that separates it from what came before is space.outset's.
 func (u *UI) begin() {
-	head, ok := u.chrome.head()
+	head, ok := u.chrome.pending()
 	if !ok {
 		return
 	}
