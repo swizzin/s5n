@@ -125,6 +125,8 @@ concise, declarative and factual.
   `--unit-dir`, `--host-guard-plan-only`, …) is taken out of the arguments by `takeDevFlag`
   or a sibling before the FlagSet parses, because `flag.PrintDefaults` lists every registered
   flag.
+- A question's hint is one clause saying what an empty answer does (`empty: box makes one`).
+  A command in box's output is a `$` row, never a backticked phrase inside a sentence.
 - s5n is the platform and box is the command: "onto s5n", "a box", "`box configure`".
 - A PR that adds, removes or changes a command or flag also updates, in the same PR, its
   help page and golden, the site page linked from the `Docs:` line, and `docs/box.md`.
@@ -215,6 +217,16 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   everywhere but `internal/{safefs,atomicfile,linktree}`, tests and `hack/`; a write that really
   is a path carries `//nolint:forbidigo // <whose tree it is>`. The match is by package, so an
   import alias does not hide one.
+- **Root runs only a file root alone controls.** A unit runs `/usr/local/bin/box`, which
+  bootstrap installs by copying `/proc/self/exe`; box re-runs itself as `/proc/self/exe`. A run
+  that started from anywhere else writes no unit unless `safefs.RootFile` accepts that file.
+  The forbidigo lint does not catch an exec by path or an `ExecStart=`: review greps for them.
+- **Root reads a tree another user owns through a handle on it** (migrate's discover reads
+  each source app's config this way). A link at the directory itself is followed only when
+  root alone could have made it (`safefs.RootLink`); a link inside that leads out is a report
+  row, never a read.
+- **A login password is at least 12 characters and not on `internal/setup/commonpw`'s list**
+  (`ValidatePassword`, the one check). A stored login is a hash and is never re-checked.
 - **What box runs is verified.** A box release is signed over `s5n box release box-v<version>`
   and the bytes of `sha256sums.txt`; a chart over its manifest digest (`chart.sig`). The
   signer refuses a key whose public half is not the committed `signing.pub`.
@@ -324,9 +336,16 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   --timer` decides from update.json and `update.interval`, and health is read once after the
   update whatever it returned.
 - `box status` reads disk, Helm's deployed release, the release's pods (`update.Workloads`,
-  the one pod lister), `<release>-wiring`'s `status.json` and statfs on the grant's paths, all
-  under one request timeout. It exits 0 healthy, 1 when it lists a problem, 2 when nothing
-  could be read; its strings are pinned in `cmd/box/status_test.go`.
+  the one pod lister: each app row shows the image the pod reports, and a pin or hold is a word
+  on that row), `<release>-wiring`'s `status.json` and statfs on the grant's paths, all under
+  one request timeout. It exits 0 healthy, 1 when it lists a problem, 2 when nothing could be
+  read; its strings are pinned in `cmd/box/status_test.go`.
+- On a host box installs itself, the host guard is on without a question (the plan says so and
+  the install's confirm is the acknowledgement); a cluster box did not install is still asked.
+- An installed box keeps its two host paths: configure shows them and refuses a different
+  `--data-path`/`--config-path` before writing (`Decision.Installed`). Moving one is manual,
+  in docs/box.md "Storage"; its first step deletes the wiring Job, whose finished pod still
+  holds the data claim.
 - `box apply`'s plan folds every change under an app that is off in both the new and the
   deployed values into one row; the header still counts every change, and `Result.Changes`
   keeps them all.
@@ -339,7 +358,7 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   never uses it; box draws the masthead and step header itself, and Esc is added to
   `huh.KeyMap.Quit`. `os.File.ReadDir(n)` with n > 0 reports the end as `io.EOF`.
 
-### qBittorrent and the Arrs
+### The apps
 
 - Never retry a rejected qBittorrent login: five failures ban the address for an hour, and the
   ban answers 403 on everything, which looks like a routing fault. A readiness probe accepts
@@ -348,6 +367,13 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   `__AUTH__ENABLED` (it forces Forms). Their `PUT`/`POST` on clients and applications run the
   UI's validation; an e2e's hand edit passes `?forceSave=true`. Prowlarr does not default a
   new indexer's `enable` to true, and a disabled indexer is silently absent from searches.
+- The wiring Job never removes or renames a Jellyfin library: one already over a path is
+  adopted as it is (Jellyfin keeps what it knows about the media with the library), and a type
+  that disagrees is a note. New libraries are named for people (`TV`, `Movies`, `4K TV`).
+- Bazarr encrypts `plex.apikey` in place, so owned.json keeps the token's fingerprint, not the
+  value. A copied credential prints as `(set)` or `(changed)` in the receipt, never its value.
+- SABnzbd with no news server is a `pending` row naming `/sabnzbd/config/server/`; box never
+  writes a server.
 
 ### Migrate
 
@@ -364,11 +390,21 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   (`source.machineID`) and only while the recorded path walks to the recorded fingerprint;
   anything else carries the state alone, with one row naming the path. A survey records no
   tree, and a rehearsal carries each media server's state alone.
+- A Jellyfin library is three things: rows in `data/jellyfin.db`, and
+  `root/default/<name>/options.xml` plus its `.mblink`, which is what the server actually
+  serves. A migration rewrites all three. A Jellyfin-mode Seerr keeps that server's address in
+  `settings.json`'s `jellyfin` block.
+- `migrate apply`'s pass before an install counts a trimmed config instead of copying it, so
+  that app's check waits for the run after the install.
 - `box migrate apply` refuses a downgrade before a host with a box is touched, and only when
   there is something to move (`apply.Applied`). A fresh host's one question defaults to yes;
   every question that changes a box already serving defaults to no.
 
 ### Tests, the e2e and CI
+
+- `hack/e2e-box.sh migrate-apps` moves the apps `migrate` does not (Lidarr, Prowlarr, Bazarr,
+  SABnzbd, Jellyfin, FileBrowser, Seerr, Maintainerr), each seeded and read back through its
+  own API. A new app with a migrate rewriter joins one of the migrate scenarios.
 
 - Never edit a `hack/*.sh` while its e2e runs: bash reads a script as it goes. Check with
   `ps -eo args | grep -E '^bash (\./)?hack/e2e'`, never `ps aux | grep '[h]ack/e2e'`, which

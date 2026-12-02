@@ -321,9 +321,10 @@ from the settings its snapshot carried), and names `seerr.<domain>` — never a
 **Jellyfin keeps its own accounts, and box makes the one a person has to know
 (decided).** Its players authenticate against the server with its own tokens, so it
 is served at `jellyfin.<domain>` and that host bypasses the login, like Plex's. Its
-users, its API keys and its libraries are rows in `data/jellyfin.db`, and its first-run
-wizard is an API, so nothing can be sealed into a file before it starts. The chart
-closes that wizard inside the pod: an init container runs the app's own image
+users and its API keys are rows in `data/jellyfin.db`, its libraries are rows there plus
+`root/default/<name>/` (the options the server serves and a `.mblink` naming the folder),
+and its first-run wizard is an API, so nothing can be sealed into a file before it starts.
+The chart closes that wizard inside the pod: an init container runs the app's own image
 against the same `/config`, bound to localhost only, waits for the server it
 started, names the person's account (the box login's name) with the generated
 password, completes the wizard, stops that server with `SIGTERM` and waits for it so
@@ -1521,9 +1522,10 @@ data. Everything it will change is written down before it changes anything.
   the settings, `users/` and `ScheduledTasks/`), `data/jellyfin.db` with its `-wal` and
   `-shm`, `data/playlists`, `data/collections`, `data/ScheduledTasks`, `plugins/`,
   `root/default` (its library definitions) and any file nobody has classified — a minimal
-  carry that loses user data is worse than a large one. The library, its users, playstate
-  and the API keys are rows in `jellyfin.db`, and `config/system.xml` is the settings that
-  say the server is set up: a snapshot missing either is refused, naming the path. A full
+  carry that loses user data is worse than a large one. Its users, playstate and API keys
+  are rows in `jellyfin.db`, a library is rows there plus its `root/default/<name>/`
+  options, and `config/system.xml` is the settings that say the server is set up: a
+  snapshot missing either is refused, naming the path. A full
   carry adds `metadata/`, `data/trickplay`, the extracted subtitles and attachments and
   `data/keyframes`, and still leaves out the caches, logs and database backups.
   The room is checked before anything is written, in both places a full carry is written
