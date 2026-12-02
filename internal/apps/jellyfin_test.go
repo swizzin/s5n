@@ -523,7 +523,7 @@ func TestJellyfinLibraryAdoptsByPath(t *testing.T) {
 	j.SetToken(token)
 
 	f.libs = []Library{{Name: "Films", Locations: []string{"/data/media/movies/"}, CollectionType: "movies"}}
-	result, err := j.EnsureLibrary(ctx, "radarr", "Movies", "movies", "/data/media/movies")
+	result, err := j.EnsureLibrary(ctx, "Movies", "movies", "/data/media/movies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestJellyfinLibraryAdoptsByPath(t *testing.T) {
 		t.Fatalf("existing library over the same path: %v", result.Change)
 	}
 	// The same name over no path is not the library this release made: the path wins.
-	result, err = j.EnsureLibrary(ctx, "radarr", "Movies", "movies", "/data/media/movies-4k")
+	result, err = j.EnsureLibrary(ctx, "Movies", "movies", "/data/media/movies-4k")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,9 +546,10 @@ func TestJellyfinLibraryAdoptsByPath(t *testing.T) {
 	}
 }
 
-// A library the Job made under the instance name is renamed to what a person reads,
-// and a typed one is left alone.
-func TestJellyfinLibraryGetsTheDisplayName(t *testing.T) {
+// A library that already holds the path is adopted under whatever name it has: a
+// library is never removed or renamed, since Jellyfin keeps what it knows about the
+// media in it with the library.
+func TestJellyfinLibraryIsNeverRemovedOrRenamed(t *testing.T) {
 	ctx := context.Background()
 	f, j := newJellyfinFake(t)
 	if err := wizardUser(ctx, j); err != nil {
@@ -560,21 +561,20 @@ func TestJellyfinLibraryGetsTheDisplayName(t *testing.T) {
 	token, _ := j.AuthenticateByName(ctx, "alice", "person-pw")
 	j.SetToken(token)
 
-	// A box from before the display names: its own name over the right directory.
 	f.libs = []Library{{Name: "sonarr-4k", ItemID: "id-sonarr-4k", CollectionType: "tvshows",
 		Locations: []string{"/data/media/tv-4k"}}}
-	result, err := j.EnsureLibrary(ctx, "sonarr-4k", "4K TV", "tvshows", "/data/media/tv-4k")
+	result, err := j.EnsureLibrary(ctx, "4K TV", "tvshows", "/data/media/tv-4k")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Change != Created {
-		t.Fatalf("rename of box's own library = %v, want created", result.Change)
+	if result.Change != Unchanged {
+		t.Fatalf("a library already over the path = %v, want unchanged", result.Change)
 	}
-	if f.libraryDeletes != 1 || f.libraryAdds != 1 {
-		t.Fatalf("deletes %d adds %d, want one of each", f.libraryDeletes, f.libraryAdds)
+	if f.libraryDeletes != 0 || f.libraryAdds != 0 {
+		t.Fatalf("deletes %d adds %d, want none", f.libraryDeletes, f.libraryAdds)
 	}
-	if len(f.libs) != 1 || f.libs[0].Name != "4K TV" || !strings.EqualFold(f.libs[0].CollectionType, "tvshows") {
-		t.Fatalf("libraries = %+v, want one 4K TV library of type tvshows", f.libs)
+	if len(f.libs) != 1 || f.libs[0].Name != "sonarr-4k" {
+		t.Fatalf("libraries = %+v, want the existing one, as it was", f.libs)
 	}
 }
 
@@ -594,7 +594,7 @@ func TestALibraryThatReportsNoTypeIsRecreatedOnce(t *testing.T) {
 	j.SetToken(token)
 	f.dropCollectionType = 1
 
-	result, err := j.EnsureLibrary(ctx, "sonarr", "TV", "tvshows", "/data/media/tv")
+	result, err := j.EnsureLibrary(ctx, "TV", "tvshows", "/data/media/tv")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -624,7 +624,7 @@ func TestAPersonsUntypedLibraryIsLeftAlone(t *testing.T) {
 	j.SetToken(token)
 	f.libs = []Library{{Name: "My Shows", ItemID: "id-mine", Locations: []string{"/data/media/tv"}}}
 
-	result, err := j.EnsureLibrary(ctx, "sonarr", "TV", "tvshows", "/data/media/tv")
+	result, err := j.EnsureLibrary(ctx, "TV", "tvshows", "/data/media/tv")
 	if err != nil {
 		t.Fatal(err)
 	}

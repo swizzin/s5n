@@ -281,15 +281,11 @@ func (j *Jellyfin) Libraries(ctx context.Context) ([]Library, error) {
 	return out, nil
 }
 
-// EnsureLibrary gives one path a virtual folder with the collection type its Arr
-// writes, and adopts an existing library that already holds that path.
-//
-// Adoption is by location, never by name: on a migrated server the name is the
-// person's. A library still carrying the instance key as its name is one this Job
-// made (a box from before the display names), so it is safe to give it its display
-// name and, if it lost its type, its collection type. Anything else with the path is
-// left as it is, and the note says what disagrees.
-func (j *Jellyfin) EnsureLibrary(ctx context.Context, instance, name, collectionType, path string) (EnsureResult, error) {
+// EnsureLibrary gives one path a virtual folder named for a person with the
+// collection type its Arr writes, and adopts a library that already holds that path
+// as it is: a library is never removed or renamed, because Jellyfin keeps what it
+// knows about the media in it with the library. A type that disagrees is a note.
+func (j *Jellyfin) EnsureLibrary(ctx context.Context, name, collectionType, path string) (EnsureResult, error) {
 	existing, err := j.Libraries(ctx)
 	if err != nil {
 		return EnsureResult{}, err
@@ -298,23 +294,8 @@ func (j *Jellyfin) EnsureLibrary(ctx context.Context, instance, name, collection
 		if !holdsPath(l, path) {
 			continue
 		}
-		if strings.EqualFold(l.Name, instance) && !strings.EqualFold(l.Name, name) {
-			// Box's own name: recreate it under the name a person reads.
-			if err := j.removeLibrary(ctx, l.Name); err != nil {
-				return EnsureResult{}, err
-			}
-			return j.createLibrary(ctx, name, collectionType, path)
-		}
 		if strings.EqualFold(l.CollectionType, collectionType) {
 			return EnsureResult{Change: Unchanged}, nil
-		}
-		if strings.EqualFold(l.Name, instance) {
-			// Box's own library lost its type: the marker file Jellyfin derives it
-			// from is gone, so the only way back is the folder itself.
-			if err := j.removeLibrary(ctx, l.Name); err != nil {
-				return EnsureResult{}, err
-			}
-			return j.createLibrary(ctx, name, collectionType, path)
 		}
 		return EnsureResult{Change: Unchanged, Note: fmt.Sprintf(
 			"Jellyfin's library %q over %s has collection type %q, not %q: set its type in Jellyfin", l.Name, path, l.CollectionType, collectionType)}, nil
@@ -325,7 +306,8 @@ func (j *Jellyfin) EnsureLibrary(ctx context.Context, instance, name, collection
 // createLibrary adds the folder and proves the server kept its type. Jellyfin reads
 // the type back from <type>.collection inside the library's own directory
 // (Emby.Server.Implementations/Library/LibraryManager.cs:3844-3849 and :1674-1686 at
-// v12.4), so a missing one is a library with no type; one retry recreates it.
+// v12.4), so a missing one is a library with no type; one retry recreates the one
+// this call just made, which holds nothing yet.
 func (j *Jellyfin) createLibrary(ctx context.Context, name, collectionType, path string) (EnsureResult, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		q := url.Values{

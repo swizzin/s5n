@@ -279,7 +279,7 @@ func (r *Runner) jellyfinProxies(ctx context.Context, res *Result, c *JellyfinCo
 // at.
 func (r *Runner) jellyfinLibraries(ctx context.Context, res *Result, j *apps.Jellyfin) error {
 	for _, lib := range r.Config.Jellyfin.Libraries {
-		result, err := j.EnsureLibrary(ctx, lib.Instance, lib.Name, lib.CollectionType, lib.Path)
+		result, err := j.EnsureLibrary(ctx, lib.Name, lib.CollectionType, lib.Path)
 		if err := r.ensureResult(res, "jellyfin/library/"+lib.Instance, result, err); err != nil {
 			return err
 		}
