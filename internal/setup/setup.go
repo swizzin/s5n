@@ -1281,7 +1281,7 @@ type pathTarget struct {
 // reportPaths shows both paths and asks about each missing one in data-then-config
 // order; the answer is acted on after the last question.
 func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool) error {
-	check := PathCheck{}
+	var check PathCheck
 	for i := range paths {
 		rep, err := d.inspect(paths[i].kind, paths[i].path, uid, gid)
 		if err != nil {

@@ -217,8 +217,8 @@ func (c *chrome) phaseHead(name string) string {
 	return c.header(name)
 }
 
-// clip shortens a line to max columns with an ellipsis: the frame must never be
-// pushed open by an answer somebody typed.
+// clip shortens a line to max columns with an ellipsis: a header or an answer somebody
+// typed must never run past the terminal it is drawn on.
 func clip(s string, max int) string {
 	if lipgloss.Width(s) <= max {
 		return s

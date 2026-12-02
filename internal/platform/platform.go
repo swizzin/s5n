@@ -546,8 +546,8 @@ func (c *componentRuns) begin(i int, s Step) *componentRun {
 }
 
 // componentOp is a component's step: the name its row will carry, and the live line
-// that says what this run does to it. The transcript gets the same line once, since
-// a release install is the other long silence of a run.
+// that says what this run does to it. The transcript gets the same line once: a Helm
+// install and its rollout wait are the longest step of a run.
 func componentOp(key string, s Step) say.Op {
 	if key == "" {
 		line := planText(s)

@@ -136,8 +136,8 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 	}
 	step.Done("installed")
 
-	// The service is up; a node takes minutes to register and report Ready, and that
-	// wait has a budget to show. /readyz alone is early (AGENTS.md).
+	// The service is up; a node takes minutes to register and report Ready, so the wait
+	// has a budget to show. /readyz turns true a moment before the node object exists.
 	timeout, _ := k.bounds()
 	node := r.Start(say.Op{
 		Name:   "node",

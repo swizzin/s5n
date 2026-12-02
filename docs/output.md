@@ -150,8 +150,7 @@ answer`. No annotations telling the reader where their answer goes.
 ```
 box · s5n · cluster
   what domain will this box answer on?
-
-→ box.example.com
+  → box.example.com
 ```
 
 Not `Please enter the domain name you would like to use (this will also be used for
