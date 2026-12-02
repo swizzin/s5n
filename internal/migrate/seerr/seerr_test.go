@@ -583,3 +583,85 @@ func treeHash(t *testing.T, dir string) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+// jellyfinSettings is a Seerr set up against a Jellyfin: the server it signs its
+// people in to and dials is that block, not Plex's.
+const jellyfinSettings = `{
+  "main": {
+    "apiKey": "synthetic-api-key",
+    "applicationUrl": "https://requests.example.com",
+    "mediaServerType": 2
+  },
+  "jellyfin": {
+    "ip": "jellyfin.default.svc",
+    "port": 8096,
+    "useSsl": true,
+    "urlBase": "",
+    "apiKey": "synthetic-jellyfin-key",
+    "externalHostname": "https://jellyfin.example.com"
+  }
+}`
+
+const jellyfinPlan = `
+version: 2
+apps:
+  jellyfin:
+    kind: kubernetes
+    source: jellyfin
+    config: /srv/apps/jellyfin
+    ports: [8096]
+  seerr:
+    kind: kubernetes
+    source: seerr
+    config: /srv/apps/seerr
+hosts:
+  - service: jellyfin.default
+    app: jellyfin
+`
+
+// TestJellyfinModeMovesTheServerItSignsInTo: a Seerr talks to one media server, and
+// on a Jellyfin box that server is the release's. An address left at the source's
+// is a request page that cannot sign anyone in.
+func TestJellyfinModeMovesTheServerItSignsInTo(t *testing.T) {
+	ctx := context.Background()
+	in := setup(t, jellyfinSettings)
+	p, err := plan.Parse([]byte(jellyfinPlan))
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	in.Plan = p
+	in.Targets = map[string]rewrite.Endpoint{
+		"jellyfin": {Host: "jellyfin", Port: 8096},
+		"seerr":    {Host: "seerr", Port: 5055},
+	}
+	rep, err := rewriter{}.Check(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
+	}
+	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	for _, want := range []string{
+		`"ip": "jellyfin"`,
+		`"useSsl": false`,
+		// The key is the server's, and the server is the one the snapshot carries.
+		`"apiKey": "synthetic-jellyfin-key"`,
+		// Where people reach it is not what it dials.
+		`"externalHostname": "https://jellyfin.example.com"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("settings.json is missing %s:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "jellyfin.default.svc") {
+		t.Errorf("the jellyfin block still names the source's server:\n%s", got)
+	}
+}

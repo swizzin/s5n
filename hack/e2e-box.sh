@@ -10194,7 +10194,7 @@ PY
   log "paths: the Arrs' root folders, qBittorrent's categories, the renames on disk"
   for instance in $MIGRATE_ARRS; do
     arr_facts "$instance" || { fail=1; return 0; }
-    migrate_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
+    migrate_apps_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
       "$(cat "$WORK/source/${instance}.client-id")" "$WORK/source/${instance}.key" || fail=1
   done
   if migrate_forward "$NS" svc/qbittorrent "$MIGRATE_QBIT_PORT"; then
@@ -11650,6 +11650,51 @@ PY
   return "$rc"
 }
 
+# migrate_apps_check_arr <app> <port> <category> <download category> <client id> <key file>:
+# the Arr's root folder, and the qBittorrent client the migration adopted. A box that
+# also runs SABnzbd has a second client, so the check is the one it migrated, never a
+# count.
+migrate_apps_check_arr() { # migrate_apps_check_arr <app> <port> <category> <download> <client id> <key file>
+  local app=$1 port=$2 category=$3 download=$4 client=$5 keyfile=$6 rc
+  migrate_forward "$NS" "svc/${app}" "$port" || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/${app}" "$(cat "$keyfile")" \
+    "$category" "$download" "$client" "$app" <<'PYCHECK'
+import json, sys, urllib.request
+
+base, key, category, download, want_id, app = sys.argv[1:7]
+
+def api(path):
+    request = urllib.request.Request(base + path, headers={"X-Api-Key": key})
+    with urllib.request.urlopen(request, timeout=30) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+folders = [f.get("path") for f in api("/api/v3/rootfolder")]
+want_root = "/data/media/" + category
+if folders != [want_root]:
+    sys.exit(f"{app}'s root folders are {folders}, want [{want_root}]")
+clients = [c for c in api("/api/v3/downloadclient")
+           if (c.get("implementation") or "").lower() == "qbittorrent"]
+if len(clients) != 1:
+    sys.exit(f"{app} has {len(clients)} qBittorrent clients ({[c.get('name') for c in clients]}), want exactly the one it was migrated with")
+client = clients[0]
+if str(client.get("id")) != str(want_id):
+    sys.exit(f"{app}'s qBittorrent client is id {client.get('id')}, and the source's was {want_id}: wiring created a second one instead of adopting the one the migration rewrote")
+fields = {f["name"]: f.get("value") for f in client.get("fields") or []}
+if fields.get("host") != "qbittorrent":
+    sys.exit(f"{app}'s download client points at {fields.get('host')!r}, want the release's qbittorrent Service")
+if str(fields.get("port")) != "8080":
+    sys.exit(f"{app}'s download client points at port {fields.get('port')!r}, want 8080")
+category_field = fields.get("musicCategory") if "musicCategory" in fields else (fields.get("tvCategory") or fields.get("movieCategory"))
+if category_field != download:
+    sys.exit(f"{app}'s download client downloads into {category_field!r}, want the category its torrents are in ({download!r}), not the library's ({category!r})")
+print(f"  {app}: root folder {want_root}, the source's client (id {client.get('id')}) at qbittorrent:8080, category {category_field}")
+PYCHECK
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
 # migrate_apps_check_prowlarr <key file>
 migrate_apps_check_prowlarr() { # migrate_apps_check_prowlarr <key>
   local key rc
@@ -11757,8 +11802,10 @@ def api(**params):
     with urllib.request.urlopen(base + "?" + urllib.parse.urlencode(params), timeout=30) as resp:
         return json.loads(resp.read() or b"{}")
 
-def config(section, keyword="*"):
-    return (api(mode="get_config", section=section, keyword=keyword).get("config") or {}).get(section)
+def config(section):
+    # A section is read as a whole: a key/value one as a map, a list of categories
+    # as rows.
+    return (api(mode="get_config", section=section).get("config") or {}).get(section)
 
 problems = []
 misc = config("misc") or {}
@@ -11797,9 +11844,45 @@ PY
 # by path (a second one is a rewrite that missed), and the account the source had.
 migrate_apps_check_jellyfin() { # migrate_apps_check_jellyfin <user> <password>
   local rc
+  # The stored paths first, from the database the rewriter edited, then the server
+  # the account it kept signs in to.
+  python3 - "$CONFIG_PATH/jellyfin/data/jellyfin.db" <<'PYJF'
+import json, sqlite3, sys
+
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+problems = []
+rows = list(db.execute("SELECT Type, Name, Path, Data FROM BaseItems"))
+libraries = {}
+for kind, name, path, data in rows:
+    for stored in (path, data):
+        if not stored:
+            continue
+        for source in ("/library/", "/media/"):
+            if source in stored:
+                problems.append(f"BaseItems.{name} still names the source's {source.rstrip('/')}")
+    if (kind or "").endswith("CollectionFolder"):
+        try:
+            locations = (json.loads(data or "{}") or {}).get("PhysicalLocationsList") or []
+        except ValueError:
+            locations = []
+        # The library's own row under /config is the app's state, not media.
+        media = [p for p in locations if not p.startswith("/config")]
+        if media:
+            libraries[name] = sorted(media)
+want = {"Movies": ["/data/media/movies"], "TV": ["/data/media/tv"]}
+for name, locations in want.items():
+    got = libraries.get(name)
+    if got != locations:
+        problems.append(f"the {name} library is at {got}, want {locations}")
+print(f"  jellyfin: the database's libraries are {libraries}")
+if problems:
+    sys.exit("\n  ".join(["jellyfin:"] + problems))
+PYJF
+  rc=$?
+  [ "$rc" = 0 ] || return "$rc"
   migrate_forward "$NS" svc/jellyfin 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PY'
-import json, sys, urllib.error, urllib.request
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PYJFAPI'
+import json, sys, urllib.request
 
 base, source_user, password = sys.argv[1:4]
 AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
@@ -11816,26 +11899,18 @@ def call(path, body=None, token=None, method="GET"):
     return json.loads(raw) if raw.strip() else None
 
 token = call("/Users/AuthenticateByName", {"Username": source_user, "Pw": password}, method="POST")["AccessToken"]
-libraries = {l.get("Name"): sorted(l.get("Locations") or []) for l in call("/Library/VirtualFolders", token=token)}
-problems = []
-want = {"Movies": ["/data/media/movies"], "TV": ["/data/media/tv"]}
-for name, locations in want.items():
-    got = libraries.get(name)
-    if got is None:
-        problems.append(f"the server has no {name} library: {sorted(libraries)}")
-    elif got != locations:
-        problems.append(f"{name} is at {got}, want {locations}")
-for name, locations in libraries.items():
-    for location in locations:
-        if location.startswith("/library") or location.startswith("/media"):
-            problems.append(f"{name} still reads the source's {location}")
 users = [u.get("Name") for u in call("/Users", token=token)]
+libraries = {l.get("Name"): sorted(l.get("Locations") or []) for l in call("/Library/VirtualFolders", token=token)}
+print(f"  jellyfin: the server serves {libraries} to {users}")
+problems = []
 if source_user not in users:
     problems.append(f"the source's account {source_user!r} is gone: the server has {users}")
-print(f"  jellyfin: libraries {libraries}, accounts {users}")
+for name, want in (("Movies", ["/data/media/movies"]), ("TV", ["/data/media/tv"])):
+    if libraries.get(name) != want:
+        problems.append(f"the server serves {name} at {libraries.get(name)}, want {want}")
 if problems:
     sys.exit("\n  ".join(["jellyfin:"] + problems))
-PY
+PYJFAPI
   rc=$?
   migrate_forward_stop
   return "$rc"
@@ -12259,7 +12334,7 @@ EOF
   done
   # The thing Maintainerr's rewriter will not migrate: the media server it was set
   # up against, named once on the page rather than pointed somewhere else.
-  grep -qE "^  jellyfin_url.*store media servers box does not migrate; they are left as stored$" \
+  grep -qE "^  maintainerr +.*store media servers box does not migrate; they are left as stored$" \
     "$WORK/apply-report-rows.txt" ||
     { echo "the plan does not name Maintainerr's media server as one box does not migrate:";
       sed -n '/^notes$/,/^$/p' "$WORK/apply-page.txt" | head -6; fail=1; }

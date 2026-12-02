@@ -171,6 +171,12 @@ func planSettings(in rewrite.Input, f *jsonFile, d *decision, rep *rewrite.Repor
 	if _, _, err := planAddress(in, f, "/plex", "ip", "", d, rep); err != nil {
 		return err
 	}
+	// A Seerr talks to one media server, and a Jellyfin box's is the release's: its
+	// block holds the same address and port, and its key is the server's own -- the
+	// snapshot carries the server, so the key it minted still answers.
+	if _, _, err := planAddress(in, f, "/jellyfin", "ip", "urlBase", d, rep); err != nil {
+		return err
+	}
 	// Tautulli, when it is configured at all.
 	if _, ok := f.find("/tautulli"); ok {
 		if _, _, err := planAddress(in, f, "/tautulli", "hostname", "urlBase", d, rep); err != nil {
