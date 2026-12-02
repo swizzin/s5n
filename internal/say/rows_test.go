@@ -131,8 +131,23 @@ func TestPlainNamedStepEndsAsARow(t *testing.T) {
 	}
 }
 
-// A named wait puts each new source line in the log and nowhere else: a transcript
-// has no line to redraw.
+// A step that gives the transcript a start line prints it once, then its row: the
+// guided flow's long steps say what they started doing, something a live line
+// says with a spinner and an elapsed time instead.
+func TestPlainStepWithAStartLinePrintsItOnce(t *testing.T) {
+	var buf bytes.Buffer
+	p := &Plain{W: &buf}
+	h := p.Start(Op{Name: "k0s v1.37.2", Label: "installing k0s v1.37.2", Plain: "installing k0s v1.37.2"})
+	h.Done("installed")
+	want := "installing k0s v1.37.2\n✓ k0s v1.37.2    installed · 0s\n"
+	if got := buf.String(); got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+}
+
+// A named wait's sampled lines go to the log and nowhere else: the transcript has
+// one line for the step starting, when the flow gives it one, and one for the step
+// finishing, and never redraws.
 func TestPlainWaitSamplesIntoTheLogOnly(t *testing.T) {
 	var screen, log bytes.Buffer
 	p := &Plain{W: &screen, Log: &log, Sample: 5 * time.Millisecond}

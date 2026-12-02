@@ -531,18 +531,37 @@ func (c *componentRuns) begin(i int, s Step) *componentRun {
 	key := planGroupOf(s)
 	c.currentKey = key
 	if key == "" {
-		c.current = &componentRun{last: i, handle: c.r.Start(say.Op{Name: planText(s)})}
+		c.current = &componentRun{last: i, handle: c.r.Start(componentOp("", s))}
 		return c.current
 	}
 	if run, ok := c.runs[key]; ok {
 		c.current = run
 		return run
 	}
-	run := &componentRun{last: c.last[key], handle: c.r.Start(say.Op{Name: componentName(key)})}
+	run := &componentRun{last: c.last[key], handle: c.r.Start(componentOp(key, s))}
 	c.runs[key] = run
 	c.order = append(c.order, key)
 	c.current = run
 	return run
+}
+
+// componentOp is a component's step: the name its row will carry, and the live line
+// that says what this run does to it. The transcript gets the same line once, since
+// a release install is the other long silence of a run.
+func componentOp(key string, s Step) say.Op {
+	name := componentName(key)
+	what := "applying " + name
+	switch {
+	case key == "":
+		name, what = planText(s), planText(s)
+	case AtPin(s.InstalledVersion, s.Release.Version):
+		what = "verifying " + name
+	case s.InstalledVersion != "":
+		what = "upgrading " + name
+	default:
+		what = "installing " + name
+	}
+	return say.Op{Name: name, Label: what, Plain: what}
 }
 
 // end finishes the row of the step that just ran, when it was the component's

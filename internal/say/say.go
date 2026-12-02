@@ -190,6 +190,18 @@ type Op struct {
 	Source func() string
 }
 
+// StartLine is what a step says while it runs: the words it animates, else the
+// name its row will carry, else its transcript line, so a step that has anything to
+// say is never silent while it runs.
+func (op Op) StartLine() string {
+	for _, line := range []string{op.Label, op.Name, op.Plain} {
+		if strings.TrimSpace(line) != "" {
+			return line
+		}
+	}
+	return ""
+}
+
 // Handle is a started step: a spinner stops on Done or Failed, and the plain
 // renderer prints the finish line.
 type Handle interface {
@@ -869,7 +881,9 @@ func (p *Plain) Given(paths []string, uid, gid int) {
 	}
 }
 
-// Start prints the step's plain start line, if any, and returns its handle.
+// Start prints the step's plain start line, if any, and returns its handle. A step
+// that has one says what it started doing: the transcript cannot redraw, so the
+// sampled lines of what it waits on are the log's.
 func (p *Plain) Start(op Op) Handle {
 	if op.Plain != "" {
 		fmt.Fprintln(p.out(), op.Plain)

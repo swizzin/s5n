@@ -1553,3 +1553,40 @@ func TestMetalLBIsInstalledWithoutItsBGPBackend(t *testing.T) {
 		t.Fatalf("MetalLB values = %v, want frrk8s.enabled false", got.Values)
 	}
 }
+
+// An install, an upgrade and a release already at its pin each say what this run
+// does to the component while it runs: a Helm install and its rollout wait are
+// minutes of a fresh host's run, and a row that only appears at the end reads as a
+// hang.
+func TestAComponentSaysWhatThisRunDoesToIt(t *testing.T) {
+	cases := []struct {
+		name string
+		step Step
+		want string
+	}{
+		{"a first install", Step{Kind: StepRelease, Release: Release{Version: "1.21.3"}}, "installing cert-manager"},
+		{"a release behind its pin", Step{Kind: StepRelease, Release: Release{Version: "1.21.4"}, InstalledVersion: "1.21.3"}, "upgrading cert-manager"},
+		{"a release at its pin", Step{Kind: StepRelease, Release: Release{Version: "1.21.3"}, InstalledVersion: "1.21.3"}, "verifying cert-manager"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			op := componentOp(groupCertManager, c.step)
+			if op.Name != "cert-manager" {
+				t.Errorf("the row is named %q, want cert-manager", op.Name)
+			}
+			if op.Label != c.want || op.Plain != c.want || op.StartLine() != c.want {
+				t.Errorf("live line = %q, transcript line = %q, want both %q", op.Label, op.Plain, c.want)
+			}
+		})
+	}
+}
+
+// A step in no component is its own row, and its live line is the plan's word for
+// it, so the screen never says less than the plan did.
+func TestALooseStepSaysItsPlanLine(t *testing.T) {
+	s := Step{Kind: StepManifests, What: "admission policy", Plan: "admission policies"}
+	op := componentOp("", s)
+	if op.Name != "admission policies" || op.StartLine() != "admission policies" {
+		t.Fatalf("op = %+v, want the plan's line", op)
+	}
+}

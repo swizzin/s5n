@@ -472,6 +472,28 @@ func TestK0sInstallDownloadFailureLeavesNoUndoNote(t *testing.T) {
 	}
 }
 
+// The install says what it started doing, and how it ended: a fresh host waits
+// minutes for the download, the service and a Ready node, and a run that prints
+// nothing for them reads as hung.
+func TestK0sInstallSaysWhatItIsDoing(t *testing.T) {
+	k, _ := testInstaller(t, testPayload)
+	var b bytes.Buffer
+	k.Say = &say.Plain{W: &b}
+	if err := k.Install(context.Background(), testPlan(testConfigPath(k))); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("transcript has %d lines, want the start and the row:\n%s", len(lines), b.String())
+	}
+	if want := "installing k0s " + testK0sVersion; lines[0] != want {
+		t.Errorf("the start line is %q, want %q", lines[0], want)
+	}
+	if !strings.HasPrefix(lines[1], "✓ k0s "+testK0sVersion) {
+		t.Errorf("the finish line is %q, want the k0s row", lines[1])
+	}
+}
+
 func TestDryRunInstallerPrintsThePlan(t *testing.T) {
 	var b strings.Builder
 	plan := InstallPlan{

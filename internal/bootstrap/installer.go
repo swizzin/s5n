@@ -105,8 +105,10 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 
 	bin := k.binPath()
 	// One row for the whole install: download, binary, config and service are one
-	// thing that works or does not; the paths are the log's (rule 5).
-	step := r.Start(say.Op{Name: "k0s " + rel.Version})
+	// thing that works or does not; the paths are the log's (rule 5). The transcript
+	// gets the start as one line, because this is the longest silence of a run.
+	install := "installing k0s " + rel.Version
+	step := r.Start(say.Op{Name: "k0s " + rel.Version, Label: install, Plain: install})
 	r.Detail(fmt.Sprintf("installing k0s %s for %s into %s", rel.Version, rel.Arch, bin))
 	if err := k.writeBinary(ctx, rel, bin); err != nil {
 		step.Failed(err)

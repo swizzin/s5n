@@ -879,7 +879,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	if len(plan) > 0 {
-		step := r.Start(say.Op{Name: "storage"})
+		step := r.Start(say.Op{Name: "storage", Label: "writing the storage", Plain: "writing the storage"})
 		r.Detail(fmt.Sprintf("writing the storage for %s", namespace))
 		for _, obj := range plan {
 			if err := store.Apply(ctx, obj); err != nil {
@@ -922,8 +922,11 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	started := time.Now()
-	// The release is one row; revision and namespace are the log's (rule 5).
-	upgrade := r.Start(say.Op{Name: ReleaseName + " " + chart.Version})
+	// The release is one row; revision and namespace are the log's (rule 5). The live
+	// line and the transcript's start line name the release, which is what the run is
+	// about to spend its minutes on.
+	apply := "installing " + ReleaseName + " " + chart.Version
+	upgrade := r.Start(say.Op{Name: ReleaseName + " " + chart.Version, Label: apply, Plain: apply})
 	r.Detail(fmt.Sprintf("installing %s in %s", ReleaseName, namespace))
 	rev, err := client.Upgrade(ctx, chart, values)
 	if err != nil {

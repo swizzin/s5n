@@ -823,12 +823,15 @@ func (r *Reporter) flushPending() {
 }
 
 // Start begins a step, clearing the previous one: box runs one operation at a time.
+// A step named only for its finish row animates that name: the row is what it will
+// say when it is done, and the live line is what it is doing.
 func (r *Reporter) Start(op say.Op) say.Handle {
 	r.stopActive()
-	if op.Label == "" || r.closed {
+	label := op.StartLine()
+	if label == "" || r.closed {
 		return noHandle{}
 	}
-	l := &live{label: op.Label, budget: op.Budget, start: r.clock(), done: make(chan struct{}), watch: say.Watcher{Source: op.Source}}
+	l := &live{label: label, budget: op.Budget, start: r.clock(), done: make(chan struct{}), watch: say.Watcher{Source: op.Source}}
 	r.mu.Lock()
 	r.active = l
 	r.drawLocked()
@@ -884,9 +887,10 @@ func (r *Reporter) drawLocked() {
 		return
 	}
 	frame := spinnerFrames[l.frame%len(spinnerFrames)]
-	counter := ""
+	// How long it has taken, against its budget when the wait has one.
+	counter := say.Duration(r.clock().Sub(l.start))
 	if l.budget > 0 {
-		counter = say.Duration(r.clock().Sub(l.start)) + " of " + say.Duration(l.budget)
+		counter += " of " + say.Duration(l.budget)
 	}
 	l.mu.Lock()
 	tail := l.tail

@@ -59,6 +59,33 @@ func TestReporterReceiptPutsPendingAfterTheCard(t *testing.T) {
 	}
 }
 
+// A step that carries only the name its row will have still says what it is doing
+// while it runs: every step that can take more than a moment draws its live line
+// from the start, with how long it has taken, and ends as its row.
+func TestANamedStepSaysItIsRunningWhileItRuns(t *testing.T) {
+	var buf bytes.Buffer
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := now
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Yes: true, Now: func() time.Time { return clock }})
+	h := r.Start(say.Op{Name: "k0s v1.37.2"})
+	live := stripANSI(buf.String())
+	if !strings.Contains(live, "k0s v1.37.2") {
+		t.Fatalf("a named step drew no live line before it finished:\n%q", live)
+	}
+	if !strings.Contains(live, "0s") {
+		t.Fatalf("the live line does not say how long it has taken:\n%q", live)
+	}
+	clock = now.Add(41 * time.Second)
+	h.Done("installed")
+	r.Close()
+	done := stripANSI(buf.String())
+	for _, want := range []string{"✓ k0s v1.37.2", "installed · 41s"} {
+		if !strings.Contains(done, want) {
+			t.Fatalf("the step did not end as its row, missing %q:\n%s", want, done)
+		}
+	}
+}
+
 // Every ✓ is one colour, the theme's accent, wherever it is drawn: the plan, a
 // finished step, the chart and the card. The escape is not written down here,
 // because the palette is the theme's and this is about the reporter using it.
