@@ -448,8 +448,7 @@ func TestDiscoverPorts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			files := mapFS(tt.files)
-			got, ok, err := listenPort(tt.app, files, ".", tt.env)
+			got, ok, err := listenPort(tt.app, mapFiles(tt.files), tt.env)
 			if err != nil {
 				t.Fatalf("listenPort: %v", err)
 			}
@@ -827,7 +826,7 @@ func TestDiscoverNamespaces(t *testing.T) {
 
 	p, rep, err := Discover(context.Background(), NewDirectory(f.manifests), Options{
 		Namespaces: []string{"media"},
-		ConfigFS:   f.files,
+		Config:     f.host(),
 		TempDir:    t.TempDir(),
 	})
 	if err != nil {
@@ -975,7 +974,7 @@ func TestDiscoverNeedsTheHost(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "config filesystem") {
 		t.Fatalf("Discover with no config filesystem: %v", err)
 	}
-	if _, _, err := Discover(context.Background(), nil, Options{ConfigFS: f.files}); err == nil {
+	if _, _, err := Discover(context.Background(), nil, Options{Config: f.host()}); err == nil {
 		t.Fatal("Discover with no source was accepted")
 	}
 }
@@ -984,9 +983,9 @@ func TestDiscoverRecordsTheRead(t *testing.T) {
 	f := sourceInstall(t)
 	at := time.Date(2026, time.December, 1, 8, 30, 0, 0, time.UTC)
 	p, _, err := Discover(context.Background(), NewDirectory(f.manifests), Options{
-		ConfigFS: f.files,
-		TempDir:  t.TempDir(),
-		Now:      func() time.Time { return at },
+		Config:  f.host(),
+		TempDir: t.TempDir(),
+		Now:     func() time.Time { return at },
 	})
 	if err != nil {
 		t.Fatalf("Discover: %v", err)

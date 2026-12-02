@@ -3,9 +3,7 @@ package discover
 import (
 	"encoding/json"
 	"encoding/xml"
-	"errors"
 	"fmt"
-	"io/fs"
 	"path"
 	"sort"
 	"strconv"
@@ -248,7 +246,7 @@ func (d *discovery) readApp(in *instance) error {
 		}
 	}
 
-	port, ok, err := listenPort(in.app, d.opt.ConfigFS, in.configDir, in.container.Env)
+	port, ok, err := listenPort(in.app, appConfig{d: d, dir: in.configDir}, in.container.Env)
 	if err != nil {
 		return fmt.Errorf("workload %s: %w", workloadID(in.wl), err)
 	}
@@ -316,23 +314,23 @@ func (d *discovery) selectsOnly(svc Service, in *instance) bool {
 
 // portReader reads the port from the app's own config; ok is false when it says
 // nothing, and the caller takes the pod's ports.
-type portReader func(app string, fsys fs.FS, dir string, env map[string]string) (int, bool, error)
+type portReader func(app string, conf appConfig, env map[string]string) (int, bool, error)
 
 // listenPort reads the port an app listened on from its own config. An app whose
-func listenPort(app string, fsys fs.FS, dir string, env map[string]string) (int, bool, error) {
+func listenPort(app string, conf appConfig, env map[string]string) (int, bool, error) {
 	info, ok := catalogApps[app]
 	if !ok || info.port == nil {
 		return 0, false, nil
 	}
-	return info.port(app, fsys, dir, env)
+	return info.port(app, conf, env)
 }
 
 // arrPort is <PREFIX>__SERVER__PORT first -- the environment wins over
-func arrPort(app string, fsys fs.FS, dir string, env map[string]string) (int, bool, error) {
+func arrPort(app string, conf appConfig, env map[string]string) (int, bool, error) {
 	if p, ok := envPort(env, strings.ToUpper(app)+"__SERVER__PORT"); ok {
 		return p, true, nil
 	}
-	data, ok, err := readConfigFile(fsys, dir, "config.xml")
+	data, ok, err := conf.file("config.xml")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -340,11 +338,11 @@ func arrPort(app string, fsys fs.FS, dir string, env map[string]string) (int, bo
 }
 
 // bazarrPort is BAZARR__PORT, then general.port in config.yaml (config.py:519 at
-func bazarrPort(_ string, fsys fs.FS, dir string, env map[string]string) (int, bool, error) {
+func bazarrPort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
 	if p, ok := envPort(env, "BAZARR__PORT"); ok {
 		return p, true, nil
 	}
-	data, ok, err := readConfigFile(fsys, dir, "config/config.yaml")
+	data, ok, err := conf.file("config/config.yaml")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -352,11 +350,11 @@ func bazarrPort(_ string, fsys fs.FS, dir string, env map[string]string) (int, b
 }
 
 // sabnzbdPort is SABNZBD__PORT, then the first `port` (section [misc]) in
-func sabnzbdPort(_ string, fsys fs.FS, dir string, env map[string]string) (int, bool, error) {
+func sabnzbdPort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
 	if p, ok := envPort(env, "SABNZBD__PORT"); ok {
 		return p, true, nil
 	}
-	data, ok, err := readConfigFile(fsys, dir, "sabnzbd.ini")
+	data, ok, err := conf.file("sabnzbd.ini")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -365,8 +363,8 @@ func sabnzbdPort(_ string, fsys fs.FS, dir string, env map[string]string) (int, 
 
 // filebrowserPort is http.port in config.yaml, default 80: it has no port
 // environment variable, so the file is the only place a source's port can be.
-func filebrowserPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int, bool, error) {
-	data, ok, err := readConfigFile(fsys, dir, "config.yaml")
+func filebrowserPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config.yaml")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -381,11 +379,11 @@ func filebrowserPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int
 }
 
 // qbittorrentPort is WebUI/Port; an upgraded conf may still carry the pre-4.x
-func qbittorrentPort(_ string, fsys fs.FS, dir string, env map[string]string) (int, bool, error) {
+func qbittorrentPort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
 	if p, ok := envPort(env, "QBT_WEBUI_PORT"); ok {
 		return p, true, nil
 	}
-	data, ok, err := readConfigFile(fsys, dir, "qBittorrent/qBittorrent.conf")
+	data, ok, err := conf.file("qBittorrent/qBittorrent.conf")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -404,8 +402,8 @@ func qbittorrentPort(_ string, fsys fs.FS, dir string, env map[string]string) (i
 }
 
 // tautulliPort is matched without case: Tautulli and PlexPy wrote it differently.
-func tautulliPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int, bool, error) {
-	data, ok, err := readConfigFile(fsys, dir, "config.ini")
+func tautulliPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config.ini")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -413,8 +411,8 @@ func tautulliPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int, b
 }
 
 // tomlConfigPort is qui's and autobrr's top-level port in config.toml.
-func tomlConfigPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int, bool, error) {
-	data, ok, err := readConfigFile(fsys, dir, "config.toml")
+func tomlConfigPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config.toml")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -422,8 +420,8 @@ func tomlConfigPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int,
 }
 
 // peerBanHelperPort is `server.http` in config.yml, not `port`: the template names
-func peerBanHelperPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int, bool, error) {
-	data, ok, err := readConfigFile(fsys, dir, "config/config.yml")
+func peerBanHelperPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config/config.yml")
 	if err != nil || !ok {
 		return 0, false, err
 	}
@@ -431,19 +429,19 @@ func peerBanHelperPort(_ string, fsys fs.FS, dir string, _ map[string]string) (i
 }
 
 // jellyfinPort is NetworkConfiguration.InternalHttpPort in config/network.xml, or
-func jellyfinPort(_ string, fsys fs.FS, dir string, _ map[string]string) (int, bool, error) {
-	data, ok, err := readConfigFile(fsys, dir, "config/network.xml")
+func jellyfinPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config/network.xml")
 	if err != nil || !ok {
 		return 0, false, err
 	}
-	var conf struct {
+	var network struct {
 		InternalHttpPort int `xml:"InternalHttpPort"`
 	}
-	if err := xml.Unmarshal(data, &conf); err != nil {
+	if err := xml.Unmarshal(data, &network); err != nil {
 		return 0, false, nil
 	}
-	if conf.InternalHttpPort > 0 {
-		return conf.InternalHttpPort, true, nil
+	if network.InternalHttpPort > 0 {
+		return network.InternalHttpPort, true, nil
 	}
 	return 8096, true, nil
 }
@@ -460,13 +458,12 @@ const (
 // snapshot carries is that sign-in, so the instance box runs it as must be that
 // server's; a missing file is a Seerr nobody set up, and box's default serves it.
 func (d *discovery) readSeerrServer(in *instance) error {
-	rel := strings.TrimPrefix(path.Join(in.configDir, "settings.json"), "/")
-	raw, err := fs.ReadFile(d.opt.ConfigFS, rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	raw, ok, err := appConfig{d: d, dir: in.configDir}.file("settings.json")
 	if err != nil {
 		return fmt.Errorf("read %s's settings.json: %w", in.name, err)
+	}
+	if !ok {
+		return nil
 	}
 	var settings struct {
 		Main struct {
@@ -488,7 +485,7 @@ func (d *discovery) readSeerrServer(in *instance) error {
 }
 
 // seerrPort is PORT, or its default.
-func seerrPort(_ string, _ fs.FS, _ string, env map[string]string) (int, bool, error) {
+func seerrPort(_ string, _ appConfig, env map[string]string) (int, bool, error) {
 	if p, ok := envPort(env, "PORT"); ok {
 		return p, true, nil
 	}
@@ -496,12 +493,12 @@ func seerrPort(_ string, _ fs.FS, _ string, env map[string]string) (int, bool, e
 }
 
 // plexPort is 32400; the image has no setting to read.
-func plexPort(_ string, _ fs.FS, _ string, _ map[string]string) (int, bool, error) {
+func plexPort(_ string, _ appConfig, _ map[string]string) (int, bool, error) {
 	return 32400, true, nil
 }
 
 // maintainerrPort is UI_PORT, or its default.
-func maintainerrPort(_ string, _ fs.FS, _ string, env map[string]string) (int, bool, error) {
+func maintainerrPort(_ string, _ appConfig, env map[string]string) (int, bool, error) {
 	if p, ok := envPort(env, "UI_PORT"); ok {
 		return p, true, nil
 	}

@@ -3,7 +3,10 @@ package discover
 import (
 	"context"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -263,7 +266,8 @@ spec:
 %s`, name, namespace, app, b.String()))
 }
 
-// file puts one file on the host, where discovery reads it through ConfigFS.
+// file puts one file on the host, where discovery reads it through its app's
+// directory.
 func (f *fixture) file(t *testing.T, hostPath, content string) {
 	t.Helper()
 	f.bytes(t, hostPath, []byte(content))
@@ -299,12 +303,57 @@ func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 	return Discover(context.Background(), NewDirectory(f.manifests), Options{
 		Variants:   f.variants,
 		Categories: f.categories,
-		ConfigFS:   f.files,
+		Config:     f.host(),
 		TempDir:    t.TempDir(),
 		// The plan records when the source was read; a whole-plan comparison
 		// needs the clock to be the test's, not the wall's.
 		Now: func() time.Time { return readAt },
 	})
+}
+
+// host is the fixture's source host: the files it filed, read per app directory
+// the way a real host's tree is.
+func (f *fixture) host() ConfigHost { return mapHost(f.files) }
+
+// mapHost is a source host whose files are a MapFS: each app's directory is a
+// subtree of it, and no link exists, so nothing leads outside one.
+type mapHost fstest.MapFS
+
+func (h mapHost) Open(dir string) (ConfigReader, error) {
+	return mapConfig{files: fstest.MapFS(h), dir: dir}, nil
+}
+
+// mapConfig is one app's directory of a mapHost.
+type mapConfig struct {
+	files fstest.MapFS
+	dir   string
+}
+
+func (c mapConfig) ReadFile(name string) ([]byte, error) {
+	return fs.ReadFile(c.files, c.name(name))
+}
+
+func (c mapConfig) ReadTo(name string, w io.Writer) error {
+	f, err := c.files.Open(c.name(name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
+}
+
+func (c mapConfig) Close() error { return nil }
+
+// name is one file of the directory as the MapFS holds it.
+func (c mapConfig) name(name string) string {
+	return strings.TrimPrefix(path.Join(c.dir, name), "/")
+}
+
+// mapFiles is the appConfig the port readers are tested with: the files a test
+// names, read as the app's own directory.
+func mapFiles(files map[string]string) appConfig {
+	return appConfig{d: &discovery{opt: Options{Config: mapHost(mapFS(files))}}, dir: "."}
 }
 
 // readAt is the time every fixture discovery says it read its source: the plan

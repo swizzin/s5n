@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -224,7 +223,7 @@ func (d *discovery) byApp(app string) *instance {
 // qbtSavePath is the directory qBittorrent saved into, as qBittorrent saw it,
 // and whether it came from the mount rather than from the app's config.
 func (d *discovery) qbtSavePath(qbit *instance) (string, bool, error) {
-	data, ok, err := readConfigFile(d.opt.ConfigFS, qbit.configDir, "qBittorrent/qBittorrent.conf")
+	data, ok, err := appConfig{d: d, dir: qbit.configDir}.file("qBittorrent/qBittorrent.conf")
 	if err != nil {
 		return "", false, fmt.Errorf("read qBittorrent's config: %w", err)
 	}
@@ -333,7 +332,11 @@ func (d *discovery) readLibrary(ctx context.Context, in *instance) ([]string, st
 	}
 	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
 	copyPath := filepath.Join(tmp, dbName)
-	if err := copyDatabase(d.opt.ConfigFS, in.configDir, dbName, copyPath); err != nil {
+	if err := copyDatabase(appConfig{d: d, dir: in.configDir}, dbName, copyPath); err != nil {
+		var out *linkOutside
+		if errors.As(err, &out) {
+			return nil, "", fmt.Errorf("%s's %s was not read: %s leads outside %s, and discovery reads the root folders from it", in.name, dbName, path.Join(in.configDir, out.file), in.configDir)
+		}
 		return nil, "", fmt.Errorf("%s keeps no %s under %s: discovery reads its root folders from it (%w)", in.name, dbName, in.configDir, err)
 	}
 	db, err := sqlitedb.OpenReadOnly(ctx, copyPath)
@@ -461,22 +464,23 @@ func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
 }
 
 // copyDatabase copies a SQLite database and the two companion files a WAL-mode
-// database needs, through the read-only config filesystem. The WAL holds the
-// copying the database alone would read an older state than the app has.
-func copyDatabase(fsys fs.FS, dir, name, dest string) error {
+// database needs, through the handle on the app's config directory. The WAL holds
+// the copying the database alone would read an older state than the app has.
+func copyDatabase(conf appConfig, name, dest string) error {
+	tree, err := conf.d.opt.Config.Open(conf.dir)
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
 	found := false
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		rel := strings.TrimPrefix(path.Join(dir, name+suffix), "/")
-		src, err := fsys.Open(rel)
+		err := copyOne(tree, name+suffix, dest+suffix)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) && suffix != "" {
+				// A database with no journal beside it is one the app is not
+				// writing, and copying it alone is the whole of it.
 				continue
 			}
-			return err
-		}
-		err = copyFile(dest+suffix, src)
-		src.Close()
-		if err != nil {
 			return err
 		}
 		found = true
@@ -487,15 +491,19 @@ func copyDatabase(fsys fs.FS, dir, name, dest string) error {
 	return nil
 }
 
-// copyFile is a whole file into a new one, without holding it in memory.
-func copyFile(dst string, src fs.File) error {
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:forbidigo // dst sits inside the 0700 directory this run made under a random name
+// copyOne copies one file of the database into dest, and leaves nothing behind when
+// it could not be read.
+func copyOne(tree ConfigReader, name, dest string) error {
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:forbidigo // dest sits inside the 0700 directory this run made under a random name
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, src); err != nil {
-		out.Close()
-		return err
+	err = tree.ReadTo(name, out)
+	if cerr := out.Close(); err == nil {
+		err = cerr
 	}
-	return out.Close()
+	if err != nil {
+		os.Remove(dest) //nolint:forbidigo // the file this run just made, inside the same 0700 directory
+	}
+	return err
 }

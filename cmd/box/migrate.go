@@ -340,8 +340,8 @@ func readSource(ctx context.Context, o discoverOptions, mode archive.Mode) (migr
 		Namespaces: o.Namespaces,
 		Variants:   chart.Variants,
 		Categories: categories,
-		// The host's filesystem, read-only.
-		ConfigFS: os.DirFS(root),
+		// Each app's config directory, read through a handle on it.
+		Config: discover.HostConfig{Root: root},
 		// A database is copied before opening, into the run's working directory.
 		TempDir: o.Work,
 		// The plan records the host its directories are on.

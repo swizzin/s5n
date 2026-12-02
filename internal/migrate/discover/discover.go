@@ -1,18 +1,17 @@
 // Package discover reads an install box did not make and works out the plan
 // `box migrate` applies. It changes nothing: the cluster is only got and listed,
-// configs are read through a read-only view, and a database is copied before it is
-// opened. Its output is a plan.Plan -- apps and box's names for them, config
-// origins, namespaces and ports, per-app path tables, the Services the apps reached
-// each other by -- and a Report of everything else, so the operator reads one page
-// before apply writes a byte (docs/box.md, "migrate"). App-specific rewrites are
-// the rewriters' job; discovery owns where things were.
+// each app's config is read through a handle on that app's directory, and a database
+// is copied before it is opened. Its output is a plan.Plan -- apps and box's names for
+// them, config origins, namespaces and ports, per-app path tables, the Services the
+// apps reached each other by -- and a Report of everything else, so the operator reads
+// one page before apply writes a byte (docs/box.md, "migrate"). App-specific rewrites
+// are the rewriters' job; discovery owns where things were.
 package discover
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"path"
 	"sort"
 	"strings"
@@ -238,8 +237,10 @@ type Options struct {
 	Variants []byte
 	// Categories is the directory box's values lay each instance's library out
 	Categories map[string]string
-	// ConfigFS is the host's filesystem rooted at its /, read-only. Discovery
-	ConfigFS fs.FS
+	// Config is where each app's config directory is read: one handle on that
+	// directory, so a link inside it that leads out is refused rather than
+	// followed.
+	Config ConfigHost
 	// TempDir is where a database is copied before it is opened; empty uses
 	// the system's temporary directory. The source's own file is never opened,
 	// because a read of a running Arr's database can leave a -shm beside it.
@@ -321,8 +322,10 @@ func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report,
 	if src == nil {
 		return nil, d.rep, errors.New("discover: no source to read")
 	}
-	if opt.ConfigFS == nil {
-		return nil, d.rep, errors.New("discover: no config filesystem: the apps' config directories and databases are read through one rooted at the host's /")
+	// Config is where every app's config directory is read from; without it
+	// nothing can be planned, since a port and a library are both in it.
+	if opt.Config == nil {
+		return nil, d.rep, errors.New("discover: no config filesystem: each app's config directory and database is read through a handle on that directory")
 	}
 	wls, err := src.Workloads(ctx)
 	if err != nil {
@@ -548,23 +551,6 @@ func trimDir(p, dir string) (string, bool) {
 		return rest, true
 	}
 	return "", false
-}
-
-// readConfigFile reads one file under a host directory through the config
-// absent, which is a normal state for an app that has never started.
-func readConfigFile(fsys fs.FS, dir, name string) ([]byte, bool, error) {
-	p := strings.TrimPrefix(path.Join(dir, name), "/")
-	if p == "" {
-		return nil, false, nil
-	}
-	data, err := fs.ReadFile(fsys, p)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	return data, true, nil
 }
 
 // mountAt returns the container's mount whose path is dir, cleaned.

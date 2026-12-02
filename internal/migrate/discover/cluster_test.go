@@ -97,7 +97,7 @@ func TestClusterReadsALiveSource(t *testing.T) {
 	// Objects handed to the fake are mutated by it, so each is built once.
 	cs := fake.NewClientset(statefulset(), qbt(), service, pvc, pv)
 	src := NewClusterFor(cs, nil)
-	p, rep, err := Discover(context.Background(), src, Options{ConfigFS: files, TempDir: t.TempDir()})
+	p, rep, err := Discover(context.Background(), src, Options{Config: mapHost(files), TempDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
