@@ -271,7 +271,7 @@ func TestTheDatabaseIsTheTagsOwnSchema(t *testing.T) {
 func TestRewritesTheOptionsALibraryServes(t *testing.T) {
 	ctx := context.Background()
 	dir := stage(t)
-	library := filepath.Join(dir, "config", "root", "default", "Movies")
+	library := filepath.Join(dir, "root", "default", "Movies")
 	if err := os.MkdirAll(library, 0o755); err != nil {
 		t.Fatal(err)
 	}

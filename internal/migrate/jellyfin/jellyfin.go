@@ -2,7 +2,8 @@
 // data/jellyfin.db -- BaseItems.Path (Entities/BaseItemEntity.cs) and BaseItems.Data,
 // the JSON blob holding a library's roots (MediaBrowser.Model/Configuration/
 // LibraryOptions.cs, PathInfos) -- and the files each library keeps its own options
-// in, config/root/default/<name>/, which is what the server serves a library from. Paths under the app's own /config, /cache
+// in, root/default/<name>/, which is what the server serves a library from (the
+// data directory is JELLYFIN_DATA_DIR, so these sit beside config/ and data/). Paths under the app's own /config, /cache
 // and /tmp are its state, left alone and not gaps. Check writes nothing; Write
 // makes exactly what Check reported, in one transaction.
 package jellyfin
@@ -37,7 +38,7 @@ const (
 	// library under the root folder, with options.xml and the .mblink naming the
 	// directory the library is (MediaBrowser.Controller/Entities/AggregateFolder.cs
 	// at v12.4, GetPhysicalFolders, reads both).
-	libraryRoot = "config/root/default"
+	libraryRoot = "root/default"
 	// pathColumn and dataColumn are the two columns it writes, named as the
 	// entity's properties are.
 	pathColumn = "Path"
