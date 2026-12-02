@@ -294,7 +294,7 @@ func migrateDiscover(ctx context.Context, o discoverOptions, out say.Reporter) (
 		return read.text, err
 	}
 	read.setReport(mode, path, o, nil)
-	wrote, err := writeSnapshot(path, mode, o, read)
+	wrote, err := writeSnapshot(path, mode, o, read, out)
 	if err != nil {
 		return read.text, err
 	}
@@ -408,8 +408,9 @@ func freeSnapshotPath(o discoverOptions, mode archive.Mode) string {
 }
 
 // writeSnapshot writes one read; only a rehearsal or final carries configs, so
-// a survey can be taken on a running source.
-func writeSnapshot(path string, mode archive.Mode, o discoverOptions, read migrationRead) (bundle.Written, error) {
+// a survey can be taken on a running source. out shows each app while it is copied,
+// because a config that is also a library is the minutes a cutover spends.
+func writeSnapshot(path string, mode archive.Mode, o discoverOptions, read migrationRead, out say.Reporter) (bundle.Written, error) {
 	s := bundle.Snapshot{
 		Mode:   mode,
 		Plan:   read.raw,
@@ -451,6 +452,10 @@ func writeSnapshot(path string, mode archive.Mode, o discoverOptions, read migra
 			s.Configs = append(s.Configs, app)
 		}
 	}
+	// A survey holds no configs and copies nothing: it says nothing new.
+	if len(s.Configs) > 0 && out != nil {
+		s.Step, s.Seal = snapshotOps(out)
+	}
 	wrote, err := bundle.Write(path, s)
 	if err != nil {
 		return wrote, err
@@ -460,6 +465,38 @@ func writeSnapshot(path string, mode archive.Mode, o discoverOptions, read migra
 		return wrote, err
 	}
 	return wrote, nil
+}
+
+// snapshotOps are the steps a snapshot's write shows: one per app as its config is
+// copied, then the archive's own close, which syncs every byte just written.
+func snapshotOps(out say.Reporter) (func(string) func(error), func() func(error)) {
+	step := func(instance string) func(error) {
+		return finishOp(out.Start(say.Op{
+			Name:  instance,
+			Label: "copying " + instance,
+			Plain: "copying " + instance,
+		}), "copied")
+	}
+	seal := func() func(error) {
+		return finishOp(out.Start(say.Op{
+			Name:  "snapshot",
+			Label: "writing the snapshot",
+			Plain: "writing the snapshot",
+		}), "written")
+	}
+	return step, seal
+}
+
+// finishOp is the done of one step: a failure is the row that says what stopped it,
+// and the caller still returns the error once.
+func finishOp(h say.Handle, fact string) func(error) {
+	return func(err error) {
+		if err != nil {
+			h.Failed(err)
+			return
+		}
+		h.Done(fact)
+	}
 }
 
 // decideSnapshotCarry writes into the plan whether each oversized app travels

@@ -170,7 +170,7 @@ func TestAReferenceSnapshotHoldsTheStateOnly(t *testing.T) {
 	if err := encodeRead(&read); err != nil {
 		t.Fatalf("encode the read: %v", err)
 	}
-	if _, err := writeSnapshot(o.Out, archive.ModeFinal, o, read); err != nil {
+	if _, err := writeSnapshot(o.Out, archive.ModeFinal, o, read, nil); err != nil {
 		t.Fatalf("write the snapshot: %v", err)
 	}
 	opened, err := bundle.Open(o.Out, filepath.Join(t.TempDir(), "open"), nil, nil)
