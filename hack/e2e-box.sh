@@ -347,7 +347,7 @@ cleanup() {
   # The line every log ends with has to be the scenario's own answer.
   local code=$?
   if [ -n "$REGISTRY" ]; then
-    docker rm -f "$REGISTRY" >/dev/null 2>&1 || true
+    docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
   fi
   # The update scenario's notice receiver, by pid.
   if [ -n "${NOTICE_PID:-}" ]; then
@@ -431,7 +431,7 @@ box_logs() {
 REGISTRY_IMAGE=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c  # renovate: datasource=docker
 REGISTRY=s5n-e2e-registry-${SCENARIO}-${E2E_ID}
 log "OCI registry (distribution 3.1.2) on 127.0.0.1 only (container ${REGISTRY})"
-docker rm -f "$REGISTRY" >/dev/null 2>&1 || true
+docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
 docker run -d --rm --name "$REGISTRY" -p 127.0.0.1::5000 "$REGISTRY_IMAGE" >/dev/null
 REGISTRY_PORT=$(docker port "$REGISTRY" 5000/tcp | head -1 | sed 's/.*://')
 [ -n "$REGISTRY_PORT" ] || {

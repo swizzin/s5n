@@ -338,7 +338,7 @@ push returned, so the chart a box pulls is the one that was signed.
    which is the released box again.
 
 7. When you are done here: stop both containers with
-   `docker rm -f dev-box-registry dev-box-releases` and close the tunnel. On the
+   `docker rm -fv dev-box-registry dev-box-releases` and close the tunnel. On the
    test machine nothing is left behind but the box you installed.
 NEXT
   # The key and the build's facts are this build's; the ports are serve's.
@@ -430,7 +430,7 @@ cmd_serve() {
   # this box does not have, and box update reads every release at or above the installed
   # one, so leaving one behind makes a later update fail.
   if docker inspect "$CONTAINER" >/dev/null 2>&1; then
-    docker rm -f "$CONTAINER" >/dev/null
+    docker rm -fv "$CONTAINER" >/dev/null
   fi
   echo "== starting the registry container ${CONTAINER} on 127.0.0.1:${port}"
   docker run -d --rm --name "$CONTAINER" -p "127.0.0.1:${port}:5000" "$image" >/dev/null ||
@@ -461,7 +461,7 @@ cmd_serve() {
   else
     if docker inspect "$RELEASES_CONTAINER" >/dev/null 2>&1; then
       echo "== replacing the release page ${RELEASES_CONTAINER} (it was not serving ${served} on 127.0.0.1:${releases_port})"
-      docker rm -f "$RELEASES_CONTAINER" >/dev/null
+      docker rm -fv "$RELEASES_CONTAINER" >/dev/null
     else
       echo "== starting the release page ${RELEASES_CONTAINER} on 127.0.0.1:${releases_port}"
     fi
@@ -492,7 +492,7 @@ chart    oci://127.0.0.1:${port}/charts/s5n   version ${version}   (plain HTTP, 
 releases http://127.0.0.1:${releases_port}   releases/download/s5n-v<version>/chart.sig
 tunnel   ssh -N -R ${port}:127.0.0.1:${port} -R ${releases_port}:127.0.0.1:${releases_port} <user>@<test-host>     (run on this machine)
 box      --chart-repo oci://127.0.0.1:${port}/charts/s5n --chart-version ${version} --chart-releases http://127.0.0.1:${releases_port}
-stop     docker rm -f ${CONTAINER} ${RELEASES_CONTAINER}
+stop     docker rm -fv ${CONTAINER} ${RELEASES_CONTAINER}
 
 ${dir}/NEXT.txt has the same commands in the order the test machine runs them.
 EOF
