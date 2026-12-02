@@ -4285,6 +4285,62 @@ PYSONARR
   grep -q 'onboarding unavailable' "$WORK/onboard.json" ||
     { echo "the refusal is not autobrr's own onboarding one"; fail=1; }
 
+  # ---- FileBrowser waits for the login instead of crash-looping ---------------
+  # FileBrowser exits on a provider that will not answer at start. The login may keep its
+  # sessions in memory, so this comes after the scenario's last signed-in jar, and both
+  # workloads are put back on every path.
+  log "the login gone: FileBrowser's pod waits in wait-for-login and its app never restarts"
+  authelia_replicas=$($K -n s5n-system get deploy authelia -o jsonpath='{.spec.replicas}' || true)
+  $K -n s5n-system scale deploy/authelia --replicas=0 >/dev/null || fail=1
+  authelia_pods=still
+  for _ in $(seq 1 60); do
+    authelia_pods=$($K -n s5n-system get pods -l app.kubernetes.io/name=authelia -o name 2>/dev/null || true)
+    [ -z "$authelia_pods" ] && break
+    sleep 1
+  done
+  echo "  the login at 0 replicas: pods '${authelia_pods}'"
+  [ -z "$authelia_pods" ] || { echo "the login's pod is still there after scaling it to 0: ${authelia_pods}"; fail=1; }
+  $K -n "$NS" delete pod filebrowser-0 --wait=false >/dev/null 2>&1 || fail=1
+  wait_state=absent
+  for _ in $(seq 1 120); do
+    wait_state=$($K -n "$NS" get pod filebrowser-0 \
+      -o jsonpath='{.status.initContainerStatuses[?(@.name=="wait-for-login")].state}' 2>/dev/null || true)
+    case "$wait_state" in *running*) break ;; esac
+    sleep 1
+  done
+  echo "  filebrowser-0's wait-for-login: ${wait_state:-absent}"
+  case "$wait_state" in
+    *running*) ;;
+    *) echo "FileBrowser's pod is not waiting in wait-for-login with the login gone"; fail=1 ;;
+  esac
+  fb_restarts=$($K -n "$NS" get pod filebrowser-0 \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="filebrowser")].restartCount}' 2>/dev/null || true)
+  fb_started=$($K -n "$NS" get pod filebrowser-0 \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="filebrowser")].started}' 2>/dev/null || true)
+  echo "  its app container: '${fb_restarts}' restarts, started '${fb_started}'"
+  [ "${fb_restarts:-unset}" = 0 ] ||
+    { echo "FileBrowser restarted ${fb_restarts:-once} with the login gone: the wait is not holding it"; fail=1; }
+  [ "${fb_started:-unset}" = false ] || { echo "FileBrowser started before the login answered"; fail=1; }
+  # box status is the screen that has to explain the wait to a person; it exits 1 here, since
+  # a waiting app is a problem.
+  status_wait=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$units" 2>&1) || true
+  echo "  box status with the login gone: ${status_wait}"
+  case "$status_wait" in
+    *"not ready: waiting for the login"*) ;;
+    *) echo "box status does not say FileBrowser waits for the login"; fail=1 ;;
+  esac
+  $K -n s5n-system scale deploy/authelia --replicas="${authelia_replicas:-1}" >/dev/null || fail=1
+  $K -n s5n-system rollout status deploy/authelia --timeout=300s >/dev/null ||
+    { echo "the login did not come back after being scaled to 0"; fail=1; }
+  $K -n "$NS" rollout status statefulset/filebrowser --timeout=600s >/dev/null ||
+    { echo "FileBrowser did not become ready once the login answered again"; fail=1; }
+  fb_restarts_after=$($K -n "$NS" get pod filebrowser-0 \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="filebrowser")].restartCount}' 2>/dev/null || true)
+  echo "  FileBrowser ready again: its app container has '${fb_restarts_after}' restarts"
+  [ "${fb_restarts_after:-unset}" = 0 ] ||
+    { echo "FileBrowser restarted ${fb_restarts_after:-once} on the way back: the wait did not hold it"; fail=1; }
+
   # ---- a box with no apps at all --------------------------------------------
   # An empty box is a state box installs and reports: what `box configure --apps none`
   # writes and what migrate apply adopts into. The release must still be deployed
