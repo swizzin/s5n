@@ -1,10 +1,8 @@
-// Package jellyfin rewrites the media paths a migrated Jellyfin stored. Its paths
-// are rows in data/jellyfin.db, not XML, taken from the pinned tag's own entity
-// classes (v12.4): BaseItems.Path (Entities/BaseItemEntity.cs) and
-// BaseItems.Data, the JSON blob holding a library's roots
-// (MediaBrowser.Model/Configuration/LibraryOptions.cs, PathInfos). There is no
-// Libraries table in v12.4: a library is a CollectionFolder row, as the shipped
-// fixture (a real 12.4 schema) shows. Paths under the app's own /config, /cache
+// Package jellyfin rewrites the media paths a migrated Jellyfin stored: the rows in
+// data/jellyfin.db -- BaseItems.Path (Entities/BaseItemEntity.cs) and BaseItems.Data,
+// the JSON blob holding a library's roots (MediaBrowser.Model/Configuration/
+// LibraryOptions.cs, PathInfos) -- and the files each library keeps its own options
+// in, config/root/default/<name>/, which is what the server serves a library from. Paths under the app's own /config, /cache
 // and /tmp are its state, left alone and not gaps. Check writes nothing; Write
 // makes exactly what Check reported, in one transaction.
 package jellyfin
@@ -14,6 +12,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -33,6 +33,11 @@ const (
 	dbFile = "data/jellyfin.db"
 	// baseItems is the entity's own mapped table name (BaseItemEntity.cs).
 	baseItems = "BaseItems"
+	// libraryRoot is where each library keeps its own options: a directory per
+	// library under the root folder, with options.xml and the .mblink naming the
+	// directory the library is (MediaBrowser.Controller/Entities/AggregateFolder.cs
+	// at v12.4, GetPhysicalFolders, reads both).
+	libraryRoot = "config/root/default"
 	// pathColumn and dataColumn are the two columns it writes, named as the
 	// entity's properties are.
 	pathColumn = "Path"
@@ -54,11 +59,30 @@ type edit struct {
 
 type analysis struct {
 	app       string
+	in        rewrite.Input
 	changes   map[string]int // "BaseItems.Path" -> count
 	uncover   []plan.Uncovered
 	pathEdits []edit
 	dataEdits []edit
-	notes     []string
+	// libraryEdits are whole-file rewrites of a library's own options, and
+	// fileChanges counts them per file for the report.
+	libraryEdits []fileEdit
+	fileChanges  []fileChange
+	notes        []string
+}
+
+// fileChange is one library file's count, in the report's shape.
+type fileChange struct {
+	file, where string
+	count       int
+}
+
+// fileEdit is one library file as it will be, and the bytes it had: the options
+// XML and a .mblink are not databases, so each is written back whole.
+type fileEdit struct {
+	file    string // relative to the staged config, for the report
+	stored  string
+	rewrote string
 }
 
 func (r rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
@@ -69,6 +93,9 @@ func (r rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, 
 	defer db.Close()
 	a, err := analyseRows(ctx, in, db)
 	if err != nil {
+		return rewrite.Report{}, err
+	}
+	if err := a.libraries(in); err != nil {
 		return rewrite.Report{}, err
 	}
 	return a.report(), nil
@@ -84,6 +111,9 @@ func (r rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, 
 	if err != nil {
 		return rewrite.Report{}, err
 	}
+	if err := a.libraries(in); err != nil {
+		return rewrite.Report{}, err
+	}
 	// A gap means the plan does not say where a path goes; writing the rest would
 	// leave a database that disagrees with itself, so nothing is written.
 	if len(a.uncover) > 0 {
@@ -92,13 +122,16 @@ func (r rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, 
 	if err := a.apply(ctx, db); err != nil {
 		return rewrite.Report{}, err
 	}
+	if err := a.writeLibraries(); err != nil {
+		return rewrite.Report{}, err
+	}
 	return a.report(), nil
 }
 
 // analyseRows reads every row once and decides what to write, the same code in
 // both passes, so Write can only make what Check reported.
 func analyseRows(ctx context.Context, in rewrite.Input, db *sql.DB) (*analysis, error) {
-	a := &analysis{app: in.App, changes: map[string]int{}}
+	a := &analysis{app: in.App, in: in, changes: map[string]int{}}
 	rows, err := db.QueryContext(ctx, "SELECT Id, "+pathColumn+", "+dataColumn+" FROM "+baseItems)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", baseItems, err)
@@ -198,6 +231,117 @@ func rewriteJSON(in rewrite.Input, a *analysis, where, document string) (string,
 	return string(out), true, nil
 }
 
+// libraries reads every library's own options: the options.xml the server builds a
+// library from and the .mblink naming the directory it is. The database's copy is
+// rebuilt from these, so a run that edited only the database leaves every library
+// on the source's paths -- the server answers /Library/VirtualFolders from here.
+func (a *analysis) libraries(in rewrite.Input) error {
+	root := filepath.Join(in.Dir, libraryRoot)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("jellyfin: %s: %w", libraryRoot, err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		options := path.Join(libraryRoot, name, "options.xml")
+		raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(options)))
+		if err != nil {
+			return fmt.Errorf("jellyfin: %s: %w", options, err)
+		}
+		rewrote, count, err := a.rewriteOptions(in, options, raw)
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			a.libraryEdits = append(a.libraryEdits, fileEdit{file: options, stored: string(raw), rewrote: rewrote})
+			a.fileChanges = append(a.fileChanges, fileChange{file: options, where: "PathInfos", count: count})
+		}
+		link := path.Join(libraryRoot, name, name+".mblink")
+		raw, err = os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(link)))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("jellyfin: %s: %w", link, err)
+		}
+		stored := strings.TrimSpace(string(raw))
+		if stored == "" {
+			continue
+		}
+		moved, ok := in.Plan.Rewrite(in.App, stored)
+		if !ok {
+			a.uncover = append(a.uncover, plan.Uncovered{App: in.App, File: link, Key: "path", Path: stored})
+			continue
+		}
+		if moved == stored {
+			continue
+		}
+		a.libraryEdits = append(a.libraryEdits, fileEdit{file: link, stored: string(raw), rewrote: moved + "\n"})
+		a.fileChanges = append(a.fileChanges, fileChange{file: link, where: "path", count: 1})
+	}
+	return nil
+}
+
+// rewriteOptions rewrites every library path the options declare, leaving the
+// document's other bytes as they are: the app writes this file and reads it back,
+// and a shape this package re-serialised would be a file Jellyfin does not expect.
+func (a *analysis) rewriteOptions(in rewrite.Input, file string, raw []byte) (string, int, error) {
+	const open, close = "<Path>", "</Path>"
+	text := string(raw)
+	var out strings.Builder
+	count := 0
+	rest := text
+	for {
+		start := strings.Index(rest, open)
+		if start < 0 {
+			out.WriteString(rest)
+			break
+		}
+		end := strings.Index(rest[start:], close)
+		if end < 0 {
+			out.WriteString(rest)
+			break
+		}
+		end += start
+		stored := rest[start+len(open) : end]
+		out.WriteString(rest[:start+len(open)])
+		trimmed := strings.TrimSpace(stored)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			out.WriteString(stored)
+		} else {
+			moved, covered := in.Plan.Rewrite(in.App, trimmed)
+			if !covered {
+				a.uncover = append(a.uncover, plan.Uncovered{App: in.App, File: file, Key: "PathInfos", Path: trimmed})
+			}
+			out.WriteString(moved)
+			if covered && moved != trimmed {
+				count++
+			}
+		}
+		rest = rest[end:]
+	}
+	return out.String(), count, nil
+}
+
+// writeLibraries writes back every library file this pass rewrote, after the
+// database: a file that fails leaves the run's other half on disk, which the next
+// run reads as it is.
+func (a *analysis) writeLibraries() error {
+	for _, e := range a.libraryEdits {
+		path := filepath.Join(a.in.Dir, filepath.FromSlash(e.file))
+		if err := os.WriteFile(path, []byte(e.rewrote), 0o644); err != nil { //nolint:forbidigo // the staged copy of a file the app wrote
+			return fmt.Errorf("jellyfin: write %s: %w", e.file, err)
+		}
+	}
+	return nil
+}
+
 // report renders the pass in a stable order.
 func (a *analysis) report() rewrite.Report {
 	rep := rewrite.Report{App: a.app, Uncovered: a.uncover, Notes: a.notes}
@@ -208,6 +352,9 @@ func (a *analysis) report() rewrite.Report {
 	sort.Strings(where)
 	for _, k := range where {
 		rep.Changes = append(rep.Changes, rewrite.Change{File: dbFile, Where: k, What: "path", Count: a.changes[k]})
+	}
+	for _, fc := range a.fileChanges {
+		rep.Changes = append(rep.Changes, rewrite.Change{File: fc.file, Where: fc.where, What: "path", Count: fc.count})
 	}
 	sort.Slice(rep.Uncovered, func(i, j int) bool { return rep.Uncovered[i].String() < rep.Uncovered[j].String() })
 	return rep

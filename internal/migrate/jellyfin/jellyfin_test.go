@@ -263,3 +263,70 @@ func TestTheDatabaseIsTheTagsOwnSchema(t *testing.T) {
 		t.Fatal("the fixture has a Libraries table, so this rewriter's model of the schema is out of date")
 	}
 }
+
+// TestRewritesTheOptionsALibraryServes: Jellyfin builds a library from the options
+// it keeps beside the database -- config/root/default/<name>/options.xml and the
+// .mblink naming the directory -- so a run that edited only the database leaves the
+// server answering the source's paths.
+func TestRewritesTheOptionsALibraryServes(t *testing.T) {
+	ctx := context.Background()
+	dir := stage(t)
+	library := filepath.Join(dir, "config", "root", "default", "Movies")
+	if err := os.MkdirAll(library, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	options := `<?xml version="1.0" encoding="utf-8"?>
+<LibraryOptions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Enabled>true</Enabled>
+  <PathInfos>
+    <MediaPathInfo>
+      <Path>/srv/media/Movies</Path>
+    </MediaPathInfo>
+  </PathInfos>
+  <SaveLocalMetadata>false</SaveLocalMetadata>
+</LibraryOptions>
+`
+	if err := os.WriteFile(filepath.Join(library, "options.xml"), []byte(options), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(library, "Movies.mblink"), []byte("/srv/media/Movies\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := rewrite.Input{App: "jellyfin", Dir: dir, Plan: planFor(t)}
+	rep, err := rewriter{}.Check(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("Blocked: uncovered %v", rep.Uncovered)
+	}
+	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(library, "options.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "<Path>/data/media/Movies</Path>") {
+		t.Errorf("options.xml still serves the source's path:\n%s", raw)
+	}
+	// Every other byte of the document is the app's.
+	if !strings.Contains(string(raw), "<SaveLocalMetadata>false</SaveLocalMetadata>") {
+		t.Errorf("options.xml lost a setting the library wrote:\n%s", raw)
+	}
+	link, err := os.ReadFile(filepath.Join(library, "Movies.mblink"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(link)) != "/data/media/Movies" {
+		t.Errorf("Movies.mblink names %q, want /data/media/Movies", strings.TrimSpace(string(link)))
+	}
+	// The second pass has nothing left to do.
+	rep2, err := rewriter{}.Check(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep2.Changes) != 0 {
+		t.Errorf("after Write, Check still reports %v", rep2.Changes)
+	}
+}

@@ -11628,9 +11628,12 @@ def api(path):
 folders = [f.get("path") for f in api("/rootfolder")]
 if folders != ["/data/media/music"]:
     sys.exit(f"lidarr's root folders are {folders}, want ['/data/media/music']")
-clients = api("/downloadclient")
+# A box that also runs SABnzbd has a second client, so this is the qBittorrent one
+# the migration adopted, never a count.
+clients = [c for c in api("/downloadclient")
+           if (c.get("implementation") or "").lower() == "qbittorrent"]
 if len(clients) != 1:
-    sys.exit(f"lidarr has {len(clients)} download clients ({[c.get('name') for c in clients]}), want exactly the one it was migrated with")
+    sys.exit(f"lidarr has {len(clients)} qBittorrent clients ({[c.get('name') for c in clients]}), want exactly the one it was migrated with")
 client = clients[0]
 if str(client.get("id")) != str(want_id):
     sys.exit(f"lidarr's download client is id {client.get('id')}, and the source's was {want_id}: wiring created a second one instead of adopting the one the migration rewrote")
