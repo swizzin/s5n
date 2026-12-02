@@ -173,6 +173,8 @@ func (f *fakeStorage) Delete(_ context.Context, obj release.StorageObject) error
 	return nil
 }
 
+func (f *fakeStorage) Backed(context.Context, []seedbox.Volume) (bool, error) { return false, nil }
+
 // fakeHost records the directory and file writes, and shares one write log
 // with the cluster so their order is assertable.
 type fakeHost struct {

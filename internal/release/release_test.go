@@ -187,6 +187,15 @@ func (f *fakeStorage) Plan(_ context.Context, _ string, vols []seedbox.Volume) (
 	return out, nil
 }
 
+func (f *fakeStorage) Backed(_ context.Context, vols []seedbox.Volume) (bool, error) {
+	for _, v := range vols {
+		if f.existing[v.Claim] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (f *fakeStorage) Apply(_ context.Context, obj StorageObject) error {
 	if f.applyErr != nil && (f.applyErrOn == "" || f.applyErrOn == obj.Kind+"/"+obj.Name) {
 		return f.applyErr

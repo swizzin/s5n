@@ -23,6 +23,13 @@ box names the directory in the plan, makes it after you answer yes, and does it 
 anything in the cluster changes. A directory from an older install that the box's ids do
 not own is named in the plan too, and handed back to them the same way.
 
+The two paths themselves are settled once, at install: each one backs a volume that box
+does not change in place. A re-run shows them without asking, and a different `--data-path`
+or `--config-path` is refused. Moving one is manual: stop the apps, move the files, edit the
+grant, remove the claim and its volume, then `box apply`. The five steps, with the commands,
+are in [box's architecture notes](https://github.com/swizzin/s5n/blob/main/docs/box.md)
+under "Storage".
+
 ## A release that failed
 
 `box apply` reads the two files and tries the failing change again, so fix what it names

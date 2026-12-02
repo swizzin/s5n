@@ -207,6 +207,30 @@ func TestKubeStorageDeletingAGoneVolumeIsNotAnError(t *testing.T) {
 	}
 }
 
+// A volume under this box's name is a path that can no longer move; a fresh
+// cluster has none, which is what configure asks before it offers the question.
+func TestKubeStorageReportsWhetherItsVolumeExists(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset()
+	s := NewStorageFor("testbox", cs)
+
+	backed, err := s.Backed(ctx, testVolumes)
+	if err != nil {
+		t.Fatalf("Backed on a fresh cluster: %v", err)
+	}
+	if backed {
+		t.Fatal("a fresh cluster reported a volume")
+	}
+	if _, err := cs.CoreV1().PersistentVolumes().Create(ctx, &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "testbox-s5n-config"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if backed, err = s.Backed(ctx, testVolumes); err != nil || !backed {
+		t.Fatalf("Backed with the config volume there = %v, %v, want true", backed, err)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 // reviewAnswers answers the access review; the tracker needs the TypeMeta.

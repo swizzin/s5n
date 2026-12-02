@@ -47,6 +47,10 @@ type Decision struct {
 	// PodCIDRs is the cluster's pod network: an app trusting the forwarded address
 	// sees the proxy's pod, which changes on every restart.
 	PodCIDRs func(context.Context) ([]string, error)
+	// Installed answers whether this box's release or one of its volumes is already
+	// in the cluster. A host path backs a static volume from then on, so it does not
+	// move again; moving one is the manual recipe in docs/box.md.
+	Installed func(ctx context.Context, namespace string, vols []seedbox.Volume) (bool, error)
 	// Schema stops init writing a grant key an older release would refuse.
 	Schema []byte
 	// Say is every line init writes; nil writes nothing.
@@ -311,22 +315,26 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	res.Hosts = []Host{{Host: domain, Issuer: issuer, Why: why, NoDNS: noDNS, Record: record, Detail: domAnswer.detail(domain)}}
 	// Every host's certificate decision is one row, printed once the apps are known.
 	hostRows := []say.Row{tlsRow(Host{Host: domain, Issuer: issuer, Why: why})}
+	// A box that already backs a volume keeps its two paths: an apply refuses a new one
+	// after the files are written, so the question is not asked at all.
+	fixed := d.rootsFixed(ctx, sb, res.ReRun)
+
 	d.step(2, "where should your data and settings live?")
-	dataPath, err := d.askText(textQuestion{
+	dataPath, err := d.askRoot(textQuestion{
 		key: "storage.data.path", flag: "--data-path",
 		prompt: "data path", help: "where this user's downloads and media live",
 		value: opts.DataPath, prefill: prefill(base, grantNow, "storage.data.path"),
 		unattended: opts.Unattended, decided: opts.Adopting, validate: validHostPath,
-	})
+	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
 	}
-	configPath, err := d.askText(textQuestion{
+	configPath, err := d.askRoot(textQuestion{
 		key: "storage.config.path", flag: "--config-path",
 		prompt: "config path", help: "where this user's apps keep their settings",
 		value: opts.ConfigPath, prefill: prefill(base, grantNow, "storage.config.path"),
 		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: validHostPath,
-	})
+	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
 	}
@@ -730,6 +738,49 @@ func (d *Decision) askText(q textQuestion) (string, error) {
 	return d.Prompt.Input(Input{
 		Key: q.key, Prompt: q.prompt, Help: q.help, Default: def, Validate: q.validate,
 	})
+}
+
+// askRoot asks one of the two host paths, or on a box whose volumes are already in the
+// cluster, keeps the one it has: a path that backs a volume never changes in place, and
+// a flag naming another is refused before anything is written.
+func (d *Decision) askRoot(q textQuestion, fixed bool) (string, error) {
+	current := strings.TrimSpace(text(q.prefill))
+	if !fixed || current == "" {
+		return d.askText(q)
+	}
+	if given := strings.TrimSpace(q.value); given != "" && filepath.Clean(given) != filepath.Clean(current) {
+		return "", fmt.Errorf("%s is %s on this box, and %s names %s: moving it is manual (docs/box.md \"Storage\")",
+			q.prompt, current, q.flag, given)
+	}
+	if !q.unattended {
+		d.report().Muted(fmt.Sprintf("%s is fixed at %s once the box is installed: moving it is manual (docs/box.md \"Storage\")",
+			q.prompt, current))
+	}
+	return current, nil
+}
+
+// rootsFixed asks the cluster whether this box's release or volumes exist. A read it
+// cannot make is said once, never a refusal: apply is where the cluster is proved, and
+// a re-run on a host with none still writes its files.
+func (d *Decision) rootsFixed(ctx context.Context, sb *seedbox.Seedbox, reRun bool) bool {
+	if !reRun || d.Installed == nil {
+		return false
+	}
+	namespace, err := sb.Namespace()
+	if err != nil {
+		return false
+	}
+	vols, err := sb.Storage()
+	if err != nil {
+		// A grant missing a path has nothing to keep: the question fills it in.
+		return false
+	}
+	fixed, err := d.Installed(ctx, namespace, vols)
+	if err != nil {
+		d.report().Warn("can't read this box's volumes: " + err.Error())
+		return false
+	}
+	return fixed
 }
 
 // namespace is the one grant key that is not a question: a seedbox's identity, which

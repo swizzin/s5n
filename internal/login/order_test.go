@@ -60,6 +60,7 @@ func (orderStorage) Apply(context.Context, release.StorageObject) error { return
 func (orderStorage) Delete(context.Context, release.StorageObject) error {
 	return nil
 }
+func (orderStorage) Backed(context.Context, []seedbox.Volume) (bool, error) { return false, nil }
 
 // answer is the one question apply asks; a plain reporter with Yes=false wants a
 // terminal, and a test has none.

@@ -116,6 +116,9 @@ type StorageClient interface {
 	Apply(ctx context.Context, obj StorageObject) error
 	// Delete removes a volume this run created when it cannot finish.
 	Delete(ctx context.Context, obj StorageObject) error
+	// Backed reports whether a volume of this seedbox is already in the cluster: its
+	// host path is fixed from then on, and configure never moves it.
+	Backed(ctx context.Context, vols []seedbox.Volume) (bool, error)
 }
 
 // KubeStorage is the client-go implementation: cluster-scoped PVs and the
@@ -256,6 +259,22 @@ func (s *KubeStorage) Delete(ctx context.Context, obj StorageObject) error {
 		return fmt.Errorf("delete PersistentVolume %s: %w", obj.Name, err)
 	}
 	return nil
+}
+
+// Backed reports whether a volume of this seedbox is already in the cluster. box
+// names a volume after its namespace, so a PV of that name is this box's, and its
+// host path is then fixed: moving it is docs/box.md's manual recipe.
+func (s *KubeStorage) Backed(ctx context.Context, vols []seedbox.Volume) (bool, error) {
+	for _, v := range vols {
+		_, err := s.cs.CoreV1().PersistentVolumes().Get(ctx, v.Claim, metav1.GetOptions{})
+		switch {
+		case err == nil:
+			return true, nil
+		case !apierrors.IsNotFound(err):
+			return false, fmt.Errorf("read PersistentVolume %s: %w", v.Claim, err)
+		}
+	}
+	return false, nil
 }
 
 // checkHostPaths refuses missing host directories: box does not create them

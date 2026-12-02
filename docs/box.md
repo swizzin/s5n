@@ -138,6 +138,28 @@ after the apps started is seen by them: each app's `/data` is mounted with
   point, free space and owner. Unattended runs the same check at the start, with fewer
   guardrails.
 
+**A path does not move once the box is installed.** The first `apply` binds each host path to
+a static volume of box's own, and a volume's path never changes in place: `configure` shows
+both paths as they are, and `--data-path` or `--config-path` naming another one on a box
+that already has its release or its volumes is refused before anything is written. Moving
+one is manual, and it is the same five steps for either path:
+
+1. Stop the box's apps, and the wiring Job too: its finished pod still mounts the data
+   claim, and a claim cannot go while a pod is on it.
+   `$ sudo k0s kubectl -n s5n-alice scale --replicas=0 statefulset --all`
+   `$ sudo k0s kubectl -n s5n-alice delete job s5n-wiring`
+   (on a cluster box did not install, that cluster's `kubectl` instead of `k0s kubectl`).
+2. Move the files, keeping hardlinks: `$ sudo mv /srv/s5n/data /var/data/library` while both
+   are on one filesystem, otherwise `$ sudo rsync -aHAX /srv/s5n/data/ /var/data/library/`
+   and then remove the old tree.
+3. Point the grant at it: `$ sudoedit /etc/s5n/seedboxes/root.yaml`, its `storage.data.path`.
+4. Remove the volume box made, the claim before its volume. The volume is `Retain`, so
+   neither step touches the files, and step 2 already moved them:
+   `$ sudo k0s kubectl -n s5n-alice delete pvc s5n-alice-s5n-data`
+   `$ sudo k0s kubectl delete pv s5n-alice-s5n-data`
+5. `$ sudo box apply` writes the volume from the grant on the new path and sets the apps
+   back to their replicas; the wiring Job proves the hardlink again there.
+
 ### Homes, data paths and SSH (decided)
 
 A user's seedbox files and their home directory are different places, because box hands
@@ -823,7 +845,9 @@ What `configure` does (decided):
   Guided `configure` asks before it creates a missing path and says which filesystem it
   would land on. Unattended `configure` refuses a missing path. The directories s5n needs
   beneath an existing path are created without asking, and one that is already there with
-  another owner is given to the seedbox's puid:pgid.
+  another owner is given to the seedbox's puid:pgid. Once the box is installed its two
+  paths are fixed: `configure` shows them without asking, and a flag naming another one is
+  refused, because a volume's path never changes in place (see "Storage").
 - **Existing data is used as it is.** A path that already holds downloads or configs
   is reported ("2.1 TiB in 3 directories") and used without changes. Adopting a
   previous install properly (rewriting paths in the Arr databases, carrying

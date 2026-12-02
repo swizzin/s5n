@@ -987,6 +987,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		GatewayIP:  gatewayProxyIP(kubeconfig),
 		PodCIDRs:   podCIDRs(kubeconfig),
 		NodePorts:  nodePorts(kubeconfig),
+		Installed:  boxIsInstalled(kubeconfig),
 		Schema:     chart.Schema,
 		Apply: func(ctx context.Context, req setup.ApplyOptions) error {
 			// Resolve bootstrap's cluster here, after the files are written, so a
@@ -1183,6 +1184,32 @@ func podCIDRs(kubeconfig string) func(context.Context) ([]string, error) {
 			return nil, err
 		}
 		return platform.PodCIDRs(ctx, kc)
+	}
+}
+
+// boxIsInstalled answers whether this box already has its release or its volumes, so
+// configure keeps the two host paths an installed box cannot move.
+func boxIsInstalled(kubeconfig string) func(context.Context, string, []seedbox.Volume) (bool, error) {
+	return func(ctx context.Context, namespace string, vols []seedbox.Volume) (bool, error) {
+		kc, err := release.ResolveKubeconfig(kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: bootstrap.RecordPath})
+		if err != nil {
+			return false, err
+		}
+		helm, err := release.NewHelmWithTimeout(kc, namespace, release.ReleaseName, statusClusterTimeout)
+		if err != nil {
+			return false, err
+		}
+		exists, err := helm.Exists(ctx)
+		if err != nil || exists {
+			return exists, err
+		}
+		// A release removed from under a box leaves its volumes: the paths still
+		// back them, so the next apply cannot move them either.
+		storage, err := release.NewStorage(kc, namespace)
+		if err != nil {
+			return false, err
+		}
+		return storage.Backed(ctx, vols)
 	}
 }
 

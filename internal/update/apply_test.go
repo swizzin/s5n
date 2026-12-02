@@ -514,6 +514,8 @@ func (applyStorage) Apply(context.Context, release.StorageObject) error { return
 
 func (applyStorage) Delete(context.Context, release.StorageObject) error { return nil }
 
+func (applyStorage) Backed(context.Context, []seedbox.Volume) (bool, error) { return false, nil }
+
 // loggingConfirm answers yes and records it.
 type loggingConfirm struct{ log *callLog }
 
