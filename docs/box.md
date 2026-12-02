@@ -1308,6 +1308,22 @@ seen; and every render is `repo:tag@digest`, so no node runs bytes no run chose.
 `box pin <app> <ref>` writes one and `box unpin <app>` removes it. Every pin box writes
 itself (`rollback --pin`, a hold) carries the tag and the digest together.
 
+**The Arrs follow upstream (decided).** The chart ships the Sonarr, Radarr, Lidarr and
+Prowlarr versions that `home-operations/containers` builds. Those are each app's `develop`
+branch, so a version may be one its own project calls a prerelease. There is no image that
+takes stable releases only, and the chart has no setting for it.
+
+- **A major that becomes stable changes nothing.** This is the rule for Sonarr 5 and
+  Radarr 7. The app keeps its version, and the chart goes on to upstream's next one,
+  prerelease or not.
+- **The next major waits for the maintainer.** Patch, minor and digest bumps merge
+  themselves once the e2e passes. Sonarr 6 and Radarr 8 are merged by hand.
+- **To stay on a version, pin it.** `box pin sonarr <version>` stays on that version and
+  takes its rebuilds, a digest freezes one image, and `box unpin sonarr` follows the chart
+  again.
+- **A pin is not a way down.** An Arr upgrades its database when it starts, and an older
+  version may not read it. Pin the version the app runs.
+
 **The s5n image is the chart's one tag-only pin (proposed).** `variants.yaml` ships
 `s5n` with an empty digest because the image and the chart share a tag and the digest
 does not exist until the image is built. The release workflow should push the image
