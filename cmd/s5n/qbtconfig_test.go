@@ -4,6 +4,7 @@ package main
 // tuning here, and it must reach the file only where the file has none of its own.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,143 @@ func TestQbtConfigSeedsTheDiskQueueSizeOnlyWhereTheFileHasNone(t *testing.T) {
 	}
 	if strings.Count(string(again), `Session\DiskQueueSize`) != 1 {
 		t.Fatalf("the file holds more than one disk queue size:\n%s", again)
+	}
+}
+
+// The preset is seeded once, and a later preset leaves the file alone: the key the first
+// one left at its stock default must not fill in from the second.
+func TestQbtConfigSeedsAPresetOnce(t *testing.T) {
+	dir := t.TempDir()
+	password := filepath.Join(dir, "password")
+	if err := os.WriteFile(password, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "qBittorrent.conf")
+	run := func(preset string) {
+		t.Helper()
+		if err := runQbtConfig([]string{"--conf", conf, "--password-file", password, "--preset", preset}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run("1g")
+	first, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := qbtconf.Parse(first)
+	if v, ok := doc.Get("s5n", "Preset"); !ok || v != "1g" {
+		t.Fatalf("[s5n] Preset = %q (present %v), want 1g:\n%s", v, ok, first)
+	}
+	if v, ok := doc.Get("BitTorrent", `Session\FilePoolSize`); !ok || v != "5000" {
+		t.Fatalf("Session\\FilePoolSize = %q (present %v), want the 1g value 5000:\n%s", v, ok, first)
+	}
+
+	run("10g+")
+	again, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(first) {
+		t.Fatalf("a second preset rewrote a seeded file:\n%s", again)
+	}
+}
+
+// No --preset writes no tuning: today's credential and disk queue seed, and no marker.
+func TestQbtConfigWithNoPresetWritesNoTuning(t *testing.T) {
+	dir := t.TempDir()
+	password := filepath.Join(dir, "password")
+	if err := os.WriteFile(password, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "qBittorrent.conf")
+	if err := runQbtConfig([]string{"--conf", conf, "--password-file", password, "--disk-queue-size", "536870912"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := qbtconf.Parse(data)
+	if _, ok := doc.Get("s5n", "Preset"); ok {
+		t.Fatalf("a run with no preset wrote the marker:\n%s", data)
+	}
+	for _, key := range []string{`Session\SendBufferWatermark`, `Session\FilePoolSize`, `Session\BTProtocol`} {
+		if _, ok := doc.Get("BitTorrent", key); ok {
+			t.Errorf("a run with no preset wrote %s:\n%s", key, data)
+		}
+	}
+	if v, ok := doc.Get("BitTorrent", `Session\DiskQueueSize`); !ok || v != "536870912" {
+		t.Fatalf("Session\\DiskQueueSize = %q (present %v), want 536870912:\n%s", v, ok, data)
+	}
+}
+
+// A bad name is refused before the file is written, and the refusal names the three.
+func TestQbtConfigRefusesAnUnknownPreset(t *testing.T) {
+	dir := t.TempDir()
+	password := filepath.Join(dir, "password")
+	if err := os.WriteFile(password, []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(dir, "qBittorrent.conf")
+	err := runQbtConfig([]string{"--conf", conf, "--password-file", password, "--preset", "20g"})
+	if err == nil {
+		t.Fatal("an unknown preset was accepted")
+	}
+	for _, name := range qbtconf.Presets() {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the refusal names %q but not %q: %v", err, name, err)
+		}
+	}
+	if _, statErr := os.Stat(conf); !os.IsNotExist(statErr) {
+		t.Fatalf("a refused run wrote %s (stat: %v)", conf, statErr)
+	}
+}
+
+// box configure offers the schema's list, and the init container takes the same names: one
+// table, or an answer box writes is refused by the container.
+func TestTheChartPresetEnumIsTheTable(t *testing.T) {
+	raw, err := os.ReadFile("../../charts/s5n/values.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties struct {
+			Apps struct {
+				Properties map[string]struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				} `json:"properties"`
+			} `json:"apps"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("values.schema.json: %v", err)
+	}
+	app, ok := schema.Properties.Apps.Properties["qbittorrent"]
+	if !ok {
+		t.Fatal("values.schema.json has no apps.qbittorrent")
+	}
+	var preset struct {
+		Type        string   `json:"type"`
+		Enum        []string `json:"enum"`
+		Default     string   `json:"default"`
+		Description string   `json:"description"`
+	}
+	if err := json.Unmarshal(app.Properties["preset"], &preset); err != nil {
+		t.Fatalf("apps.qbittorrent.preset: %v", err)
+	}
+	if preset.Type != "string" {
+		t.Fatalf("preset is %q, want a string", preset.Type)
+	}
+	want := append([]string{""}, qbtconf.Presets()...)
+	if strings.Join(preset.Enum, ",") != strings.Join(want, ",") {
+		t.Fatalf("the schema lists %v, the code %v (the lists must match exactly)", preset.Enum, want)
+	}
+	if preset.Default != "" {
+		t.Fatalf("the schema default is %q, want empty (seed nothing)", preset.Default)
+	}
+	if preset.Description == "" {
+		t.Fatal("the schema has no description for the preset")
 	}
 }
 

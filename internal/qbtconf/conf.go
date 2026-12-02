@@ -513,9 +513,9 @@ func Seed(existing []byte, diskQueueSize int64) (out []byte, changed bool) {
 		return existing, false
 	}
 	doc := Parse(existing)
-	if _, ok := doc.Get("BitTorrent", `Session\DiskQueueSize`); ok {
+	if _, ok := doc.Get("BitTorrent", keyDiskQueueSize); ok {
 		return existing, false
 	}
-	doc.Set("BitTorrent", `Session\DiskQueueSize`, strconv.FormatInt(diskQueueSize, 10))
+	doc.Set("BitTorrent", keyDiskQueueSize, strconv.FormatInt(diskQueueSize, 10))
 	return doc.Render(), true
 }
