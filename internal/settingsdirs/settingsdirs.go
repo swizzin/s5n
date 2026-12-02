@@ -256,7 +256,12 @@ func MakeRoot(path string, uid, gid int) (made bool, err error) {
 		return false, err
 	}
 	for i := range names {
-		tree, err := safefs.Make(anchor, strings.Join(names[:i+1], "/"), 0o775)
+		// The levels above the root stay root's and nobody else's to write.
+		mode := fs.FileMode(0o755)
+		if i == len(names)-1 {
+			mode = 0o775
+		}
+		tree, err := safefs.Make(anchor, strings.Join(names[:i+1], "/"), mode)
 		if err != nil {
 			return false, fmt.Errorf("create %s: %w", path, err)
 		}

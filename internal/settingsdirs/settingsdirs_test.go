@@ -268,6 +268,11 @@ func TestMakeRootMakesAChainForTheBoxOwner(t *testing.T) {
 	if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o775 {
 		t.Fatalf("%s is %04o, want 0775: %v", root, info.Mode().Perm(), err)
 	}
+	for _, dir := range []string{filepath.Join(base, "one"), filepath.Join(base, "one", "two")} {
+		if info, err := os.Lstat(dir); err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("%s is %04o, want 0755: the levels above the root are no one else's to write: %v", dir, info.Mode().Perm(), err)
+		}
+	}
 }
 
 // A root that is already there is left exactly as it is: its mode, its owner and
