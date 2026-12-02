@@ -670,12 +670,18 @@ guard off, any process on the host can reach every app without the login, and
 NetworkPolicy cannot prevent it.** The inputs live in `/etc/s5n/guard.conf` beside the
 record, read strictly and by key; `box-host-guard.service` loads them `Before=network-pre.target`,
 which is before k0s, because at boot the API is not up yet. `box.yaml`'s `guard.host` is
-`on` or `off`; absent, bootstrap shows the step with its networks and uids and asks once,
-default yes, before the platform's own question (`--yes` answers yes), and the answer is
-written. On a fresh host that one question installs the platform and the seedbox together,
-so the guard's question comes first and the single question follows it; a host with no
-answer that bootstrap cannot detect (no pod network, an address outside one) gets the
-step's own warning instead of a question. An update also answers for a box that never did:
+`on` or `off`; absent, bootstrap decides by who installed the cluster. A host box sets up
+itself is not asked: the install is the acknowledgement, the plan carries the step as
+`+ host guard: restricts pod network access from the host`, box turns it on and writes the
+answer, and the run ends with a row saying it is on and one line saying how to turn it off
+(``set guard.host to off in box.yaml and run `sudo box bootstrap` ``). On a cluster box did
+not install, bootstrap shows the step with its networks and uids and asks once, default yes,
+before the platform's own question (`--yes` answers yes), and the answer is written either
+way. On a fresh host that one question installs the platform and the seedbox together, so
+the guard's question, where there is one, comes first and the single question follows it; a
+host with no answer that bootstrap cannot detect (no pod network, an address outside one)
+gets the step's own warning instead of a question. An update also answers for a box that
+never did:
 on a box whose record says box installed the cluster, `box update` writes the same rule
 and boot unit, proves it, and writes `guard.host: on` with a comment naming the release
 and how to turn it off, ending with one row saying it is on and one line saying how to

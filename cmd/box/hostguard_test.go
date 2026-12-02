@@ -6,13 +6,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/hostguard/nft"
 	"github.com/swizzin/s5n/internal/platform"
+	"github.com/swizzin/s5n/internal/say"
 )
 
 func guardTestSpec(t *testing.T) hostguard.Spec {
@@ -24,8 +27,141 @@ func guardTestSpec(t *testing.T) hostguard.Spec {
 	return spec
 }
 
-// The e2e's switch must never reach the socket, nor leave the record behind: a
-// plan-only run's host seam refuses before it writes anything.
+// A host where box installs the cluster itself gets the guard without a question:
+// the install is the acknowledgement, and the file carries the answer so no later
+// run asks.
+func TestABoxInstalledClusterTurnsTheGuardOnWithoutAsking(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "cluster.yaml")
+	state := guardState(record, false, false, bootstrap.ActionInstall)
+	if state.TrustedError != "" {
+		t.Skipf("this host's process table is not readable: %v", state.TrustedError)
+	}
+	if !state.On || state.Ask || state.Off {
+		t.Fatalf("state = %+v, want on with no question", state)
+	}
+	if !state.SaveNow {
+		t.Fatal("the answer is not recorded, so a later run asks")
+	}
+	if state.Save == nil {
+		t.Fatal("no way to keep the answer")
+	}
+	if err := state.Save(true); err != nil {
+		t.Fatal(err)
+	}
+	conf, _, err := hostconf.Load(hostconf.Path(record))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !conf.GuardSet || !conf.Guard {
+		t.Fatalf("the saved answer reads back as %+v", conf)
+	}
+}
+
+// A cluster box did not install still asks: the guard changes the operator's host,
+// and box only decides that for a host it set up.
+func TestAClusterBoxDidNotInstallStillAsks(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "cluster.yaml")
+	for _, action := range []bootstrap.Action{bootstrap.ActionUseCluster, bootstrap.ActionUseManaged} {
+		state := guardState(record, false, false, action)
+		if state.TrustedError != "" {
+			t.Skipf("this host's process table is not readable: %v", state.TrustedError)
+		}
+		if !state.Ask || state.On || state.Off {
+			t.Errorf("%s: state = %+v, want a question", action, state)
+		}
+		if state.SaveNow {
+			t.Errorf("%s: a question's answer is kept, not recorded unasked", action)
+		}
+	}
+}
+
+// --yes still means on, and is written as an answer: the docs say the answer is
+// kept, so a later interactive run does not ask a box that already answered.
+func TestYesStillMeansOnAndIsKept(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "cluster.yaml")
+	state := guardState(record, true, false, bootstrap.ActionUseCluster)
+	if state.TrustedError != "" {
+		t.Skipf("this host's process table is not readable: %v", state.TrustedError)
+	}
+	if !state.On || state.Ask {
+		t.Fatalf("state = %+v, want --yes to mean on", state)
+	}
+	if !state.SaveNow {
+		t.Error("--yes answered and was not recorded")
+	}
+}
+
+// A file that says off is root's answer even on a host box installed: nothing
+// turns the guard on behind it.
+func TestAFilesOffIsHonouredOnABoxInstalledCluster(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "cluster.yaml")
+	if err := os.WriteFile(hostconf.Path(record), []byte("guard:\n  host: off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := guardState(record, false, false, bootstrap.ActionInstall)
+	if state.TrustedError != "" {
+		t.Skipf("this host's process table is not readable: %v", state.TrustedError)
+	}
+	if !state.Off || state.On || state.Ask {
+		t.Fatalf("state = %+v, want the file's off", state)
+	}
+	if state.SaveNow {
+		t.Error("a decided off was recorded again")
+	}
+}
+
+// The run ends by saying the guard is on and the one line that turns it off, in
+// the words the update already uses.
+func TestTheRunSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "box.yaml")
+	if err := os.WriteFile(path, []byte("guard:\n  host: on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := guardSummary(path)
+	if !ok {
+		t.Fatalf("a box with the guard on says nothing about it")
+	}
+	if len(rows) != 2 {
+		t.Fatalf("the guard's block is %d rows, want two:\n%+v", len(rows), rows)
+	}
+	if rows[0].Mark != say.MarkDone || rows[0].Name != "host guard" {
+		t.Errorf("the first row is %+v, want the guard's own", rows[0])
+	}
+	if facts := strings.Join(rows[0].Facts, " · "); !strings.Contains(facts, "on") ||
+		!strings.Contains(facts, "restricts pod network access from the host") {
+		t.Errorf("the first row's facts = %q", facts)
+	}
+	if rows[0].Facts[0] != "on" {
+		t.Errorf("the guard's state is %q, want on first", rows[0].Facts[0])
+	}
+	if facts := strings.Join(rows[1].Facts, " "); facts != "set guard.host to off in box.yaml and run `sudo box bootstrap`" {
+		t.Errorf("the way off = %q, want the update's own words", facts)
+	}
+
+	for name, body := range map[string]string{
+		"off":     "guard:\n  host: off\n",
+		"absent":  "update:\n  timer: on\n",
+		"missing": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "box.yaml")
+			if body != "" {
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if rows, ok := guardSummary(p); ok {
+				t.Errorf("a guard that is not on still says %+v", rows)
+			}
+		})
+	}
+}
+
 func TestGuardPlanOnlyNeverReachesTheWriter(t *testing.T) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "cluster.yaml")
@@ -77,7 +213,7 @@ func TestGuardStateFollowsTheFileAndTheFlag(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, tc.file)
-			state := guardState(record, false, false, false)
+			state := guardState(record, false, false, bootstrap.ActionUseCluster)
 			if state.TrustedError != "" {
 				t.Skipf("this host's process table is not readable: %v", state.TrustedError)
 			}
@@ -88,7 +224,7 @@ func TestGuardStateFollowsTheFileAndTheFlag(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	state := guardState(record, true, false, true)
+	state := guardState(record, true, false, bootstrap.ActionUseCluster)
 	if state.TrustedError != "" {
 		t.Skipf("this host's process table is not readable: %v", state.TrustedError)
 	}

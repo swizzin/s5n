@@ -427,9 +427,10 @@ func runBootstrap(ctx context.Context, args []string) {
 	}
 
 	// The guard's inputs are read before the plan: the answer root's file holds,
-	// or the one question this run asks, and the uids the host itself runs.
+	// the answer this run decides, or the one question left, and the uids the host
+	// itself runs.
 	guard := guardRun{
-		state:    guardState(*recordPath, *yes, hostGuardPlanOnly, boxOwnsCluster(res.Action)),
+		state:    guardState(*recordPath, *yes, hostGuardPlanOnly, res.Action),
 		record:   *recordPath,
 		unitDir:  unitDir,
 		planOnly: hostGuardPlanOnly,
@@ -441,7 +442,8 @@ func runBootstrap(ctx context.Context, args []string) {
 	guardAnswered := false
 	if one {
 		// One confirmer for both of this run's questions, which read the same
-		// terminal: the guard's first, then the one that installs both halves.
+		// terminal: the guard's if a host box did not install needs one, then the
+		// one that installs both halves.
 		ask := confirmer(out, false)
 		pd := platformDecision(res.Kubeconfig, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, ask, true, guard, out)
 		plan, err := pd.PlanFor(ctx, res.Platform)
@@ -478,17 +480,18 @@ func runBootstrap(ctx context.Context, args []string) {
 		// The release was in the agreed plan: the inner apply asks no second time.
 		initFlags.confirmed = true
 	} else {
+		// Write root's config before the platform asks about the guard: a fresh
+		// host's answer is recorded in it, and an existing file is root's, never
+		// rewritten.
+		if wroteBoxConf, err = hostconf.Ensure(hostconf.Path(*recordPath)); err != nil {
+			out.Error(err)
+			os.Exit(1)
+		}
 		out.Phase("platform")
 		if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, confirmer(out, *yes || !isTerminal(os.Stdin)), false, guard, out); err != nil {
 			if errors.Is(err, platform.ErrCancelled) {
 				os.Exit(1)
 			}
-			out.Error(err)
-			os.Exit(1)
-		}
-		// Write root's config before init, which asks its notice address; an
-		// existing file is root's and never rewritten.
-		if wroteBoxConf, err = hostconf.Ensure(hostconf.Path(*recordPath)); err != nil {
 			out.Error(err)
 			os.Exit(1)
 		}
@@ -514,8 +517,11 @@ func runBootstrap(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	// The timer comes last, for the files this run installed; its misses and any
-	// missing record are the final block.
+	// The last block: the guard this run left on and the one edit that turns it
+	// off, then the timer, whose misses and any missing record end the run.
+	if rows, ok := guardSummary(hostconf.Path(*recordPath)); ok {
+		out.Rows(rows)
+	}
 	out.ToFinish(append(initFlags.followUps, scheduleUpdates(ctx, unitDir, *recordPath, *initFlags.grantPath, *initFlags.valuesPath, out)...))
 }
 

@@ -277,7 +277,7 @@ func TestAGuidedPlanIsThePlansApplyMakes(t *testing.T) {
 	var guardItem *say.Item
 	items := plan.Items()
 	for i := range items {
-		if strings.Contains(items[i].Text, "host processes cannot reach the pod network") {
+		if strings.Contains(items[i].Text, "host guard") {
 			guardItem = &items[i]
 		}
 	}
@@ -407,5 +407,109 @@ func TestAGuidedPlanWithoutDetectionAsksNothing(t *testing.T) {
 	rendered := strings.Join(texts(plan.Items()), "\n")
 	if !strings.Contains(rendered, "192.0.2.9") {
 		t.Errorf("the shown plan does not carry the warning:\n%s", rendered)
+	}
+}
+
+// A guard this run decided itself is planned as a fact, not a question, and the
+// answer is written with no question put to anyone.
+func TestAFreshInstallsGuardIsPlannedAsAFactAndKept(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, SaveNow: true})
+	f.d.CallerConfirms = true
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guardItem *say.Item
+	items := plan.Items()
+	for i := range items {
+		if strings.Contains(items[i].Text, "host guard") {
+			guardItem = &items[i]
+		}
+	}
+	if guardItem == nil {
+		t.Fatalf("the shown plan has no guard line:\n%s", strings.Join(texts(items), "\n"))
+	}
+	if guardItem.Mark != say.Install {
+		t.Errorf("the guard's plan line is marked %q, want the + line box decided", guardItem.Mark)
+	}
+	if want := "host guard: restricts pod network access from the host"; guardItem.Text != want {
+		t.Errorf("the guard's plan line = %q, want %q", guardItem.Text, want)
+	}
+
+	asked, err := f.d.AskGuard(&plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked || f.confirm.asked != 0 {
+		t.Errorf("the guard was asked about: %v", f.confirm.questions)
+	}
+	if len(saved) != 1 || !saved[0] {
+		t.Fatalf("saved answers = %v, want one yes kept", saved)
+	}
+
+	res, err := f.d.ApplyPlan(context.Background(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.written == nil {
+		t.Fatal("the decided guard ran no step")
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Errorf("Result.Guard = %v, want on", res.Guard)
+	}
+	if len(saved) != 1 {
+		t.Errorf("the answer was written %d times, want once", len(saved))
+	}
+}
+
+// A plan-only run decides nothing and writes nothing, the guard's answer included:
+// the e2e must not touch root's file.
+func TestAPlanOnlyRunKeepsNoGuardAnswer(t *testing.T) {
+	f, _, _ := guardFixture(GuardState{On: true, SaveNow: true, PlanOnly: true})
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.AskGuard(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("a plan-only run wrote the answer %v", saved)
+	}
+}
+
+// A guard that cannot be planned takes its answer with it: there is nothing to
+// record, and a file saying on over no rule would be a lie.
+func TestAGuardThatCannotBePlannedRecordsNoAnswer(t *testing.T) {
+	f, _, reads := guardFixture(GuardState{On: true, SaveNow: true})
+	f.d.CallerConfirms = true
+	reads.err = context.DeadlineExceeded
+	saved := []bool{}
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.AskGuard(&plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Fatalf("an unplanned guard recorded the answer %v", saved)
+	}
+	if len(plan.Warnings) == 0 {
+		t.Error("an undetectable guard said nothing")
 	}
 }

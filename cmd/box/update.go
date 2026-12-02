@@ -305,7 +305,7 @@ func (g guardOnUpdate) run(ctx context.Context) {
 	// What this run did, and the one way back: an update turns the guard on without
 	// anyone answering, so it has to say how to undo it.
 	say.Or(g.out, nil).Rows([]say.Row{
-		{Mark: say.MarkDone, Name: "host guard", Facts: []string{"on", "host processes cannot reach the pod network"}},
+		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "host processes cannot reach the pod network"}},
 		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in box.yaml and run `sudo box bootstrap`"}},
 	})
 	if g.Post != nil {
@@ -332,7 +332,7 @@ func guardCheckRow(record string, conf hostconf.Config) (say.Row, bool) {
 	if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged {
 		return say.Row{}, false
 	}
-	return say.Row{Mark: string(say.Install), Name: "host guard", Facts: []string{"this update would turn it on", "host processes cannot reach the pod network"}}, true
+	return say.Row{Mark: string(say.Install), Name: guardRowName, Facts: []string{"this update would turn it on", "host processes cannot reach the pod network"}}, true
 }
 
 // unitInLog is a reporter whose screen already carries the guard's row: the boot

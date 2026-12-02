@@ -162,8 +162,8 @@ func boxOwnsCluster(action bootstrap.Action) bool {
 
 // guardState is what this run knows before the platform plans: root's answer or
 // the question, the trusted uids, and whether box installed the cluster.
-func guardState(record string, yes, planOnly bool, installed bool) platform.GuardState {
-	state := platform.GuardState{Installed: installed, PlanOnly: planOnly}
+func guardState(record string, yes, planOnly bool, action bootstrap.Action) platform.GuardState {
+	state := platform.GuardState{Installed: boxOwnsCluster(action), PlanOnly: planOnly}
 	conf, _, err := hostconf.Load(hostconf.Path(record))
 	switch {
 	case err != nil:
@@ -173,10 +173,12 @@ func guardState(record string, yes, planOnly bool, installed bool) platform.Guar
 		state.On = true
 	case conf.GuardSet:
 		state.Off = true
-	case yes:
-		// --yes answers the question yes; box writes the answer, so a later run
-		// does not ask.
+	case yes || action == bootstrap.ActionInstall:
+		// A fresh host's install is the acknowledgement, and --yes answers for
+		// anyone: box turns the guard on and writes the answer, so no later run
+		// asks about a host box set up itself.
 		state.On = true
+		state.SaveNow = true
 	default:
 		state.Ask = true
 	}
@@ -256,6 +258,23 @@ func installGuard(ctx context.Context, on bool, unitDir, record string, planOnly
 // the command that does the same at boot.
 func guardUnitLine(record string) string {
 	return "the host guard will not survive a reboot: add `box host-guard load --record " + record + "` to this host's boot scripts"
+}
+
+// guardRowName is the guard's name in every row box prints about it.
+const guardRowName = "host guard"
+
+// guardSummary is what a run that ends with the guard on says about it: the fact,
+// and the one line that turns it off, in the words root's file and an update's
+// turn-on already use.
+func guardSummary(confPath string) ([]say.Row, bool) {
+	conf, _, err := hostconf.Load(confPath)
+	if err != nil || !conf.GuardSet || !conf.Guard {
+		return nil, false
+	}
+	return []say.Row{
+		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "restricts pod network access from the host"}},
+		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in box.yaml and run `sudo box bootstrap`"}},
+	}, true
 }
 
 // runHostGuard is the hidden command: the boot unit's load and unload, and the

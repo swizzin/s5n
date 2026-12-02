@@ -49,6 +49,9 @@ type GuardState struct {
 	// Off is the file's no: this run removes the table and the boot unit.
 	Off bool
 	Ask bool
+	// SaveNow is the answer this run decided without asking (--yes, or a cluster
+	// box installed itself): Save runs with no question, so no later run asks.
+	SaveNow bool
 	// Save writes the answer to root's config; nil when this run cannot.
 	Save func(on bool) error
 	// Installed says box installed this cluster: a refused write or a proof that
@@ -117,10 +120,16 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 		return
 	}
 	g.Spec = spec
+	text := "host guard: restricts pod network access from the host"
+	if g.Ask {
+		// The question's own words are the ones box has always asked it in; the
+		// fact box states itself says what the guard restricts.
+		text = "host guard: host processes cannot reach the pod network"
+	}
 	step := Step{
 		Kind: StepGuard,
 		What: "the host guard (" + spec.String() + ")",
-		Plan: "host guard: host processes cannot reach the pod network",
+		Plan: text,
 	}
 	if g.Ask {
 		step.Unless = UnlessGuard
@@ -189,11 +198,19 @@ func guardStep(plan Plan) int {
 
 // askGuard asks the one question a file with no answer gets, before the layer's
 // own confirm, and keeps the answer. A no drops the step: nothing was written. It
-// reports whether it asked.
+// reports whether it asked. An answer this run decided itself is kept instead of
+// asked, so the file carries it and no later run asks again.
 func (d *Decision) askGuard(plan *Plan) (bool, error) {
 	g := &d.Guard
-	if !g.Ask || g.PlanOnly || guardStep(*plan) < 0 {
+	if g.PlanOnly || guardStep(*plan) < 0 {
 		return false, nil
+	}
+	if !g.Ask {
+		if !g.SaveNow {
+			return false, nil
+		}
+		g.SaveNow = false
+		return false, d.keepGuardAnswer()
 	}
 	ok, err := d.Confirm.Ask("keep host processes out of the pod network?", true)
 	if err != nil {
@@ -201,15 +218,26 @@ func (d *Decision) askGuard(plan *Plan) (bool, error) {
 	}
 	g.On = ok
 	g.Ask = false
-	if g.Save != nil {
-		if err := g.Save(ok); err != nil {
-			return true, fmt.Errorf("keep the host guard's answer: %w", err)
-		}
+	if err := d.keepGuardAnswer(); err != nil {
+		return true, err
 	}
 	if !ok {
 		*plan = dropGuard(*plan)
 	}
 	return true, nil
+}
+
+// keepGuardAnswer writes the answer into root's config, where the next run reads
+// it instead of asking.
+func (d *Decision) keepGuardAnswer() error {
+	g := &d.Guard
+	if g.Save == nil {
+		return nil
+	}
+	if err := g.Save(g.On); err != nil {
+		return fmt.Errorf("keep the host guard's answer: %w", err)
+	}
+	return nil
 }
 
 // dropGuard removes the guard's step from a plan whose question was answered no.

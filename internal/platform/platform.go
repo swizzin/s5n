@@ -316,8 +316,9 @@ func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.Component
 	return plan, nil
 }
 
-// AskGuard asks the guard's question a plan from PlanFor left open and keeps the
-// answer as Apply does; it reports whether there was one to ask.
+// AskGuard settles the guard before a flow's own confirm, once: it asks the question
+// a plan from PlanFor left open, writes an answer this run decided itself, and
+// reports whether it asked.
 func (d *Decision) AskGuard(plan *Plan) (bool, error) {
 	return d.askGuard(plan)
 }

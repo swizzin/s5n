@@ -29,10 +29,13 @@ sudo box bootstrap
    with the reason when something would conflict.
 3. **Runs `box configure`,** which asks for your domain, your data and config paths, which apps
    you want, the login's password (leave it empty and box makes one) and where box should
-   post notices, then installs them. Just before its last question, which installs the
-   platform and the seedbox together, box asks about the host guard: it keeps the host's
-   own processes out of the pod network, defaults to yes, and the answer is kept in
-   `/etc/s5n/box.yaml` so no later run asks again.
+   post notices, then installs them. A password you set is at least 12 characters and not one
+   of the common ones; there are no other rules. Just before its last question, which installs
+   the platform and the seedbox together, box turns the host guard on: it restricts pod
+   network access from the host, the plan says so, and the answer is kept in
+   `/etc/s5n/box.yaml` so no later run asks. A server that already runs a cluster box did not
+   install gets one question about it instead, default yes. Either way `guard.host: off` in
+   `/etc/s5n/box.yaml` and another `sudo box bootstrap` turn it off.
 
 ## After the install
 

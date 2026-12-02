@@ -40,9 +40,10 @@ func platformAbsent(components []bootstrap.ComponentResult) bool {
 type oneQuestion struct {
 	// ask is the flow's own confirmer.
 	ask asker
-	// guard asks the platform's own question about the host before this one: it is
+	// guard settles the platform's question about the host before this one: it is
 	// about the host the platform is reached through, and the plan printed above
-	// carries it. Nil asks nothing.
+	// carries it. It asks on a host box did not install, and records the answer a
+	// fresh install decided. Nil settles nothing.
 	guard func(ctx context.Context) error
 	// platform installs the shown layer; a field so a test watches the order.
 	platform func(ctx context.Context) error
