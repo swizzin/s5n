@@ -10194,7 +10194,7 @@ PY
   log "paths: the Arrs' root folders, qBittorrent's categories, the renames on disk"
   for instance in $MIGRATE_ARRS; do
     arr_facts "$instance" || { fail=1; return 0; }
-    migrate_apps_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
+    migrate_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
       "$(cat "$WORK/source/${instance}.client-id")" "$WORK/source/${instance}.key" || fail=1
   done
   if migrate_forward "$NS" svc/qbittorrent "$MIGRATE_QBIT_PORT"; then
@@ -11851,15 +11851,36 @@ import json, sqlite3, sys
 
 db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
 problems = []
+
+def paths_in(value):
+    """Every string in a column: a path, or the JSON blob a library keeps."""
+    if not value:
+        return []
+    if value.lstrip().startswith(("{", "[")):
+        try:
+            doc = json.loads(value)
+        except ValueError:
+            return []
+        out = []
+        stack = [doc]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                stack.extend(item.values())
+        return out
+    return [value]
+
 rows = list(db.execute("SELECT Type, Name, Path, Data FROM BaseItems"))
 libraries = {}
 for kind, name, path, data in rows:
-    for stored in (path, data):
-        if not stored:
-            continue
-        for source in ("/library/", "/media/"):
-            if source in stored:
-                problems.append(f"BaseItems.{name} still names the source's {source.rstrip('/')}")
+    # The source kept the library at /library; /data/media is the box's.
+    for stored in paths_in(path) + paths_in(data):
+        if stored == "/library" or stored.startswith("/library/"):
+            problems.append(f"BaseItems.{name} still names the source's {stored}")
     if (kind or "").endswith("CollectionFolder"):
         try:
             locations = (json.loads(data or "{}") or {}).get("PhysicalLocationsList") or []
@@ -12383,10 +12404,10 @@ EOF
   fi
   [ "$fail" = 0 ] || return 0
 
-  log "sonarr and radarr: root folders, download clients, categories"
+  log "sonarr and radarr: root folders, the adopted download client, the category"
   for instance in sonarr radarr; do
     arr_facts "$instance" || { fail=1; return 0; }
-    migrate_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
+    migrate_apps_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
       "$(cat "$WORK/source/${instance}.client-id")" "$WORK/source/${instance}.key" || fail=1
   done
   migrate_apps_check_lidarr "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id" || fail=1
