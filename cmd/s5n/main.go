@@ -125,6 +125,7 @@ func runQbtConfig(args []string) error {
 	port := fs.Int("port", 8080, "WebUI port qBittorrent listens on")
 	diskQueueSize := fs.Int64("disk-queue-size", 0, "bytes of disk write queue to seed when the file has none (0: seed nothing)")
 	preset := fs.String("preset", "", "tuning preset to seed once where the file has none ("+strings.Join(qbtconf.Presets(), ", ")+"; empty: seed nothing)")
+	libtorrent := fs.String("libtorrent", "", "the build's libtorrent line, 1.2 or 2.1, which a preset's disk queue depends on (default: 2.1)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -144,7 +145,7 @@ func runQbtConfig(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, presetSeeded, err := qbtconf.SeedPreset(out, *preset)
+	out, presetSeeded, err := qbtconf.SeedPreset(out, *preset, *libtorrent)
 	if err != nil {
 		return err
 	}

@@ -122,10 +122,22 @@ func Presets() []string {
 	return names
 }
 
+// Libtorrent12 is the line whose 10g+ disk queue differs: 1.2 takes the queue out of its own
+// cache (src/disk_buffer_pool.cpp:344 at v1.2.20), so the 2.x size would drain it.
+const Libtorrent12 = "1.2"
+
+// value is what the entry writes on one libtorrent line.
+func (p *preset) value(entry presetEntry, libtorrent string) string {
+	if libtorrent == Libtorrent12 && p.name == "10g+" && entry.key == keyDiskQueueSize {
+		return strconv.Itoa(128 * mib)
+	}
+	return entry.value
+}
+
 // SeedPreset writes a tuning into qBittorrent.conf, only where the file has no value of its
-// own, then marks it so a later preset writes nothing. An existing key (any value, empty
-// included) is never touched: QSettings' Linux keys are case-sensitive, so the match is exact.
-func SeedPreset(existing []byte, name string) (out []byte, changed bool, err error) {
+// own, then marks it so a later preset writes nothing. A key with any value, empty included,
+// is never touched. libtorrent is the build's line: Libtorrent12, or anything else for 2.x.
+func SeedPreset(existing []byte, name, libtorrent string) (out []byte, changed bool, err error) {
 	if name == "" {
 		return existing, false, nil
 	}
@@ -141,7 +153,7 @@ func SeedPreset(existing []byte, name string) (out []byte, changed bool, err err
 		if _, ok := doc.Get("BitTorrent", entry.key); ok {
 			continue
 		}
-		doc.Set("BitTorrent", entry.key, entry.value)
+		doc.Set("BitTorrent", entry.key, p.value(entry, libtorrent))
 	}
 	doc.Set(presetSection, presetKey, name)
 	return doc.Render(), true, nil

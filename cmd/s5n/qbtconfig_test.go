@@ -93,6 +93,29 @@ func TestQbtConfigSeedsAPresetOnce(t *testing.T) {
 	}
 }
 
+// The chart names the build's libtorrent line, and 10g+ queues less on 1.2.
+func TestQbtConfigSeedsTheDiskQueueOfItsLibtorrentLine(t *testing.T) {
+	for line, want := range map[string]string{"": "536870912", "2.1": "536870912", "1.2": "134217728"} {
+		dir := t.TempDir()
+		password := filepath.Join(dir, "password")
+		if err := os.WriteFile(password, []byte("s3cret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		conf := filepath.Join(dir, "qBittorrent.conf")
+		args := []string{"--conf", conf, "--password-file", password, "--preset", "10g+", "--libtorrent", line}
+		if err := runQbtConfig(args); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(conf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := qbtconf.Parse(data).Get("BitTorrent", `Session\DiskQueueSize`); v != want {
+			t.Errorf("libtorrent %q: DiskQueueSize = %q, want %q", line, v, want)
+		}
+	}
+}
+
 // No --preset writes no tuning: today's credential and disk queue seed, and no marker.
 func TestQbtConfigWithNoPresetWritesNoTuning(t *testing.T) {
 	dir := t.TempDir()

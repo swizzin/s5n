@@ -4,6 +4,8 @@ package qbtconf
 // tuning change has to change this file too.
 
 import (
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -107,7 +109,7 @@ func checkPresetKeys(t *testing.T, doc *Document, keys map[string]string, skip s
 func TestSeedPresetWritesTheWholeTable(t *testing.T) {
 	for _, p := range presetSpecs {
 		t.Run(p.name, func(t *testing.T) {
-			out, changed, err := SeedPreset(nil, p.name)
+			out, changed, err := SeedPreset(nil, p.name, "2.1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,7 +140,7 @@ func TestSeedPresetKeepsAValueTheFileHas(t *testing.T) {
 		for _, heldValue := range []string{"12345", "", "not a number"} {
 			t.Run(p.name+"/"+heldValue, func(t *testing.T) {
 				held := "[BitTorrent]\nSession\\DiskQueueSize=" + heldValue + "\n"
-				out, changed, err := SeedPreset([]byte(held), p.name)
+				out, changed, err := SeedPreset([]byte(held), p.name, "2.1")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -159,7 +161,7 @@ func TestSeedPresetKeepsAValueTheFileHas(t *testing.T) {
 // the preset writes its own and leaves the other alone.
 func TestSeedPresetTreatsADifferentlyCasedKeyAsAnotherKey(t *testing.T) {
 	held := "[BitTorrent]\nSession\\disqueuesize=12345\n"
-	out, changed, err := SeedPreset([]byte(held), "light")
+	out, changed, err := SeedPreset([]byte(held), "light", "2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,11 +178,11 @@ func TestSeedPresetTreatsADifferentlyCasedKeyAsAnotherKey(t *testing.T) {
 }
 
 func TestSeedPresetRunsOnce(t *testing.T) {
-	out, _, err := SeedPreset(nil, "1g")
+	out, _, err := SeedPreset(nil, "1g", "2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, changed, err := SeedPreset(out, "1g")
+	again, changed, err := SeedPreset(out, "1g", "2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,11 +194,11 @@ func TestSeedPresetRunsOnce(t *testing.T) {
 // The marker is what makes it once: a later preset must not write the keys the first one
 // left at their stock default, or the file ends as a mix of two.
 func TestSeedPresetALaterPresetChangesNothing(t *testing.T) {
-	light, _, err := SeedPreset(nil, "light")
+	light, _, err := SeedPreset(nil, "light", "2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, changed, err := SeedPreset(light, "10g+")
+	out, changed, err := SeedPreset(light, "10g+", "2.1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +212,7 @@ func TestSeedPresetALaterPresetChangesNothing(t *testing.T) {
 
 func TestSeedPresetWithNoNameChangesNothing(t *testing.T) {
 	for _, held := range []string{"", "[BitTorrent]\nSession\\DiskQueueSize=536870912\n"} {
-		out, changed, err := SeedPreset([]byte(held), "")
+		out, changed, err := SeedPreset([]byte(held), "", "2.1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +223,7 @@ func TestSeedPresetWithNoNameChangesNothing(t *testing.T) {
 }
 
 func TestSeedPresetRefusesAnUnknownName(t *testing.T) {
-	out, changed, err := SeedPreset(nil, "20g")
+	out, changed, err := SeedPreset(nil, "20g", "2.1")
 	if err == nil {
 		t.Fatal("an unknown preset name was accepted")
 	}
@@ -232,5 +234,88 @@ func TestSeedPresetRefusesAnUnknownName(t *testing.T) {
 	}
 	if changed || out != nil {
 		t.Fatalf("a refused preset returned bytes: %q (changed %v)", out, changed)
+	}
+}
+
+// 10g+ is the one preset that differs by libtorrent line, and only in its disk queue.
+func TestSeedPresetOnLibtorrent12(t *testing.T) {
+	for _, p := range presetSpecs {
+		t.Run(p.name, func(t *testing.T) {
+			out, _, err := SeedPreset(nil, p.name, Libtorrent12)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := Parse(out)
+			want := p.keys[`Session\DiskQueueSize`]
+			if p.name == "10g+" {
+				want = "134217728"
+			}
+			if got, ok := doc.Get("BitTorrent", `Session\DiskQueueSize`); !ok || got != want {
+				t.Errorf("DiskQueueSize = %q (present %v), want %q", got, ok, want)
+			}
+			checkPresetKeys(t, doc, p.keys, `Session\DiskQueueSize`)
+		})
+	}
+}
+
+// stock is qBittorrent 5.3.1's own value for each key a preset may write, on libtorrent 2.1
+// (src/base/bittorrent/sessionimpl.cpp:495-623 at release-5.3.1).
+var stock = map[string]string{
+	"SendBufferWatermark": "500 KiB", "SendBufferLowWatermark": "10 KiB", "SendBufferWatermarkFactor": "50",
+	"AsyncIOThreadsCount": "10", "DiskQueueSize": "100 MiB", "MaxConnections": "500",
+	"MaxConnectionsPerTorrent": "100", "MaxUploads": "20", "MaxUploadsPerTorrent": "4",
+	"FilePoolSize": "100", "SocketBacklogSize": "30", "PeerTurnoverInterval": "300 s",
+	"PieceExtentAffinity": "false", "RequestQueueSize": "1500", "BTProtocol": "Both",
+}
+
+// shown is a value as the site's page spells it.
+func shown(key, value string) string {
+	switch key {
+	case "SendBufferWatermark", "SendBufferLowWatermark":
+		return value + " KiB"
+	case "PeerTurnoverInterval":
+		return value + " s"
+	case "DiskQueueSize":
+		n, _ := strconv.Atoi(value)
+		return strconv.Itoa(n/mib) + " MiB"
+	}
+	if value == "-1" {
+		return "no limit"
+	}
+	return value
+}
+
+// The site's page lists every value of every preset with stock beside it, so a change to the
+// table changes the page.
+func TestTheSitePageListsEveryPresetValue(t *testing.T) {
+	page, err := os.ReadFile("../../site/src/content/docs/apps/qbittorrent.mdx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, line := range strings.Split(string(page), "\n") {
+		if strings.HasPrefix(line, "| `") && strings.Count(line, "|") == 6 {
+			rows++
+		}
+	}
+	if rows != len(stock) {
+		t.Errorf("the page has %d preset rows, want %d", rows, len(stock))
+	}
+	for key, def := range stock {
+		row := "| `" + key + "` | " + def
+		for _, p := range presetSpecs {
+			cell := "stock"
+			if v, ok := p.keys[`Session\`+key]; ok {
+				cell = shown(key, v)
+			}
+			if p.name == "10g+" && key == "DiskQueueSize" {
+				cell += "; 128 MiB on libtorrent 1.2"
+			}
+			row += " | " + cell
+		}
+		row += " |"
+		if !strings.Contains(string(page), row+"\n") {
+			t.Errorf("the page has no row %q", row)
+		}
 	}
 }
