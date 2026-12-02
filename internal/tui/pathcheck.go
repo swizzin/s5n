@@ -29,9 +29,6 @@ func (u *UI) ShowPathCheck(check setup.PathCheck) error {
 	for i, row := range rows {
 		u.pathRow(row, warnings(check.Reports[i]), kindWidth, pathWidth)
 	}
-	if check.Footer != "" {
-		u.block("    ", strings.TrimLeft(check.Footer, " "), mutedStyle)
-	}
 	u.end()
 	return nil
 }

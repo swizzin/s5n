@@ -1278,13 +1278,10 @@ type pathTarget struct {
 	create bool
 }
 
-// pathCheckFooter is shared, not in a UI, because both prompters say the same thing.
-const pathCheckFooter = "  downloads/<category> and media/<category> are made on the first start, owned as above"
-
 // reportPaths shows both paths and asks about each missing one in data-then-config
 // order; the answer is acted on after the last question.
 func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool) error {
-	check := PathCheck{Footer: pathCheckFooter}
+	check := PathCheck{}
 	for i := range paths {
 		rep, err := d.inspect(paths[i].kind, paths[i].path, uid, gid)
 		if err != nil {

@@ -342,7 +342,6 @@ func TestPathCheckIsTheTranscriptsTable(t *testing.T) {
 				Summary: "holds 2 entries at the top level: appdata, media\n          note: owned 0:0, not the box's 1000:1000; the apps cannot write there as it is",
 			},
 		},
-		Footer: "  downloads/<category> and media/<category> are made on the first start, owned as above",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -357,7 +356,6 @@ func TestPathCheckIsTheTranscriptsTable(t *testing.T) {
 		"⚠ mount point is / — writing here grows the system disk",
 		"holds 2 entries at the top level: appdata, media",
 		"note: owned 0:0, not the box's 1000:1000; the apps cannot write there as it is",
-		"downloads/<category>",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the path block is missing %q:\n%s", want, text)
@@ -389,8 +387,7 @@ func TestPathCheckSharesTheRootDeviceWarns(t *testing.T) {
 	}
 }
 
-// pathCheckOverEighty is a report whose footer and ownership note both run past
-// 80 columns.
+// pathCheckOverEighty is a report whose ownership note runs past 80 columns.
 func pathCheckOverEighty() setup.PathCheck {
 	return setup.PathCheck{
 		Reports: []setup.PathReport{{
@@ -402,12 +399,11 @@ func pathCheckOverEighty() setup.PathCheck {
 			Free:    400 * 1024 * 1024 * 1024,
 			Summary: "holds 2 entries at the top level: appdata, media\n          note: owned 0:0, not the box's 1000:1000; the apps cannot write there as it is",
 		}},
-		Footer: "  downloads/<category> and media/<category> are made on the first start, owned as above",
 	}
 }
 
-// The footer and the ownership note are box-drawn lines, so they wrap to the
-// terminal and their continuation keeps the indent.
+// The ownership note is a box-drawn line, so it wraps to the terminal and its
+// continuation keeps the indent.
 func TestPathCheckWrapsAtEightyColumns(t *testing.T) {
 	var out bytes.Buffer
 	u := New(Options{Out: &out, Width: 80})
@@ -421,8 +417,8 @@ func TestPathCheckWrapsAtEightyColumns(t *testing.T) {
 		}
 	}
 	text := strings.Join(lines, "\n")
-	if !strings.Contains(text, "    downloads/<category> and media/<category> are made on the first start, owned\n    as above") {
-		t.Fatalf("the footer does not wrap under its indent:\n%s", text)
+	if strings.Contains(text, "downloads/<category>") {
+		t.Fatalf("the path block still carries the line about the first start:\n%s", text)
 	}
 	if !strings.Contains(text, "          note: owned 0:0, not the box's 1000:1000; the apps cannot write there\n          as it is") {
 		t.Fatalf("the ownership note does not wrap under its column:\n%s", text)
@@ -442,8 +438,8 @@ func TestPathCheckUsesWiderTerminals(t *testing.T) {
 			t.Fatalf("%d-column line in a 100-column report: %q", lipgloss.Width(line), line)
 		}
 	}
-	if !strings.Contains(strings.Join(lines, "\n"), "    downloads/<category> and media/<category> are made on the first start, owned as above") {
-		t.Fatalf("the footer was wrapped at 100 columns:\n%s", strings.Join(lines, "\n"))
+	if !strings.Contains(strings.Join(lines, "\n"), "          note: owned 0:0, not the box's 1000:1000; the apps cannot write there as it is") {
+		t.Fatalf("the ownership note was wrapped at 100 columns:\n%s", strings.Join(lines, "\n"))
 	}
 }
 

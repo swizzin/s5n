@@ -27,13 +27,13 @@ func TestPathCheckTextIsUnchanged(t *testing.T) {
 				Summary: "empty",
 			},
 		},
-		Footer: pathCheckFooter,
 	}
+	// The table says where things live and what is on them; the directories beneath
+	// the paths are the first start's business and are not a sentence to read.
 	const want = `where things live
   data    /srv/s5n/data    new     8:2     btrfs  900.0 GiB free
   config  /srv/s5n/config  exists  8:2     btrfs  900.0 GiB free
-          empty
-  downloads/<category> and media/<category> are made on the first start, owned as above`
+          empty`
 	if got := check.Text(); got != want {
 		t.Fatalf("the plain report changed:\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}

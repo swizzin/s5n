@@ -40,14 +40,10 @@ type PathReport struct {
 	SameDevice bool
 }
 
-// PathCheck is the whole report: one entry per host path and the line about the
-// directories the apps create themselves. Structure rather than text, so a prompter
-// can draw a table and a coloured warning; Text is the plain rendering.
+// PathCheck is the whole report: one entry per host path. Structure rather than text,
+// so a prompter can draw a table and a coloured warning; Text is the plain rendering.
 type PathCheck struct {
 	Reports []PathReport
-	// Footer is the line about the directories beneath the paths, which init creates
-	// without asking.
-	Footer string
 }
 
 // PathTitle is the report's heading: a lowercase noun, no colon (rule 9).
@@ -104,9 +100,6 @@ func (c PathCheck) Text() string {
 		for _, line := range r.Notes {
 			fmt.Fprintf(&b, "  %-*s  %s\n", kindW, "", line)
 		}
-	}
-	if c.Footer != "" {
-		b.WriteString("  " + strings.TrimSpace(c.Footer) + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
