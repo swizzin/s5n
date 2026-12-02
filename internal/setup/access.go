@@ -70,8 +70,8 @@ func writableDirs(h PathHost, dataPath string, uid, gid int) (Access, []string) 
 // rank orders two directories' answers: one that refuses outweighs one box cannot read.
 var rank = map[Access]int{AccessWritable: 0, AccessUnknown: 1, AccessReadOnly: 2, AccessDenied: 3}
 
-// writeRefusal is the unattended refusal of a data path the box's user cannot
-// write. Unknown is never a refusal.
+// writeRefusal is the refusal of a data path the box's user cannot write. Unknown is
+// never a refusal.
 func (d *Decision) writeRefusal(path string, uid, gid int) error {
 	access, failed := writableDirs(d.Host, path, uid, gid)
 	if access == AccessWritable || access == AccessUnknown {

@@ -103,6 +103,8 @@ func TestFilesOwnerOnAReRunIsTheGrants(t *testing.T) {
 	h := newHarness(t)
 	write(t, h.grantPath, reRunGrant)
 	dataWith(h.host, 1500, 1600)
+	// The apps can write there, so the owner is what this test is about.
+	h.host.access["/srv/s5n/data"] = AccessWritable
 	h.prompt.inputs = []string{"old.example.com"}
 	h.prompt.multis = [][]string{{"alpha"}}
 	opts := h.options()
@@ -144,6 +146,8 @@ func TestRootOwnedDataPathIsRefusedUnattended(t *testing.T) {
 func TestRootOwnedDataPathAsksForTheOwnerGuided(t *testing.T) {
 	h := newHarness(t)
 	dataWith(h.host, 0, 0)
+	// The apps can write there, so the owner is what this test is about.
+	h.host.access["/srv/s5n/data"] = AccessWritable
 	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
 	h.prompt.multis = [][]string{{"alpha"}}
 	opts := h.options()

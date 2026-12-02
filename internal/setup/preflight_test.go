@@ -162,19 +162,48 @@ func TestAReadOnlyDataPathSaysSoWithoutAChown(t *testing.T) {
 	}
 }
 
-// Guided runs keep today's behaviour: the note is shown, and the operator decides.
-func TestGuidedKeepsTheNoteAndGoesOn(t *testing.T) {
+// A guided run stops with the same chown: going on ends in a failed wiring Job. The report
+// is shown first, and no file or directory is made.
+func TestGuidedStopsOnADataPathTheAppsCannotWrite(t *testing.T) {
 	h := newHarness(t)
 	h.host.owners["/srv/s5n/data"] = owner{0, 0}
-	h.host.access["/srv/s5n/data"] = AccessDenied
+	delete(h.host.dirs, "/srv/s5n/config")
 	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
 	h.prompt.multis = [][]string{{"alpha"}}
 
-	if _, err := h.run(h.options()); err != nil {
-		t.Fatalf("a guided run was refused: %v\n%s", err, h.out)
+	_, err := h.run(h.options())
+	subject, ok := say.SubjectOf(err)
+	if !ok {
+		t.Fatalf("error = %v, want the data path's refusal\n%s", err, h.out)
+	}
+	if subject.Command != "sudo chown 1000:1000 /srv/s5n/data" {
+		t.Fatalf("command = %q, want the chown that fixes it", subject.Command)
 	}
 	if !strings.Contains(strings.Join(h.prompt.notes, "\n"), "cannot write") {
-		t.Fatalf("the report no longer tells the truth about the owner:\n%s", h.out)
+		t.Fatalf("the report was not shown before the stop:\n%s", h.out)
+	}
+	if h.exists(h.grantPath) || h.exists(h.valuesPath) || len(h.host.mkdirs) != 0 || len(h.applied) != 0 {
+		t.Fatal("a stopped run wrote something")
+	}
+}
+
+// A guided run on an installed box keeps the note and goes on.
+func TestGuidedOnAnInstalledBoxKeepsTheNote(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, reRunGrant)
+	write(t, h.valuesPath, reRunValues)
+	h.decision.Installed = func(context.Context, string, []seedbox.Volume) (bool, error) {
+		return true, nil
+	}
+	h.host.access["/srv/s5n/data"] = AccessDenied
+	h.prompt.inputs = []string{"box.example.com"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("an installed box was refused: %v\n%s", err, h.out)
+	}
+	if !strings.Contains(strings.Join(h.prompt.notes, "\n"), "cannot write") {
+		t.Fatalf("the report dropped the note:\n%s", h.out)
 	}
 }
 

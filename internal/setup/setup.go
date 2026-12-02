@@ -1330,9 +1330,8 @@ type pathTarget struct {
 }
 
 // reportPaths shows both paths and asks about each missing one in data-then-config
-// order; the answer is acted on after the last question. An unattended run also
-// refuses a data path the apps cannot write, unless the box is installed or a
-// migration is about to take it.
+// order; the answer is acted on after the last question. A data path the apps cannot
+// write stops the run, unless the box is installed or a migration is about to take it.
 func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fixed, adopting bool) error {
 	var check PathCheck
 	for i := range paths {
@@ -1355,7 +1354,7 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 	}
 	for i := range paths {
 		if paths[i].report.Exists {
-			if paths[i].kind == dataKind && unattended && !fixed && !adopting {
+			if paths[i].kind == dataKind && !fixed && !adopting {
 				if err := d.writeRefusal(paths[i].path, uid, gid); err != nil {
 					return err
 				}
