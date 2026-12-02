@@ -11,6 +11,58 @@ import (
 	"github.com/swizzin/s5n/internal/apps"
 )
 
+// SABnzbd with no news server opens its first-run wizard; the receipt says so once,
+// with the page that fixes it, and never fails. One configured server is a silent
+// pass.
+func TestWiringSaysWhenSabnzbdHasNoNewsServer(t *testing.T) {
+	h := newHarness(t)
+	srv := httptest.NewServer(h.stack.sabnzbdHandler("/sabnzbd", "sab-key"))
+	t.Cleanup(srv.Close)
+	keyFile := filepath.Join(h.dir, "sabnzbd.key")
+	if err := os.WriteFile(keyFile, []byte("sab-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.config.Domain = "box.example.test"
+	h.config.Sabnzbd = &SabnzbdConfig{
+		URL: srv.URL, URLBase: "/sabnzbd", APIKeyFile: keyFile,
+		SavePath: "/data/downloads", DownloadDir: "/data/downloads/incomplete",
+	}
+	h.runner.Config = h.config
+
+	res, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	row := stepByName(t, res, "sabnzbd/servers")
+	if row.Result != stepPending {
+		t.Fatalf("sabnzbd/servers = %+v, want pending", row)
+	}
+	const want = "add your news server at https://box.example.test/sabnzbd/config/server/"
+	if row.Detail != want {
+		t.Fatalf("sabnzbd/servers detail = %q, want %q", row.Detail, want)
+	}
+
+	h.stack.sabServers = []any{map[string]any{"name": "news.example.test", "host": "news.example.test", "port": 563}}
+	again, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, Summary(again))
+	}
+	for _, s := range again.Steps {
+		if s.Name == "sabnzbd/servers" {
+			t.Fatalf("a configured news server still printed %+v", s)
+		}
+	}
+}
+
+func TestWiringSabnzbdServerPageWithoutADomain(t *testing.T) {
+	if got := sabServerPage(""); got != "/sabnzbd/config/server/" {
+		t.Fatalf("sabServerPage(\"\") = %q, want the path", got)
+	}
+	if got := sabServerPage("box.example.test"); got != "https://box.example.test/sabnzbd/config/server/" {
+		t.Fatalf("sabServerPage(domain) = %q", got)
+	}
+}
+
 // TestWiringWiresSabnzbd: the usenet client is the second download client, and
 // every Arr gets it beside qBittorrent with its own category. The two paths are
 // the data contract's; on the image's defaults every import would be a copy.

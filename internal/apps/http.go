@@ -100,6 +100,11 @@ func (c *Client) Put(ctx context.Context, path string, body, out any) error {
 	return c.sendJSON(ctx, http.MethodPut, path, body, out, nil)
 }
 
+// Delete sends one request with no body and decodes any response into out.
+func (c *Client) Delete(ctx context.Context, path string, out any) error {
+	return c.send(ctx, http.MethodDelete, path, "", nil, out, nil)
+}
+
 // PostForm sends a form body and returns the raw response text, which is what
 // qBittorrent's auth endpoint answers with.
 func (c *Client) PostForm(ctx context.Context, path string, form url.Values, out any) (string, error) {

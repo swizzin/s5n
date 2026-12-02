@@ -10,15 +10,25 @@ import (
 // Arr client or Prowlarr application the Job created or adopted. Ownership is by id,
 // because a rename in the app's UI is the user's business (AGENTS.md invariant 11).
 type OwnedRecord struct {
-	Version     int                   `json:"version"`
-	Arr         map[string]ArrOwned   `json:"arr,omitempty"`
-	Prowlarr    ProwlarrOwned         `json:"prowlarr,omitempty"`
-	Tautulli    *TautulliOwned        `json:"tautulli,omitempty"`
-	Maintainerr *MaintainerrOwned     `json:"maintainerr,omitempty"`
-	Qui         *QuiOwned             `json:"qui,omitempty"`
-	Autobrr     *AutobrrOwned         `json:"autobrr,omitempty"`
-	Pbh         *PbhOwned             `json:"pbh,omitempty"`
-	Seerr       map[string]SeerrOwned `json:"seerr,omitempty"`
+	Version     int                    `json:"version"`
+	Arr         map[string]ArrOwned    `json:"arr,omitempty"`
+	Prowlarr    ProwlarrOwned          `json:"prowlarr,omitempty"`
+	Tautulli    *TautulliOwned         `json:"tautulli,omitempty"`
+	Maintainerr *MaintainerrOwned      `json:"maintainerr,omitempty"`
+	Qui         *QuiOwned              `json:"qui,omitempty"`
+	Autobrr     *AutobrrOwned          `json:"autobrr,omitempty"`
+	Pbh         *PbhOwned              `json:"pbh,omitempty"`
+	Seerr       map[string]SeerrOwned  `json:"seerr,omitempty"`
+	Bazarr      map[string]BazarrOwned `json:"bazarr,omitempty"`
+}
+
+// BazarrOwned is what the Job copied into a Bazarr that the app will not report back:
+// the Jellyfin API key and the Plex token, which Bazarr stores in its own settings
+// (the Plex one encrypted in place). Only the fingerprints are kept, never either
+// secret (AGENTS.md invariant 7).
+type BazarrOwned struct {
+	JellyfinKeyFingerprint string `json:"jellyfinKeyFingerprint,omitempty"`
+	PlexTokenFingerprint   string `json:"plexTokenFingerprint,omitempty"`
 }
 
 // SeerrOwned is the one thing the Job leaves in a Seerr that the app cannot show it set:
@@ -344,6 +354,46 @@ func (o *OwnedRecord) SetAutobrrClientFingerprint(name, fingerprint string) {
 		o.Autobrr.Fingerprints = map[string]string{}
 	}
 	o.Autobrr.Fingerprints[name] = fingerprint
+}
+
+// BazarrJellyfinKeyFingerprint returns the fingerprint of the Jellyfin key last written
+// into one Bazarr instance, or "" when none is recorded.
+func (o *OwnedRecord) BazarrJellyfinKeyFingerprint(instance string) string {
+	if o.Bazarr == nil {
+		return ""
+	}
+	return o.Bazarr[instance].JellyfinKeyFingerprint
+}
+
+// SetBazarrJellyfinKeyFingerprint records the fingerprint of the Jellyfin key just
+// written. Call it only after the app accepted the settings.
+func (o *OwnedRecord) SetBazarrJellyfinKeyFingerprint(instance, fingerprint string) {
+	if o.Bazarr == nil {
+		o.Bazarr = map[string]BazarrOwned{}
+	}
+	rec := o.Bazarr[instance]
+	rec.JellyfinKeyFingerprint = fingerprint
+	o.Bazarr[instance] = rec
+}
+
+// BazarrPlexTokenFingerprint returns the fingerprint of the Plex token last written
+// into one Bazarr instance, or "" when none is recorded.
+func (o *OwnedRecord) BazarrPlexTokenFingerprint(instance string) string {
+	if o.Bazarr == nil {
+		return ""
+	}
+	return o.Bazarr[instance].PlexTokenFingerprint
+}
+
+// SetBazarrPlexTokenFingerprint records the fingerprint of the Plex token just written
+// and accepted. Call it only after that succeeded.
+func (o *OwnedRecord) SetBazarrPlexTokenFingerprint(instance, fingerprint string) {
+	if o.Bazarr == nil {
+		o.Bazarr = map[string]BazarrOwned{}
+	}
+	rec := o.Bazarr[instance]
+	rec.PlexTokenFingerprint = fingerprint
+	o.Bazarr[instance] = rec
 }
 
 // SeerrInitialized reports whether an earlier run of this Job set one Seerr instance up,

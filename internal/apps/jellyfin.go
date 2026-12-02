@@ -30,6 +30,10 @@ import (
 //   - ApiKeyController.cs: POST /Auth/Keys?app=, GET /Auth/Keys lists every key with
 //     its token, so the key named "box" is reused rather than minted twice.
 //   - LibraryStructureController.cs: GET/POST /Library/VirtualFolders.
+//   - LibraryManager.AddVirtualFolder writes <collectionType>.collection into the
+//     library's own directory (Emby.Server.Implementations/Library/LibraryManager.cs:
+//     3844-3849 at v12.4), and GetVirtualFolders reports the type it parses back
+//     (:1674-1686); a missing file is a library with no type.
 //   - ConfigurationController.cs: GET/POST /System/Configuration/network, whose
 //     KnownProxies is the peers whose X-Forwarded-For is honoured
 //     (Jellyfin.Server/Extensions/ApiServiceCollectionExtensions.cs).
@@ -257,9 +261,12 @@ func (j *Jellyfin) EnsureAPIKey(ctx context.Context, app string) (string, Change
 	return token, Created, nil
 }
 
-// Library is one virtual folder, as GET /Library/VirtualFolders reports it.
+// Library is one virtual folder, as GET /Library/VirtualFolders reports it. ItemID is
+// the folder's own id, which a refresh names (bazarr/jellyfin/operations.py at
+// v1.6.2 reads it as ItemId).
 type Library struct {
 	Name           string   `json:"Name"`
+	ItemID         string   `json:"ItemId"`
 	Locations      []string `json:"Locations"`
 	CollectionType string   `json:"CollectionType"`
 }
@@ -274,31 +281,116 @@ func (j *Jellyfin) Libraries(ctx context.Context) ([]Library, error) {
 	return out, nil
 }
 
-// EnsureLibrary creates a virtual folder for one path, and adopts an existing one that
-// holds it. Adoption is by location, not name: renaming would rewrite the person's own
-// choice.
-func (j *Jellyfin) EnsureLibrary(ctx context.Context, name, collectionType, path string) (Change, error) {
+// EnsureLibrary gives one path a virtual folder with the collection type its Arr
+// writes, and adopts an existing library that already holds that path.
+//
+// Adoption is by location, never by name: on a migrated server the name is the
+// person's. A library still carrying the instance key as its name is one this Job
+// made (a box from before the display names), so it is safe to give it its display
+// name and, if it lost its type, its collection type. Anything else with the path is
+// left as it is, and the note says what disagrees.
+func (j *Jellyfin) EnsureLibrary(ctx context.Context, instance, name, collectionType, path string) (EnsureResult, error) {
 	existing, err := j.Libraries(ctx)
 	if err != nil {
-		return Unchanged, err
+		return EnsureResult{}, err
 	}
 	for _, l := range existing {
-		for _, loc := range l.Locations {
-			if strings.TrimRight(loc, "/") == strings.TrimRight(path, "/") {
-				return Unchanged, nil
+		if !holdsPath(l, path) {
+			continue
+		}
+		if strings.EqualFold(l.Name, instance) && !strings.EqualFold(l.Name, name) {
+			// Box's own name: recreate it under the name a person reads.
+			if err := j.removeLibrary(ctx, l.Name); err != nil {
+				return EnsureResult{}, err
 			}
+			return j.createLibrary(ctx, name, collectionType, path)
+		}
+		if strings.EqualFold(l.CollectionType, collectionType) {
+			return EnsureResult{Change: Unchanged}, nil
+		}
+		if strings.EqualFold(l.Name, instance) {
+			// Box's own library lost its type: the marker file Jellyfin derives it
+			// from is gone, so the only way back is the folder itself.
+			if err := j.removeLibrary(ctx, l.Name); err != nil {
+				return EnsureResult{}, err
+			}
+			return j.createLibrary(ctx, name, collectionType, path)
+		}
+		return EnsureResult{Change: Unchanged, Note: fmt.Sprintf(
+			"Jellyfin's library %q over %s has collection type %q, not %q: set its type in Jellyfin", l.Name, path, l.CollectionType, collectionType)}, nil
+	}
+	return j.createLibrary(ctx, name, collectionType, path)
+}
+
+// createLibrary adds the folder and proves the server kept its type. Jellyfin reads
+// the type back from <type>.collection inside the library's own directory
+// (Emby.Server.Implementations/Library/LibraryManager.cs:3844-3849 and :1674-1686 at
+// v12.4), so a missing one is a library with no type; one retry recreates it.
+func (j *Jellyfin) createLibrary(ctx context.Context, name, collectionType, path string) (EnsureResult, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		q := url.Values{
+			fieldName:        {name},
+			"collectionType": {collectionType},
+			"paths":          {path},
+			"refreshLibrary": {formTrue},
+		}
+		if err := j.client.Post(ctx, "/Library/VirtualFolders?"+q.Encode(), nil, nil); err != nil {
+			return EnsureResult{}, err
+		}
+		created, ok, err := j.libraryAt(ctx, path)
+		if err != nil {
+			return EnsureResult{}, err
+		}
+		if !ok {
+			return EnsureResult{}, fmt.Errorf("jellyfin: added a library %q over %s and cannot find it", name, path)
+		}
+		if strings.EqualFold(created.CollectionType, collectionType) {
+			return EnsureResult{Change: Created}, nil
+		}
+		if attempt == 1 {
+			return EnsureResult{}, fmt.Errorf("jellyfin: library %q over %s reports collection type %q, want %q", created.Name, path, created.CollectionType, collectionType)
+		}
+		if err := j.removeLibrary(ctx, created.Name); err != nil {
+			return EnsureResult{}, err
 		}
 	}
-	q := url.Values{
-		fieldName:        {name},
-		"collectionType": {collectionType},
-		"paths":          {path},
-		"refreshLibrary": {"true"},
+	return EnsureResult{}, fmt.Errorf("jellyfin: could not create a %s library over %s", collectionType, path)
+}
+
+// libraryAt finds the library holding one path in the server's current list.
+func (j *Jellyfin) libraryAt(ctx context.Context, path string) (Library, bool, error) {
+	existing, err := j.Libraries(ctx)
+	if err != nil {
+		return Library{}, false, err
 	}
-	if err := j.client.Post(ctx, "/Library/VirtualFolders?"+q.Encode(), nil, nil); err != nil {
-		return Unchanged, err
+	for _, l := range existing {
+		if holdsPath(l, path) {
+			return l, true, nil
+		}
 	}
-	return Created, nil
+	return Library{}, false, nil
+}
+
+// removeLibrary deletes a virtual folder. It never deletes media: the folder is a row
+// in Jellyfin's database and a directory under DefaultUserViewsPath.
+func (j *Jellyfin) removeLibrary(ctx context.Context, name string) error {
+	q := url.Values{fieldName: {name}}
+	if err := j.client.Delete(ctx, "/Library/VirtualFolders?"+q.Encode(), nil); err != nil {
+		return fmt.Errorf("jellyfin: remove library %q: %w", name, err)
+	}
+	return nil
+}
+
+// holdsPath reports whether one library's locations include path, as two are
+// compared: an exact trimmed path, the adoption rule (renaming would rewrite the
+// person's choice).
+func holdsPath(l Library, path string) bool {
+	for _, loc := range l.Locations {
+		if strings.TrimRight(loc, "/") == strings.TrimRight(path, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 // NetworkConfiguration is GET /System/Configuration/network, kept generic so the Job

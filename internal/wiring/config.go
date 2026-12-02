@@ -32,8 +32,11 @@ const (
 // Config is rendered by the chart into /etc/s5n/wiring/wiring.json. It contains no
 // secrets: every credential is a file reference into the mounted Secret.
 type Config struct {
-	Namespace      string             `json:"namespace"`
-	ConfigMap      string             `json:"configMap"`
+	Namespace string `json:"namespace"`
+	ConfigMap string `json:"configMap"`
+	// Domain is the box's public domain (gateway.host), which a pending row names in
+	// a URL a person can open; empty is a plain install that matches any host.
+	Domain         string             `json:"domain,omitempty"`
 	TimeoutSeconds int                `json:"timeoutSeconds"`
 	Qbittorrent    *QbitConfig        `json:"qbittorrent,omitempty"`
 	Prowlarr       *ProwlarrConfig    `json:"prowlarr,omitempty"`
@@ -69,9 +72,11 @@ type JellyfinConfig struct {
 	Libraries        []JellyfinLibrary `json:"libraries,omitempty"`
 }
 
-// JellyfinLibrary is one virtual folder: the Arr instance's library directory, its
-// collection type, and the directory itself (created by the data-contract step).
+// JellyfinLibrary is one virtual folder: the Arr instance it is for (the key the
+// receipt's row uses), the name a person reads in Jellyfin, its collection type, and
+// the directory itself (created by the data-contract step).
 type JellyfinLibrary struct {
+	Instance       string `json:"instance"`
 	Name           string `json:"name"`
 	CollectionType string `json:"collectionType"`
 	Path           string `json:"path"`
@@ -196,22 +201,28 @@ type SabnzbdConfig struct {
 // Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
 // and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
 // and turned off: one left pointing at nothing is a search that never runs.
+//
+// PlexTokenFile is the release Secret's plex-token, the same file Tautulli reads; it
+// may be absent, in which case the plex row is pending rather than tokenless.
 type BazarrConfig struct {
-	Name       string      `json:"name"`
-	URL        string      `json:"url"`
-	URLBase    string      `json:"urlBase"`
-	APIKeyFile string      `json:"apiKeyFile"`
-	Sonarr     *BazarrSide `json:"sonarr,omitempty"`
-	Radarr     *BazarrSide `json:"radarr,omitempty"`
+	Name          string      `json:"name"`
+	URL           string      `json:"url"`
+	URLBase       string      `json:"urlBase"`
+	APIKeyFile    string      `json:"apiKeyFile"`
+	PlexTokenFile string      `json:"plexTokenFile,omitempty"`
+	Sonarr        *BazarrSide `json:"sonarr,omitempty"`
+	Radarr        *BazarrSide `json:"radarr,omitempty"`
 }
 
-// BazarrSide is one Arr a Bazarr instance reads: the Service it dials and the Arr's
-// key.
+// BazarrSide is one Arr a Bazarr instance reads: the Service it dials, the Arr's key,
+// and the instance those name (the chart's own instance name, which is how this Bazarr's
+// media-server libraries are matched).
 type BazarrSide struct {
 	Host       string `json:"host"`
 	Port       int    `json:"port"`
 	URLBase    string `json:"urlBase"`
 	APIKeyFile string `json:"apiKeyFile"`
+	Instance   string `json:"instance,omitempty"`
 }
 
 // Instance is one Arr instance (sonarr, sonarr-4k, radarr, ...).
@@ -252,6 +263,15 @@ func Load(path string) (*Config, error) {
 	for i := range c.Instances {
 		if c.Instances[i].DownloadCategory == "" {
 			c.Instances[i].DownloadCategory = c.Instances[i].Category
+		}
+	}
+	// A Jellyfin library from before the display name had an instance key is keyed
+	// by the name box wrote then, which is the instance's own.
+	if c.Jellyfin != nil {
+		for i := range c.Jellyfin.Libraries {
+			if c.Jellyfin.Libraries[i].Instance == "" {
+				c.Jellyfin.Libraries[i].Instance = c.Jellyfin.Libraries[i].Name
+			}
 		}
 	}
 	// A Seerr entry from before the media server was named is a Plex one: that is the
@@ -356,7 +376,7 @@ func (c *Config) validate() error {
 		}
 		for i, l := range c.Jellyfin.Libraries {
 			if err := requireFields(fmt.Sprintf("jellyfin libraries[%d]", i), map[string]string{
-				fieldName: l.Name, "collectionType": l.CollectionType, "path": l.Path,
+				"instance": l.Instance, fieldName: l.Name, "collectionType": l.CollectionType, "path": l.Path,
 			}); err != nil {
 				return err
 			}

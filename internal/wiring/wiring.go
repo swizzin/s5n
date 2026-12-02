@@ -20,6 +20,14 @@ const (
 	sideRadarr = "radarr"
 )
 
+// The Plex-dependent rows share these two states, so a new one cannot word them
+// differently.
+const (
+	plexNotDeployed = "plex is not deployed in this release"
+	noPlexToken     = "no Plex token"
+	plexNotClaimed  = "plex is not claimed"
+)
+
 // qbitClientName is what every app's own connection to qBittorrent is called, and
 // the name the Job writes when it creates the object.
 const qbitClientName = "qBittorrent"
@@ -78,6 +86,13 @@ type Runner struct {
 	// the key or ConfigMap is absent. Injectable, so unit tests need no cluster;
 	// nil means every run adopts by name.
 	LoadOwned func(ctx context.Context) ([]byte, error)
+	// jellyfinKey is the API key this run signed in with and minted or read back, and
+	// jellyfinLibraries the server's libraries after their step: what every Bazarr
+	// instance is pointed at. jellyfinKeyReason says why there is no key (a server
+	// box holds no password for).
+	jellyfinKey       string
+	jellyfinKeyReason string
+	jellyfinLibs      []apps.Library
 }
 
 func (r *Runner) now() time.Time {
@@ -332,6 +347,18 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		version, _ := sab.Version(ctx)
 		r.okStep(res, "sabnzbd/ready", version)
 
+		// A SABnzbd with no news server opens its first-run wizard instead of the UI,
+		// and nothing in its API can add one for the person: the row says where.
+		servers, err := sab.Servers(ctx)
+		if err != nil {
+			return r.ensure(res, "sabnzbd/servers", apps.Unchanged, err)
+		}
+		if len(servers) == 0 {
+			res.Steps = append(res.Steps, Step{Name: "sabnzbd/servers", Result: stepPending,
+				Detail: fmt.Sprintf("add your news server at %s", sabServerPage(c.Domain))})
+			r.stepLog("sabnzbd/servers", stepPending+" (no news server)")
+		}
+
 		// The image's defaults are on /config, where no import can be a hardlink; the
 		// chart seals them and this proves the running app agrees.
 		change, err := sab.EnsureDataContract(ctx, apps.Config{
@@ -433,44 +460,6 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		change, err = arr.EnsureHardlinks(ctx)
 		if err := r.ensure(res, inst.Name+"/hardlinks", change, err); err != nil {
 			return err
-		}
-	}
-
-	// Bazarr reads one Sonarr and one Radarr each, so a box with an HD and a 4K pair
-	// runs one per pair. A side this box runs no Arr for is switched off rather than
-	// left pointing at a Service that does not answer.
-	for _, bz := range c.Bazarrs {
-		key, err := ReadSecret(bz.APIKeyFile)
-		if err != nil {
-			return r.ensure(res, bz.Name+"/credentials", apps.Unchanged, err)
-		}
-		b := apps.NewBazarr(bz.URL, bz.URLBase, key)
-		r.logf("waiting for %s at %s%s", bz.Name, bz.URL, bz.URLBase)
-		if err := b.WaitReady(ctx, timeout); err != nil {
-			return r.ensure(res, bz.Name+"/ready", apps.Unchanged, err)
-		}
-		r.okStep(res, bz.Name+"/ready", bz.URL+bz.URLBase)
-		for _, side := range []struct {
-			kind string
-			cfg  *BazarrSide
-		}{{sideSonarr, bz.Sonarr}, {sideRadarr, bz.Radarr}} {
-			name := bz.Name + "/" + side.kind
-			spec := apps.SubtitleSource{Kind: side.kind}
-			if side.cfg != nil {
-				apiKey, err := ReadSecret(side.cfg.APIKeyFile)
-				if err != nil {
-					return r.ensure(res, name, apps.Unchanged, err)
-				}
-				spec.Enabled = true
-				spec.Host = side.cfg.Host
-				spec.Port = side.cfg.Port
-				spec.URLBase = side.cfg.URLBase
-				spec.APIKey = apiKey
-			}
-			result, err := b.EnsureSource(ctx, spec)
-			if err := r.ensureResult(res, name, result, err); err != nil {
-				return err
-			}
 		}
 	}
 
@@ -782,9 +771,19 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
+	// Bazarr reads one Sonarr and one Radarr each, so a box with an HD and a 4K pair
+	// runs one per pair. It comes after Jellyfin and Plex: its media-server sections
+	// need the server's key, libraries, or claim state. A side this box runs no Arr
+	// for is switched off rather than left pointing at a Service that does not answer.
+	if len(c.Bazarrs) > 0 {
+		if err := r.wireBazarrs(ctx, res, owned, plexIdentity, plex); err != nil {
+			return err
+		}
+	}
+
 	if c.Tautulli != nil {
 		if plexIdentity == nil {
-			res.Steps = append(res.Steps, Step{Name: "tautulli/plex", Result: stepPending, Detail: "plex is not deployed in this release"})
+			res.Steps = append(res.Steps, Step{Name: "tautulli/plex", Result: stepPending, Detail: plexNotDeployed})
 		} else {
 			key, err := ReadSecret(c.Tautulli.APIKeyFile)
 			if err != nil {
@@ -806,13 +805,13 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				// box fills the token in from Plex's own settings on every apply, so
 				// claiming the server is the person's part here.
 				pendingReason = plexTokenMissing(plexIdentity, "Tautulli")
-				pendingShort = "no Plex token"
+				pendingShort = noPlexToken
 			} else if err := plex.VerifyToken(ctx, plexToken); err != nil {
 				detail, ok := plexTokenPending(plexIdentity, err)
 				if !ok {
 					return r.ensure(res, "tautulli/plex", apps.Unchanged, err)
 				}
-				pendingReason, pendingShort = detail, "plex is not claimed"
+				pendingReason, pendingShort = detail, plexNotClaimed
 			}
 			tt := apps.NewTautulli(c.Tautulli.URL, key)
 			r.logf("waiting for Tautulli at %s", c.Tautulli.URL)
@@ -853,7 +852,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				Detail: "this box runs jellyfin and no plex: set its server up in Maintainerr's own UI"})
 			r.stepLog(maintainerrPlexStep, stepSkipped+" (jellyfin)")
 		} else if plexIdentity == nil {
-			res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepPending, Detail: "plex is not deployed in this release"})
+			res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepPending, Detail: plexNotDeployed})
 		} else {
 			plexToken, haveToken, err := ReadOptionalSecret(c.Maintainerr.PlexTokenFile)
 			if err != nil {
@@ -864,13 +863,13 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			pendingReason, pendingShort := "", ""
 			if !haveToken {
 				pendingReason = plexTokenMissing(plexIdentity, "Maintainerr")
-				pendingShort = "no Plex token"
+				pendingShort = noPlexToken
 			} else if err := plex.VerifyToken(ctx, plexToken); err != nil {
 				detail, ok := plexTokenPending(plexIdentity, err)
 				if !ok {
 					return r.ensure(res, maintainerrPlexStep, apps.Unchanged, err)
 				}
-				pendingReason, pendingShort = detail, "plex is not claimed"
+				pendingReason, pendingShort = detail, plexNotClaimed
 			}
 			me := apps.NewMaintainerr(c.Maintainerr.URL, c.Maintainerr.URLBase)
 			r.logf("waiting for Maintainerr at %s%s", c.Maintainerr.URL, c.Maintainerr.URLBase)
@@ -959,7 +958,7 @@ func Summary(res *Result) string {
 	for _, s := range res.Steps {
 		fmt.Fprintf(&b, "  %-38s %-7s %s\n", s.Name, s.Result, s.Detail)
 		for _, d := range s.Drift {
-			fmt.Fprintf(&b, "      %s: %s -> %s\n", d.Field, d.Old, d.New)
+			fmt.Fprintf(&b, "      %s\n", d.Display())
 		}
 	}
 	if res.Error != "" {
@@ -1012,6 +1011,17 @@ func loginFailed(err error, workload string) error {
 	}
 	return fmt.Errorf("%s rejected the account %q: its password was changed inside the app since that pod started, so it no longer matches the release Secret's. Restart it to put the Secret's password back: kubectl rollout restart statefulset/%s",
 		workload, rejected.Username, workload)
+}
+
+// sabServerPage is where SABnzbd adds a news server (sabnzbd/interface.py:736 at
+// 5.1.3), on the box's own domain when it has one. A plain install that matches any
+// host gets the path, which is the same page under whatever name it is opened at.
+func sabServerPage(domain string) string {
+	page := "/sabnzbd/config/server/"
+	if strings.TrimSpace(domain) == "" {
+		return page
+	}
+	return "https://" + strings.TrimRight(domain, "/") + page
 }
 
 // hostPort splits a service URL into the host and port an Arr should dial.

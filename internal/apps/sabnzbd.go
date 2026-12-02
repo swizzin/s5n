@@ -72,6 +72,27 @@ func (s *Sabnzbd) Version(ctx context.Context) (string, error) {
 	return body.Str("version"), nil
 }
 
+// Servers lists the configured news servers.
+//
+// SAB's own API answers an empty list when none exists (sabnzbd/api.py:139-149 and
+// sabnzbd/config.py:799-802 at 5.1.3), and its UI turns that into the first-run
+// wizard. Nothing here writes one: the server is the person's.
+func (s *Sabnzbd) Servers(ctx context.Context) ([]Item, error) {
+	var body Item
+	if err := s.call(ctx, "get_config", url.Values{fieldSection: {"servers"}}, &body); err != nil {
+		return nil, fmt.Errorf("list servers: %w", err)
+	}
+	cfg, _ := body["config"].(map[string]any)
+	raw, _ := cfg["servers"].([]any)
+	out := make([]Item, 0, len(raw))
+	for _, item := range raw {
+		if m, ok := item.(map[string]any); ok {
+			out = append(out, Item(m))
+		}
+	}
+	return out, nil
+}
+
 // Config is the part of SABnzbd's [misc] the data contract depends on.
 type Config struct {
 	// CompleteDir is where a finished download is left: the directory an Arr

@@ -41,6 +41,7 @@ const (
 //     every request through the Gateway looks local;
 //  5. one library per Arr instance, adopted by path when it exists.
 func (r *Runner) wireJellyfin(ctx context.Context, res *Result, c *JellyfinConfig) error {
+	r.jellyfinKey, r.jellyfinKeyReason, r.jellyfinLibs = "", "", nil
 	userPassword, err := ReadSecret(c.UserPasswordFile)
 	if err != nil {
 		return r.ensure(res, "jellyfin/credentials", apps.Unchanged, err)
@@ -85,11 +86,12 @@ func (r *Runner) wireJellyfin(ctx context.Context, res *Result, c *JellyfinConfi
 func (r *Runner) jellyfinNoSession(res *Result, c *JellyfinConfig) {
 	reason := fmt.Sprintf("neither the box's account %q nor %q signs in, so this server holds a password box does not: sign in to Jellyfin as one of its administrators and set %q's password to the release Secret's jellyfin-box-password, or create that account there, then apply again",
 		jellyfinBoxAccount, c.Username, jellyfinBoxAccount)
+	r.jellyfinKeyReason = reason
 	res.Steps = append(res.Steps, Step{Name: "jellyfin/login", Result: stepPending, Detail: reason})
 	r.stepLog("jellyfin/login", stepPending+" (no account signs in)")
 	skipped := []string{"jellyfin/account", "jellyfin/apikey", "jellyfin/person"}
 	for _, lib := range c.Libraries {
-		skipped = append(skipped, "jellyfin/library/"+lib.Name)
+		skipped = append(skipped, "jellyfin/library/"+lib.Instance)
 	}
 	for _, name := range skipped {
 		res.Steps = append(res.Steps, Step{Name: name, Result: stepSkipped, Detail: reason})
@@ -232,9 +234,12 @@ func (r *Runner) jellyfinMakeAccount(ctx context.Context, res *Result, j *apps.J
 
 // jellyfinAPIKey mints the box's key once and re-reads it later: it is the person's
 // handle on their server, and the proof this Job reaches the API as an administrator.
-// It is used and never recorded.
+// Bazarr is pointed at it, so it is kept for the rest of the run and never recorded.
 func (r *Runner) jellyfinAPIKey(ctx context.Context, res *Result, j *apps.Jellyfin) error {
-	_, change, err := j.EnsureAPIKey(ctx, jellyfinBoxAccount)
+	key, change, err := j.EnsureAPIKey(ctx, jellyfinBoxAccount)
+	if err == nil {
+		r.jellyfinKey = key
+	}
 	return r.ensure(res, "jellyfin/apikey", change, err)
 }
 
@@ -268,14 +273,21 @@ func (r *Runner) jellyfinProxies(ctx context.Context, res *Result, c *JellyfinCo
 	return nil
 }
 
-// jellyfinLibraries gives each Arr instance's directory a virtual folder, adopted
-// when it exists, so a migrated server keeps the name the person gave it.
+// jellyfinLibraries gives each Arr instance's directory a virtual folder under the
+// name a person reads, adopted by path when one exists, so a migrated server keeps
+// the name the person gave it. The server's list afterwards is what Bazarr is pointed
+// at.
 func (r *Runner) jellyfinLibraries(ctx context.Context, res *Result, j *apps.Jellyfin) error {
 	for _, lib := range r.Config.Jellyfin.Libraries {
-		change, err := j.EnsureLibrary(ctx, lib.Name, lib.CollectionType, lib.Path)
-		if err := r.ensure(res, "jellyfin/library/"+lib.Name, change, err); err != nil {
+		result, err := j.EnsureLibrary(ctx, lib.Instance, lib.Name, lib.CollectionType, lib.Path)
+		if err := r.ensureResult(res, "jellyfin/library/"+lib.Instance, result, err); err != nil {
 			return err
 		}
 	}
+	live, err := j.Libraries(ctx)
+	if err != nil {
+		return r.ensure(res, "jellyfin/libraries", apps.Unchanged, err)
+	}
+	r.jellyfinLibs = live
 	return nil
 }

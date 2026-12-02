@@ -144,6 +144,11 @@ func (r *Runner) seerrLibraries(ctx context.Context, res *Result, c *Config, nam
 	wanted := map[string]bool{}
 	for _, lib := range c.Jellyfin.Libraries {
 		wanted[lib.Name] = true
+		// A migrated server keeps the name it had; the live library is what Seerr's
+		// sync reports, so both names are what this release made.
+		if live, ok := liveJellyfinLibrary(r.jellyfinLibs, lib); ok {
+			wanted[live.Name] = true
+		}
 	}
 	var enabled, left []string
 	for _, lib := range libraries {

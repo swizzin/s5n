@@ -178,6 +178,28 @@ s5n
 {{- toJson $out -}}
 {{- end -}}
 
+{{- /* s5n.libraryName: the name a person reads on a Jellyfin library, from the Arr's
+       kind and the instance's suffix: "TV", "Movies", "Music", and "4K TV", "Kids
+       Movies" for an instance. A suffix that is a resolution token keeps its capitals
+       (4k -> 4K); any other is title-cased. The receipt keeps the instance name as the
+       key, not this. */}}
+{{- define "s5n.libraryName" -}}
+{{- $base := dict "sonarr" "TV" "radarr" "Movies" "lidarr" "Music" -}}
+{{- $name := get $base .app -}}
+{{- $prefix := "" -}}
+{{- if hasPrefix (printf "%s-" .app) .name -}}
+{{- $suffix := trimPrefix (printf "%s-" .app) .name -}}
+{{- if $suffix -}}
+{{- if regexMatch "^[0-9]+[kp]$" $suffix -}}
+{{- $prefix = upper $suffix -}}
+{{- else -}}
+{{- $prefix = title $suffix -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $prefix -}}{{ printf "%s %s" $prefix $name }}{{- else -}}{{ $name }}{{- end -}}
+{{- end -}}
+
 {{- /* s5n.bazarrs: every Bazarr instance and the Arr pair it reads, as JSON. Upstream Bazarr
        has one Sonarr and one Radarr per instance, so a 4K pair is a second pod and
        `bazarr-4k` reads `sonarr-4k` and `radarr-4k`; a side switched off is a side this
@@ -202,7 +224,7 @@ s5n
 {{- $want := get $names $side -}}
 {{- with (get $byName $want) -}}
 {{- $_ := set $entry $side (dict "host" .name "port" .cfg.port "urlBase" (printf "/%s" .name)
-      "apiKeyFile" (printf "/etc/s5n/keys/%s-apikey" .name)) -}}
+      "apiKeyFile" (printf "/etc/s5n/keys/%s-apikey" .name) "instance" .name) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (not (hasKey $entry "sonarr")) (not (hasKey $entry "radarr")) -}}

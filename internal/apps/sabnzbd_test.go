@@ -17,6 +17,7 @@ type fakeSabnzbd struct {
 	key     string
 	misc    map[string]string
 	cats    map[string]string
+	servers []map[string]any
 	writes  int
 	sticky  bool // set_config reports success and changes nothing
 	forbid  bool
@@ -71,6 +72,14 @@ func (f *fakeSabnzbd) serveGetConfig(w http.ResponseWriter, q url.Values) {
 		writeJSON(w, map[string]any{"config": map[string]any{"misc": map[string]any{key: value}}})
 	case "categories":
 		f.serveGetCategories(w, q.Get("keyword"))
+	case "servers":
+		// SAB's own shape: a list, empty when no server is configured
+		// (sabnzbd/config.py:799-802 at 5.1.3).
+		list := []any{}
+		for _, s := range f.servers {
+			list = append(list, s)
+		}
+		writeJSON(w, map[string]any{"config": map[string]any{"servers": list}})
 	default:
 		http.Error(w, "unexpected section", http.StatusBadRequest)
 	}
@@ -115,6 +124,31 @@ func (f *fakeSabnzbd) serveSetConfig(w http.ResponseWriter, q url.Values) {
 		}
 	}
 	writeJSON(w, map[string]any{"config": map[string]any{}})
+}
+
+// A SABnzbd with no news server opens its first-run wizard; the API says so with an
+// empty list, and a configured one is not an empty list.
+func TestSabnzbdReportsWhetherANewsServerExists(t *testing.T) {
+	f := newFakeSabnzbd()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	s := NewSabnzbd(srv.URL, "/sabnzbd", f.key)
+
+	servers, err := s.Servers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 0 {
+		t.Fatalf("servers = %v, want none", servers)
+	}
+	f.servers = []map[string]any{{"name": "news.example.test", "host": "news.example.test", "port": 563, "enable": 1}}
+	servers, err = s.Servers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].Str("name") != "news.example.test" {
+		t.Fatalf("servers = %v, want the configured one", servers)
+	}
 }
 
 func TestSabnzbdSealsTheDataContractAndProvesIt(t *testing.T) {

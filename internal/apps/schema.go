@@ -242,11 +242,29 @@ func MatchesFields(want, have Item, names []string) bool {
 }
 
 // FieldChange records one owned field that drifted and was restored. A secret
-// field is never represented here, so a credential cannot leak into the receipt.
+// field is represented without either value, so a credential cannot leak into the
+// receipt: Secret says to print (set) or (changed) instead.
 type FieldChange struct {
 	Field string `json:"field"`
 	Old   string `json:"old,omitempty"`
 	New   string `json:"new,omitempty"`
+	// Secret marks a credential field: neither value is carried.
+	Secret bool `json:"-"`
+	// Present is whether the live value existed before this run, which is what
+	// turns a secret's line into (changed) rather than (set).
+	Present bool `json:"-"`
+}
+
+// Display renders one field change for the receipt: the old and new value, or only
+// that a credential was set or changed.
+func (f FieldChange) Display() string {
+	if f.Secret {
+		if f.Present {
+			return f.Field + ": (changed)"
+		}
+		return f.Field + ": (set)"
+	}
+	return fmt.Sprintf("%s: %s -> %s", f.Field, f.Old, f.New)
 }
 
 // EnsureResult is what an Ensure call against an owned object did. ID is the id the
@@ -397,6 +415,14 @@ func formatValue(v any) string {
 		return t
 	case bool:
 		return strconv.FormatBool(t)
+	case []string:
+		return strings.Join(t, ", ")
+	case []any:
+		parts := make([]string, 0, len(t))
+		for _, item := range t {
+			parts = append(parts, formatValue(item))
+		}
+		return strings.Join(parts, ", ")
 	case nil:
 		return ""
 	default:

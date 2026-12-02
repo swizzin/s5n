@@ -638,7 +638,7 @@ fi
 APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh"
 # The jellyfin scenario is the one box that runs no Plex: its request page is then the
 # Jellyfin-mode Seerr, which is what it exists to prove.
-[ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,prowlarr,jellyfin,seerr"
+[ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,bazarr,prowlarr,jellyfin,seerr"
 
 # page_args: the chart's signature page, for this tree's box. The published box the
 # upgrade scenario installs with predates the flag and verifies nothing, so it gets none.
@@ -1988,6 +1988,15 @@ fresh() {
       *) [ "$detail" = created ] || { echo "${step} was ${res} ${detail}, want created on a fresh install"; fail=1; } ;;
     esac
   done
+  # SABnzbd has no news server on a fresh install, so its UI opens the first-run
+  # wizard: the receipt says so, once, with the page that fixes it, and is not failed.
+  sab_servers_res=$(status_field "[s['result'] for s in d['steps'] if s['name']=='sabnzbd/servers'][0]" 2>/dev/null || true)
+  sab_servers_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='sabnzbd/servers'][0]" 2>/dev/null || true)
+  echo "  sabnzbd/servers: ${sab_servers_res} ${sab_servers_detail}"
+  [ "$sab_servers_res" = pending ] ||
+    { echo "sabnzbd/servers is ${sab_servers_res:-missing}, want pending on a box with no news server"; fail=1; }
+  [ "$sab_servers_detail" = "add your news server at https://${DOMAIN}/sabnzbd/config/server/" ] ||
+    { echo "sabnzbd/servers detail = ${sab_servers_detail:-missing}, want the server page"; fail=1; }
   # The namespace was box's first write, s5n-<login>: no flag named it.
   grep -qF "+ Namespace ${NS} (Pod Security restricted)" "$WORK/bootstrap1.txt" ||
     { echo "the plan did not show the namespace it creates"; fail=1; }
@@ -2798,11 +2807,41 @@ PYLIBS
   echo "  GET /Library/VirtualFolders as ${LOGIN}: ${jf_libs_code}"
   [ "$jf_libs_code" = 200 ] ||
     { echo "the person cannot manage their own libraries: ${jf_libs_code}"; fail=1; }
-  # This scenario runs the plain Arr pair and Lidarr, so the libraries are those three.
-  for dir in /data/media/movies /data/media/tv /data/media/music; do
-    grep -q "\"${dir}\"" "$WORK/jf-libs.json" ||
-      { echo "Jellyfin has no library over ${dir}"; fail=1; }
-  done
+  # This scenario runs the plain Arr pair and Lidarr, so the libraries are those
+  # three, named for a person ("TV", "Movies", "Music") and typed by the marker
+  # Jellyfin writes (Emby.Server.Implementations/Library/LibraryManager.cs:3844-3849
+  # and :1674-1686 at v12.4): an untyped TV library is one nobody can browse.
+  python3 - "$WORK/jf-libs.json" <<'PY' || fail=1
+import json, sys
+try:
+    libs = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception as exc:
+    sys.exit(f"Jellyfin's libraries could not be read: {exc}")
+byPath = {}
+for lib in libs:
+    for loc in lib.get("Locations") or []:
+        byPath[loc.rstrip("/")] = lib
+want = {
+    "/data/media/movies": ("Movies", "movies"),
+    "/data/media/tv": ("TV", "tvshows"),
+    "/data/media/music": ("Music", "music"),
+}
+problems = []
+for path, (name, ctype) in want.items():
+    lib = byPath.get(path)
+    if not lib:
+        problems.append(f"no library over {path}")
+        continue
+    if lib.get("Name") != name:
+        problems.append(f"{path} is named {lib.get('Name')!r}, want {name!r}")
+    if (lib.get("CollectionType") or "").lower() != ctype:
+        problems.append(f"{path} has collection type {lib.get('CollectionType')!r}, want {ctype!r}")
+    if not lib.get("ItemId"):
+        problems.append(f"{path} has no ItemId for a refresh to name")
+if problems:
+    print("; ".join(problems))
+    sys.exit(1)
+PY
   jf_api "$jf_box_token" "https://${JELLYFIN_HOST}/Auth/Keys" >"$WORK/jf-keys.json" || true
   grep -q '"AppName":"s5n"' "$WORK/jf-keys.json" ||
     { echo "the Job minted no API key named s5n"; fail=1; }
@@ -4433,6 +4472,48 @@ jellyfin_box() {
     { echo "the install printed no wiring receipt row"; fail=1; }
   apps_ready jellyfin "after the install"
 
+  # Bazarr refreshes this box's one media server after a subtitle download: its
+  # Jellyfin section is the release's URL, the box's single s5n API key, and the two
+  # libraries that hold the pair's own media. Read through the app's API on a tunnel,
+  # which is the same view its UI has, without needing the edge login.
+  if port_forward bazarr-0 6767; then
+    bazarr_key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' | base64 -d || true)
+    curl -sS --max-time 30 -H "X-API-KEY: ${bazarr_key}" \
+      "http://127.0.0.1:${PF_PORT}/api/system/settings" -o "$WORK/bazarr-settings.json" 2>/dev/null || true
+    port_forward_stop
+  else
+    fail=1
+  fi
+  python3 - "$WORK/bazarr-settings.json" <<'PY' || fail=1
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception as exc:
+    sys.exit(f"Bazarr's settings could not be read: {exc}")
+jf = doc.get("jellyfin") or {}
+general = doc.get("general") or {}
+problems = []
+if general.get("use_jellyfin") is not True:
+    problems.append("general.use_jellyfin is off")
+if not str(jf.get("url") or "").startswith("http://jellyfin:"):
+    problems.append(f"jellyfin.url is {jf.get('url')!r}, want the in-release Service")
+if not jf.get("apikey"):
+    problems.append("jellyfin.apikey is empty")
+if jf.get("movie_library") != ["Movies"]:
+    problems.append(f"jellyfin.movie_library is {jf.get('movie_library')!r}, want the release's Movies library")
+if jf.get("series_library") != ["TV"]:
+    problems.append(f"jellyfin.series_library is {jf.get('series_library')!r}, want the release's TV library")
+for key in ("movie_library_ids", "series_library_ids"):
+    if not jf.get(key):
+        problems.append(f"jellyfin.{key} is empty, so a refresh names no library")
+for key in ("update_movie_library", "update_series_library"):
+    if jf.get(key) is not True:
+        problems.append(f"jellyfin.{key} is off, so a subtitle download refreshes nothing")
+if problems:
+    print("; ".join(problems))
+    sys.exit(1)
+PY
+
   # The Job's entry for Seerr names the server this release runs, and the address people
   # reach it at: Seerr stores it and builds its own links from it.
   $K -n "$NS" get configmap s5n-wiring -o jsonpath='{.data.wiring\.json}' >"$WORK/wiring.json" ||
@@ -4537,8 +4618,8 @@ except Exception as exc:
     sys.exit(f"Seerr's media-server settings could not be read: {exc}")
 enabled = sorted(lib["name"] for lib in row.get("libraries") or [] if lib.get("enabled"))
 problems = []
-if enabled != ["radarr", "sonarr"]:
-    problems.append(f"the libraries Seerr can be asked for are {enabled}, want the release's radarr and sonarr")
+if enabled != ["Movies", "TV"]:
+    problems.append(f"the libraries Seerr can be asked for are {enabled}, want the release's Movies and TV")
 if row.get("externalHostname") != f"https://{sys.argv[2]}":
     problems.append(f"Seerr's external hostname is {row.get('externalHostname')!r}, want https://{sys.argv[2]}")
 if problems:

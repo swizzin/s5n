@@ -14,24 +14,28 @@ import (
 // jellyfinFake is the smallest v12.4 server the Job uses: info, the wizard, sign-in,
 // users, keys and libraries, with a record of writes.
 type jellyfinFake struct {
-	mu               sync.Mutex
-	wizardDone       bool
-	firstUser        string
-	firstUserPw      string
-	users            map[string]map[string]any // name -> id, policy
-	passwords        map[string]string         // name -> password
-	keys             []APIKey
-	libs             []Library
-	network          map[string]any
-	writes           []string
-	tokens           map[string]string // token -> user name
-	sessions         int
-	libraryAdds      int
-	policyWrites     int
-	passwordWrites   int
-	networkWrites    int
-	startupUserCalls int
-	defaultUsers     int
+	mu             sync.Mutex
+	wizardDone     bool
+	firstUser      string
+	firstUserPw    string
+	users          map[string]map[string]any // name -> id, policy
+	passwords      map[string]string         // name -> password
+	keys           []APIKey
+	libs           []Library
+	network        map[string]any
+	writes         []string
+	tokens         map[string]string // token -> user name
+	sessions       int
+	libraryAdds    int
+	libraryDeletes int
+	// dropCollectionType makes the next N creates report no collection type, the
+	// state a missing <type>.collection file leaves.
+	dropCollectionType int
+	policyWrites       int
+	passwordWrites     int
+	networkWrites      int
+	startupUserCalls   int
+	defaultUsers       int
 }
 
 func newJellyfinFake(t *testing.T) (*jellyfinFake, *Jellyfin) {
@@ -264,9 +268,29 @@ func (f *jellyfinFake) library(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if r.Method == http.MethodDelete {
+		f.libraryDeletes++
+		name := q.Get("name")
+		kept := f.libs[:0]
+		for _, l := range f.libs {
+			if !strings.EqualFold(l.Name, name) {
+				kept = append(kept, l)
+			}
+		}
+		f.libs = kept
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	f.libraryAdds++
-	f.libs = append(f.libs, Library{Name: q.Get("name"), CollectionType: q.Get("collectionType"),
-		Locations: []string{q.Get("paths")}})
+	collection := q.Get("collectionType")
+	if f.dropCollectionType > 0 {
+		// A server that accepts the create and reports no type, as one whose
+		// <type>.collection file did not land.
+		f.dropCollectionType--
+		collection = ""
+	}
+	f.libs = append(f.libs, Library{Name: q.Get("name"), ItemID: "id-" + q.Get("name"),
+		CollectionType: collection, Locations: []string{q.Get("paths")}})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -485,7 +509,7 @@ func TestJellyfinAPIKeyIsReused(t *testing.T) {
 }
 
 // A library holding the directory is adopted whatever its name; a same-named one at
-// another path is not.
+// another path is not touched.
 func TestJellyfinLibraryAdoptsByPath(t *testing.T) {
 	ctx := context.Background()
 	f, j := newJellyfinFake(t)
@@ -499,30 +523,119 @@ func TestJellyfinLibraryAdoptsByPath(t *testing.T) {
 	j.SetToken(token)
 
 	f.libs = []Library{{Name: "Films", Locations: []string{"/data/media/movies/"}, CollectionType: "movies"}}
-	change, err := j.EnsureLibrary(ctx, "radarr", "movies", "/data/media/movies")
+	result, err := j.EnsureLibrary(ctx, "radarr", "Movies", "movies", "/data/media/movies")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if change != Unchanged {
-		t.Fatalf("existing library over the same path: %v", change)
+	if result.Change != Unchanged {
+		t.Fatalf("existing library over the same path: %v", result.Change)
 	}
-	f.libs = append(f.libs, Library{Name: "radarr", Locations: []string{"/data/media/movies-4k"}, CollectionType: "movies"})
-	change, err = j.EnsureLibrary(ctx, "radarr", "movies", "/data/media/movies-4k")
+	// The same name over no path is not the library this release made: the path wins.
+	result, err = j.EnsureLibrary(ctx, "radarr", "Movies", "movies", "/data/media/movies-4k")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if change != Unchanged {
-		t.Fatalf("same name, different path: %v", change)
-	}
-	change, err = j.EnsureLibrary(ctx, "sonarr", "tvshows", "/data/media/tv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if change != Created {
-		t.Fatalf("new library: %v", change)
+	if result.Change != Created {
+		t.Fatalf("a path no library holds: %v", result.Change)
 	}
 	if f.libraryAdds != 1 {
 		t.Fatalf("%d libraries created, want 1", f.libraryAdds)
+	}
+	if len(f.libs) != 2 || f.libs[1].Name != "Movies" || !strings.EqualFold(f.libs[1].CollectionType, "movies") {
+		t.Fatalf("libraries = %+v, want Films and Movies", f.libs)
+	}
+}
+
+// A library the Job made under the instance name is renamed to what a person reads,
+// and a typed one is left alone.
+func TestJellyfinLibraryGetsTheDisplayName(t *testing.T) {
+	ctx := context.Background()
+	f, j := newJellyfinFake(t)
+	if err := wizardUser(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CompleteWizard(ctx); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := j.AuthenticateByName(ctx, "alice", "person-pw")
+	j.SetToken(token)
+
+	// A box from before the display names: its own name over the right directory.
+	f.libs = []Library{{Name: "sonarr-4k", ItemID: "id-sonarr-4k", CollectionType: "tvshows",
+		Locations: []string{"/data/media/tv-4k"}}}
+	result, err := j.EnsureLibrary(ctx, "sonarr-4k", "4K TV", "tvshows", "/data/media/tv-4k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Change != Created {
+		t.Fatalf("rename of box's own library = %v, want created", result.Change)
+	}
+	if f.libraryDeletes != 1 || f.libraryAdds != 1 {
+		t.Fatalf("deletes %d adds %d, want one of each", f.libraryDeletes, f.libraryAdds)
+	}
+	if len(f.libs) != 1 || f.libs[0].Name != "4K TV" || !strings.EqualFold(f.libs[0].CollectionType, "tvshows") {
+		t.Fatalf("libraries = %+v, want one 4K TV library of type tvshows", f.libs)
+	}
+}
+
+// The type Jellyfin reports comes from the <type>.collection file it writes
+// (Emby.Server.Implementations/Library/LibraryManager.cs:3844-3849 and :1674-1686 at
+// v12.4), so a server that reports none is recreated once rather than left untyped.
+func TestALibraryThatReportsNoTypeIsRecreatedOnce(t *testing.T) {
+	ctx := context.Background()
+	f, j := newJellyfinFake(t)
+	if err := wizardUser(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CompleteWizard(ctx); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := j.AuthenticateByName(ctx, "alice", "person-pw")
+	j.SetToken(token)
+	f.dropCollectionType = 1
+
+	result, err := j.EnsureLibrary(ctx, "sonarr", "TV", "tvshows", "/data/media/tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Change != Created {
+		t.Fatalf("change = %v, want created", result.Change)
+	}
+	if f.libraryAdds != 2 || f.libraryDeletes != 1 {
+		t.Fatalf("adds %d deletes %d, want two and one (retry after the untyped create)", f.libraryAdds, f.libraryDeletes)
+	}
+	if len(f.libs) != 1 || !strings.EqualFold(f.libs[0].CollectionType, "tvshows") {
+		t.Fatalf("libraries = %+v, want one typed tvshows library", f.libs)
+	}
+}
+
+// A library over the same directory that is not the Job's own is the person's: an
+// untyped one is reported, never recreated.
+func TestAPersonsUntypedLibraryIsLeftAlone(t *testing.T) {
+	ctx := context.Background()
+	f, j := newJellyfinFake(t)
+	if err := wizardUser(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.CompleteWizard(ctx); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := j.AuthenticateByName(ctx, "alice", "person-pw")
+	j.SetToken(token)
+	f.libs = []Library{{Name: "My Shows", ItemID: "id-mine", Locations: []string{"/data/media/tv"}}}
+
+	result, err := j.EnsureLibrary(ctx, "sonarr", "TV", "tvshows", "/data/media/tv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Change != Unchanged {
+		t.Fatalf("change = %v, want unchanged", result.Change)
+	}
+	if result.Note == "" || !strings.Contains(result.Note, "collection type") {
+		t.Fatalf("note = %q, want the type it reports", result.Note)
+	}
+	if f.libraryDeletes != 0 || f.libraryAdds != 0 {
+		t.Fatalf("the person's library was changed: %d deletes, %d adds", f.libraryDeletes, f.libraryAdds)
 	}
 }
 

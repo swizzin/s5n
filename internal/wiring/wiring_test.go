@@ -37,8 +37,9 @@ type fakeStack struct {
 	// bazarr is each instance's settings document, in the app's own shape.
 	bazarr map[string]map[string]any
 	// sabMisc and sabCats start on the image's defaults, the trap the Job corrects.
-	sabMisc map[string]string
-	sabCats map[string]string
+	sabMisc    map[string]string
+	sabCats    map[string]string
+	sabServers []any
 }
 
 // bazarrHandler serves one instance: ping, the settings document behind an API key,
@@ -47,9 +48,21 @@ type fakeStack struct {
 func (f *fakeStack) bazarrHandler(instance, urlBase, key string) http.HandlerFunc {
 	f.mu.Lock()
 	f.bazarr[instance] = map[string]any{
-		"general": map[string]any{"base_url": urlBase, "use_sonarr": false, "use_radarr": false},
-		"sonarr":  map[string]any{"apikey": "", "base_url": "/", "ip": "127.0.0.1", "port": 8989, "ssl": false},
-		"radarr":  map[string]any{"apikey": "", "base_url": "/", "ip": "127.0.0.1", "port": 7878, "ssl": false},
+		"general": map[string]any{"base_url": urlBase, "use_sonarr": false, "use_radarr": false,
+			"use_plex": false, "use_jellyfin": false},
+		"sonarr": map[string]any{"apikey": "", "base_url": "/", "ip": "127.0.0.1", "port": 8989, "ssl": false},
+		"radarr": map[string]any{"apikey": "", "base_url": "/", "ip": "127.0.0.1", "port": 7878, "ssl": false},
+		"jellyfin": map[string]any{
+			"url": "", "apikey": "", "movie_library": []any{}, "series_library": []any{},
+			"movie_library_ids": []any{}, "series_library_ids": []any{},
+			"update_movie_library": false, "update_series_library": false, "refresh_method": "immediate",
+		},
+		"plex": map[string]any{
+			"ip": "127.0.0.1", "port": 32400, "ssl": false, "apikey": "",
+			"movie_library": []any{}, "series_library": []any{},
+			"update_movie_library": false, "update_series_library": false,
+			"auth_method": "apikey", "apikey_encrypted": false,
+		},
 	}
 	f.mu.Unlock()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +94,15 @@ func (f *fakeStack) bazarrHandler(instance, urlBase, key string) http.HandlerFun
 					continue
 				}
 				sec, _ := doc[section].(map[string]any)
+				if bazarrListField(field) {
+					raw := r.Form[k]
+					list := make([]any, 0, len(raw))
+					for _, item := range raw {
+						list = append(list, item)
+					}
+					sec[field] = list
+					continue
+				}
 				v := r.Form.Get(k)
 				if n, err := strconv.Atoi(v); err == nil {
 					sec[field] = n
@@ -104,6 +126,16 @@ func (f *fakeStack) bazarrValue(instance, section, field string) any {
 	defer f.mu.Unlock()
 	sec, _ := f.bazarr[instance][section].(map[string]any)
 	return sec[field]
+}
+
+// bazarrListField is the subset of save_settings's array_keys the Job writes
+// (bazarr/app/config.py:583-599 at v1.6.2).
+func bazarrListField(field string) bool {
+	switch field {
+	case "movie_library", "series_library", "movie_library_ids", "series_library_ids":
+		return true
+	}
+	return false
 }
 
 func (f *fakeStack) count() int {
@@ -976,6 +1008,12 @@ func (f *fakeStack) serveSabGet(w http.ResponseWriter, q url.Values) {
 		writeJSON(w, map[string]any{"config": map[string]any{"misc": map[string]any{key: f.sabMisc[key]}}})
 	case "categories":
 		f.serveSabCategories(w, q.Get("keyword"))
+	case "servers":
+		list := f.sabServers
+		if list == nil {
+			list = []any{}
+		}
+		writeJSON(w, map[string]any{"config": map[string]any{"servers": list}})
 	}
 }
 

@@ -20,7 +20,8 @@
       "name" $bz.name
       "url" (printf "http://%s:%v" $bz.name $bz.port)
       "urlBase" (printf "/%s" $bz.name)
-      "apiKeyFile" (printf "/etc/s5n/keys/%s-apikey" $bz.name) }}
+      "apiKeyFile" (printf "/etc/s5n/keys/%s-apikey" $bz.name)
+      "plexTokenFile" "/etc/s5n/keys/plex-token" }}
 {{- /* Only the sides this release runs become keys: sprig's `get` answers "" for a missing
        key, and an empty string is not the nil the Job reads as "no such Arr". */}}
 {{- range $side := list "sonarr" "radarr" }}
@@ -52,6 +53,7 @@
 {{- $cfg := dict
       "namespace" .Release.Namespace
       "configMap" $name
+      "domain" .Values.gateway.host
       "timeoutSeconds" .Values.wiring.timeoutSeconds
       "instances" $instances }}
 {{- /* The key exists only when a Bazarr does: a release without one renders the
@@ -145,13 +147,16 @@
        login admits, and the two passwords are file references into the mounted Secret.
 
        The libraries are one per Arr instance -- the directories this run creates, with the
-       collection type that Arr writes -- so this list is the whole of what the server has. */}}
+       collection type that Arr writes -- so this list is the whole of what the server has.
+       `instance` is the key the receipt's row uses; `name` is what a person reads
+       (s5n.libraryName), so a later rename of the display names never moves a row. */}}
 {{- $collections := dict "sonarr" "tvshows" "radarr" "movies" "lidarr" "music" }}
 {{- $libraries := list }}
 {{- range $inst := include "s5n.instances" . | fromJsonArray }}
 {{- if and $inst.arr (ne $inst.app "prowlarr") }}
 {{- $libraries = append $libraries (dict
-      "name" $inst.name
+      "instance" $inst.name
+      "name" (include "s5n.libraryName" (dict "app" $inst.app "name" $inst.name) | trim)
       "collectionType" (get $collections $inst.app)
       "path" (printf "/data/media/%s" $inst.category)) }}
 {{- end }}

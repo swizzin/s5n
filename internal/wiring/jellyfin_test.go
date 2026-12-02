@@ -113,7 +113,7 @@ func TestAMigratedServerWithoutASessionIsPendingNotFatal(t *testing.T) {
 		Username:         "alice",
 		UserPasswordFile: userPassword,
 		BoxPasswordFile:  boxPassword,
-		Libraries:        []JellyfinLibrary{{Name: "tv", CollectionType: "tvshows", Path: "/data/media/tv"}},
+		Libraries:        []JellyfinLibrary{{Instance: "tv", Name: "TV", CollectionType: "tvshows", Path: "/data/media/tv"}},
 	}
 
 	res, err := r.Run(context.Background())
