@@ -483,14 +483,19 @@ func TestK0sInstallSaysWhatItIsDoing(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("transcript has %d lines, want the start and the row:\n%s", len(lines), b.String())
+	want := []string{
+		"installing k0s " + testK0sVersion,
+		"✓ k0s " + testK0sVersion,
+		"waiting up to 3s for the node",
+		"✓ node",
 	}
-	if want := "installing k0s " + testK0sVersion; lines[0] != want {
-		t.Errorf("the start line is %q, want %q", lines[0], want)
+	if len(lines) != len(want) {
+		t.Fatalf("transcript has %d lines, want %d:\n%s", len(lines), len(want), b.String())
 	}
-	if !strings.HasPrefix(lines[1], "✓ k0s "+testK0sVersion) {
-		t.Errorf("the finish line is %q, want the k0s row", lines[1])
+	for i, w := range want {
+		if !strings.HasPrefix(lines[i], w) {
+			t.Errorf("line %d is %q, want it to start with %q", i, lines[i], w)
+		}
 	}
 }
 

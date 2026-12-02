@@ -104,9 +104,9 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 	}
 
 	bin := k.binPath()
-	// One row for the whole install: download, binary, config and service are one
-	// thing that works or does not; the paths are the log's (rule 5). The transcript
-	// gets the start as one line, because this is the longest silence of a run.
+	// One row for the install: download, binary, config and service are one thing that
+	// works or does not; the paths are the log's (rule 5). The transcript gets the start
+	// as one line, because this is the longest silence of a run.
 	install := "installing k0s " + rel.Version
 	step := r.Start(say.Op{Name: "k0s " + rel.Version, Label: install, Plain: install})
 	r.Detail(fmt.Sprintf("installing k0s %s for %s into %s", rel.Version, rel.Arch, bin))
@@ -134,15 +134,26 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 		step.Failed(err)
 		return k.leftBehind(plan, "k0s did not start", out, err)
 	}
+	step.Done("installed")
+
+	// The service is up; a node takes minutes to register and report Ready, and that
+	// wait has a budget to show. /readyz alone is early (AGENTS.md).
+	timeout, _ := k.bounds()
+	node := r.Start(say.Op{
+		Name:   "node",
+		Label:  "waiting for the node",
+		Plain:  fmt.Sprintf("waiting up to %s for the node", timeout),
+		Budget: timeout,
+	})
 	if err := k.waitReady(ctx); err != nil {
-		step.Failed(err)
+		node.Failed(err)
 		return k.leftBehind(plan, "the cluster API did not answer ready", nil, err)
 	}
 	if err := k.verifyNodeIP(ctx, plan); err != nil {
-		step.Failed(err)
+		node.Failed(err)
 		return err
 	}
-	step.Done("installed")
+	node.Done("ready")
 	return nil
 }
 
@@ -244,16 +255,23 @@ func (k K0sInstaller) runK0s(ctx context.Context, args ...string) ([]byte, error
 	return run.Run(ctx, k.binPath(), args...)
 }
 
-// waitReady polls the API until it is ready or the deadline passes, keeping the last
-// refusal so the failure says what was wrong.
-func (k K0sInstaller) waitReady(ctx context.Context) error {
-	timeout, interval := k.Timeout, k.Interval
+// bounds are the readiness wait's deadline and poll interval: the installer's, or the
+// defaults.
+func (k K0sInstaller) bounds() (timeout, interval time.Duration) {
+	timeout, interval = k.Timeout, k.Interval
 	if timeout <= 0 {
 		timeout = DefaultReadyTimeout
 	}
 	if interval <= 0 {
 		interval = DefaultReadyInterval
 	}
+	return timeout, interval
+}
+
+// waitReady polls the API until it is ready or the deadline passes, keeping the last
+// refusal so the failure says what was wrong.
+func (k K0sInstaller) waitReady(ctx context.Context) error {
+	timeout, interval := k.bounds()
 	now, sleep := k.Now, k.Sleep
 	if now == nil {
 		now = time.Now
