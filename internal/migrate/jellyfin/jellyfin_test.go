@@ -289,7 +289,9 @@ func TestRewritesTheOptionsALibraryServes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(library, "options.xml"), []byte(options), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(library, "Movies.mblink"), []byte("/srv/media/Movies\n"), 0o644); err != nil {
+	// The app writes the path and no newline; a file this package wrote back with
+	// one would be a path with a newline in it.
+	if err := os.WriteFile(filepath.Join(library, "Movies.mblink"), []byte("/srv/media/Movies"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	in := rewrite.Input{App: "jellyfin", Dir: dir, Plan: planFor(t)}
@@ -318,8 +320,8 @@ func TestRewritesTheOptionsALibraryServes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(string(link)) != "/data/media/Movies" {
-		t.Errorf("Movies.mblink names %q, want /data/media/Movies", strings.TrimSpace(string(link)))
+	if string(link) != "/data/media/Movies" {
+		t.Errorf("Movies.mblink names %q, want exactly /data/media/Movies", string(link))
 	}
 	// The second pass has nothing left to do.
 	rep2, err := rewriter{}.Check(ctx, in)

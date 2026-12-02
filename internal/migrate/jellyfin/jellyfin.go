@@ -283,7 +283,9 @@ func (a *analysis) libraries(in rewrite.Input) error {
 		if moved == stored {
 			continue
 		}
-		a.libraryEdits = append(a.libraryEdits, fileEdit{file: link, stored: string(raw), rewrote: moved + "\n"})
+		// The app's own bytes, the path replaced: the file is the path and nothing
+		// else, and a newline this package added would be read as part of it.
+		a.libraryEdits = append(a.libraryEdits, fileEdit{file: link, stored: string(raw), rewrote: strings.Replace(string(raw), stored, moved, 1)})
 		a.fileChanges = append(a.fileChanges, fileChange{file: link, where: "path", count: 1})
 	}
 	return nil
