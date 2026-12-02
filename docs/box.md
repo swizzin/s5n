@@ -308,8 +308,10 @@ password, completes the wizard, stops that server with `SIGTERM` and waits for i
 the database and its WAL are flushed, then exits. A pod is not Ready while an init
 container runs, so the Service has no endpoint and the Gateway has nowhere to send a
 request: there is no moment a server answers the outside with the wizard open. The
-wiring Job then keeps an automation account of its own for every later run and gives
-each Arr instance's library directory a library.
+wiring Job then keeps an automation account of its own for every later run, gives each
+Arr instance's library directory a library named for a person -- TV, Movies and Music,
+with an instance's suffix in front as a word (4K TV, Kids Movies) -- and points every
+Bazarr instance at the server with the libraries that hold its own pair.
 
 The pod's second init container owns `network.xml`'s bind address, and runs after the
 wizard on *every* start. The wizard leaves `LocalNetworkAddresses=127.0.0.1` behind --

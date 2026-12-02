@@ -254,6 +254,8 @@ then the count is not printed.
                  claim it at https://plex.tv/claim
 ! seerr/plex     pending
                  Seerr has no admin account yet: sign in once at seerr.example.com
+! sabnzbd/servers pending
+                 add your news server at https://box.example.com/sabnzbd/config/server/
 ```
 
 A box built from a rehearsal snapshot has no internet, so its pending rows are the
