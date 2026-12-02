@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,9 +65,14 @@ func TestReporterReceiptPutsPendingAfterTheCard(t *testing.T) {
 // from the start, with how long it has taken, and ends as its row.
 func TestANamedStepSaysItIsRunningWhileItRuns(t *testing.T) {
 	var buf bytes.Buffer
+	var mu sync.Mutex
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	clock := now
-	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Yes: true, Now: func() time.Time { return clock }})
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Yes: true, Now: clock})
 	h := r.Start(say.Op{Name: "k0s v1.37.2"})
 	live := stripANSI(buf.String())
 	if !strings.Contains(live, "k0s v1.37.2") {
@@ -75,7 +81,9 @@ func TestANamedStepSaysItIsRunningWhileItRuns(t *testing.T) {
 	if !strings.Contains(live, "0s") {
 		t.Fatalf("the live line does not say how long it has taken:\n%q", live)
 	}
-	clock = now.Add(41 * time.Second)
+	mu.Lock()
+	now = now.Add(41 * time.Second)
+	mu.Unlock()
 	h.Done("installed")
 	r.Close()
 	done := stripANSI(buf.String())

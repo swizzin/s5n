@@ -75,14 +75,6 @@ func (u *UI) pathRow(row setup.PathRow, warns []string, kindWidth, pathWidth int
 	}
 }
 
-// block prints a paragraph at one indent, wrapped to the terminal: the
-// continuation lines keep the indent, which is the point of wrapping here.
-func (u *UI) block(indent, text string, style lipgloss.Style) {
-	for _, line := range wrapText(text, u.width-lipgloss.Width(indent)) {
-		fmt.Fprintf(u.out, "%s%s\n", indent, u.chrome.paint(line, style.Render(line)))
-	}
-}
-
 // deviceName is what the disk is called: the device node when the mount table has
 // one, else the numbers a container or network mount offers.
 func deviceName(r setup.PathReport) string {
