@@ -4479,7 +4479,7 @@ jellyfin_box() {
   if port_forward bazarr-0 6767; then
     bazarr_key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' | base64 -d || true)
     curl -sS --max-time 30 -H "X-API-KEY: ${bazarr_key}" \
-      "http://127.0.0.1:${PF_PORT}/api/system/settings" -o "$WORK/bazarr-settings.json" 2>/dev/null || true
+      "http://127.0.0.1:${PF_PORT}/bazarr/api/system/settings" -o "$WORK/bazarr-settings.json" 2>/dev/null || true
     port_forward_stop
   else
     fail=1
