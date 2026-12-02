@@ -2,8 +2,8 @@ apiVersion: v2
 name: s5n
 description: swizzin on Kubernetes — a wired, hardlink-safe seedbox stack in one release
 type: application
-version: 0.6.8
-appVersion: "0.6.8"
+version: 0.7.0
+appVersion: "0.7.0"
 # Distribution-agnostic: vanilla, k0s, k3s, managed. A floor, never a ceiling: 1.30 is
 # where ValidatingAdmissionPolicy is GA, and the platform layer binds one to every user
 # namespace to enforce the grant.
@@ -18,14 +18,11 @@ keywords: [seedbox, swizzin, sonarr, radarr, prowlarr, qbittorrent]
 # is the oldest release this one upgrades from, and `box update` steps through the ones
 # between.
 #
-# 0.6.0 is the floor because box renders the login itself (install/platform/authelia) and
-# this chart counts on that one: a session cookie only, so a token an app's page sends no
-# longer locks a signed-in person out, with Tautulli behind it and its own login off. A
-# 0.5.0 box would render the older login in front of this chart, and no 0.5.0 install is
-# upgraded in place.
-#
-# 0.6.8 raises neither: its change is its image list (Plex 1.43.6, new qBittorrent
-# digests), which an older box reads as data and hands the chart the same values.
+# 0.7.0 raises min-box: every box reads catalog.yaml strictly, and this one has fields and
+# rules a 0.6 box refuses (an app's `requires`; Seerr served at a host of its own while it
+# takes instances), so a 0.6 box must replace itself before it can read this release.
+# upgrade-from stays 0.6.0: hack/e2e-box.sh's upgrade scenario installs the published 0.6.0
+# box and chart and updates them to this one.
 annotations:
-  box.s5n/min-box: "0.6.0"
+  box.s5n/min-box: "0.7.0"
   box.s5n/upgrade-from: "0.6.0"
