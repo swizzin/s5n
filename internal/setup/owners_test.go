@@ -180,8 +180,8 @@ func TestASymlinkedDataPathIsNoData(t *testing.T) {
 	if got, want := grantID(t, h, "global.puid"), 1000; got != want {
 		t.Fatalf("puid = %d, want the invoking user's %d: the link's target is not read", got, want)
 	}
-	if !strings.Contains(h.out.String(), "symlink") {
-		t.Fatalf("the link was not named:\n%s", h.out)
+	if want := "! /srv/s5n/data is a symlink: box does not follow it, so the files here keep the ids you gave"; !strings.Contains(h.out.String(), want) {
+		t.Fatalf("the link was not named as %q:\n%s", want, h.out)
 	}
 }
 

@@ -1590,3 +1590,16 @@ func TestALooseStepSaysItsPlanLine(t *testing.T) {
 		t.Fatalf("op = %+v, want the plan's line", op)
 	}
 }
+
+// A Gateway still without an address once MetalLB is installed says what box waited
+// for and that it has nothing left to install: the refusal is the fact and its
+// consequence, not a paragraph.
+func TestAReachableCheckWithNoAddressSaysNothingIsLeft(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Reason: gatewayAddressNotAssigned}}
+	_, err := f.d.reachable(context.Background())
+	want := "Gateway " + GatewayNamespace + "/" + GatewayName + " still has no address after another 1m0s (" + gatewayAddressNotAssigned + "): its Service got no LoadBalancer address and box has nothing left to install"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}

@@ -242,7 +242,7 @@ func TestK0sInstallRefusesBeforeFetch(t *testing.T) {
 				p.SHA256 = ""
 				return p
 			},
-			want: `no checksum for k0s ` + testK0sVersion + ` on "riscv64"`,
+			want: `no checksum for k0s ` + testK0sVersion + ` on "riscv64": the chart pins one per architecture, and box installs nothing it cannot verify`,
 		},
 		{
 			name: "plan names no release",
@@ -251,7 +251,7 @@ func TestK0sInstallRefusesBeforeFetch(t *testing.T) {
 				p.Version = ""
 				return p
 			},
-			want: "names no k0s release",
+			want: "the install plan names no k0s release: the chart's platform.yaml pins one",
 		},
 		{
 			// The CNI's MTU comes from that address, so a plan pinning none is refused.

@@ -364,7 +364,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if len(apps) == 0 && !opts.Adopting {
 		// Said once, not asked again: an empty box is a state; a migration says
 		// nothing.
-		d.report().Muted("nothing runs yet: this box has no apps. add one with `box install <app>`, or run `box migrate` for an install that already exists")
+		d.report().Muted("nothing runs yet: this box has no apps. `box configure` adds one, `box migrate` brings an existing install")
 	}
 	// The app list decides whether there is a fifth step: correct the counter.
 	d.steps = 4
@@ -539,7 +539,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				// Only an app that is on now waits for it; a warning about an
 				// app nobody switched on is noise.
 				if len(d.Catalog.OIDCApps(apps)) > 0 {
-					d.report().Warn("the Gateway's proxy Service is not there yet, so the OIDC apps have no address for box's own name: run `box configure` again once `box bootstrap` has installed the Gateway")
+					d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run `box configure` again once `box bootstrap` has installed the Gateway")
 				}
 			} else {
 				grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
@@ -560,7 +560,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				return res, err
 			}
 			if len(cidrs) == 0 {
-				d.report().Warn("this cluster's Nodes name no pod network yet, so Jellyfin would treat every request through the Gateway as local: run `box configure` again once a Node has its pod CIDR")
+				d.report().Warn("Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run `box configure` again once one has its pod CIDR")
 			} else {
 				list := make([]any, len(cidrs))
 				for i, c := range cidrs {
@@ -935,7 +935,7 @@ func (d *Decision) dataOwner(path string) (int, int, bool, error) {
 		return 0, 0, false, fmt.Errorf("read %s: %w", path, err)
 	}
 	if info.Symlink {
-		d.report().Warn(fmt.Sprintf("%s is a symlink: its owner is not the owner of what it points at, so the files here keep the ids you gave", path))
+		d.report().Warn(fmt.Sprintf("%s is a symlink: box does not follow it, so the files here keep the ids you gave", path))
 		return 0, 0, false, nil
 	}
 	if !info.IsDir {
@@ -1305,7 +1305,7 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool
 			continue
 		}
 		if unattended {
-			return fmt.Errorf("%s %s does not exist, and --yes does not create it: create the directory (or mount its disk) and run configure again", paths[i].flag, paths[i].path)
+			return fmt.Errorf("%s %s does not exist: create it (or mount its disk), then run configure again", paths[i].flag, paths[i].path)
 		}
 		ok, err := d.Prompt.Confirm(Confirm{
 			Prompt: "create " + paths[i].path + " on that filesystem?",

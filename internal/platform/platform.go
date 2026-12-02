@@ -752,7 +752,7 @@ func (d *Decision) reachable(ctx context.Context) (string, error) {
 	}
 	switch {
 	case answer.Address == "" && deferredReason(answer.Reason):
-		return "", fmt.Errorf("Gateway %s/%s still has no address after another %s (%s): its Service has no LoadBalancer address, and box has nothing left to install for it",
+		return "", fmt.Errorf("Gateway %s/%s still has no address after another %s (%s): its Service got no LoadBalancer address and box has nothing left to install",
 			GatewayNamespace, GatewayName, timeout, reasonOr(answer.Reason))
 	case answer.Address == "" || !answer.Programmed():
 		return "", gatewayFailure(answer, timeout)

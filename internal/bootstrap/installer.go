@@ -87,10 +87,10 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 		arch = runtime.GOARCH
 	}
 	if plan.Version == "" {
-		return fmt.Errorf("the install plan names no k0s release: box installs the k0s its chart release pins in charts/s5n/platform.yaml")
+		return fmt.Errorf("the install plan names no k0s release: the chart's platform.yaml pins one")
 	}
 	if plan.SHA256 == "" {
-		return fmt.Errorf("no checksum for k0s %s on %q: the chart pins one per architecture and this plan carries none for this one, so box cannot verify what it would download", plan.Version, arch)
+		return fmt.Errorf("no checksum for k0s %s on %q: the chart pins one per architecture, and box installs nothing it cannot verify", plan.Version, arch)
 	}
 	rel := k0sRelease{Version: plan.Version, Arch: arch, SHA256: plan.SHA256}
 	if why := installRefusal(plan, k.root(), k.evidence()); why != "" {

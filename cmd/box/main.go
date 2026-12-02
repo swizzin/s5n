@@ -615,7 +615,7 @@ func derivedValues(schema []byte, peers []any, authBypass func() ([]string, erro
 		return nil, fmt.Errorf("apps.qbittorrent.authBypass: %w", err)
 	}
 	if len(list) == 0 {
-		warn("qBittorrent skips its login for every private address, this host's included: the cluster's Nodes name no pod network, so box cannot narrow it")
+		warn("qBittorrent skips its login for every private address, this host's included: the Nodes name no pod network, so box cannot narrow it")
 		return values, nil
 	}
 	out := make([]any, len(list))

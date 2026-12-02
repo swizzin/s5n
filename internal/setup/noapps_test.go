@@ -26,8 +26,9 @@ func assertNoApps(t *testing.T, grant string) {
 	}
 }
 
-// Picking nothing is an answer: apps arrive by `box install` or migrate, so the
-// picker's minimum is zero and init says once what an empty box means.
+// Picking nothing is an answer: apps arrive by a second `box configure` or by a
+// migration, so the picker's minimum is zero and init says once what an empty box
+// means.
 func TestGuidedInitAcceptsAnEmptySelection(t *testing.T) {
 	h := newHarness(t)
 	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
@@ -44,8 +45,10 @@ func TestGuidedInitAcceptsAnEmptySelection(t *testing.T) {
 	if got := strings.Count(h.out.String(), emptyBox); got != 1 {
 		t.Fatalf("the empty box was explained %d times, want once:\n%s", got, h.out)
 	}
-	if !strings.Contains(h.out.String(), "box install") {
-		t.Fatalf("the line does not say how apps get there:\n%s", h.out)
+	for _, want := range []string{"box configure", "box migrate"} {
+		if !strings.Contains(h.out.String(), want) {
+			t.Fatalf("the line does not say that %q gets apps there:\n%s", want, h.out)
+		}
 	}
 }
 

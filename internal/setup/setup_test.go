@@ -1342,3 +1342,32 @@ func TestTheHandOverCarriesEachHostsIssuer(t *testing.T) {
 		}
 	}
 }
+
+// A missing path with nobody to ask is one refusal: the flag, the fact and what to
+// do about it, in that order.
+func TestAnUnattendedMissingPathIsOneRefusal(t *testing.T) {
+	h := newHarness(t)
+	delete(h.host.dirs, "/srv/s5n/data")
+	_, err := h.run(h.unattended())
+	want := "--data-path /srv/s5n/data does not exist: create it (or mount its disk), then run configure again"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+// A Gateway with no proxy Service yet costs the OIDC apps their address: the warning
+// is the cause and the one command that fixes it.
+func TestAGatewayWithNoProxyAddressSaysWhatToRun(t *testing.T) {
+	h := newHarness(t)
+	h.decision.GatewayIP = func(context.Context) (string, error) { return "", nil }
+	h.decision.Schema = chartAt(t, h.chartDir).Schema
+	opts := h.unattended()
+	opts.SetTransient = map[string]string{"apps.beta.token": "tok"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	want := "! no address for box's own name yet, so the OIDC apps cannot reach the login: run `box configure` again once `box bootstrap` has installed the Gateway"
+	if !strings.Contains(h.out.String(), want) {
+		t.Fatalf("the screen does not carry the warning %q:\n%s", want, h.out)
+	}
+}
