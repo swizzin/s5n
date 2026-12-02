@@ -629,7 +629,7 @@ func TestThePickerRefusesARequirementLeftOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init: %v\n%s", err, h.out)
 	}
-	want := "! gamma needs alpha, and the box does not run it; switch alpha on, or switch gamma off"
+	want := "! gamma needs alpha: switch alpha on, or switch gamma off"
 	if !strings.Contains(h.out.String(), want) {
 		t.Fatalf("the picker did not say why:\n%s", h.out)
 	}

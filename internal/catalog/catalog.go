@@ -235,15 +235,9 @@ func (c *Catalog) Unmet(enabled []string) []string {
 func unmetLine(app string, group []string) string {
 	needs := strings.Join(group, " or ")
 	if len(group) == 1 {
-		return fmt.Sprintf("%s needs %s, and the box does not run it; switch %s on, or switch %s off",
-			app, needs, needs, app)
+		return fmt.Sprintf("%s needs %s: switch %s on, or switch %s off", app, needs, needs, app)
 	}
-	none := "none of them"
-	if len(group) == 2 {
-		none = "neither"
-	}
-	return fmt.Sprintf("%s needs one of %s, and the box runs %s; switch one on, or switch %s off",
-		app, needs, none, app)
+	return fmt.Sprintf("%s needs %s: switch one on, or switch %s off", app, needs, app)
 }
 
 // App returns one entry.

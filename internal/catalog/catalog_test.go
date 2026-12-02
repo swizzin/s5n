@@ -745,7 +745,7 @@ func TestRequiresIsReadAndChecked(t *testing.T) {
 
 	// One line per unmet app, saying what it needs and the two ways to settle it.
 	if got := cat.Unmet([]string{"alpha"}); len(got) != 1 ||
-		got[0] != "alpha needs beta, and the box does not run it; switch beta on, or switch alpha off" {
+		got[0] != "alpha needs beta: switch beta on, or switch alpha off" {
 		t.Fatalf("unmet = %q, want the one line naming alpha and beta", got)
 	}
 	for _, enabled := range [][]string{{"beta"}, {"alpha", "beta"}, {"beta", "gamma"}, nil} {
@@ -764,7 +764,7 @@ func TestASetOfAlternativesNeedsAnyOne(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	got := cat.Unmet([]string{"maintainerr"})
-	want := "maintainerr needs one of plex or jellyfin, and the box runs neither; switch one on, or switch maintainerr off"
+	want := "maintainerr needs plex or jellyfin: switch one on, or switch maintainerr off"
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("unmet = %q, want %q", got, want)
 	}

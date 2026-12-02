@@ -664,7 +664,7 @@ func TestAnAppWhoseRequirementIsOffRefusesBeforeTheClusterIsOpened(t *testing.T)
 	if err == nil {
 		t.Fatal("apply succeeded although sonarr needs radarr and radarr is off")
 	}
-	want := "sonarr needs radarr, and the box does not run it; switch radarr on, or switch sonarr off"
+	want := "sonarr needs radarr: switch radarr on, or switch sonarr off"
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("error does not name both apps: %v", err)
 	}

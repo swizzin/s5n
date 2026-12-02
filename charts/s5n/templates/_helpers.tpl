@@ -168,10 +168,9 @@ s5n
 {{- if not $met -}}
 {{- $names := join " or " $group -}}
 {{- if eq (len $group) 1 -}}
-{{- fail (printf "apps.%s.enabled: %s needs %s, and this release does not run it; switch %s on, or switch %s off" $inst.app $inst.app $names $names $inst.app) -}}
+{{- fail (printf "apps.%s.enabled: %s needs %s: switch %s on, or switch %s off" $inst.app $inst.app $names $names $inst.app) -}}
 {{- else -}}
-{{- $none := ternary "neither" "none of them" (eq (len $group) 2) -}}
-{{- fail (printf "apps.%s.enabled: %s needs one of %s, and this release runs %s; switch one on, or switch %s off" $inst.app $inst.app $names $none $inst.app) -}}
+{{- fail (printf "apps.%s.enabled: %s needs %s: switch one on, or switch %s off" $inst.app $inst.app $names $inst.app) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -395,10 +395,10 @@ requires_refused() { # requires_refused <values file> <expected message> [helm a
   rm -f "$err"
 }
 requires_refused charts/s5n/ci/default-values.yaml \
-  'apps.tautulli.enabled: tautulli needs plex, and this release does not run it; switch plex on, or switch tautulli off' \
+  'apps.tautulli.enabled: tautulli needs plex: switch plex on, or switch tautulli off' \
   --set apps.plex.enabled=false --set apps.seerr.enabled=false || exit 1
 requires_refused charts/s5n/ci/default-values.yaml \
-  'apps.maintainerr.enabled: maintainerr needs one of plex or jellyfin, and this release runs neither; switch one on, or switch maintainerr off' \
+  'apps.maintainerr.enabled: maintainerr needs plex or jellyfin: switch one on, or switch maintainerr off' \
   --set apps.plex.enabled=false --set apps.tautulli.enabled=false --set apps.seerr.enabled=false \
   --set apps.maintainerr.enabled=true || exit 1
 helm template t charts/s5n -n seedbox -f charts/s5n/ci/jellyfin-values.yaml \
