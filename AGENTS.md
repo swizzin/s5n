@@ -211,6 +211,10 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   times are given deepest first. A copied tree's links follow `internal/linktree`. A path-based
   `os.MkdirAll`, `Chown`, `Lchown`, `Rename` or `RemoveAll` on such a tree is the bug, even
   after an `Lstat`.
+- **A path-based write fails the lint.** `forbidigo` refuses `os`'s path-taking mutations
+  everywhere but `internal/{safefs,atomicfile,linktree}`, tests and `hack/`; a write that really
+  is a path carries `//nolint:forbidigo // <whose tree it is>`. The match is by package, so an
+  import alias does not hide one.
 - **What box runs is verified.** A box release is signed over `s5n box release box-v<version>`
   and the bytes of `sha256sums.txt`; a chart over its manifest digest (`chart.sig`). The
   signer refuses a key whose public half is not the committed `signing.pub`.
