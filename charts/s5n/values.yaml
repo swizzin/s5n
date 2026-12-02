@@ -316,12 +316,12 @@ apps:
     port: 8686
     envPrefix: LIDARR
     instances:
-      # Music lives in /data/media/music and downloads into qBittorrent's `lidarr` category,
-      # which is the one Lidarr's own client defaults to (QBittorrentSettings.cs at
-      # v3.1.2.4902: MusicCategory = "lidarr").
+      # Music lives in /data/media/music and downloads into qBittorrent's `music`
+      # category, named for what is in it like every other directory here. Lidarr's own
+      # client defaults to a category named after the app (`lidarr`);
+      # `downloadCategory` exists for a migrated box, whose torrents are already there.
       - suffix: ""
         category: music
-        downloadCategory: lidarr
         enabled: true
     resources: {}
     env: {}

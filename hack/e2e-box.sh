@@ -1944,7 +1944,7 @@ fresh() {
   # The peer port, and the three places that must agree: grant, Service, app preference.
   assert_torrent_port "first install"
   # The data path was empty before this run: the Job makes both trees before the Arr steps need them.
-  for d in downloads/tv media/tv downloads/movies media/movies downloads/lidarr media/music; do
+  for d in downloads/tv media/tv downloads/movies media/movies downloads/music media/music; do
     got=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='data/dirs/$d'][0]" 2>/dev/null || echo missing)
     echo "  data/dirs/${d}: ${got}"
     [ "$got" = created ] || { echo "the wiring Job did not create data/dirs/${d}"; fail=1; }
@@ -1963,10 +1963,10 @@ fresh() {
               autobrr/downloader/qbittorrent autobrr/downloader/sonarr autobrr/downloader/radarr \
               autobrr/downloader/lidarr pbh/ready pbh/downloader \
               lidarr/downloadclient lidarr/rootfolder lidarr/hardlinks \
-              prowlarr/application/lidarr qbittorrent/category/lidarr \
+              prowlarr/application/lidarr qbittorrent/category/music \
               bazarr/ready bazarr/sonarr bazarr/radarr \
               sabnzbd/ready sabnzbd/data-contract \
-              sabnzbd/category/tv sabnzbd/category/movies sabnzbd/category/lidarr \
+              sabnzbd/category/tv sabnzbd/category/movies sabnzbd/category/music \
               sonarr/sabnzbd radarr/sabnzbd lidarr/sabnzbd; do
     res=$(status_field "[s['result'] for s in d['steps'] if s['name']=='$step'][0]" 2>/dev/null || echo missing)
     detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='$step'][0]" 2>/dev/null || echo missing)
@@ -2514,7 +2514,7 @@ if not version.get("version"):
     problems.append(f"mode=version answered {version!r}")
 if complete.rstrip("/") != "/data/downloads":
     problems.append(f"complete_dir = {complete!r}, want the data claim")
-for name, direction in {"tv": "tv", "movies": "movies", "lidarr": "lidarr"}.items():
+for name, direction in {"tv": "tv", "movies": "movies", "music": "music"}.items():
     if cats.get(name) != direction:
         problems.append(f"{name}: dir {cats.get(name)!r}, want {direction!r}")
 if problems:

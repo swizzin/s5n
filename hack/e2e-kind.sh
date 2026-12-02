@@ -1716,7 +1716,7 @@ docker exec "$NODE" rmdir "$MP" 2>/dev/null || true
 for d in /srv/s5n/data/downloads/tv /srv/s5n/data/media/tv \
          /srv/s5n/data/downloads/4K /srv/s5n/data/media/4K \
          /srv/s5n/data/downloads/4K/Movies /srv/s5n/data/media/4K/Movies \
-         /srv/s5n/data/downloads/lidarr /srv/s5n/data/media/music; do
+         /srv/s5n/data/downloads/music /srv/s5n/data/media/music; do
   got=$(docker exec "${CLUSTER}-control-plane" stat -c '%u:%g %a' "$d" 2>/dev/null || echo missing)
   echo "  ${d}: ${got}"
   case "$got" in 1000:1000\ *) ;; *) echo "want 1000:1000, got ${got}"; fail=1 ;; esac
@@ -1980,7 +1980,7 @@ echo "wiring status = ${first_status}"
 for expected in \
   data/dirs/downloads/tv data/dirs/media/tv \
   data/dirs/downloads/movies data/dirs/media/movies \
-  data/dirs/downloads/lidarr data/dirs/media/music \
+  data/dirs/downloads/music data/dirs/media/music \
   data/dirs/downloads/4K/Movies data/dirs/media/4K/Movies \
   sonarr/downloadclient sonarr/rootfolder sonarr/hardlinks \
   radarr/downloadclient radarr/rootfolder radarr/hardlinks \
@@ -1991,10 +1991,10 @@ for expected in \
   bazarr/ready bazarr/sonarr bazarr/radarr \
   bazarr-4k/ready bazarr-4k/sonarr bazarr-4k/radarr \
   sabnzbd/ready sabnzbd/data-contract \
-  sabnzbd/category/tv sabnzbd/category/movies sabnzbd/category/4K/Movies sabnzbd/category/lidarr \
+  sabnzbd/category/tv sabnzbd/category/movies sabnzbd/category/4K/Movies sabnzbd/category/music \
   sonarr/sabnzbd radarr/sabnzbd radarr-4k/sabnzbd lidarr/sabnzbd \
   qbittorrent/data-contract qbittorrent/category/tv qbittorrent/category/movies \
-  qbittorrent/category/4K/Movies qbittorrent/category/lidarr \
+  qbittorrent/category/4K/Movies qbittorrent/category/music \
   data/hardlink/tv data/hardlink/movies data/hardlink/4K/Movies data/hardlink/music \
   qui/ready qui/login qui/instance \
   autobrr/ready autobrr/login autobrr/downloader/qbittorrent \
@@ -2077,7 +2077,7 @@ if complete.rstrip("/") != "/data/downloads":
     print(f"complete_dir = {complete!r}, want the data claim")
     sys.exit(1)
 cats = {c["name"]: c["dir"] for c in json.load(open(sys.argv[3], encoding="utf-8"))["config"]["categories"]}
-want = {"tv": "tv", "movies": "movies", "lidarr": "lidarr", "4k/movies": "4K/Movies"}
+want = {"tv": "tv", "movies": "movies", "music": "music", "4k/movies": "4K/Movies"}
 problems = [f"{n}: dir {cats.get(n)!r}, want {d!r}" for n, d in want.items() if cats.get(n) != d]
 if problems:
     print("; ".join(problems))
@@ -2095,7 +2095,7 @@ for app in sonarr radarr radarr-4k lidarr; do
     sonarr) category=tv ;;
     radarr) category=movies ;;
     radarr-4k) category=4k/movies ;;
-    lidarr) category=lidarr ;;
+    lidarr) category=music ;;
   esac
   key=$(arr_key "$app"); port=$(arr_port "$app"); api=api/v3
   [ "$app" = lidarr ] && api=api/v1

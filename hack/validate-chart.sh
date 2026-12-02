@@ -293,6 +293,38 @@ if [ -n "$seerr_problems" ]; then
 fi
 echo "== seerr render: Jellyfin mode on a box with no Plex, Plex mode with one, and one per server when it has both"
 
+# A fresh box downloads into the directory its library lives in, named for the kind of
+# media: Lidarr's own client defaults to a category named after the app, which puts an
+# app name where a person reads the folder. A migrated box sets downloadCategory to where
+# its torrents already are and keeps it; the chart's defaults never do.
+all_wiring=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  -s templates/wiring.yaml | python3 -c 'import json, sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+cm = [d for d in docs if d.get("kind") == "ConfigMap"][0]
+print(json.dumps(json.loads(cm["data"]["wiring.json"])["instances"]))')
+category_problems=$(python3 - "$all_wiring" <<'PY'
+import json, sys
+instances = json.loads(sys.argv[1])
+if not {"sonarr", "radarr", "lidarr"} <= {i.get("kind") for i in instances}:
+    print(f"the all-apps render names no instance for every Arr: {[i.get('kind') for i in instances]}")
+    sys.exit(0)
+problems = []
+for inst in instances:
+    category = inst.get("category", "")
+    if inst.get("downloadCategory") != category:
+        problems.append(f"{inst.get('name')} downloads into {inst.get('downloadCategory')!r}, not its library's {category!r}")
+    if inst.get("savePath") != "/data/downloads/" + category:
+        problems.append(f"{inst.get('name')} saves to {inst.get('savePath')!r}, not /data/downloads/{category}")
+if problems:
+    print("; ".join(problems))
+PY
+)
+if [ -n "$category_problems" ]; then
+  echo "a default instance is named for its app where a person reads the folder: $category_problems"
+  exit 1
+fi
+echo "== default categories: every instance downloads into its library's own directory"
+
 # The second Seerr is a workload of its own: its own StatefulSet, Service, route and name,
 # because it is set up against the other server and its bundle would otherwise share a
 # config directory with the first.
