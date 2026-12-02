@@ -45,14 +45,31 @@ type HostConfig struct {
 	Root string
 }
 
-// Open opens <Root>/dir through safefs, which refuses a link at that last name and
-// confines every name inside the tree it opened.
+// linkTarget is a test's seam on the link decision, which is safefs' rule: a test
+// process is not root, so a root's link is its own answer.
+var linkTarget = safefs.RootLink
+
+// Open opens <Root>/dir through safefs, following a link at that name only when root
+// alone could have made it: the tree is then the directory the link names, and every
+// file inside it is read through the handle on that directory.
 func (h HostConfig) Open(dir string) (ConfigReader, error) {
 	root := h.Root
 	if root == "" {
 		root = "/"
 	}
-	tree, err := safefs.OpenAt(filepath.Join(root, dir))
+	path := filepath.Join(root, dir)
+	tree, err := safefs.OpenAt(path)
+	if err == nil {
+		return &hostConfig{tree: tree, dir: dir}, nil
+	}
+	target, lerr := linkTarget(path)
+	switch {
+	case errors.Is(lerr, safefs.ErrNotLink):
+		return nil, err
+	case lerr != nil:
+		return nil, lerr
+	}
+	tree, err = safefs.OpenAt(target)
 	if err != nil {
 		return nil, err
 	}

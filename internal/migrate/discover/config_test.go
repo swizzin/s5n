@@ -187,3 +187,98 @@ func TestDiscoverDoesNotCopyADatabaseALinkLeadsTo(t *testing.T) {
 		}
 	}
 }
+
+// asRootLink answers the link decision as if root had made the link at path: the test
+// process is not root, so whose link it is is the test's own answer.
+func asRootLink(t *testing.T, path, target string) {
+	t.Helper()
+	previous := linkTarget
+	linkTarget = func(at string) (string, error) {
+		if at == path {
+			return target, nil
+		}
+		return previous(at)
+	}
+	t.Cleanup(func() { linkTarget = previous })
+}
+
+// linked tells the source's config directory for an app: the directory moves inside
+// the base and a link is left at the name the source uses.
+func (s *sourceHost) linked(t *testing.T, dir string) string {
+	t.Helper()
+	target := dir + "-library"
+	if err := os.Rename(dir, target); err != nil {
+		t.Fatalf("move %s to %s: %v", dir, target, err)
+	}
+	if err := os.Symlink(target, dir); err != nil {
+		t.Fatalf("link %s to %s: %v", dir, target, err)
+	}
+	return target
+}
+
+func TestDiscoverFollowsAConfigDirectoryLinkRootMade(t *testing.T) {
+	s := realSource(t)
+	target := s.linked(t, s.sonarr)
+	s.write(t, filepath.Join(target, "config.xml"), "<Config><Port>8987</Port></Config>\n")
+	asRootLink(t, s.sonarr, target)
+
+	p, rep, err := s.discover(t)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if got := p.Apps["sonarr"].Ports; !reflect.DeepEqual(got, []int{8987}) {
+		t.Fatalf("sonarr's ports are %v, want the port %s holds", got, filepath.Join(target, "config.xml"))
+	}
+	for _, note := range rep.Notes {
+		if strings.HasPrefix(note, "not read: ") {
+			t.Fatalf("a read through the directory the link names was reported as unreadable: %q", note)
+		}
+	}
+}
+
+func TestDiscoverRefusesAConfigDirectoryLinkItCannotTrust(t *testing.T) {
+	s := realSource(t)
+	target := s.linked(t, s.sonarr)
+	// A directory anyone can write is one the link could have been swapped in.
+	if err := os.Chmod(filepath.Join(s.base, "apps"), 0o777); err != nil {
+		t.Fatalf("chmod the apps directory: %v", err)
+	}
+
+	_, _, err := s.discover(t)
+	if err == nil {
+		t.Fatalf("discovery followed the link at %s, which is not root's alone", s.sonarr)
+	}
+	for _, want := range []string{
+		s.sonarr,
+		"is a link someone other than root could change",
+		"point the source at " + target + " instead",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+func TestDiscoverStillReportsAFileALinkLeadsToInsideAFollowedDirectory(t *testing.T) {
+	s := realSource(t)
+	target := s.linked(t, s.sonarr)
+	outside := filepath.Join(s.base, "cinema.xml")
+	s.write(t, outside, "<Config><Port>9898</Port></Config>\n")
+	if err := os.Remove(filepath.Join(target, "config.xml")); err != nil {
+		t.Fatalf("remove the config: %v", err)
+	}
+	s.link(t, outside, filepath.Join(target, "config.xml"))
+	asRootLink(t, s.sonarr, target)
+
+	p, rep, err := s.discover(t)
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if got := p.Apps["sonarr"].Ports; !reflect.DeepEqual(got, []int{8989}) {
+		t.Fatalf("sonarr's ports are %v: the port %s holds was read instead of the app's", got, outside)
+	}
+	want := "not read: " + filepath.Join(s.sonarr, "config.xml") + " leads outside " + s.sonarr
+	if !noteFinds(rep, want) {
+		t.Fatalf("the report does not say %q:\n%s", want, strings.Join(rep.Notes, "\n"))
+	}
+}

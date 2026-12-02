@@ -5,6 +5,7 @@ package safefs
 // root owns can anchor root's work.
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,5 +137,83 @@ func TestRootFileRefusesALink(t *testing.T) {
 	}
 	if err := RootFile(link); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("RootFile(%s -> /usr/bin/env) = %v, want a refusal naming the link", link, err)
+	}
+}
+
+// A link root made in a directory only root can change names a directory box may
+// open: nobody else could have aimed it, so following it is root's own choice.
+func TestRootLinkFollowsALinkRootMade(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("making a link root owns needs root")
+	}
+	base := t.TempDir()
+	target := filepath.Join(base, "library")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "config")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RootLink(link)
+	if err != nil {
+		t.Fatalf("RootLink(%s), a link root made, was refused: %v", link, err)
+	}
+	if got != target {
+		t.Errorf("RootLink(%s) = %q, want the directory it names, %q", link, got, target)
+	}
+}
+
+// A link in a directory someone other than root can change is refused: that user
+// could have aimed it anywhere, and the refusal names the directory to use instead.
+func TestRootLinkRefusesALinkOthersCanReplace(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Chmod(base, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "library")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "config")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := RootLink(link)
+	if err == nil {
+		t.Fatalf("RootLink(%s) = %q, want a refusal", link, got)
+	}
+	if !strings.Contains(err.Error(), "someone other than root could change") || !strings.Contains(err.Error(), target) {
+		t.Errorf("the refusal does not say why the link is refused and which directory to use instead: %v", err)
+	}
+}
+
+// A link another user owns is refused however root-only the directory holding it is:
+// that user chose what box would open.
+func TestRootLinkRefusesALinkAnotherUserOwns(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("giving a link to another user needs root")
+	}
+	base := t.TempDir()
+	target := filepath.Join(base, "library")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "config")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(link, 4310, 4310); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RootLink(link); err == nil || !strings.Contains(err.Error(), "someone other than root could change") {
+		t.Fatalf("RootLink(%s), owned by 4310, = %v, want a refusal", link, err)
+	}
+}
+
+// A directory is not a link to follow, and the caller has its own answer for one.
+func TestRootLinkReportsAPathThatIsNoLink(t *testing.T) {
+	if _, err := RootLink(t.TempDir()); !errors.Is(err, ErrNotLink) {
+		t.Fatalf("RootLink(a directory) = %v, want ErrNotLink", err)
 	}
 }

@@ -154,6 +154,37 @@ func RootFile(path string) error {
 	return nil
 }
 
+// ErrNotLink is a path that is not a symbolic link: RootLink reads only a link.
+var ErrNotLink = errors.New("not a symbolic link")
+
+// RootLink reports the directory the symbolic link at path names, for a link only
+// root could have made: the link is root's, and nobody but root can change the
+// directory holding it. Any other link is refused, naming the directory to point the
+// source at instead: following it opens whatever its owner pointed it at.
+func RootLink(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return "", ErrNotLink
+	}
+	named, err := os.Readlink(path)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(named) {
+		named = filepath.Join(filepath.Dir(path), named)
+	}
+	named = filepath.Clean(named)
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || rootsAlone(path) != nil {
+		return "", fmt.Errorf("%s is a link someone other than root could change: point the source at %s instead",
+			path, named)
+	}
+	return named, nil
+}
+
 // ownsAnchor is the rule for the directory root's work is anchored on: the seedbox's
 // user's, so a swapped parent can only have led box into that user's own files, or
 // root's, which OpenOwned then holds to rootsAlone.
