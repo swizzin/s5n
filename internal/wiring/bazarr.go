@@ -105,11 +105,11 @@ func (r *Runner) wireBazarrPlex(ctx context.Context, res *Result, owned *OwnedRe
 	case plexIdentity == nil:
 		pendingReason = plexNotDeployed
 	case !haveToken:
-		pendingReason = plexTokenMissing(plexIdentity, "Bazarr")
+		pendingReason = plexTokenMissing(plexIdentity, "Bazarr", r.Config.Rehearsal)
 		pendingShort = noPlexToken
 	default:
 		if err := plex.VerifyToken(ctx, token); err != nil {
-			detail, ok := plexTokenPending(plexIdentity, err)
+			detail, ok := plexTokenPending(plexIdentity, err, r.Config.Rehearsal)
 			if !ok {
 				return r.ensure(res, name, apps.Unchanged, err)
 			}
