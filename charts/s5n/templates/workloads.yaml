@@ -183,7 +183,8 @@ spec:
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
       {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") }}
-      {{- if or $root.Values.rehearsal $credentialInit }}
+      {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
+      {{- if or $root.Values.rehearsal $credentialInit $loginWait }}
       initContainers:
         {{- if $root.Values.rehearsal }}
         {{- /* A rehearsal box's app starts only once its own pod's egress is closed: a CNI programs
@@ -202,6 +203,26 @@ spec:
             - --settle=60s
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
+        {{- end }}
+        {{- if $loginWait }}
+        {{- /* FileBrowser exits on a provider that will not answer at start (its env note below),
+               and after a reboot the Gateway can take a minute: the pod waits here instead of
+               crash-looping, and the pod's own hostAliases and NetworkPolicy cover it. */}}
+        - name: wait-for-login
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - wait-login
+            - --issuer={{ printf "https://%s/auth" $root.Values.gateway.host }}
+          env:
+            - name: SSL_CERT_DIR
+              value: /etc/s5n-host-ca
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: host-ca
+              mountPath: /etc/s5n-host-ca
+              readOnly: true
         {{- end }}
         {{- if $credentialInit }}
         {{- /* qBittorrent and Tautulli generate their own WebUI/API credential on first start, and

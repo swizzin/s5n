@@ -519,6 +519,66 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | 
 fi
 echo "== filebrowser render: sealed config, the provider as its login, no secret in it, noauth without one; nothing when off"
 
+# FileBrowser exits when its provider will not answer at start, and after a reboot the Gateway
+# can take over a minute to answer. Its pod waits for the discovery document in an init
+# container instead of crash-looping -- on that app only: qui and autobrr retry on their own.
+fb_wait_render=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml >"$fb_wait_render"
+fb_wait_problems=$(python3 - "$fb_wait_render" <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+sets = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "StatefulSet"}
+
+
+def inits(name):
+    found = sets.get(name)
+    if found is None:
+        return None
+    return found["spec"]["template"]["spec"].get("initContainers") or []
+
+
+problems = []
+fb = inits("filebrowser")
+if fb is None:
+    problems.append("the catalog render has no filebrowser StatefulSet")
+else:
+    waits = [c for c in fb if c.get("name") == "wait-for-login"]
+    if len(waits) != 1:
+        problems.append(f"filebrowser's init containers are {[c.get('name') for c in fb]}, "
+                        "want exactly one wait-for-login")
+    else:
+        container = waits[0]
+        args = container.get("args") or []
+        if "--issuer=https://box.example.com/auth" not in args:
+            problems.append(f"wait-for-login asks {args}, want --issuer=https://box.example.com/auth")
+        env = {e.get("name"): e.get("value") for e in container.get("env") or []}
+        if env.get("SSL_CERT_DIR") != "/etc/s5n-host-ca":
+            problems.append("wait-for-login does not read the box's own root: "
+                            f"SSL_CERT_DIR is {env.get('SSL_CERT_DIR')!r}")
+        mounted = [m.get("name") for m in container.get("volumeMounts") or []]
+        if "host-ca" not in mounted:
+            problems.append(f"wait-for-login mounts {mounted} and not the host's root")
+for app in ("qui", "autobrr"):
+    names = [c.get("name") for c in (inits(app) or [])]
+    if "wait-for-login" in names:
+        problems.append(f"{app} waits for the login, and it retries on its own (init containers {names})")
+print("; ".join(problems))
+PY
+)
+rm -f "$fb_wait_render"
+if [ -n "$fb_wait_problems" ]; then
+  echo "the filebrowser render's wait for the login is wrong: $fb_wait_problems"
+  exit 1
+fi
+# The other branch, as for the provider itself: with no Gateway address the app is not an
+# OIDC client and has no issuer to ask.
+fb_nowait=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.filebrowser.enabled=true)
+grep -q 'wait-for-login' <<<"$fb_nowait" &&
+  { echo "a filebrowser box with no provider address renders a wait for the login"; exit 1; }
+echo "== filebrowser render: one wait-for-login on its own pod, none on qui or autobrr, none without a provider"
+
 # No app route keeps Envoy's 15s request timeout: a long request (autobrr cleaning a large
 # database, an Arr's bulk import) answered 504 by the gateway is cut off in the app too.
 # Only the slash redirect, which has no backend, has none to set.
