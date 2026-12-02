@@ -284,10 +284,26 @@ func under(path, point string) bool {
 	return strings.HasPrefix(path, strings.TrimSuffix(point, "/")+"/")
 }
 
-// makeDirs is Make on init's host: the two root directories configure was told to
-// create. The settings directories beneath them are ownSettings'.
+// makeDirs makes the roots configure was told to create, through the one rule for a
+// missing root; a path that is already there is left as its owner set it up, and the
+// settings directories beneath them are ownSettings'.
 func (d *Decision) makeDirs(paths []string, uid, gid int) ([]string, error) {
-	return settingsdirs.Make(pathDirs{d.Host}, paths, uid, gid)
+	seen := map[string]bool{}
+	var created []string
+	for _, p := range paths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		made, err := d.Host.MakeRoot(p, uid, gid)
+		if err != nil {
+			return created, err
+		}
+		if made {
+			created = append(created, p)
+		}
+	}
+	return created, nil
 }
 
 // ownSettings plans the settings directories under root with Read and does the plan
@@ -312,10 +328,6 @@ func (p pathDirs) Lstat(path string) (settingsdirs.Stat, error) {
 	info, err := p.h.Lstat(path)
 	return settingsdirs.Stat{IsDir: info.IsDir, Symlink: info.Symlink, UID: info.UID, GID: info.GID}, err
 }
-
-func (p pathDirs) MkdirAll(path string, mode fs.FileMode) error { return p.h.MkdirAll(path, mode) }
-
-func (p pathDirs) Lchown(path string, uid, gid int) error { return p.h.Lchown(path, uid, gid) }
 
 // Own is the settings directories' write half on init's host.
 func (p pathDirs) Own(root string, plan settingsdirs.Plan, uid, gid int) ([]string, []string, error) {

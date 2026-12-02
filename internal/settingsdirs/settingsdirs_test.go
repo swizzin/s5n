@@ -216,6 +216,135 @@ func TestOwnWithNothingToDoTouchesNothing(t *testing.T) {
 	}
 }
 
+// A root is made from the nearest directory that is there, opened once: a link named on
+// the way is refused, and nothing appears where it points.
+func TestMakeRootRefusesALinkOnTheWay(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(link, "data")
+
+	made, err := MakeRoot(root, os.Geteuid(), os.Getegid())
+	if err == nil {
+		t.Fatalf("%s, under the link %s, was made", root, link)
+	}
+	if made {
+		t.Fatalf("%s was reported made beside the refusal", root)
+	}
+	if !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("the refusal does not name the link: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(target, "data")); err == nil {
+		t.Fatalf("%s, where the link points, was written", filepath.Join(target, "data"))
+	}
+}
+
+// Every level a missing root needs is made, and the root itself is the one the
+// box's owner gets; the levels above it stay the account that ran the command.
+func TestMakeRootMakesAChainForTheBoxOwner(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "one", "two", "three")
+
+	made, err := MakeRoot(root, os.Geteuid(), os.Getegid())
+	if err != nil {
+		t.Fatalf("MakeRoot: %v", err)
+	}
+	if !made {
+		t.Fatalf("%s was not reported as made", root)
+	}
+	for _, dir := range []string{filepath.Join(base, "one"), filepath.Join(base, "one", "two"), root} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("%s was not made as a directory: %v", dir, err)
+		}
+	}
+	assertOwner(t, root, os.Geteuid(), os.Getegid())
+	assertOwner(t, filepath.Join(base, "one"), os.Geteuid(), os.Getegid())
+	if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o775 {
+		t.Fatalf("%s is %04o, want 0775: %v", root, info.Mode().Perm(), err)
+	}
+}
+
+// A root that is already there is left exactly as it is: its mode, its owner and
+// everything under it belong to whoever set the box up.
+func TestMakeRootLeavesADirectoryThatIsAlreadyThere(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "data")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	made, err := MakeRoot(root, os.Geteuid(), os.Getegid())
+	if err != nil {
+		t.Fatalf("MakeRoot: %v", err)
+	}
+	if made {
+		t.Fatalf("%s was reported made, and it was there", root)
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o750 {
+		t.Fatalf("%s is %04o after MakeRoot, want the 0750 it had", root, info.Mode().Perm())
+	}
+}
+
+// A file or a link at the root is refused by name: box makes a directory, and it
+// does not follow a link to do it.
+func TestMakeRootRefusesAFileOrALinkAtTheRoot(t *testing.T) {
+	base := t.TempDir()
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MakeRoot(file, os.Geteuid(), os.Getegid()); err == nil || !strings.Contains(err.Error(), file) {
+		t.Fatalf("a file at a root was not refused by name: %v", err)
+	}
+
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(base, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := MakeRoot(link, os.Geteuid(), os.Getegid())
+	if err == nil || !strings.Contains(err.Error(), link) || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("a link at a root was not refused by name: %v", err)
+	}
+}
+
+// A root cannot be made inside a directory another user owns: that user decides what
+// the name means, and box does not trust a directory it is not allowed to work in.
+func TestMakeRootRefusesAnAncestorOwnedByAnotherUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: the fixture gives a directory to a uid this test does not have")
+	}
+	base := t.TempDir()
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(other, 12345, 12345); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(other, "data")
+
+	_, err := MakeRoot(root, 1000, 1000)
+	if err == nil || !strings.Contains(err.Error(), other) {
+		t.Fatalf("a root inside %s, owned by another user, was not refused by name: %v", other, err)
+	}
+	if _, statErr := os.Lstat(root); statErr == nil {
+		t.Fatalf("%s was made inside %s", root, other)
+	}
+}
+
 // configRoot is a config root as configure leaves one: a directory owned by the
 // user the box belongs to.
 func configRoot(t *testing.T) string {

@@ -128,11 +128,10 @@ type PathHost interface {
 	// ReadDir lists at most max entries, plus whether there are more: the cap keeps
 	// the "what is already there" summary cheap on a tree with a million files.
 	ReadDir(path string, max int) ([]DirEntry, bool, error)
-	// MkdirAll creates a directory and its parents.
-	MkdirAll(path string, perm fs.FileMode) error
-	// Lchown sets a path's owner without following a symlink: a link is owned
-	// itself, so root's chown never lands on what a link points to.
-	Lchown(path string, uid, gid int) error
+	// MakeRoot makes a root that is not there yet, and reports whether it made one:
+	// the nearest directory that exists is opened once and every level below it is
+	// made inside that handle, and the root itself is given to uid:gid.
+	MakeRoot(path string, uid, gid int) (bool, error)
 	// Own does a settings-directory plan under root: a missing directory created, one
 	// with another owner given to uid:gid, every name resolved from a handle on root.
 	Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error)

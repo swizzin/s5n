@@ -86,12 +86,10 @@ func (LinuxPathHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 	return out, more, nil
 }
 
-func (LinuxPathHost) MkdirAll(path string, perm fs.FileMode) error {
-	return os.MkdirAll(path, perm) //nolint:forbidigo // configure's two roots: the Lstat after refuses a link at the name, not above it
-}
-
-func (LinuxPathHost) Lchown(path string, uid, gid int) error {
-	return os.Lchown(path, uid, gid) //nolint:forbidigo // an Lchown owns the link itself, never what it points at
+// MakeRoot is configure's write for a root it creates: settingsdirs.MakeRoot is the
+// one implementation, so configure and apply agree on how a root is made.
+func (LinuxPathHost) MakeRoot(path string, uid, gid int) (bool, error) {
+	return settingsdirs.MakeRoot(path, uid, gid)
 }
 
 // Own is the settings directories' write half on the real host.

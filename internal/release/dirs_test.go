@@ -61,23 +61,6 @@ func (h *fakeDirHost) Lstat(p string) (settingsdirs.Stat, error) {
 	return settingsdirs.Stat{}, fs.ErrNotExist
 }
 
-func (h *fakeDirHost) MkdirAll(p string, _ fs.FileMode) error {
-	if h.mkdirErr != nil {
-		return h.mkdirErr
-	}
-	h.mkdirs = append(h.mkdirs, p)
-	if h.existing == nil {
-		h.existing = map[string]bool{}
-	}
-	h.existing[p] = true
-	return nil
-}
-
-func (h *fakeDirHost) Lchown(p string, uid, gid int) error {
-	h.chowns = append(h.chowns, dirChown{path: p, uid: uid, gid: gid})
-	return nil
-}
-
 // Own is the write step as a test can read it back: what it made, what it gave, and
 // who it gave it to.
 func (h *fakeDirHost) Own(_ string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {

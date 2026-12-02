@@ -1211,7 +1211,7 @@ type answer struct {
 // elsewhere survive byte for byte.
 func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base map[string]any, grantAnswers, storedAnswers []answer) ([]string, []string, error) {
 	for _, dir := range []string{filepath.Dir(opts.GrantPath), filepath.Dir(opts.ValuesPath)} {
-		if err := d.Host.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:forbidigo // box's two files: /etc/s5n is root's 0755, or the --grant/--values directory root named
 			return nil, nil, fmt.Errorf("create %s: %w", dir, err)
 		}
 	}

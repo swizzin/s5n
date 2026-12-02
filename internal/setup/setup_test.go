@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -106,18 +107,29 @@ func (h *fakeHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 	return entries, more, nil
 }
 
-func (h *fakeHost) MkdirAll(path string, _ fs.FileMode) error {
-	h.mkdirs = append(h.mkdirs, path)
-	for p := path; p != "/" && p != "."; p = filepath.Dir(p) {
-		h.dirs[p] = true
+// MakeRoot is the fake host's rule for a root that is not there: a link or a file at
+// the path is refused by name, a directory already there is left alone, and anything
+// else is made with the box's owner.
+func (h *fakeHost) MakeRoot(path string, uid, gid int) (bool, error) {
+	if h.links[path] {
+		return false, fmt.Errorf("%s is a symlink: box makes a root as a plain directory and does not follow a link", path)
 	}
-	return nil
-}
-
-func (h *fakeHost) Lchown(path string, uid, gid int) error {
-	h.chowns = append(h.chowns, path)
+	if _, ok := h.files[path]; ok {
+		return false, fmt.Errorf("%s is not a directory: box keeps a root as a directory", path)
+	}
+	if h.dirs[path] {
+		return false, nil
+	}
+	h.mkdirs = append(h.mkdirs, path)
+	for p := filepath.Dir(path); p != "/" && p != "."; p = filepath.Dir(p) {
+		if !h.dirs[p] {
+			h.dirs[p] = true
+		}
+	}
+	h.dirs[path] = true
 	h.owners[path] = owner{uid, gid}
-	return nil
+	h.chowns = append(h.chowns, path)
+	return true, nil
 }
 
 // Own is the settings directories' write half on the fake host: the plan is recorded
@@ -126,15 +138,13 @@ func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (creat
 	h.owns = append(h.owns, ownCall{root: root, plan: plan, uid: uid, gid: gid})
 	for _, p := range plan.Missing {
 		h.dirs[p] = true
-		if err := h.Lchown(p, uid, gid); err != nil {
-			return created, given, err
-		}
+		h.chowns = append(h.chowns, p)
+		h.owners[p] = owner{uid, gid}
 		created = append(created, p)
 	}
 	for _, p := range plan.Wrong {
-		if err := h.Lchown(p, uid, gid); err != nil {
-			return created, given, err
-		}
+		h.chowns = append(h.chowns, p)
+		h.owners[p] = owner{uid, gid}
 		given = append(given, p)
 	}
 	return created, given, nil

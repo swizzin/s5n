@@ -24,15 +24,11 @@ type Reader interface {
 	Lstat(path string) (Stat, error)
 }
 
-// Host is the host as this package needs it: three calls over paths and the write
-// step, so both of box's host seams (setup's probes and the plain os one) can be an
+// Host is the host as this package needs it: the read over a path and the write on
+// one, so both of box's host seams (setup's probes and the plain os one) can be an
 // implementation.
 type Host interface {
 	Reader
-	// MkdirAll creates a directory and its parents.
-	MkdirAll(path string, mode fs.FileMode) error
-	// Lchown sets a path's owner without following a symlink.
-	Lchown(path string, uid, gid int) error
 	// Own does a plan inside root, every name resolved from a handle on it.
 	Own(root string, plan Plan, uid, gid int) (created, given []string, err error)
 }
@@ -55,10 +51,6 @@ func (LinuxHost) Lstat(path string) (Stat, error) {
 	}
 	return statOf(info), nil
 }
-
-func (LinuxHost) MkdirAll(path string, mode fs.FileMode) error { return os.MkdirAll(path, mode) } //nolint:forbidigo // configure's two roots: the Lstat after refuses a link at the name, not above it
-
-func (LinuxHost) Lchown(path string, uid, gid int) error { return os.Lchown(path, uid, gid) } //nolint:forbidigo // an Lchown owns the link itself, never what it points at
 
 // Own is the settings directories' write half on a real host.
 func (LinuxHost) Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {
@@ -235,36 +227,89 @@ func inside(root, path string) (string, error) {
 	return name, nil
 }
 
-// Make creates every path with uid:gid and reports the ones it wrote: configure's two
-// roots, the anchors Read and Own resolve names from. Every run re-owns its paths, as
-// root, in a parent the box's owner can write: one must be a directory of its own,
-// never a link, or a link to /etc would hand /etc to that owner. MkdirAll accepts a
-// link to a directory, so the check is an Lstat after it and the chown an Lchown: a
-// link swapped in after the check is owned itself, not followed.
-func Make(h Host, paths []string, uid, gid int) ([]string, error) {
-	seen := map[string]bool{}
-	var created []string
-	for _, p := range paths {
-		if p == "" || seen[p] {
+// MakeRoot makes a missing root with uid:gid and reports whether it made one: the nearest
+// directory that is there is opened once, each level below it is made inside that handle,
+// and only the root itself is given to uid:gid. One already there keeps its owner.
+func MakeRoot(path string, uid, gid int) (made bool, err error) {
+	if !filepath.IsAbs(path) {
+		return false, fmt.Errorf("%s is not an absolute path, and box makes a root only where the box's files name it in full", path)
+	}
+	path = filepath.Clean(path)
+	anchorAt, err := nearestDir(path)
+	if err != nil {
+		return false, err
+	}
+	if anchorAt == path {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return false, fmt.Errorf("read %s: %w", path, err)
+		}
+		return false, check(path, statOf(info), uid, gid)
+	}
+	anchor, err := safefs.OpenOwned(anchorAt, uid)
+	if err != nil {
+		return false, fmt.Errorf("box creates %s inside it: %w", path, err)
+	}
+	defer anchor.Close()
+	names, err := namesUnder(anchorAt, path)
+	if err != nil {
+		return false, err
+	}
+	for i := range names {
+		tree, err := safefs.Make(anchor, strings.Join(names[:i+1], "/"), 0o775)
+		if err != nil {
+			return false, fmt.Errorf("create %s: %w", path, err)
+		}
+		if i == len(names)-1 {
+			err = tree.Chown(uid, gid)
+			if cerr := tree.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return false, fmt.Errorf("give %s to %d:%d: %w", path, uid, gid, err)
+			}
 			continue
 		}
-		seen[p] = true
-		if err := h.MkdirAll(p, 0o775); err != nil {
-			return created, fmt.Errorf("create %s: %w", p, err)
+		if err := tree.Close(); err != nil {
+			return false, fmt.Errorf("create %s: %w", path, err)
 		}
-		st, err := h.Lstat(p)
-		if err != nil {
-			return created, fmt.Errorf("check %s: %w", p, err)
-		}
-		if err := check(p, st, uid, gid); err != nil {
-			return created, err
-		}
-		if err := h.Lchown(p, uid, gid); err != nil {
-			return created, fmt.Errorf("give %s to %d:%d: %w", p, uid, gid, err)
-		}
-		created = append(created, p)
 	}
-	return created, nil
+	return true, nil
+}
+
+// nearestDir walks up to the first name that is there: the directory a missing root is
+// made under, and the filesystem it lands on.
+func nearestDir(path string) (string, error) {
+	for at := path; ; {
+		_, err := os.Lstat(at)
+		switch {
+		case err == nil:
+			return at, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return "", fmt.Errorf("read %s: %w", at, err)
+		}
+		parent := filepath.Dir(at)
+		if parent == at {
+			return "", fmt.Errorf("%s has no directory above it that exists", path)
+		}
+		at = parent
+	}
+}
+
+// namesUnder is every level a missing path needs, one name per call, each made in turn
+// from the anchor.
+func namesUnder(anchorAt, path string) ([]string, error) {
+	rel, err := filepath.Rel(anchorAt, path)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not under %s: %w", path, anchorAt, err)
+	}
+	names := strings.Split(filepath.ToSlash(rel), "/")
+	for _, name := range names {
+		if !fs.ValidPath(name) || name == "." {
+			return nil, fmt.Errorf("%s is not a name inside %s", name, anchorAt)
+		}
+	}
+	return names, nil
 }
 
 // check refuses a path that is not a plain directory, naming what to do about it.
