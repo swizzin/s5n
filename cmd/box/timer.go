@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/swizzin/s5n/internal/hostconf"
+	"github.com/swizzin/s5n/internal/safefs"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/selfupdate"
 	"github.com/swizzin/s5n/internal/update"
@@ -123,6 +125,117 @@ func boxPath() (string, error) {
 	return path, nil
 }
 
+// unitBox is the one binary this process's host units run. It is decided, and
+// where this host will run the unit installed, on first use: the guard's unit is
+// written before the timer's, and both have to name the same file.
+type unitBox struct {
+	once sync.Once
+
+	// unitDir is --unit-dir: those units are for another host, so they name this
+	// process's box and nothing is installed.
+	unitDir string
+	// root and systemd say this host will run the unit.
+	root, systemd bool
+	// install is selfupdate.InstallRunning; target and version are its inputs.
+	install          func(selfupdate.InstallOptions) (selfupdate.Installed, error)
+	installedVersion func(path string) (string, error)
+	// rootFile is safefs.RootFile: whether root alone can replace a file.
+	rootFile func(path string) error
+	// own is boxPath.
+	own             func() (string, error)
+	target, version string
+
+	path string
+	ok   bool
+	// why is why this host has no unit to run, when ok is false.
+	why string
+}
+
+// binary answers the path a host unit runs, installing first when it must, and
+// whether the path is one this host may schedule.
+func (b *unitBox) binary(out say.Reporter) (string, bool) {
+	b.once.Do(func() { b.decide(out) })
+	return b.path, b.ok
+}
+
+// decide is one install: the running box copied where root's units look, or a
+// newer box already there. A failed install falls back to this process's own
+// file only when root alone can replace it.
+func (b *unitBox) decide(out say.Reporter) {
+	own, err := b.ownPath()
+	if err != nil {
+		b.why = err.Error()
+		return
+	}
+	if b.unitDir != "" || !b.root || !b.systemd {
+		b.path, b.ok = own, true
+		return
+	}
+	target := b.target
+	if target == "" {
+		target = selfupdate.InstallPath
+	}
+	install := b.install
+	if install == nil {
+		install = selfupdate.InstallRunning
+	}
+	got, err := install(selfupdate.InstallOptions{
+		Path:             target,
+		Version:          b.version,
+		InstalledVersion: b.installedVersion,
+	})
+	if err == nil {
+		b.path, b.ok = got.Path, true
+		switch {
+		case got.Changed:
+			out.Rows([]say.Row{{Mark: say.MarkDone, Name: boxName, Facts: []string{"installed at " + got.Path}}})
+		case got.Kept != "":
+			out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{got.Kept + " is newer, so it runs from " + got.Path}}})
+		}
+		return
+	}
+	// A unit that runs a file another user can replace runs that user's code as
+	// root, so only a file root alone can change may stand in for the install.
+	rootFile := b.rootFile
+	if rootFile == nil {
+		rootFile = safefs.RootFile
+	}
+	if unsafe := rootFile(own); unsafe != nil {
+		out.Detail(err.Error())
+		out.Detail(unsafe.Error())
+		b.why = "box is not at " + target + " and the running one is not root's alone"
+		return
+	}
+	out.Detail(err.Error())
+	out.Rows([]say.Row{{Mark: say.MarkNeeds, Name: boxName, Facts: []string{"not installed at " + target + ": " + err.Error()}}})
+	b.path, b.ok = own, true
+}
+
+func (b *unitBox) ownPath() (string, error) {
+	if b.own != nil {
+		return b.own()
+	}
+	return boxPath()
+}
+
+// hostUnits is this run's one install: every unit this process writes names its
+// answer, and it is decided once however many units are written.
+var hostUnits = unitBox{
+	own:      boxPath,
+	install:  selfupdate.InstallRunning,
+	rootFile: safefs.RootFile,
+	target:   selfupdate.InstallPath,
+	version:  version,
+}
+
+// hostBoxFor points that install at this run's host: where --unit-dir is, and
+// whether this host's systemd will run the unit.
+func hostBoxFor(unitDir string) {
+	hostUnits.unitDir = unitDir
+	hostUnits.root = os.Geteuid() == 0
+	hostUnits.systemd = systemdRunning()
+}
+
 // timerHost is the facts scheduleUpdates decides from, so a test drives a root
 // run on systemd without being either.
 type timerHost struct {
@@ -132,58 +245,8 @@ type timerHost struct {
 	// files is timerUnitsFor; a test points the units at a directory so no
 	// systemctl runs.
 	files func(unitDir string, root, systemd bool) (hostconf.Units, string)
-	// own is boxPath.
-	own func() (string, error)
-	// install is selfupdate.InstallRunning.
-	install func(selfupdate.InstallOptions) (selfupdate.Installed, error)
-	// installedVersion is the install's version reader.
-	installedVersion func(path string) (string, error)
-	// target is where an install goes; empty is selfupdate.InstallPath.
-	target string
-	// version is the running box's version.
-	version string
-}
-
-// binary is the path the unit runs. Where systemd will run it, that is the
-// installed box: a unit that execs a file in a home or download directory is
-// refused by SELinux, and a root job running a file another user can replace is
-// the same mistake. A --unit-dir unit is for another host and names this
-// process's own box.
-func (h timerHost) binary(units hostconf.Units, out say.Reporter) (string, error) {
-	if du, ok := units.(hostconf.DirUnits); !ok || du.EnableWith == nil {
-		return h.ownPath()
-	}
-	target := h.target
-	if target == "" {
-		target = selfupdate.InstallPath
-	}
-	install := h.install
-	if install == nil {
-		install = selfupdate.InstallRunning
-	}
-	got, err := install(selfupdate.InstallOptions{
-		Path:             target,
-		Version:          h.version,
-		InstalledVersion: h.installedVersion,
-	})
-	if err != nil {
-		out.Rows([]say.Row{{Mark: say.MarkNeeds, Name: boxName, Facts: []string{"not installed at " + target + ": " + err.Error()}}})
-		return h.ownPath()
-	}
-	switch {
-	case got.Changed:
-		out.Rows([]say.Row{{Mark: say.MarkDone, Name: boxName, Facts: []string{"installed at " + got.Path}}})
-	case got.Kept != "":
-		out.Rows([]say.Row{{Mark: say.MarkNote, Name: boxName, Facts: []string{got.Kept + " is newer, so it runs from " + got.Path}}})
-	}
-	return got.Path, nil
-}
-
-func (h timerHost) ownPath() (string, error) {
-	if h.own != nil {
-		return h.own()
-	}
-	return boxPath()
+	// box is hostUnits; a test passes its own.
+	box *unitBox
 }
 
 func (h timerHost) unitFiles() (hostconf.Units, string) {
@@ -201,10 +264,15 @@ func (h timerHost) schedule(ctx context.Context, record, grant, values string, o
 		out.Detail(why)
 		return []say.Row{timerFollowUp(why)}
 	}
-	path, err := h.binary(units, out)
-	if err != nil {
-		out.Detail(noTimerLine + " (" + err.Error() + ")")
-		return []say.Row{timerFollowUp(noTimerLine)}
+	box := h.box
+	if box == nil {
+		hostBoxFor(h.unitDir)
+		box = &hostUnits
+	}
+	path, ok := box.binary(out)
+	if !ok {
+		out.Detail(box.why)
+		return []say.Row{timerNotScheduled(box.why)}
 	}
 	changed, err := hostconf.Install(ctx, units, path, record, grant, values)
 	if err != nil {
@@ -236,12 +304,19 @@ func scheduleUpdates(ctx context.Context, unitDir, record, grant, values string,
 		unitDir: unitDir,
 		root:    os.Geteuid() == 0,
 		systemd: systemdRunning(),
-		own:     boxPath,
-		install: selfupdate.InstallRunning,
-		target:  selfupdate.InstallPath,
-		version: version,
 	}
 	return host.schedule(ctx, record, grant, values, out)
+}
+
+// timerNotScheduled is the row for a box whose timer would run a file this host
+// cannot trust: what was not done, why, and the command cron runs by hand.
+func timerNotScheduled(why string) say.Row {
+	return say.Row{
+		Mark:    say.MarkNeeds,
+		Name:    "updates",
+		Facts:   []string{"not scheduled: " + why},
+		Command: "box update --timer",
+	}
 }
 
 // timerFollowUp is the row a host with no update timer gets: what is missing,

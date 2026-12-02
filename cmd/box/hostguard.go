@@ -212,18 +212,32 @@ func guardState(record string, yes, planOnly bool, action bootstrap.Action) plat
 // it away; a host without systemd gets the line that says what will not survive
 // a reboot.
 func installGuard(ctx context.Context, on bool, unitDir, record string, planOnly bool, out say.Reporter) {
+	installGuardFor(ctx, guardHost{unitDir: unitDir}, on, record, planOnly, out)
+}
+
+// guardHost is installGuard's host: where the unit goes, and the one install it
+// shares with the timer. A test points the files at a directory and the box at a
+// fake.
+type guardHost struct {
+	unitDir string
+	files   func(unitDir string) (hostconf.Units, string)
+	box     *unitBox
+}
+
+func (h guardHost) unitFiles() (hostconf.Units, string) {
+	if h.files != nil {
+		return h.files(h.unitDir)
+	}
+	return timerUnits(h.unitDir)
+}
+
+func installGuardFor(ctx context.Context, host guardHost, on bool, record string, planOnly bool, out say.Reporter) {
 	if planOnly {
 		return
 	}
-	units, why := timerUnits(unitDir)
+	units, why := host.unitFiles()
 	if units == nil {
 		out.Detail(why)
-		out.Warn(guardUnitLine(record))
-		return
-	}
-	path, err := boxPath()
-	if err != nil {
-		out.Detail("the host guard's boot unit is not installed: " + err.Error())
 		out.Warn(guardUnitLine(record))
 		return
 	}
@@ -234,6 +248,17 @@ func installGuard(ctx context.Context, on bool, unitDir, record string, planOnly
 			return
 		}
 		out.Muted("the host guard is off: " + hostconf.GuardFile + " is removed and box took the table away")
+		return
+	}
+	box := host.box
+	if box == nil {
+		hostBoxFor(host.unitDir)
+		box = &hostUnits
+	}
+	path, ok := box.binary(out)
+	if !ok {
+		out.Detail(box.why)
+		out.Warn("the host guard is not scheduled: " + box.why)
 		return
 	}
 	changed, err := units.InstallGuard(hostconf.GuardUnit(path, record))

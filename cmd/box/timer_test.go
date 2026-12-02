@@ -346,164 +346,95 @@ func TestTheUpdateLineReadsTheIntervalRootSet(t *testing.T) {
 	}
 }
 
-// installedTest is the host a root run on systemd is, with the units in a
-// directory and no systemctl: what bootstrap installs, without touching this
-// machine's /usr/local/bin or systemd.
-func installedTest(t *testing.T, target string, install func(selfupdate.InstallOptions) (selfupdate.Installed, error)) (timerHost, string) {
+// timerOnSystemd is a root run on systemd with the units in a directory and no
+// systemctl: what bootstrap writes without touching this machine's systemd.
+func timerOnSystemd(t *testing.T, box *unitBox) (timerHost, string) {
 	t.Helper()
 	units := t.TempDir()
+	if box != nil {
+		box.root, box.systemd = true, true
+	}
 	return timerHost{
 		root: true, systemd: true,
 		files: func(string, bool, bool) (hostconf.Units, string) {
 			return hostconf.DirUnits{Dir: units, EnableWith: func(context.Context) error { return nil }}, ""
 		},
-		own:     boxPath,
-		install: install,
-		installedVersion: func(string) (string, error) {
-			t.Fatal("a test left the installed box's version unreadable")
-			return "", nil
-		},
-		target:  target,
-		version: "0.7.0",
+		box: box,
 	}, units
 }
 
-// TestScheduleUpdatesInstallsTheRunningBox: a root run on systemd puts the
-// running binary where the unit names, and the unit runs it.
-func TestScheduleUpdatesInstallsTheRunningBox(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "usr-local-bin", "box")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	host, units := installedTest(t, target, selfupdate.InstallRunning)
+// TestScheduleUpdatesNamesTheBoxTheHostWillRun: a host unit names the box the
+// install decided on, not the path this process happened to start from.
+func TestScheduleUpdatesNamesTheBoxTheHostWillRun(t *testing.T) {
+	box := &unitBox{install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+		return selfupdate.Installed{Path: "/usr/local/bin/box"}, nil
+	}}
+	host, units := timerOnSystemd(t, box)
 	var buf bytes.Buffer
-	out := &say.Plain{W: &buf}
-	host.schedule(context.Background(), "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", out)
+	host.schedule(context.Background(), "/work/cluster.yaml", "/work/grant.yaml", "/work/values.yaml", &say.Plain{W: &buf})
 
-	running, err := os.ReadFile("/proc/self/exe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	installed, err := os.ReadFile(target)
-	if err != nil {
-		t.Fatalf("the running box was not installed: %v", err)
-	}
-	if !bytes.Equal(installed, running) {
-		t.Fatal("the installed file is not the binary that was running")
-	}
 	service, err := os.ReadFile(filepath.Join(units, hostconf.ServiceFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(service), "ExecStart="+target+" update --timer") {
-		t.Fatalf("the unit does not run the installed box %s:\n%s", target, service)
-	}
-	if want := "✓ box            installed at " + target + "\n"; !strings.Contains(buf.String(), want) {
-		t.Fatalf("bootstrap did not say it installed box %q:\n%s", want, buf.String())
+	if !strings.Contains(string(service), "ExecStart=/usr/local/bin/box update --timer") {
+		t.Fatalf("the unit does not run the installed box:\n%s", service)
 	}
 }
 
-// TestScheduleUpdatesLeavesANewerInstalledBox: an older box does not replace the
-// one already there, the unit runs the newer one, and the row says so.
-func TestScheduleUpdatesLeavesANewerInstalledBox(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "box")
-	var asked selfupdate.InstallOptions
-	host, units := installedTest(t, target, func(o selfupdate.InstallOptions) (selfupdate.Installed, error) {
-		asked = o
-		return selfupdate.Installed{Path: o.Path, Kept: "0.7.1"}, nil
-	})
-	var buf bytes.Buffer
-	host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
-
-	if asked.Path != target || asked.Version != "0.7.0" {
-		t.Fatalf("the install was asked for %+v, want %s at 0.7.0", asked, target)
-	}
-	service, err := os.ReadFile(filepath.Join(units, hostconf.ServiceFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(service), "ExecStart="+target+" update --timer") {
-		t.Fatalf("the unit does not run the box already there %s:\n%s", target, service)
-	}
-	want := "· box            0.7.1 is newer, so it runs from " + target + "\n"
-	if !strings.Contains(buf.String(), want) {
-		t.Fatalf("bootstrap did not say the newer box stayed %q:\n%s", want, buf.String())
-	}
-}
-
-// TestScheduleUpdatesSaysNothingWhenThisIsTheInstalledBox: a run from
-// /usr/local/bin/box installs nothing and has no row for it.
-func TestScheduleUpdatesSaysNothingWhenThisIsTheInstalledBox(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "box")
-	host, units := installedTest(t, target, func(o selfupdate.InstallOptions) (selfupdate.Installed, error) {
-		return selfupdate.Installed{Path: o.Path}, nil
-	})
-	var buf bytes.Buffer
-	host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
-	if strings.Contains(buf.String(), "installed at") || strings.Contains(buf.String(), "is newer") {
-		t.Fatalf("a run already on the installed box said something about installing it:\n%s", buf.String())
-	}
-	service, err := os.ReadFile(filepath.Join(units, hostconf.ServiceFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(service), "ExecStart="+target+" update --timer") {
-		t.Fatalf("the unit does not run the box that is there %s:\n%s", target, service)
-	}
-}
-
-// TestScheduleUpdatesInstallsNothingForAUnitDir: a unit file for another host
-// names this process's own box, and nothing is copied.
-func TestScheduleUpdatesInstallsNothingForAUnitDir(t *testing.T) {
-	dir := t.TempDir()
-	host := timerHost{
-		unitDir: dir, root: true, systemd: true,
-		own: boxPath,
+// TestScheduleUpdatesWritesNoUnitForABoxThisHostCannotTrust: an install that
+// failed with a start path a user owns leaves no unit, and one row says why.
+func TestScheduleUpdatesWritesNoUnitForABoxThisHostCannotTrust(t *testing.T) {
+	box := &unitBox{
+		own: func() (string, error) { return "/home/example/box", nil },
 		install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
-			t.Fatal("a --unit-dir run installed box")
-			return selfupdate.Installed{}, nil
+			return selfupdate.Installed{}, errors.New("read-only file system")
 		},
+		rootFile: func(string) error { return errors.New("/home/example is not root's") },
 	}
+	host, units := timerOnSystemd(t, box)
 	var buf bytes.Buffer
-	host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
-	own, err := boxPath()
-	if err != nil {
-		t.Fatal(err)
+	rows := host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
+	for _, name := range []string{hostconf.ServiceFile, hostconf.TimerFile} {
+		if _, err := os.Stat(filepath.Join(units, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was written for a box this host cannot trust: %v", name, err)
+		}
 	}
-	service, err := os.ReadFile(filepath.Join(dir, hostconf.ServiceFile))
-	if err != nil {
-		t.Fatal(err)
+	if len(rows) != 1 || rows[0].Command != "box update --timer" {
+		t.Fatalf("the follow-up rows = %+v, want the cron command", rows)
 	}
-	if !strings.Contains(string(service), "ExecStart="+own+" update --timer") {
-		t.Fatalf("a --unit-dir run does not name this process's box %s:\n%s", own, service)
+	var screen bytes.Buffer
+	(&say.Plain{W: &screen}).ToFinish(rows)
+	want := "! to finish\n  updates  not scheduled: box is not at /usr/local/bin/box and the running one\n" +
+		"           is not root's alone\n           $ box update --timer\n"
+	if screen.String() != want {
+		t.Fatalf("the block = %q, want %q", screen.String(), want)
 	}
 }
 
-// TestScheduleUpdatesFallsBackToItsOwnBox: an install that fails leaves box
-// where it ran from, names that in the unit, and says what did not happen.
-func TestScheduleUpdatesFallsBackToItsOwnBox(t *testing.T) {
+// TestScheduleUpdatesFallsBackToARootOwnedBox: a failed install on a host whose
+// own file only root can replace still writes the unit, naming that file.
+func TestScheduleUpdatesFallsBackToARootOwnedBox(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "box")
-	host, units := installedTest(t, target, func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
-		return selfupdate.Installed{}, errors.New("read-only file system")
-	})
+	own := filepath.Join(dir, "box")
+	box := &unitBox{
+		own: func() (string, error) { return own, nil },
+		install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+			return selfupdate.Installed{}, errors.New("read-only file system")
+		},
+		rootFile: func(string) error { return nil },
+	}
+	host, units := timerOnSystemd(t, box)
 	var buf bytes.Buffer
 	host.schedule(context.Background(), "c", "g", "v", &say.Plain{W: &buf})
-	own, err := boxPath()
-	if err != nil {
-		t.Fatal(err)
-	}
 	service, err := os.ReadFile(filepath.Join(units, hostconf.ServiceFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(service), "ExecStart="+own+" update --timer") {
-		t.Fatalf("a failed install did not fall back to %s:\n%s", own, service)
+		t.Fatalf("the unit does not run the root-owned box %s:\n%s", own, service)
 	}
-	if !strings.Contains(buf.String(), "not installed at "+target+": read-only file system") {
+	if !strings.Contains(buf.String(), "not installed at /usr/local/bin/box: read-only file system") {
 		t.Fatalf("bootstrap did not say the install failed:\n%s", buf.String())
 	}
 }

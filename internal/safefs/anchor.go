@@ -115,7 +115,7 @@ func rootsAlone(dir string) error {
 			st, ok := info.Sys().(*syscall.Stat_t)
 			writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSticky == 0
 			if !ok || st.Uid != 0 || writable {
-				return fmt.Errorf("%s is root's, and box reaches it through %s, which someone other than root can change: a link there could have named any directory of root's", dir, at)
+				return fmt.Errorf("box reaches %s through %s, which someone other than root can change: a link there could have named any directory of root's", dir, at)
 			}
 		}
 	}
@@ -131,6 +131,24 @@ func ancestors(dir string) []string {
 			return out
 		}
 	}
+}
+
+// RootFile checks that only root can replace the file at path: the file is root's
+// and writable by nobody else, and so is every directory above it. A unit that
+// runs a file another user can change runs that user's code as root.
+func RootFile(path string) error {
+	if err := rootsAlone(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is not root's alone: the unit that runs it runs as root, so root must own it and nobody else may write it", path)
+	}
+	return nil
 }
 
 // ownsAnchor is the rule for the directory root's work is anchored on: the seedbox's

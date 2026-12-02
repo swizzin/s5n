@@ -106,3 +106,24 @@ func TestOpenOwnedRefusesARootOwnedDirectoryTheUserCouldHaveChosen(t *testing.T)
 	}
 	anchor.Close()
 }
+
+// A unit may run a file only when root alone can replace it: root's file, and
+// every directory above it.
+func TestRootFileIsRootsAlone(t *testing.T) {
+	me := os.Geteuid()
+	if me == 0 {
+		t.Skip("as root every file is root's own")
+	}
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "box")
+	if err := os.WriteFile(mine, []byte("box"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RootFile(mine); err == nil {
+		t.Fatalf("%s, a file the user owns in a directory the user owns, was trusted", mine)
+	}
+	// boxPath resolves links, so the file this asks about is the one that runs.
+	if err := RootFile("/usr/bin/env"); err != nil {
+		t.Skipf("this host has no root-owned /usr/bin/env to stand in for a system file: %v", err)
+	}
+}

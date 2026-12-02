@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"github.com/swizzin/s5n/internal/hostguard/nft"
 	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/say"
+	"github.com/swizzin/s5n/internal/selfupdate"
 )
 
 func guardTestSpec(t *testing.T) hostguard.Spec {
@@ -296,5 +298,66 @@ func TestTakeGuardPlanOnlyAcceptsEverySpelling(t *testing.T) {
 	}
 	if _, _, err := takeGuardPlanOnly([]string{"--" + guardProberFlag}); err != nil {
 		t.Errorf("a bare switch was refused: %v", err)
+	}
+}
+
+// guardOnHost is the guard's unit in a directory with the one install faked: the
+// same path the timer would name, without this machine's systemd or /usr/local/bin.
+func guardOnHost(t *testing.T, box *unitBox) (guardHost, string) {
+	t.Helper()
+	dir := t.TempDir()
+	return guardHost{
+		files: func(string) (hostconf.Units, string) {
+			return hostconf.DirUnits{Dir: dir, EnableWith: func(context.Context) error { return nil }}, ""
+		},
+		box: box,
+	}, dir
+}
+
+// The guard's boot unit runs the installed box, exactly as the timer's does.
+func TestTheGuardUnitRunsTheInstalledBox(t *testing.T) {
+	box := &unitBox{
+		root: true, systemd: true, target: "/usr/local/bin/box", version: "0.7.0",
+		install: func(o selfupdate.InstallOptions) (selfupdate.Installed, error) {
+			return selfupdate.Installed{Path: o.Path, Changed: true}, nil
+		},
+	}
+	host, dir := guardOnHost(t, box)
+	var buf bytes.Buffer
+	installGuardFor(context.Background(), host, true, filepath.Join(dir, "cluster.yaml"), false, &say.Plain{W: &buf})
+
+	unit, err := os.ReadFile(filepath.Join(dir, hostconf.GuardFile))
+	if err != nil {
+		t.Fatalf("the guard's boot unit was not written: %v", err)
+	}
+	if !strings.Contains(string(unit), "ExecStart=/usr/local/bin/box host-guard load --record ") {
+		t.Fatalf("the unit does not run the installed box:\n%s", unit)
+	}
+	if !strings.Contains(buf.String(), "installed at /usr/local/bin/box") {
+		t.Fatalf("box did not say it installed the box it schedules:\n%s", buf.String())
+	}
+}
+
+// A box this host cannot trust is not what a boot unit runs: the unit is skipped
+// and one row says why.
+func TestTheGuardUnitIsNotWrittenForABoxThisHostCannotTrust(t *testing.T) {
+	box := &unitBox{
+		root: true, systemd: true, target: "/usr/local/bin/box",
+		own: func() (string, error) { return "/home/example/box", nil },
+		install: func(selfupdate.InstallOptions) (selfupdate.Installed, error) {
+			return selfupdate.Installed{}, errors.New("read-only file system")
+		},
+		rootFile: func(string) error { return errors.New("/home/example is not root's") },
+	}
+	host, dir := guardOnHost(t, box)
+	var buf bytes.Buffer
+	installGuardFor(context.Background(), host, true, filepath.Join(dir, "cluster.yaml"), false, &say.Plain{W: &buf})
+
+	if _, err := os.Stat(filepath.Join(dir, hostconf.GuardFile)); !os.IsNotExist(err) {
+		t.Fatalf("the guard's boot unit was written for a box this host cannot trust: %v", err)
+	}
+	want := "! the host guard is not scheduled: box is not at /usr/local/bin/box and the running one is not root's alone"
+	if !strings.Contains(buf.String(), want) {
+		t.Fatalf("the warning is not %q:\n%s", want, buf.String())
 	}
 }
