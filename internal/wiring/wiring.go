@@ -964,17 +964,17 @@ func Summary(res *Result) string {
 	return b.String()
 }
 
-// plexClaimWait is the last clause of a Plex-claim row on a rehearsal box: it has no
-// internet, so the claim cannot happen there and waits for the real run.
-const plexClaimWait = "a rehearsal has no internet, so this waits for the real run"
+// rehearsalWait is the last clause of a row that needs plex.tv on a rehearsal box: it
+// has no internet, so the claim or the sign-in waits for the real run.
+const rehearsalWait = "a rehearsal has no internet, so this waits for the real run"
 
-// plexClaimTail ends a Plex-claim sentence: the claim instruction it carries on a real
-// box, and the wait for the real run on a rehearsal one.
-func plexClaimTail(rehearsal bool, claim string) string {
+// rehearsalTail ends such a row's sentence: the instruction on a real box, and the wait
+// for the real run on a rehearsal one.
+func rehearsalTail(rehearsal bool, instruction string) string {
 	if rehearsal {
-		return plexClaimWait
+		return rehearsalWait
 	}
-	return claim
+	return instruction
 }
 
 // plexClaimDetail is the plex/claim row's pending sentence. The Seerr-owner consequence
@@ -982,7 +982,7 @@ func plexClaimTail(rehearsal bool, claim string) string {
 func plexClaimDetail(rehearsal, seerr bool) string {
 	switch {
 	case rehearsal:
-		return "Plex is not claimed yet: " + plexClaimWait
+		return "Plex is not claimed yet: " + rehearsalWait
 	case seerr:
 		return "Plex is not claimed yet: until it is, whoever signs in to Seerr first becomes its owner. Claim it at https://plex.tv/claim"
 	}
@@ -1001,7 +1001,7 @@ func plexTokenPending(ident *apps.Identity, err error, rehearsal bool) (string, 
 		return "", false
 	}
 	return "Plex is not claimed yet, so it refuses every server token: " +
-		plexClaimTail(rehearsal, "claim it at https://plex.tv/claim, then run box apply"), true
+		rehearsalTail(rehearsal, "claim it at https://plex.tv/claim, then run box apply"), true
 }
 
 // plexTokenMissing is the receipt's reason for a Plex-dependent row with no token,
@@ -1012,7 +1012,7 @@ func plexTokenMissing(ident *apps.Identity, app string, rehearsal bool) string {
 		return "no plex-token in the release Secret: box reads it from Plex on the next apply"
 	}
 	return "Plex is not claimed yet: " +
-		plexClaimTail(rehearsal, "claim it at https://plex.tv/claim, then apply again to connect "+app)
+		rehearsalTail(rehearsal, "claim it at https://plex.tv/claim, then apply again to connect "+app)
 }
 
 // pbhReady names the one refusal PBH's readiness can produce: it answers 403 to

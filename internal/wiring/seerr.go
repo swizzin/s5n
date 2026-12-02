@@ -51,7 +51,8 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 	// admin in its snapshot, and that box gets no row.
 	if !public.Initialized {
 		res.Steps = append(res.Steps, Step{Name: sc.Name + "/plex", Result: stepPending,
-			Detail: fmt.Sprintf("Seerr has no admin account yet: sign in once at %s with Plex to let the wiring Job take over", sc.PublicURL)})
+			Detail: "Seerr has no admin account yet: " +
+				rehearsalTail(c.Rehearsal, fmt.Sprintf("sign in once at %s with Plex to let the wiring Job take over", sc.PublicURL))})
 		r.stepLog(sc.Name+"/plex", "pending (needs one interactive Plex sign-in)")
 	}
 	return nil
