@@ -10,6 +10,8 @@ Each section marks its status:
 - **Decided:** the maintainer's call.
 - **Proposed:** a design that follows from the decisions, not yet agreed.
 - **Open:** not answered yet.
+- **Planned:** not built. The design may be decided, but box does not have the command or
+  flag yet. The table under Commands says which are built.
 
 ## Principles (decided)
 
@@ -78,7 +80,8 @@ certificates are per host name.
 **Users get a shell (decided).** They need one to run box and to reach their own media.
 
 **Root installs and removes apps; users run their own (decided).** Users can restart,
-read logs, update and back up their own apps. Root decides which apps they have.
+read logs, update and back up their own apps; restart, logs and backup are planned. Root
+decides which apps they have.
 
 ### Two files per seedbox (decided)
 
@@ -88,7 +91,7 @@ into what root grants and what the user tunes:
 
 - **Grant**, `/etc/s5n/seedboxes/<user>.yaml`, root-owned: domain, namespace,
   puid/pgid, data and config paths, the apps the user has. Root edits it with
-  `box adduser`, `box install` and `box remove`.
+  `box adduser`, `box install` and `box remove` (planned).
 - **Values**, `~<user>/.config/box/values.yaml`, user-owned: everything else the
   schema allows (app settings, tuning, image variants, schedules).
 
@@ -119,21 +122,21 @@ after the apps started is seen by them: each app's `/data` is mounted with
   plain `helm install` the operator brings the claims, from any storage they like.
 - **box creates them.** From the paths in the grant, box writes a static PersistentVolume
   (reclaim `Retain`, bound to exactly one claim) and its claim, before the release:
-  for root at `configure`, for each user at `adduser`. A host path never appears in a pod
-  spec, so Pod Security `restricted` still admits every pod.
+  for root at `configure`, for each user at `adduser` (planned). A host path never
+  appears in a pod spec, so Pod Security `restricted` still admits every pod.
 - **The namespace comes first, when it is missing.** box creates it with Pod Security
-  `restricted` -- the labels root's `adduser` sets -- and only before the first volume:
-  a claim written into a namespace that is not there fails after its cluster-scoped PV
-  has been created. An existing namespace is never relabelled: root's or an admin's
-  labels win, and one that does not enforce `restricted` is reported, not changed. A
-  user's kubeconfig is namespace-scoped and cannot create a namespace, so root creates
-  a user's at `adduser`; apply refuses and names that command instead of writing a
-  volume it cannot finish.
+  `restricted` -- the labels root's `adduser` (planned) sets -- and only before the first
+  volume: a claim written into a namespace that is not there fails after its
+  cluster-scoped PV has been created. An existing namespace is never relabelled: root's
+  or an admin's labels win, and one that does not enforce `restricted` is reported, not
+  changed. A user's kubeconfig is namespace-scoped and cannot create a namespace, so root
+  creates a user's at `adduser`; apply refuses and names that command instead of writing
+  a volume it cannot finish.
 - **Size is nominal.** A host path PV's capacity is not enforced; the disk is the
   limit. box writes a fixed size, and nothing a user edits can resize a static claim.
   box enforces no quota.
 - **The data outlives the release.** The claims aren't release objects, so
-  `helm uninstall` can't delete them; only box's `--purge` does.
+  `helm uninstall` can't delete them; only box's `--purge` (planned) does.
 - **`configure` creates the paths.** Guided configure reports back what it found: device, mount
   point, free space and owner. Unattended runs the same check at the start, with fewer
   guardrails.
@@ -168,35 +171,38 @@ the host. A user who owns a directory above their data path can swap the data di
 for a link to someone else's, and their next pod start mounts it.
 
 - **Every directory above a grant path is root-owned and writable only by root.** box
-  checks this at `configure`, `adduser` and `apply` and stops, naming the directory, when it
-  doesn't hold. The leaf itself (`data/`, `config/`) belongs to the seedbox's puid:pgid.
+  checks this at `configure`, `adduser` (planned) and `apply` and stops, naming the
+  directory, when it doesn't hold. The leaf itself (`data/`, `config/`) belongs to the
+  seedbox's puid:pgid.
   Root's own seedbox is exempt, since its user can already become root, which keeps
   existing installs with data under `/home/<user>` adoptable.
 - **The default is `/srv/s5n/<user>/{data,config}`,** with `/srv/s5n/<user>` owned by
   `root:<user>` and mode 0750, so other users can't list it. It is only the default:
-  root can give any paths at `configure` or `adduser` (a pool, a union filesystem, a dataset
-  per user, config on a separate disk) as long as the rule above holds. Hardlinks only
-  matter inside `data`, so data and config may sit on different filesystems.
+  root can give any paths at `configure` or `adduser` (planned): a pool, a union
+  filesystem, a dataset per user, config on a separate disk, as long as the rule above
+  holds. Hardlinks only matter inside `data`, so data and config may sit on different
+  filesystems.
 - **A user's puid is their OS uid.** What they see over SSH is what the apps wrote, owned
   by them.
 - **The home directory is an ordinary home:** dotfiles, `~/.ssh`, the values file and the
-  user's kubeconfig. `adduser` puts `~/data` and `~/config` symlinks in it, so a login
-  lands next to the files. box never reads through those links, and a user who breaks
-  them breaks nothing but the shortcut.
+  user's kubeconfig. `adduser` (planned) puts `~/data` and `~/config` symlinks in it, so a
+  login lands next to the files. box never reads through those links, and a user who
+  breaks them breaks nothing but the shortcut.
 - **box never follows a symlink when it walks a seedbox's files on the host** (configure's
-  report of what a path holds, status, backup), so a link a user plants can't turn a
-  root-run walk into a read of someone else's data.
+  report of what a path holds, status, backup (planned)), so a link a user plants can't
+  turn a root-run walk into a read of someone else's data.
 
 SSH is the host's business, the way mounts are: box never edits sshd's configuration.
 
-- **Password logins work.** `adduser` asks for one password, or generates one and shows
-  it once, and writes its hash to both the login (argon2id) and `/etc/shadow`. No copy is
-  kept in plain text anywhere. Root's `box chpasswd <user>` sets both again. A user's own
-  `box chpasswd` changes the web login only, since their box can't write `/etc/shadow`;
-  `passwd` changes the SSH one, as on any Linux host.
-- **Keys:** `adduser --ssh-key <file|->` (repeatable) writes `authorized_keys`.
-- **When the host's sshd refuses passwords,** `adduser` says so, names the setting
-  (`PasswordAuthentication`), and points at `--ssh-key`. It doesn't change the setting.
+- **Password logins work (planned).** `adduser` asks for one password, or generates one
+  and shows it once, and writes its hash to both the login (argon2id) and `/etc/shadow`.
+  No copy is kept in plain text anywhere. Root's `box chpasswd <user>` sets both again. A
+  user's own `box chpasswd` changes the web login only, since their box can't write
+  `/etc/shadow`; `passwd` changes the SSH one, as on any Linux host.
+- **Keys (planned):** `adduser --ssh-key <file|->` (repeatable) writes `authorized_keys`.
+- **When the host's sshd refuses passwords,** `adduser` (planned) says so, names the
+  setting (`PasswordAuthentication`), and points at `--ssh-key`. It doesn't change the
+  setting.
 - **Users join no group with power over the host** (no sudo, no docker, no k0s).
 - **box never asks a user for their current password.** Logging in proved who they are,
   and their box acts through their namespace kubeconfig (mode 0600 in their home), not
@@ -207,7 +213,7 @@ SSH is the host's business, the way mounts are: box never edits sshd's configura
 ### How a user's box gets its power (proposed)
 
 Without root, a user's box gets a kubeconfig scoped to that user's namespace. Everything
-that would let the user reach past it is created by root at `box adduser`, where the
+that would let the user reach past it is created by root at `box adduser` (planned), where the
 user can't change it:
 
 - **Storage.** Root creates the PersistentVolumes and claims (above), and the user's
@@ -223,9 +229,9 @@ user can't change it:
 user holds a kubeconfig for their namespace and can skip box (`kubectl set image`,
 `helm upgrade` with their own values, a Service on any nodePort). So root installs a
 ValidatingAdmissionPolicy at `bootstrap` and binds it to each user namespace at
-`adduser`, with that user's grant as its parameters: only blessed image repositories,
-only the granted nodePort and Service type, and no SecurityPolicies or Gateways of
-the user's own (see Logins). Pod Security `restricted` still does the
+`adduser` (planned), with that user's grant as its parameters: only blessed image
+repositories, only the granted nodePort and Service type, and no SecurityPolicies or
+Gateways of the user's own (see Logins). Pod Security `restricted` still does the
 rest. This raises the chart's `kubeVersion` floor to 1.30, where the API is GA.
 
 **Root assigns the torrent port (decided).** It's a port on the node that every seedbox
@@ -252,7 +258,8 @@ in its grant is refused and names `box configure`, which picks one.
 **One login per seedbox user, checked at the edge (decided).** A person signs in once,
 with their account name, and reaches every app that has an admin UI: qBittorrent, the
 Arrs, Prowlarr, qui, Tautulli. One auth provider checks the login at the Gateway. It is part of the
-platform layer: root's `bootstrap` installs it, and `box adduser` adds the user to it.
+platform layer: root's `bootstrap` installs it, and `box adduser` (planned) adds the user
+to it.
 Each user's domain admits only that user. Behind it the apps have no login of their own
 (the Arrs run with `External` authentication, Tautulli with its own switched off,
 PeerBanHelper with its login switched off, qBittorrent with its password skipped for
@@ -290,9 +297,9 @@ would be a second auth system with its own reset path, tests and docs, so box do
 build one. That is why Envoy Gateway is the only Gateway implementation box supports.
 
 **The password is never stored where it can be read back (decided).** The provider keeps
-a hash and nothing else does. A forgotten password is reset, not recovered. `configure` (and
-`adduser`) asks for one; an empty answer means box generates a random one and shows it
-once, at the end of the run, the way swizzin always has. Credentials
+a hash and nothing else does. A forgotten password is reset, not recovered. `configure`
+(and `adduser`, planned) asks for one; an empty answer means box generates a random one
+and shows it once, at the end of the run, the way swizzin always has. Credentials
 between apps (API keys, the qui and autobrr accounts the wiring Job signs in with) are
 generated, kept in the release Secret, and never the person's password.
 
@@ -530,11 +537,11 @@ fail at the login instead of redirecting. Each user's domain admits only that us
 
 **Sessions live in Authelia's memory (decided).** Authelia keeps sessions in memory unless
 it has Redis, and box doesn't run one. Adding a user changes Authelia's rules, which means
-a restart, so `adduser` signs every user out. A login expires after an hour idle; "remember
-me" keeps it for 30 days.
+a restart, so `adduser` (planned) signs every user out. A login expires after an hour
+idle; "remember me" keeps it for 30 days.
 
-**A password changes only through `box chpasswd` (decided).** Root can set any user's
-password, and a user can set their own from their own box, in their own scope. The
+**A password changes only through `box chpasswd` (decided, planned).** Root can set any
+user's password, and a user can set their own from their own box, in their own scope. The
 provider offers no self-service change and no reset, because Authelia allows those only
 after an emailed one-time code, and box asks for no mail server. A user who has
 forgotten their password asks root. Authelia still needs a notifier configured to start,
@@ -542,7 +549,7 @@ so box gives it the filesystem one, which sends nothing.
 
 Proposed:
 
-- A user's `box chpasswd` can't reach the users file: their box holds a kubeconfig for
+- A user's `box chpasswd` (planned) can't reach the users file: their box holds a kubeconfig for
   their own namespace and nothing else. So the user's box hashes the password locally and
   leaves a request in the user's own namespace. A root-owned writer beside Authelia picks
   it up, maps the namespace to its login name from root's record, rewrites that one row
@@ -563,36 +570,39 @@ theme change shows up at once.
 
 ## Commands
 
-Status per command: **D** decided, **P** proposed.
+Status per command: **design** is **D** decided or **P** proposed; **state** is **built** or
+**planned**.
 
-| command | who | does | |
-|---|---|---|---|
-| `box bootstrap` | root | prepares the host: finds or installs the cluster, the platform layer, directories; then runs `configure` for root | D |
-| `box configure` | root, user | sets up a seedbox: domain, paths, apps, existing data, Plex claim | D |
-| `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D |
-| `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D |
-| `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P |
-| `box install <app>` | root | adds an app to a seedbox; an Arr can take a second instance | D |
-| `box remove <app>` | root | removes an app, keeping its config; `--purge` deletes it | D |
-| `box apply` | root, user | makes the seedbox match the edited values: diff, confirm, apply | D |
-| `box update [app]` | root, user | moves to the next chart release; with an app, only that app | D |
-| `box pin <app> <ref>` | root, user | follows one app's tag, or freezes it at a digest (`5.3`, `5.3-lt2.1`, `sha256:…`, `tag@digest`), then applies | D |
-| `box unpin <app>` | root, user | lets one app follow the chart's pins again, then applies | D |
-| `box status` | root, user | the one-screen answer to "is my box okay?" | D |
-| `box doctor` | root, user | the slow probes behind status | D |
-| `box logs <app>` | root, user | the app's logs | D |
-| `box restart <app>` | root, user | restarts one app | P |
-| `box backup` / `restore` | root, user | app configs, qBittorrent state, Arr databases; nothing until configured | D |
-| `box migrate` | root | adopts an install box didn't make: `discover` reads and plans, `cutover` takes the final snapshot, `apply` installs or adopts from it | D |
-| `box uninstall` | root | removes box from the server | D |
+| command | who | does | design | state |
+|---|---|---|---|---|
+| `box bootstrap` | root | prepares the host: finds or installs the cluster, the platform layer, directories; then runs `configure` for root | D | built |
+| `box configure` | root, user | sets up a seedbox: domain, paths, apps, existing data, Plex claim | D | built |
+| `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D | planned |
+| `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D | planned |
+| `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P | planned |
+| `box install <app>` | root | adds an app to a seedbox; an Arr can take a second instance | D | planned |
+| `box remove <app>` | root | removes an app, keeping its config; `--purge` deletes it | D | planned |
+| `box apply` | root, user | makes the seedbox match the edited values: diff, confirm, apply | D | built |
+| `box update` | root, user | moves to the next chart release | D | built |
+| `box update <app>` | root, user | moves only that app to its next image | D | planned |
+| `box rollback <app>` | root, user | puts an app back on the image it ran before the last update: held, or pinned in values with `--pin` | D | built |
+| `box pin <app> <ref>` | root, user | follows one app's tag, or freezes it at a digest (`5.3`, `5.3-lt2.1`, `sha256:…`, `tag@digest`), then applies | D | built |
+| `box unpin <app>` | root, user | lets one app follow the chart's pins again, then applies | D | built |
+| `box status` | root, user | the one-screen answer to "is my box okay?" | D | built |
+| `box doctor` | root, user | the slow probes behind status | D | planned |
+| `box logs <app>` | root, user | the app's logs | D | planned |
+| `box restart <app>` | root, user | restarts one app | P | planned |
+| `box backup` / `restore` | root, user | app configs, qBittorrent state, Arr databases; nothing until configured | D | planned |
+| `box migrate` | root | adopts an install box didn't make: `discover` reads and plans, `cutover` takes the final snapshot, `apply` installs or adopts from it | D | built |
+| `box uninstall` | root | removes box from the server | D | planned |
 
-`--user <name>` lets root run any user command against that user's seedbox.
+`--user <name>` (planned) lets root run any user command against that user's seedbox.
 
 ### bootstrap and configure (decided)
 
 They are different jobs. `bootstrap` sets up the machine once. `configure` sets up one
-seedbox: once for root, once per user through `adduser`. Every step of both is safe to
-re-run. The cluster decision is in `PLAN.md`.
+seedbox: once for root, once per user through `adduser` (planned). Every step of both is
+safe to re-run. The cluster decision is in `PLAN.md`.
 
 **The cluster, when there isn't one (decided).** On a clean host, bootstrap is the
 installer. It runs only as root, only after the decision found no usable cluster, and it
@@ -857,7 +867,7 @@ What `configure` does (decided):
   no terminal, `configure` asks nothing. A missing required answer is an error that names
   the flag or key to set.
 - **Who owns the files (proposed).** Neither `bootstrap` nor `configure` creates an OS
-  account: the files belong to an account that already exists, and `adduser` is the
+  account: the files belong to an account that already exists, and `adduser` (planned) is the
   only command that makes one. puid:pgid are settled after the data path is known, in
   this order: `--puid`/`--pgid`; the grant's values on a re-run (an installed box keeps
   its owner, whatever a directory now says); the owner of the data path when it already
@@ -977,18 +987,18 @@ validated, self-signed otherwise. This is how box would do it.
   removal is a warning the next apply retries. A user's run removes nothing.
 - **Removal with more than one seedbox (open).** The names are read off the one Gateway,
   and every box's managers share one prefix, so a second seedbox's names would look
-  unserved to the first one's run. `adduser` has to scope them per seedbox before it ships.
+  unserved to the first one's run. `adduser` (planned) has to scope them per seedbox before it ships.
 - **Tested without the internet.** The e2e runs Pebble (Let's Encrypt's test ACME
   server) in the kind cluster and points a test issuer at it, so HTTP-01 through the
   Gateway is proven on every run. The self-signed path gets its own assertion: the
   served certificate verifies against `s5n-host-ca` alone, still does after a forced
   renewal, and a box with host certificates from before the root is re-issued from it.
 
-- **A failed renewal doesn't block `apply`.** It shows in `doctor`, which names the host
-  and cert-manager's reason. `apply` changes the seedbox, not the certificate, so
+- **A failed renewal doesn't block `apply`.** It shows in `doctor` (planned), which names
+  the host and cert-manager's reason. `apply` changes the seedbox, not the certificate, so
   refusing it would only get in the way of the fix.
 
-### install, remove and instances (decided)
+### install, remove and instances (decided, planned)
 
 The Arrs take multiple instances (an HD and a 4K Sonarr), Bazarr one per Arr pair and
 Seerr one per media server (`mediaServer: plex|jellyfin`, at a name of its own). The chart
@@ -1054,8 +1064,8 @@ version. What they share is a short list of interfaces, and the rule versions th
 interfaces, not the code:
 
 - the values schema and the grant key set (what box may write and merge);
-- `status.json` in the wiring ConfigMap (what `status` and `doctor` read);
-- the catalog manifest, once it exists (what `configure` and `install` ask);
+- `status.json` in the wiring ConfigMap (what `status` and `doctor` (planned) read);
+- the catalog manifest, once it exists (what `configure` and `install` (planned) ask);
 - the migration floor (which older releases a release can upgrade from).
 
 **A minimum box version (decided).** The chart declares it in `Chart.yaml`, next to
@@ -1289,7 +1299,7 @@ users, and the chart can't promise anything about an image it hasn't seen.
 
 Instead, the chart lists **blessed variants** per app, such as a qBittorrent build on
 libtorrent 1.2 or 2.x (see `PLAN.md`, open decisions). Each variant is tested by the
-e2e like the default. Proposed command: `box update qbittorrent --variant lt1.2`, which
+e2e like the default. Proposed command: `box update qbittorrent --variant lt1.2` (planned), which
 writes the choice into values.
 
 A digest pinned by hand in values is held: `update` leaves that app where it is and
@@ -1403,7 +1413,7 @@ the Zen 3 build linked mimalloc. It stays in the list as a real entry pinned to 
 same image, because a name the chart does not have fails the render, and a box whose
 values still say it would otherwise stop updating: nothing chooses it anew.
 
-### uninstall (decided)
+### uninstall (decided, planned)
 
 - **Never deleted:** media and downloads, even when asked. The user removes those
   themselves.
@@ -1517,8 +1527,9 @@ data. Everything it will change is written down before it changes anything.
   gzip archive with a manifest holding a sha256 per entry, so a truncated copy is
   refused rather than half-applied. `plan.yaml`, `source/`, `report.txt` and `config/`
   are inside it, and its mode says which of those apply may run. It holds secrets — API keys, the Plex token, qBittorrent's password
-  hash — so it is root-only, 0600. `box backup` writes the same file from box itself,
-  and `restore` is `migrate apply` of that snapshot: one format, one apply path.
+  hash — so it is root-only, 0600. `box backup` (planned) writes the same file from box
+  itself, and `restore` (planned) is `migrate apply` of that snapshot: one format, one
+  apply path.
 - **A config travels as what the app cannot rebuild (decided, hers).** Every app's config
   directory is copied whole — apply rewrites the copy and a file a rewriter never reads
   still has to come across — except the media servers whose config is mostly a library.
@@ -1683,7 +1694,7 @@ data. Everything it will change is written down before it changes anything.
 - **One snapshot per owner (proposed).** discover groups the apps by the user that owns
   their config directories, so a source with several users yields one snapshot each. The
   plan records the owner's uid:gid, and every other snapshot is applied into that user's
-  seedbox with `--user`.
+  seedbox with `--user` (planned).
 - **Discovery comes first and writes a plan (decided).** migrate reads the source,
   running or stopped: each app's config directory, the paths the apps saw (container
   mounts, or the paths the configs themselves name), the categories, and how the apps
@@ -1991,9 +2002,9 @@ busy and idle.
 
 **Snapshot and rollback (decided for 0.5, mechanism proposed).** An unattended update
 runs over forward-only database migrations, so 0.5 carries a narrow rollback ahead of
-`box backup`. It covers one app over one image change box makes, in an `update` step or
-an `apply`, not disaster recovery. A restart that pulls new bytes under a mutable tag is
-not a change box made, and nothing snapshots it.
+`box backup` (planned). It covers one app over one image change box makes, in an `update`
+step or an `apply`, not disaster recovery. A restart that pulls new bytes under a mutable
+tag is not a change box made, and nothing snapshots it.
 
 - **Only what moves is snapshotted.** A database migrates when its image changes, so a
   step snapshots the apps whose rendered image differs: the installed release under the
@@ -2100,9 +2111,9 @@ update step (what moved, from what to what), when a step stops or an app is roll
 back, and when an app stops being healthy.
 
 - **The address is root's, in `notices.url` (decided).** One URL, on the host: a user's
-  own hook arrives with `adduser`, and values hold none in 0.5. `configure` asks for it on
-  root's first run -- optional, masked, last -- and writes it into that one line of
-  root's file. No address means no notices, and no error.
+  own hook arrives with `adduser` (planned), and values hold none in 0.5. `configure` asks
+  for it on root's first run -- optional, masked, last -- and writes it into that one line
+  of root's file. No address means no notices, and no error.
 - **What is posted is JSON (decided).** One body per event:
   `{"event", "box", "seedbox", "from", "to", "apps", "gate", "error", "command",
   "text", "content"}`. The optional fields are left out when they don't apply. `text`
@@ -2197,13 +2208,13 @@ images. Their pins ship in the chart:
    for the maintainer, and so do k0s (no CI job boots it, and its minor is a Kubernetes
    minor) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break).
 3. Root's `update` takes the pins from the release it is moving to and upgrades the
-   components box manages before it moves any seedbox, with doctor run before and
-   after. A component box doesn't manage (`external`, or `auto` that found the admin's
+   components box manages before it moves any seedbox, with doctor (planned) run before
+   and after. A component box doesn't manage (`external`, or `auto` that found the admin's
    own) is never upgraded; it's probed against the release being moved to before that
    release is taken (`PLAN.md`, the probes). A failed probe is an error: the release is
    shown, not taken, and box names the component and what has to change first ("s5n
    0.5.0 needs Gateway API v1.3 CRDs; this cluster serves v1.2"). A version that passes
-   the probes but differs from the pin is a warning in status and doctor: it works, but
+   the probes but differs from the pin is a warning in status and doctor (planned): it works, but
    it's not what CI tested. A user's `update` never touches the platform and
    ignores the pins; a seedbox still on an older release runs on the newer platform
    until it moves.
@@ -2225,7 +2236,7 @@ Renovate too.
 The cluster has the same modes as the platform components in `PLAN.md`:
 
 - **managed:** box upgrades k0s on the same timer, pinned and tested like everything
-  else, with doctor run before and after. A k0s box installed starts here.
+  else, with doctor (planned) run before and after. A k0s box installed starts here.
 - **external:** box never touches the cluster's lifecycle; it only checks it. A cluster
   migrate finds starts here.
 
@@ -2235,8 +2246,8 @@ declining keeps it external and shows the support warning once:
 > This cluster is self-managed. s5n is tested end to end only on the latest k0s and
 > Kubernetes releases, and only tested versions are supported.
 
-After that, status and doctor warn when an external cluster drifts outside the tested
-range. They don't refuse.
+After that, status and doctor (planned) warn when an external cluster drifts outside the
+tested range. They don't refuse.
 
 Workloads outside box's namespaces are the admin's business and aren't touched.
 
@@ -2309,7 +2320,7 @@ labels what it owns. If a managed object is edited by hand, status reports it as
 "changed outside box, `box apply` will undo it", and the next apply does. Nothing is
 locked, and box never pretends a hand edit stuck.
 
-## status and doctor (proposed)
+## status and doctor (proposed; doctor planned)
 
 What `status` shows is decided above. What it leaves out is proposed, block by block,
 each when the read behind it is cheap enough for a shell prompt: certificates and how
