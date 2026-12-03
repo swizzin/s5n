@@ -340,17 +340,42 @@ log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
 go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort | $K apply -f - >/dev/null
 
-# A binding takes effect a moment after it is created, so this waits for a denial. A
-# dry-run create is a real admission request that persists nothing.
-effective=no
-for i in $(seq 1 30); do
-  if ! $K -n "$NS" create --dry-run=server -f "$WORK/probe.yaml" >/dev/null 2>"$WORK/deny-image.txt"; then
-    grep -q "not blessed by the chart" "$WORK/deny-image.txt" && { effective=yes; break; }
+# A binding takes effect a moment after it is created, and each of the two on its own, so
+# this waits for a denial from each. A dry-run create is a real admission request that
+# persists nothing.
+cat >"$WORK/probe-svc.yaml" <<'YAML'
+apiVersion: v1
+kind: Service
+metadata:
+  name: admission-probe
+spec:
+  type: ClusterIP
+  externalIPs:
+    - 203.0.113.10
+  selector:
+    app: admission-probe
+  ports:
+    - port: 6881
+      targetPort: 6881
+YAML
+wait_denied() { # wait_denied <manifest> <message> <output file>
+  local i
+  for i in $(seq 1 30); do
+    if ! $K -n "$NS" create --dry-run=server -f "$1" >/dev/null 2>"$3"; then
+      grep -q "$2" "$3" && return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+for probe in "image probe.yaml not blessed by the chart" "service probe-svc.yaml may not set externalIPs"; do
+  read -r what file message <<<"$probe"
+  if wait_denied "$WORK/$file" "$message" "$WORK/deny-${what}.txt"; then
+    echo "${what} policy effective: yes"
+  else
+    echo "${what} policy effective: no"; cat "$WORK/deny-${what}.txt"; fail=1
   fi
-  sleep 1
 done
-echo "policy effective: ${effective}"
-[ "$effective" = yes ] || { cat "$WORK/deny-image.txt"; fail=1; }
 
 log "a namespace-scoped user identity, as a user's box gets"
 $K apply -f - >/dev/null <<EOF
