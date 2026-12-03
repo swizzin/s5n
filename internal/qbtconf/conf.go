@@ -1,6 +1,7 @@
-// Package qbtconf seeds qBittorrent's WebUI section into qBittorrent.conf
-// before the app's first start: credentials, the data contract's save paths and
-// the subnets its login skips.
+// Package qbtconf writes qBittorrent's qBittorrent.conf: the WebUI section an init
+// container seeds before the app's first start (credentials, the data contract's save
+// paths and the subnets its login skips), and the tuning a preset replaces while the app
+// is stopped.
 //
 // qBittorrent 5 stores the password as a QSettings QByteArray holding
 // PBKDF2-HMAC-SHA512(password, 16-byte salt, 100000 iterations, 64 bytes):
@@ -388,6 +389,25 @@ func (d *Document) Set(sectionName, key, value string) {
 	s.lines = append(s.lines, key+"="+value)
 }
 
+// Delete removes a key's line from a section and reports whether it was there. An empty
+// section keeps its header: the file is qBittorrent's, and only the named key was box's
+// to remove.
+func (d *Document) Delete(sectionName, key string) bool {
+	s := d.find(sectionName)
+	if s == nil {
+		return false
+	}
+	for i, line := range s.lines {
+		k, _, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		s.lines = append(s.lines[:i], s.lines[i+1:]...)
+		return true
+	}
+	return false
+}
+
 // Render serialises the document with one blank line between sections and a
 // final newline, matching what qBittorrent writes itself.
 func (d *Document) Render() []byte {
@@ -414,8 +434,11 @@ func (d *Document) Render() []byte {
 	return []byte(b.String())
 }
 
-// iniTrue is how QSettings writes a boolean that is on.
-const iniTrue = "true"
+// The two booleans as QSettings spells them.
+const (
+	iniTrue  = "true"
+	iniFalse = "false"
+)
 
 // Seal writes the WebUI section qBittorrent should run with. The image only
 // generates its config when none exists, so the init container is the authority:
@@ -451,11 +474,11 @@ func Seal(existing []byte, username, password string, port int, authBypass []str
 		{"WebUI", "ServerDomains", "*"},
 		// The WebUI answers Envoy, which forwards the request's own Host; host
 		// validation here would reject a caller the subnet whitelist admits.
-		{"WebUI", "HostHeaderValidation", "false"},
+		{"WebUI", "HostHeaderValidation", iniFalse},
 		// qBittorrent can't switch its login off, so it skips it instead: for
 		// loopback (port-forward) and for the subnets the chart hands in. Box
 		// derives those as the cluster's pod network minus this host's address.
-		{"WebUI", "LocalHostAuth", "false"},
+		{"WebUI", "LocalHostAuth", iniFalse},
 		{"WebUI", "AuthSubnetWhitelistEnabled", iniTrue},
 		{"WebUI", "AuthSubnetWhitelist", subnetListValue(bypass)},
 		// A same-site page holding the edge's cookie could POST here, the WebUI's own

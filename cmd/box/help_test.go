@@ -54,6 +54,7 @@ func TestHelp(t *testing.T) {
 		"rollback":         rollbackHelp,
 		"pin":              pinHelp,
 		"unpin":            unpinHelp,
+		"preset":           presetHelp,
 		"migrate discover": migrateDiscoverHelp,
 		"migrate cutover":  migrateCutoverHelp,
 		"migrate apply":    migrateApplyHelp,
@@ -96,6 +97,7 @@ var helpScreens = []struct{ args, file string }{
 	{"rollback -h", "rollback.txt"},
 	{"pin -h", "pin.txt"},
 	{"unpin -h", "unpin.txt"},
+	{"preset -h", "preset.txt"},
 	{"migrate --help", "migrate.txt"},
 	{"migrate discover -h", "migrate-discover.txt"},
 	{"migrate cutover -h", "migrate-cutover.txt"},
@@ -141,7 +143,7 @@ func TestHelpScreens(t *testing.T) {
 
 // Every flag that takes a value names it, so the help shows how to pass it.
 func TestHelpFlagArgs(t *testing.T) {
-	for _, page := range []helpPage{bootstrapHelp, configureHelp, applyHelp, updateHelp, statusHelp, rollbackHelp, migrateDiscoverHelp, migrateCutoverHelp, migrateApplyHelp} {
+	for _, page := range []helpPage{bootstrapHelp, configureHelp, applyHelp, updateHelp, statusHelp, rollbackHelp, presetHelp, migrateDiscoverHelp, migrateCutoverHelp, migrateApplyHelp} {
 		for _, g := range page.groups {
 			for _, name := range g.flags {
 				if _, ok := flagArgs[name]; ok {
@@ -159,6 +161,7 @@ func TestHelpFlagArgs(t *testing.T) {
 var switchFlags = map[string]bool{
 	"yes": true, "plain": true, "dry-run": true, "check": true, "hold-box": true,
 	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "minimal": true,
+	"undo":         true,
 	"plex-minimal": true,
 	"details":      true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
 	"export": true,

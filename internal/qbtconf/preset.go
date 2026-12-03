@@ -12,6 +12,8 @@ import (
 const (
 	presetSection = "s5n"
 	presetKey     = "Preset"
+	// noPreset marks a file an undo took back to having none.
+	noPreset = "none"
 )
 
 // presetEntry is one [BitTorrent] Session\ key and the value a preset writes.
@@ -164,6 +166,14 @@ func findPreset(name string) *preset {
 		if presets[i].name == name {
 			return &presets[i]
 		}
+	}
+	return nil
+}
+
+// ValidatePreset refuses a name that is not a preset, naming the ones that are.
+func ValidatePreset(name string) error {
+	if findPreset(name) == nil {
+		return fmt.Errorf("unknown preset %q: choose one of %s", name, strings.Join(Presets(), ", "))
 	}
 	return nil
 }

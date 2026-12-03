@@ -334,6 +334,26 @@ var (
 		docs: "/guides/updates/#pin-an-app",
 	}
 
+	presetHelp = helpPage{
+		summary: "Set qBittorrent to a preset, replacing the values it has.",
+		usage: []string{
+			"box preset qbittorrent <preset> [flags]",
+			"box preset qbittorrent --undo [flags]",
+		},
+		args: []helpRow{
+			{"<preset>", "light, 1g or 10g+; it writes qBittorrent.conf and the values file's apps.qbittorrent.preset"},
+		},
+		groups: []helpGroup{
+			{"Options", []string{"undo", "plain"}},
+			{"Advanced", []string{"values", "grant", "kubeconfig", "chart-repo"}},
+		},
+		examples: []helpRow{
+			{"sudo box preset qbittorrent 10g+", "stop qBittorrent, write the 10g+ settings, and start it"},
+			{"sudo box preset qbittorrent --undo", "put the settings the newest backup holds back"},
+		},
+		docs: "/apps/qbittorrent/#presets",
+	}
+
 	migrateDiscoverHelp = helpPage{
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
@@ -400,6 +420,7 @@ Day to day:
   rollback    put an app back on the image it ran before the last update
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
+  preset      set qBittorrent to a preset, replacing the values it has
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

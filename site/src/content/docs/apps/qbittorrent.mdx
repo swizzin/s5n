@@ -50,9 +50,16 @@ shared connection, `1g` for a 1 Gbit connection, `10g+` for 10 Gbit or faster. A
 with any build. Empty writes nothing.
 
 box writes a preset once, into `[BitTorrent]` in `qBittorrent.conf` (each key is
-`Session\<setting>`), and only where the file has no value. Choosing another preset later
-changes nothing: change the settings in qBittorrent, under Tools > Options. A migrated box
-gets no preset and keeps its own values; the table lists what to set by hand.
+`Session\<setting>`), and only where the file has no value. Changing
+`apps.qbittorrent.preset` later seeds nothing: change the settings in qBittorrent, under
+Tools > Options, or use `box preset` below. A migrated box gets no preset and keeps its own
+values; the table lists what to set by hand.
+
+`box preset qbittorrent <preset>` sets a running box to a preset and replaces the values it
+has. It lists every change and asks first, stops qBittorrent, saves the old file under
+`.box/presets` in the config path, writes the preset, and starts qBittorrent again. A
+setting the preset does not write goes back to stock. `box preset qbittorrent --undo` puts
+the previous values back.
 
 | Setting | Stock | `light` | `1g` | `10g+` |
 | --- | --- | --- | --- | --- |

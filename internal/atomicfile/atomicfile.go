@@ -123,6 +123,63 @@ func CopyIn(root *os.Root, name string, src io.Reader, mode fs.FileMode) error {
 	return nil
 }
 
+// WriteInAs is WriteIn for a file that is already someone's: the owner and mode are set on
+// the temporary file's own descriptor before it replaces name. A run that is not root sets
+// the mode alone.
+func WriteInAs(root *os.Root, name string, data []byte, mode fs.FileMode, uid, gid int) error {
+	dir, base := filepath.Dir(name), filepath.Base(name)
+	tmp, err := tempName(dir, base)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	// O_EXCL refuses a file planted at the random name rather than following it.
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = root.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	// chown before chmod: chown clears the set-user and set-group bits, and the mode handed
+	// in is the one the file must end with.
+	if os.Geteuid() == 0 {
+		if err := f.Chown(uid, gid); err != nil {
+			f.Close()
+			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	if err := f.Chmod(mode.Perm()); err != nil {
+		f.Close()
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	committed = true
+	// The rename is only durable once the directory holding the name is.
+	if d, err := root.Open(dir); err == nil {
+		// A failed directory fsync after a successful rename is deliberately not reported:
+		// the bytes are already in place under the new name.
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
+
 // tempName is random so two runs writing one path cannot meet mid-write.
 func tempName(dir, base string) (string, error) {
 	var b [8]byte

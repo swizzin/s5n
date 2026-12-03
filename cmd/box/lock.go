@@ -21,8 +21,7 @@ const (
 	writerBusyLine = "another box command is running: try again when it ends"
 )
 
-// The command names this table spells that no other file does yet, including
-// `preset`, which another change adds to the dispatch.
+// The command names this table spells that no other file does.
 const (
 	bootstrapCmd = "bootstrap"
 	initCmd      = "init"
@@ -30,24 +29,23 @@ const (
 	updateCmd    = "update"
 	rollbackCmd  = "rollback"
 	statusCmd    = "status"
-	presetCmd    = "preset"
 	hostGuardCmd = "host-guard"
 )
 
 // commandLocks is every command's decision. A command that writes is shared; one
 // that only reads takes none.
 var commandLocks = map[string]boxlock.Mode{
-	bootstrapCmd: boxlock.ModeShared,
-	configureCmd: boxlock.ModeShared,
-	initCmd:      boxlock.ModeShared,
-	applyCmd:     boxlock.ModeShared,
-	updateCmd:    boxlock.ModeShared,
-	rollbackCmd:  boxlock.ModeShared,
-	pinCommand:   boxlock.ModeShared,
-	unpinCommand: boxlock.ModeShared,
-	migrateCmd:   boxlock.ModeShared,
-	presetCmd:    boxlock.ModeExclusive,
-	statusCmd:    boxlock.ModeNone,
+	bootstrapCmd:  boxlock.ModeShared,
+	configureCmd:  boxlock.ModeShared,
+	initCmd:       boxlock.ModeShared,
+	applyCmd:      boxlock.ModeShared,
+	updateCmd:     boxlock.ModeShared,
+	rollbackCmd:   boxlock.ModeShared,
+	pinCommand:    boxlock.ModeShared,
+	unpinCommand:  boxlock.ModeShared,
+	migrateCmd:    boxlock.ModeShared,
+	presetCommand: boxlock.ModeExclusive,
+	statusCmd:     boxlock.ModeNone,
 	// The timer runs host-guard, which writes the host's packet filter and no
 	// seedbox file: there is no config root to lock.
 	hostGuardCmd: boxlock.ModeNone,
