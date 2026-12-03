@@ -138,8 +138,8 @@ after the apps started is seen by them: each app's `/data` is mounted with
 - **The data outlives the release.** The claims aren't release objects, so
   `helm uninstall` can't delete them; only box's `--purge` (planned) does.
 - **`configure` creates the paths.** Guided configure reports back what it found: device, mount
-  point, free space and owner. Unattended runs make the same check, and refuse a data path
-  the apps can't write.
+  point, free space and owner. Unattended runs make the same check. Both
+  refuse a data path the apps can't write.
 
 **A path does not move once the box is installed.** The first `apply` binds each host path to
 a static volume of box's own, and a volume's path never changes in place: `configure` shows
@@ -860,12 +860,12 @@ What `configure` does (decided):
   another owner is given to the seedbox's puid:pgid. Once the box is installed its two
   paths are fixed: `configure` shows them without asking, and a flag naming another one is
   refused, because a volume's path never changes in place (see "Storage").
-- **The apps must be able to write the data path.** An unattended run refuses a data path
-  the box's user can't write, and prints the `chown` that fixes it. A read-only disk is
+- **The apps must be able to write the data path.** A run, guided or not, refuses a data
+  path the box's user can't write, and prints the `chown` that fixes it. A read-only disk is
   refused with no `chown`. Where `downloads` or `media` exists, that directory is checked
-  instead of the data path. `configure` refuses before it writes a file. `bootstrap` refuses
-  before it installs anything when `--data-path` is given and there is no grant yet. An
-  installed box, a migration and a guided run get a note instead.
+  instead of the data path. `configure` refuses before it writes a file. An
+  unattended `bootstrap` refuses before it installs anything when `--data-path` is given and
+  there is no grant yet. An installed box and a migration get a note instead.
 - **Existing data is used as it is.** A path that already holds downloads or configs
   is reported ("2.1 TiB in 3 directories") and used without changes. Adopting a
   previous install properly (rewriting paths in the Arr databases, carrying
