@@ -350,6 +350,9 @@ func statusReadyFact(app update.Instance, now time.Time) string {
 // box's login, from the init container that holds it there.
 func statusNotReadyFact(app update.Instance, now time.Time) string {
 	switch {
+	// Ahead of the restarts: a reboot counts as one, and nothing is restarting here.
+	case app.LoginWaiting:
+		return "not ready: " + app.LoginWait
 	case app.Restarts > 0:
 		line := fmt.Sprintf("not ready: restarting (%d×", app.Restarts)
 		if !app.LastRestart.IsZero() {

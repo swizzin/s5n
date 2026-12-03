@@ -638,11 +638,13 @@ func TestInstancesReadsTheWaitForTheLogin(t *testing.T) {
 		ready bool
 		init  *corev1.ContainerStatus
 		want  string
+		waits bool
 	}{
 		{
-			name: "still waiting",
-			init: &corev1.ContainerStatus{Name: loginWaitContainer, State: *running},
-			want: "waiting for the login",
+			name:  "still waiting",
+			init:  &corev1.ContainerStatus{Name: loginWaitContainer, State: *running},
+			want:  "waiting for the login",
+			waits: true,
 		},
 		{
 			name: "gave up and the app started",
@@ -674,6 +676,9 @@ func TestInstancesReadsTheWaitForTheLogin(t *testing.T) {
 			}
 			if got[0].LoginWait != c.want {
 				t.Fatalf("LoginWait = %q, want %q", got[0].LoginWait, c.want)
+			}
+			if got[0].LoginWaiting != c.waits {
+				t.Fatalf("LoginWaiting = %v, want %v", got[0].LoginWaiting, c.waits)
 			}
 		})
 	}

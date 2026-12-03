@@ -319,7 +319,17 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 		{
 			name: "waiting for the login replaces the pod's initializing reason",
 			app: update.Instance{App: "filebrowser", Name: "filebrowser", Reason: "PodInitializing",
-				LoginWait: "waiting for the login"},
+				LoginWait: "waiting for the login", LoginWaiting: true},
+			want: []string{
+				"✗ filebrowser    not ready: waiting for the login",
+				"                 $ kubectl -n s5n logs statefulset/filebrowser",
+			},
+		},
+		{
+			name: "waiting for the login after a reboot says nothing of the restart it counted",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Reason: "PodInitializing",
+				Restarts: 1, LastRestart: now.Add(-6 * time.Minute),
+				LoginWait: "waiting for the login", LoginWaiting: true},
 			want: []string{
 				"✗ filebrowser    not ready: waiting for the login",
 				"                 $ kubectl -n s5n logs statefulset/filebrowser",

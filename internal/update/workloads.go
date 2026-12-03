@@ -269,6 +269,9 @@ type Instance struct {
 	// waiting for the box's login, or the line it left when it stopped waiting. Empty
 	// when the pod is ready or had no such container.
 	LoginWait string
+	// LoginWaiting is that container still running: the app has not started in this pod,
+	// so its restarts are all from before it.
+	LoginWaiting bool
 }
 
 // Instances reads every StatefulSet of the release with its pod: status lists all
@@ -315,7 +318,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 			inst.Since = readySince(pod)
 			inst.Restarts, inst.LastRestart, inst.Reason = containerExits(pod, inst.App)
 			if !inst.Ready {
-				inst.LoginWait = loginWait(pod)
+				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
 			}
 		}
 		if inst.Scaled {
@@ -333,19 +336,19 @@ const loginWaitContainer = "wait-for-login"
 
 // loginWait is that container's sentence: still waiting, or the line it left when it stopped
 // waiting so the app starts anyway. Its message is one line (cmd/s5n's wait-login).
-func loginWait(pod *corev1.Pod) string {
+func loginWait(pod *corev1.Pod) (line string, waiting bool) {
 	for _, status := range pod.Status.InitContainerStatuses {
 		if status.Name != loginWaitContainer {
 			continue
 		}
 		switch {
 		case status.State.Running != nil:
-			return "waiting for the login"
+			return "waiting for the login", true
 		case status.State.Terminated != nil:
-			return firstLine(status.State.Terminated.Message)
+			return firstLine(status.State.Terminated.Message), false
 		}
 	}
-	return ""
+	return "", false
 }
 
 // firstLine is a termination message as the one trimmed line a status row prints.
