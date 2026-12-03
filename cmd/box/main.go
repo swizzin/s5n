@@ -27,6 +27,7 @@ import (
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/login"
 	"github.com/swizzin/s5n/internal/platform"
+	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -909,6 +910,7 @@ type initFlags struct {
 	dataPath   *string
 	configPath *string
 	apps       *string
+	qbtPreset  string
 	loginName  *string
 	password   *string
 	puid       *int
@@ -954,6 +956,11 @@ func addInitFlags(fs *flag.FlagSet) *initFlags {
 	o.dataPath = fs.String("data-path", "", "where downloads and media live")
 	o.configPath = fs.String("config-path", "", "where the apps keep their settings")
 	o.apps = fs.String("apps", "", "the apps to install: catalog names, comma-separated, or none")
+	// A bad name is refused while the flags are read, before anything is installed.
+	fs.Func("qbittorrent-preset", "qBittorrent's preset: "+strings.Join(qbtconf.Presets(), ", ")+" or none; set once (default: 1g on a new box)", func(v string) error {
+		o.qbtPreset = v
+		return setup.CheckPreset(v)
+	})
 	o.loginName = fs.String("login", "", "the login's account (default: $SUDO_USER, else you)")
 	o.password = fs.String("password-file", "", "read the login's password from a file, or stdin with - (default: ask, or generate one)")
 	o.puid = fs.Int("puid", defaultPUID(), "the uid that owns the data path's files, never 0 (default: their current owner, else $SUDO_UID, else yours)")
@@ -1120,6 +1127,9 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		PUIDSet:      set["puid"],
 		PGIDSet:      set["pgid"],
 		SetTransient: *o.transient,
+
+		QbittorrentPreset: o.qbtPreset,
+
 		Login:        *o.loginName,
 		LoginSet:     set["login"],
 		DefaultLogin: defaultLogin(),

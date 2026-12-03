@@ -92,10 +92,11 @@ type Option struct {
 }
 
 // Select is one choice out of Options; Default is the value an empty answer
-// takes.
+// takes, and Help an optional line under the question.
 type Select struct {
 	Key     string
 	Prompt  string
+	Help    string
 	Options []Option
 	Default string
 }

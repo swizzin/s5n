@@ -183,32 +183,33 @@ const unattendedInstall = "sudo box bootstrap --yes --domain box.example.com \\\
 var (
 	// flagArgs is the value each flag takes, as its help shows it. A flag with none is a switch.
 	flagArgs = map[string]string{
-		"apps":          "<list>",
-		"box-namespace": "<namespace>",
-		"chart-repo":    "<ref>",
-		"chart-version": "<version>",
-		"config-path":   "<dir>",
-		"data-path":     "<dir>",
-		"domain":        "<name>",
-		"from-dir":      "<dir>",
-		"gateway-class": "<name>",
-		"grant":         "<file>",
-		"kubeconfig":    "<file>",
-		"login":         "<name>",
-		"namespace":     "<namespace>",
-		"out":           "<file>",
-		"password-file": "<file>",
-		"pgid":          "<gid>",
-		"puid":          "<uid>",
-		"record":        "<file>",
-		"root":          "<dir>",
-		"set-transient": "<key=value>",
-		"values":        "<file>",
+		"apps":               "<list>",
+		"box-namespace":      "<namespace>",
+		"chart-repo":         "<ref>",
+		"chart-version":      "<version>",
+		"config-path":        "<dir>",
+		"data-path":          "<dir>",
+		"domain":             "<name>",
+		"from-dir":           "<dir>",
+		"gateway-class":      "<name>",
+		"grant":              "<file>",
+		"kubeconfig":         "<file>",
+		"login":              "<name>",
+		"namespace":          "<namespace>",
+		"out":                "<file>",
+		"password-file":      "<file>",
+		"pgid":               "<gid>",
+		"puid":               "<uid>",
+		"qbittorrent-preset": "<preset>",
+		"record":             "<file>",
+		"root":               "<dir>",
+		"set-transient":      "<key=value>",
+		"values":             "<file>",
 	}
 
 	// The shared groups: where a box's files are and which release it runs. Every command that
 	// takes them lists them last, under Advanced.
-	answerFlags  = []string{"domain", "data-path", "config-path", "apps", "login", "password-file", "set-transient"}
+	answerFlags  = []string{"domain", "data-path", "config-path", "apps", "qbittorrent-preset", "login", "password-file", "set-transient"}
 	ownerFlags   = []string{"namespace", "puid", "pgid"}
 	fileFlags    = []string{"values", "grant", "record", "kubeconfig"}
 	releaseFlags = []string{"chart-version", "chart-repo"}

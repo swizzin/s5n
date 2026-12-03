@@ -866,6 +866,12 @@ What `configure` does (decided):
   instead of the data path. `configure` refuses before it writes a file. An
   unattended `bootstrap` refuses before it installs anything when `--data-path` is given and
   there is no grant yet. An installed box and a migration get a note instead.
+- **qBittorrent's preset is asked once (decided).** A box that runs qBittorrent picks `light`,
+  `1g` or `10g+`: `1g` is preselected on a new box, and `none` on an existing one. The answer is
+  the values file's `apps.qbittorrent.preset`, empty for `none`; once the key is there
+  `configure` does not ask, and `box preset qbittorrent` changes it. `--yes` takes
+  `--qbittorrent-preset`, or `1g` on a new box, and leaves an existing one alone. A migrated
+  box gets no preset and no question.
 - **Existing data is used as it is.** A path that already holds downloads or configs
   is reported ("2.1 TiB in 3 directories") and used without changes. Adopting a
   previous install properly (rewriting paths in the Arr databases, carrying

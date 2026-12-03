@@ -3689,14 +3689,17 @@ EOF
   # A resources limit, not a claim size: kind's local-path class cannot resize a PVC, so
   # a size edit would fail inside the release. A limit is mutable and lands in the
   # workload spec, so this proves a real rollout too.
-  cat >>"$WORK/values.yaml" <<'EOF'
-
-apps:
-  sonarr:
-    resources:
-      limits:
-        memory: 1Gi
-EOF
+  # configure wrote qBittorrent's preset, so the file has an apps section already.
+  python3 - "$WORK/values.yaml" <<'PY' || { echo "could not edit the values file"; fail=1; }
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+block = "apps:\n  sonarr:\n    resources:\n      limits:\n        memory: 1Gi\n"
+updated, count = re.subn(r"(?m)^apps:\n", lambda m: block, text)
+if count != 1:
+    sys.exit("the values file has %d apps sections, want the one configure wrote" % count)
+open(path, "w").write(updated)
+PY
   if apply "$WORK/apply3.txt"; then
     cat "$WORK/apply3.txt"
   else

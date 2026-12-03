@@ -49,6 +49,10 @@ apps:
 shared connection, `1g` for a 1 Gbit connection, `10g+` for 10 Gbit or faster. A preset works
 with any build. Empty writes nothing.
 
+`box configure` asks for it once, when the box has qBittorrent: `1g` is the default on a new
+box, and `none` on one that already runs. `--qbittorrent-preset <preset>` is the answer for
+`--yes`, where a new box gets `1g` without it and an existing one is left as it is.
+
 box writes a preset once, into `[BitTorrent]` in `qBittorrent.conf` (each key is
 `Session\<setting>`), and only where the file has no value. Changing
 `apps.qbittorrent.preset` later seeds nothing: change the settings in qBittorrent, under

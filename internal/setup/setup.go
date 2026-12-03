@@ -101,6 +101,8 @@ type Options struct {
 	PUID, PGID int
 	PUIDSet    bool
 	PGIDSet    bool
+	// QbittorrentPreset is --qbittorrent-preset: a preset, "none", or empty for the question.
+	QbittorrentPreset string
 	// SetTransient is the unattended form of a question that lives in no file.
 	SetTransient map[string]string
 
@@ -382,6 +384,13 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			break
 		}
 	}
+	preset, err := d.planPreset(opts, sb, apps, res.ReRun)
+	if err != nil {
+		return res, err
+	}
+	if preset.ask {
+		d.steps = 5
+	}
 	// Root's notice address is the last step, asked only when bootstrap left it
 	// empty.
 	askNotice := false
@@ -463,6 +472,15 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			}
 			stored = append(stored, answer{key: q.Key, value: value})
 		}
+	}
+
+	if preset.ask {
+		d.step(5, "how should "+presetApp+" be set up?")
+	}
+	if presetAnswer, err := d.askPreset(preset); err != nil {
+		return res, d.stop(err)
+	} else if presetAnswer != nil {
+		stored = append(stored, *presetAnswer)
 	}
 
 	// Where box tells someone not watching what it did, written with the answers
@@ -1256,6 +1274,9 @@ func (d *Decision) transientAsker(questions []catalog.Question, opts Options) fu
 type answer struct {
 	key   string
 	value any
+	// record writes the value even when it is the default or empty: the key itself is
+	// the record that the choice was made.
+	record bool
 }
 
 // writeFiles splices each changed answer: only a difference is written, so hand edits
@@ -1277,6 +1298,13 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 		grantChanged = append(grantChanged, a.key)
 	}
 	for _, a := range storedAnswers {
+		if a.record {
+			if err := sb.SetValue(a.key, a.value); err != nil {
+				return grantChanged, valuesChanged, err
+			}
+			valuesChanged = append(valuesChanged, a.key)
+			continue
+		}
 		current, ok := lookupPath(base, a.key)
 		if same(current, a.value) {
 			continue
