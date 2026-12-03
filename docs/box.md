@@ -138,8 +138,8 @@ after the apps started is seen by them: each app's `/data` is mounted with
 - **The data outlives the release.** The claims aren't release objects, so
   `helm uninstall` can't delete them; only box's `--purge` (planned) does.
 - **`configure` creates the paths.** Guided configure reports back what it found: device, mount
-  point, free space and owner. Unattended runs the same check at the start, with fewer
-  guardrails.
+  point, free space and owner. Unattended runs make the same check, and refuse a data path
+  the apps can't write.
 
 **A path does not move once the box is installed.** The first `apply` binds each host path to
 a static volume of box's own, and a volume's path never changes in place: `configure` shows
@@ -434,8 +434,9 @@ login, new in 1.91); qui at v1.36.1 offers the provider as the one button its si
 page has and has no automatic redirect, so that first visit is one click. FileBrowser
 Quantum is told its whole login in the `config.yaml` the chart writes -- its client id and
 the issuer, with the secret in its environment because it has no file spelling for one --
-and it refuses to start when the provider will not answer, so its Ready is that proof as
-well; qui and autobrr only discover the provider when a page or a request asks, so for
+and it refuses to start when the provider will not answer, so its pod waits up to 3 minutes
+for the login before the app starts. Its Ready is still that proof;
+qui and autobrr only discover the provider when a page or a request asks, so for
 them only a sign-in does. Each seedbox has its own client per
 app, `<namespace>-<app>`, and its own authorization policy that admits only that seedbox's
 user. root's `configure` writes the client secret once into a Secret in the seedbox's
@@ -859,6 +860,12 @@ What `configure` does (decided):
   another owner is given to the seedbox's puid:pgid. Once the box is installed its two
   paths are fixed: `configure` shows them without asking, and a flag naming another one is
   refused, because a volume's path never changes in place (see "Storage").
+- **The apps must be able to write the data path.** An unattended run refuses a data path
+  the box's user can't write, and prints the `chown` that fixes it. A read-only disk is
+  refused with no `chown`. Where `downloads` or `media` exists, that directory is checked
+  instead of the data path. `configure` refuses before it writes a file. `bootstrap` refuses
+  before it installs anything when `--data-path` is given and there is no grant yet. An
+  installed box, a migration and a guided run get a note instead.
 - **Existing data is used as it is.** A path that already holds downloads or configs
   is reported ("2.1 TiB in 3 directories") and used without changes. Adopting a
   previous install properly (rewriting paths in the Arr databases, carrying
@@ -1440,7 +1447,8 @@ data. Everything it will change is written down before it changes anything.
   one); apply runs a final snapshot, refuses a survey because there is nothing in it to
   rewrite, and runs a rehearsal under the lock below. A box that applied a rehearsal
   stays locked, so it refuses a final snapshot: the real run starts from a final one on a
-  clean host.
+  clean host. While a final or rehearsal snapshot is written, box shows each app as it is
+  copied.
 - **discover only reads, and the apps need not run (decided).** It reads each workload's
   pod template and the host's files, so it needs the cluster up, never the app: a
   stopped app is still there to read. Every workload kind with nothing owning it above
@@ -1665,7 +1673,9 @@ data. Everything it will change is written down before it changes anything.
   or whose grant has no gate, is refused rather than rendered open. The
   torrents start stopped because the copy has no data to seed and would otherwise
   recheck from zero. A rehearsal renames nothing, refuses to apply on the host that
-  holds the source's data, and never applies a final snapshot afterwards.
+  holds the source's data, and never applies a final snapshot afterwards. Nobody can claim
+  Plex there, so the rows that wait for a claim, or for a Plex sign-in to Seerr, stay
+  `pending` and say they wait for the real run.
 - **Every source is detected, and one plan can hold several (decided).** discover runs
   each reader that finds evidence — a cluster at a known kubeconfig, a docker socket
   with catalog images running, swizzin's units — and shows what it found. Each app
@@ -2161,7 +2171,10 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   Restarts on a ready pod are information, not a problem: `ready 12d, 2 restarts`. A
   pod that is not ready says why on the row (`not ready: restarting (3×, last 4m
   ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `kubectl -n
-  <namespace> logs statefulset/<instance>`, the same command a health notice gives. A
+  <namespace> logs statefulset/<instance>`, the same command a health notice gives.
+  FileBrowser's pod waits for the login before the app starts: `not ready: waiting for the
+  login`. If the login has not answered after 3 minutes the app starts anyway, and while it
+  is not ready its row gives the reason. A
   scaled-to-zero instance is `scaled to zero`. A box with no apps prints the heading
   and `none`.
 - **seedbox** holds the rows that are not apps: the release when it failed, with the
