@@ -79,6 +79,10 @@ on:
         description: "the ref to build: the tag the push to main created"
         required: true
         type: string
+    secrets:
+      BOX_SIGNING_KEY:
+        description: "the key box's release signatures are made with"
+        required: true
 
 permissions:
   contents: read
