@@ -837,6 +837,27 @@ else
   fail=1
 fi
 
+# A preset writes only what the conf lacks: the disk queue lt2.1-10g was seeded with stays,
+# where a fresh lt1.2 conf would get 128 MiB, and the other values are the preset's.
+log "qBittorrent preset 10g+: what the file lacks, once"
+if $HELM upgrade s5n charts/s5n -n "$NS" --reuse-values \
+  --set-string apps.qbittorrent.preset=10g+ --wait --timeout 15m >"$WORK/qbit-preset.upgrade" 2>&1 &&
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s; then
+  tuning=""
+  if port_forward qbittorrent-0 8080; then
+    tuning=$(curl -s "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
+      python3 -c 'import json,sys; p=json.load(sys.stdin); print(*[p[k] for k in ("disk_queue_size","max_connec","file_pool_size","request_queue_size","bittorrent_protocol")])' 2>/dev/null || true)
+  fi
+  port_forward_stop
+  echo "  qBittorrent holds: ${tuning}"
+  [ "$tuning" = "536870912 -1 25000 50000 1" ] ||
+    { echo "qBittorrent holds '${tuning}' under the 10g+ preset, want '536870912 -1 25000 50000 1'"; fail=1; }
+else
+  echo "helm upgrade to the 10g+ preset failed:"
+  sed 's/^/    /' "$WORK/qbit-preset.upgrade"
+  fail=1
+fi
+
 # ---- TLS: one certificate per host, Pebble issuing over HTTP-01 --------------
 # All three hosts are certified the way box does after an apply: Pebble is the ACME
 # server, cert-manager solves HTTP-01 through a host's own port-80 listener, and each

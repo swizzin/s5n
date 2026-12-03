@@ -284,8 +284,13 @@ spec:
             - --password-file=/etc/s5n/keys/qbittorrent-password
             {{- /* A seed, not drift: the init container writes it only where the file has no
                    value, and the wiring Job never reads the file. */}}
+            {{- if $cfg.preset }}
+            - {{ printf "--preset=%s" $cfg.preset | quote }}
+            - --libtorrent={{ include "s5n.qbtLibtorrent" (dict "root" $root "image" $cfg.image) }}
+            {{- else }}
             {{- with include "s5n.qbtDiskQueueSize" (dict "image" $cfg.image) }}
             - --disk-queue-size={{ . }}
+            {{- end }}
             {{- end }}
             {{- /* The login-skip list box derived; absent for a plain install, where qbt-config
                    keeps its own default. */}}
