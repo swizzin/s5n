@@ -89,7 +89,7 @@ type Result struct {
 	libtorrent string
 	valuesPath string
 	cluster    Cluster
-	// needStart is set from the warning on: every way out starts qBittorrent.
+	// needStart is set once the run stops qBittorrent: every way out then starts it.
 	needStart bool
 	// startTried guards the one start: the happy path takes it, the defer covers the rest.
 	startTried bool
@@ -174,8 +174,8 @@ func (p *Preset) Run(ctx context.Context, opts Options) (res Result, err error) 
 		return res, err
 	}
 	cluster := res.cluster
-	// From the warning on, every way out starts qBittorrent again: a stopped box stays
-	// stopped otherwise, and this run was asked to make it run the new settings.
+	// Once this run stops qBittorrent, every way out starts it again. Before that, a no or a
+	// refusal leaves it as it was.
 	defer func() {
 		if !res.needStart || res.startTried {
 			return
@@ -192,11 +192,9 @@ func (p *Preset) Run(ctx context.Context, opts Options) (res Result, err error) 
 	}
 
 	p.report().Table("", res.rows())
-	// The warning comes before the question: a stopped app is started by this run whatever
-	// the answer is, and a person should know that before they answer.
+	// A yes starts a stopped app, so a person should know that before they answer.
 	if res.Stopped {
-		res.needStart = true
-		p.report().Warn("qBittorrent is stopped; box starts it when this finishes.")
+		p.report().Warn("qBittorrent is stopped; yes starts it, no leaves it stopped.")
 	}
 	if p.Confirm == nil {
 		return res, errors.New("preset needs a confirm: it stops qBittorrent")

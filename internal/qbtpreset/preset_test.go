@@ -528,23 +528,38 @@ func TestRunUnchangedStartsAStoppedApp(t *testing.T) {
 
 // A stopped app says so before the question, and every way out starts it, "no" included.
 func TestRunStoppedAppWarnsAndStarts(t *testing.T) {
-	for _, answer := range []bool{true, false} {
-		t.Run(fmt.Sprintf("answer %v", answer), func(t *testing.T) {
+	h := newHarness(t)
+	h.cluster.replicas = 0
+	if _, err := h.preset.Run(context.Background(), options("light")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.out.String(), "qBittorrent is stopped; yes starts it, no leaves it stopped") {
+		t.Errorf("no warning before the question:\n%s", h.out.String())
+	}
+	if got := h.cluster.scales; len(got) == 0 || got[len(got)-1] != 1 {
+		t.Errorf("scales = %v, want the last one to start it", got)
+	}
+}
+
+// A run that ends before its first write leaves a stopped app stopped.
+func TestRunLeavesAStoppedAppStopped(t *testing.T) {
+	refused := errors.New("refused")
+	for name, spoil := range map[string]func(*harness){
+		"no":                   func(h *harness) { h.ask.answer = false },
+		"prompt error":         func(h *harness) { h.ask.err = refused },
+		"preflight: the scale": func(h *harness) { h.cluster.dryRunErr = refused },
+		"preflight: the pods":  func(h *harness) { h.cluster.podsErr = refused },
+		"preflight: the files": func(h *harness) { h.files.prepareErr = refused },
+	} {
+		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			h.cluster.replicas = 0
-			h.ask.answer = answer
-			_, err := h.preset.Run(context.Background(), options("light"))
-			if answer && err != nil {
-				t.Fatal(err)
+			spoil(h)
+			if _, err := h.preset.Run(context.Background(), options("light")); err == nil {
+				t.Fatal("the run went ahead")
 			}
-			if !answer && !errors.Is(err, release.ErrCancelled) {
-				t.Fatalf("err = %v, want ErrCancelled", err)
-			}
-			if !strings.Contains(h.out.String(), "qBittorrent is stopped; box starts it") {
-				t.Errorf("no warning before the question:\n%s", h.out.String())
-			}
-			if got := h.cluster.scales; len(got) == 0 || got[len(got)-1] != 1 {
-				t.Errorf("scales = %v, want the last one to start it", got)
+			if len(h.cluster.scales) != 0 {
+				t.Errorf("scales = %v, want the app left as it was", h.cluster.scales)
 			}
 		})
 	}
