@@ -6275,6 +6275,89 @@ PY
   plex_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.plex-token}' 2>/dev/null | base64 -d || true)
   [ "$plex_secret" = "a-token-a-person-set" ] ||
     { echo "box wrote over the plex-token the Secret already held: got '${plex_secret:+$fake}'"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # ---- box preset qbittorrent ----------------------------------------------
+  # The command asks on a terminal, so script(1) gives it one. What qBittorrent holds is
+  # read back through its own API: a value it wrote over on its way down would show there.
+  log "box preset qbittorrent: no changes nothing, 10g+ replaces, --undo puts back"
+  local qconf="$CONFIG_PATH/qbittorrent/qBittorrent/qBittorrent.conf" stock before after
+  stock=$(qbit_tuning) || { echo "could not read qBittorrent's settings"; fail=1; return 0; }
+  before=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' || true)
+  box_preset n "$WORK/preset-no.txt" 10g+ &&
+    { echo "box preset exited 0 on a no"; fail=1; }
+  grep -qE "RequestQueueSize.*1500 \(stock\).*50000" "$WORK/preset-no.txt" ||
+    { echo "box preset did not list old and new:"; cat "$WORK/preset-no.txt"; fail=1; }
+  after=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' || true)
+  [ "$before" = "$after" ] || { echo "a no restarted qBittorrent"; fail=1; }
+
+  box_preset y "$WORK/preset-10g.txt" 10g+ ||
+    { echo "box preset 10g+ failed:"; cat "$WORK/preset-10g.txt"; fail=1; return 0; }
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
+  after=$(qbit_tuning) || true
+  [ "$after" = "536870912 -1 25000 50000 1" ] ||
+    { echo "after 10g+ qBittorrent holds '${after}' (it held '${stock}')"; fail=1; }
+  grep -qx 'Preset=10g+' "$qconf" || { echo "the conf carries no 10g+ marker"; fail=1; }
+  grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" || { echo "the values file does not say 10g+"; fail=1; }
+
+  # Another box command is refused while one holds the lock, and runs once it is let go.
+  python3 - "$CONFIG_PATH/.box/lock" "$WORK/lock-held" <<'PY' &
+import fcntl, sys, time
+with open(sys.argv[1]) as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    open(sys.argv[2], "w").close()
+    time.sleep(600)
+PY
+  local holder=$!
+  for _ in $(seq 1 50); do [ -e "$WORK/lock-held" ] && break; sleep 0.2; done
+  [ -e "$WORK/lock-held" ] || { echo "the lock was never held, so nothing below proves it"; fail=1; }
+  if "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
+    --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-locked.txt" 2>&1; then
+    echo "box apply ran while box preset's lock was held"; fail=1
+  fi
+  grep -qF "box preset is running: try again when it ends" "$WORK/apply-locked.txt" ||
+    { echo "the refused apply did not say why:"; cat "$WORK/apply-locked.txt"; fail=1; }
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+
+  # The saved preset is one more thing apply has to do, and the conf keeps its values.
+  if ! "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
+    --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-preset.txt" 2>&1; then
+    cat "$WORK/apply-preset.txt"; fail=1; return 0
+  fi
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
+  after=$(qbit_tuning) || true
+  [ "$after" = "536870912 -1 25000 50000 1" ] ||
+    { echo "after the apply qBittorrent holds '${after}'"; fail=1; }
+
+  box_preset y "$WORK/preset-undo.txt" --undo ||
+    { echo "box preset --undo failed:"; cat "$WORK/preset-undo.txt"; fail=1; return 0; }
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
+  after=$(qbit_tuning) || true
+  [ "$after" = "$stock" ] || { echo "after --undo qBittorrent holds '${after}', want '${stock}'"; fail=1; }
+  grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" && { echo "--undo left 10g+ in the values file"; fail=1; }
+  return 0
+}
+
+# box_preset <y|n> <transcript> <preset|--undo>: the command on a terminal of its own, with the answer typed.
+box_preset() {
+  local answer=$1 out=$2 what=$3
+  printf '%s\n' "$answer" | script -qec "$(printf '%q ' "$WORK/box" preset qbittorrent "$what" --plain \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig")" /dev/null >"$out" 2>&1
+}
+
+# qbit_tuning: five of the settings a preset writes, as qBittorrent's own API reports them.
+qbit_tuning() {
+  local got=""
+  if port_forward qbittorrent-0 8080 >&2; then
+    got=$(curl -s "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
+      python3 -c 'import json,sys; p=json.load(sys.stdin); print(*[p[k] for k in ("disk_queue_size","max_connec","file_pool_size","request_queue_size","bittorrent_protocol")])' 2>/dev/null || true)
+  fi
+  port_forward_stop
+  [ -n "$got" ] && echo "$got"
 }
 
 # values_pin_assert <values file> <tag> <digest>: the file pins the image as `box rollback --pin` writes it.
