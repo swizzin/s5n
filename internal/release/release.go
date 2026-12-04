@@ -497,8 +497,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 	// The catalog's `requires`, before any cluster client: a release the wiring Job would
 	// refuse is never installed, and configure already refused the same selection.
+	var cat *catalog.Catalog
 	if len(chart.Catalog) > 0 {
-		cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+		cat, err = catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
 		if err != nil {
 			return res, err
 		}
@@ -632,9 +633,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		// Install only to run the wiring again, now that it can read a token.
 		hooksWait = true
 	}
-	// Write the running peer port before the diff: a box from when the chart
-	// defaulted it has none in either file, and it must not read as a change.
-	if err := keepPeerPort(values, deployed, exists, chart.Schema, r); err != nil {
+	// Write the running node ports before the diff: a box from when the chart
+	// defaulted one has none in either file, and it must not read as a change.
+	if err := keepPeerPort(values, deployed, exists, cat, chart.Schema, r); err != nil {
 		return res, err
 	}
 	if exists {
@@ -1574,7 +1575,7 @@ func releaseFacts(values map[string]any, first, moved bool, from string) []strin
 	if apps := EnabledApps(values); len(apps) > 0 {
 		facts = append(facts, fmt.Sprintf("%d apps", len(apps)))
 	}
-	if port, ok := portAt(values); ok && port > 0 {
+	if port, ok := portAt(values, peerPortKey); ok && port > 0 {
 		facts = append(facts, fmt.Sprintf("torrent port %d", port))
 	}
 	return facts
