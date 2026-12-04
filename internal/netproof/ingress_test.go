@@ -19,6 +19,7 @@ func ingressOptions() IngressOptions {
 	return IngressOptions{
 		Namespace: "seedbox",
 		Image:     "ghcr.io/swizzin/s5n:0.5.0@sha256:" + strings.Repeat("0", 64),
+		IDs:       IDs{UID: probeUID, GID: probeGID},
 		Timeout:   0,
 		Poll:      time.Millisecond,
 	}

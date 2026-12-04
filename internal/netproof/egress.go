@@ -24,6 +24,9 @@ type Options struct {
 	Release string
 	// Image is the s5n image the release runs, by tag and digest.
 	Image string
+	// IDs is the user and group the probe pods run as: the grant's own, because
+	// the namespace's admission policy admits no other.
+	IDs IDs
 	// Target is the in-cluster address the lock must deny.
 	Target Target
 	// Internet is a public address to check as well; a zero port skips it.
@@ -146,6 +149,9 @@ func (o Options) check() error {
 	if strings.TrimSpace(o.Image) == "" {
 		missing = append(missing, "image")
 	}
+	if !o.IDs.present() {
+		missing = append(missing, "the uid:gid its pods run as")
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("the lock proof needs %s", strings.Join(missing, ", "))
 	}
@@ -166,7 +172,7 @@ func egressPod(o Options, role string, labels map[string]string, target Target, 
 	for k, v := range labels {
 		all[k] = v
 	}
-	return newPod(o.Namespace, o.Image, "s5n-probe-"+role+"-", all, dialCommand(target, want, dialTimeout, o.Settle))
+	return newPod(o.Namespace, o.Image, "s5n-probe-"+role+"-", all, dialCommand(target, want, dialTimeout, o.Settle), o.IDs)
 }
 
 // dnsPort is CoreDNS's prometheus listener, which kube-dns exposes everywhere.

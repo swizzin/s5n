@@ -1304,6 +1304,12 @@ func migrateProveLock(ctx context.Context, cs kubernetes.Interface, chart releas
 	if err != nil {
 		return err
 	}
+	// The rehearsal's pods run as the box's own user, as the apps will: the
+	// namespace's ids policy admits no other.
+	uid, gid, err := release.BoxOwner(values)
+	if err != nil {
+		return err
+	}
 	client := netproof.Cluster{Client: cs}
 	// The proof dials the address every app's gate will: the one in the grant.
 	target, err := netproof.ParseTarget(fmt.Sprint(values["rehearsalGate"]))
@@ -1318,6 +1324,7 @@ func migrateProveLock(ctx context.Context, cs kubernetes.Interface, chart releas
 		Namespace: namespace,
 		Release:   release.ReleaseName,
 		Image:     image,
+		IDs:       netproof.IDs{UID: uid, GID: gid},
 		Target:    target,
 		Internet:  rehearsalInternet,
 		// Each probe dials until its answer holds (a CNI programs a new pod's

@@ -2533,9 +2533,10 @@ PY
   # probe carries no release label, so it proves the login's ingress policy.
   log "the login refuses every caller but the Gateway"
   # A bare `kubectl run` is refused by Pod Security, and that refusal must not read as the timeout.
+  # The pod runs as the seedbox's own user, the only one the grant's binding admits.
   probe_out=$(timeout 90 $K -n "$NS" run oidc-probe --rm -i --restart=Never \
     --labels=s5n.io/probe=oidc --image="$CURL_IMAGE" --quiet \
-    --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"runAsGroup":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"oidc-probe","image":"'"$CURL_IMAGE"'","command":["curl","-s","-o","/dev/null","--max-time","5","-w","%{http_code}","http://authelia.s5n-system:9091/auth/api/health"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"runAsUser":65534}}]}}' \
+    --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"',"runAsGroup":'"$SEEDBOX_PGID"',"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"oidc-probe","image":"'"$CURL_IMAGE"'","command":["curl","-s","-o","/dev/null","--max-time","5","-w","%{http_code}","http://authelia.s5n-system:9091/auth/api/health"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"'}}]}}' \
     2>&1 || true)
   echo "  probe (no release label) -> authelia.s5n-system:9091/auth/api/health: ${probe_out:-timed out}"
   case "$probe_out" in

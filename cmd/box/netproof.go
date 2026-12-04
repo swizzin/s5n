@@ -70,6 +70,12 @@ func proveNetworkPolicy(ctx context.Context, kc, namespace string, chart release
 	if err != nil {
 		return err
 	}
+	// The proof's pods run as the seedbox's own user: the namespace's ids policy
+	// admits no other, and it is the user the apps themselves run as.
+	uid, gid, err := release.BoxOwner(values)
+	if err != nil {
+		return err
+	}
 	cfg, err := kube.Config(kc)
 	if err != nil {
 		return fmt.Errorf("kubeconfig %s: %w", kc, err)
@@ -85,6 +91,7 @@ func proveNetworkPolicy(ctx context.Context, kc, namespace string, chart release
 	rep, err := netproof.ProveIngress(ctx, netproof.Cluster{Client: cs}, netproof.IngressOptions{
 		Namespace: namespace,
 		Image:     image,
+		IDs:       netproof.IDs{UID: uid, GID: gid},
 		// Same shape as the lock proof: a CNI programs a new pod's policy a moment
 		// after it starts, so each dial settles before its answer counts.
 		Settle:  20 * time.Second,

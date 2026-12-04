@@ -158,12 +158,19 @@ func exits(codes ...int32) []scripted {
 	return out
 }
 
+// probeUID and probeGID are the ids the tests' proofs run their pods as.
+const (
+	probeUID = 1000
+	probeGID = 1000
+)
+
 func options() Options {
 	return Options{
 		Namespace: "seedbox",
 		Release:   "s5n",
 		Image:     "ghcr.io/swizzin/s5n:0.5.0@sha256:" + strings.Repeat("0", 64),
 		Target:    Target{Host: "10.0.0.2", Port: 9153},
+		IDs:       IDs{UID: probeUID, GID: probeGID},
 		Timeout:   0,
 	}
 }
@@ -276,6 +283,23 @@ func TestEgressPodsAreTheOnesTheClusterWillAdmit(t *testing.T) {
 	}
 }
 
+// TestAProofWithoutIDsIsRefused: the pods would be refused by the namespace's ids
+// policy instead of proving anything, so the proof says so before it creates one.
+func TestAProofWithoutIDsIsRefused(t *testing.T) {
+	ing := ingressOptions()
+	ing.IDs = IDs{}
+	if _, err := ProveIngress(context.Background(), &fakePods{}, ing); err == nil ||
+		!strings.Contains(err.Error(), "uid:gid") {
+		t.Fatalf("ProveIngress with no ids = %v, want a refusal naming them", err)
+	}
+	eg := options()
+	eg.IDs = IDs{}
+	if _, err := ProveEgress(context.Background(), &fakePods{}, eg); err == nil ||
+		!strings.Contains(err.Error(), "uid:gid") {
+		t.Fatalf("ProveEgress with no ids = %v, want a refusal naming them", err)
+	}
+}
+
 // assertRestricted checks a probe pod against restricted and the image rule.
 func assertRestricted(t *testing.T, pod *corev1.Pod) {
 	t.Helper()
@@ -299,6 +323,13 @@ func assertRestricted(t *testing.T, pod *corev1.Pod) {
 	sc := c.SecurityContext
 	if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
 		t.Errorf("%s container security context = %+v", pod.Name, sc)
+	}
+	// The namespace's admission policy admits a pod only as the seedbox's own
+	// user, so a proof that ran as anything else would be refused instead of run.
+	podsc := spec.SecurityContext
+	if podsc == nil || podsc.RunAsUser == nil || *podsc.RunAsUser != probeUID ||
+		podsc.RunAsGroup == nil || *podsc.RunAsGroup != probeGID {
+		t.Errorf("%s pod security context = %+v, want uid %d gid %d", pod.Name, podsc, probeUID, probeGID)
 	}
 	if sc.Capabilities == nil || len(sc.Capabilities.Drop) != 1 || sc.Capabilities.Drop[0] != "ALL" {
 		t.Errorf("%s drops %v, want ALL", pod.Name, sc.Capabilities)

@@ -51,6 +51,18 @@ type Target struct {
 	Port int
 }
 
+// IDs is the user and group every probe pod runs as: the seedbox's own, because
+// the namespace's admission policy refuses a pod that runs as any other.
+type IDs struct {
+	UID int
+	GID int
+}
+
+// present reports whether both ids are a user and group a pod can run as.
+func (i IDs) present() bool {
+	return i.UID > 0 && i.GID > 0
+}
+
 // ParseTarget reads a host:port back, as the grant records it.
 func ParseTarget(s string) (Target, error) {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(s))
@@ -118,9 +130,10 @@ func (c Cluster) Services(ctx context.Context, namespace string) (*corev1.Servic
 }
 
 // newPod is one probe pod: the release's own image (already pulled, and what the
-// image policy blesses), the restricted context every app has, a label naming its
-// part, and the command that answers.
-func newPod(namespace, image, prefix string, labels map[string]string, command []string) *corev1.Pod {
+// image policy blesses), the grant's own uid and gid (what the ids policy admits),
+// the restricted context every app has, a label naming its part, and the command
+// that answers.
+func newPod(namespace, image, prefix string, labels map[string]string, command []string, ids IDs) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: prefix,
@@ -133,6 +146,8 @@ func newPod(namespace, image, prefix string, labels map[string]string, command [
 			EnableServiceLinks:           ptr.To(false),
 			SecurityContext: &corev1.PodSecurityContext{
 				RunAsNonRoot:   ptr.To(true),
+				RunAsUser:      ptr.To(int64(ids.UID)),
+				RunAsGroup:     ptr.To(int64(ids.GID)),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
 			Containers: []corev1.Container{{
