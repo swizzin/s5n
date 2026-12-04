@@ -236,6 +236,14 @@ spec:
           protocol: TCP
         - port: bt-udp
           protocol: UDP
+    {{- else if eq $inst.app "syncthing" }}
+    {{- /* Every peer on the internet dials the sync port, on either protocol. The GUI has no
+           rule of its own: the http port above admits only the Gateway. */}}
+    - ports:
+        - port: sync-tcp
+          protocol: TCP
+        - port: sync-udp
+          protocol: UDP
     {{- end }}
 {{- end }}
 {{- end }}

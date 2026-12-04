@@ -426,5 +426,9 @@ seccompProfile:
        route in that tag: the public info is what a client discovers a server
        with, so it answers before the wizard is complete too. */ -}}
 /system/info/public
+{{- else if eq .app "syncthing" -}}
+{{- /* Its own health route, on the GUI port and needing no API key: it answers OK as soon as
+       the API server is up (lib/api/api.go at v2.1.7 mounts it as noauth). */ -}}
+/rest/noauth/health
 {{- end -}}
 {{- end -}}

@@ -39,6 +39,12 @@
 {{- if eq $inst.app "qbittorrent" }}
 {{- $torrentPort = required "apps.qbittorrent.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" (($cfg.torrent | default dict).port) }}
 {{- end }}
+{{- /* The sync port, on TCP and QUIC together: a peer is told the one number it dials, and
+       the Service holds it on both protocols. No chart default, as the peer port. */}}
+{{- $syncPort := "" }}
+{{- if eq $inst.app "syncthing" }}
+{{- $syncPort = required "apps.syncthing.sync.port: set the port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" (($cfg.sync | default dict).port) }}
+{{- end }}
 {{- /* FileBrowser Quantum's whole configuration is this file: it never writes it back (every
        UI setting is a database row), mounted at the app's own config path so a migrated
        copy is what the mount hides. Its OIDC client secret cannot live here; see env below. */}}
@@ -182,7 +188,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") }}
+      {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "syncthing") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- if or $root.Values.rehearsal $credentialInit $loginWait }}
       initContainers:
@@ -642,6 +648,30 @@ spec:
               subPath: {{ $inst.name }}
             - name: tmp
               mountPath: /tmp
+        {{- else if eq $inst.app "syncthing" }}
+        {{- /* Syncthing's listen addresses, announce and NAT switches and its GUI address are
+               config.xml elements with no flag, so this writes those and nothing else before the
+               app reads the file (internal/stconf). The GUI gets no account: only the edge's login. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - syncthing-config
+            - --conf=/config/config.xml
+            - --gui-port={{ $cfg.port }}
+            - --sync-port={{ $syncPort }}
+            {{- /* The data contract's directory for this app. The wiring Job's data step walks
+                   Arr instances, and Syncthing has none, so the step that runs for every start
+                   makes it. */}}
+            - --folder=/data/sync
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
         {{- end }}
         {{- end }}
       {{- end }}
@@ -672,6 +702,12 @@ spec:
               value: {{ $cfg.port | quote }}
             - name: QBT_TORRENTING_PORT
               value: {{ $torrentPort | quote }}
+            {{- else if eq $inst.app "syncthing" }}
+            {{- /* Its home is the claim's syncthing/ directory, which the subPath mount makes
+                   /config: config.xml, the identity beside it and the index the app rebuilds.
+                   The image's own STHOMEDIR is /var/syncthing, on the read-only root. */}}
+            - name: STHOMEDIR
+              value: /config
             {{- else if eq $inst.app "bazarr" }}
             {{- /* The image's own port variable, passed to `bazarr.py --port`
                    (apps/bazarr/entrypoint.sh in home-operations/containers): the flag wins over the
@@ -894,6 +930,15 @@ spec:
               protocol: TCP
             - name: bt-udp
               containerPort: {{ $torrentPort }}
+              protocol: UDP
+            {{- else if eq $inst.app "syncthing" }}
+            {{- /* The container listens on the node port itself, so the port it announces to
+                   global discovery is the one a peer reaches through the Service. */}}
+            - name: sync-tcp
+              containerPort: {{ $syncPort }}
+              protocol: TCP
+            - name: sync-udp
+              containerPort: {{ $syncPort }}
               protocol: UDP
             {{- end }}
           {{- /* Thirty minutes to open the port, for every app: an app migrates its database before it
@@ -1142,6 +1187,42 @@ spec:
       protocol: UDP
       {{- if eq $cfg.torrent.service.type "NodePort" }}
       nodePort: {{ $torrentPort }}
+      {{- end }}
+{{- end }}
+{{- if eq $inst.app "syncthing" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $inst.name }}-sync
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+  {{- with $cfg.sync.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $cfg.sync.service.type }}
+  {{- if ne $cfg.sync.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ $cfg.sync.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "s5n.selector" $ctx | nindent 4 }}
+  ports:
+    - name: sync-tcp
+      port: {{ $syncPort }}
+      targetPort: sync-tcp
+      protocol: TCP
+      {{- if eq $cfg.sync.service.type "NodePort" }}
+      nodePort: {{ $syncPort }}
+      {{- end }}
+    - name: sync-udp
+      port: {{ $syncPort }}
+      targetPort: sync-udp
+      protocol: UDP
+      {{- if eq $cfg.sync.service.type "NodePort" }}
+      nodePort: {{ $syncPort }}
       {{- end }}
 {{- end }}
 {{- if $root.Values.gateway.enabled }}
