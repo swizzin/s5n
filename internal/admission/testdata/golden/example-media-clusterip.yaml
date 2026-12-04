@@ -10,7 +10,7 @@ data:
   # Generated from internal/admission/testdata/charts/clusterip/variants.yaml; edit the chart, not this.
   blessedRepositories: "registry.example.com/seedbox/plex"
   serviceType: ClusterIP
-  torrentNodePort: "31999"
+  nodePorts: "31999"
   puid: "1000"
   pgid: "1000"
 

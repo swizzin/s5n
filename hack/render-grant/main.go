@@ -1,6 +1,9 @@
 // Command render-grant prints one user's admission params and bindings.
 //
-//	render-grant <chart-dir> <namespace> <torrent-node-port> <service-type> <puid> <pgid>
+//	render-grant <chart-dir> <namespace> <node-ports> <service-type> <puid> <pgid>
+//
+// <node-ports> is the comma-separated list of ports the grant assigns, one per app the
+// box enables that exposes one on the node, and empty for a box that exposes none.
 //
 // The multi-document YAML it writes goes through `kubectl apply -f -` as root, at `box
 // adduser` and again on every apply, so a release that blesses a new repository reaches
@@ -14,20 +17,21 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/swizzin/s5n/internal/admission"
 )
 
-const usage = "usage: render-grant <chart-dir> <namespace> <torrent-node-port> <service-type> <puid> <pgid>"
+const usage = "usage: render-grant <chart-dir> <namespace> <node-ports> <service-type> <puid> <pgid>"
 
 func main() {
 	if len(os.Args) != 7 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	port, err := strconv.Atoi(os.Args[3])
+	ports, err := parsePorts(os.Args[3])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "render-grant: torrent nodePort %q is not a number\n", os.Args[3])
+		fmt.Fprintf(os.Stderr, "render-grant: %v\n", err)
 		os.Exit(1)
 	}
 	puid, err := strconv.Atoi(os.Args[5])
@@ -41,11 +45,11 @@ func main() {
 		os.Exit(1)
 	}
 	docs, err := admission.RenderChart(os.Args[1], admission.Grant{
-		Namespace:       os.Args[2],
-		TorrentNodePort: port,
-		ServiceType:     os.Args[4],
-		PUID:            puid,
-		PGID:            pgid,
+		Namespace:   os.Args[2],
+		NodePorts:   ports,
+		ServiceType: os.Args[4],
+		PUID:        puid,
+		PGID:        pgid,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "render-grant: %v\n", err)
@@ -60,4 +64,23 @@ func main() {
 		fmt.Fprintf(os.Stderr, "render-grant: write: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// parsePorts reads the comma-separated list the caller was given, refusing a blank entry
+// rather than skipping it: a list with a hole is a port the caller meant to grant.
+func parsePorts(list string) ([]int, error) {
+	list = strings.TrimSpace(list)
+	if list == "" {
+		return nil, nil
+	}
+	var ports []int
+	for _, field := range strings.Split(list, ",") {
+		field = strings.TrimSpace(field)
+		port, err := strconv.Atoi(field)
+		if err != nil {
+			return nil, fmt.Errorf("node port %q is not a number", field)
+		}
+		ports = append(ports, port)
+	}
+	return ports, nil
 }

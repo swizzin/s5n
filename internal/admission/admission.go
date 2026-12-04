@@ -45,9 +45,10 @@ type Grant struct {
 	// Namespace is the user's seedbox namespace: the binding selects exactly it,
 	// and the params object is named after it.
 	Namespace string
-	// TorrentNodePort is the single nodePort a Service in this namespace may set.
-	// It is a port on the node, so root assigns it (docs/box.md).
-	TorrentNodePort int
+	// NodePorts are the nodePorts a Service in this namespace may set: one per app the
+	// grant enables that exposes one, and none for a box that exposes no port at all.
+	// They are ports on the node, so root assigns them (docs/box.md).
+	NodePorts []int
 	// ServiceType is the type the torrent peers Service may use, besides
 	// ClusterIP, which is always admitted.
 	ServiceType string
@@ -64,8 +65,10 @@ func (g Grant) validate() error {
 	if !validDNSLabel(g.Namespace) {
 		return fmt.Errorf("namespace %q is not a DNS label: lowercase letters, digits and '-', at most 63 characters, not starting or ending with '-'", g.Namespace)
 	}
-	if g.TorrentNodePort < minNodePort || g.TorrentNodePort > maxNodePort {
-		return fmt.Errorf("torrent nodePort %d is outside the NodePort range %d-%d", g.TorrentNodePort, minNodePort, maxNodePort)
+	for _, port := range g.NodePorts {
+		if port < minNodePort || port > maxNodePort {
+			return fmt.Errorf("nodePort %d is outside the NodePort range %d-%d", port, minNodePort, maxNodePort)
+		}
 	}
 	if err := validID("puid", g.PUID); err != nil {
 		return err
