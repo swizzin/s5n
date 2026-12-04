@@ -58,10 +58,10 @@ type Decision struct {
 	// Resolver decides Let's Encrypt against self-signed; nil answers "nothing", and
 	// the safe issuer is chosen rather than a lookup invented.
 	Resolver Resolver
-	// NodePorts is the cluster-wide nodePort LIST only root may read, how the torrent
-	// port is picked free; nil refuses rather than guessing.
+	// NodePorts is the cluster-wide nodePort LIST only root may read, how a node port
+	// is picked free; nil refuses rather than guessing.
 	NodePorts func(ctx context.Context) ([]NodePort, error)
-	// Rand answers a number in [0, n) for the torrent port pick; nil is crypto/rand.
+	// Rand answers a number in [0, n) for a node port pick; nil is crypto/rand.
 	Rand func(n int) int
 
 	// steps is how many steps this run shows: advice for a UI, never an input.
@@ -92,11 +92,11 @@ type Options struct {
 	// Apps is the app list by catalog name; instances are root's, via `box install`.
 	Apps []string
 	// SwitchesOn are the apps a migration turns on after this install, so a box-wide
-	// decision (the torrent port) is still made.
+	// decision (a node port) is still made.
 	SwitchesOn []string
-	// TorrentPort is the source's peer port: kept when this cluster can use it, since
-	// trackers and forwards already point at it.
-	TorrentPort int
+	// SourcePorts are the ports a migration read, by values path: kept when this
+	// cluster can use them, since trackers and forwards already point at them.
+	SourcePorts map[string]int
 	// PUID and PGID own the data path's files; PUIDSet and PGIDSet win over the grant.
 	PUID, PGID int
 	PUIDSet    bool
@@ -150,8 +150,8 @@ type Answers struct {
 	Login string
 	// Namespace is the seedbox's namespace, which the login or the flag named.
 	Namespace string
-	// Port is the torrent port the grant records, or nil when no app has one.
-	Port any
+	// Ports are the node ports the grant records, by values path.
+	Ports map[string]int
 	// Hosts are the certificate names this run decided, the box's own first.
 	Hosts []Host
 	// NoticeURL is where box posts notices, when this run was asked.
@@ -443,9 +443,9 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	// The peer port is on the node: read before any answer is written, so no free port
+	// The node ports are on the node: read before any answer is written, so no free port
 	// is a refusal, not a half-finished dialog.
-	port, err := d.torrentPort(ctx, apps, grantNow, opts)
+	ports, err := d.decidePorts(ctx, apps, grantNow, opts)
 	if err != nil {
 		return res, err
 	}
@@ -520,7 +520,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			Apps:       apps,
 			Login:      loginName,
 			Namespace:  namespace,
-			Port:       port,
+			Ports:      ports,
 			Hosts:      res.Hosts,
 			NoticeURL:  noticeURL,
 		}); err != nil {
@@ -540,9 +540,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	for _, name := range d.Catalog.Names() {
 		grantAnswers = append(grantAnswers, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
 	}
-	// The peer port last, so the grant reads app by app.
-	if port != nil {
-		grantAnswers = append(grantAnswers, answer{key: torrentPortKey, value: port})
+	// The node ports last, so the grant reads app by app.
+	for _, p := range d.Catalog.NodePorts() {
+		if port, ok := ports[p.Key]; ok {
+			grantAnswers = append(grantAnswers, answer{key: p.Key, value: port})
+		}
 	}
 	// The Gateway's proxy address, for an app that signs in through the login. The
 	// question is whether this chart serves an app that way, not whether one this

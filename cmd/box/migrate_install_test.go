@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/swizzin/s5n/internal/archive"
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/say"
@@ -444,5 +445,21 @@ func TestSourceTorrentPortReadsTheSnapshotsQbittorrent(t *testing.T) {
 	empty := &bundle.Opened{Dir: dir, Configs: map[string]string{}}
 	if got := sourceTorrentPort(planWithQbittorrent(), empty); got != 0 {
 		t.Errorf("sourceTorrentPort with no config in the snapshot = %d, want 0", got)
+	}
+}
+
+// The source's port reaches init under the key the catalog declares: a migration
+// never spells a values path of its own.
+func TestSourcePortsKeysTheSourcePortByTheCatalog(t *testing.T) {
+	cat, err := catalog.Load(filepath.Join("..", "..", "charts", "s5n"))
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	got := sourcePorts(cat, 30047)
+	if len(got) != 1 || got["apps.qbittorrent.torrent.port"] != 30047 {
+		t.Fatalf("source ports = %v, want qBittorrent's 30047", got)
+	}
+	if got := sourcePorts(cat, 0); got != nil {
+		t.Fatalf("source ports with no source port = %v, want none", got)
 	}
 }

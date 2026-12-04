@@ -10,6 +10,13 @@ import (
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
+// The fixture chart's first declared port, and the app that holds it: the tests
+// assert one decision by name and the multi-port one by both.
+const (
+	torrentApp     = "qbittorrent"
+	torrentPortKey = "apps.qbittorrent.torrent.port"
+)
+
 // The band is Kubernetes' own, min(max(16, size/32), 128) ports from the start of
 // the range (pkg/registry/core/service/portallocator's calculateRangeOffset at the
 // pinned version): its first 128, not the upper part the API server assigns from.
@@ -82,32 +89,42 @@ func TestPickPortAlmostFull(t *testing.T) {
 	}
 }
 
-// A full band is a refusal naming the band and how many Services are in it.
-func TestPickPortFullNamesTheBandAndTheServices(t *testing.T) {
+// A full band is not a refusal: the draw moves past it, into the part of the range
+// Kubernetes assigns its own nodePorts from.
+func TestPickPortFullBandPicksAboveIt(t *testing.T) {
 	lo, hi := staticBand(nodePortRangeStart, nodePortRangeEnd)
 	var held []NodePort
 	for port := lo; port <= hi; port++ {
 		held = append(held, NodePort{Port: port, Service: fmt.Sprintf("other/svc-%d", port)})
 	}
-	_, err := pickPort(lo, hi, held, func(int) int { return 0 })
-	if err == nil {
-		t.Fatal("a full band was picked from")
-	}
-	for _, want := range []string{"30000-30085", "86 Services"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error = %q, want it to name %q", err, want)
+	got, err := pickPort(lo, hi, held, func(n int) int {
+		if want := nodePortRangeEnd - hi; n != want {
+			t.Fatalf("the draw was offered %d ports, want the rest of the range's %d", n, want)
 		}
+		return 0
+	})
+	if err != nil {
+		t.Fatalf("pickPort: %v", err)
+	}
+	if got != hi+1 {
+		t.Fatalf("pickPort = %d, want the first port above the band %d", got, hi+1)
+	}
+	if inBand(got) {
+		t.Fatalf("%d is inside the band", got)
 	}
 }
 
 // TCP and UDP on one number are one Service in the way, not two.
 func TestPickPortCountsServicesNotPorts(t *testing.T) {
-	_, err := pickPort(30000, 30000, []NodePort{
-		{Port: 30000, Service: "other/peers"},
-		{Port: 30000, Service: "other/peers"},
-	}, func(int) int { return 0 })
+	var held []NodePort
+	for port := nodePortRangeStart; port <= nodePortRangeEnd; port++ {
+		held = append(held, NodePort{Port: port, Service: "other/peers"})
+	}
+	// A second protocol on one number is the same Service.
+	held = append(held, NodePort{Port: nodePortRangeStart, Service: "other/peers"})
+	_, err := pickPort(nodePortRangeStart, nodePortRangeStart, held, func(int) int { return 0 })
 	if err == nil {
-		t.Fatal("a full band was picked from")
+		t.Fatal("a full range was picked from")
 	}
 	if !strings.Contains(err.Error(), "1 Service in this cluster") {
 		t.Fatalf("error = %q, want one Service", err)
@@ -216,8 +233,9 @@ func TestTorrentPortIsKeptAndTheClusterIsNotRead(t *testing.T) {
 	}
 }
 
-// A full band is refused before anything is written.
-func TestTorrentPortFullBandRefusesBeforeAnyWrite(t *testing.T) {
+// A full band still gets a port: box moves past the band, into the rest of the
+// range, and records which number it picked.
+func TestTorrentPortIsPickedAboveTheBandWhenItIsFull(t *testing.T) {
 	lo, hi := staticBand(nodePortRangeStart, nodePortRangeEnd)
 	var held []NodePort
 	for port := lo; port <= hi; port++ {
@@ -225,11 +243,35 @@ func TestTorrentPortFullBandRefusesBeforeAnyWrite(t *testing.T) {
 	}
 	h := torrentHarness(t, held)
 
+	res, err := h.run(h.options())
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if !contains(res.GrantChanged, torrentPortKey) {
+		t.Fatalf("grant keys changed = %v, want %s", res.GrantChanged, torrentPortKey)
+	}
+	if grant := h.read(h.grantPath); !strings.Contains(grant, fmt.Sprintf("torrent:\n      port: %d", hi+1)) {
+		t.Fatalf("the grant does not record the port above the band:\n%s", grant)
+	}
+	if got := h.out.String(); !strings.Contains(got, fmt.Sprintf("· torrent port   picked    %d\n", hi+1)) {
+		t.Fatalf("init did not report the port above the band:\n%s", got)
+	}
+}
+
+// Only a NodePort range with no free port at all refuses, before anything is
+// written.
+func TestTorrentPortRefusesWhenTheWholeRangeIsFull(t *testing.T) {
+	var held []NodePort
+	for port := nodePortRangeStart; port <= nodePortRangeEnd; port++ {
+		held = append(held, NodePort{Port: port, Service: fmt.Sprintf("other/svc-%d", port)})
+	}
+	h := torrentHarness(t, held)
+
 	_, err := h.run(h.options())
 	if err == nil {
-		t.Fatal("init installed a box with no free port in the band")
+		t.Fatal("init installed a box with no free port in the range")
 	}
-	for _, want := range []string{"30000-30085", "86 Services"} {
+	for _, want := range []string{"30000-32767", "NodePort range"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %q, want it to name %q", err, want)
 		}
@@ -242,6 +284,38 @@ func TestTorrentPortFullBandRefusesBeforeAnyWrite(t *testing.T) {
 	}
 	if len(h.host.mkdirs) != 0 {
 		t.Fatalf("directories were created anyway: %v", h.host.mkdirs)
+	}
+}
+
+// Every app that declares a port gets one, in catalog order, and a port this run
+// already decided is held like a Service's: two apps never share a number.
+func TestEveryEnabledAppsPortIsDecided(t *testing.T) {
+	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
+	apps := []string{"alpha", torrentApp, "delta"}
+
+	ports, err := h.decision.decidePorts(context.Background(), apps, nil, h.options())
+	if err != nil {
+		t.Fatalf("decide the ports: %v\n%s", err, h.out)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("ports = %v, want qBittorrent's and the second app's", ports)
+	}
+	if got := ports[torrentPortKey]; got != 30001 {
+		t.Fatalf("qBittorrent's port = %d, want 30001", got)
+	}
+	// 30001 is decided above: the next app's port must not reuse it.
+	if got := ports["apps.delta.listen.port"]; got != 30002 {
+		t.Fatalf("the second app's port = %d, want 30002", got)
+	}
+	got := h.out.String()
+	if !strings.Contains(got, "· torrent port   picked    30001\n") {
+		t.Fatalf("init did not report qBittorrent's port:\n%s", got)
+	}
+	if !strings.Contains(got, "· sync port      picked    30002\n") {
+		t.Fatalf("init did not report the second app's port:\n%s", got)
+	}
+	if i, j := strings.Index(got, "torrent port"), strings.Index(got, "sync port"); i > j {
+		t.Fatalf("the ports are not reported in catalog order:\n%s", got)
 	}
 }
 
@@ -425,7 +499,7 @@ func TestTorrentPortUnaskedWhenThePlanBringsNoQbittorrent(t *testing.T) {
 func TestTorrentPortKeepsTheSourcesPortWhenThisClusterCanUseIt(t *testing.T) {
 	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
 	opts := migratingOptions(h, torrentApp)
-	opts.TorrentPort = 30047
+	opts.SourcePorts = map[string]int{torrentPortKey: 30047}
 
 	if _, err := h.run(opts); err != nil {
 		t.Fatalf("a migrating init with the source's port: %v\n%s", err, h.out)
@@ -463,7 +537,7 @@ func TestTorrentPortPicksWhenTheSourcesPortCannotBeUsed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := torrentHarness(t, tc.held)
 			opts := migratingOptions(h, torrentApp)
-			opts.TorrentPort = tc.port
+			opts.SourcePorts = map[string]int{torrentPortKey: tc.port}
 
 			if _, err := h.run(opts); err != nil {
 				t.Fatalf("a migrating init: %v\n%s", err, h.out)

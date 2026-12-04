@@ -7,26 +7,20 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
-// The peer port is a port on the node, shared by every seedbox: the grant's, assigned
-// once by root (docs/box.md, "Root assigns the torrent port"), from the band Kubernetes
-// does not auto-assign from.
+// A node port is a port on the node, shared by every seedbox: the grant owns it,
+// assigned once by root (docs/box.md, "Root assigns the node ports apps declare").
 //
 // With ServiceNodePortStaticSubrange (GA in 1.29) dynamic nodePorts come from the top of
 // the range, falling into the bottom band only when it is exhausted, so a port there is
 // never taken by a Service asking for "any free port" -- as happened to the chart's fixed
-// 31111.
+// 31111. Above the band a held port is still never reassigned; the exposure is only
+// before the Service exists.
 const (
-	// torrentPortKey is the values path the port lives at, a grant key
-	// (internal/seedbox/grant.go): it is exposed on the node, so no values file may
-	// set it.
-	torrentPortKey = "apps.qbittorrent.torrent.port"
-	// torrentApp is that key's app: nothing else in the catalog exposes a peer port.
-	torrentApp = "qbittorrent"
-
 	// nodePortRangeStart and nodePortRangeEnd are the default --service-node-port-range.
 	// box cannot read an apiserver's own range, so it assumes the default: a
 	// narrowed cluster refuses the port at apply, and cmd/box's portRangeHint turns
@@ -68,34 +62,39 @@ func staticBand(start, end int) (lo, hi int) {
 	return start, start + offset - 1
 }
 
-// pickPort answers one free port in [lo, hi], at random rather than the lowest:
-// boxes installed the same day would otherwise walk the band in step and collide on
-// the next install. held is every nodePort the cluster has; a Service holds two
-// entries when a number is shared over TCP and UDP, so a refusal counts names.
+// pickPort answers one free port: the static band first, at random rather than the
+// lowest, because boxes installed the same day would otherwise walk the band in step
+// and collide on the next install. A full band falls through to the rest of the
+// range, which Kubernetes assigns its own dynamic nodePorts from. held is every
+// nodePort the cluster has, plus the ports this run already decided; a Service holds
+// two entries when a number is shared over TCP and UDP, so a refusal counts names.
 func pickPort(lo, hi int, held []NodePort, randInt func(int) int) (int, error) {
 	used := make(map[int]bool, len(held))
 	blocking := make(map[string]bool, len(held))
 	for _, h := range held {
 		used[h.Port] = true
-		if h.Port >= lo && h.Port <= hi && h.Service != "" {
+		if h.Service != "" && h.Port >= lo && h.Port <= nodePortRangeEnd {
 			blocking[h.Service] = true
 		}
 	}
-	free := make([]int, 0, hi-lo+1)
-	for port := lo; port <= hi; port++ {
-		if !used[port] {
-			free = append(free, port)
+	free := func(from, to int) []int {
+		ports := make([]int, 0, to-from+1)
+		for port := from; port <= to; port++ {
+			if !used[port] {
+				ports = append(ports, port)
+			}
 		}
+		return ports
 	}
-	if len(free) == 0 {
-		return 0, fmt.Errorf("the torrent port cannot be picked: every port box may pick from (%d-%d, the part of the NodePort range Kubernetes does not assign by itself) is held by %d %s in this cluster",
-			lo, hi, len(blocking), plural(len(blocking), "Service", "Services"))
+	if ports := free(lo, hi); len(ports) > 0 {
+		return ports[randInt(len(ports))], nil
 	}
-	return free[randInt(len(free))], nil
+	if ports := free(hi+1, nodePortRangeEnd); len(ports) > 0 {
+		return ports[randInt(len(ports))], nil
+	}
+	return 0, fmt.Errorf("a node port cannot be picked: every port in this cluster's NodePort range (%d-%d) is held by %d %s in this cluster",
+		lo, nodePortRangeEnd, len(blocking), plural(len(blocking), "Service", "Services"))
 }
-
-// torrentPortRow is the row the decided port is printed as.
-const torrentPortRow = "torrent port"
 
 // pickRandom is the default draw: crypto/rand, because a predictable port is one
 // two boxes booting together can both pick.
@@ -112,56 +111,80 @@ func pickRandom(n int) int {
 	return int(v.Int64())
 }
 
-// torrentPort settles the grant's port, or nil: it keeps what the grant says and picks
-// only for a box with none, since a working port's peers learned it from the tracker.
-// The app is the box's, not this run's: a migrate install answers with every app off, so
-// SwitchesOn counts.
-func (d *Decision) torrentPort(ctx context.Context, apps []string, grantNow map[string]any, opts Options) (any, error) {
-	// The release says whether the key exists: the chart ships no default for the
-	// port, and one from before it has no key in its schema to fill in.
-	declared, err := seedbox.Declares(d.Schema, strings.Split(torrentPortKey, ".")...)
-	if err != nil {
-		return nil, err
-	}
-	if !declared {
-		return nil, nil
-	}
+// decidePorts settles a grant port for every enabled app's declared node port, in
+// catalog order: it keeps what the grant says and picks only for a box with none,
+// since a working port's peers learned it from the tracker. The apps are the box's,
+// not this run's -- a migrate install answers with every app off, so SwitchesOn
+// counts -- and a port picked earlier in this run is held for the next.
+func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[string]any, opts Options) (map[string]int, error) {
 	running := apps
 	if len(opts.SwitchesOn) > 0 {
 		running = append(append([]string{}, apps...), opts.SwitchesOn...)
 	}
-	if !contains(running, torrentApp) {
+	var ports []catalog.NodePort
+	for _, p := range d.Catalog.NodePorts() {
+		if !contains(running, p.App) {
+			continue
+		}
+		// The release says whether the key exists: the chart ships no default for
+		// a port, and one from before it has no key in its schema to fill in.
+		declared, err := seedbox.Declares(d.Schema, strings.Split(p.Key, ".")...)
+		if err != nil {
+			return nil, err
+		}
+		if declared {
+			ports = append(ports, p)
+		}
+	}
+	if len(ports) == 0 {
 		return nil, nil
 	}
-	if port, ok := intAt(grantNow, torrentPortKey); ok && port > 0 {
-		return port, nil
+	out := make(map[string]int, len(ports))
+	decided := make([]NodePort, 0, len(ports))
+	var held []NodePort
+	read := false
+	for _, p := range ports {
+		if port, ok := intAt(grantNow, p.Key); ok && port > 0 {
+			out[p.Key] = port
+			decided = append(decided, NodePort{Port: port})
+			continue
+		}
+		if !read {
+			if d.NodePorts == nil {
+				return nil, fmt.Errorf("%s is not set and box cannot read this cluster's Services to pick a free port: run box configure on the host box bootstrap set up, or as root", p.Key)
+			}
+			var err error
+			held, err = d.NodePorts(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("read this cluster's Services to pick a free %s: %w", p.Row, err)
+			}
+			read = true
+		}
+		taken := append(append([]NodePort{}, held...), decided...)
+		// A migrated box's peers, and any forward the operator set, point at the
+		// port the source announced. Keep it when a Service could hold it and
+		// nothing does: the whole NodePort range is the test, not box's band, since
+		// this number was not picked here and moving it costs the connections.
+		if port := opts.SourcePorts[p.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, taken) {
+			d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: p.Row, State: "kept", Facts: []string{fmt.Sprintf("%d from the source", port)}}})
+			out[p.Key] = port
+			decided = append(decided, NodePort{Port: port})
+			continue
+		}
+		lo, hi := staticBand(nodePortRangeStart, nodePortRangeEnd)
+		randInt := d.Rand
+		if randInt == nil {
+			randInt = pickRandom
+		}
+		port, err := pickPort(lo, hi, taken, randInt)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.Row, err)
+		}
+		d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: p.Row, State: "picked", Facts: []string{fmt.Sprintf("%d", port)}}})
+		out[p.Key] = port
+		decided = append(decided, NodePort{Port: port})
 	}
-	if d.NodePorts == nil {
-		return nil, fmt.Errorf("%s is not set and box cannot read this cluster's Services to pick a free port: run box configure on the host box bootstrap set up, or as root", torrentPortKey)
-	}
-	held, err := d.NodePorts(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read this cluster's Services to pick a free torrent port: %w", err)
-	}
-	// A migrated box's peers, and any forward the operator set, point at the port the
-	// source announced. Keep it when a Service could hold it and nothing does: the
-	// whole NodePort range is the test, not box's band, since this number was not
-	// picked here and moving it costs the connections.
-	if port := opts.TorrentPort; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, held) {
-		d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: torrentPortRow, State: "kept", Facts: []string{fmt.Sprintf("%d from the source", port)}}})
-		return port, nil
-	}
-	lo, hi := staticBand(nodePortRangeStart, nodePortRangeEnd)
-	randInt := d.Rand
-	if randInt == nil {
-		randInt = pickRandom
-	}
-	port, err := pickPort(lo, hi, held, randInt)
-	if err != nil {
-		return nil, err
-	}
-	d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: torrentPortRow, State: "picked", Facts: []string{fmt.Sprintf("%d", port)}}})
-	return port, nil
+	return out, nil
 }
 
 // portHeld reports whether a Service in the cluster already holds port.

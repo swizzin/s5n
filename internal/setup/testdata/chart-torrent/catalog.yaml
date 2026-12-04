@@ -34,4 +34,17 @@ apps:
     description: the app with the peer port
     instances: false
     default: false
+    ports:
+      - block: torrent
+        row: torrent port
+    questions: []
+  # A second app with a port on the node: configure decides every port in catalog
+  # order, and this one is how the tests tell one decision from two.
+  delta:
+    description: the app with a second node port
+    instances: false
+    default: false
+    ports:
+      - block: listen
+        row: sync port
     questions: []

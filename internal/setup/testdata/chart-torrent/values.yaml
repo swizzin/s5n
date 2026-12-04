@@ -49,3 +49,8 @@ apps:
       # no default, so this fixture chart carries the same shape as the real one.
       service:
         type: NodePort
+  delta:
+    enabled: false
+    listen:
+      service:
+        type: NodePort

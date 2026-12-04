@@ -186,6 +186,20 @@ func sourceTorrentPort(p *plan.Plan, opened *bundle.Opened) int {
 	return 0
 }
 
+// sourcePorts is the source's port under the values key the catalog declares for
+// qBittorrent, or none: the one peer port a migration reads.
+func sourcePorts(cat *catalog.Catalog, port int) map[string]int {
+	if port <= 0 || cat == nil {
+		return nil
+	}
+	for _, p := range cat.NodePorts() {
+		if p.App == "qbittorrent" {
+			return map[string]int{p.Key: port}
+		}
+	}
+	return nil
+}
+
 // migrateInstall installs a fresh host's box with the apps off, then the timer.
 // class is the GatewayClass the preview chose: asking twice, or choosing twice,
 // is how a box's routes move. switchesOn and sourcePort carry init's port
