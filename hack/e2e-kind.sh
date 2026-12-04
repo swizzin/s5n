@@ -202,7 +202,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh}
+           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,syncthing}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -339,7 +339,7 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
 # The ids are the chart's default puid:pgid, which is what these pods run as.
-go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort 1000 1000 | $K apply -f - >/dev/null
+go run ./hack/render-grant charts/s5n "$NS" 30080,30081 NodePort 1000 1000 | $K apply -f - >/dev/null
 
 # A binding takes effect a moment after it is created, and each of the two on its own, so
 # this waits for a denial from each. A dry-run create is a real admission request that
@@ -649,6 +649,12 @@ apps:
     enabled: true
   filebrowser:
     enabled: true
+  # Its sync Service is a NodePort like the peers Service, and the chart ships no
+  # default for the number: this install names the one the grant below assigns.
+  syncthing:
+    enabled: true
+    sync:
+      port: 30081
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -1631,6 +1637,46 @@ PY
   esac
 done
 
+# Syncthing's GUI is served at the box's root once the route strips /syncthing, and the
+# bundle writes every asset and API URL relative to the page it was served: at
+# https://<box>/syncthing/ the same page's `vendor/...` and `rest/...` land back under the
+# prefix, which is the whole reason rewritePath is true for it.
+: >"$WORK/syncthing-headers"
+code=$(gw_get -s -D "$WORK/syncthing-headers" -o "$WORK/syncthing.html" -w '%{http_code}' \
+  "https://${DOMAIN}/syncthing/" || true)
+loc=$(grep -i '^location:' "$WORK/syncthing-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /syncthing/ via gateway -> ${code} ${loc}"
+[ "$code" = 200 ] || { echo "/syncthing/ did not serve its UI: ${code}"; fail=1; }
+[ -z "$loc" ] || { echo "/syncthing/ redirected to ${loc}: the GUI is asking for a login of its own"; fail=1; }
+grep -qi '<!doctype html' "$WORK/syncthing.html" || { echo "/syncthing/ answered ${code} without an HTML document"; fail=1; }
+sasset=$(grep -oE '(src|href)="[^"]+\.(js|css)"' "$WORK/syncthing.html" | head -1 | sed 's/^[a-z]*="//; s/"$//' || true)
+echo "  asset the page references: ${sasset}"
+case "$sasset" in
+  "" | /*) echo "the asset ${sasset:-none} is absolute or missing: the GUI's relative URLs did not survive the stripped prefix"; fail=1 ;;
+  *) code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/syncthing/${sasset}" || true)
+     echo "GET /syncthing/${sasset} via gateway -> ${code}"; [ "$code" = 200 ] || fail=1 ;;
+esac
+# Its own health route answers without a key, which is the readiness probe too.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/syncthing/rest/noauth/health" || true)
+echo "GET /syncthing/rest/noauth/health via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# The chart's init step, read back from the config the app is running on: one number for
+# TCP and QUIC, the GUI on every interface, and no folder Syncthing made for itself.
+slisten=$($K -n "$NS" exec syncthing-0 -- sed -n 's|.*<listenAddress>\(.*\)</listenAddress>.*|\1|p' /config/config.xml | tr '\n' ' ' || true)
+sgui_direct=$($K -n "$NS" exec syncthing-0 -- sed -n '/<gui /,/<\/gui>/s|.*<address>\(.*\)</address>.*|\1|p' /config/config.xml || true)
+sfolders=$($K -n "$NS" exec syncthing-0 -- grep -c '<folder ' /config/config.xml || true)
+echo "  config.xml listens on '${slisten}', GUI '${sgui_direct}', ${sfolders} folder element(s)"
+[ "$slisten" = "tcp://:30081 quic://:30081 " ] ||
+  { echo "config.xml does not listen on the node port on both protocols"; fail=1; }
+[ "$sgui_direct" = "0.0.0.0:8384" ] ||
+  { echo "the GUI is bound to '${sgui_direct}', not every interface: nothing but a port-forward could reach it"; fail=1; }
+# Only the defaults template, which is what a folder the person adds starts from: no
+# folder the image made for itself.
+[ "${sfolders:-0}" = 1 ] ||
+  { echo "config.xml carries ${sfolders} folder elements: the app made one for itself"; fail=1; }
+# The folder a new one starts in is the data contract's, and the app runs as the box's uid.
+$K -n "$NS" exec syncthing-0 -- test -d /data/sync ||
+  { echo "/data/sync is not a directory in the app's pod"; fail=1; }
+
 # Tautulli's prefix is its own setting: the init container seals http_root to /tautulli
 # on every start because the app builds absolute redirects and asset URLs from it. Its
 # index is a redirect that must stay inside the prefix, and the page it lands on must
@@ -1706,6 +1752,23 @@ then
   :
 else
   echo "TCP ${PEER_ADDR}:30080 -> REFUSED/TIMEOUT"; fail=1
+fi
+
+# Syncthing's sync Service is the same shape on the number its own config listens on, so a
+# peer that read the port off global discovery reaches the app through the node.
+sync_type=$($K -n "$NS" get svc syncthing-sync \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
+echo "sync Service: ${sync_type}"; [ "$sync_type" = NodePort/30081/30081/TCP/UDP ] || fail=1
+if python3 - "$PEER_ADDR" <<'PY'
+import socket, sys
+s = socket.create_connection((sys.argv[1], 30081), timeout=10)
+s.close()
+print("TCP", sys.argv[1], "30081 -> connected")
+PY
+then
+  :
+else
+  echo "TCP ${PEER_ADDR}:30081 -> REFUSED/TIMEOUT"; fail=1
 fi
 
 # Hardlink invariant: downloads/ and media/ are one filesystem, as an Arr pod sees them.
