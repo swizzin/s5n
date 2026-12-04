@@ -7,7 +7,7 @@ None of these are built yet. Roughly in order:
 
 - `box doctor`, and the slow probes behind `box status`
 - `install` and `remove` per app
-- App logs and a restart: `box logs`, `box restart`
+- An app restart: `box restart`
 - Moving one app at a time: `box update <app>`
 - Backup and restore, on the same snapshot a migration writes
 - More users on one server (`adduser`)

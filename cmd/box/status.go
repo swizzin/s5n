@@ -38,11 +38,9 @@ import (
 type statusFacts struct {
 	// BoxVersion is the box this screen is printed by, from main.version.
 	BoxVersion string
-	// Name is the release and Domain the box's own name; Namespace is where the
-	// release runs, for the command a not-ready app names.
-	Name      string
-	Domain    string
-	Namespace string
+	// Name is the release and Domain the box's own name.
+	Name   string
+	Domain string
 	// Installed is the chart version; Unreachable means no cluster read at all.
 	Installed   string
 	Unreachable bool
@@ -269,7 +267,7 @@ func statusHeld(f statusFacts) string {
 
 // statusAppRows lists every instance the release runs, ready ones included: the
 // image it is on, then its state, then what keeps it there. A row that is not
-// ready names the command that shows why: there is no `box logs`.
+// ready names the command that shows why.
 func statusAppRows(f statusFacts) []say.Row {
 	rows := make([]say.Row, 0, len(f.Apps))
 	for _, app := range f.Apps {
@@ -279,12 +277,12 @@ func statusAppRows(f statusFacts) []say.Row {
 			row.Facts = []string{"scaled to zero"}
 		case app.NoPod:
 			row.Mark, row.Facts = say.MarkFailed, []string{"not ready: no pod"}
-			row.Command = logsCommand(f.Namespace, app.Name)
+			row.Command = logsCommand(app.Name)
 		case app.Ready:
 			row.Facts = []string{statusReadyFact(app, f.Now)}
 		default:
 			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now, f.Booted)}
-			row.Command = logsCommand(f.Namespace, app.Name)
+			row.Command = logsCommand(app.Name)
 		}
 		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App)} {
 			if fact != "" {
@@ -522,12 +520,8 @@ func statusAgo(at, now time.Time) string {
 	return say.Duration(d) + " ago"
 }
 
-// logsCommand is the command that shows why an app is not ready: there is no `box
-// logs`, so it is kubectl's, naming the workload the chart renders (one StatefulSet
-// per instance).
-func logsCommand(namespace, instance string) string {
-	return fmt.Sprintf("kubectl -n %s logs statefulset/%s", namespace, instance)
-}
+// logsCommand is the command that shows why an app is not ready.
+func logsCommand(instance string) string { return "box logs " + instance }
 
 // statusFlags are status's flags, including the dev unit directory.
 type statusFlags struct {
@@ -648,7 +642,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	if err != nil {
 		return facts, err
 	}
-	facts.Namespace, facts.Domain = namespace, grantDomain(sb)
+	facts.Domain = grantDomain(sb)
 	conf, _, err := hostconf.Load(hostconf.Path(*o.record))
 	if err != nil {
 		return facts, err

@@ -30,7 +30,6 @@ func statusTest() statusFacts {
 		BoxVersion: "0.7.0",
 		Name:       "s5n",
 		Domain:     "tv.example.com",
-		Namespace:  "s5n",
 		Installed:  "0.7.0",
 		Timer:      true, TimerInstalled: true, Interval: time.Hour,
 		Now: last.Add(48 * time.Minute),
@@ -228,7 +227,7 @@ func TestStatusScreen(t *testing.T) {
 		"apps",
 		"· qbittorrent    5.3.1-lt2.1  ready 12d · pinned (follows 5.3-lt2.1)",
 		"✗ radarr         6.2.0        not ready: restarting (3×, last 4m ago)",
-		"                              $ kubectl -n s5n logs statefulset/radarr",
+		"                              $ box logs radarr",
 		"· sonarr         4.0.15       ready 12d",
 		"seedbox",
 		"✓ wiring         ok Nov 30 03:14, nothing to change",
@@ -298,7 +297,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				LastRestart: now.Add(-4 * time.Minute), Reason: "CrashLoopBackOff"},
 			want: []string{
 				"✗ radarr-4k      not ready: restarting (3×, last 4m ago)",
-				"                 $ kubectl -n s5n logs statefulset/radarr-4k",
+				"                 $ box logs radarr-4k",
 			},
 		},
 		{
@@ -307,7 +306,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				LastRestart: booted.Add(19 * time.Second), LastRunStarted: booted.Add(-time.Hour)},
 			want: []string{
 				"✗ radarr         not ready: starting",
-				"                 $ kubectl -n s5n logs statefulset/radarr",
+				"                 $ box logs radarr",
 			},
 		},
 		{
@@ -345,7 +344,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 			app:  update.Instance{App: "radarr", Name: "radarr", Restarts: 1},
 			want: []string{
 				"✗ radarr         not ready: restarting (1×)",
-				"                 $ kubectl -n s5n logs statefulset/radarr",
+				"                 $ box logs radarr",
 			},
 		},
 		{
@@ -353,7 +352,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 			app:  update.Instance{App: "plex", Name: "plex", Reason: "ImagePullBackOff"},
 			want: []string{
 				"✗ plex           not ready: ImagePullBackOff",
-				"                 $ kubectl -n s5n logs statefulset/plex",
+				"                 $ box logs plex",
 			},
 		},
 		{
@@ -362,7 +361,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				LoginWait: "waiting for the login", LoginWaiting: true},
 			want: []string{
 				"✗ filebrowser    not ready: waiting for the login",
-				"                 $ kubectl -n s5n logs statefulset/filebrowser",
+				"                 $ box logs filebrowser",
 			},
 		},
 		{
@@ -372,7 +371,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				LoginWait: "waiting for the login", LoginWaiting: true},
 			want: []string{
 				"✗ filebrowser    not ready: waiting for the login",
-				"                 $ kubectl -n s5n logs statefulset/filebrowser",
+				"                 $ box logs filebrowser",
 			},
 		},
 		{
@@ -389,7 +388,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 			app:  update.Instance{App: "plex", Name: "plex", NoPod: true},
 			want: []string{
 				"✗ plex           not ready: no pod",
-				"                 $ kubectl -n s5n logs statefulset/plex",
+				"                 $ box logs plex",
 			},
 		},
 		{

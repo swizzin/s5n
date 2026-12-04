@@ -135,6 +135,8 @@ func main() {
 		runUpdate(ctx, args)
 	case "status":
 		runStatus(ctx, args)
+	case logsCmd:
+		runLogs(ctx, args)
 	case "rollback":
 		runRollback(ctx, args)
 	case pinCommand:

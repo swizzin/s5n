@@ -292,22 +292,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A StatefulSet's pod carries the instance as its name label; the wiring Job's
-	// pod carries the release and no instance, so it is not an app.
-	newest := make(map[string]*corev1.Pod, len(pods))
-	for i := range pods {
-		pod := &pods[i]
-		if pod.DeletionTimestamp != nil {
-			continue
-		}
-		name := pod.Labels[nameLabel]
-		if name == "" {
-			continue
-		}
-		if old, ok := newest[name]; !ok || pod.CreationTimestamp.After(old.CreationTimestamp.Time) {
-			newest[name] = pod
-		}
-	}
+	newest := newestPods(pods)
 	out := make([]Instance, 0, len(sets))
 	for i := range sets {
 		set := &sets[i]
@@ -331,6 +316,26 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// newestPods is each instance's newest pod. A StatefulSet's pod carries the instance as its
+// name label; the wiring Job's pod carries the release and no instance, so it is not an app.
+func newestPods(pods []corev1.Pod) map[string]*corev1.Pod {
+	newest := make(map[string]*corev1.Pod, len(pods))
+	for i := range pods {
+		pod := &pods[i]
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
+		name := pod.Labels[nameLabel]
+		if name == "" {
+			continue
+		}
+		if old, ok := newest[name]; !ok || pod.CreationTimestamp.After(old.CreationTimestamp.Time) {
+			newest[name] = pod
+		}
+	}
+	return newest
 }
 
 // loginWaitContainer is the chart's init container for an app whose start is fatal when the

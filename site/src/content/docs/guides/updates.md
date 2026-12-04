@@ -93,6 +93,10 @@ reading the screen:
 box status >/dev/null || echo "something needs a look"
 ```
 
+`box logs <app>` prints an app's last 100 lines; `<app>` is the name on its row. `--lines`
+takes a count, `--follow` keeps printing until Ctrl-C, and `--previous` prints the run
+before the last restart.
+
 Notices go to one address: an update, a rollback, an update that stopped, an app that
 stopped being healthy or got better. Slack, Mattermost and Discord show them as a plain
 sentence. `box configure` asks for the address; leave it empty and there are no notices.

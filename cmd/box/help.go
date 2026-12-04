@@ -194,6 +194,7 @@ var (
 		"gateway-class":      "<name>",
 		"grant":              "<file>",
 		"kubeconfig":         "<file>",
+		"lines":              "<number>",
 		"login":              "<name>",
 		"namespace":          "<namespace>",
 		"out":                "<file>",
@@ -280,6 +281,23 @@ var (
 		examples: []helpRow{
 			{"box status", "print the box's state"},
 			{"box status; echo $?", "read the answer too: 0 healthy, 1 a problem listed, 2 nothing could be read"},
+		},
+		docs: "/guides/updates/#status-and-notices",
+	}
+
+	logsHelp = helpPage{
+		summary: "Print an app's log, newest lines last.",
+		usage:   []string{"box logs <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, as box status lists it, e.g. sonarr or sonarr-4k"}},
+		groups: []helpGroup{
+			{"Options", []string{"lines", "follow", "previous"}},
+			{"Advanced", fileFlags},
+		},
+		hidden: []string{"f"},
+		examples: []helpRow{
+			{"box logs sonarr", "print Sonarr's last 100 lines"},
+			{"box logs sonarr -f", "keep printing new lines"},
+			{"box logs sonarr --previous", "print the run before its last restart"},
 		},
 		docs: "/guides/updates/#status-and-notices",
 	}
@@ -418,6 +436,7 @@ Day to day:
   apply       apply the changes in your values file
   update      move box and the seedbox to the newest release
   status      print what this box is: apps, wiring, storage, updates
+  logs        print an app's log, newest lines last
   rollback    put an app back on the image it ran before the last update
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again

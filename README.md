@@ -15,7 +15,7 @@ isolation, ease of upgrading _all the things_ and a way back when something brea
 
 > [!WARNING]
 > s5n is in early PoC stages. While v0.6.0 is currently public, it's not quite ready for public consumption.
-> The commands `adduser`, `chpasswd`, `deluser`, `install`, `remove`, `doctor`, `logs`, `restart`,
+> The commands `adduser`, `chpasswd`, `deluser`, `install`, `remove`, `doctor`, `restart`,
 > `backup`, `restore`, `uninstall` and `update <app>` are not written yet, and a box has one
 > user's login for now. Try it on a VM or a spare box, not on the seedbox you depend on.
 > Expect nothing yet. No support, a shifting layout with no migration path, etc.

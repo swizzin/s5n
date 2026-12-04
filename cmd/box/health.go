@@ -31,8 +31,6 @@ type healthRead struct {
 	// ConfigRoot holds snapshots: an app with a copy from the last step can be
 	// rolled back.
 	ConfigRoot string
-	// Namespace is for the command a notice names.
-	Namespace string
 }
 
 func (h healthRead) report() say.Reporter { return say.Or(h.Out, nil) }
@@ -80,7 +78,7 @@ func (h healthRead) command(app string, state update.State) string {
 	if h.rollbackable(app, state) {
 		return "box rollback " + app
 	}
-	return logsCommand(h.Namespace, app)
+	return logsCommand(app)
 }
 
 // rollbackable: the app moved in the last step, was not put back, and that
@@ -150,7 +148,6 @@ func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf
 		Options:    notice.Options{Box: domain, Seedbox: namespace},
 		Out:        out,
 		ConfigRoot: configRoot,
-		Namespace:  namespace,
 	}
 }
 

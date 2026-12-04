@@ -3654,6 +3654,27 @@ EOF
     *) echo "box status did not say the timer is not installed where no unit is"; fail=1 ;;
   esac
 
+  # box logs reads an installed app's own log and refuses one this box does not have.
+  log "box logs: an app's newest lines, and an unknown app"
+  logs_code=0
+  logs_out=$("$WORK/box" logs qbittorrent --lines 5 --record "$WORK/cluster.yaml" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || logs_code=$?
+  logs_lines=$(printf '%s\n' "$logs_out" | grep -c . || true)
+  echo "  box logs qbittorrent exits ${logs_code}, ${logs_lines} line(s)"
+  [ "$logs_code" = 0 ] || { echo "box logs qbittorrent failed:"; printf '%s\n' "$logs_out"; fail=1; }
+  [ "$logs_lines" -ge 1 ] && [ "$logs_lines" -le 5 ] ||
+    { echo "box logs qbittorrent printed ${logs_lines} lines, want 1 to 5"; fail=1; }
+  logs_unknown_code=0
+  logs_unknown=$("$WORK/box" logs e2e-not-an-app --record "$WORK/cluster.yaml" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || logs_unknown_code=$?
+  echo "  box logs on an unknown app exits ${logs_unknown_code}"
+  [ "$logs_unknown_code" = 1 ] ||
+    { echo "box logs on an unknown app exited ${logs_unknown_code}, want 1"; fail=1; }
+  case "$logs_unknown" in
+    *qbittorrent*) ;;
+    *) echo "box logs on an unknown app does not name an installed app: ${logs_unknown}"; fail=1 ;;
+  esac
+
   # `update.timer: off` in root's file: the wake obeys it, and update.json's bytes are the proof.
   log "update.timer: off: the wake says so, exits 0, and writes nothing"
   sed -i 's/^  timer: on  /  timer: off /' "$conf"

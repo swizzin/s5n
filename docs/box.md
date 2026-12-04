@@ -79,9 +79,9 @@ certificates are per host name.
 
 **Users get a shell (decided).** They need one to run box and to reach their own media.
 
-**Root installs and removes apps; users run their own (decided).** Users can restart,
-read logs, update and back up their own apps; restart, logs and backup are planned. Root
-decides which apps they have.
+**Root installs and removes apps; users run their own (decided).** Users can read logs,
+restart, update and back up their own apps; restart and backup are planned. Root decides
+which apps they have.
 
 ### Two files per seedbox (decided)
 
@@ -591,7 +591,7 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box unpin <app>` | root, user | lets one app follow the chart's pins again, then applies | D | built |
 | `box status` | root, user | the one-screen answer to "is my box okay?" | D | built |
 | `box doctor` | root, user | the slow probes behind status | D | planned |
-| `box logs <app>` | root, user | the app's logs | D | planned |
+| `box logs <app>` | root, user | the app's last 100 lines; `--follow`, `--lines`, and `--previous` for the run before a restart | D | built |
 | `box restart <app>` | root, user | restarts one app | P | planned |
 | `box backup` / `restore` | root, user | app configs, qBittorrent state, Arr databases; nothing until configured | D | planned |
 | `box migrate` | root | adopts an install box didn't make: `discover` reads and plans, `cutover` takes the final snapshot, `apply` installs or adopts from it | D | built |
@@ -2141,9 +2141,8 @@ back, and when an app stops being healthy.
   reading on a box that stores none is recorded silently; after that an app whose
   readiness flips, in either direction, is one notice. A changed reason is not a
   change. An unhealthy notice names `box rollback <app>` when the app moved in the last
-  step and box has that step's copy of it, and the logs otherwise. There is no `box
-  logs` yet, so the command it names is `kubectl -n <namespace> logs
-  statefulset/<app>`.
+  step and box has that step's copy of it, and the logs otherwise. The logs are
+  `box logs <app>`.
 - **Posting never fails an update (decided).** One attempt, ten seconds. A receiver that
   is down is one warning naming the host box posted to -- never the path or the query,
   which is the token -- and the update that already happened stays a success.
@@ -2176,8 +2175,8 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   instead; the values and the holds status already reads are the only sources.
   Restarts on a ready pod are information, not a problem: `ready 12d, 2 restarts`. A
   pod that is not ready says why on the row (`not ready: restarting (3×, last 4m
-  ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `kubectl -n
-  <namespace> logs statefulset/<instance>`, the same command a health notice gives.
+  ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `box logs
+  <instance>`, the same command a health notice gives.
   A host reboot is not an app restarting: until it is ready again the row says
   `not ready: starting`, unless the app has exited since the boot or is in a crash loop.
   FileBrowser's pod waits for the login before the app starts: `not ready: waiting for the
