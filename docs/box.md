@@ -626,7 +626,8 @@ a green run has not tested the new release, and the maintainer merges it.
 The download goes to a temporary file beside `/usr/local/bin/k0s` and is hashed while it
 is written; only a match is renamed into place, so an interrupted or tampered download
 never lands where the unit would exec it. Then `k0s install controller --single
---config /etc/k0s/k0s.yaml --kubelet-extra-args=--node-ip=<uplink address>`, `k0s
+--config /etc/k0s/k0s.yaml --kubelet-extra-args=--node-ip=<uplink address>
+--disable-components=metrics-server,autopilot,update-prober`, `k0s
 start`, and box waits until the API answers `/readyz` *and* a node is Ready through
 `/var/lib/k0s/pki/admin.conf`: readyz turns true a moment before the node registers, and
 the decision that follows refuses a cluster that lists no nodes. Only then is the cluster
@@ -636,6 +637,10 @@ place says exactly what is left on the host and the command that removes it
 (`k0s stop; k0s reset`), then stops. box never runs that reset itself: it would also
 destroy a k0s installation box did not make. With the cluster up, bootstrap goes on to the
 platform layer and `configure` exactly as it does on a host that already had one.
+
+**k0s runs without the components box never uses (decided).** metrics-server, autopilot
+and update-prober are off; `box update` turns them off on a box installed before the flag
+existed.
 
 **The node's address is box's choice (decided).** kube-router's automatic MTU is the
 MTU of the interface that holds the node's primary address, not the smallest on the
