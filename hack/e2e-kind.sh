@@ -454,7 +454,7 @@ if $K --as="$SA" -n "$NS" create -f "$WORK/unblessed-svc.yaml" >"$WORK/allow-svc
   echo "user created a Service on a nodePort the grant did not assign"; fail=1
 else
   echo "$(cat "$WORK/allow-svc.txt")"
-  grep -q "nodePort may only be the peer port" "$WORK/allow-svc.txt" || fail=1
+  grep -q "nodePort may only be one the grant assigns" "$WORK/allow-svc.txt" || fail=1
 fi
 
 log "admission: the user cannot attach externalIPs to a Service"
