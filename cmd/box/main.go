@@ -372,11 +372,6 @@ func runBootstrap(ctx context.Context, args []string) {
 	term := terminalSet(*plain)
 	out := newOutput(term, *yes, palette)
 	defer out.Close()
-	if err := hostFiles(out, *recordPath, *initFlags.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	// Parse root's config before any probe: a bad key stops the run naming file,
 	// line and key. Missing is the defaults; a dry run reports it too.
 	if _, _, err := hostconf.Load(hostconf.Path(*recordPath)); err != nil {
@@ -785,11 +780,6 @@ func runApply(ctx context.Context, args []string) {
 
 	out := newOutput(terminalSet(false), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *recordPath, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	res, err := applyRoot(ctx, o, *recordPath, resolver, *o.yes, out, nil)
 	if err != nil {
 		if errors.Is(err, release.ErrCancelled) {
@@ -1003,10 +993,6 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		return errors.New("no values file: pass --values")
 	}
 	// Check box's old file locations before the chart or the first question.
-	if err := hostFiles(out, o.recordPath, *o.grantPath); err != nil {
-		return err
-	}
-
 	// Read the chart before asking: its catalog is the questions and its values
 	// the defaults. The same value goes to the apply, so one release is asked
 	// about and installed. An existing box's release is read first: its catalog

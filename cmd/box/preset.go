@@ -109,10 +109,6 @@ func runPreset(ctx context.Context, args []string) {
 
 	out := newOutput(terminalSet(*o.plain), false, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, bootstrap.RecordPath, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
 	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: bootstrap.RecordPath})
 	if err != nil {
 		out.Error(err)

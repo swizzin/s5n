@@ -180,11 +180,6 @@ func runUpdate(ctx context.Context, args []string) {
 	yes, plain := o.unattended()
 	out := newOutput(terminalSet(plain), yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	// Every update reads root's config: it says whether to take a new box, and a
 	// parse failure refuses by line rather than silently stopping updates.
 	conf, _, err := hostconf.Load(hostconf.Path(*o.record))

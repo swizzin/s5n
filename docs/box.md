@@ -801,10 +801,9 @@ never looked at as unknown.
 `seedboxes/` live beneath `/etc/s5n`, not `/etc/swizzin`: swizzin classic installs
 itself as a git checkout there, so writing into it meant writing into another
 program's repository, and `rm -rf /etc/swizzin` — how swizzin is retired — would have
-taken box's records with it. No command upgrades a 0.4 host: one that still has
-box's files under `/etc/swizzin` and nothing under `/etc/s5n` refuses before it reads
-a record or writes anything, and prints the `mkdir`/`mv` to check and run. A file
-both roots have is read from `/etc/s5n`, and the stale copy is named once.
+taken box's records with it. Box wrote its files under `/etc/swizzin` before 0.5, and
+no release upgrades from one that did: box reads only `/etc/s5n` and finds no record
+there, so such a host configures anew.
 
 **What bootstrap installs (decided).** It applies only the platform components the
 decision says are missing: Envoy Gateway from its OCI chart (the chart ships the Gateway

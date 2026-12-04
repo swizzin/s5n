@@ -575,10 +575,6 @@ func runStatus(ctx context.Context, args []string) {
 // statusRun is the command without its process: it writes the screen and answers
 // with the exit code, so a test can read both.
 func statusRun(ctx context.Context, o *statusFlags, unitDir string, out *say.Plain, src statusSources) int {
-	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
-		out.Error(err)
-		return 2
-	}
 	facts, err := readStatus(ctx, o, unitDir, src)
 	if err != nil {
 		out.Error(err)

@@ -95,10 +95,6 @@ func runMigrateCutover(ctx context.Context, args []string) {
 
 	out := newOutput(terminalSet(*o.apply.plain), *o.apply.yes, startupTheme(*o.apply.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *o.apply.install.record, *o.apply.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
 	if err := migrateCutover(ctx, o, out); err != nil {
 		if errors.Is(err, errCutoverStillRunning) {
 			// The refusal already printed the commands; an error line would bury
