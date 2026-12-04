@@ -2142,7 +2142,8 @@ back, and when an app stops being healthy.
   readiness flips, in either direction, is one notice. A changed reason is not a
   change. An unhealthy notice names `box rollback <app>` when the app moved in the last
   step and box has that step's copy of it, and the logs otherwise. The logs are
-  `box logs <app>`.
+  `box logs <app>`. A host reboot is not an app restarting: until the app is ready again
+  its reason is `starting`, unless it has exited since the boot or is in a crash loop.
 - **Posting never fails an update (decided).** One attempt, ten seconds. A receiver that
   is down is one warning naming the host box posted to -- never the path or the query,
   which is the token -- and the update that already happened stays a success.

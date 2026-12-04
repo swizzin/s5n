@@ -183,10 +183,10 @@ func replicasOf(set *appsv1.StatefulSet) int32 {
 	return 1
 }
 
-// Readiness reads every app for the timer: all pods ready, or a short reason.
-// This asks "is anything wrong now", not the gate's "did this step break it", so
-// every app is asked; an app scaled to zero has nothing to run and is ready.
-func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error) {
+// Readiness reads every app for the timer: all pods ready, or a short reason. booted is
+// when the host last booted, zero when unknown: the exits a reboot caused are not the app
+// restarting. This asks "is anything wrong now", so every app is asked, not only moved ones.
+func (w *Workloads) Readiness(ctx context.Context, booted time.Time) (map[string]AppHealth, error) {
 	sets, err := w.statefulSets(ctx)
 	if err != nil {
 		return nil, err
@@ -211,16 +211,25 @@ func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error)
 	}
 	ready := make(map[string]int, len(want))
 	restarts := make(map[string]int32, len(want))
+	rebooted := make(map[string]bool, len(want))
 	for i := range pods {
 		app := pods[i].Labels[appLabel]
 		if _, ok := want[app]; !ok {
 			continue
 		}
-		if podReady(&pods[i]) {
+		isReady := podReady(&pods[i])
+		if isReady {
 			ready[app]++
 		}
-		if n := appRestarts(&pods[i]); n > restarts[app] {
-			restarts[app] = n
+		inst := Instance{App: app}
+		inst.setExits(&pods[i])
+		// The host's reboot ended this run, so its exits are not the app restarting.
+		if inst.RestartedByReboot(booted) {
+			rebooted[app] = rebooted[app] || !isReady
+			continue
+		}
+		if inst.Restarts > restarts[app] {
+			restarts[app] = inst.Restarts
 		}
 	}
 	for app, n := range want {
@@ -233,6 +242,8 @@ func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error)
 			h.Ready = true
 		case restarts[app] > 0:
 			h.Reason = fmt.Sprintf("restarting, %s", plural(int(restarts[app]), "restart", "restarts"))
+		case rebooted[app]:
+			h.Reason = "starting"
 		default:
 			h.Reason = "not ready"
 		}
@@ -395,6 +406,14 @@ func (inst *Instance) setExits(pod *corev1.Pod) {
 		}
 		return
 	}
+}
+
+// RestartedByReboot says the app's exits are the host's reboot alone: the run that ended
+// last started before the boot, so nothing has restarted since. A container in
+// CrashLoopBackOff is restarting whatever its history, and a zero time is unknown.
+func (inst Instance) RestartedByReboot(booted time.Time) bool {
+	return inst.Restarts > 0 && inst.Reason != "CrashLoopBackOff" &&
+		!inst.LastRunStarted.IsZero() && !booted.IsZero() && inst.LastRunStarted.Before(booted)
 }
 
 // podReady is a pod's Ready condition.

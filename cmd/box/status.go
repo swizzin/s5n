@@ -354,7 +354,7 @@ func statusNotReadyFact(app update.Instance, now, booted time.Time) string {
 	// Ahead of the restarts: a reboot counts as one, and nothing is restarting here.
 	case app.LoginWaiting:
 		return "not ready: " + app.LoginWait
-	case statusRebooted(app, booted):
+	case app.RestartedByReboot(booted):
 		line := "not ready: " + statusStarting(app.Reason)
 		if app.LoginWait != "" {
 			line += ", " + app.LoginWait
@@ -377,13 +377,6 @@ func statusNotReadyFact(app update.Instance, now, booted time.Time) string {
 	default:
 		return "not ready"
 	}
-}
-
-// statusRebooted says the app's last restart was the host's reboot: the run it ended had
-// started before the boot. A container in CrashLoopBackOff is restarting whatever its history.
-func statusRebooted(app update.Instance, booted time.Time) bool {
-	return app.Restarts > 0 && app.Reason != "CrashLoopBackOff" &&
-		!app.LastRunStarted.IsZero() && app.LastRunStarted.Before(booted)
 }
 
 // statusStarting is an app on its way up, or what its container waits on when that is not

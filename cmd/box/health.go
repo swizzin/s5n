@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
@@ -130,18 +131,18 @@ func healthOnly(ctx context.Context, o *updateFlags, out say.Reporter, conf host
 		out.Warn(fmt.Sprintf("not checking on the apps: %v", err))
 		return
 	}
-	boxHealth(kc, namespace, configRoot, out, conf, o.statePath(), grantDomain(sb)).run(ctx)
+	boxHealth(kc, namespace, configRoot, out, conf, o.statePath(), grantDomain(sb), hostBooted()).run(ctx)
 }
 
 // boxHealth is one box's read, record and notices.
-func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf.Config, statePath string, domain string) healthRead {
+func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf.Config, statePath string, domain string, booted time.Time) healthRead {
 	return healthRead{
 		Read: func(ctx context.Context) (map[string]update.AppHealth, error) {
 			w, err := update.NewWorkloads(kc, namespace, release.ReleaseName)
 			if err != nil {
 				return nil, err
 			}
-			return w.Readiness(ctx)
+			return w.Readiness(ctx, booted)
 		},
 		State:      update.FileState{Path: statePath},
 		Poster:     notice.Poster{URL: conf.NoticeURL},
