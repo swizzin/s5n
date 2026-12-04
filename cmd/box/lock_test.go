@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/swizzin/s5n/internal/boxlock"
+	"github.com/swizzin/s5n/internal/update"
 )
 
 // lockGrant writes a grant naming configRoot as its config path and returns the
@@ -39,12 +42,12 @@ func lockConfigRoot(t *testing.T) string {
 func TestSharedWritersRunBesideEachOther(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	first, busy, code, err := takeCommandLock("apply", []string{"--grant", grant})
+	first, busy, code, err := takeCommandLock(context.Background(), "apply", []string{"--grant", grant})
 	if err != nil || busy != "" || code != 0 || first == nil {
 		t.Fatalf("first apply: lock %v busy %q code %d err %v", first, busy, code, err)
 	}
 	defer first.Close()
-	second, busy, code, err := takeCommandLock("update", []string{"--grant=" + grant})
+	second, busy, code, err := takeCommandLock(context.Background(), "update", []string{"--grant=" + grant})
 	if err != nil || busy != "" || code != 0 || second == nil {
 		t.Fatalf("update beside apply: lock %v busy %q code %d err %v", second, busy, code, err)
 	}
@@ -54,13 +57,13 @@ func TestSharedWritersRunBesideEachOther(t *testing.T) {
 func TestPresetBlocksAWriterWithItsOwnLine(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	held, busy, code, err := takeCommandLock("preset", []string{"--grant", grant})
+	held, busy, code, err := takeCommandLock(context.Background(), "preset", []string{"--grant", grant})
 	if err != nil || busy != "" || code != 0 || held == nil {
 		t.Fatalf("preset: lock %v busy %q code %d err %v", held, busy, code, err)
 	}
 	defer held.Close()
 
-	l, busy, code, err := takeCommandLock("apply", []string{"--grant", grant})
+	l, busy, code, err := takeCommandLock(context.Background(), "apply", []string{"--grant", grant})
 	if err != nil || l != nil {
 		t.Fatalf("apply beside preset: lock %v err %v", l, err)
 	}
@@ -72,13 +75,13 @@ func TestPresetBlocksAWriterWithItsOwnLine(t *testing.T) {
 func TestAWriterBlocksPreset(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	held, _, _, err := takeCommandLock("rollback", []string{"--grant", grant})
+	held, _, _, err := takeCommandLock(context.Background(), "rollback", []string{"--grant", grant})
 	if err != nil || held == nil {
 		t.Fatalf("rollback: lock %v err %v", held, err)
 	}
 	defer held.Close()
 
-	l, busy, code, err := takeCommandLock("preset", []string{"--grant", grant})
+	l, busy, code, err := takeCommandLock(context.Background(), "preset", []string{"--grant", grant})
 	if err != nil || l != nil {
 		t.Fatalf("preset beside a writer: lock %v err %v", l, err)
 	}
@@ -90,13 +93,13 @@ func TestAWriterBlocksPreset(t *testing.T) {
 func TestTheBusyTimerExitsZero(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	held, _, _, err := takeCommandLock("preset", []string{"--grant", grant})
+	held, _, _, err := takeCommandLock(context.Background(), "preset", []string{"--grant", grant})
 	if err != nil || held == nil {
 		t.Fatalf("preset: lock %v err %v", held, err)
 	}
 	defer held.Close()
 
-	l, busy, code, err := takeCommandLock("update", []string{"--grant", grant, "--timer"})
+	l, busy, code, err := takeCommandLock(context.Background(), "update", []string{"--grant", grant, "--timer"})
 	if err != nil || l != nil {
 		t.Fatalf("timer beside preset: lock %v err %v", l, err)
 	}
@@ -108,14 +111,14 @@ func TestTheBusyTimerExitsZero(t *testing.T) {
 func TestHelpTakesNoLock(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	held, _, _, err := takeCommandLock("preset", []string{"--grant", grant})
+	held, _, _, err := takeCommandLock(context.Background(), "preset", []string{"--grant", grant})
 	if err != nil || held == nil {
 		t.Fatalf("preset: lock %v err %v", held, err)
 	}
 	defer held.Close()
 
 	for _, flag := range []string{"-h", "--help", "-help"} {
-		l, busy, code, err := takeCommandLock("apply", []string{"--grant", grant, flag})
+		l, busy, code, err := takeCommandLock(context.Background(), "apply", []string{"--grant", grant, flag})
 		if err != nil || busy != "" || code != 0 || l != nil {
 			t.Errorf("apply %s: lock %v busy %q code %d err %v", flag, l, busy, code, err)
 		}
@@ -125,13 +128,13 @@ func TestHelpTakesNoLock(t *testing.T) {
 func TestDryRunTakesNoLock(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	held, _, _, err := takeCommandLock("preset", []string{"--grant", grant})
+	held, _, _, err := takeCommandLock(context.Background(), "preset", []string{"--grant", grant})
 	if err != nil || held == nil {
 		t.Fatalf("preset: lock %v err %v", held, err)
 	}
 	defer held.Close()
 
-	l, busy, code, err := takeCommandLock("bootstrap", []string{"--grant", grant, "--dry-run"})
+	l, busy, code, err := takeCommandLock(context.Background(), "bootstrap", []string{"--grant", grant, "--dry-run"})
 	if err != nil || busy != "" || code != 0 || l != nil {
 		t.Fatalf("bootstrap --dry-run: lock %v busy %q code %d err %v", l, busy, code, err)
 	}
@@ -153,7 +156,7 @@ func TestNoGrantAndABrokenGrantAreNoLock(t *testing.T) {
 		broken,
 		noConfig,
 	} {
-		l, busy, code, err := takeCommandLock("apply", []string{"--grant", grant})
+		l, busy, code, err := takeCommandLock(context.Background(), "apply", []string{"--grant", grant})
 		if err != nil || busy != "" || code != 0 || l != nil {
 			t.Errorf("%s: lock %v busy %q code %d err %v; want no lock and no error", grant, l, busy, code, err)
 		}
@@ -169,7 +172,7 @@ func TestGrantFlagSpellingsReachTheSameRoot(t *testing.T) {
 		{"--grant=" + grant},
 		{"-grant=" + grant},
 	} {
-		l, busy, code, err := takeCommandLock("apply", args)
+		l, busy, code, err := takeCommandLock(context.Background(), "apply", args)
 		if err != nil || busy != "" || code != 0 || l == nil {
 			t.Errorf("%v: lock %v busy %q code %d err %v", args, l, busy, code, err)
 			continue
@@ -182,7 +185,7 @@ func TestGrantFlagSpellingsReachTheSameRoot(t *testing.T) {
 }
 
 func TestMigrateDiscoverTakesNoLock(t *testing.T) {
-	l, busy, code, err := takeCommandLock("migrate", []string{"discover"})
+	l, busy, code, err := takeCommandLock(context.Background(), "migrate", []string{"discover"})
 	if err != nil || busy != "" || code != 0 || l != nil {
 		t.Fatalf("migrate discover: lock %v busy %q code %d err %v", l, busy, code, err)
 	}
@@ -280,6 +283,131 @@ func TestEveryDispatchCommandHasALockDecision(t *testing.T) {
 		if _, ok := commandLockMode(name, nil); !ok {
 			t.Errorf("main.go dispatches %q, and commandLocks has no decision for it", name)
 		}
+	}
+}
+
+// rootLockTest points a command's lock at a root run in a directory this test owns:
+// the test user's uid stands in for root's, and every poll answers at once. It
+// returns the lines the run printed.
+func rootLockTest(t *testing.T, sleep func(context.Context, time.Duration) error) *[]string {
+	t.Helper()
+	lines := &[]string{}
+	dir := filepath.Join(t.TempDir(), "locks")
+	previous := commandLockHost
+	commandLockHost = func() boxlock.Host {
+		return boxlock.Host{
+			Root:  true,
+			Dir:   dir,
+			UID:   os.Geteuid(),
+			Sleep: sleep,
+			Warn:  func(line string) { *lines = append(*lines, line) },
+		}
+	}
+	t.Cleanup(func() { commandLockHost = previous })
+	return lines
+}
+
+func fastLockSleep(context.Context, time.Duration) error { return nil }
+
+// A user's command that holds the lock never refuses root's: root waits, says so, and
+// runs on its own lock.
+func TestARootCommandWaitsForTheUserLockThenRuns(t *testing.T) {
+	root := lockConfigRoot(t)
+	grant := lockGrant(t, root)
+	held, err := boxlock.Exclusive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	lines := rootLockTest(t, fastLockSleep)
+	l, busy, code, err := takeCommandLock(context.Background(), "apply", []string{"--grant", grant})
+	if err != nil || busy != "" || code != 0 || l == nil {
+		t.Fatalf("root apply beside a user's lock: lock %v busy %q code %d err %v", l, busy, code, err)
+	}
+	defer l.Close()
+	if got := *lines; len(got) != 2 || !strings.Contains(got[0], "waiting up to") {
+		t.Fatalf("root said %q, want the wait and one warning", got)
+	}
+}
+
+// A root timer wake a preset keeps out exits 0 and records the skip in update.json.
+func TestTheTimerRecordsASkippedCheck(t *testing.T) {
+	root := lockConfigRoot(t)
+	grant := lockGrant(t, root)
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	rootLockTest(t, fastLockSleep)
+	preset, err := commandLockHost().Take(context.Background(), root, boxlock.ModeExclusive)
+	if err != nil || preset == nil {
+		t.Fatalf("preset's lock: %v, %v", preset, err)
+	}
+	defer preset.Close()
+
+	before := time.Now()
+	l, busy, code, err := takeCommandLock(context.Background(), "update",
+		[]string{"--grant", grant, "--record", record, "--timer"})
+	if err != nil || l != nil || code != 0 || busy != presetBusyLine {
+		t.Fatalf("the refused timer: lock %v busy %q code %d err %v", l, busy, code, err)
+	}
+	state, err := update.FileState{Path: update.FilePath(record)}.Load()
+	if err != nil {
+		t.Fatalf("update.json: %v", err)
+	}
+	if state.Skipped == nil || state.Skipped.Reason != presetReason {
+		t.Fatalf("Skipped = %+v, want %q", state.Skipped, presetReason)
+	}
+	if state.Skipped.At.Before(before) || state.Skipped.At.After(time.Now()) {
+		t.Fatalf("Skipped.At = %v, want this run's clock", state.Skipped.At)
+	}
+}
+
+// Writing the skip must never fail the wake: a record that cannot be written is one
+// warning, and the wake still ends 0.
+func TestTheTimerStillExitsZeroWhenTheSkipCannotBeWritten(t *testing.T) {
+	root := lockConfigRoot(t)
+	grant := lockGrant(t, root)
+	blocker := filepath.Join(t.TempDir(), "record")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(blocker, "cluster.yaml")
+	lines := rootLockTest(t, fastLockSleep)
+	preset, err := commandLockHost().Take(context.Background(), root, boxlock.ModeExclusive)
+	if err != nil || preset == nil {
+		t.Fatalf("preset's lock: %v, %v", preset, err)
+	}
+	defer preset.Close()
+
+	_, busy, code, err := takeCommandLock(context.Background(), "update",
+		[]string{"--grant", grant, "--record", record, "--timer"})
+	if err != nil || code != 0 || busy != presetBusyLine {
+		t.Fatalf("the refused timer: busy %q code %d err %v", busy, code, err)
+	}
+	if got := *lines; len(got) != 1 || !strings.Contains(got[0], "the skipped check is not recorded") {
+		t.Fatalf("root said %q, want one warning", got)
+	}
+}
+
+// A user's timer wake is what it was: refused, exit 0, and nothing written.
+func TestANonRootTimerWritesNoSkip(t *testing.T) {
+	root := lockConfigRoot(t)
+	grant := lockGrant(t, root)
+	record := filepath.Join(t.TempDir(), "cluster.yaml")
+	previous := commandLockHost
+	commandLockHost = func() boxlock.Host { return boxlock.Host{} }
+	t.Cleanup(func() { commandLockHost = previous })
+	held, err := boxlock.Exclusive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	_, busy, code, err := takeCommandLock(context.Background(), "update",
+		[]string{"--grant", grant, "--record", record, "--timer"})
+	if err != nil || code != 0 || busy != presetBusyLine {
+		t.Fatalf("a user's timer: busy %q code %d err %v", busy, code, err)
+	}
+	if _, err := os.Stat(update.FilePath(record)); !os.IsNotExist(err) {
+		t.Fatalf("a user's refused wake wrote update.json: %v", err)
 	}
 }
 

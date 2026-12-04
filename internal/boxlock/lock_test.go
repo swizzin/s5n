@@ -1,6 +1,7 @@
 package boxlock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -247,7 +248,7 @@ func TestLockHolderProcess(t *testing.T) {
 	if os.Getenv("S5N_BOXLOCK_TEST") != "hold" {
 		return
 	}
-	l, err := Exclusive(os.Getenv("S5N_BOXLOCK_ROOT"))
+	l, err := takeForTest(ModeExclusive)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "holder: %v\n", err)
 		os.Exit(1)
@@ -298,7 +299,7 @@ func TestReexecHolderProcess(t *testing.T) {
 	if os.Getenv("S5N_BOXLOCK_TEST") != "reexec" {
 		return
 	}
-	l, err := Exclusive(os.Getenv("S5N_BOXLOCK_ROOT"))
+	l, err := takeForTest(ModeExclusive)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reexec holder: %v\n", err)
 		os.Exit(1)
@@ -316,7 +317,7 @@ func TestReexecChildProcess(t *testing.T) {
 	if os.Getenv("S5N_BOXLOCK_TEST") != "reexec-child" {
 		return
 	}
-	l, err := Exclusive(os.Getenv("S5N_BOXLOCK_ROOT"))
+	l, err := takeForTest(ModeExclusive)
 	if err != nil {
 		t.Fatalf("the re-executed box refused itself: %v", err)
 	}
@@ -336,6 +337,7 @@ func TestTheNewProcessAfterReexecTakesTheLock(t *testing.T) {
 	}
 }
 
+// waitFor is where a helper says a child holder's lock is taken.
 func waitFor(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -346,4 +348,372 @@ func waitFor(t *testing.T, path string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("%s never appeared", path)
+}
+
+// rootHost is the Host a root run locks on in a test: the test user's directory and
+// uid stand in for root's, because a test is not root.
+func rootHost(t *testing.T) Host {
+	t.Helper()
+	return Host{Root: true, Dir: filepath.Join(t.TempDir(), "locks"), UID: os.Geteuid()}
+}
+
+// fastSleep answers every poll at once, so a test never waits.
+func fastSleep(context.Context, time.Duration) error { return nil }
+
+// warnLines is a Host that keeps every line it prints.
+func warnLines(host Host) (Host, func() []string) {
+	var lines []string
+	host.Warn = func(line string) { lines = append(lines, line) }
+	return host, func() []string { return lines }
+}
+
+func TestRootSharedLocksNest(t *testing.T) {
+	root := configRoot(t)
+	host := rootHost(t)
+	first, err := host.Take(context.Background(), root, ModeShared)
+	if err != nil {
+		t.Fatalf("first root Shared: %v", err)
+	}
+	defer first.Close()
+	second, err := host.Take(context.Background(), root, ModeShared)
+	if err != nil {
+		t.Fatalf("second root Shared beside the first: %v", err)
+	}
+	second.Close()
+}
+
+func TestRootAndPresetRefuseEachOther(t *testing.T) {
+	root := configRoot(t)
+	host := rootHost(t)
+	for _, c := range []struct{ held, want Mode }{
+		{ModeShared, ModeExclusive},
+		{ModeExclusive, ModeShared},
+	} {
+		lock, err := host.Take(context.Background(), root, c.held)
+		if err != nil {
+			t.Fatalf("%v: take: %v", c.held, err)
+		}
+		if _, err := host.Take(context.Background(), root, c.want); !errors.Is(err, ErrBusy) {
+			t.Errorf("%v beside %v = %v, want ErrBusy", c.want, c.held, err)
+		}
+		lock.Close()
+	}
+}
+
+func TestRootLocksDoNotMeetAcrossConfigRoots(t *testing.T) {
+	host := rootHost(t)
+	first, err := host.Take(context.Background(), configRoot(t), ModeExclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := host.Take(context.Background(), configRoot(t), ModeExclusive)
+	if err != nil {
+		t.Fatalf("two config roots met: %v", err)
+	}
+	second.Close()
+}
+
+func TestRootLockNamesTheCleanedAbsolutePath(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"a", filepath.Join("a", "b"), filepath.Join("a", "c")} {
+		if err := os.Mkdir(filepath.Join(base, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := rootHost(t)
+	direct := filepath.Join(base, "a", "c")
+	cleaned := filepath.Join(base, "a", "b", "..", "c")
+	held, err := host.Take(context.Background(), direct, ModeExclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	if _, err := host.Take(context.Background(), cleaned, ModeShared); !errors.Is(err, ErrBusy) {
+		t.Fatalf("/a/b/../c beside /a/c = %v, want ErrBusy", err)
+	}
+}
+
+func TestRootWaitsForAUserCommandThenRunsWithoutItsLock(t *testing.T) {
+	root := configRoot(t)
+	held, err := Exclusive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	host, lines := warnLines(rootHost(t))
+	host.Sleep = fastSleep
+	l, err := host.Take(context.Background(), root, ModeShared)
+	if err != nil || l == nil {
+		t.Fatalf("root beside a user's command = %v, %v; want its own lock", l, err)
+	}
+	defer l.Close()
+	got := lines()
+	if len(got) != 2 || !strings.Contains(got[0], "waiting up to") ||
+		!strings.Contains(got[1], "without the user's lock") {
+		t.Fatalf("root said %q, want one wait line and one warning", got)
+	}
+	entries, err := os.ReadDir(host.Dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("root's directory holds %v, %v; want one lock file", entries, err)
+	}
+	if info, err := entries[0].Info(); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("root's lock file = %v, %v; want 0600", info, err)
+	}
+	if info, err := os.Stat(host.Dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("root's lock directory = %v, %v; want 0700", info, err)
+	}
+}
+
+func TestRootTakesTheUserLockWhenItIsReleased(t *testing.T) {
+	root := configRoot(t)
+	held, err := Exclusive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, lines := warnLines(rootHost(t))
+	host.Sleep = func(context.Context, time.Duration) error {
+		held.Close()
+		return nil
+	}
+	l, err := host.Take(context.Background(), root, ModeShared)
+	if err != nil || l == nil {
+		t.Fatalf("root took no lock: %v, %v", l, err)
+	}
+	if got := lines(); len(got) != 1 || !strings.Contains(got[0], "waiting up to") {
+		t.Fatalf("root said %q, want the wait line alone", got)
+	}
+	l.Close()
+	back, err := Exclusive(root)
+	if err != nil {
+		t.Fatalf("the user lock was not held by root: %v", err)
+	}
+	back.Close()
+}
+
+func TestRootCancelDuringTheWaitEndsAtOnce(t *testing.T) {
+	root := configRoot(t)
+	held, err := Exclusive(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := rootHost(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if _, err := host.Take(ctx, root, ModeShared); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled wait = %v, want context.Canceled", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("a cancelled wait took %s", took)
+	}
+	held.Close()
+	// Root's own lock went with the cancelled wait, so the next command has it.
+	l, err := host.Take(context.Background(), root, ModeExclusive)
+	if err != nil || l == nil {
+		t.Fatalf("root's lock survived the cancelled wait: %v, %v", l, err)
+	}
+	l.Close()
+}
+
+func TestRootGoesAheadInASpoiledUserTree(t *testing.T) {
+	spoiled := map[string]func(t *testing.T, root string) func(){
+		"linked .box": func(t *testing.T, root string) func() {
+			if err := os.Symlink(t.TempDir(), filepath.Join(root, ".box")); err != nil {
+				t.Fatal(err)
+			}
+			return func() {}
+		},
+		"a file at .box": func(t *testing.T, root string) func() {
+			if err := os.WriteFile(filepath.Join(root, ".box"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func() {}
+		},
+		"a directory at the lock": func(t *testing.T, root string) func() {
+			if err := os.MkdirAll(Path(root), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			return func() {}
+		},
+		"a fifo at the lock": func(t *testing.T, root string) func() {
+			if err := os.MkdirAll(filepath.Dir(Path(root)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(Path(root), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func() {}
+		},
+		"a read-only tree": func(t *testing.T, root string) func() {
+			if err := os.Chmod(root, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			return func() { _ = os.Chmod(root, 0o750) }
+		},
+	}
+	for name, spoil := range spoiled {
+		t.Run(name, func(t *testing.T) {
+			root := configRoot(t)
+			restore := spoil(t, root)
+			defer restore()
+			host, lines := warnLines(rootHost(t))
+			l, err := host.Take(context.Background(), root, ModeExclusive)
+			if err != nil || l == nil {
+				t.Fatalf("preset in %s = %v, %v; root must go ahead", name, l, err)
+			}
+			l.Close()
+			if got := lines(); len(got) != 1 || !strings.Contains(got[0], "without the user's lock") {
+				t.Fatalf("%s: root said %q, want one warning", name, got)
+			}
+		})
+	}
+}
+
+// badRootDir is one directory root's lock must refuse: inside is the directory a
+// refusal must leave empty (a link's target, or the directory itself), and empty means
+// the path must still be a regular file.
+type badRootDir struct {
+	name, path, inside string
+	uid                int
+}
+
+// badRootDirs is every bad directory once, in the test's own tree.
+func badRootDirs(t *testing.T) []badRootDir {
+	t.Helper()
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "locks")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "locks")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open, foreign := rootDirWithMode(t, 0o755), rootDirWithMode(t, 0o700)
+	return []badRootDir{
+		{"a link", link, target, os.Geteuid()},
+		{"a file", file, "", os.Geteuid()},
+		{"open to group and other", open, open, os.Geteuid()},
+		{"not its uid's", foreign, foreign, os.Geteuid() + 1},
+	}
+}
+
+func rootDirWithMode(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "locks")
+	if err := os.Mkdir(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestABadRootLockDirectoryIsRefused(t *testing.T) {
+	for _, c := range badRootDirs(t) {
+		t.Run(c.name, func(t *testing.T) {
+			root := configRoot(t)
+			host, lines := warnLines(rootHost(t))
+			host.Dir, host.UID = c.path, c.uid
+			if _, err := host.Take(context.Background(), root, ModeExclusive); err == nil || errors.Is(err, ErrBusy) {
+				t.Fatalf("preset with %s for root's directory = %v, want a refusal", c.name, err)
+			}
+			l, err := host.Take(context.Background(), root, ModeShared)
+			if err != nil || l == nil {
+				t.Fatalf("a writer with %s for root's directory = %v, %v; want the user's lock", c.name, l, err)
+			}
+			l.Close()
+			if got := lines(); len(got) != 1 || !strings.Contains(got[0], "root's lock is not taken") {
+				t.Fatalf("%s: root said %q, want one warning", c.name, got)
+			}
+			if c.inside == "" {
+				if info, err := os.Lstat(c.path); err != nil || !info.Mode().IsRegular() {
+					t.Fatalf("box changed the file: %v, %v", info, err)
+				}
+				return
+			}
+			if entries, err := os.ReadDir(c.inside); err != nil || len(entries) != 0 {
+				t.Fatalf("box wrote into %s: %v, %v", c.name, entries, err)
+			}
+		})
+	}
+}
+
+func TestNonRootOpensNoRootLock(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "locks")
+	if err := os.WriteFile(bad, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	host, lines := warnLines(Host{Dir: bad})
+	l, err := host.Take(context.Background(), configRoot(t), ModeShared)
+	if err != nil || l == nil {
+		t.Fatalf("a user's lock = %v, %v", l, err)
+	}
+	l.Close()
+	if got := lines(); len(got) != 0 {
+		t.Fatalf("a user's run said something about root's lock: %q", got)
+	}
+	if info, err := os.Lstat(bad); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("a user's run changed root's directory: %v, %v", info, err)
+	}
+}
+
+// takeForTest is the child holders' one take: root's lock when S5N_BOXLOCK_DIR is
+// set, the seedbox user's otherwise.
+func takeForTest(mode Mode) (*Lock, error) {
+	dir := os.Getenv("S5N_BOXLOCK_DIR")
+	return Host{Root: dir != "", Dir: dir, UID: os.Geteuid()}.
+		Take(context.Background(), os.Getenv("S5N_BOXLOCK_ROOT"), mode)
+}
+
+func TestAKilledRootHolderFreesTheLock(t *testing.T) {
+	root := configRoot(t)
+	host := rootHost(t)
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockHolderProcess$")
+	cmd.Env = append(os.Environ(),
+		"S5N_BOXLOCK_TEST=hold",
+		"S5N_BOXLOCK_ROOT="+root,
+		"S5N_BOXLOCK_DIR="+host.Dir,
+		"S5N_BOXLOCK_READY="+ready,
+	)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	waitFor(t, ready)
+
+	if _, err := host.Take(context.Background(), root, ModeExclusive); !errors.Is(err, ErrBusy) {
+		t.Fatalf("root's lock beside a live holder = %v, want ErrBusy", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	l, err := host.Take(context.Background(), root, ModeExclusive)
+	if err != nil {
+		t.Fatalf("root's lock after the holder was killed: %v", err)
+	}
+	l.Close()
+}
+
+func TestAReexecRootHolderTakesTheLock(t *testing.T) {
+	root := configRoot(t)
+	host := rootHost(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestReexecHolderProcess$")
+	cmd.Env = append(os.Environ(),
+		"S5N_BOXLOCK_TEST=reexec",
+		"S5N_BOXLOCK_ROOT="+root,
+		"S5N_BOXLOCK_DIR="+host.Dir,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the re-executed root holder failed: %v\n%s", err, out)
+	}
 }

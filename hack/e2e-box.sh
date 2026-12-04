@@ -6422,6 +6422,8 @@ PY
   grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" || { echo "the values file does not say 10g+"; fail=1; }
 
   # Another box command is refused while one holds the lock, and runs once it is let go.
+  # box runs as this run's user here, not root, so this is the seedbox user's lock and
+  # the whole of a user's behaviour: root's own lock and its courtesy wait have unit tests.
   python3 - "$CONFIG_PATH/.box/lock" "$WORK/lock-held" <<'PY' &
 import fcntl, sys, time
 with open(sys.argv[1]) as f:

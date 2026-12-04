@@ -480,6 +480,8 @@ func (h *harness) scales() []string {
 func TestAlreadyCurrentWritesOnlyTheCheckTime(t *testing.T) {
 	h := newHarness(t)
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	// A wake another command kept out; this check answers it.
+	h.state.state.Skipped = &Skip{At: h.now.Add(-time.Minute), Reason: "box preset was running"}
 
 	res, err := h.run(t, false)
 	if err != nil {
@@ -487,6 +489,9 @@ func TestAlreadyCurrentWritesOnlyTheCheckTime(t *testing.T) {
 	}
 	if !res.Current || res.Installed != "0.4.0" || res.Target != "0.4.0" {
 		t.Fatalf("result = %+v, want the box already current", res)
+	}
+	if h.state.state.Skipped != nil {
+		t.Fatalf("a completed check kept the skip %+v", h.state.state.Skipped)
 	}
 	if len(h.app.calls) != 0 || len(h.scales()) != 0 || len(h.snaps.takes) != 0 {
 		t.Fatalf("a current box wrote: applies=%d scales=%v snapshots=%d", len(h.app.calls), h.scales(), len(h.snaps.takes))

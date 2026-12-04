@@ -161,7 +161,11 @@ func statusHeader(f statusFacts) string {
 // statusSummary is line two: the problem count, then the segments the one line had,
 // in docs/box.md's order. The held segment is omitted when nothing is held.
 func statusSummary(f statusFacts) string {
-	segments := []string{statusProblems(f), statusGuard(f), statusLastUpdate(f.State), statusNextCheck(f)}
+	segments := []string{statusProblems(f), statusGuard(f), statusLastUpdate(f.State)}
+	if skipped := statusSkipped(f.State); skipped != "" {
+		segments = append(segments, skipped)
+	}
+	segments = append(segments, statusNextCheck(f))
 	if held := statusHeld(f); held != "" {
 		segments = append(segments, held)
 	}
@@ -218,6 +222,16 @@ func statusLastUpdate(state update.State) string {
 		line += " (" + step.Gate + ")"
 	}
 	return line
+}
+
+// statusSkipped is the last timer wake another command kept out, beside the update it
+// would have made. It is a wait, not a problem: it never changes the exit code.
+func statusSkipped(state update.State) string {
+	skip := state.Skipped
+	if skip == nil {
+		return ""
+	}
+	return "last check skipped " + skip.At.Local().Format("Jan 2 15:04") + ": " + skip.Reason
 }
 
 // statusNextCheck is off, not installed, within the interval, or a clock time.

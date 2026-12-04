@@ -600,6 +600,13 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 
 `--user <name>` (planned) lets root run any user command against that user's seedbox.
 
+Commands that write run beside each other: `box apply`, `box update` and the rest take
+a shared lock. `box preset qbittorrent` takes it exclusively and runs alone while
+qBittorrent is stopped. Root's lock is its own, in `/run/s5n-locks`, so a user's
+command never keeps root's out; root then waits up to two minutes for the user's lock
+and goes on without it. A timer wake that another command keeps out exits 0 and records
+the skip, which `status` shows and the next completed check clears.
+
 ### bootstrap and configure (decided)
 
 They are different jobs. `bootstrap` sets up the machine once. `configure` sets up one
@@ -2168,13 +2175,14 @@ all from cheap reads -- no registry, no app API, no chart pull. Two header lines
    deployed)`. Everything below still prints when the cluster isn't reachable;
 2. the summary, two spaces in and its segments three spaces apart: the problem count
    (`● ok`, `● 1 problem`, `● 3 problems`, or `● unknown` when the cluster can't be
-   read), then the guard, the last update, the next
-   check and what's held: `guard on`, `guard off`, `guard not set (box bootstrap sets
-   it)`; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
-   (health)`, `... ok, radarr rolled back`, or `last update none`; `timer off` (root's
-   config), `timer not installed` (no unit on this host), `next check within 15m` (due
-   or overdue), or `next check ~04:12`; and `held: box, release 0.7.1 (failed), radarr
-   (rolled back from 6.3)`, left out when nothing is held.
+   read), then the guard, the last update, the last check another command kept out,
+   the next check and what's held: `guard on`, `guard off`, `guard not set (box
+   bootstrap sets it)`; `last update 0.6.7 → 0.7.0 Nov 30 03:12 ok`, `... failed
+   (health)`, `... ok, radarr rolled back`, or `last update none`; `last check skipped
+   Nov 30 03:12: box preset was running`, left out when no check was skipped; `timer
+   off` (root's config), `timer not installed` (no unit on this host), `next check
+   within 15m` (due or overdue), or `next check ~04:12`; and `held: box, release 0.7.1
+   (failed), radarr (rolled back from 6.3)`, left out when nothing is held.
 
 The blocks are lowercase headings and rows: a mark, a name, and its facts.
 

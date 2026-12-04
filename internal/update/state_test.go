@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -76,14 +75,29 @@ func TestFileStateLoadsARecordFromBeforeRevisionMovedAndGate(t *testing.T) {
 	}
 }
 
-func TestFileStateRefusesAnUnknownField(t *testing.T) {
+// A field a newer box added is not a malformed record: the box that reads it may be
+// older, and its own fields are what it needs. A record that is not JSON at all, or a
+// known field of the wrong type, is still refused.
+func TestFileStateReadsARecordWithAFieldItDoesNotKnow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
-	if err := os.WriteFile(path, []byte(`{"lastCheck":"2026-01-02T03:04:05Z","mystery":true}`), 0o600); err != nil {
+	raw := `{"lastCheck":"2026-01-02T03:04:05Z","mystery":true}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := FileState{Path: path}.Load()
-	if err == nil || !strings.Contains(err.Error(), "unknown field") {
-		t.Fatalf("Load = %v, want the unknown field named", err)
+	got, err := FileState{Path: path}.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.LastCheck.IsZero() {
+		t.Fatal("the field this box knows was not read")
+	}
+	for _, bad := range []string{`{"lastCheck":`, `{"lastCheck":true}`} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (FileState{Path: path}).Load(); err == nil {
+			t.Errorf("Load(%s) = nil error, want a refusal", bad)
+		}
 	}
 }
 
@@ -110,6 +124,28 @@ func TestFileStateRoundTripsHealth(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Health, want.Health) {
 		t.Fatalf("Health = %+v, want %+v", got.Health, want.Health)
+	}
+}
+
+// A skipped wake is recorded and read back, and a completed check answers it.
+func TestStateSkipIsRecordedAndACheckClearsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	store := FileState{Path: path}
+	at := time.Date(2026, 11, 30, 3, 12, 0, 0, time.UTC)
+	skip := &Skip{At: at, Reason: "box preset was running"}
+	if err := store.Save(State{LastCheck: at.Add(-time.Hour), Skipped: skip}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Skipped == nil || !got.Skipped.At.Equal(at) || got.Skipped.Reason != skip.Reason {
+		t.Fatalf("Skipped = %+v, want %+v", got.Skipped, skip)
+	}
+	got.Checked(at.Add(time.Minute))
+	if got.Skipped != nil || !got.LastCheck.Equal(at.Add(time.Minute)) {
+		t.Fatalf("Checked left %+v with lastCheck %v", got.Skipped, got.LastCheck)
 	}
 }
 

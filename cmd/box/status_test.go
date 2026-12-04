@@ -191,6 +191,16 @@ func TestStatusSummary(t *testing.T) {
 				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   timer not installed",
 		},
 		{
+			name: "a skipped check sits beside the last update",
+			edit: func(f *statusFacts) {
+				f.Apps = f.Apps[:1]
+				f.State.Skipped = &update.Skip{At: f.Now, Reason: "box preset was running"}
+			},
+			want: "  ● ok   guard on   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   " +
+				"last check skipped Nov 30 04:00: box preset was running   next check ~04:14",
+		},
+		{
 			name: "everything held at once",
 			edit: func(f *statusFacts) {
 				f.HoldBox = true
@@ -672,6 +682,10 @@ func TestStatusExitCode(t *testing.T) {
 			f.Apps = f.Apps[:1]
 			f.Holds = []snapshot.Hold{{App: "radarr", Avoiding: snapshot.ImageRef{Tag: "6.3"}}}
 			f.GuardSet = false
+		}, 0},
+		{"a skipped check is not a problem", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.State.Skipped = &update.Skip{At: f.Now, Reason: "box preset was running"}
 		}, 0},
 		{"the cluster cannot be read", func(f *statusFacts) {
 			f.Apps = f.Apps[:1]

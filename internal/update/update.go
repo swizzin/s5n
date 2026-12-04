@@ -498,7 +498,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		// step that installs the same release is how apply moves a values pin.
 		if !anyPinMoves(answers) {
 			res.Current = true
-			res.state.LastCheck = u.now()
+			res.state.Checked(u.now())
 			if err := u.State.Save(res.state); err != nil {
 				return res, err
 			}
@@ -511,7 +511,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	res.state.LastCheck = u.now()
+	res.state.Checked(u.now())
 	if err := u.State.Save(res.state); err != nil {
 		return res, err
 	}
