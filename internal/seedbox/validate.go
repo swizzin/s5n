@@ -84,17 +84,9 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 	}
 	overlay(base, merged, nil)
 	// auth.edge is box's: the chart ships no login and refuses to render without
-	// the statement that one is in front. It is written here, not in Merge,
-	// because only the release being installed can say whether the key exists: box
-	// reads every release back to the oldest upgrade-from, and 0.2.0's schema has
-	// no auth section. Overlaid after both files so no file can shadow it.
-	declares, err := declaresAuthEdge(c.Schema)
-	if err != nil {
-		return nil, err
-	}
-	if declares {
-		overlay(base, map[string]any{"auth": map[string]any{"edge": true}}, nil)
-	}
+	// the statement that one is in front. Overlaid after both files so no file can
+	// shadow it.
+	overlay(base, map[string]any{"auth": map[string]any{"edge": true}}, nil)
 	// The Gateway proxy's address, injected rather than overlaid because it is
 	// BoxOnly (the grant is box's record, never a chart value), and only when the
 	// schema declares the key: a chart from before the provider would refuse it.
@@ -218,12 +210,6 @@ func Declares(schema []byte, keys ...string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// declaresAuthEdge reports whether the chart's schema describes auth.edge; a
-// schema that never mentions it has a release that would reject it.
-func declaresAuthEdge(schema []byte) (bool, error) {
-	return Declares(schema, "auth", "edge")
 }
 
 // declaresRehearsal reports whether the chart's schema describes the rehearsal
