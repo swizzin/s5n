@@ -398,11 +398,11 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		}
 	}
 
-	// A box that has never answered the guard question gets it turned on here:
-	// the record says box installed the cluster, and an update is a run root
-	// already trusts with the host. A check changes nothing, so it says below what
-	// the run would do and stops there.
+	// Two host steps before the chart moves: a k0s box box installed gets its unused
+	// components turned off, and one that has never answered the guard question gets
+	// it turned on. A check changes nothing, so it says below what a run would do.
 	if !*o.check {
+		trimOnUpdate{record: *o.record, out: out}.run(ctx)
 		guardOnUpdate{
 			record:     *o.record,
 			planOnly:   hostGuardPlanOnly,
@@ -474,9 +474,10 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		}
 		return reportUpdateFailure(out, res, portRangeHint(err))
 	}
-	// A check is silent no longer: the plan says the host guard a real run would
-	// turn on, from the two facts that decide it, and reads nothing else.
+	// A check is silent no longer: the plan says what a real run would turn off and
+	// turn on, from the record and the unit, and reads no cluster.
 	if *o.check {
+		trimCheck{record: *o.record, out: out}.run()
 		guardCheck(out, *o.record, conf)
 	}
 	return nil
