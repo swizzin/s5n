@@ -104,8 +104,9 @@
       "automerge": false
     },
     {
-      "description": "A k0s bump never merges itself, and this rule sits after the platform patch rule so it wins over it. No CI job installs k0s: hack/e2e-box.sh runs on kind, which stands in for the cluster, so a green run says nothing about a new k0s. .github/workflows/k0s-sums.yaml writes the asset checksums Renovate cannot (as the sums bot, whose App token push starts CI where a GITHUB_TOKEN one would not), so the pull request can go green; a maintainer still merges it. Patch bumps join the platform automerge when an e2e that boots k0s runs in CI; a k0s minor is a Kubernetes minor and always waits.",
+      "description": "A k0s bump never merges itself, and this rule sits after the platform patch rule so it wins over it. No CI job installs k0s: hack/e2e-box.sh runs on kind, which stands in for the cluster, so a green run says nothing about a new k0s. .github/workflows/k0s-sums.yaml writes the asset checksums Renovate cannot (as the sums bot, whose App token push starts CI where a GITHUB_TOKEN one would not), so the pull request can go green; a maintainer still merges it. Patch bumps join the platform automerge when an e2e that boots k0s runs in CI; a k0s minor is a Kubernetes minor and always waits. k0s versions its own respins in the build metadata (v1.37.2+k0s.0, then +k0s.1), which semver ignores, so the default versioning reads a respin as the version already pinned and never offers it: the regex versioning names the respin as the build, and a higher build is an update.",
       "matchDepNames": ["k0sproject/k0s"],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\+k0s\\.(?<build>\\d+)$",
       "automerge": false
     },
     {
