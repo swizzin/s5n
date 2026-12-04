@@ -15,6 +15,7 @@ import (
 	"github.com/swizzin/s5n/internal/jellyconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
+	"github.com/swizzin/s5n/internal/stconf"
 	"github.com/swizzin/s5n/internal/ttlconf"
 	"github.com/swizzin/s5n/internal/wiring"
 )
@@ -40,6 +41,8 @@ func main() {
 		err = runSabnzbdConfig(os.Args[2:])
 	case "jellyfin-config":
 		err = runJellyfinConfig(os.Args[2:])
+	case "syncthing-config":
+		err = runSyncthingConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
 	case "probe":
@@ -65,6 +68,7 @@ commands:
   bazarr-config    seed Bazarr's api key and URL base into config/config.yaml
   sabnzbd-config   seed SABnzbd's URL base, download paths and API key into sabnzbd.ini
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
+  syncthing-config write the listen addresses, GUI address and folder default into config.xml
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
@@ -263,6 +267,49 @@ func runJellyfinConfig(args []string) error {
 		return err
 	}
 	fmt.Printf("jellyfin-config: %s binds every interface and trusts %s\n", *conf, trustList(proxies))
+	return nil
+}
+
+// runSyncthingConfig is the Syncthing init container. Syncthing has no flag or
+// environment variable for the addresses it listens on, its announce and NAT switches or
+// where its GUI binds: they are config.xml elements, so this writes them before the app
+// reads the file (internal/stconf). It also makes the directory a folder the person adds
+// starts in: the wiring Job's data step walks Arr instances, and this app has none.
+func runSyncthingConfig(args []string) error {
+	fs := flag.NewFlagSet("syncthing-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/config.xml", "path to Syncthing's config.xml")
+	guiPort := fs.Int("gui-port", 0, "the port the GUI listens on")
+	syncPort := fs.Int("sync-port", 0, "the port peers reach this box on, TCP and QUIC together")
+	folder := fs.String("folder", "/data/sync", "where a folder the person adds starts, created when missing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed, err := stconf.Ensure(existing, stconf.Settings{
+		GUIPort:  *guiPort,
+		SyncPort: *syncPort,
+		Folder:   *folder,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if changed {
+		if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+			return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+		}
+		if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("syncthing-config: %s listens on %d for TCP and QUIC, GUI on %d\n", *conf, *syncPort, *guiPort)
+	} else {
+		fmt.Printf("syncthing-config: %s already holds the settings\n", *conf)
+	}
+	if err := os.MkdirAll(*folder, 0o775); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --folder is under the data claim that user owns
+		return fmt.Errorf("create %s: %w", *folder, err)
+	}
 	return nil
 }
 
