@@ -265,6 +265,9 @@ type Instance struct {
 	// Restarts is the app container's exits and when the last one ended.
 	Restarts    int32
 	LastRestart time.Time
+	// LastRunStarted is when the run that ended last had started. It dates a reboot: the
+	// runtime records the end of a run a reboot cut off only once the host is back.
+	LastRunStarted time.Time
 	// LoginWait is what the pod's wait-for-login init container says: that it is still
 	// waiting for the box's login, or the line it left when it stopped waiting. Empty
 	// when the pod is ready or had no such container.
@@ -316,7 +319,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 		} else {
 			inst.Ready = podReady(pod)
 			inst.Since = readySince(pod)
-			inst.Restarts, inst.LastRestart, inst.Reason = containerExits(pod, inst.App)
+			inst.setExits(pod)
 			if !inst.Ready {
 				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
 			}
@@ -370,25 +373,23 @@ func readySince(pod *corev1.Pod) time.Time {
 	return time.Time{}
 }
 
-// containerExits is the app container's restart count, when its last exit ended,
-// and its own waiting reason.
-func containerExits(pod *corev1.Pod, app string) (int32, time.Time, string) {
-	name := appContainer(pod, app)
+// setExits reads the app container's restart count, the run that ended last, and its
+// own waiting reason.
+func (inst *Instance) setExits(pod *corev1.Pod) {
+	name := appContainer(pod, inst.App)
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name != name {
 			continue
 		}
-		var last time.Time
-		if status.LastTerminationState.Terminated != nil {
-			last = status.LastTerminationState.Terminated.FinishedAt.Time
+		inst.Restarts = status.RestartCount
+		if ended := status.LastTerminationState.Terminated; ended != nil {
+			inst.LastRestart, inst.LastRunStarted = ended.FinishedAt.Time, ended.StartedAt.Time
 		}
-		reason := ""
 		if status.State.Waiting != nil {
-			reason = status.State.Waiting.Reason
+			inst.Reason = status.State.Waiting.Reason
 		}
-		return status.RestartCount, last, reason
+		return
 	}
-	return 0, time.Time{}, ""
 }
 
 // podReady is a pod's Ready condition.

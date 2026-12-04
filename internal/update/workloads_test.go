@@ -545,7 +545,8 @@ func instancePod(instance, app string, ready bool, since time.Time, restarts int
 		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: waiting}
 	}
 	if !lastRestart.IsZero() {
-		container.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(lastRestart)}
+		container.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{
+			StartedAt: metav1.NewTime(lastRestart.Add(-time.Minute)), FinishedAt: metav1.NewTime(lastRestart)}
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -587,7 +588,8 @@ func TestInstancesReadsEveryInstanceReadyOrNot(t *testing.T) {
 	}
 	want := []Instance{
 		{App: "qbittorrent", Name: "qbittorrent", NoPod: true},
-		{App: "radarr", Name: "radarr", Reason: "CrashLoopBackOff", Restarts: 3, LastRestart: restartedAt},
+		{App: "radarr", Name: "radarr", Reason: "CrashLoopBackOff", Restarts: 3,
+			LastRestart: restartedAt, LastRunStarted: restartedAt.Add(-time.Minute)},
 		{App: "sonarr", Name: "sonarr", Ready: true, Since: readyAt},
 	}
 	if !reflect.DeepEqual(got, want) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,8 @@ type statusFacts struct {
 	Pins    map[string]valuePin
 	// Now is the clock ages are measured against.
 	Now time.Time
+	// Booted is when this host last booted; zero when it could not be read.
+	Booted time.Time
 	// Guard is root's answer about the host guard.
 	Guard    bool
 	GuardSet bool
@@ -280,7 +283,7 @@ func statusAppRows(f statusFacts) []say.Row {
 		case app.Ready:
 			row.Facts = []string{statusReadyFact(app, f.Now)}
 		default:
-			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now)}
+			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now, f.Booted)}
 			row.Command = logsCommand(f.Namespace, app.Name)
 		}
 		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App)} {
@@ -348,11 +351,17 @@ func statusReadyFact(app update.Instance, now time.Time) string {
 
 // statusNotReadyFact is why, from the container's own state and, when the pod waits for the
 // box's login, from the init container that holds it there.
-func statusNotReadyFact(app update.Instance, now time.Time) string {
+func statusNotReadyFact(app update.Instance, now, booted time.Time) string {
 	switch {
 	// Ahead of the restarts: a reboot counts as one, and nothing is restarting here.
 	case app.LoginWaiting:
 		return "not ready: " + app.LoginWait
+	case statusRebooted(app, booted):
+		line := "not ready: " + statusStarting(app.Reason)
+		if app.LoginWait != "" {
+			line += ", " + app.LoginWait
+		}
+		return line
 	case app.Restarts > 0:
 		line := fmt.Sprintf("not ready: restarting (%d×", app.Restarts)
 		if !app.LastRestart.IsZero() {
@@ -369,6 +378,24 @@ func statusNotReadyFact(app update.Instance, now time.Time) string {
 		return "not ready: " + app.Reason
 	default:
 		return "not ready"
+	}
+}
+
+// statusRebooted says the app's last restart was the host's reboot: the run it ended had
+// started before the boot. A container in CrashLoopBackOff is restarting whatever its history.
+func statusRebooted(app update.Instance, booted time.Time) bool {
+	return app.Restarts > 0 && app.Reason != "CrashLoopBackOff" &&
+		!app.LastRunStarted.IsZero() && app.LastRunStarted.Before(booted)
+}
+
+// statusStarting is an app on its way up, or what its container waits on when that is not
+// part of a normal start.
+func statusStarting(reason string) string {
+	switch reason {
+	case "", "ContainerCreating", "PodInitializing":
+		return "starting"
+	default:
+		return reason
 	}
 }
 
@@ -541,7 +568,7 @@ func runStatus(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	out := &say.Plain{W: os.Stdout, Err: os.Stderr}
-	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom}))
+	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom, Booted: hostBooted}))
 }
 
 // statusRun is the command without its process: it writes the screen and answers
@@ -565,6 +592,8 @@ func statusRun(ctx context.Context, o *statusFlags, unitDir string, out *say.Pla
 type statusSources struct {
 	Cluster statusRead
 	StatFS  statusFS
+	// Booted is the host's boot time; zero when unknown.
+	Booted func() time.Time
 }
 
 // statusFS is one path's total and available bytes, as statfs answers.
@@ -579,9 +608,37 @@ func hostRoom(path string) (int64, int64, error) {
 	return info.Total, info.Free, nil
 }
 
+// hostBooted is when this host booted, from the kernel's stat file.
+func hostBooted() time.Time {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}
+	}
+	return parseBooted(string(raw))
+}
+
+// parseBooted is the btime line of /proc/stat; zero when there is none.
+func parseBooted(stat string) time.Time {
+	for line := range strings.Lines(stat) {
+		value, ok := strings.CutPrefix(line, "btime ")
+		if !ok {
+			continue
+		}
+		secs, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil || secs <= 0 {
+			return time.Time{}
+		}
+		return time.Unix(secs, 0)
+	}
+	return time.Time{}
+}
+
 // readStatus reads files and, under one deadline, the cluster.
 func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusSources) (statusFacts, error) {
 	facts := statusFacts{BoxVersion: version, Name: release.ReleaseName, Now: time.Now()}
+	if src.Booted != nil {
+		facts.Booted = src.Booted()
+	}
 
 	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
 	if err != nil {

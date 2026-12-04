@@ -2178,6 +2178,8 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   pod that is not ready says why on the row (`not ready: restarting (3×, last 4m
   ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `kubectl -n
   <namespace> logs statefulset/<instance>`, the same command a health notice gives.
+  A host reboot is not an app restarting: until it is ready again the row says
+  `not ready: starting`, unless the app has exited since the boot or is in a crash loop.
   FileBrowser's pod waits for the login before the app starts: `not ready: waiting for the
   login`. If the login has not answered after 3 minutes the app starts anyway, and while it
   is not ready its row gives the reason. A

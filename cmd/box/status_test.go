@@ -271,6 +271,7 @@ func TestStatusAppImageTag(t *testing.T) {
 func TestStatusAppsListsEveryInstance(t *testing.T) {
 	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.Local)
 	readyAt := now.Add(-90 * time.Minute)
+	booted := now.Add(-10 * time.Minute)
 	for _, c := range []struct {
 		name string
 		app  update.Instance
@@ -299,6 +300,45 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				"✗ radarr-4k      not ready: restarting (3×, last 4m ago)",
 				"                 $ kubectl -n s5n logs statefulset/radarr-4k",
 			},
+		},
+		{
+			name: "starting after a reboot, whose end is dated after the boot",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 4,
+				LastRestart: booted.Add(19 * time.Second), LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{
+				"✗ radarr         not ready: starting",
+				"                 $ kubectl -n s5n logs statefulset/radarr",
+			},
+		},
+		{
+			name: "its container being created after a reboot is starting",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 1, Reason: "ContainerCreating",
+				LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{"✗ radarr         not ready: starting"},
+		},
+		{
+			name: "an image that will not pull after a reboot is named",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 1, Reason: "ImagePullBackOff",
+				LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{"✗ radarr         not ready: ImagePullBackOff"},
+		},
+		{
+			name: "a crash since the boot is restarting",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 2,
+				LastRestart: now.Add(-4 * time.Minute), LastRunStarted: booted.Add(30 * time.Second)},
+			want: []string{"✗ radarr         not ready: restarting (2×, last 4m ago)"},
+		},
+		{
+			name: "a crash loop is restarting whenever its last run started",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 5, Reason: "CrashLoopBackOff",
+				LastRestart: now.Add(-4 * time.Minute), LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{"✗ radarr         not ready: restarting (5×, last 4m ago)"},
+		},
+		{
+			name: "starting after a reboot that the login did not answer",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Restarts: 1,
+				LastRunStarted: booted.Add(-time.Hour), LoginWait: "the login did not answer"},
+			want: []string{"✗ filebrowser    not ready: starting, the login did not answer"},
 		},
 		{
 			name: "restarting with no exit time recorded",
@@ -360,7 +400,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := statusTest()
-			f.Now, f.Apps = now, []update.Instance{c.app}
+			f.Now, f.Booted, f.Apps = now, booted, []update.Instance{c.app}
 			got := statusScreenText(f)
 			for _, line := range c.want {
 				if !strings.Contains(got, line+"\n") {
@@ -368,6 +408,19 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestParseBooted: the boot time is /proc/stat's btime, and unknown is zero.
+func TestParseBooted(t *testing.T) {
+	for stat, want := range map[string]time.Time{
+		"cpu  1 2 3\nbtime 1796233027\nprocesses 9\n": time.Unix(1796233027, 0),
+		"cpu  1 2 3\n": {},
+		"btime soon\n": {},
+	} {
+		if got := parseBooted(stat); !got.Equal(want) {
+			t.Errorf("parseBooted(%q) = %v, want %v", stat, got, want)
+		}
 	}
 }
 
