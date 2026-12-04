@@ -326,13 +326,13 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
   are opt-in unless stated otherwise.
   - *Fits the chart as it is* (a path under the box's name, behind the login): autobrr,
     qui, Maintainerr, Lidarr, Bazarr (one Sonarr and one Radarr each, so the 4K pair gets
-    a Bazarr of its own), SABnzbd, FileBrowser Quantum, a dashboard.
+    a Bazarr of its own), SABnzbd, FileBrowser Quantum, Netronome, Calibre-Web, a
+    dashboard.
   - *A host of its own* (the UI can't live under a path, or its clients and the Arrs
-    can't follow one): PeerBanHelper, The Lounge, Jellyfin. Seerr and Plex's web app move
-    there too.
+    can't follow one): PeerBanHelper, The Lounge, Jellyfin, Emby. Seerr and Plex's web
+    app move there too.
   - *A port from outside besides the torrent port*: Deluge and Transmission (their own
-    peer port), Syncthing (22000), ZNC (IRC clients connect to it directly; its web admin
-    fits under a path).
+    peer port), Syncthing (22000).
   - *Hardware transcoding*: a GPU handed to the pod by a device plugin, never a host
     path, so Pod Security `restricted` still holds. Plex shares it. Jellyfin and Emby
     transcode in software until then.
@@ -343,7 +343,9 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
 - **Excluded:** Readarr (archived June 2025); the original File Browser (archived
   September 2026; FileBrowser Quantum is its maintained fork); SickGear, SickChill and
   Medusa (the Arrs cover them); Ombi (Seerr covers Plex, Jellyfin and Emby); Jackett
-  (Prowlarr); NZBGet (SABnzbd covers usenet); Quassel; Resilio Sync (proprietary,
+  and NZBHydra2 (Prowlarr); NZBGet (SABnzbd covers usenet); Calibre itself (a desktop
+  app over VNC; Calibre-Web covers it); Quassel and ZNC (The Lounge's always-on mode is
+  the bouncer, and autobrr watches announce channels); Resilio Sync (proprietary,
   amd64 only); Nextcloud, which needs a database, Redis and cron of its own and can't
   skip a major version while a box updates on its own. Any of these still runs in a
   namespace of its own beside s5n.
