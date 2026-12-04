@@ -35,7 +35,7 @@ export default defineConfig({
 				},
 				{
 					label: 'Guides',
-					items: ['guides/configure', 'guides/updates', 'guides/migrate', 'guides/helm'],
+					items: ['guides/configure', 'guides/updates', 'guides/firewall', 'guides/migrate', 'guides/helm'],
 				},
 				{
 					label: 'Apps',

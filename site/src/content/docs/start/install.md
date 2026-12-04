@@ -41,7 +41,8 @@ sudo box bootstrap
 
 Open `https://<your domain>/<app name>` and sign in with the account box asked for (the one you
 ran `sudo` as, by default). The gateway answers only on the DNS you configured, not the bare IP.
-If necessary, open ports 80, 443 and the torrent port box prints at the end. If your supplied DNS
+If necessary, open ports 80, 443 and the torrent port box prints at the end, and
+[close the rest](/guides/firewall/). If your supplied DNS
 is invalid or doesn't exist, `box` provisions a self-signed certificate instead.
 
 Your seedbox gets a namespace of its own (`s5n-<login>`). Multi-user support is on the roadmap.
