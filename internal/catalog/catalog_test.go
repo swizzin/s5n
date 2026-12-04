@@ -293,10 +293,9 @@ func realChart(t *testing.T) (manifest, values, schema []byte) {
 	return read(FileName), read("values.yaml"), read("values.schema.json")
 }
 
-// A release published before `login:` carries none, and its Plex, Seerr and
-// Tautulli still sign their users in themselves: the frozen set keeps that bypass
-// under a newer box.
-func TestLoginAbsentKeepsTheLegacyAppsSelfAuthenticating(t *testing.T) {
+// A release published before `login:` carries none, and its apps are behind the
+// portal like every other: an absent key means the box's login.
+func TestLoginAbsentMeansThePortal(t *testing.T) {
 	manifest, values, schema := realChart(t)
 	// A release that predates the key carries neither spelling.
 	old := []byte(strings.NewReplacer("    login: own\n", "", "    login: portal\n", "").Replace(string(manifest)))
@@ -307,33 +306,17 @@ func TestLoginAbsentKeepsTheLegacyAppsSelfAuthenticating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse an older chart's manifest: %v", err)
 	}
-	if got := strings.Join(cat.SelfAuthenticating(), ","); got != "plex,tautulli,seerr" {
-		t.Fatalf("self-authenticating = %s, want plex,tautulli,seerr", got)
-	}
-}
-
-// An explicit value wins over the legacy set, so a later chart can bring one of
-// those three behind the login without a box release.
-func TestExplicitPortalBeatsTheLegacyName(t *testing.T) {
-	manifest, values, schema := realChart(t)
-	// Plex is the first `login: own` in the manifest.
-	edited := strings.Replace(string(manifest), "    login: own\n", "    login: portal\n", 1)
-	cat, err := Parse("catalog.yaml", []byte(edited), values, schema)
-	if err != nil {
-		t.Fatalf("parse with plex on the portal: %v", err)
+	if got := strings.Join(cat.SelfAuthenticating(), ","); got != "" {
+		t.Fatalf("self-authenticating = %q, want none", got)
 	}
 	plex, _ := cat.App("plex")
 	if plex.Login != LoginPortal {
-		t.Fatalf("apps.plex login = %q, want the explicit portal", plex.Login)
-	}
-	if got := strings.Join(cat.SelfAuthenticating(), ","); got != "seerr,jellyfin" {
-		t.Fatalf("self-authenticating = %s, want seerr,jellyfin", got)
+		t.Fatalf("apps.plex login = %q with no key, want the portal", plex.Login)
 	}
 }
 
-// Tautulli's name is in the legacy set, so an entry that simply dropped the key
-// would read as `login: own` and undo the chart's decision: the value has to be
-// written out.
+// Tautulli is behind the portal: a chart that kept it off the box's login would
+// serve it on a name of its own.
 func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 	manifest, values, schema := realChart(t)
 	cat, err := Parse("catalog.yaml", manifest, values, schema)
@@ -345,7 +328,7 @@ func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 		t.Fatal("the chart's catalog has no tautulli")
 	}
 	if tautulli.Login != LoginPortal {
-		t.Fatalf("apps.tautulli login = %q, want the box's portal (an absent value means own for that name)", tautulli.Login)
+		t.Fatalf("apps.tautulli login = %q, want the box's portal", tautulli.Login)
 	}
 	if strings.Contains(strings.Join(cat.SelfAuthenticating(), ","), "tautulli") {
 		t.Fatalf("tautulli is still self-authenticating: %v", cat.SelfAuthenticating())

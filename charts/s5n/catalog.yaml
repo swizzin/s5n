@@ -135,10 +135,9 @@ apps:
     # A Plex server to read: Tautulli has nothing to show without one.
     requires:
       - [plex]
-    # `login: portal` is written out because the name is in box's frozen legacy set, where an
-    # absent value means "own" for a chart that predates the key. Its own web login is switched
-    # off by the init container (internal/ttlconf), and it is served under /tautulli rather
-    # than at a name of its own.
+    # `login: portal` is written out rather than left to the default. Its own web login is
+    # switched off by the init container (internal/ttlconf), and it is served under
+    # /tautulli rather than at a name of its own.
     login: portal
     # Watch history and the config.ini that points at the database (plexpy/database.py at
     # v2.18.2: FILENAME = "tautulli.db"; plexpy/config.py: FILENAME = "config.ini").

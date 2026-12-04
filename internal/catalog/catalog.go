@@ -99,16 +99,6 @@ const (
 	LoginOwn Login = "own"
 )
 
-// legacyOwnLogin are the apps chart releases published before `login:` carried
-// which bypassed the login, and a newer box must keep giving them that under
-// those charts. The set is frozen; it goes when box's floor passes the first
-// chart release that carries the key.
-var legacyOwnLogin = map[string]bool{
-	"plex":     true,
-	"seerr":    true,
-	"tautulli": true,
-}
-
 // App is one catalog entry.
 type App struct {
 	// Name is the app's key under `apps:` in values.yaml.
@@ -123,8 +113,7 @@ type App struct {
 	Default bool `yaml:"default"`
 	// Exposure is how the chart serves it; empty means ExposurePath.
 	Exposure Exposure `yaml:"exposure"`
-	// Login is how a person gets in. Empty means LoginPortal, or LoginOwn for the
-	// few apps a chart older than this key shipped.
+	// Login is how a person gets in. Empty means LoginPortal.
 	Login Login `yaml:"login"`
 	// OIDC says the app signs in through the login's OIDC provider: the chart
 	// gives it the issuer and a client secret, and the login registers a client
@@ -471,16 +460,11 @@ func (c *Catalog) Hosted() []string {
 }
 
 // validateLogin checks how a person gets into the app, resolving an absent key so
-// every caller has an answer. An explicit value wins over legacyOwnLogin, which is
-// how a chart stops marking one of them.
+// every caller has an answer.
 func validateLogin(app *App) []string {
 	switch app.Login {
 	case "":
-		if legacyOwnLogin[app.Name] {
-			app.Login = LoginOwn
-		} else {
-			app.Login = LoginPortal
-		}
+		app.Login = LoginPortal
 		return nil
 	case LoginPortal, LoginOwn:
 		return nil
