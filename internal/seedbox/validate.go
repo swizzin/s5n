@@ -88,33 +88,17 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 	// shadow it.
 	overlay(base, map[string]any{"auth": map[string]any{"edge": true}}, nil)
 	// The Gateway proxy's address, injected rather than overlaid because it is
-	// BoxOnly (the grant is box's record, never a chart value), and only when the
-	// schema declares the key: a chart from before the provider would refuse it.
-	declaresIP, err := DeclaresOIDCGatewayIP(c.Schema)
-	if err != nil {
-		return nil, err
-	}
-	if declaresIP {
-		if ip, ok := s.Grant.data["auth"].(map[string]any); ok {
-			if oidc, ok := ip["oidc"].(map[string]any); ok {
-				if addr, ok := oidc["gatewayIP"].(string); ok && strings.TrimSpace(addr) != "" {
-					setPath(base, []string{"auth", "oidc", "gatewayIP"}, addr)
-				}
+	// BoxOnly (the grant is box's record, never a chart value).
+	if ip, ok := s.Grant.data["auth"].(map[string]any); ok {
+		if oidc, ok := ip["oidc"].(map[string]any); ok {
+			if addr, ok := oidc["gatewayIP"].(string); ok && strings.TrimSpace(addr) != "" {
+				setPath(base, []string{"auth", "oidc", "gatewayIP"}, addr)
 			}
 		}
 	}
 	// rehearsal and rehearsalGate are BoxOnly, so overlay() never carries them
-	// from the grant; they are written here like the Gateway's address. The lock
-	// fails closed: a rehearsal box rendered by a chart without it would reach the
-	// internet as the live box, so that is a refusal, not a dropped key.
+	// from the grant; they are written here like the Gateway's address.
 	if on, _ := s.Grant.data["rehearsal"].(bool); on {
-		declares, err := declaresRehearsal(c.Schema)
-		if err != nil {
-			return nil, err
-		}
-		if !declares {
-			return nil, errors.New("this box is a rehearsal box, and the chart being installed cannot lock it (it has no rehearsal value): a rehearsal box runs only on a chart that keeps it off the internet")
-		}
 		gate, _ := s.Grant.data["rehearsalGate"].(string)
 		if strings.TrimSpace(gate) == "" {
 			return nil, errors.New("this box is a rehearsal box and its grant has no rehearsalGate, the address each app waits on until the lock closes it: box writes it when it applies a rehearsal snapshot, so apply that snapshot again rather than run its apps ungated")
@@ -210,22 +194,6 @@ func Declares(schema []byte, keys ...string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// declaresRehearsal reports whether the chart's schema describes the rehearsal
-// flag and its gate; a release from before the lock has neither.
-func declaresRehearsal(schema []byte) (bool, error) {
-	flag, err := Declares(schema, "rehearsal")
-	if err != nil || !flag {
-		return false, err
-	}
-	return Declares(schema, "rehearsalGate")
-}
-
-// DeclaresOIDCGatewayIP reports whether a chart's schema describes
-// auth.oidc.gatewayIP, for a caller outside this package.
-func DeclaresOIDCGatewayIP(schema []byte) (bool, error) {
-	return Declares(schema, "auth", "oidc", "gatewayIP")
 }
 
 // setPath writes one value into the document at a key path, creating mappings as

@@ -1117,25 +1117,6 @@ func TestTheGatewayAddressIsWrittenWithEveryAppOff(t *testing.T) {
 	}
 }
 
-// A chart without the key is never given it.
-func TestNoGatewayAddressWithoutTheKey(t *testing.T) {
-	h := newHarness(t)
-	called := false
-	h.decision.GatewayIP = func(context.Context) (string, error) { called = true; return "10.96.0.10", nil }
-	h.decision.Schema = []byte(`{"type":"object","properties":{}}`)
-	opts := h.unattended()
-	opts.SetTransient = map[string]string{"apps.beta.token": "tok"}
-	if _, err := h.run(opts); err != nil {
-		t.Fatalf("init: %v\n%s", err, h.out)
-	}
-	if called {
-		t.Fatal("the Gateway was read for a chart that has no auth.oidc.gatewayIP")
-	}
-	if strings.Contains(h.read(h.grantPath), "gatewayIP") {
-		t.Fatalf("a key the chart does not declare was written:\n%s", h.read(h.grantPath))
-	}
-}
-
 // One directory per enabled instance, named as the chart names the workload.
 func TestSettingsDirsFollowTheInstances(t *testing.T) {
 	chart := chartAt(t, "testdata/chart")

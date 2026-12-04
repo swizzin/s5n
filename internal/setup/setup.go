@@ -552,24 +552,18 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// (cmd/box/migrate_apply.go). An address that cannot be read yet is a warning:
 	// the next root run fills it in.
 	if d.GatewayIP != nil {
-		declared, err := seedbox.DeclaresOIDCGatewayIP(d.Schema)
+		ip, err := d.GatewayIP(ctx)
 		if err != nil {
 			return res, err
 		}
-		if declared {
-			ip, err := d.GatewayIP(ctx)
-			if err != nil {
-				return res, err
+		if strings.TrimSpace(ip) == "" {
+			// Only an app that is on now waits for it; a warning about an
+			// app nobody switched on is noise.
+			if len(d.Catalog.OIDCApps(apps)) > 0 {
+				d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway")
 			}
-			if strings.TrimSpace(ip) == "" {
-				// Only an app that is on now waits for it; a warning about an
-				// app nobody switched on is noise.
-				if len(d.Catalog.OIDCApps(apps)) > 0 {
-					d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway")
-				}
-			} else {
-				grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
-			}
+		} else {
+			grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
 		}
 	}
 	// The cluster's pod network for an app trusting the forwarded address. The chart's

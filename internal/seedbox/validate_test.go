@@ -84,21 +84,6 @@ func TestEffectiveAgainstTheRealChart(t *testing.T) {
 	}
 }
 
-// chartAt reads a chart release out of testdata: its values.yaml and
-// values.schema.json are the whole of what box takes from one.
-func chartAt(t *testing.T, valuesName, schemaName string) Chart {
-	t.Helper()
-	values, err := os.ReadFile("testdata/" + valuesName)
-	if err != nil {
-		t.Fatalf("read %s: %v", valuesName, err)
-	}
-	schema, err := os.ReadFile("testdata/" + schemaName)
-	if err != nil {
-		t.Fatalf("read %s: %v", schemaName, err)
-	}
-	return Chart{Values: values, Schema: schema}
-}
-
 // The chart ships no login and refuses to render without auth.edge, so box's
 // values carry it. It is written last, so neither file can shadow it.
 func TestEffectiveWritesAuthEdge(t *testing.T) {
@@ -440,27 +425,5 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 		if _, err := s.Effective(realChart(t)); err == nil {
 			t.Errorf("Effective accepted a values file that sets rehearsal: %s", on)
 		}
-	}
-}
-
-// A release from before the lock has no key for it, and rendering a rehearsal box
-// with that chart would give it the internet back: box refuses the install rather
-// than drop the flag.
-func TestEffectiveRefusesTheLockOnAReleaseWithoutIt(t *testing.T) {
-	c := chartAt(t, "chart-0.2.0.values.yaml", "chart-0.2.0.schema.json")
-	raw, err := os.ReadFile(fixture(t, "grant.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := Load(writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\nrehearsalGate: 10.96.0.10:9153\n"), "")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	_, err = s.Effective(c)
-	if err == nil {
-		t.Fatal("Effective rendered a rehearsal box with a chart that cannot lock it")
-	}
-	if !strings.Contains(err.Error(), "cannot lock") {
-		t.Errorf("refusal = %v, want it to say the chart cannot lock this box", err)
 	}
 }
