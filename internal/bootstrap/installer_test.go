@@ -240,7 +240,14 @@ func TestK0sInstallRefusesBeforeFetch(t *testing.T) {
 				k.Evidence = func() []Finding {
 					return []Finding{{Kind: "state", Name: K0sStateDir}}
 				}
-				return testPlan(testConfigPath(*k))
+				p := testPlan(testConfigPath(*k))
+				// A config an earlier box wrote: an existing box is used, never
+				// reinstalled, so its bytes are not compared with today's template.
+				p.ConfigPath = filepath.Join(t.TempDir(), "k0s.yaml")
+				if err := os.WriteFile(p.ConfigPath, []byte(k0sNodeConfigBeforeMetrics(p.NodeIP)), 0o644); err != nil {
+					t.Fatalf("write an earlier box's config: %v", err)
+				}
+				return p
 			},
 			want: "k0s is already on this host (state " + K0sStateDir + ")",
 		},

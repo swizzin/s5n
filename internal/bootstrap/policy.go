@@ -95,8 +95,37 @@ func k0sPlan(pins release.Versions, up Uplink) InstallPlan {
 // mechanism.
 //
 // spec.network: written here so the firewall rule trusts what was installed, with no
-// second copy to disagree; k0sNetworks reads it back.
+// second copy to disagree; k0sNetworks reads it back. The two metrics listeners are
+// closed here because box scrapes neither, and each listens on every address by
+// default (kube-router :8080, kube-proxy 0.0.0.0:10249).
 func k0sNodeConfig(nodeIP string) string {
+	return fmt.Sprintf(`# Written by box when it installed k0s. The API address is pinned to the
+# uplink so it is not whatever address the kernel lists first; the node's
+# own address is pinned with --kubelet-extra-args=--node-ip. The two networks
+# are here so the host's firewall rule trusts what the cluster uses.
+apiVersion: k0s.k0sproject.io/v1beta1
+kind: ClusterConfig
+metadata:
+  name: k0s
+spec:
+  api:
+    address: %s
+  network:
+    podCIDR: %s
+    serviceCIDR: %s
+    kuberouter:
+      # box scrapes no kube-router metrics, and it listens on :8080 otherwise.
+      metricsPort: 0
+    kubeProxy:
+      # box scrapes no kube-proxy metrics, and it listens on every address otherwise.
+      metricsBindAddress: 127.0.0.1:10249
+`, nodeIP, k0sPodCIDR, k0sServiceCIDR)
+}
+
+// k0sNodeConfigBeforeMetrics is the config the boxes before the two metrics keys wrote:
+// the update recognises it byte for byte, which is how box tells its own file from an
+// operator's.
+func k0sNodeConfigBeforeMetrics(nodeIP string) string {
 	return fmt.Sprintf(`# Written by box when it installed k0s. The API address is pinned to the
 # uplink so it is not whatever address the kernel lists first; the node's
 # own address is pinned with --kubelet-extra-args=--node-ip. The two networks
@@ -114,11 +143,56 @@ spec:
 `, nodeIP, k0sPodCIDR, k0sServiceCIDR)
 }
 
+// k0sConfigOutcome is what one reading of the k0s config found: box's current bytes, an
+// earlier box's, or a file box did not write.
+type k0sConfigOutcome int
+
+const (
+	k0sConfigCurrent k0sConfigOutcome = iota
+	k0sConfigOlder
+	k0sConfigEdited
+)
+
+// k0sConfigMetrics compares the config with the two templates box writes for the address
+// it pins: next is the new bytes when the file is box's older template.
+func k0sConfigMetrics(config []byte) (next []byte, outcome k0sConfigOutcome) {
+	values, err := k0sConfigValues(config)
+	if err != nil {
+		return nil, k0sConfigEdited
+	}
+	addr := values["spec.api.address"]
+	if addr == "" {
+		return nil, k0sConfigEdited
+	}
+	switch string(config) {
+	case k0sNodeConfig(addr):
+		return config, k0sConfigCurrent
+	case k0sNodeConfigBeforeMetrics(addr):
+		return []byte(k0sNodeConfig(addr)), k0sConfigOlder
+	}
+	return nil, k0sConfigEdited
+}
+
 // k0sNetworks reads the two networks back out of the config box wrote: a reader for
 // the one document this package generates, not a YAML parser. It refuses a file
 // without both, because the file at that path is box's own (k0sConfigConflict) and
 // one without them is a firewall box cannot settle.
 func k0sNetworks(config []byte) (pod, service string, err error) {
+	values, err := k0sConfigValues(config)
+	if err != nil {
+		return "", "", err
+	}
+	pod, service = values["spec.network.podCIDR"], values["spec.network.serviceCIDR"]
+	if pod == "" || service == "" {
+		return "", "", fmt.Errorf("the k0s config carries no podCIDR and serviceCIDR under spec.network, so box does not know which networks to trust")
+	}
+	return pod, service, nil
+}
+
+// k0sConfigValues reads every scalar of the config box wrote, by dotted key: a hand
+// reader for the one document this package generates, not a YAML parser.
+func k0sConfigValues(config []byte) (map[string]string, error) {
+	values := map[string]string{}
 	var keys []string
 	var indents []int
 	for _, line := range strings.Split(string(config), "\n") {
@@ -133,23 +207,16 @@ func k0sNetworks(config []byte) (pod, service string, err error) {
 		}
 		key, value, ok := splitKV(trimmed)
 		if !ok {
-			return "", "", fmt.Errorf("the k0s config has a line that is not a key: %q", trimmed)
-		}
-		switch strings.Join(append(append([]string{}, keys...), key), ".") {
-		case "spec.network.podCIDR":
-			pod = unquote(value)
-		case "spec.network.serviceCIDR":
-			service = unquote(value)
+			return nil, fmt.Errorf("the k0s config has a line that is not a key: %q", trimmed)
 		}
 		if value == "" {
 			keys = append(keys, key)
 			indents = append(indents, n)
+			continue
 		}
+		values[strings.Join(append(append([]string{}, keys...), key), ".")] = unquote(value)
 	}
-	if pod == "" || service == "" {
-		return "", "", fmt.Errorf("the k0s config carries no podCIDR and serviceCIDR under spec.network, so box does not know which networks to trust")
-	}
-	return pod, service, nil
+	return values, nil
 }
 
 // installRefusal is "may box touch this host", before the download, so a run that stops
