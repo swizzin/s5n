@@ -95,7 +95,7 @@ func TestBootstrapAndInitPassTheirChartFlagsToTheSource(t *testing.T) {
 	for _, name := range []string{"bootstrap", "init"} {
 		t.Run(name, func(t *testing.T) {
 			var flags *initFlags
-			parse(t, name, func(fs *flag.FlagSet) { flags = addInitFlags(fs) },
+			parse(t, name, func(fs *flag.FlagSet) { flags = addInitFlags(fs, chartVersionInstalls) },
 				"--chart-repo", testChartRepo, "--chart-version", testChartVersion)
 
 			src := &recordingCharts{}
@@ -190,7 +190,7 @@ func TestUpdateKeepsItsRecordBesideTheClusterRecord(t *testing.T) {
 
 func TestChartFlagsDefaultToTheNewestRelease(t *testing.T) {
 	var initF *initFlags
-	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs) })
+	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs, chartVersionInstalls) })
 	if got, want := initF.chart.ref(), (release.ChartRef{Repo: release.DefaultChartRepo}); got != want {
 		t.Fatalf("init default = %+v, want %+v", got, want)
 	}
@@ -273,7 +273,7 @@ func TestDevFlagsAreNotInAnyHelp(t *testing.T) {
 		name string
 		add  func(*flag.FlagSet)
 	}{
-		{"bootstrap and init", func(fs *flag.FlagSet) { addInitFlags(fs) }},
+		{"bootstrap and init", func(fs *flag.FlagSet) { addInitFlags(fs, chartVersionInstalls) }},
 		{"apply", func(fs *flag.FlagSet) { addApplyFlags(fs) }},
 		{"rollback", func(fs *flag.FlagSet) { addRollbackFlags(fs) }},
 	}
@@ -350,7 +350,7 @@ func TestPathsInNodeReachesTheDecisions(t *testing.T) {
 				t.Fatalf("takeInitDevFlags: %v", err)
 			}
 			var initF *initFlags
-			parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs) }, rest...)
+			parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs, chartVersionInstalls) }, rest...)
 			initF.takeDev(dev)
 			if !loginOptions(chart, login, initF.pathsInNode).PathsInNode {
 				t.Errorf("init: %v did not reach the login decision", args)
@@ -374,7 +374,7 @@ func TestPathsInNodeReachesTheDecisions(t *testing.T) {
 	// Without the switch both decisions stay false: an operator's apply must
 	// still stat the directories it is about to write into.
 	var initF *initFlags
-	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs) }, "--domain", "box.example.com")
+	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs, chartVersionInstalls) }, "--domain", "box.example.com")
 	if loginOptions(chart, login, initF.pathsInNode).PathsInNode {
 		t.Error("init skipped the login's storage without being asked to")
 	}
@@ -477,7 +477,7 @@ func TestLoginImageComesFromTheChartRelease(t *testing.T) {
 
 func TestOneCommandPullsOneRelease(t *testing.T) {
 	var f *initFlags
-	parse(t, "bootstrap", func(fs *flag.FlagSet) { f = addInitFlags(fs) },
+	parse(t, "bootstrap", func(fs *flag.FlagSet) { f = addInitFlags(fs, chartVersionInstalls) },
 		"--chart-repo", testChartRepo, "--chart-version", testChartVersion)
 	src := &recordingCharts{}
 	charts := &chartRelease{flags: f.chart, out: &say.Plain{W: io.Discard}, source: src}

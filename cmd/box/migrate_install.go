@@ -365,7 +365,7 @@ func surveyEnv(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog, chart 
 // Adopting, and the apps and port the migration switches on later.
 func migrationInit(inst *installFlags, charts *chartRelease, answers []string, switchesOn []string, sourcePort int) (*initFlags, error) {
 	fs := flag.NewFlagSet("migrate install", flag.ContinueOnError)
-	iflg := addInitFlags(fs)
+	iflg := addInitFlags(fs, chartVersionInstalls)
 	iflg.recordPath = *inst.record
 	iflg.charts = charts
 	iflg.adopting = true

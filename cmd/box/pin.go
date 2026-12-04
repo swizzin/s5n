@@ -453,9 +453,9 @@ func installedChart(ctx context.Context, charts release.ChartSource, kubeconfig 
 	if err != nil {
 		return release.Chart{}, err
 	}
-	version := installed.ChartVersion
-	if !installed.Exists {
-		version = ""
+	version, err := keptVersion("pin", *o.chart.version, installed)
+	if err != nil {
+		return release.Chart{}, err
 	}
 	return charts.Load(ctx, release.ChartRef{Repo: *o.chart.repo, Version: version})
 }

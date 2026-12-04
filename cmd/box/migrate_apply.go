@@ -251,6 +251,11 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 	if err != nil {
 		return err
 	}
+	// An existing box's release is the one this run adopts into: read it before
+	// the chart, whose catalog is what the plan is checked against.
+	if err := keepMigrateRelease(ctx, o, installed); err != nil {
+		return err
+	}
 	// One release for both halves: the pre-install pass and the install.
 	chart, err := loadMigrateChart(ctx, charts)
 	if err != nil {
@@ -539,6 +544,20 @@ func (b snapshotBulk) Stage(instance string, config *safefs.Anchor, name string,
 // loadMigrateChart loads the one release this command checks and installs.
 func loadMigrateChart(ctx context.Context, charts *chartRelease) (release.Chart, error) {
 	return charts.load(ctx)
+}
+
+// keepMigrateRelease pins a migration's chart to the release this box runs, when
+// there is a box to keep it from: a first install on a fresh host takes the
+// newest.
+func keepMigrateRelease(ctx context.Context, o *migrateApplyFlags, installed bool) error {
+	if !installed {
+		return nil
+	}
+	read, err := thisBoxRelease(*o.kubeconfig, *o.install.record, *o.grantPath, *o.valuesPath)
+	if err != nil {
+		return err
+	}
+	return keepInstalled(ctx, migrateCmd+" "+migrateApplyCmd, o.chart, read)
 }
 
 // migrateEnv builds everything apply touches outside the plan directory.

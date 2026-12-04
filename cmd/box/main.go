@@ -265,12 +265,14 @@ type chartFlags struct {
 	version *string
 }
 
-// --chart-version means install for bootstrap/init/update and apply for apply,
-// so one flag set serves all of them and a second copy cannot drift.
+// --chart-version means install for bootstrap and update, and apply for apply,
+// configure and migrate apply, so one flag set serves all of them and a second
+// copy cannot drift.
 const (
-	// chartVersionInstalls is bootstrap's, init's and update's.
+	// chartVersionInstalls is bootstrap's and update's.
 	chartVersionInstalls = "the chart release to install (default: the newest this box supports)"
-	// chartVersionApplies is apply's: the release is the box's to choose.
+	// chartVersionApplies is apply's, configure's and migrate apply's: the
+	// release is the box's to choose.
 	chartVersionApplies = "the chart release to apply (default: the installed one, else the newest this box supports)"
 )
 
@@ -356,7 +358,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use")
-	initFlags := addInitFlags(fs)
+	initFlags := addInitFlags(fs, chartVersionInstalls)
 	if err := parseNoArgs(fs, "bootstrap", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
@@ -879,7 +881,7 @@ func runConfigure(ctx context.Context, args []string) {
 	}
 	fs := flag.NewFlagSet(configureCmd, flag.ExitOnError)
 	usageFor(fs, configureHelp)
-	initFlags := addInitFlags(fs)
+	initFlags := addInitFlags(fs, chartVersionApplies)
 	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
@@ -945,12 +947,14 @@ type initFlags struct {
 	confirmed bool
 }
 
-func addInitFlags(fs *flag.FlagSet) *initFlags {
+// addInitFlags is init's questions as flags, under the wording its command gives
+// --chart-version: bootstrap installs a release, configure applies the box's.
+func addInitFlags(fs *flag.FlagSet, versionUsage string) *initFlags {
 	valuesDefault := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		valuesDefault = seedbox.ValuesPath(home)
 	}
-	o := &initFlags{fs: fs, chart: addChartFlags(fs, chartVersionInstalls)}
+	o := &initFlags{fs: fs, chart: addChartFlags(fs, versionUsage)}
 	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
 	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
 	o.namespace = fs.String("namespace", "", "the seedbox's namespace (default: s5n-<login>, or the grant's)")
@@ -1005,10 +1009,18 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 
 	// Read the chart before asking: its catalog is the questions and its values
 	// the defaults. The same value goes to the apply, so one release is asked
-	// about and installed.
+	// about and installed. An existing box's release is read first: its catalog
+	// is what this run asks, and its release is the one it applies.
 	source := chartSource(out)
 	charts := o.charts
 	if charts == nil {
+		read, err := thisBoxRelease(kubeconfig, o.recordPath, *o.grantPath, *o.valuesPath)
+		if err != nil {
+			return err
+		}
+		if err := keepInstalled(ctx, configureCmd, o.chart, read); err != nil {
+			return err
+		}
 		charts = &chartRelease{flags: o.chart, out: out}
 	}
 	chart, err := charts.load(ctx)

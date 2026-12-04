@@ -47,7 +47,8 @@ Advanced:
   --kubeconfig <file>
         use this kubeconfig and no other
   --chart-version <version>
-        the chart release to install (default: the newest this box supports)
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
   --chart-repo <ref>
         the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
 
