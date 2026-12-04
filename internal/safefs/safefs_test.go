@@ -207,6 +207,46 @@ func TestRemoveDeletesOnlyATreeBoxMade(t *testing.T) {
 	made.Close()
 }
 
+// The anchor itself is a tree: a run whose work is the config root it anchored on
+// works through the root's own handle, and the tree closes the anchor with it.
+func TestOpenSelfIsTheAnchorAsATree(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(real, "config"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(base, "srv")); err != nil {
+		t.Fatal(err)
+	}
+	// The root's own name is a real directory under a linked one: the parent is
+	// followed, the root is not the link it was named through.
+	dir := filepath.Join(base, "srv", "config")
+	anchor, err := OpenOwned(dir, os.Geteuid())
+	if err != nil {
+		t.Fatalf("OpenOwned(%s): %v", dir, err)
+	}
+	tree, err := OpenSelf(anchor)
+	if err != nil {
+		anchor.Close()
+		t.Fatalf("OpenSelf: %v", err)
+	}
+	if tree.Dir() != dir {
+		t.Errorf("the tree is %s, want the anchor's %s", tree.Dir(), dir)
+	}
+	if err := tree.Root().Mkdir("made", 0o750); err != nil {
+		t.Fatalf("write in the anchor: %v", err)
+	}
+	if info, err := os.Lstat(filepath.Join(real, "config", "made")); err != nil || !info.IsDir() {
+		t.Errorf("the tree did not write where the root is: %v, %v", info, err)
+	}
+	if err := tree.Remove(); err == nil {
+		t.Error("the anchor was removed as a tree box made")
+	}
+	if err := tree.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
 // anchorAt opens dir as the anchor a test works in, which every tree in it is named
 // against.
 func anchorAt(t *testing.T, dir string) *Anchor {

@@ -2,9 +2,9 @@
 // stopped: it takes the lock exclusive, and every command that writes takes it
 // shared, so writers still run beside each other.
 //
-// A user's command locks <config root>/.box/lock, a tree the seedbox's user can write:
-// it is opened through internal/safefs and never through a link, and a config root
-// that is not there is no lock. Root's command locks a file of its own under
+// A user's command locks <config root>/.box/lock, a tree the seedbox's user owns: it
+// is anchored on the config root itself, never on a link at that name, and a config
+// root that is not there is no lock. Root's command locks a file of its own under
 // RootDir, a directory only root can enter, and then takes the user's lock too as a
 // courtesy, so a user's command can never keep root's out.
 package boxlock
@@ -84,11 +84,12 @@ func Path(configRoot string) string {
 	return filepath.Join(configRoot, boxDir, lockName)
 }
 
-// Shared takes the lock a writer takes; two writers hold it together. ErrBusy is its
-// only error: a lock that cannot be taken must not stop a command that runs without
-// one, and Exclusive refuses the same tree.
-func Shared(configRoot string) (*Lock, error) {
-	l, err := take(configRoot, ModeShared)
+// Shared takes the lock a writer takes; two writers hold it together. uid is who the
+// config root belongs to: the seedbox's user, or root. ErrBusy is its only error: a
+// lock that cannot be taken must not stop a command that runs without one, and
+// Exclusive refuses the same tree.
+func Shared(configRoot string, uid int) (*Lock, error) {
+	l, err := take(configRoot, uid, ModeShared)
 	if err != nil && !errors.Is(err, ErrBusy) {
 		return nil, nil
 	}
@@ -97,8 +98,8 @@ func Shared(configRoot string) (*Lock, error) {
 
 // Exclusive takes the lock `box preset` takes: no other box command holds one
 // beside it. A missing config root is no lock and no error.
-func Exclusive(configRoot string) (*Lock, error) {
-	return take(configRoot, ModeExclusive)
+func Exclusive(configRoot string, uid int) (*Lock, error) {
+	return take(configRoot, uid, ModeExclusive)
 }
 
 // Host is the host a command's lock is taken on: whether this run is root, where
@@ -116,15 +117,16 @@ type Host struct {
 	Warn func(string)
 }
 
-// Take takes the lock one command runs under for configRoot: the user's as it is
-// today, or as root the user's beneath root's own. ErrBusy is the only refusal; every
-// other fault with a lock this run does not need is a warning and the command runs.
-func (h Host) Take(ctx context.Context, configRoot string, mode Mode) (*Lock, error) {
+// Take takes the lock one command runs under for configRoot, which belongs to uid:
+// the user's as it is today, or as root the user's beneath root's own. ErrBusy is the
+// only refusal; every other fault with a lock this run does not need is a warning and
+// the command runs.
+func (h Host) Take(ctx context.Context, configRoot string, uid int, mode Mode) (*Lock, error) {
 	if configRoot == "" || mode == ModeNone {
 		return nil, nil
 	}
 	if !h.Root {
-		return take(configRoot, mode)
+		return take(configRoot, uid, mode)
 	}
 	root, err := h.takeRoot(configRoot, mode)
 	switch {
@@ -135,7 +137,7 @@ func (h Host) Take(ctx context.Context, configRoot string, mode Mode) (*Lock, er
 	case err != nil:
 		h.warn("root's lock is not taken: " + err.Error() + "; this command goes on without it")
 	}
-	user, err := h.courtesy(ctx, configRoot, mode)
+	user, err := h.courtesy(ctx, configRoot, uid, mode)
 	if err != nil {
 		root.Close()
 		return nil, err
@@ -191,8 +193,8 @@ func (h Host) takeRoot(configRoot string, mode Mode) (*Lock, error) {
 // courtesy takes the seedbox user's lock beside root's, as a courtesy to the user's own
 // commands: it waits for one that is running, and a lock still held at the end, or any
 // fault in that tree, is one warning and no lock. Only a cancelled context stops it.
-func (h Host) courtesy(ctx context.Context, configRoot string, mode Mode) (*Lock, error) {
-	user, err := take(configRoot, mode)
+func (h Host) courtesy(ctx context.Context, configRoot string, uid int, mode Mode) (*Lock, error) {
+	user, err := take(configRoot, uid, mode)
 	if !errors.Is(err, ErrBusy) {
 		h.spoiled(err)
 		return user, nil
@@ -202,7 +204,7 @@ func (h Host) courtesy(ctx context.Context, configRoot string, mode Mode) (*Lock
 		if serr := h.sleep(ctx, rootPoll); serr != nil {
 			return nil, serr
 		}
-		if user, err = take(configRoot, mode); !errors.Is(err, ErrBusy) {
+		if user, err = take(configRoot, uid, mode); !errors.Is(err, ErrBusy) {
 			h.spoiled(err)
 			return user, nil
 		}
@@ -275,17 +277,25 @@ func (l *Lock) Close() error {
 	return err
 }
 
-func take(configRoot string, mode Mode) (*Lock, error) {
+// take opens the config root as an anchor of its owner's: a link at the root's own
+// name is refused, and one above it is followed, which is how /srv on an atomic host
+// reaches the tree box installed under /var/srv.
+func take(configRoot string, uid int, mode Mode) (*Lock, error) {
 	if configRoot == "" {
 		return nil, nil
 	}
-	tree, err := safefs.OpenAt(configRoot)
+	anchor, err := safefs.OpenOwned(configRoot, uid)
 	if err != nil {
 		// A fresh host has no config root yet: there is nothing to lock, and
 		// the command that would create it writes alone.
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
+		return nil, err
+	}
+	tree, err := safefs.OpenSelf(anchor)
+	if err != nil {
+		anchor.Close()
 		return nil, err
 	}
 	l, err := takeIn(tree, mode)

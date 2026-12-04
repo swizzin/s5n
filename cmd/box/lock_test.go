@@ -23,7 +23,7 @@ func lockGrant(t *testing.T, configRoot string) string {
 		t.Fatal(err)
 	}
 	grant := filepath.Join(t.TempDir(), "root.yaml")
-	body := fmt.Sprintf("namespace: testbox\nlogin: person\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n", data, configRoot)
+	body := fmt.Sprintf("namespace: testbox\nlogin: person\nglobal:\n  puid: %d\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n", os.Geteuid(), data, configRoot)
 	if err := os.WriteFile(grant, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func fastLockSleep(context.Context, time.Duration) error { return nil }
 func TestARootCommandWaitsForTheUserLockThenRuns(t *testing.T) {
 	root := lockConfigRoot(t)
 	grant := lockGrant(t, root)
-	held, err := boxlock.Exclusive(root)
+	held, err := boxlock.Exclusive(root, os.Geteuid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestTheTimerRecordsASkippedCheck(t *testing.T) {
 	grant := lockGrant(t, root)
 	record := filepath.Join(t.TempDir(), "cluster.yaml")
 	rootLockTest(t, fastLockSleep)
-	preset, err := commandLockHost().Take(context.Background(), root, boxlock.ModeExclusive)
+	preset, err := commandLockHost().Take(context.Background(), root, os.Geteuid(), boxlock.ModeExclusive)
 	if err != nil || preset == nil {
 		t.Fatalf("preset's lock: %v, %v", preset, err)
 	}
@@ -371,7 +371,7 @@ func TestTheTimerStillExitsZeroWhenTheSkipCannotBeWritten(t *testing.T) {
 	}
 	record := filepath.Join(blocker, "cluster.yaml")
 	lines := rootLockTest(t, fastLockSleep)
-	preset, err := commandLockHost().Take(context.Background(), root, boxlock.ModeExclusive)
+	preset, err := commandLockHost().Take(context.Background(), root, os.Geteuid(), boxlock.ModeExclusive)
 	if err != nil || preset == nil {
 		t.Fatalf("preset's lock: %v, %v", preset, err)
 	}
@@ -395,7 +395,7 @@ func TestANonRootTimerWritesNoSkip(t *testing.T) {
 	previous := commandLockHost
 	commandLockHost = func() boxlock.Host { return boxlock.Host{} }
 	t.Cleanup(func() { commandLockHost = previous })
-	held, err := boxlock.Exclusive(root)
+	held, err := boxlock.Exclusive(root, os.Geteuid())
 	if err != nil {
 		t.Fatal(err)
 	}

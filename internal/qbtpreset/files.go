@@ -119,6 +119,9 @@ type Local struct {
 	valuesPath string
 	root       string
 	dir        string
+	// uid is who the config root belongs to: the grant's global.puid, or the user
+	// this run is when box runs as one.
+	uid int
 }
 
 // Load reads the seedbox's two files and settles where the app keeps its config. A second
@@ -149,9 +152,14 @@ func (l *Local) Load(grantPath, valuesPath string) (Seedbox, error) {
 	if err != nil {
 		return Seedbox{}, err
 	}
+	uid, _ := sb.Owner()
+	if os.Geteuid() != 0 {
+		// A user's run works in the tree it owns; only root needs the grant's answer.
+		uid = os.Geteuid()
+	}
 	preset := lookupString(values, "apps", App, "preset")
 	l.grantPath, l.valuesPath = grantPath, valuesPath
-	l.root, l.dir = root, dirs[0]
+	l.root, l.dir, l.uid = root, dirs[0], uid
 	return Seedbox{
 		Namespace:  namespace,
 		ConfigRoot: root,
@@ -221,7 +229,7 @@ func (l *Local) Prepare(backupDir string) error {
 	if err != nil {
 		return err
 	}
-	tree, err := safefs.OpenAt(l.root)
+	tree, err := l.rootTree()
 	if err != nil {
 		return err
 	}
@@ -263,7 +271,7 @@ func (l *Local) Backup(dir string, conf []byte, undo Undo) error {
 	if err != nil {
 		return err
 	}
-	tree, err := safefs.OpenAt(l.root)
+	tree, err := l.rootTree()
 	if err != nil {
 		return err
 	}
@@ -337,7 +345,7 @@ func (l *Local) RestoreValues(before []byte) error {
 // Backups lists every backup under the config root, newest name first. A directory without
 // an undo record is not a backup box took, so it is left out.
 func (l *Local) Backups() ([]Backup, error) {
-	tree, err := safefs.OpenAt(l.root)
+	tree, err := l.rootTree()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -409,7 +417,7 @@ func (l *Local) MarkUndone(b Backup) error {
 	if err != nil {
 		return err
 	}
-	tree, err := safefs.OpenAt(l.root)
+	tree, err := l.rootTree()
 	if err != nil {
 		return err
 	}
@@ -423,6 +431,21 @@ func (l *Local) MarkUndone(b Backup) error {
 		return err
 	}
 	return writeAs(tree, filepath.Join(name, undoName), append(data, '\n'), own)
+}
+
+// rootTree opens the config root as an anchor the seedbox's user owns: the root's own
+// name may not be a link, and a directory above it that is one is followed.
+func (l *Local) rootTree() (*safefs.Tree, error) {
+	anchor, err := safefs.OpenOwned(l.root, l.uid)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := safefs.OpenSelf(anchor)
+	if err != nil {
+		anchor.Close()
+		return nil, err
+	}
+	return tree, nil
 }
 
 // confTree opens the app's config directory, which refuses a link at the app's own

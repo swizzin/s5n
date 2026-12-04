@@ -90,12 +90,12 @@ func takeCommandLock(ctx context.Context, command string, args []string) (lock *
 	if helpRequested(args) || flagOn(args, "dry-run") {
 		return nil, "", 0, nil
 	}
-	configRoot, ok := configRootOf(grantFromArgs(args))
+	configRoot, uid, ok := configRootOf(grantFromArgs(args))
 	if !ok {
 		return nil, "", 0, nil
 	}
 	host := commandLockHost()
-	l, err := host.Take(ctx, configRoot, mode)
+	l, err := host.Take(ctx, configRoot, uid, mode)
 	if errors.Is(err, boxlock.ErrBusy) {
 		if mode == boxlock.ModeExclusive {
 			return nil, writerBusyLine, 1, nil
@@ -187,18 +187,24 @@ func flagValue(args []string, name, value string) string {
 	return value
 }
 
-// configRootOf reads the grant's config root. A grant that is absent, unparseable
-// or names no config path is no lock: the command itself reports the grant.
-func configRootOf(grantPath string) (string, bool) {
+// configRootOf reads the grant's config root and the user who owns it. A grant that
+// is absent, unparseable or names no config path is no lock: the command itself
+// reports the grant.
+func configRootOf(grantPath string) (root string, uid int, ok bool) {
 	sb, err := seedbox.Load(grantPath, "")
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
-	root, err := update.ConfigRoot(sb)
+	root, err = update.ConfigRoot(sb)
 	if err != nil || root == "" {
-		return "", false
+		return "", 0, false
 	}
-	return root, true
+	uid, ok = sb.Owner()
+	if !ok && os.Geteuid() != 0 {
+		// A user's command locks a tree it owns; only root needs the grant's answer.
+		uid, ok = os.Geteuid(), true
+	}
+	return root, uid, ok
 }
 
 // helpRequested reports a help flag anywhere in the arguments, which changes

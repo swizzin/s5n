@@ -216,6 +216,62 @@ func TestLocalRefusesLinksInTheConfigRoot(t *testing.T) {
 	})
 }
 
+// An atomic host makes /srv a link to /var/srv: a config root under one is the tree box
+// installed, so a preset reads and writes it.
+func TestLocalWorksUnderALinkedParent(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.MkdirAll(filepath.Join(real, "config", "qbittorrent", "qBittorrent"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "data"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(dir, "srv")); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "srv", "config")
+	grant := filepath.Join(dir, "grant.yaml")
+	values := filepath.Join(dir, "values.yaml")
+	conf := filepath.Join(root, "qbittorrent", "qBittorrent", "qBittorrent.conf")
+	write(t, conf, baseConf, 0o640)
+	body := fmt.Sprintf("apps:\n  qbittorrent:\n    enabled: true\nglobal:\n  puid: %d\nnamespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n",
+		os.Geteuid(), filepath.Join(dir, "data"), root)
+	write(t, grant, body, 0o600)
+
+	local := &Local{}
+	if _, err := local.Load(grant, values); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got, err := local.ReadConf()
+	if err != nil {
+		t.Fatalf("ReadConf: %v", err)
+	}
+	if string(got.Data) != baseConf {
+		t.Fatalf("ReadConf = %q, want the conf under the link", got.Data)
+	}
+	backup := filepath.Join(root, ".box", "presets", "20261202T150405Z")
+	if err := local.Prepare(backup); err != nil {
+		t.Fatalf("Prepare under a linked directory: %v", err)
+	}
+	if err := local.Backup(backup, got.Data, Undo{}); err != nil {
+		t.Fatalf("Backup under a linked directory: %v", err)
+	}
+	if err := local.WriteConf(got, append(append([]byte(nil), got.Data...), '\n')); err != nil {
+		t.Fatalf("WriteConf under a linked directory: %v", err)
+	}
+	if written, err := os.ReadFile(filepath.Join(real, "config", "qbittorrent", "qBittorrent", "qBittorrent.conf")); err != nil || string(written) != baseConf+"\n" {
+		t.Fatalf("the conf where the link names it = %q, %v", written, err)
+	}
+	backups, err := local.Backups()
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("Backups under a linked directory = %+v, %v; want the one the run wrote", backups, err)
+	}
+	if err := local.MarkUndone(backups[0]); err != nil {
+		t.Fatalf("MarkUndone under a linked directory: %v", err)
+	}
+}
+
 func TestLocalRefusesAMissingConf(t *testing.T) {
 	h := newHost(t)
 	if err := os.Remove(h.conf); err != nil {
