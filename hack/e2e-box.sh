@@ -3118,9 +3118,11 @@ PY
   # A namespace-scoped kubeconfig can write a SecurityPolicy in its own namespace, and
   # Envoy Gateway lets a route-targeted policy override the Gateway's -- a working
   # bypass. The bindings root creates at adduser refuse it (hack/render-grant is the same
-  # renderer), and the grant's own port is used so the peers Service is admitted too.
+  # renderer), and the grant's own port and uid:gid are used so the peers Service and the
+  # chart's pods are admitted too.
   log "admission: the login cannot be removed or overridden from ${NS}"
-  go run ./hack/render-grant charts/s5n "$NS" "${TORRENT_PORT:-}" NodePort | $K apply -f - >/dev/null
+  go run ./hack/render-grant charts/s5n "$NS" "${TORRENT_PORT:-}" NodePort \
+    "$SEEDBOX_PUID" "$SEEDBOX_PGID" | $K apply -f - >/dev/null
   $K apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: ServiceAccount

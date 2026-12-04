@@ -11,6 +11,8 @@ data:
   blessedRepositories: "registry.example.com/seedbox/arr,registry.example.com/seedbox/arr-alt,registry.example.com/seedbox/qbittorrent"
   serviceType: LoadBalancer
   torrentNodePort: "30500"
+  puid: "1000"
+  pgid: "1000"
 
 ---
 apiVersion: admissionregistration.k8s.io/v1

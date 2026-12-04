@@ -59,19 +59,19 @@ func TestRenderMatchesThePreviousRenderer(t *testing.T) {
 		{
 			name:   "the e2e's own input, on the real chart",
 			chart:  "../../charts/s5n",
-			grant:  Grant{Namespace: "seedbox", TorrentNodePort: 31111, ServiceType: "NodePort"},
+			grant:  Grant{Namespace: "seedbox", TorrentNodePort: 31111, ServiceType: "NodePort", PUID: 1000, PGID: 1000},
 			golden: "testdata/golden/seedbox-nodeport.yaml",
 		},
 		{
 			name:   "two apps on one repository, LoadBalancer",
 			chart:  "testdata/charts/dedupe",
-			grant:  Grant{Namespace: "example-user", TorrentNodePort: 30500, ServiceType: "LoadBalancer"},
+			grant:  Grant{Namespace: "example-user", TorrentNodePort: 30500, ServiceType: "LoadBalancer", PUID: 1000, PGID: 1000},
 			golden: "testdata/golden/example-user-loadbalancer.yaml",
 		},
 		{
 			name:   "one repository, ClusterIP",
 			chart:  "testdata/charts/clusterip",
-			grant:  Grant{Namespace: "example-media", TorrentNodePort: 31999, ServiceType: "ClusterIP"},
+			grant:  Grant{Namespace: "example-media", TorrentNodePort: 31999, ServiceType: "ClusterIP", PUID: 1000, PGID: 1000},
 			golden: "testdata/golden/example-media-clusterip.yaml",
 		},
 	}
@@ -140,7 +140,7 @@ func TestImagesReadsEveryVariant(t *testing.T) {
 
 func TestRenderRejectsBadInput(t *testing.T) {
 	variants := readFixture(t, "testdata/charts/clusterip/variants.yaml")
-	good := Grant{Namespace: "example-user", TorrentNodePort: 30000, ServiceType: "NodePort"}
+	good := Grant{Namespace: "example-user", TorrentNodePort: 30000, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
 	cases := []struct {
 		name   string
 		mutate func(*Grant)
@@ -158,6 +158,13 @@ func TestRenderRejectsBadInput(t *testing.T) {
 		{"ExternalName", func(g *Grant) { g.ServiceType = "ExternalName" }, `"ExternalName"`},
 		{"lowercase type", func(g *Grant) { g.ServiceType = "nodeport" }, `"nodeport"`},
 		{"empty type", func(g *Grant) { g.ServiceType = "" }, `""`},
+		// A pod runs as a 32-bit id, so a grant naming root or anything wider is
+		// refused rather than rendered into params no policy can satisfy.
+		{"puid zero", func(g *Grant) { g.PUID = 0 }, "puid 0 "},
+		{"puid negative", func(g *Grant) { g.PUID = -1 }, "puid -1 "},
+		{"puid above 32 bits", func(g *Grant) { g.PUID = 2147483648 }, "puid 2147483648 "},
+		{"pgid zero", func(g *Grant) { g.PGID = 0 }, "pgid 0 "},
+		{"pgid above 32 bits", func(g *Grant) { g.PGID = 2147483648 }, "pgid 2147483648 "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,7 +184,7 @@ func TestRenderRejectsBadInput(t *testing.T) {
 // The chart owns variants.yaml, so a file this cannot read is a chart bug: the
 // render refuses rather than writing params with a partial blessed list.
 func TestRenderRejectsBadVariants(t *testing.T) {
-	grant := Grant{Namespace: "example-user", TorrentNodePort: 30000, ServiceType: "NodePort"}
+	grant := Grant{Namespace: "example-user", TorrentNodePort: 30000, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
 	cases := []struct {
 		name     string
 		variants string
@@ -211,7 +218,7 @@ func TestRenderRejectsBadVariants(t *testing.T) {
 // own name label, reading params from root's namespace, denying when they are
 // gone.
 func TestBindingsSelectExactlyTheNamespace(t *testing.T) {
-	g := Grant{Namespace: "example-user", TorrentNodePort: 31111, ServiceType: "NodePort"}
+	g := Grant{Namespace: "example-user", TorrentNodePort: 31111, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
 	docs, err := Render(readFixture(t, "testdata/charts/clusterip/variants.yaml"), g)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -287,7 +294,7 @@ func TestRenderChartKeepsTheBadInputAndTheBadChartApart(t *testing.T) {
 		}
 	}
 	write("plex:\n  default:\n    repository: registry.example.com/plex\n")
-	_, err := RenderChart(chart, Grant{Namespace: "NotALabel", TorrentNodePort: 30001, ServiceType: "NodePort"})
+	_, err := RenderChart(chart, Grant{Namespace: "NotALabel", TorrentNodePort: 30001, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
 	if err == nil {
 		t.Fatal("rendered a namespace that is not a DNS label")
 	}
@@ -295,7 +302,7 @@ func TestRenderChartKeepsTheBadInputAndTheBadChartApart(t *testing.T) {
 		t.Fatalf("bad namespace reported as a chart problem: %v", err)
 	}
 	write("apps: [\n")
-	_, err = RenderChart(chart, Grant{Namespace: "example-user", TorrentNodePort: 30001, ServiceType: "NodePort"})
+	_, err = RenderChart(chart, Grant{Namespace: "example-user", TorrentNodePort: 30001, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
 	if err == nil {
 		t.Fatal("rendered a variants.yaml that does not parse")
 	}

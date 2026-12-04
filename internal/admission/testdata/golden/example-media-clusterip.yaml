@@ -11,6 +11,8 @@ data:
   blessedRepositories: "registry.example.com/seedbox/plex"
   serviceType: ClusterIP
   torrentNodePort: "31999"
+  puid: "1000"
+  pgid: "1000"
 
 ---
 apiVersion: admissionregistration.k8s.io/v1

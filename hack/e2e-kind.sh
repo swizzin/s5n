@@ -338,7 +338,8 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
-go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort | $K apply -f - >/dev/null
+# The ids are the chart's default puid:pgid, which is what these pods run as.
+go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort 1000 1000 | $K apply -f - >/dev/null
 
 # A binding takes effect a moment after it is created, and each of the two on its own, so
 # this waits for a denial from each. A dry-run create is a real admission request that

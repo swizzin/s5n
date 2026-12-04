@@ -34,6 +34,10 @@ const (
 	maxNodePort = 32767
 )
 
+// maxID is the largest value a 32-bit uid_t or gid_t holds, which is the width the
+// pod's own kernel type has: a grant above it could never be applied.
+const maxID = 2147483647
+
 // Grant is the part of one user's grant the cluster enforces.
 type Grant struct {
 	// Namespace is the user's seedbox namespace: the binding selects exactly it,
@@ -45,6 +49,11 @@ type Grant struct {
 	// ServiceType is the type the torrent peers Service may use, besides
 	// ClusterIP, which is always admitted.
 	ServiceType string
+	// PUID and PGID are the user the seedbox's pods run as: every container's
+	// effective runAsUser and runAsGroup, and the pod's fsGroup and groups
+	// (docs/box.md, "The cluster enforces the grant").
+	PUID int
+	PGID int
 }
 
 // validate refuses a grant the params render cannot express, naming the input as
@@ -56,12 +65,27 @@ func (g Grant) validate() error {
 	if g.TorrentNodePort < minNodePort || g.TorrentNodePort > maxNodePort {
 		return fmt.Errorf("torrent nodePort %d is outside the NodePort range %d-%d", g.TorrentNodePort, minNodePort, maxNodePort)
 	}
+	if err := validID("puid", g.PUID); err != nil {
+		return err
+	}
+	if err := validID("pgid", g.PGID); err != nil {
+		return err
+	}
 	for _, t := range ServiceTypes {
 		if g.ServiceType == t {
 			return nil
 		}
 	}
 	return fmt.Errorf("torrent Service type %q: a grant may only assign %s", g.ServiceType, strings.Join(ServiceTypes, ", "))
+}
+
+// validID refuses a uid or gid the policy cannot carry. 0 is refused because it is
+// root's, and a value above 32 bits because a pod's kernel id could never hold it.
+func validID(what string, id int) error {
+	if id <= 0 || id > maxID {
+		return fmt.Errorf("%s %d is outside 1-%d: a seedbox pod's id is a 32-bit id, and 0 is root's", what, id, maxID)
+	}
+	return nil
 }
 
 // validDNSLabel reports whether s is an RFC 1123 label: it becomes the binding's
