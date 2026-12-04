@@ -451,3 +451,12 @@ func TestSplitExecStartReadsSystemdsQuoting(t *testing.T) {
 		}
 	}
 }
+
+// TestK0sTrimWaitsOnTheAPIServiceK0sRegisters: an APIService is named <version>.<group>,
+// and a wait on any other name reads 404 at once and calls a present metrics API gone.
+func TestK0sTrimWaitsOnTheAPIServiceK0sRegisters(t *testing.T) {
+	const want = "/apis/apiregistration.k8s.io/v1/apiservices/v1beta1.metrics.k8s.io"
+	if metricsAPIServicePath != want {
+		t.Fatalf("the wait reads %s, want %s", metricsAPIServicePath, want)
+	}
+}

@@ -21,10 +21,11 @@ import (
 const K0sUnitPath = "/etc/systemd/system/k0scontroller.service"
 
 // The one directory k0s's manifest applier reads metrics-server from, and the APIService
-// its deletion removes: both named exactly, never searched for.
+// its deletion removes: both named exactly, never searched for. An APIService is named
+// <version>.<group>; k0s v1.37.2+k0s.1 registers metrics-server's as v1beta1.
 const (
 	k0sMetricsManifests  = "/var/lib/k0s/manifests/metricserver"
-	k0sMetricsAPIService = "metrics.k8s.io"
+	k0sMetricsAPIService = "v1beta1.metrics.k8s.io"
 	k0sControllerUnit    = "k0scontroller"
 )
 
@@ -350,6 +351,10 @@ func (t K0sTrim) waitMetricsGone(ctx context.Context) error {
 	return fmt.Errorf("the metrics API is still registered %s after its manifests were removed: %s", timeout, reason)
 }
 
+// metricsAPIServicePath is the one APIService the wait reads: a name the API server
+// does not have answers 404, which the wait would take for "gone".
+const metricsAPIServicePath = "/apis/apiregistration.k8s.io/v1/apiservices/" + k0sMetricsAPIService
+
 // metricsAPIServicePresent asks the API server k0s wrote the admin kubeconfig for
 // whether metrics.k8s.io is still registered.
 func metricsAPIServicePresent(ctx context.Context) (bool, error) {
@@ -361,7 +366,7 @@ func metricsAPIServicePresent(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	body, status, err := get(ctx, client, base+"/apis/apiregistration.k8s.io/v1/apiservices/"+k0sMetricsAPIService)
+	body, status, err := get(ctx, client, base+metricsAPIServicePath)
 	if err != nil {
 		return false, err
 	}
