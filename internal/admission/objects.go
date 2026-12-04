@@ -163,6 +163,9 @@ func grantDocs(repos []string, g Grant) Docs {
 		Bindings: []Binding{
 			binding(name, "s5n-blessed-images", true),
 			binding(name+"-service", "s5n-granted-service", true),
+			// The ids are the grant's too: the params carry them, and a pod that ran
+			// as another user would be outside the request one applies to.
+			binding(name+"-ids", "s5n-granted-ids", true),
 			// The login is root's, and a namespace-scoped kubeconfig with
 			// namespace-admin rights could otherwise replace the SecurityPolicy and
 			// route around it. The policy needs no params: it refuses outright.

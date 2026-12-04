@@ -229,10 +229,10 @@ func TestBindingsSelectExactlyTheNamespace(t *testing.T) {
 	if name := docs.Params.Metadata.Name; name != "s5n-grant-example-user" {
 		t.Errorf("params name = %q", name)
 	}
-	if len(docs.Bindings) != 4 {
-		t.Fatalf("%d bindings, want 4", len(docs.Bindings))
+	if len(docs.Bindings) != 5 {
+		t.Fatalf("%d bindings, want 5", len(docs.Bindings))
 	}
-	for i, wantPolicy := range []string{"s5n-blessed-images", "s5n-granted-service", "s5n-no-login-changes", "s5n-no-auth-routes"} {
+	for i, wantPolicy := range []string{"s5n-blessed-images", "s5n-granted-service", "s5n-granted-ids", "s5n-no-login-changes", "s5n-no-auth-routes"} {
 		b := docs.Bindings[i]
 		if b.Spec.PolicyName != wantPolicy {
 			t.Errorf("binding %d policy = %q, want %q", i, b.Spec.PolicyName, wantPolicy)
@@ -276,6 +276,8 @@ func TestPolicyReadsTheseParams(t *testing.T) {
 		`params.data.blessedRepositories.split(',')`,
 		"params.data.serviceType",
 		"params.data.torrentNodePort",
+		"params.data.puid",
+		"params.data.pgid",
 	} {
 		if !strings.Contains(policy, want) {
 			t.Errorf("policy.yaml no longer reads %q: this package writes it", want)
@@ -443,4 +445,117 @@ func metaName(doc map[string]any) string {
 	meta, _ := doc["metadata"].(map[string]any)
 	name, _ := meta["name"].(string)
 	return name
+}
+
+// theIDPolicy is policy.yaml's ids rule, or a failure: the e2e and the params both
+// depend on it existing by that name.
+func theIDPolicy(t *testing.T) map[string]any {
+	t.Helper()
+	for _, raw := range decodeAll(t, "policy.yaml", readFixture(t, "../../install/platform/admission/policy.yaml")) {
+		doc, ok := raw.(map[string]any)
+		if ok && doc["kind"] == "ValidatingAdmissionPolicy" && metaName(doc) == "s5n-granted-ids" {
+			return doc
+		}
+	}
+	t.Fatal("policy.yaml has no s5n-granted-ids policy")
+	return nil
+}
+
+// policyField joins one expression field of a policy's variables or validations, so a
+// rule can be checked as text without a CEL evaluator.
+func policyField(spec map[string]any, list, field string) string {
+	entries, _ := spec[list].([]any)
+	var out []string
+	for _, raw := range entries {
+		entry, _ := raw.(map[string]any)
+		out = append(out, fmt.Sprint(entry[field]))
+	}
+	return strings.Join(out, "\n")
+}
+
+// The ids policy must judge every pod shape including the `kubectl debug` subresource
+// a rule for `pods` does not cover, and read both ids from the grant's params.
+func TestTheIDPolicyIsInTheManifest(t *testing.T) {
+	spec, _ := theIDPolicy(t)["spec"].(map[string]any)
+	if paramKind, _ := spec["paramKind"].(map[string]any); fmt.Sprint(paramKind["kind"]) != "ConfigMap" {
+		t.Fatalf("the ids policy reads no ConfigMap params: %v", spec["paramKind"])
+	}
+	constraints, _ := spec["matchConstraints"].(map[string]any)
+	rules, _ := constraints["resourceRules"].([]any)
+	covered := map[string]bool{}
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		for _, r := range rule["resources"].([]any) {
+			covered[fmt.Sprint(r)] = true
+		}
+		for _, op := range rule["operations"].([]any) {
+			if fmt.Sprint(op) != "CREATE" && fmt.Sprint(op) != "UPDATE" {
+				t.Errorf("the ids policy matches %v on %v", op, rule["resources"])
+			}
+		}
+	}
+	for _, want := range []string{"pods", "pods/ephemeralcontainers", "deployments", "statefulsets", "daemonsets", "replicasets", "jobs", "cronjobs"} {
+		if !covered[want] {
+			t.Errorf("the ids policy does not match %s", want)
+		}
+	}
+}
+
+// The effective value, not the declared one: a container's own id wins, else the pod's,
+// and unset at both is refused because an image's own USER is not the grant's.
+func TestTheIDPolicyChecksTheEffectiveIDs(t *testing.T) {
+	spec, _ := theIDPolicy(t)["spec"].(map[string]any)
+	variables := policyField(spec, "variables", "expression")
+	for _, want := range []string{
+		"int(params.data.puid)",
+		"int(params.data.pgid)",
+		"has(object.spec.jobTemplate)",
+		"initContainers",
+		"ephemeralContainers",
+	} {
+		if !strings.Contains(variables, want) {
+			t.Errorf("the ids policy's variables no longer use %q", want)
+		}
+	}
+	rules := policyField(spec, "validations", "expression")
+	for _, want := range []string{
+		"variables.containers.all(c,",
+		"has(c.securityContext.runAsUser)",
+		"variables.podspec.securityContext.runAsUser",
+		"has(c.securityContext.runAsGroup)",
+		"variables.podspec.securityContext.runAsGroup",
+		"== variables.uid",
+		"== variables.gid",
+		"fsGroup",
+		"supplementalGroups",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("the ids policy's rules no longer check %q", want)
+		}
+	}
+	// The e2e asserts these strings, so a reword breaks it here first.
+	messages := policyField(spec, "validations", "message")
+	for _, want := range []string{
+		"a container may only run as its seedbox's own uid",
+		"a container may only run as its seedbox's own gid",
+		"fsGroup may only be its seedbox's own gid",
+		"supplementalGroups may only name its seedbox's own gid",
+	} {
+		if !strings.Contains(messages, want) {
+			t.Errorf("no validation message says %q: %s", want, messages)
+		}
+	}
+}
+
+// A grant's params are what the ids policy reads, so the render must carry them:
+// an unset pair would render as 0, which the policy refuses for every pod.
+func TestParamsCarryTheIDs(t *testing.T) {
+	g := Grant{Namespace: "example-user", TorrentNodePort: 30000, ServiceType: "NodePort", PUID: 4321, PGID: 8765}
+	docs, err := Render(readFixture(t, "testdata/charts/clusterip/variants.yaml"), g)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if docs.Params.Data.PUID != "4321" || docs.Params.Data.PGID != "8765" {
+		t.Fatalf("params carry puid %q pgid %q, want the grant's 4321:8765", docs.Params.Data.PUID, docs.Params.Data.PGID)
+	}
 }

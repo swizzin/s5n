@@ -3295,6 +3295,100 @@ EOF
     fail=1
   fi
 
+  # ---- admission: a pod runs as the grant's uid and gid -----------------------
+  # Pod Security restricted refuses uid 0 and says nothing about the rest, so the grant's
+  # own pair is what holds a pod to this seedbox's user. Every fixture carries a blessed
+  # image and a restricted security context, so the id in each case is the only reason
+  # left to refuse it; the first two are the chart's own shape and must be admitted.
+  log "admission: a pod may only run as its seedbox's own uid and gid in ${NS}"
+  # idpod <name> <pod securityContext> <container securityContext>: "none" leaves that
+  # level's securityContext out.
+  idpod() {
+    local name=$1 podctx=$2 containerctx=$3
+    printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\nspec:\n  restartPolicy: Never\n' "$name"
+    [ "$podctx" = none ] || printf '  securityContext:\n%s\n' "$podctx"
+    printf '  containers:\n    - name: probe\n      image: %s\n      securityContext:\n' "$IMAGE"
+    printf '        allowPrivilegeEscalation: false\n        capabilities: {drop: ["ALL"]}\n'
+    [ "$containerctx" = none ] || printf '%s\n' "$containerctx"
+  }
+  # ctx <indent> <uid|none> <gid|none> [fsGroup|none] [supplementalGroups]: one
+  # restricted-valid block at that indent.
+  ctx() {
+    local pad=$1 uid=$2 gid=$3 fs=${4:-none} sup=${5:-}
+    [ "$uid" = none ] || printf '%srunAsUser: %s\n' "$pad" "$uid"
+    [ "$gid" = none ] || printf '%srunAsGroup: %s\n' "$pad" "$gid"
+    [ "$fs" = none ] || printf '%sfsGroup: %s\n' "$pad" "$fs"
+    [ -z "$sup" ] || printf '%ssupplementalGroups: %s\n' "$pad" "$sup"
+    printf '%srunAsNonRoot: true\n%sseccompProfile: {type: RuntimeDefault}\n' "$pad" "$pad"
+  }
+  granted_pod=$(ctx '    ' "$SEEDBOX_PUID" "$SEEDBOX_PGID" "$SEEDBOX_PGID")
+  granted_container=$(ctx '        ' "$SEEDBOX_PUID" "$SEEDBOX_PGID")
+  # A dry run creates nothing; the binding lands a moment after the grant, so a denial is
+  # retried the way the routes above are.
+  id_case() { # id_case <label> <name> <pod ctx> <container ctx> <allow|deny> <message>
+    local label=$1 name=$2 podctx=$3 containerctx=$4 verdict=$5 want=$6
+    local out="$WORK/ids-$name.txt"
+    : >"$out"
+    for _ in $(seq 1 30); do
+      if idpod "$name" "$podctx" "$containerctx" |
+        $K --as="$SA" -n "$NS" create --dry-run=server -f - >"$out" 2>&1; then
+        if [ "$verdict" = allow ]; then echo "  ${label}: admitted"; return 0; fi
+        sleep 1
+        continue
+      fi
+      if [ "$verdict" = deny ] && grep -q "$want" "$out"; then
+        echo "  ${label}: denied ($(sed -n 's/.*denied request: //p' "$out" | head -1))"
+        return 0
+      fi
+      if [ "$verdict" = allow ]; then
+        echo "  ${label}: refused"
+      else
+        echo "  ${label}: admitted, or refused for another reason"
+      fi
+      sed 's/^/    /' "$out" || true
+      fail=1
+      return 0
+    done
+    echo "  ${label}: no answer from the API server"
+    fail=1
+  }
+  id_case "the chart's own shape" e2e-ids-granted "$granted_pod" none allow ""
+  # A container's own id wins over the pod's, so this pair is the grant's.
+  id_case "ids set per container" e2e-ids-container \
+    "$(ctx '    ' 65534 65534)" "$granted_container" allow ""
+  id_case "another uid" e2e-ids-uid "$(ctx '    ' 65534 "$SEEDBOX_PGID")" none deny \
+    "a container may only run as its seedbox's own uid"
+  id_case "no runAsUser at all" e2e-ids-nouid "$(ctx '    ' none "$SEEDBOX_PGID")" none deny \
+    "a container may only run as its seedbox's own uid"
+  id_case "a container that overrides the pod's uid" e2e-ids-cuid \
+    "$granted_pod" "$(ctx '        ' 65534 "$SEEDBOX_PGID")" deny \
+    "a container may only run as its seedbox's own uid"
+  id_case "runAsGroup 0" e2e-ids-gid0 "$(ctx '    ' "$SEEDBOX_PUID" 0)" none deny \
+    "a container may only run as its seedbox's own gid"
+  id_case "fsGroup another gid" e2e-ids-fsgroup \
+    "$(ctx '    ' "$SEEDBOX_PUID" "$SEEDBOX_PGID" 65534)" none deny \
+    "fsGroup may only be its seedbox's own gid"
+  id_case "supplementalGroups [0]" e2e-ids-sup \
+    "$(ctx '    ' "$SEEDBOX_PUID" "$SEEDBOX_PGID" none '[0]')" none deny \
+    "supplementalGroups may only name its seedbox's own gid"
+  # `kubectl debug` writes `pods/ephemeralcontainers`, which a rule for pods does not
+  # match: the pod here is admitted at the grant's ids, so only a debug container at
+  # another uid can be refused.
+  log "admission: a debug container may not run as another uid either"
+  idpod e2e-ids-debug "$granted_pod" none |
+    $K --as="$SA" -n "$NS" create -f - >/dev/null ||
+    { echo "the grant's own pod was refused"; fail=1; }
+  debug_patch='{"spec":{"ephemeralContainers":[{"name":"dbg","image":"'"$IMAGE"'","securityContext":{"runAsUser":65534,"runAsGroup":'"$SEEDBOX_PGID"',"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
+  if $K --as="$SA" -n "$NS" patch pod e2e-ids-debug --subresource=ephemeralcontainers \
+    --type=merge -p "$debug_patch" >"$WORK/ids-debug.txt" 2>&1; then
+    echo "  a debug container at another uid: admitted"; fail=1
+  else
+    grep -q "a container may only run as its seedbox's own uid" "$WORK/ids-debug.txt" &&
+      echo "  a debug container at another uid: denied" ||
+      { echo "  a debug container at another uid: refused for another reason"; cat "$WORK/ids-debug.txt"; fail=1; }
+  fi
+  $K --as="$SA" -n "$NS" delete pod e2e-ids-debug --ignore-not-found >/dev/null 2>&1 || true
+
   # Zero writes includes the storage: the same resourceVersions after apply 2.
   storage_before=$(storage_state)
   ns_before=$($K get namespace "$NS" -o jsonpath='{.metadata.resourceVersion}')
@@ -3317,7 +3411,7 @@ EOF
     echo "l2=$($K -n metallb-system get l2advertisement s5n-l2 -o json | platform_spec)"
     echo "issuer-le=$($K get clusterissuer s5n-letsencrypt -o json | platform_spec)"
     echo "issuer-ss=$($K get clusterissuer s5n-selfsigned -o json | platform_spec)"
-    for p in s5n-blessed-images s5n-granted-service s5n-no-login-changes s5n-no-auth-routes; do
+    for p in s5n-blessed-images s5n-granted-service s5n-granted-ids s5n-no-login-changes s5n-no-auth-routes; do
       echo "vap-${p}=$($K get validatingadmissionpolicy "$p" -o json | platform_spec)"
     done
     echo "s5n-system=$($K get namespace s5n-system -o json | platform_spec)"
@@ -5045,7 +5139,7 @@ PY
     echo "l2=$($K -n metallb-system get l2advertisement pre-existing-l2 -o json | platform_spec)"
     echo "issuer-le=$($K get clusterissuer s5n-letsencrypt -o json | platform_spec)"
     echo "issuer-ss=$($K get clusterissuer s5n-selfsigned -o json | platform_spec)"
-    for p in s5n-blessed-images s5n-granted-service s5n-no-login-changes s5n-no-auth-routes; do
+    for p in s5n-blessed-images s5n-granted-service s5n-granted-ids s5n-no-login-changes s5n-no-auth-routes; do
       echo "vap-${p}=$($K get validatingadmissionpolicy "$p" -o json | platform_spec)"
     done
     echo "s5n-system=$($K get namespace s5n-system -o json | platform_spec)"

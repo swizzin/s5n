@@ -12,7 +12,8 @@
 #
 # Params (s5n-grant-<namespace> in s5n-system): blessedRepositories, generated from the
 # chart's variants.yaml so "blessed" has one definition; serviceType, the type granted
-# for the torrent peers Service; torrentNodePort, the port root assigned.
+# for the torrent peers Service; torrentNodePort, the port root assigned; puid and pgid,
+# the user and group the seedbox's pods run as.
 #
 # One policy per resource shape: the API server type-checks each expression against
 # every matched kind, so a Service field inside a Pod rule is a warning and a hazard
@@ -116,6 +117,88 @@ spec:
         !has(object.spec.ports) || object.spec.ports.all(p,
         !has(p.nodePort) || p.nodePort == int(params.data.torrentNodePort))
       message: "s5n: a nodePort may only be the peer port the grant assigns"
+---
+# A pod may only run as its seedbox's own uid and gid.
+#
+# Pod Security `restricted` refuses uid 0 and nothing else, so without this a namespace
+# could run a pod as another seedbox's user. The grant carries the pair the chart's own
+# pods run as, and every container is held to it: the effective value is the container's
+# own, else the pod's, and unset at both is refused because the image's own USER is not
+# the grant's.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: s5n-granted-ids
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      # The image policy's shapes: a pod template is judged when it is written, and
+      # `pods/ephemeralcontainers` is `kubectl debug`'s subresource, which a rule for
+      # `pods` does not match, so a debug container would never be checked.
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  variables:
+    - name: podspec
+      expression: >
+        has(object.spec.containers) ? object.spec :
+        (has(object.spec.jobTemplate) ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec)
+    # All three lists, in the image policy's order: an init container and a debug
+    # container run on the node too.
+    - name: containers
+      expression: >
+        variables.podspec.containers +
+        (has(variables.podspec.initContainers) ? variables.podspec.initContainers : []) +
+        (has(variables.podspec.ephemeralContainers) ? variables.podspec.ephemeralContainers : [])
+    - name: uid
+      expression: "int(params.data.puid)"
+    - name: gid
+      expression: "int(params.data.pgid)"
+  validations:
+    # A container with no id of its own inherits the pod's; with neither, there is no
+    # value to compare and the write is refused.
+    - expression: >
+        variables.containers.all(c,
+        (has(c.securityContext) && has(c.securityContext.runAsUser)) ?
+        c.securityContext.runAsUser == variables.uid :
+        (has(variables.podspec.securityContext) &&
+        has(variables.podspec.securityContext.runAsUser) &&
+        variables.podspec.securityContext.runAsUser == variables.uid))
+      message: "s5n: a container may only run as its seedbox's own uid"
+    - expression: >
+        variables.containers.all(c,
+        (has(c.securityContext) && has(c.securityContext.runAsGroup)) ?
+        c.securityContext.runAsGroup == variables.gid :
+        (has(variables.podspec.securityContext) &&
+        has(variables.podspec.securityContext.runAsGroup) &&
+        variables.podspec.securityContext.runAsGroup == variables.gid))
+      message: "s5n: a container may only run as its seedbox's own gid"
+    # fsGroup decides the group of the volumes' files, so a pod that ran as the right
+    # user could still write files another uid's group owns.
+    - expression: >
+        !has(variables.podspec.securityContext) ||
+        !has(variables.podspec.securityContext.fsGroup) ||
+        variables.podspec.securityContext.fsGroup == variables.gid
+      message: "s5n: a pod's fsGroup may only be its seedbox's own gid"
+    - expression: >
+        !has(variables.podspec.securityContext) ||
+        !has(variables.podspec.securityContext.supplementalGroups) ||
+        variables.podspec.securityContext.supplementalGroups.all(g, g == variables.gid)
+      message: "s5n: supplementalGroups may only name its seedbox's own gid"
 ---
 # The login is root's, so a user's namespace may not touch it.
 #

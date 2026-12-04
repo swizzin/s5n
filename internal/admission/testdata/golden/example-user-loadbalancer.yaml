@@ -62,6 +62,26 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
+  name: s5n-grant-example-user-ids
+  labels:
+    app.kubernetes.io/part-of: s5n
+spec:
+  policyName: s5n-granted-ids
+  validationActions: ["Deny"]
+  paramRef:
+    name: s5n-grant-example-user
+    namespace: s5n-system
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["example-user"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
   name: s5n-grant-example-user-login
   labels:
     app.kubernetes.io/part-of: s5n
