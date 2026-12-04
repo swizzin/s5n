@@ -685,6 +685,15 @@ has "release.yaml stamps the chart with the tag the plan named" \
 has "release.yaml gives the release body the image it names" \
   .github/workflows/release.yaml 'IMAGE_TAG: ${{ needs.s5n-image.outputs.tag }}'
 
+# The chart's two floors are checked, not remembered (Chart.yaml's annotations, docs/box.md
+# "A minimum box version"): upgrade-from against the release the e2e's upgrade scenario
+# installs, and min-box by running the box it names against this release's catalog. This is
+# hack/release floors, the command a maintainer runs at a cut.
+echo "== h. the chart's version floors"
+upgrade_from=$(sed -n 's/^  box\.s5n\/upgrade-from: "\(.*\)"$/\1/p' charts/s5n/Chart.yaml)
+expect_ok "floors: the chart's upgrade-from (${upgrade_from}) is the e2e's UPGRADE_FROM" \
+  "upgrade-from ${upgrade_from} is the e2e's UPGRADE_FROM" go run ./hack/release floors
+
 if [ "$fail" -ne 0 ]; then
   echo "release-rehearsal: FAILED" >&2
   exit 1
