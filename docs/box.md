@@ -235,23 +235,28 @@ pods run as, and no SecurityPolicies or Gateways of the user's own (see Logins).
 Security `restricted` still does the rest. This raises the chart's `kubeVersion` floor to
 1.30, where the API is GA.
 
-**Root assigns the torrent port (decided).** It's a port on the node that every seedbox
-shares, so it lives in the grant with the Service type. `box configure` settles it once: a port
-the grant already holds is kept; otherwise box picks one at random from the lower band of the
-NodePort range (30000-30085 for the default range), skipping every nodePort a Service in the
-cluster holds. Kubernetes assigns its own nodePorts (a LoadBalancer's, one per listener) from the
-rest of the range and reaches into that band only when the rest is full, so a port there
+**Root assigns the node ports apps declare (decided).** A port on the node is shared by
+every seedbox, so it lives in the grant with its Service type. The chart's catalog says
+which apps expose one, and `box configure` settles each, in catalog order, for every app
+it enables: a port the grant already holds is kept; otherwise box picks one at random
+from the lower band of the NodePort range (30000-30085 for the default range), skipping
+every nodePort a Service in the cluster holds and every port this run already picked.
+Kubernetes assigns its own nodePorts (a LoadBalancer's, one per listener) from the rest
+of the range and reaches into that band only when the rest is full, so a port there
 isn't taken out from under the box; a fixed port outside it can be, and then every apply
-fails. A band with no free port refuses before any write. A migrate install decides it
-too, though it installs with every app off (the plan's qBittorrent is switched on
-afterwards): the source's own peer port is kept when it lies in this cluster's NodePort
-range and no Service holds it, because trackers and any forward the operator set already
-point at it, and one is picked for the band otherwise. The line configure prints says which.
-The chart ships no default: a fixed number is the collision this decision exists for, so a
-helm install must set the key. A box installed while the chart did default it has no port
-in either file; `box apply` and `box update` keep the number its release already renders
-(31111, the chart's old default) and never pick a new one. A first install with no port
-in its grant is refused and names `box configure`, which picks one.
+fails. When the band has no free port, box picks from the rest of the range instead, and
+only a range with no free port at all refuses, before any write; a port above the band
+is never reassigned once its Service exists, so the exposure is only between the pick
+and the first apply. A migrate install decides them too, though it installs with every
+app off (the plan's apps are switched on afterwards): the source's peer port is kept
+when it lies in this cluster's NodePort range and no Service holds it, because trackers
+and any forward the operator set already point at it, and one is picked otherwise. The
+line configure prints says which. The chart ships no default for qBittorrent's torrent
+port: a fixed number is the collision this decision exists for, so a helm install must
+set the key. A box installed while the chart did default it has no port in either file;
+`box apply` and `box update` keep the number its release already renders (31111, the
+chart's old default) and never pick a new one. A first install with no port in its grant
+is refused and names `box configure`, which picks one.
 
 ## Logins (decided, mechanism proposed)
 
