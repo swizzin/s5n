@@ -102,8 +102,8 @@ prowlarr:
 lidarr:
   default:
     repository: ghcr.io/home-operations/lidarr
-    tag: "3.1.2.4902"
-    digest: sha256:dab0e07502a34436fc50c3e789388f0a29f8cbf681fb7a02ed703ad7c368a22c
+    tag: "3.2.1.5196"
+    digest: sha256:ecbcc0dc629576ccba4af6d54de2fd0ac83b175f3c4fccf3024c44a2d01dbc7f
 
 bazarr:
   default:
@@ -178,8 +178,8 @@ autobrr:
     # so it would run as root without the pod's security context, and keeps its state
     # (config.toml, the database and its WAL) under /config.
     repository: ghcr.io/autobrr/autobrr
-    tag: "v1.91.1"
-    digest: sha256:8c63fa0ba732eb33b2e531a84b3de3c99ae88e87c49bf077a6194020667ef92f
+    tag: "v1.92.0"
+    digest: sha256:31e3bddf14c9e9ade98610b3f105626dbc67e99b9574e03f3c3866dac01f5fb4
 
 maintainerr:
   default:
