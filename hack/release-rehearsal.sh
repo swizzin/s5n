@@ -91,13 +91,24 @@ hasnt() { # hasnt <name> <file> <text>
   fi
 }
 
+has_line() { # has_line <name> <file> <the whole line>
+  if [ ! -f "$2" ]; then
+    bad "$1: $(basename "$2") was not written"
+  elif grep -qxF -- "$3" "$2"; then
+    ok "$1"
+  else
+    sed -n '1,20p' "$2" >&2 || true
+    bad "$1: $(basename "$2") has no line '${3}'"
+  fi
+}
+
 # ---- a. the packaged chart ---------------------------------------------------
 # Bug 1: the render check passed no values and the chart refuses to render without
 # auth.edge=true, so the step died after a successful package. Stamping before packaging is
 # the release's order, so the render sees the stamped copy.
 echo "== a. the packaged chart"
 work="$tmp/chart"
-run env VERSION="$chart_version" DIGEST="$digest" AUTOMATED=false "$release" stamp-digest "$work"
+run env VERSION="$chart_version" TAG="$chart_version" DIGEST="$digest" AUTOMATED=false "$release" stamp-digest "$work"
 if [ "$rc" -ne 0 ]; then
   printf '%s\n' "$out" >&2
   bad "stamp-digest: exit ${rc}"
@@ -105,11 +116,17 @@ fi
 
 expect_ok "a maintainer's chart version (${chart_version}) packages and renders its image by digest" \
   "packaged s5n-${chart_version}.tgz naming ghcr.io/swizzin/s5n:${chart_version}@${digest}" \
-  env VERSION="$chart_version" DIGEST="$digest" AUTOMATED=false "$release" package-chart "$work"
+  env VERSION="$chart_version" TAG="$chart_version" DIGEST="$digest" AUTOMATED=false "$release" package-chart "$work"
 
+# A built image is tagged with the release's own version, which is what the chart names.
+run env VERSION="$auto_version" TAG="$auto_version" DIGEST="$digest" AUTOMATED=true "$release" stamp-digest "$work"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "stamp-digest (automatic): exit ${rc}"
+fi
 expect_ok "an automatic patch (${auto_version}) packages with --version/--app-version and renders it" \
   "packaged s5n-${auto_version}.tgz naming ghcr.io/swizzin/s5n:${auto_version}@${digest}" \
-  env VERSION="$auto_version" DIGEST="$digest" AUTOMATED=true "$release" package-chart "$work"
+  env VERSION="$auto_version" TAG="$auto_version" DIGEST="$digest" AUTOMATED=true "$release" package-chart "$work"
 
 # ---- b and c. the tag states, in a scratch clone -----------------------------
 # The scripts ask git what the tags are, so the cases are made where the tags are: a clone
@@ -131,7 +148,7 @@ cp -p "$release" "$clone/hack/release.sh"
 body="$tmp/body-none.md"
 expect_ok "notes: no s5n-v* tag at all takes the --all branch" \
   "The first s5n release: every image and platform pin it ships." \
-  env VERSION="$chart_version" "$clone/hack/release.sh" notes "$body"
+  env VERSION="$chart_version" IMAGE_TAG="$chart_version" IMAGE_BUILD=true "$clone/hack/release.sh" notes "$body"
 hasnt "notes: no tag -- not the diff body" "$body" "that moved since"
 
 # b.2: only the tag being released (bug 2 for notes): grep prints nothing, and with the fix
@@ -139,7 +156,7 @@ hasnt "notes: no tag -- not the diff body" "$body" "that moved since"
 git -C "$clone" tag "s5n-v${chart_version}"
 body="$tmp/body-first.md"
 expect_ok "notes: the tag being released is the only s5n-v* tag" "The first s5n release:" \
-  env VERSION="$chart_version" "$clone/hack/release.sh" notes "$body"
+  env VERSION="$chart_version" IMAGE_TAG="$chart_version" IMAGE_BUILD=true "$clone/hack/release.sh" notes "$body"
 has "notes: first tag -- the --all body, not an empty diff" "$body" "- qbittorrent: ghcr.io/swizzin/qbittorrent:"
 has "notes: first tag -- the platform pins are listed too" "$body" "### Platform pins"
 
@@ -159,7 +176,7 @@ git -C "$clone" commit --quiet -am "rehearsal: one variant's digest moves"
 git -C "$clone" tag "s5n-v${auto_version}"
 body="$tmp/body-diff.md"
 expect_ok "notes: a previous tag gives the diff body" "### App images that moved since s5n-v${chart_version}" \
-  env VERSION="$auto_version" "$clone/hack/release.sh" notes "$body"
+  env VERSION="$auto_version" IMAGE_TAG="$auto_version" IMAGE_BUILD=true "$clone/hack/release.sh" notes "$body"
 has "notes: the diff body names the app that moved" "$body" "- qbittorrent: "
 hasnt "notes: the diff body is not the first-release body" "$body" "The first s5n release"
 hasnt "notes: the diff body lists only what moved" "$body" "- sonarr: "
@@ -276,14 +293,14 @@ expect_ok "route -> verify-version: the automatic version route reported (${call
   env VERSION="$called_version" AUTOMATED="$called_automated" "$rclone/hack/release.sh" verify-version
 
 work="$tmp/route-chart"
-run env VERSION="$called_version" DIGEST="$digest" AUTOMATED="$called_automated" "$rclone/hack/release.sh" stamp-digest "$work"
+run env VERSION="$called_version" TAG="$called_version" DIGEST="$digest" AUTOMATED="$called_automated" "$rclone/hack/release.sh" stamp-digest "$work"
 if [ "$rc" -ne 0 ]; then
   printf '%s\n' "$out" >&2
   bad "route -> stamp-digest: exit ${rc}"
 fi
 expect_ok "route -> package-chart: the automatic chart is packaged at ${called_version} and renders it" \
   "packaged s5n-${called_version}.tgz naming ghcr.io/swizzin/s5n:${called_version}@${digest}" \
-  env VERSION="$called_version" DIGEST="$digest" AUTOMATED="$called_automated" \
+  env VERSION="$called_version" TAG="$called_version" DIGEST="$digest" AUTOMATED="$called_automated" \
   "$rclone/hack/release.sh" package-chart "$work"
 
 # ---- e. the signed checksums -------------------------------------------------
@@ -483,6 +500,190 @@ if [ "$rc" -eq 0 ]; then
 else
   bad "release.yaml does not give the chart's signing step a CHART_DIGEST: sign-chart refuses without one"
 fi
+
+# ---- g. an image that did not change is not rebuilt ---------------------------
+# The image runs as an init container in most apps, so a release that rebuilt one with no
+# changed input restarted all of them. The inputs are one hash; the plan names the previous
+# release's tag and digest while that hash holds, and builds otherwise.
+echo "== g. the s5n image is built only when its inputs changed"
+inputs=$("$release" image-inputs)
+if [[ "$inputs" =~ ^[0-9a-f]{64}$ ]]; then
+  ok "image-inputs: one sha256"
+else
+  bad "image-inputs: '${inputs}' is not a sha256"
+fi
+again=$("$release" image-inputs)
+if [ "$inputs" = "$again" ]; then
+  ok "image-inputs: two runs agree"
+else
+  bad "image-inputs: two runs disagree (${inputs} and ${again})"
+fi
+
+# The file cases are made in a clone: what moves there is a checkout's content, never the
+# tree this rehearsal runs in. Its hashes are compared with each other, so an edit this
+# checkout has not committed yet is still the baseline.
+iclone="$tmp/clone-image"
+git clone --no-local --quiet . "$iclone"
+cp -p "$release" "$iclone/hack/release.sh"
+base=$("$iclone/hack/release.sh" image-inputs)
+
+# The same bytes at another path hash the same: no absolute path is in the hash.
+elsewhere="$tmp/clone-image-elsewhere"
+cp -a "$iclone" "$elsewhere"
+moved_hash=$("$elsewhere/hack/release.sh" image-inputs)
+if [ "$base" = "$moved_hash" ]; then
+  ok "image-inputs: a checkout in another directory hashes the same"
+else
+  bad "image-inputs: the same tree at another path hashed ${moved_hash}, not ${base}"
+fi
+
+# moved <name> <expect: changes|holds> <path>: hash the clone, then put that file back. Only
+# the file, so the clone keeps this checkout's release.sh.
+moved() {
+  local name=$1 expect=$2 path=$3 hash
+  hash=$("$iclone/hack/release.sh" image-inputs)
+  if { [ "$expect" = changes ] && [ "$hash" != "$base" ]; } ||
+    { [ "$expect" = holds ] && [ "$hash" = "$base" ]; }; then
+    ok "$name"
+  else
+    bad "$name: image-inputs ${hash}, and the case expected it to ${expect}"
+  fi
+  git -C "$iclone" checkout -- "$path"
+}
+
+dep=$(cd "$iclone" && go list -f '{{.Dir}}/{{index .GoFiles 0}}' ./internal/wiring)
+printf '\n// rehearsal: a dependency of cmd/s5n moves\n' >> "$dep"
+moved "image-inputs: a cmd/s5n dependency's .go file changes it" changes "$dep"
+
+printf '\n# rehearsal: the Dockerfile moves\n' >> "$iclone/Dockerfile"
+moved "image-inputs: the Dockerfile changes it" changes "$iclone/Dockerfile"
+
+# A go line the toolchain already satisfies: raising it would need a download this
+# rehearsal has no reason to make.
+python3 - "$iclone/go.mod" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+m = re.search(r"^go (\d+)\.(\d+)(\.\d+)?$", text, re.M)
+if not m or int(m.group(2)) < 1:
+    sys.exit("go.mod: no go line this rehearsal can lower")
+text = text[: m.start()] + "go %s.%d.0" % (m.group(1), int(m.group(2)) - 1) + text[m.end() :]
+open(path, "w").write(text)
+PY
+moved "image-inputs: go.mod's go line changes it" changes "$iclone/go.mod"
+
+boxonly=$(cd "$iclone" && go list -f '{{.Dir}}/{{index .GoFiles 0}}' ./internal/update)
+printf '\n// rehearsal: a package box alone links moves\n' >> "$boxonly"
+moved "image-inputs: a box-only package does not change it" holds "$boxonly"
+
+# A module nothing in cmd/s5n imports: the require list moves, no download happens.
+python3 - "$iclone/go.mod" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace("require (\n", "require (\n\texample.com/unused v0.0.1 // indirect\n", 1)
+open(path, "w").write(text)
+PY
+moved "image-inputs: a go.mod require does not change it" holds "$iclone/go.mod"
+
+# image-plan: the reuse decision. PREV_* are the workflow's registry reads; one that is
+# missing or unreadable builds, which is always a correct release.
+plan="$tmp/plan-reuse.txt"
+run env VERSION="$auto_version" PREV_TAG="$chart_version" PREV_DIGEST="$digest" PREV_INPUTS="$inputs" \
+  "$release" image-plan "$plan"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "image-plan: exit ${rc}"
+fi
+has_line "image-plan: equal inputs do not build" "$plan" "build=false"
+has_line "image-plan: the image it names is the previous release's tag" "$plan" "tag=${chart_version}"
+has_line "image-plan: the digest it names is the previous image's" "$plan" "digest=${digest}"
+has_line "image-plan: it reports the inputs it decided on" "$plan" "inputs=${inputs}"
+
+plan="$tmp/plan-changed.txt"
+run env VERSION="$auto_version" PREV_TAG="$chart_version" PREV_DIGEST="$digest" \
+  PREV_INPUTS="$(printf 'f%.0s' {1..64})" "$release" image-plan "$plan"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "image-plan (moved inputs): exit ${rc}"
+fi
+has_line "image-plan: inputs that moved build" "$plan" "build=true"
+has_line "image-plan: a built image takes this release's version" "$plan" "tag=${auto_version}"
+has_line "image-plan: a built image names no digest" "$plan" "digest="
+
+plan="$tmp/plan-nolabel.txt"
+run env VERSION="$auto_version" PREV_TAG="$chart_version" PREV_DIGEST="$digest" PREV_INPUTS= \
+  "$release" image-plan "$plan"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "image-plan (no label): exit ${rc}"
+fi
+has_line "image-plan: an image from before this change has no label and builds" "$plan" "build=true"
+
+plan="$tmp/plan-baddigest.txt"
+run env VERSION="$auto_version" PREV_TAG="$chart_version" PREV_DIGEST="$chart_version" PREV_INPUTS="$inputs" \
+  "$release" image-plan "$plan"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "image-plan (bad digest): exit ${rc}"
+fi
+has_line "image-plan: a digest that is not a sha256 builds" "$plan" "build=true"
+
+plan="$tmp/plan-notag.txt"
+run env VERSION="$auto_version" PREV_TAG= PREV_DIGEST="$digest" PREV_INPUTS="$inputs" \
+  "$release" image-plan "$plan"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "image-plan (no previous tag): exit ${rc}"
+fi
+has_line "image-plan: with no previous release it builds" "$plan" "build=true"
+
+# The chart of a reused release names the image it did not build: the tag and digest the
+# previous release published.
+reuse="$tmp/reuse-chart"
+run env VERSION="$auto_version" TAG="$chart_version" DIGEST="$digest" AUTOMATED=true "$release" stamp-digest "$reuse"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "stamp-digest (reused image): exit ${rc}"
+fi
+expect_ok "the chart of a reused release names the previous image's tag and digest" \
+  "packaged s5n-${auto_version}.tgz naming ghcr.io/swizzin/s5n:${chart_version}@${digest}" \
+  env VERSION="$auto_version" TAG="$chart_version" DIGEST="$digest" AUTOMATED=true \
+  "$release" package-chart "$reuse"
+
+# The next release reads that chart back as `helm pull --untar` leaves it.
+unpacked="$tmp/reuse-unpacked"
+mkdir -p "$unpacked"
+tar -xzf "$reuse/dist/s5n-${auto_version}.tgz" -C "$unpacked"
+expect_ok "previous-image: a published chart's tag" "tag=${chart_version}" \
+  "$release" previous-image "$unpacked/s5n"
+expect_ok "previous-image: a published chart's digest" "digest=${digest}" \
+  "$release" previous-image "$unpacked/s5n"
+has "release.yaml reads the previous image where helm pull --untar leaves the chart" \
+  .github/workflows/release.yaml 'hack/release.sh previous-image "$dir/s5n"'
+
+body="$tmp/body-image.md"
+expect_ok "notes: a built image leads the body" "s5n image: ${chart_version} (rebuilt)" \
+  env VERSION="$chart_version" IMAGE_TAG="$chart_version" IMAGE_BUILD=true "$clone/hack/release.sh" notes "$body"
+body="$tmp/body-image-since.md"
+expect_ok "notes: a reused image names the release it is unchanged since" \
+  "s5n image: ${chart_version}, unchanged since 0.1.0" \
+  env VERSION="$auto_version" IMAGE_TAG="$chart_version" IMAGE_PREVIOUS=0.1.0 IMAGE_BUILD=false \
+  "$clone/hack/release.sh" notes "$body"
+
+# The workflow is the only place the registry reads happen, so what it must pass on is
+# checked here: a release that lost one of these names the wrong image in its chart.
+has "release.yaml labels the image with its inputs" \
+  .github/workflows/release.yaml "org.swizzin.s5n.inputs="
+has "release.yaml gives the plan the previous release's tag, digest and inputs" \
+  .github/workflows/release.yaml 'PREV_INPUTS: ${{ steps.previous.outputs.inputs }}'
+has "release.yaml stamps the chart with the tag the plan named" \
+  .github/workflows/release.yaml "          TAG: \${{ needs.s5n-image.outputs.tag }}"
+has "release.yaml gives the release body the image it names" \
+  .github/workflows/release.yaml 'IMAGE_TAG: ${{ needs.s5n-image.outputs.tag }}'
 
 if [ "$fail" -ne 0 ]; then
   echo "release-rehearsal: FAILED" >&2

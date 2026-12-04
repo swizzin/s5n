@@ -2,12 +2,14 @@
 #
 #   s5n-v<version>  publishes the image ghcr.io/swizzin/s5n:<version> and the
 #                   chart at oci://ghcr.io/swizzin/charts/s5n, version and
-#                   appVersion both <version>, the image named by digest. Its
-#                   GitHub release lists the app images and the platform pins
-#                   that moved since the last s5n-v* tag, and is never marked
-#                   latest. It also carries chart.sig: the signature over the
-#                   chart manifest digest box pulls, which box checks before it
-#                   installs a chart.
+#                   appVersion both <version>, the image named by tag and
+#                   digest. An image whose inputs did not change since the
+#                   previous release is not built: the chart names that
+#                   release's tag and digest. Its GitHub release lists the app
+#                   images and the platform pins that moved since the last
+#                   s5n-v* tag, and is never marked latest. It also carries
+#                   chart.sig: the signature over the chart manifest digest box
+#                   pulls, which box checks before it installs a chart.
 #   box-v<version>  publishes box's binaries, sha256sums.txt and the signature
 #                   over it as the assets of a GitHub release marked latest, so
 #                   releases/latest always means box. Only a maintainer's tag
@@ -145,29 +147,117 @@ jobs:
       contents: read
       packages: write
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      tag: ${{ steps.plan.outputs.tag }}
+      digest: ${{ steps.build.outputs.digest || steps.plan.outputs.digest }}
+      build: ${{ steps.plan.outputs.build }}
+      previous: ${{ steps.previous.outputs.since }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.route.outputs.ref }}
-      # arm64 is built on an amd64 runner: qemu runs the Dockerfile's build
-      # stage, and Go cross-compiles inside it.
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+          fetch-depth: 0 # tags: the previous s5n-v* release is where an unchanged image lives
+      # image-inputs reads the package list with go, so the toolchain is the module's.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: build and push linux/amd64 and linux/arm64
-        id: build
+      - name: the inputs the image is built from
+        id: inputs
+        run: echo "hash=$(hack/release.sh image-inputs)" >> "$GITHUB_OUTPUT"
+      # The image the previous release published and the label it was built with. Every way
+      # of not finding them builds, which is always a correct release.
+      - name: the previous release's s5n image and its inputs
+        id: previous
         env:
           VERSION: ${{ needs.route.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Nothing to name: the plan below builds at VERSION with no PREV values.
+          build() {
+            echo "$1: this release builds the image" >&2
+            exit 0
+          }
+          git fetch --tags --force --quiet
+          prev=$(git tag --list 's5n-v*' | sed 's/^s5n-v//' | { grep -vx "$VERSION" || true; } | sort -V | tail -1)
+          if [[ -z "$prev" ]]; then
+            build "no previous s5n-v* tag"
+          fi
+          # The chart that release published names its image: the committed variants.yaml
+          # keeps its ""s, so the released chart is the only place a tag and digest are.
+          dir="${RUNNER_TEMP}/previous"
+          mkdir -p "$dir"
+          if ! helm pull "${CHART_REPO}/s5n" --version "$prev" --untar --untardir "$dir" >/dev/null; then
+            build "s5n-v${prev}'s chart is not readable"
+          fi
+          if ! hack/release.sh previous-image "$dir/s5n" > "$dir/image.txt"; then
+            build "s5n-v${prev}'s chart names no s5n image"
+          fi
+          prev_tag=$(sed -n 's/^tag=//p' "$dir/image.txt")
+          prev_digest=$(sed -n 's/^digest=//p' "$dir/image.txt")
+          if [[ -z "$prev_tag" || ! "$prev_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            build "s5n-v${prev}'s chart names no s5n image digest"
+          fi
+          # The image's own label, from the linux/amd64 image of the list the chart names.
+          # A registry hiccup must not fail a release: four attempts, 1s, 2s and 4s apart,
+          # the budget the two-platform check gives it, and then build.
+          fetch() {
+            local what=$1 ref=$2 format=$3 err
+            for wait in 0 1 2 4; do
+              sleep "${wait}"
+              if out=$(docker buildx imagetools inspect "$ref" --format "$format" 2>&1); then
+                printf '%s' "$out"
+                return 0
+              fi
+              err="$out"
+            done
+            echo "$what: $err" >&2
+            return 1
+          }
+          if ! config=$(fetch "the previous image's config" "${IMAGE}:${prev_tag}@${prev_digest}" \
+            '{{json (index .Image "linux/amd64")}}'); then
+            build "the previous image's config is not readable"
+          fi
+          prev_inputs=$(jq -r '.config.Labels["org.swizzin.s5n.inputs"] // ""' <<<"$config") || prev_inputs=""
+          {
+            echo "tag=${prev_tag}"
+            echo "digest=${prev_digest}"
+            echo "inputs=${prev_inputs}"
+            # The release a reused image is unchanged since: the one before this.
+            echo "since=${prev}"
+          } >> "$GITHUB_OUTPUT"
+          echo "s5n-v${prev} published ${IMAGE}:${prev_tag}@${prev_digest} built from '${prev_inputs}'" >&2
+      - name: reuse the previous image, or build this one
+        id: plan
+        env:
+          VERSION: ${{ needs.route.outputs.version }}
+          PREV_TAG: ${{ steps.previous.outputs.tag }}
+          PREV_DIGEST: ${{ steps.previous.outputs.digest }}
+          PREV_INPUTS: ${{ steps.previous.outputs.inputs }}
+        run: hack/release.sh image-plan "$GITHUB_OUTPUT"
+      # arm64 is built on an amd64 runner: qemu runs the Dockerfile's build
+      # stage, and Go cross-compiles inside it.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.plan.outputs.build == 'true'
+      - name: build and push linux/amd64 and linux/arm64
+        id: build
+        if: steps.plan.outputs.build == 'true'
+        env:
+          VERSION: ${{ needs.route.outputs.version }}
+          INPUTS: ${{ steps.inputs.outputs.hash }}
         run: |
           set -euo pipefail
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --build-arg "VERSION=${VERSION}" \
+            --label "org.swizzin.s5n.inputs=${INPUTS}" \
             --tag "${IMAGE}:${VERSION}" \
             --metadata-file "${RUNNER_TEMP}/image.json" \
             --push .
@@ -180,6 +270,7 @@ jobs:
           fi
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - name: the tag is a two-platform list
+        if: steps.plan.outputs.build == 'true'
         env:
           VERSION: ${{ needs.route.outputs.version }}
         run: |
@@ -223,11 +314,12 @@ jobs:
           echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
           mkdir -p "$HOME/.local/bin" && tar -xzf kubeconform.tgz -C "$HOME/.local/bin" kubeconform && rm kubeconform.tgz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # The packaged chart, not the tree, is what a release is: the digest is
-      # stamped into a copy, so the committed variants.yaml keeps its "" and a
+      # The packaged chart, not the tree, is what a release is: the image's tag and digest
+      # are stamped into a copy, so the committed variants.yaml keeps its ""s and a
       # checkout stays reproducible.
-      - name: stamp the image digest into the chart
+      - name: stamp the image tag and digest into the chart
         env:
+          TAG: ${{ needs.s5n-image.outputs.tag }}
           DIGEST: ${{ needs.s5n-image.outputs.digest }}
         run: hack/release.sh stamp-digest "${RUNNER_TEMP}/chart"
       # The chart's own validation, against the stamped copy, then the package
@@ -239,6 +331,7 @@ jobs:
         id: push
         env:
           VERSION: ${{ needs.route.outputs.version }}
+          TAG: ${{ needs.s5n-image.outputs.tag }}
           DIGEST: ${{ needs.s5n-image.outputs.digest }}
           AUTOMATED: ${{ needs.route.outputs.automated }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -260,7 +353,7 @@ jobs:
   s5n-release:
     # The release is the last thing that exists: a chart push that failed must
     # not leave a GitHub release pointing at a tag nothing was published for.
-    needs: [route, s5n-verify, s5n-chart]
+    needs: [route, s5n-verify, s5n-image, s5n-chart]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -275,6 +368,9 @@ jobs:
       - name: the images and pins that moved since the last s5n-v* tag
         env:
           VERSION: ${{ needs.route.outputs.version }}
+          IMAGE_TAG: ${{ needs.s5n-image.outputs.tag }}
+          IMAGE_BUILD: ${{ needs.s5n-image.outputs.build }}
+          IMAGE_PREVIOUS: ${{ needs.s5n-image.outputs.previous }}
         run: hack/release.sh notes "${RUNNER_TEMP}/body.md"
       - name: sign the chart's digest
         env:

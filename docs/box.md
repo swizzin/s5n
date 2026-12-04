@@ -1128,8 +1128,11 @@ republishes the chart.
   chart at `oci://ghcr.io/swizzin/charts/s5n`, with `version` and `appVersion` both
   `<version>`. The chart is packaged after the image is pushed and names that image by
   digest, so a chart can never point at an image other than the one built from its
-  commit. Its GitHub release lists the app images and platform pins that moved and is
-  never marked latest.
+  commit. A release whose image inputs (the s5n command's own packages, `go.mod`'s go and
+  toolchain lines, and the `Dockerfile`) did not change names the tag and digest the
+  previous release published and builds nothing, so a Renovate bump does not restart every
+  app that runs it. Its GitHub release lists the app images and platform pins that moved
+  and is never marked latest.
 - A `box-v<version>` tag publishes box's binaries with a `sha256sums.txt` as assets of a
   GitHub release, which is marked latest, so `releases/latest` always means box.
 
