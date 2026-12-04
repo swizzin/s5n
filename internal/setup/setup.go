@@ -445,7 +445,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	// The peer port is on the node: read before any answer is written, so no free port
 	// is a refusal, not a half-finished dialog.
-	port, err := d.torrentPort(ctx, namespace, apps, grantNow, opts)
+	port, err := d.torrentPort(ctx, apps, grantNow, opts)
 	if err != nil {
 		return res, err
 	}

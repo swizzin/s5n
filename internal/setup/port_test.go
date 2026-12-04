@@ -186,25 +186,6 @@ func TestTorrentPortIsPickedAndRecorded(t *testing.T) {
 	}
 }
 
-// A box installed before box picked the port has none in its grant but its peers
-// Service holds one outside the band: kept, not moved. Another namespace's peers
-// Service is not this box's.
-func TestTorrentPortAdoptsTheInstalledPeersService(t *testing.T) {
-	h := torrentHarness(t, []NodePort{
-		{Port: 31111, Service: "other/qbittorrent-peers"},
-		{Port: 31112, Service: "seedbox/qbittorrent-peers"},
-	})
-	if _, err := h.run(h.options()); err != nil {
-		t.Fatalf("init: %v\n%s", err, h.out)
-	}
-	if grant := h.read(h.grantPath); !strings.Contains(grant, "torrent:\n      port: 31112") {
-		t.Fatalf("the grant does not keep the installed port:\n%s", grant)
-	}
-	if got := h.out.String(); !strings.Contains(got, "· torrent port   kept      31112\n") {
-		t.Fatalf("init did not say it kept the port:\n%s", got)
-	}
-}
-
 // A grant with a port keeps it and nothing reads the cluster -- the peers learned
 // that number from the tracker -- which is also the path a user's run takes, where a
 // cluster-wide LIST is not permitted.

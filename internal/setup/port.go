@@ -97,21 +97,6 @@ func pickPort(lo, hi int, held []NodePort, randInt func(int) int) (int, error) {
 // torrentPortRow is the row the decided port is printed as.
 const torrentPortRow = "torrent port"
 
-// ownPeerPort is the nodePort this seedbox's peers Service holds, if the release is
-// installed. qBittorrent takes no instances, so the name is fixed.
-func ownPeerPort(namespace string, held []NodePort) (int, bool) {
-	if namespace == "" {
-		return 0, false
-	}
-	want := namespace + "/" + torrentApp + "-peers"
-	for _, h := range held {
-		if h.Service == want && h.Port > 0 {
-			return h.Port, true
-		}
-	}
-	return 0, false
-}
-
 // pickRandom is the default draw: crypto/rand, because a predictable port is one
 // two boxes booting together can both pick.
 func pickRandom(n int) int {
@@ -131,7 +116,7 @@ func pickRandom(n int) int {
 // only for a box with none, since a working port's peers learned it from the tracker.
 // The app is the box's, not this run's: a migrate install answers with every app off, so
 // SwitchesOn counts.
-func (d *Decision) torrentPort(ctx context.Context, namespace string, apps []string, grantNow map[string]any, opts Options) (any, error) {
+func (d *Decision) torrentPort(ctx context.Context, apps []string, grantNow map[string]any, opts Options) (any, error) {
 	// The release says whether the key exists: the chart ships no default for the
 	// port, and one from before it has no key in its schema to fill in.
 	declared, err := seedbox.Declares(d.Schema, strings.Split(torrentPortKey, ".")...)
@@ -157,12 +142,6 @@ func (d *Decision) torrentPort(ctx context.Context, namespace string, apps []str
 	held, err := d.NodePorts(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read this cluster's Services to pick a free torrent port: %w", err)
-	}
-	// A seedbox installed before box picked the port has none in its grant, but its
-	// peers Service holds the one its peers know: keep it.
-	if port, ok := ownPeerPort(namespace, held); ok {
-		d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: torrentPortRow, State: "kept", Facts: []string{fmt.Sprintf("%d", port)}}})
-		return port, nil
 	}
 	// A migrated box's peers, and any forward the operator set, point at the port the
 	// source announced. Keep it when a Service could hold it and nothing does: the
