@@ -198,6 +198,15 @@ pbh:
     tag: "v9.6.0"
     digest: sha256:f6ecf393e90bfe3ae9db318e4cf4eedd3e2a6503e811c18c176c71a1bedf83c0
 
+syncthing:
+  default:
+    # The project's own image, Alpine with the release binary and curl. Its entrypoint su-execs
+    # only when it starts as root, which this chart's uid never is
+    # (script/docker-entrypoint.sh:7-25 at v2.1.7), and it keeps its home where STHOMEDIR says.
+    repository: docker.io/syncthing/syncthing
+    tag: "2.1.7"
+    digest: sha256:2b71da7c0d0a91a6ae5285ad079226fecc0a365d08b27720e1f7037b018f7546
+
 # The s5n image itself: the wiring Job and the credential init containers. An empty tag
 # means the chart's appVersion, the tag this repo publishes the image under.
 s5n:

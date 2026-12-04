@@ -75,6 +75,9 @@ var catalogApps = map[string]appInfo{
 	// FileBrowser keeps one SQLite database beside its config.yaml; a source keeps
 	// both at /config, the image's default being under its home.
 	"filebrowser": {config: []string{configPath, "/home/filebrowser/data"}, port: filebrowserPort},
+	// Syncthing's GUI port is in config.xml's gui/address, and reading a source's
+	// config is a later lane's: discovery takes the pod's own ports here.
+	"syncthing": {config: []string{configPath}},
 }
 
 // appAliases maps a renamed image repository onto the catalog's app. imageApp reads

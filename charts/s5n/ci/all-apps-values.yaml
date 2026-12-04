@@ -56,6 +56,12 @@ apps:
     enabled: true
     knownProxies:
       - 10.244.0.0/16
+  # The sync port is on the node like qBittorrent's peer port, and the chart ships no
+  # default for it.
+  syncthing:
+    enabled: true
+    sync:
+      port: 30081
 
 # Plex and Seerr are served at plex.<domain> and seerr.<domain>, so a render needs
 # the domain.

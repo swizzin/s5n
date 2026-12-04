@@ -36,6 +36,7 @@ const (
 	appSabnzbd     = "sabnzbd"
 	appFilebrowser = "filebrowser"
 	appJellyfin    = "jellyfin"
+	appSyncthing   = "syncthing"
 )
 
 // CatalogApp is an instance's app ("sonarr-4k" is sonarr), discovery's naming read
@@ -165,9 +166,9 @@ func urlBase(app, instance string) (string, bool) {
 		return "/" + instance, true
 	case appAutobrr:
 		return "/" + instance + "/", true
-	// The apps the chart serves at a host of their own: their route matches the
-	// site root, so an address that points at one has no path to it.
-	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin:
+	// The apps the chart serves at a host of their own, and the one whose route strips
+	// its prefix: an address that points at one has no path to it.
+	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin, appSyncthing:
 		return "", true
 	}
 	return "", false

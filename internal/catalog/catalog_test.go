@@ -692,20 +692,25 @@ func TestPortEntryProblemsAreNamed(t *testing.T) {
 	}
 }
 
-// The chart's one node port is qBittorrent's torrent port, under the key its grant
-// already holds: a live box's files do not change.
-func TestTheChartsNodePortIsTheTorrentPort(t *testing.T) {
+// The chart's node ports are qBittorrent's torrent port and Syncthing's sync port,
+// each under the key its grant already holds: a live box's files do not change.
+func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
 	cat, err := Load("../../charts/s5n")
 	if err != nil {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	ports := cat.NodePorts()
-	if len(ports) != 1 {
-		t.Fatalf("the chart declares %d node ports, want qBittorrent's", len(ports))
+	if len(ports) != 2 {
+		t.Fatalf("the chart declares %d node ports, want qBittorrent's and Syncthing's", len(ports))
 	}
-	want := NodePort{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"}
-	if ports[0] != want {
-		t.Fatalf("node port = %+v, want %+v", ports[0], want)
+	want := []NodePort{
+		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"},
+		{App: "syncthing", Block: "sync", Key: "apps.syncthing.sync.port", Row: "sync port"},
+	}
+	for i := range want {
+		if ports[i] != want[i] {
+			t.Fatalf("node ports[%d] = %+v, want %+v", i, ports[i], want[i])
+		}
 	}
 }
 
@@ -1041,6 +1046,9 @@ func TestRealChartSnapshots(t *testing.T) {
 		"pbh":         "config.yml,persist/peerbanhelper-nt.db,persist/peerbanhelper-nt.db-wal,persist/peerbanhelper-nt.db-shm",
 		"maintainerr": "maintainerr.sqlite,maintainerr.sqlite-wal,maintainerr.sqlite-shm",
 		"jellyfin":    "config/*.xml,data/jellyfin.db,data/jellyfin.db-wal,data/jellyfin.db-shm",
+		// The identity in cert.pem and key.pem is deliberately absent: a peer knows this box by
+		// it, so an update never rewrites it.
+		"syncthing": "config.xml",
 	}
 	for name, globs := range want {
 		app, ok := cat.App(name)

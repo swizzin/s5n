@@ -46,7 +46,7 @@ type Rule struct {
 //   - apps.*.instances is grant as a whole list: a suffix becomes a host name and
 //     a category a downloads directory, so the list is one decision, never merged
 //     entry by entry.
-//   - apps.qbittorrent.torrent.port and .service.type are grant: a NodePort is a
+//   - apps.<app>.<port block>.port and .service.type are grant: a NodePort is a
 //     port on the node, shared with every other box.
 //   - apps.*.image is values only as a choice: the variant name and a pin inside
 //     its repository. The repository is the chart's, and the schema rejects one.
@@ -110,6 +110,10 @@ var GrantKeys = []Rule{
 	{Path: "apps.qbittorrent.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
 	{Path: "apps.qbittorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},
 	{Path: "apps.qbittorrent.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+
+	{Path: "apps.syncthing.sync.port", Why: "the sync port exposed on the node, shared with every other box"},
+	{Path: "apps.syncthing.sync.service.type", Why: "whether the sync port is on the node at all"},
+	{Path: "apps.syncthing.sync.service.annotations", Whole: true, Why: "the address and sharing of the sync Service"},
 }
 
 // GrantRule reports which rule owns a key path, if any.

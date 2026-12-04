@@ -362,3 +362,22 @@ apps:
     # bundle it stages there on every boot and its overlays are rebuilt, not state.
     snapshot: [maintainerr.sqlite, maintainerr.sqlite-wal, maintainerr.sqlite-shm]
     questions: []
+
+  # Opt-in: a box with no other machine to sync with has nothing for it to do.
+  syncthing:
+    description: keeps a folder the same on your other devices
+    instances: false
+    default: false
+    # Its GUI writes relative asset and API URLs (gui/default/index.html's script tags and
+    # gui/default/syncthing/app.js:18, `var urlbase = 'rest'`, at v2.1.7), so the route strips
+    # the prefix and the GUI needs no account of its own.
+    login: portal
+    # config.xml, and not cert.pem and key.pem beside it: those are this box's identity to every
+    # peer, and an update never rewrites them. The index database is a cache.
+    snapshot: [config.xml]
+    # The sync port is a port on the node, so the grant owns it and box configure picks it
+    # (docs/box.md, "Root assigns the node ports apps declare").
+    ports:
+      - block: sync
+        row: sync port
+    questions: []

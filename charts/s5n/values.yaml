@@ -26,6 +26,7 @@ global:
 # The data contract. Every app mounts the same claim at /data:
 #   /data/downloads/<category>   qBittorrent save paths
 #   /data/media/<category>      Arr root folders
+#   /data/sync                  Syncthing's folders (its default; any /data path works)
 # One filesystem, one path, so hardlinks always work.
 #
 # The chart creates no storage: both settings name claims that already exist in the
@@ -422,5 +423,33 @@ apps:
     port: 6246
     # BASE_PATH is set by the chart from the instance name; nothing is stripped.
     rewritePath: false
+    resources: {}
+    env: {}
+
+  # Syncthing is opt-in: a box with no other machine to sync with has nothing for it to do.
+  # Its GUI is served under /syncthing behind the box's login; its sync port is on the node.
+  syncthing:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    # The GUI port, on the pod only: the Gateway is the one caller the NetworkPolicy admits.
+    port: 8384
+    # The GUI builds its asset and API URLs relative to the page it was served (its own
+    # app.js sets `urlbase = 'rest'`), so the route strips the prefix.
+    rewritePath: true
+    sync:
+      # The sync port: a peer is told the one it can reach, so with a NodePort Service it must
+      # sit in the cluster's NodePort range. No chart default, as qBittorrent's peer port: a
+      # fixed number is what collides, and `box configure` picks one in the lower band and
+      # records it in the grant. A helm install must set this key, and is refused without it.
+      service:
+        # NodePort on the node's own address, with TCP and QUIC on that one number: the port
+        # Syncthing announces is the one a peer dials. Local keeps each peer's real address.
+        type: NodePort
+        externalTrafficPolicy: Local
+        # Optional annotations for the sync Service, e.g. metallb.io/loadBalancerIPs
+        # when type is LoadBalancer.
+        annotations: {}
     resources: {}
     env: {}
