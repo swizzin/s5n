@@ -33,6 +33,11 @@
 # database a migration moves forward, the settings file a new version rewrites and the
 # SQLite companions; never a cache, a log or Plex's metadata bundles.
 #
+# `ports` is the node ports an app exposes: `block` is the values key under the app
+# holding `port`, `service.type` and `service.annotations`, and `row` is the label
+# `box configure` prints for the port it decides. A node port is shared with every
+# other box, so the grant owns those three values.
+#
 # A new *kind* of question is the only catalog change that needs a box release
 # (docs/box.md, "The catalog and box").
 apps:
@@ -51,6 +56,11 @@ apps:
     # (src/app/upgrade.cpp at release-5.3.0: MIGRATION_VERSION and handleSettingKeys), so an
     # older qBittorrent cannot read a file a newer one has opened.
     snapshot: [qBittorrent/qBittorrent.conf]
+    # The peer port is a port on the node, so the grant owns it and box configure picks
+    # it (docs/box.md, "Root assigns the node ports apps declare").
+    ports:
+      - block: torrent
+        row: torrent port
     questions: []
 
   sonarr:

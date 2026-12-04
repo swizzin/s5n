@@ -99,6 +99,15 @@ const (
 	LoginOwn Login = "own"
 )
 
+// Port is one node port an app declares.
+type Port struct {
+	// Block is the key under `apps.<app>` holding `port`, `service.type` and
+	// `service.annotations`.
+	Block string `yaml:"block"`
+	// Row is the label `box configure` prints for the port it decides.
+	Row string `yaml:"row"`
+}
+
 // App is one catalog entry.
 type App struct {
 	// Name is the app's key under `apps:` in values.yaml.
@@ -133,6 +142,8 @@ type App struct {
 	// restores it if the update fails; an app without an entry has nothing to
 	// restore.
 	Snapshot []string `yaml:"snapshot"`
+	// Ports are the node ports the app exposes, in the order they are decided.
+	Ports []Port `yaml:"ports"`
 	// Questions are asked in this order, after the app is selected.
 	Questions []Question `yaml:"questions"`
 }
@@ -274,6 +285,7 @@ type manifestApp struct {
 	Calls       []string   `yaml:"calls"`
 	Requires    [][]string `yaml:"requires"`
 	Snapshot    []string   `yaml:"snapshot"`
+	Ports       []Port     `yaml:"ports"`
 	Questions   []Question `yaml:"questions"`
 }
 
@@ -403,6 +415,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 	cat := &Catalog{byName: make(map[string]int, len(order))}
 	var problems []string
 	seen := map[string]bool{}
+	ports := map[string]string{}
 	for _, name := range order {
 		entry, ok := m.Apps[name]
 		if !ok || seen[name] {
@@ -420,11 +433,12 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			Calls:       entry.Calls,
 			Requires:    entry.Requires,
 			Snapshot:    entry.Snapshot,
+			Ports:       entry.Ports,
 			Questions:   entry.Questions,
 		}
 		problems = append(problems, validateExposure(&app)...)
 		problems = append(problems, validateLogin(&app)...)
-		problems = append(problems, validateApp(&app, chartApps[name], chartApps, sch)...)
+		problems = append(problems, validateApp(&app, chartApps[name], chartApps, sch, ports)...)
 		cat.byName[name] = len(cat.apps)
 		cat.apps = append(cat.apps, app)
 	}
@@ -454,6 +468,33 @@ func (c *Catalog) Hosted() []string {
 	for _, a := range c.apps {
 		if a.Exposure == ExposureHost {
 			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+// NodePort is one node port the catalog declares: the app that exposes it, the
+// values block beneath the app, the dotted path of the port itself and the row
+// box prints for it.
+type NodePort struct {
+	App   string
+	Block string
+	Key   string
+	Row   string
+}
+
+// NodePorts returns every declared node port in catalog order, which is the order
+// `box configure` decides them in.
+func (c *Catalog) NodePorts() []NodePort {
+	var out []NodePort
+	for _, a := range c.apps {
+		for _, p := range a.Ports {
+			out = append(out, NodePort{
+				App:   a.Name,
+				Block: p.Block,
+				Key:   "apps." + a.Name + "." + p.Block + ".port",
+				Row:   p.Row,
+			})
 		}
 	}
 	return out
@@ -490,7 +531,7 @@ func (c *Catalog) SelfAuthenticating() []string {
 // instances flag against the shape values.yaml gives the app, the apps it says
 // it dials, and every question. The messages name the entry, because that is
 // what a contributor edits.
-func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *schema) []string {
+func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *schema, portRows map[string]string) []string {
 	var problems []string
 	if app.Description == "" {
 		problems = append(problems, fmt.Sprintf("apps.%s.description: is empty; configure shows it when it asks which apps the box has", app.Name))
@@ -507,7 +548,57 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 	problems = append(problems, validateCalls(app, chartApps)...)
 	problems = append(problems, validateRequires(app, chartApps)...)
 	problems = append(problems, validateSnapshot(app)...)
+	problems = append(problems, validatePorts(app, sch, portRows)...)
 	return append(problems, validateQuestions(app, sch)...)
+}
+
+// validatePorts checks an entry's `ports` list against the chart's schema: each
+// block must be one key under the app and hold the integer `port` the grant writes.
+// Two entries sharing a block would decide one port twice, and two sharing a row
+// would print two ports as one.
+func validatePorts(app *App, sch *schema, portRows map[string]string) []string {
+	var problems []string
+	blocks := map[string]int{}
+	for i := range app.Ports {
+		p := &app.Ports[i]
+		where := fmt.Sprintf("apps.%s.ports[%d]", app.Name, i)
+		p.Block = strings.TrimSpace(p.Block)
+		p.Row = strings.TrimSpace(p.Row)
+		switch {
+		case p.Block == "":
+			problems = append(problems, fmt.Sprintf("%s.block: is empty; name the values block holding port, service.type and service.annotations", where))
+		case strings.ContainsAny(p.Block, ".[]"):
+			problems = append(problems, fmt.Sprintf("%s.block: %q is not one key under apps.%s", where, p.Block, app.Name))
+		default:
+			if j, dup := blocks[p.Block]; dup {
+				problems = append(problems, fmt.Sprintf("%s.block: %s is declared twice (also ports[%d])", where, p.Block, j))
+			} else {
+				blocks[p.Block] = i
+			}
+			key := "apps." + app.Name + "." + p.Block + ".port"
+			node, err := sch.at(strings.Split(key, "."))
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s.block: %s: %v", where, key, err))
+			} else if node == nil {
+				problems = append(problems, fmt.Sprintf("%s.block: %s is not a key in values.schema.json", where, key))
+			} else if got, _ := node["type"].(string); got != "" && got != "integer" {
+				problems = append(problems, fmt.Sprintf("%s.block: %s is a %s in values.schema.json, so it holds no port", where, key, got))
+			}
+		}
+		switch {
+		case p.Row == "":
+			problems = append(problems, fmt.Sprintf("%s.row: is empty; it is the label box prints for this port", where))
+		case strings.ContainsAny(p.Row, "\n\r"):
+			problems = append(problems, fmt.Sprintf("%s.row: must be one line", where))
+		default:
+			if at, dup := portRows[p.Row]; dup {
+				problems = append(problems, fmt.Sprintf("%s.row: %s is printed twice (also %s)", where, p.Row, at))
+			} else {
+				portRows[p.Row] = where
+			}
+		}
+	}
+	return problems
 }
 
 // validateCalls checks an entry's `calls` list, which the chart inverts for the

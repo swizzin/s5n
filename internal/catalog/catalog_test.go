@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/swizzin/s5n/internal/seedbox"
 )
 
 // miniManifest is a valid manifest for testdata/mini. Every hostile case is this
@@ -592,6 +594,152 @@ func TestRealChartManifestLoads(t *testing.T) {
 		}
 		if len(app.Questions) != 0 {
 			t.Fatalf("apps.%s asks %d questions, want none", name, len(app.Questions))
+		}
+	}
+}
+
+// The manifest says which node ports an app exposes, in the order box decides them:
+// configure prints one row per port and picks each one after the last.
+func TestNodePortsComeInCatalogOrder(t *testing.T) {
+	manifest := strings.Replace(miniManifest,
+		"    description: the first app\n",
+		"    description: the first app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	manifest = strings.Replace(manifest,
+		"    description: the second app\n",
+		"    description: the second app\n    ports:\n      - block: torrent\n        row: sync port\n", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []NodePort{
+		{App: "alpha", Block: "torrent", Key: "apps.alpha.torrent.port", Row: "torrent port"},
+		{App: "beta", Block: "torrent", Key: "apps.beta.torrent.port", Row: "sync port"},
+	}
+	got := cat.NodePorts()
+	if len(got) != len(want) {
+		t.Fatalf("node ports = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("node ports[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	alpha, _ := cat.App("alpha")
+	if len(alpha.Ports) != 1 || alpha.Ports[0] != (Port{Block: "torrent", Row: "torrent port"}) {
+		t.Fatalf("apps.alpha ports = %+v", alpha.Ports)
+	}
+}
+
+// A port entry is untrusted input to root: each way of getting it wrong is named
+// with the entry a contributor edits.
+func TestPortEntryProblemsAreNamed(t *testing.T) {
+	port := func(body string) string {
+		return strings.Replace(miniManifest, "    description: the first app\n",
+			"    description: the first app\n    ports:\n"+body, 1)
+	}
+	both := strings.Replace(miniManifest, "    description: the first app\n",
+		"    description: the first app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	both = strings.Replace(both, "    description: the second app\n",
+		"    description: the second app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	cases := []struct {
+		name     string
+		manifest string
+		wants    []string
+	}{
+		{
+			name:     "an empty block",
+			manifest: port("      - block: \"\"\n        row: torrent port\n"),
+			wants:    []string{"apps.alpha.ports[0].block", "is empty"},
+		},
+		{
+			name:     "a block that is a path",
+			manifest: port("      - block: torrent.port\n        row: torrent port\n"),
+			wants:    []string{"apps.alpha.ports[0].block", "not one key"},
+		},
+		{
+			name:     "an empty row",
+			manifest: port("      - block: torrent\n        row: \"\"\n"),
+			wants:    []string{"apps.alpha.ports[0].row", "is empty"},
+		},
+		{
+			name:     "a block the schema does not describe",
+			manifest: port("      - block: peer\n        row: torrent port\n"),
+			wants:    []string{"apps.alpha.ports[0].block", "apps.alpha.peer.port", "not a key in values.schema.json"},
+		},
+		{
+			name:     "one block declared twice",
+			manifest: port("      - block: torrent\n        row: torrent port\n      - block: torrent\n        row: sync port\n"),
+			wants:    []string{"apps.alpha.ports[1].block", "declared twice"},
+		},
+		{
+			name:     "one row printed twice",
+			manifest: both,
+			wants:    []string{"apps.beta.ports[0].row", "printed twice"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.manifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted:\n%s", tc.manifest)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error does not name %q: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// The chart's one node port is qBittorrent's torrent port, under the key its grant
+// already holds: a live box's files do not change.
+func TestTheChartsNodePortIsTheTorrentPort(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	ports := cat.NodePorts()
+	if len(ports) != 1 {
+		t.Fatalf("the chart declares %d node ports, want qBittorrent's", len(ports))
+	}
+	want := NodePort{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"}
+	if ports[0] != want {
+		t.Fatalf("node port = %+v, want %+v", ports[0], want)
+	}
+}
+
+// Every declared block needs the three grant rules that keep a user's values file
+// out of a port on the node: a new app cannot forget them.
+func TestEveryDeclaredPortHasItsGrantRules(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	ports := cat.NodePorts()
+	if len(ports) == 0 {
+		t.Fatal("the chart declares no node ports")
+	}
+	for _, p := range ports {
+		block := "apps." + p.App + "." + p.Block
+		for _, key := range []string{block + ".port", block + ".service.type"} {
+			rule, ok := seedbox.GrantRule(strings.Split(key, "."))
+			if !ok {
+				t.Errorf("%s is not a grant key", key)
+				continue
+			}
+			if rule.Whole || rule.Path != key {
+				t.Errorf("%s is owned by %s (whole %v), want that one leaf", key, rule.Path, rule.Whole)
+			}
+		}
+		key := block + ".service.annotations"
+		rule, ok := seedbox.GrantRule(strings.Split(key, "."))
+		if !ok {
+			t.Errorf("%s is not a grant key", key)
+			continue
+		}
+		if !rule.Whole || rule.Path != key {
+			t.Errorf("%s is owned by %s (whole %v), want the block as a unit", key, rule.Path, rule.Whole)
 		}
 	}
 }
