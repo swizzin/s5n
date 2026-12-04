@@ -41,7 +41,7 @@ func newTrimUpdateFixture(t *testing.T, source bootstrap.Source) *trimUpdateFixt
 	if err := (bootstrap.FilesystemRecords{Path: f.record}).Save(rec); err != nil {
 		t.Fatal(err)
 	}
-	f.result = bootstrap.K0sTrimResult{Changed: true}
+	f.result = bootstrap.K0sTrimResult{Changed: true, Components: true}
 	return f
 }
 
@@ -93,7 +93,7 @@ func TestAnUpdateIsSilentWhereThereIsNothingToTrim(t *testing.T) {
 		trimmed int
 	}{
 		{"already trimmed", bootstrap.SourceK0sManaged, bootstrap.K0sTrimResult{}, 1},
-		{"someone else's cluster", bootstrap.SourceExternal, bootstrap.K0sTrimResult{Changed: true}, 0},
+		{"someone else's cluster", bootstrap.SourceExternal, bootstrap.K0sTrimResult{Changed: true, Components: true}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTrimUpdateFixture(t, tc.source)
@@ -130,13 +130,41 @@ func TestAFailedTrimWarnsAndNamesTheRetry(t *testing.T) {
 	}
 }
 
-// A check plans the trim the real run would do, from the record and the unit alone.
+// A run that only added the config keys says that, and does not claim the components
+// moved; an edited config is one note naming the keys, never a change.
+func TestAnUpdateSaysWhichHalfOfTheTrimItDid(t *testing.T) {
+	configOnly := newTrimUpdateFixture(t, bootstrap.SourceK0sManaged)
+	configOnly.result = bootstrap.K0sTrimResult{Changed: true, Config: true}
+	configOnly.run(t)
+	out := configOnly.out.String()
+	if !strings.Contains(out, "✓ k0s") || !strings.Contains(out, "kube-router and kube-proxy metrics closed") {
+		t.Errorf("the update does not say the config keys landed:\n%s", out)
+	}
+	if strings.Contains(out, "metrics-server, autopilot and update-prober off") {
+		t.Errorf("the update says the components moved when only the config did:\n%s", out)
+	}
+
+	edited := newTrimUpdateFixture(t, bootstrap.SourceK0sManaged)
+	edited.result = bootstrap.K0sTrimResult{ConfigEdit: "the config is not box's: set network.kuberouter.metricsPort and network.kubeProxy.metricsBindAddress"}
+	edited.run(t)
+	out = edited.out.String()
+	if !strings.Contains(out, "! k0s") || !strings.Contains(out, "network.kuberouter.metricsPort") || !strings.Contains(out, "network.kubeProxy.metricsBindAddress") {
+		t.Errorf("the update does not name the two keys it left:\n%s", out)
+	}
+	if strings.Contains(out, "✓ k0s") {
+		t.Errorf("an edited config still reads as a trim:\n%s", out)
+	}
+}
+
+// A check plans the trim the real run would do, from the record, the unit and the config
+// alone.
 func TestACheckPlansTheTrimTheRunWouldDo(t *testing.T) {
 	f := newTrimUpdateFixture(t, bootstrap.SourceK0sManaged)
 	f.needed = true
 	f.check(t)
 	out := f.out.String()
-	if !strings.Contains(out, "+ k0s") || !strings.Contains(out, "this update would turn off metrics-server, autopilot and update-prober") {
+	if !strings.Contains(out, "+ k0s") || !strings.Contains(out, "this update would turn off metrics-server, autopilot and update-prober") ||
+		!strings.Contains(out, "and close the kube-router and kube-proxy metrics") {
 		t.Fatalf("the check does not plan the trim:\n%s", out)
 	}
 }

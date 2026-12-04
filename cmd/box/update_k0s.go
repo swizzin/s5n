@@ -58,13 +58,27 @@ func (t trimOnUpdate) run(ctx context.Context) {
 		t.warn(err.Error())
 		return
 	}
+	if res.ConfigEdit != "" {
+		say.Or(t.out, nil).Rows([]say.Row{{
+			Mark:  say.MarkNeeds,
+			Name:  k0sRowName,
+			Facts: []string{res.ConfigEdit},
+		}})
+	}
 	if !res.Changed {
 		return
+	}
+	var facts []string
+	if res.Components {
+		facts = append(facts, k0sDisabledPhrase()+" off")
+	}
+	if res.Config {
+		facts = append(facts, "kube-router and kube-proxy metrics closed")
 	}
 	say.Or(t.out, nil).Rows([]say.Row{{
 		Mark:  say.MarkDone,
 		Name:  k0sRowName,
-		Facts: []string{k0sDisabledPhrase() + " off"},
+		Facts: facts,
 	}})
 }
 
@@ -104,7 +118,7 @@ func (c trimCheck) row() (say.Row, bool) {
 	}
 	needed := c.Needed
 	if needed == nil {
-		needed = func() (bool, error) { return bootstrap.K0sTrimNeeded("") }
+		needed = func() (bool, error) { return bootstrap.K0sTrimNeeded("", "") }
 	}
 	trim, err := needed()
 	if err != nil || !trim {
@@ -113,6 +127,6 @@ func (c trimCheck) row() (say.Row, bool) {
 	return say.Row{
 		Mark:  string(say.Install),
 		Name:  k0sRowName,
-		Facts: []string{"this update would turn off " + k0sDisabledPhrase()},
+		Facts: []string{"this update would turn off " + k0sDisabledPhrase(), "and close the kube-router and kube-proxy metrics"},
 	}, true
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/safefs"
 	"github.com/swizzin/s5n/internal/wait"
 )
@@ -34,26 +35,36 @@ const (
 	DefaultTrimInterval = 2 * time.Second
 )
 
-// K0sTrimResult is what one pass over a k0s box changed: the unit rewritten, k0s
-// restarted, or the objects k0s deployed for the components removed.
+// K0sTrimResult is what one pass over a k0s box changed: the unit or config rewritten,
+// k0s restarted, or the objects k0s deployed for the components removed.
 type K0sTrimResult struct {
 	// Changed is whether this run did any of that. False is a box already trimmed.
 	Changed bool
+	// Components is whether this run turned the unused components off: the unit
+	// rewritten, or what k0s deployed for them removed.
+	Components bool
+	// Config is whether this run added the two metrics keys to box's own config.
+	Config bool
+	// ConfigEdit is why box left the k0s config alone: it is neither template, so it is
+	// somebody's file, and the sentence names the two keys to add by hand.
+	ConfigEdit string
 }
 
-// K0sTrim turns off the k0s components box never uses on a k0s box box installed. The
-// unit's own flags are kept exactly: what it re-runs is the command systemd runs, with
-// the flag added, never a fresh detection. The zero value is usable; every field exists
-// so a test replaces one piece without a host.
+// K0sTrim turns off the k0s components box never uses on a k0s box box installed, and
+// adds the two metrics keys to the config while it is box's own. The unit's own flags are
+// kept exactly: what it re-runs is the command systemd runs, with the flag added, never a
+// fresh detection. The zero value is usable; every field exists so a test replaces one
+// piece without a host.
 type K0sTrim struct {
-	// UnitPath and Manifests are k0s's unit and the directory its applier reads
-	// metrics-server from. Empty means the constants.
-	UnitPath, Manifests string
-	// ReadFile, Run, Exists, RemoveTree and Ready are the host's half.
+	// UnitPath, ConfigPath and Manifests are k0s's unit, its config and the directory
+	// its applier reads metrics-server from. Empty means the constants.
+	UnitPath, ConfigPath, Manifests string
+	// ReadFile, Run, Exists, RemoveTree, WriteFile and Ready are the host's half.
 	ReadFile   func(string) ([]byte, error)
 	Run        func(ctx context.Context, path string, args ...string) ([]byte, error)
 	Exists     func(string) (bool, error)
 	RemoveTree func(string) (bool, error)
+	WriteFile  func(path string, data []byte, mode os.FileMode) error
 	Ready      Readiness
 	// MetricsService reports whether the metrics.k8s.io APIService is registered.
 	MetricsService func(ctx context.Context) (bool, error)
@@ -63,10 +74,10 @@ type K0sTrim struct {
 	Sleep          func(time.Duration)
 }
 
-// Run adds the flag to the unit when it is not there, restarts k0s when the running
-// controller may still be the one without it, and removes what k0s deployed for
-// metrics-server before. A unit that already carries the list and a host with no
-// metrics manifests is untouched, and says nothing.
+// Trim adds the flag to the unit when it is not there, the two metrics keys to a config
+// that is box's earlier bytes, restarts k0s once for either, and removes what k0s
+// deployed for metrics-server before. A box already carrying both and with no metrics
+// manifests is untouched, and says nothing.
 func (t K0sTrim) Trim(ctx context.Context) (K0sTrimResult, error) {
 	var res K0sTrimResult
 	unit, err := t.readFile(t.unitPath())
@@ -81,8 +92,23 @@ func (t K0sTrim) Trim(ctx context.Context) (K0sTrimResult, error) {
 	if err != nil {
 		return res, fmt.Errorf("%s: %w", t.unitPath(), err)
 	}
+
+	configChanged := false
+	config, err := t.readFile(t.configPath())
+	if err != nil {
+		res.ConfigEdit = fmt.Sprintf("box could not read %s: %v", t.configPath(), err)
+	} else if next, outcome := k0sConfigMetrics(config); outcome == k0sConfigOlder {
+		if err := t.writeFile(t.configPath(), next, 0o644); err != nil {
+			return res, fmt.Errorf("write %s: %w", t.configPath(), err)
+		}
+		configChanged = true
+		res.Config = true
+	} else if outcome == k0sConfigEdited {
+		res.ConfigEdit = fmt.Sprintf("%s is not box's, so box left it; set network.kuberouter.metricsPort to 0 and network.kubeProxy.metricsBindAddress to 127.0.0.1:10249", t.configPath())
+	}
+
 	// A flag in the file does not prove the running controller took it, so the one
-	// state still to fix is checked first: metrics-server's manifests.
+	// state still to fix is checked before: metrics-server's manifests.
 	present, err := t.exists(t.manifestsPath())
 	if err != nil {
 		return res, err
@@ -93,26 +119,26 @@ func (t K0sTrim) Trim(ctx context.Context) (K0sTrimResult, error) {
 		if err != nil {
 			return res, fmt.Errorf("k0s install controller with the components off: %v%s", err, quoteSaid(out))
 		}
-		res.Changed = true
+		res.Components = true
 	}
-	if !done || present {
+	if !done || present || configChanged {
 		if err := t.restart(ctx); err != nil {
 			return res, err
 		}
-		res.Changed = true
 	}
 	if present {
 		removed, err := t.removeTree(t.manifestsPath())
 		if err != nil {
 			return res, err
 		}
-		res.Changed = res.Changed || removed
+		res.Components = res.Components || removed
 		if removed {
 			if err := t.waitMetricsGone(ctx); err != nil {
 				return res, err
 			}
 		}
 	}
+	res.Changed = res.Components || res.Config
 	return res, nil
 }
 
@@ -229,25 +255,35 @@ func k0sTrimArgs(argv []string) (args []string, done bool, err error) {
 	return append(args, "--disable-components="+strings.Join(have, ",")), false, nil
 }
 
-// K0sTrimNeeded reports whether the unit at path still runs the components box never
-// uses. It reads the unit and runs nothing; an empty path is K0sUnitPath.
-func K0sTrimNeeded(path string) (bool, error) {
-	if path == "" {
-		path = K0sUnitPath
+// K0sTrimNeeded reports whether the unit or the config still needs this update: the
+// components flag, or the two metrics keys. Empty paths are the constants; it runs
+// nothing.
+func K0sTrimNeeded(unitPath, configPath string) (bool, error) {
+	if unitPath == "" {
+		unitPath = K0sUnitPath
 	}
-	unit, err := os.ReadFile(path)
+	unit, err := os.ReadFile(unitPath)
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", path, err)
+		return false, fmt.Errorf("read %s: %w", unitPath, err)
 	}
 	argv, err := unitExecArgs(unit)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
+		return false, fmt.Errorf("%s: %w", unitPath, err)
 	}
-	_, done, err := k0sTrimArgs(argv)
+	if _, done, err := k0sTrimArgs(argv); err != nil {
+		return false, fmt.Errorf("%s: %w", unitPath, err)
+	} else if !done {
+		return true, nil
+	}
+	if configPath == "" {
+		configPath = K0sConfigPath
+	}
+	config, err := os.ReadFile(configPath)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", path, err)
+		return false, nil
 	}
-	return !done, nil
+	_, outcome := k0sConfigMetrics(config)
+	return outcome == k0sConfigOlder, nil
 }
 
 // restart makes systemd read the rewritten unit and start it, then waits for the API
@@ -411,6 +447,13 @@ func (t K0sTrim) manifestsPath() string {
 	return k0sMetricsManifests
 }
 
+func (t K0sTrim) configPath() string {
+	if t.ConfigPath != "" {
+		return t.ConfigPath
+	}
+	return K0sConfigPath
+}
+
 func (t K0sTrim) readFile(path string) ([]byte, error) {
 	if t.ReadFile != nil {
 		return t.ReadFile(path)
@@ -437,6 +480,13 @@ func (t K0sTrim) removeTree(path string) (bool, error) {
 		return t.RemoveTree(path)
 	}
 	return removeK0sTree(path)
+}
+
+func (t K0sTrim) writeFile(path string, data []byte, mode os.FileMode) error {
+	if t.WriteFile != nil {
+		return t.WriteFile(path, data, mode)
+	}
+	return atomicfile.Write(path, data, mode)
 }
 
 // quoteSaid renders the first line a command said, for the one-line sentence that

@@ -51,34 +51,40 @@ func (m *trimMetrics) check(context.Context) (bool, error) {
 	return m.calls <= m.present, m.err
 }
 
-// trimFixture is one k0s box on a temp host: the unit systemd would read, k0s's
-// metrics manifests, and a fake clock, command runner and cluster.
+// trimFixture is one k0s box on a temp host: the unit systemd would read, box's k0s
+// config, k0s's metrics manifests, and a fake clock, command runner and cluster.
 type trimFixture struct {
-	trim      K0sTrim
-	run       *trimRunner
-	ready     *trimReady
-	metrics   *trimMetrics
-	unitPath  string
-	manifests string
+	trim       K0sTrim
+	run        *trimRunner
+	ready      *trimReady
+	metrics    *trimMetrics
+	unitPath   string
+	configPath string
+	manifests  string
 }
 
 func newTrimFixture(t *testing.T, execStart string) *trimFixture {
 	t.Helper()
 	dir := t.TempDir()
 	f := &trimFixture{
-		unitPath:  filepath.Join(dir, "k0scontroller.service"),
-		manifests: filepath.Join(dir, "manifests", "metricserver"),
-		run:       &trimRunner{fail: map[string]error{}},
-		ready:     &trimReady{},
-		metrics:   &trimMetrics{},
+		unitPath:   filepath.Join(dir, "k0scontroller.service"),
+		configPath: filepath.Join(dir, "k0s.yaml"),
+		manifests:  filepath.Join(dir, "manifests", "metricserver"),
+		run:        &trimRunner{fail: map[string]error{}},
+		ready:      &trimReady{},
+		metrics:    &trimMetrics{},
 	}
 	unit := "[Unit]\nDescription=k0s controller\n\n[Service]\nExecStart=" + execStart + "\n"
 	if err := os.WriteFile(f.unitPath, []byte(unit), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(f.configPath, []byte(k0sNodeConfig(testNodeIP)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	clock := time.Unix(0, 0)
 	f.trim = K0sTrim{
 		UnitPath:       f.unitPath,
+		ConfigPath:     f.configPath,
 		Manifests:      f.manifests,
 		Run:            f.run.Run,
 		Ready:          f.ready,
@@ -89,6 +95,15 @@ func newTrimFixture(t *testing.T, execStart string) *trimFixture {
 		Sleep:          func(d time.Duration) { clock = clock.Add(d) },
 	}
 	return f
+}
+
+// writeConfig puts a config at the box's path, for a test that wants an earlier box's
+// bytes or an edit.
+func (f *trimFixture) writeConfig(t *testing.T, text string) {
+	t.Helper()
+	if err := os.WriteFile(f.configPath, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // makeManifests puts k0s's metrics-server manifests where the applier reads them.
@@ -102,10 +117,12 @@ func (f *trimFixture) makeManifests(t *testing.T) {
 const trimUnitArgs = "/usr/local/bin/k0s controller --config=/etc/k0s/k0s.yaml --kubelet-extra-args=--node-ip=192.0.2.10 --single=true"
 
 // The unit k0s install wrote is rewritten from its own command line: every flag it
-// carries is passed on exactly, and the components are added beside them.
+// carries is passed on exactly, and the components are added beside them. An earlier
+// box's config gets the two metrics keys in the same pass, and one restart covers both.
 func TestK0sTrimKeepsEveryFlagTheUnitHas(t *testing.T) {
 	f := newTrimFixture(t, trimUnitArgs)
 	f.makeManifests(t)
+	f.writeConfig(t, k0sNodeConfigBeforeMetrics(testNodeIP))
 	f.metrics.present = 1
 
 	res, err := f.trim.Trim(context.Background())
@@ -125,16 +142,23 @@ func TestK0sTrimKeepsEveryFlagTheUnitHas(t *testing.T) {
 	if f.ready.calls != 1 {
 		t.Errorf("readiness asked %d times, want once after the restart", f.ready.calls)
 	}
+	config, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(config) != k0sNodeConfig(testNodeIP) {
+		t.Errorf("the config was not rewritten:\n%s", config)
+	}
 	if _, err := os.Stat(f.manifests); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("k0s's metrics manifests are still there: %v", err)
 	}
-	if !res.Changed {
-		t.Error("the trim changed nothing, want the unit and the manifests")
+	if !res.Changed || !res.Components || !res.Config || res.ConfigEdit != "" {
+		t.Errorf("the trim says %+v, want the unit, the config and the manifests", res)
 	}
 }
 
-// A unit that already carries every component, on a host with no metrics manifests, is
-// the one state this step leaves completely alone.
+// A unit that already carries every component, a current config and a host with no
+// metrics manifests is the one state this step leaves completely alone.
 func TestK0sTrimDoesNothingWhereTheUnitAlreadyHasThem(t *testing.T) {
 	f := newTrimFixture(t, trimUnitArgs+" --disable-components=metrics-server,autopilot,update-prober")
 	res, err := f.trim.Trim(context.Background())
@@ -147,8 +171,64 @@ func TestK0sTrimDoesNothingWhereTheUnitAlreadyHasThem(t *testing.T) {
 	if f.ready.calls != 0 || f.metrics.calls != 0 {
 		t.Errorf("asked the cluster, want nothing: ready %d, metrics %d", f.ready.calls, f.metrics.calls)
 	}
-	if res.Changed {
-		t.Error("the trim says it changed something on a box already trimmed")
+	if res.Changed || res.Components || res.Config || res.ConfigEdit != "" {
+		t.Errorf("the trim says it changed something on a box already trimmed: %+v", res)
+	}
+}
+
+// The config alone is one restart: the unit is left as it is, and the keys land before
+// k0s reads them again.
+func TestK0sTrimRestartsOnceForTheConfigAlone(t *testing.T) {
+	f := newTrimFixture(t, trimUnitArgs+" --disable-components=metrics-server,autopilot,update-prober")
+	f.writeConfig(t, k0sNodeConfigBeforeMetrics(testNodeIP))
+
+	res, err := f.trim.Trim(context.Background())
+	if err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+	if got, want := strings.Join(f.run.calls, "\n"), "systemctl daemon-reload\nsystemctl restart k0scontroller"; got != want {
+		t.Errorf("commands = %q, want %q", got, want)
+	}
+	config, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(config) != k0sNodeConfig(testNodeIP) {
+		t.Errorf("the config was not rewritten:\n%s", config)
+	}
+	if !res.Changed || res.Components || !res.Config || res.ConfigEdit != "" {
+		t.Errorf("the trim says %+v, want the config rewrite and no note", res)
+	}
+}
+
+// A config that is neither template is the operator's: it is left byte for byte, and the
+// one note names the two keys they can add.
+func TestK0sTrimLeavesAnEditedConfigAndNamesTheKeys(t *testing.T) {
+	edited := strings.Replace(k0sNodeConfig(testNodeIP), "name: k0s", "name: mine", 1)
+	f := newTrimFixture(t, trimUnitArgs+" --disable-components=metrics-server,autopilot,update-prober")
+	f.writeConfig(t, edited)
+
+	res, err := f.trim.Trim(context.Background())
+	if err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+	if len(f.run.calls) != 0 {
+		t.Errorf("ran %v, want nothing", f.run.calls)
+	}
+	config, err := os.ReadFile(f.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(config) != edited {
+		t.Error("the trim rewrote a config box did not write")
+	}
+	for _, key := range []string{"kuberouter.metricsPort", "kubeProxy.metricsBindAddress"} {
+		if !strings.Contains(res.ConfigEdit, key) {
+			t.Errorf("the note does not name %s: %q", key, res.ConfigEdit)
+		}
+	}
+	if res.Changed || res.Components || res.Config {
+		t.Errorf("the trim says it changed something on an edited config: %+v", res)
 	}
 }
 
@@ -171,8 +251,8 @@ func TestK0sTrimFinishesACutShortRun(t *testing.T) {
 	if got, want := strings.Join(f.run.calls, "\n"), "systemctl daemon-reload\nsystemctl restart k0scontroller"; got != want {
 		t.Errorf("commands = %q, want %q", got, want)
 	}
-	if !res.Changed {
-		t.Error("the trim says it changed nothing, want the restart and the removal")
+	if !res.Changed || !res.Components || res.Config || res.ConfigEdit != "" {
+		t.Errorf("the trim says %+v, want the removal only", res)
 	}
 	if _, err := os.Stat(f.manifests); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("k0s's metrics manifests are still there: %v", err)
@@ -318,21 +398,34 @@ func TestK0sTrimQuotesAFailedInstall(t *testing.T) {
 	}
 }
 
-// A check answers from the unit alone, and reads nothing else.
+// A check answers from the unit and the config alone, and reads nothing else.
 func TestK0sTrimNeededReadsTheUnit(t *testing.T) {
 	f := newTrimFixture(t, trimUnitArgs)
-	needed, err := K0sTrimNeeded(f.unitPath)
+	needed, err := K0sTrimNeeded(f.unitPath, f.configPath)
 	if err != nil || !needed {
-		t.Fatalf("K0sTrimNeeded = %v, %v; want needed", needed, err)
+		t.Fatalf("K0sTrimNeeded = %v, %v; want the unit trimmed", needed, err)
 	}
+	// The unit is current; an earlier box's config alone still needs the update.
+	f.writeConfig(t, k0sNodeConfigBeforeMetrics(testNodeIP))
 	if err := os.WriteFile(f.unitPath, []byte("ExecStart="+trimUnitArgs+" --disable-components=metrics-server,autopilot,update-prober\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	needed, err = K0sTrimNeeded(f.unitPath)
+	needed, err = K0sTrimNeeded(f.unitPath, f.configPath)
+	if err != nil || !needed {
+		t.Fatalf("K0sTrimNeeded = %v, %v; want the config keys", needed, err)
+	}
+	// Both current: nothing to plan.
+	f.writeConfig(t, k0sNodeConfig(testNodeIP))
+	needed, err = K0sTrimNeeded(f.unitPath, f.configPath)
 	if err != nil || needed {
 		t.Fatalf("K0sTrimNeeded = %v, %v; want nothing to do", needed, err)
 	}
-	if _, err := K0sTrimNeeded(filepath.Join(t.TempDir(), "absent.service")); err == nil {
+	// An operator's config is a warning, not a planned change.
+	f.writeConfig(t, "apiVersion: k0s.k0sproject.io/v1beta1\nkind: ClusterConfig\n")
+	if needed, err = K0sTrimNeeded(f.unitPath, f.configPath); err != nil || needed {
+		t.Fatalf("K0sTrimNeeded = %v, %v; want nothing planned for an edited config", needed, err)
+	}
+	if _, err := K0sTrimNeeded(filepath.Join(t.TempDir(), "absent.service"), f.configPath); err == nil {
 		t.Fatal("K0sTrimNeeded accepted a unit that is not there")
 	}
 }
