@@ -639,8 +639,9 @@ destroy a k0s installation box did not make. With the cluster up, bootstrap goes
 platform layer and `configure` exactly as it does on a host that already had one.
 
 **k0s runs without the components box never uses (decided).** metrics-server, autopilot
-and update-prober are off; `box update` turns them off on a box installed before the flag
-existed.
+and update-prober are off, and the kube-router and kube-proxy metrics are not on the node's
+address: box scrapes none of them. `box update` closes both on a box installed before this,
+rewriting a config an earlier box wrote and leaving one it did not.
 
 **The node's address is box's choice (decided).** kube-router's automatic MTU is the
 MTU of the interface that holds the node's primary address, not the smallest on the
@@ -656,9 +657,9 @@ uplink, not a tunnel) and whatever a cloud gives.
 - **A default route through a tunnel stops the install,** naming the interface and the
   MTU every pod would inherit. There is no override.
 - **A `/etc/k0s/k0s.yaml` box didn't write is never overwritten.** It is box's own
-  file, and it carries the two things box cannot leave to k0s: the API address, and the
-  cluster's pod and service networks (the host's firewall rule reads those back out of
-  it rather than holding a second copy).
+  file, and it carries what box cannot leave to k0s: the API address, the cluster's pod
+  and service networks (the host's firewall rule reads those back out of it rather than
+  holding a second copy), and the two metrics listeners closed.
 - **Once the API answers, the Node's address is checked against the pin;** a mismatch
   fails like any other step after the binary is in place, naming both addresses.
 - **On a cluster box didn't install,** a node address on a tunnel this host holds is one
