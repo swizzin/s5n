@@ -2,8 +2,8 @@ apiVersion: v2
 name: s5n
 description: swizzin on Kubernetes — a wired, hardlink-safe seedbox stack in one release
 type: application
-version: 0.7.2
-appVersion: "0.7.2"
+version: 0.7.3
+appVersion: "0.7.3"
 # Distribution-agnostic: vanilla, k0s, k3s, managed. A floor, never a ceiling: 1.30 is
 # where ValidatingAdmissionPolicy is GA, and the platform layer binds one to every user
 # namespace to enforce the grant.
@@ -25,6 +25,7 @@ keywords: [seedbox, swizzin, sonarr, radarr, prowlarr, qbittorrent]
 # box and chart and updates them to this one.
 # 0.7.2 keeps both: catalog.yaml is unchanged since 0.7.0, and qBittorrent's preset is an
 # optional values key that a 0.7.0 box leaves empty, which seeds nothing.
+# 0.7.3 keeps both: it changes only the s5n image (wiring's qui check).
 annotations:
   box.s5n/min-box: "0.7.0"
   box.s5n/upgrade-from: "0.6.0"

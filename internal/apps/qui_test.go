@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // quiFake is qui's instance API: a Secure cookie, a 201 before the connection test,
@@ -22,6 +23,7 @@ type quiFake struct {
 	updated  []Item // bodies the update endpoint received
 	tested   int
 	testFail bool
+	backoff  int // tests answered "in backoff period" before any other answer
 	login    int
 	password string // what the app holds; a PUT without one keeps it
 	disabled bool   // QUI__AUTH_DISABLED: the API is open, the login refuses
@@ -130,6 +132,11 @@ func (f *quiFake) createHandler(w http.ResponseWriter, r *http.Request) {
 
 func (f *quiFake) testHandler(w http.ResponseWriter) {
 	f.tested++
+	if f.backoff > 0 {
+		f.backoff--
+		writeJSON(w, map[string]any{"connected": false, "error": "instance 1 is in backoff period, will retry in 35s"})
+		return
+	}
 	if f.testFail {
 		writeJSON(w, map[string]any{"connected": false, "error": "login failed: bad credentials"})
 		return
@@ -501,6 +508,45 @@ func TestQuiTestInstanceReportsNotConnected(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not connected") || !strings.Contains(err.Error(), "bad credentials") {
 		t.Fatalf("error = %v, want qui's own reason", err)
+	}
+}
+
+func TestQuiTestInstanceWaitsOutBackoff(t *testing.T) {
+	f, q := newQuiFake(t)
+	loginQui(t, q)
+	defer func(w, p time.Duration) { quiBackoffWait, quiBackoffPoll = w, p }(quiBackoffWait, quiBackoffPoll)
+	quiBackoffWait, quiBackoffPoll = time.Minute, time.Millisecond
+	f.backoff = 3
+
+	if err := q.TestInstance(context.Background(), 1); err != nil {
+		t.Fatalf("an instance out of backoff failed its test: %v", err)
+	}
+	if f.tested != 4 {
+		t.Fatalf("tested %d times, want 4", f.tested)
+	}
+}
+
+func TestQuiTestInstanceBackoffHasALimit(t *testing.T) {
+	f, q := newQuiFake(t)
+	loginQui(t, q)
+	defer func(w, p time.Duration) { quiBackoffWait, quiBackoffPoll = w, p }(quiBackoffWait, quiBackoffPoll)
+	quiBackoffWait, quiBackoffPoll = 20*time.Millisecond, time.Millisecond
+	f.backoff = 1 << 30
+
+	err := q.TestInstance(context.Background(), 1)
+	if err == nil || !strings.Contains(err.Error(), "backoff period") {
+		t.Fatalf("error = %v, want qui's backoff reason after the wait", err)
+	}
+}
+
+func TestQuiTestInstanceBadCredentialsDoesNotWait(t *testing.T) {
+	f, q := newQuiFake(t)
+	loginQui(t, q)
+	f.testFail = true
+
+	_ = q.TestInstance(context.Background(), 1)
+	if f.tested != 1 {
+		t.Fatalf("tested %d times, want 1: only a backoff is waited out", f.tested)
 	}
 }
 
