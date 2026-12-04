@@ -230,7 +230,7 @@ user holds a kubeconfig for their namespace and can skip box (`kubectl set image
 `helm upgrade` with their own values, a Service on any nodePort). So root installs a
 ValidatingAdmissionPolicy at `bootstrap` and binds it to each user namespace at
 `adduser` (planned), with that user's grant as its parameters: only blessed image
-repositories, only the granted nodePort and Service type, only the user and group its
+repositories, only the granted nodePorts and Service type, only the user and group its
 pods run as, and no SecurityPolicies or Gateways of the user's own (see Logins). Pod
 Security `restricted` still does the rest. This raises the chart's `kubeVersion` floor to
 1.30, where the API is GA.
