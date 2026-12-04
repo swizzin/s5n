@@ -520,11 +520,11 @@ for res in validatingadmissionpolicies validatingadmissionpolicybindings; do
   can=$($K auth can-i update "${res}.admissionregistration.k8s.io" --as="$SA" 2>/dev/null | tail -1 || true)
   echo "update ${res}: ${can}"; [ "$can" = no ] || fail=1
 done
-# Exactly one seedbox is bound: the policy is tenancy, not a cluster-wide allowlist.
-bindings=$($K get validatingadmissionpolicybindings -o jsonpath='{range .items[*]}{.spec.paramRef.name}{"\n"}{end}')
+# Every params-reading binding reads this one seedbox's grant: the policy is
+# tenancy, not a cluster-wide allowlist.
+bindings=$($K get validatingadmissionpolicybindings -o jsonpath='{range .items[*]}{.spec.paramRef.name}{"\n"}{end}' | awk 'NF' | sort -u)
 echo "bindings:"; echo "$bindings"
-[ "$(echo "$bindings" | grep -c .)" = 2 ] || fail=1
-echo "$bindings" | grep -qx "s5n-grant-${NS}" || fail=1
+[ "$bindings" = "s5n-grant-${NS}" ] || fail=1
 
 log "admission: an unbound namespace still admits an unblessed image"
 $K -n default apply -f "$WORK/unblessed.yaml" >/dev/null || fail=1
