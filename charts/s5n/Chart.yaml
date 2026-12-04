@@ -16,7 +16,9 @@ keywords: [seedbox, swizzin, sonarr, radarr, prowlarr, qbittorrent]
 # only when an interface box and the chart share changes and an older box would get it
 # wrong; a new app, a digest bump or an optional values key leaves it alone. upgrade-from
 # is the oldest release this one upgrades from, and `box update` steps through the ones
-# between.
+# between. It rises when that lets code an older release's state needs be deleted; an
+# upgrade scenario that can no longer start from it is a reason to weigh a raise, not one
+# by itself. Boxes below it reinstall, so a raise leads the release notes.
 #
 # 0.7.0 raises min-box: every box reads catalog.yaml strictly, and this one has fields and
 # rules a 0.6 box refuses (an app's `requires`; Seerr served at a host of its own while it
