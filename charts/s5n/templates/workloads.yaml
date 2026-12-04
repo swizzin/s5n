@@ -165,7 +165,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "s5n.labels" $root | nindent 8 }}
+        {{- include "s5n.podLabels" $root | nindent 8 }}
         app.kubernetes.io/name: {{ $inst.name }}
         s5n.io/app: {{ $inst.app }}
     spec:

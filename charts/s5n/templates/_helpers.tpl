@@ -7,10 +7,17 @@ derived once, so no app template can drift from it.
 {{- .Release.Name | trunc 40 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "s5n.labels" -}}
+{{- /* s5n.podLabels: what a pod template carries. It names no chart version, because a
+       version in a pod template restarts every app on every chart bump, changed or not;
+       object metadata keeps helm.sh/chart through s5n.labels below. */}}
+{{- define "s5n.podLabels" -}}
 app.kubernetes.io/part-of: s5n
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "s5n.labels" -}}
+{{ include "s5n.podLabels" . }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 

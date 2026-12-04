@@ -60,6 +60,38 @@ if helm template t charts/s5n -n seedbox --set auth.edge=true --set gateway.host
 fi
 echo "== default render: no PLEX_NO_AUTH_NETWORKS"
 
+# A chart bump restarts only the apps it changed: a pod template carries no label naming the
+# chart version, because Kubernetes rolls a pod when its template changes and a new version
+# in every template would restart every app on an update that changed nothing they run.
+# Secrets are re-minted by a render with no cluster (`lookup` answers nothing) and are no
+# part of a pod template.
+pods_of() { # pods_of <render>: every pod template, Secret documents left out
+  awk '/^---$/ { kind = ""; want = 0 }
+       /^kind: / { kind = $2 }
+       /^  template:$/ && kind != "Secret" { want = 1; print; next }
+       want { if ($0 ~ /^ ? ?[^ ]/) { want = 0; next } print }' "$1"
+}
+tmp=$(mktemp -d)
+cp -a charts/s5n "$tmp/chart"
+sed -i 's/^version: .*/version: 999.999.999/' "$tmp/chart/Chart.yaml"
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set gateway.host=box.example.com >"$tmp/now.yaml"
+helm template t "$tmp/chart" -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set gateway.host=box.example.com >"$tmp/bumped.yaml"
+pods_of "$tmp/now.yaml" >"$tmp/now.pods"
+pods_of "$tmp/bumped.yaml" >"$tmp/bumped.pods"
+if [ "$(grep -c '^  template:$' "$tmp/now.pods")" -lt 10 ]; then
+  echo "the version-bump render carries no pod templates: nothing was compared"
+  rm -rf "$tmp"; exit 1
+fi
+if ! diff "$tmp/now.pods" "$tmp/bumped.pods" >"$tmp/pods.diff"; then
+  changed=$(grep -c '^[<>]' "$tmp/pods.diff" || true)
+  echo "a chart version bump changes ${changed} lines of a pod template: every app would restart, not only the ones it changed"
+  rm -rf "$tmp"; exit 1
+fi
+rm -rf "$tmp"
+echo "== a chart version bump: every pod template is byte-identical, so no app restarts"
+
 # The default qBittorrent is the project's own build, and the image it named is still a
 # variant a box can choose by name: a box already running it keeps that builder, and the
 # admission policy admits both repositories (generated from variants.yaml).
