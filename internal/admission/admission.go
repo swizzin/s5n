@@ -1,11 +1,13 @@
 // Package admission is the platform layer's admission contract: Render turns one
-// user's grant into the params ConfigMap and the two bindings that attach the
-// platform policies to that namespace, and UnblessedImages applies the image rule
-// to pods that already exist, which a binding never re-checks.
+// user's grant into the params ConfigMap and the bindings that attach the platform
+// policies to that namespace, and UnblessedImages applies the image rule to pods that
+// already exist, which a binding never re-checks.
 //
 // The image rule lives here in Go as well as in policy.yaml, so the pods a new
 // binding strands can be named before it is created. TestBlessedMatchesThePolicyRule
-// and TestPolicyCELStillMatchesTheGoRule hold the two rules together.
+// and TestPolicyCELStillMatchesTheGoRule hold the two rules together. The uid and gid
+// rule has no Go copy: nothing names a pod by its ids before a binding lands, and the
+// chart's own pods already run as the grant's.
 package admission
 
 import (
