@@ -290,7 +290,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 	// app's database holds a credential.
 	var qbit *apps.Qbit
 	if c.Qbittorrent != nil {
-		qbit = apps.NewQbit(c.Qbittorrent.URL, "", "")
+		qbit = apps.NewQbit(c.Qbittorrent.URL)
 		r.logf("waiting for qBittorrent at %s", c.Qbittorrent.URL)
 		if err := qbit.WaitReady(ctx, timeout); err != nil {
 			return r.ensure(res, "qbittorrent/ready", apps.Unchanged, err)

@@ -24,68 +24,35 @@ const dataRoot = "/data"
 // outside the claim: qBittorrent's own default, <save path>/temp.
 const defaultTempPath = SaveRoot + "/temp"
 
-// Qbit is the qBittorrent WebUI API. Every call after Login rides the session
-// cookie, so the client owns a jar.
+// Qbit is the qBittorrent WebUI API. The jar keeps whatever cookie the WebUI
+// sets; with the login skipped, no call depends on one.
 type Qbit struct {
-	client   *Client
-	username string
-	password string
+	client *Client
 }
 
 // NewQbit builds a client. qBittorrent has no API key and no URL base; the chart
-// rewrites the /qbittorrent prefix off at the Gateway. Empty credentials are for
-// s5n's own qBittorrent, whose login is bypassed (see Login).
-func NewQbit(baseURL, username, password string) *Qbit {
+// rewrites the /qbittorrent prefix off at the Gateway. It carries no credential:
+// the WebUI skips its login for the release's addresses (docs/box.md, "Logins").
+func NewQbit(baseURL string) *Qbit {
 	jar, _ := cookiejar.New(nil)
 	c := NewClient(baseURL, &http.Client{Timeout: 60 * time.Second, Jar: jar})
 	// CSRF protection compares Referer with the Host header.
 	c.Header.Set("Referer", c.BaseURL)
-	return &Qbit{client: c, username: username, password: password}
+	return &Qbit{client: c}
 }
 
-// Login authenticates and keeps the session cookie. A wrong password is a credential
-// error, not retried: qBittorrent bans an address after a handful of failures.
-//
-// A client built without a password signs in to nothing: the WebUI skips its login for
+// WaitReady waits for the WebUI. It never signs in: qBittorrent skips its login for
 // the private ranges and loopback, which internal/qbtconf seals (docs/box.md,
-// "Logins"). Posting the empty form would only add to the failure count.
-func (q *Qbit) Login(ctx context.Context) error {
-	if q.password == "" {
-		return nil
-	}
-	form := url.Values{"username": {q.username}, "password": {q.password}}
-	text, err := q.client.PostForm(ctx, "/api/v2/auth/login", form, nil)
-	if err != nil {
-		return err
-	}
-	switch strings.TrimSpace(text) {
-	case "Ok.":
-		return nil
-	case "Fails.":
-		return fmt.Errorf("qBittorrent rejected the WebUI credentials for %q", q.username)
-	case "":
-		// Newer builds answer 204 with no body on success.
-		return nil
-	default:
-		return fmt.Errorf("unexpected qBittorrent login response %q", strings.TrimSpace(text))
-	}
-}
-
-// WaitReady waits for the WebUI, then logs in once if there is a password.
-//
-// The probe accepts any status: without a session every endpoint answers 403, so a
-// 403 is progress rather than the failure.
+// "Logins"), and posting a form would only add to the failure count that gets an
+// address banned. The probe accepts any status: without a session every endpoint
+// answers 403, so a 403 is progress rather than the failure.
 func (q *Qbit) WaitReady(ctx context.Context, timeout time.Duration) error {
-	err := Retry(ctx, timeout, func(ctx context.Context) error {
+	return Retry(ctx, timeout, func(ctx context.Context) error {
 		if err := q.client.AnyStatus(ctx, "/api/v2/app/version"); err != nil {
 			return fmt.Errorf("WebUI not answering: %w", err)
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	return q.Login(ctx)
 }
 
 // Version returns the app version string.

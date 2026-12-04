@@ -2,7 +2,6 @@ package apps
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,44 +9,22 @@ import (
 	"testing"
 )
 
-// fakeQbit answers like qBittorrent 5: 204 login, a session cookie, 409 on a
-// duplicate category.
+// fakeQbit answers like qBittorrent 5 with its login skipped for the pod network:
+// no session needed, 409 on a duplicate category.
 type fakeQbit struct {
-	mu       sync.Mutex
-	creds    [2]string
-	cats     map[string]string
-	writes   int
-	sessions map[string]bool
+	mu     sync.Mutex
+	cats   map[string]string
+	writes int
 }
 
 func (f *fakeQbit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch r.URL.Path {
-	case "/api/v2/auth/login":
-		_ = r.ParseForm()
-		if r.Header.Get("Referer") == "" {
-			http.Error(w, "no referer", http.StatusForbidden)
-			return
-		}
-		if r.PostForm.Get("username") != f.creds[0] || r.PostForm.Get("password") != f.creds[1] {
-			_, _ = w.Write([]byte("Fails."))
-			return
-		}
-		id := fmt.Sprintf("sid-%d", len(f.sessions)+1)
-		f.sessions[id] = true
-		http.SetCookie(w, &http.Cookie{Name: "SID", Value: id, Path: "/"})
-		w.WriteHeader(http.StatusNoContent)
-
 	case "/api/v2/app/version":
 		_, _ = w.Write([]byte("v5.3.0"))
 
 	default:
-		c, err := r.Cookie("SID")
-		if err != nil || !f.sessions[c.Value] {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
 		switch r.URL.Path {
 		case "/api/v2/torrents/categories":
 			out := map[string]any{}
@@ -75,12 +52,12 @@ func (f *fakeQbit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestQbitLoginAndCategories(t *testing.T) {
-	f := &fakeQbit{creds: [2]string{"admin", "hunter2"}, cats: map[string]string{}, sessions: map[string]bool{}}
+	f := &fakeQbit{cats: map[string]string{}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
 	ctx := context.Background()
-	q := NewQbit(srv.URL, "admin", "hunter2")
+	q := NewQbit(srv.URL)
 	if err := q.WaitReady(ctx, 0); err != nil {
 		t.Fatalf("WaitReady: %v", err)
 	}
@@ -99,17 +76,6 @@ func TestQbitLoginAndCategories(t *testing.T) {
 	}
 	if f.cats["tv"] != "/mnt/elsewhere" {
 		t.Fatalf("save path not repaired: %q", f.cats["tv"])
-	}
-}
-
-func TestQbitRejectsWrongPassword(t *testing.T) {
-	f := &fakeQbit{creds: [2]string{"admin", "right"}, cats: map[string]string{}, sessions: map[string]bool{}}
-	srv := httptest.NewServer(f)
-	defer srv.Close()
-
-	err := NewQbit(srv.URL, "admin", "wrong").Login(context.Background())
-	if err == nil {
-		t.Fatal("wrong password accepted")
 	}
 }
 
@@ -324,12 +290,12 @@ func TestProwlarrEnsureApplicationRecreatesWhenDeleted(t *testing.T) {
 // A subcategory name is sent form-encoded, matched on a later run, and repaired as
 // an edit, never a second create.
 func TestQbitSubcategory(t *testing.T) {
-	f := &fakeQbit{creds: [2]string{"admin", "hunter2"}, cats: map[string]string{}, sessions: map[string]bool{}}
+	f := &fakeQbit{cats: map[string]string{}}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 
 	ctx := context.Background()
-	q := NewQbit(srv.URL, "admin", "hunter2")
+	q := NewQbit(srv.URL)
 	if err := q.WaitReady(ctx, 0); err != nil {
 		t.Fatalf("WaitReady: %v", err)
 	}
