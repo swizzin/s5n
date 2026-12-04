@@ -66,8 +66,8 @@ func readLogs(t *testing.T, stream io.ReadCloser) string {
 	return string(raw)
 }
 
-// TestLogsAsksForTheInstanceContainerAndOptions: the app's own container, the pod's
-// newest, and the lines, follow and previous the caller asked for.
+// TestLogsAsksForTheInstanceContainerAndOptions: the app's own container and the
+// lines and follow the caller asked for.
 func TestLogsAsksForTheInstanceContainerAndOptions(t *testing.T) {
 	pod := instancePod("sonarr", "sonarr", true, time.Now(), 6, time.Now().Add(-time.Minute), "")
 
