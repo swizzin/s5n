@@ -157,8 +157,24 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 	return nil
 }
 
-// k0sInstallSubcommand is the k0s subcommand that writes the systemd unit.
-const k0sInstallSubcommand = "install"
+// The two k0s subcommands an install and a unit's ExecStart name.
+const (
+	k0sInstallSubcommand    = "install"
+	k0sControllerSubcommand = "controller"
+)
+
+// K0sDisabledComponents is every k0s component box installs none of and never uses.
+// The flag takes a comma-separated list (k0s v1.37.2+k0s.1, cmd/controller.go).
+var K0sDisabledComponents = []string{
+	"metrics-server", // box, the chart and the wiring read no metrics API
+	"autopilot",      // k0s's own upgrade controller: box owns the k0s version
+	"update-prober",  // k0s's check for new releases: box owns the version
+}
+
+// disableComponentsArg is the one install flag that turns them off.
+func disableComponentsArg() string {
+	return "--disable-components=" + strings.Join(K0sDisabledComponents, ",")
+}
 
 // installArgs is the one k0s command the installer runs. `k0s install controller`
 // writes its flags into the systemd unit, so the pin survives reboots, and
@@ -166,9 +182,10 @@ const k0sInstallSubcommand = "install"
 // pkg/config/cli.go GetWorkerFlags, cmd/install/controller.go).
 func installArgs(plan InstallPlan, config string) []string {
 	return []string{
-		k0sInstallSubcommand, "controller", "--single",
+		k0sInstallSubcommand, k0sControllerSubcommand, "--single",
 		"--config", config,
 		"--kubelet-extra-args=--node-ip=" + plan.NodeIP,
+		disableComponentsArg(),
 	}
 }
 

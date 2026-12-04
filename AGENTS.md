@@ -274,6 +274,9 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   running objects: an e2e polls for a dry-run denial. A rule for `pods` does not match
   `pods/ephemeralcontainers`. CEL is type-checked against every kind a policy matches, so one
   policy per resource shape.
+- A bound namespace admits a pod only at the grant's `puid:pgid`, so every pod box or an e2e
+  creates there sets both: `netproof.Options.IDs` for box's probes, `hack/render-grant`'s last
+  two arguments for the e2e's binding, matching what box installs with.
 - `values.schema.json` is checked with Go RE2 (no lookahead): write "not this tag" as `not`
   + `enum`. `--set list[1]=…` replaces the whole list; use a values file under
   `charts/s5n/ci/`. kubeconform reports "0 resources" as success, so `validate-chart.sh`
@@ -321,6 +324,9 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   `eg` only when it installs Envoy Gateway, and never upgrades a platform release without
   `managed-by=box`. The Gateway's proxy runs where its implementation puts it, so
   `networkPolicy.gatewayFrom` is derived on every apply, never assumed.
+- `box update` never re-applies a platform release's values, and `box bootstrap` leaves a
+  release at its pinned version alone: a changed platform value reaches no existing box until
+  that pin moves.
 - The Gateway's own status is the LoadBalancer probe (15s for an address, then up to 60s to
   settle), then an HTTP GET to the address from the host; a cluster box just installed gets
   MetalLB without asking. MetalLB cannot share one address between two `Local` Services with

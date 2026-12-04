@@ -489,3 +489,42 @@ func SameValueForTest(a, b any) bool {
 	bb, _ := json.Marshal(b)
 	return string(ab) == string(bb)
 }
+
+// A rehearsal cannot claim Plex, so the Bazarr row names the real run and never the
+// claim URL, and nothing is written with a token the server refuses.
+func TestWiringBazarrPlexRehearsalNamesTheRealRun(t *testing.T) {
+	h := newHarness(t)
+	plex := &fakePlexForBazarr{claimed: false, accept: "a-token-no-unclaimed-server-knows"}
+	plexSrv := httptest.NewServer(plex.handler())
+	bazarrSrv := httptest.NewServer(h.stack.bazarrHandler("bazarr", "/bazarr", "bazarr-key"))
+	t.Cleanup(func() { plexSrv.Close(); bazarrSrv.Close() })
+	tokenFile := filepath.Join(h.dir, "plex-token")
+	if err := os.WriteFile(tokenFile, []byte("plex-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bazarrKey := filepath.Join(h.dir, "bazarr.key")
+	if err := os.WriteFile(bazarrKey, []byte("bazarr-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sonarrHost, sonarrPort := mustHostPort(t, h.config.Instances[0].URL)
+	h.config.Rehearsal = true
+	h.config.Plex = &PlexConfig{URL: plexSrv.URL}
+	h.config.Bazarrs = []BazarrConfig{{
+		Name: "bazarr", URL: bazarrSrv.URL, URLBase: "/bazarr", APIKeyFile: bazarrKey, PlexTokenFile: tokenFile,
+		Sonarr: &BazarrSide{Host: sonarrHost, Port: sonarrPort, URLBase: "/sonarr", APIKeyFile: h.config.Instances[0].APIKeyFile, Instance: "sonarr"},
+	}}
+	h.runner.Config = h.config
+
+	res, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("an unclaimed server's refusal failed the run: %v\n%s", err, Summary(res))
+	}
+	row := stepByName(t, res, "bazarr/plex")
+	if row.Result != stepPending {
+		t.Fatalf("bazarr/plex = %+v, want pending", row)
+	}
+	assertRehearsalDetail(t, "bazarr/plex", row.Detail)
+	if got := h.stack.bazarrValue("bazarr", "plex", "ip"); got != "127.0.0.1" {
+		t.Fatalf("Bazarr was written with plex.ip = %v", got)
+	}
+}

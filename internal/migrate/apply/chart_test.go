@@ -307,3 +307,19 @@ func TestWiringImageIsTheOneTheReleaseRuns(t *testing.T) {
 		t.Error("a release with no appVersion and no tag resolved to an unpullable image")
 	}
 }
+
+// A release stamps its image's tag into the chart it publishes, so a release that reused
+// the previous image names that tag, not its own version: the Job must run the image the
+// chart names.
+func TestWiringImagePrefersAStampedTag(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	variants := []byte("s5n:\n  default:\n    repository: ghcr.io/swizzin/s5n\n    tag: \"0.4.2\"\n    digest: \"" + digest + "\"\n")
+	img, err := WiringImage(variants, "0.5.0", map[string]any{})
+	if err != nil {
+		t.Fatalf("WiringImage: %v", err)
+	}
+	want := "ghcr.io/swizzin/s5n:0.4.2@" + digest
+	if img != want {
+		t.Errorf("wiring image = %q, want the stamped tag %q", img, want)
+	}
+}

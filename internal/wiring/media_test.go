@@ -779,3 +779,96 @@ func TestWiringFailsClosedWhenOwnedStateCannotBeRead(t *testing.T) {
 		t.Fatal("a failed read published an owned.json")
 	}
 }
+
+// assertRehearsalDetail fails a row on a rehearsal box that still sends a person to
+// plex.tv, or that forgets where the claim waits.
+func assertRehearsalDetail(t *testing.T, name, detail string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(detail), "plex.tv") {
+		t.Fatalf("%s detail = %q, want no plex.tv address on a rehearsal box", name, detail)
+	}
+	if strings.Contains(detail, "claim it") {
+		t.Fatalf("%s detail = %q, want no claim instruction on a rehearsal box", name, detail)
+	}
+	if strings.Contains(detail, "apply again") {
+		t.Fatalf("%s detail = %q, want no second apply on a rehearsal box", name, detail)
+	}
+	if !strings.Contains(detail, "real run") {
+		t.Fatalf("%s detail = %q, want it to say the claim waits for the real run", name, detail)
+	}
+}
+
+// A rehearsal has no internet, so Plex cannot be claimed there: the pending row says
+// the claim waits for the real run, with or without Seerr.
+func TestWiringRehearsalClaimRowNeverOffersPlexTV(t *testing.T) {
+	for _, seerr := range []bool{true, false} {
+		name := "with seerr"
+		if !seerr {
+			name = "without seerr"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, _ := newMediaHarness(t, false)
+			r.Config.Rehearsal = true
+			if !seerr {
+				r.Config.Seerrs = nil
+			}
+			res, err := r.Run(context.Background())
+			if err != nil {
+				t.Fatalf("run: %v\n%s", err, Summary(res))
+			}
+			s := step(res, "plex/claim")
+			if s == nil || s.Result != stepPending {
+				t.Fatalf("plex/claim = %+v, want pending", s)
+			}
+			assertRehearsalDetail(t, "plex/claim", s.Detail)
+		})
+	}
+}
+
+// An unclaimed server refuses every token, and a rehearsal cannot claim it: both
+// token rows name the real run and keep the prefix the e2e asserts.
+func TestWiringRehearsalTokenRowsNameTheRealRun(t *testing.T) {
+	r, f := newMediaHarness(t, false)
+	r.Config.Rehearsal = true
+	f.acceptToken = "a-token-no-unclaimed-server-knows"
+
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("an unclaimed server's refusal failed the run: %v\n%s", err, Summary(res))
+	}
+	const prefix = "Plex is not claimed yet, so it refuses every server token: "
+	for _, name := range []string{"tautulli/plex", "maintainerr/plex"} {
+		s := step(res, name)
+		if s == nil || s.Result != stepPending {
+			t.Fatalf("%s = %+v, want pending", name, s)
+		}
+		if !strings.HasPrefix(s.Detail, prefix) {
+			t.Fatalf("%s detail = %q, want it to keep the claim-state prefix %q", name, s.Detail, prefix)
+		}
+		assertRehearsalDetail(t, name, s.Detail)
+	}
+	if f.writes != 0 || f.maintainerrSaves != 0 || f.maintainerrPatches != 0 {
+		t.Fatal("a rehearsal wrote an app's Plex connection")
+	}
+}
+
+// No token on an unclaimed server inside a rehearsal: the row waits for the real run
+// instead of sending a person to a claim URL the box cannot reach.
+func TestWiringRehearsalPendingRowsWithoutATokenNameTheRealRun(t *testing.T) {
+	r, _ := newMediaHarness(t, false)
+	r.Config.Rehearsal = true
+	r.Config.Tautulli.PlexTokenFile = t.TempDir() + "/plex-token"    // absent
+	r.Config.Maintainerr.PlexTokenFile = t.TempDir() + "/plex-token" // absent
+
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	for _, name := range []string{"tautulli/plex", "maintainerr/plex"} {
+		s := step(res, name)
+		if s == nil || s.Result != stepPending {
+			t.Fatalf("%s = %+v, want pending", name, s)
+		}
+		assertRehearsalDetail(t, name, s.Detail)
+	}
+}

@@ -60,6 +60,17 @@ func OpenAt(dir string) (*Tree, error) {
 	return tree, nil
 }
 
+// OpenSelf opens the anchor itself as a Tree, which closes the anchor with it: for a
+// run whose work is the directory it was anchored on, and never one below it.
+func OpenSelf(a *Anchor) (*Tree, error) {
+	tree, err := Open(a, ".")
+	if err != nil {
+		return nil, err
+	}
+	tree.own = a
+	return tree, nil
+}
+
 // Make creates name inside anchor, which must not exist, with mode. The directory
 // above it has to exist: what is made here is the tree, never a chain of parents a
 // swap could have redirected.

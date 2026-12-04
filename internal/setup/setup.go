@@ -101,6 +101,8 @@ type Options struct {
 	PUID, PGID int
 	PUIDSet    bool
 	PGIDSet    bool
+	// QbittorrentPreset is --qbittorrent-preset: a preset, "none", or empty for the question.
+	QbittorrentPreset string
 	// SetTransient is the unattended form of a question that lives in no file.
 	SetTransient map[string]string
 
@@ -354,12 +356,12 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// What is at those paths and whether a missing one may be created; the report is
 	// read-only.
 	paths := []pathTarget{
-		{kind: "data", flag: "--data-path", path: dataPath},
+		{kind: dataKind, flag: "--data-path", path: dataPath},
 		{kind: "config", flag: "--config-path", path: configPath},
 	}
 	if !opts.PathsInNode {
 		d.step(2, "where should your data and settings live?")
-		if err := d.reportPaths(paths, puid, pgid, opts.Unattended); err != nil {
+		if err := d.reportPaths(paths, puid, pgid, opts.Unattended, fixed, opts.Adopting); err != nil {
 			return res, d.stop(err)
 		}
 	}
@@ -381,6 +383,13 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			d.steps = 5
 			break
 		}
+	}
+	preset, err := d.planPreset(opts, sb, apps, res.ReRun)
+	if err != nil {
+		return res, err
+	}
+	if preset.ask {
+		d.steps = 5
 	}
 	// Root's notice address is the last step, asked only when bootstrap left it
 	// empty.
@@ -463,6 +472,15 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			}
 			stored = append(stored, answer{key: q.Key, value: value})
 		}
+	}
+
+	if preset.ask {
+		d.step(5, "how should "+presetApp+" be set up?")
+	}
+	if presetAnswer, err := d.askPreset(preset); err != nil {
+		return res, d.stop(err)
+	} else if presetAnswer != nil {
+		stored = append(stored, *presetAnswer)
 	}
 
 	// Where box tells someone not watching what it did, written with the answers
@@ -1256,6 +1274,9 @@ func (d *Decision) transientAsker(questions []catalog.Question, opts Options) fu
 type answer struct {
 	key   string
 	value any
+	// record writes the value even when it is the default or empty: the key itself is
+	// the record that the choice was made.
+	record bool
 }
 
 // writeFiles splices each changed answer: only a difference is written, so hand edits
@@ -1277,6 +1298,13 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 		grantChanged = append(grantChanged, a.key)
 	}
 	for _, a := range storedAnswers {
+		if a.record {
+			if err := sb.SetValue(a.key, a.value); err != nil {
+				return grantChanged, valuesChanged, err
+			}
+			valuesChanged = append(valuesChanged, a.key)
+			continue
+		}
 		current, ok := lookupPath(base, a.key)
 		if same(current, a.value) {
 			continue
@@ -1330,8 +1358,9 @@ type pathTarget struct {
 }
 
 // reportPaths shows both paths and asks about each missing one in data-then-config
-// order; the answer is acted on after the last question.
-func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool) error {
+// order; the answer is acted on after the last question. A data path the apps cannot
+// write stops the run, unless the box is installed or a migration is about to take it.
+func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fixed, adopting bool) error {
 	var check PathCheck
 	for i := range paths {
 		rep, err := d.inspect(paths[i].kind, paths[i].path, uid, gid)
@@ -1353,10 +1382,15 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended bool
 	}
 	for i := range paths {
 		if paths[i].report.Exists {
+			if paths[i].kind == dataKind && !fixed && !adopting {
+				if err := d.writeRefusal(paths[i].path, uid, gid); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if unattended {
-			return fmt.Errorf("%s %s does not exist: create it (or mount its disk), then run configure again", paths[i].flag, paths[i].path)
+			return missingPathRefusal(paths[i].flag, paths[i].path)
 		}
 		ok, err := d.Prompt.Confirm(Confirm{
 			Prompt: "create " + paths[i].path + " on that filesystem?",

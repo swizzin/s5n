@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,11 +38,9 @@ import (
 type statusFacts struct {
 	// BoxVersion is the box this screen is printed by, from main.version.
 	BoxVersion string
-	// Name is the release and Domain the box's own name; Namespace is where the
-	// release runs, for the command a not-ready app names.
-	Name      string
-	Domain    string
-	Namespace string
+	// Name is the release and Domain the box's own name.
+	Name   string
+	Domain string
 	// Installed is the chart version; Unreachable means no cluster read at all.
 	Installed   string
 	Unreachable bool
@@ -61,6 +60,8 @@ type statusFacts struct {
 	Pins    map[string]valuePin
 	// Now is the clock ages are measured against.
 	Now time.Time
+	// Booted is when this host last booted; zero when it could not be read.
+	Booted time.Time
 	// Guard is root's answer about the host guard.
 	Guard    bool
 	GuardSet bool
@@ -160,7 +161,11 @@ func statusHeader(f statusFacts) string {
 // statusSummary is line two: the problem count, then the segments the one line had,
 // in docs/box.md's order. The held segment is omitted when nothing is held.
 func statusSummary(f statusFacts) string {
-	segments := []string{statusProblems(f), statusGuard(f), statusLastUpdate(f.State), statusNextCheck(f)}
+	segments := []string{statusProblems(f), statusGuard(f), statusLastUpdate(f.State)}
+	if skipped := statusSkipped(f.State); skipped != "" {
+		segments = append(segments, skipped)
+	}
+	segments = append(segments, statusNextCheck(f))
 	if held := statusHeld(f); held != "" {
 		segments = append(segments, held)
 	}
@@ -219,6 +224,16 @@ func statusLastUpdate(state update.State) string {
 	return line
 }
 
+// statusSkipped is the last timer wake another command kept out, beside the update it
+// would have made. It is a wait, not a problem: it never changes the exit code.
+func statusSkipped(state update.State) string {
+	skip := state.Skipped
+	if skip == nil {
+		return ""
+	}
+	return "last check skipped " + skip.At.Local().Format("Jan 2 15:04") + ": " + skip.Reason
+}
+
 // statusNextCheck is off, not installed, within the interval, or a clock time.
 func statusNextCheck(f statusFacts) string {
 	switch {
@@ -266,7 +281,7 @@ func statusHeld(f statusFacts) string {
 
 // statusAppRows lists every instance the release runs, ready ones included: the
 // image it is on, then its state, then what keeps it there. A row that is not
-// ready names the command that shows why: there is no `box logs`.
+// ready names the command that shows why.
 func statusAppRows(f statusFacts) []say.Row {
 	rows := make([]say.Row, 0, len(f.Apps))
 	for _, app := range f.Apps {
@@ -276,12 +291,12 @@ func statusAppRows(f statusFacts) []say.Row {
 			row.Facts = []string{"scaled to zero"}
 		case app.NoPod:
 			row.Mark, row.Facts = say.MarkFailed, []string{"not ready: no pod"}
-			row.Command = logsCommand(f.Namespace, app.Name)
+			row.Command = logsCommand(app.Name)
 		case app.Ready:
 			row.Facts = []string{statusReadyFact(app, f.Now)}
 		default:
-			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now)}
-			row.Command = logsCommand(f.Namespace, app.Name)
+			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now, f.Booted)}
+			row.Command = logsCommand(app.Name)
 		}
 		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App)} {
 			if fact != "" {
@@ -346,19 +361,46 @@ func statusReadyFact(app update.Instance, now time.Time) string {
 	return line
 }
 
-// statusNotReadyFact is why, from the container's own state.
-func statusNotReadyFact(app update.Instance, now time.Time) string {
+// statusNotReadyFact is why, from the container's own state and, when the pod waits for the
+// box's login, from the init container that holds it there.
+func statusNotReadyFact(app update.Instance, now, booted time.Time) string {
 	switch {
+	// Ahead of the restarts: a reboot counts as one, and nothing is restarting here.
+	case app.LoginWaiting:
+		return "not ready: " + app.LoginWait
+	case app.RestartedByReboot(booted):
+		line := "not ready: " + statusStarting(app.Reason)
+		if app.LoginWait != "" {
+			line += ", " + app.LoginWait
+		}
+		return line
 	case app.Restarts > 0:
 		line := fmt.Sprintf("not ready: restarting (%d×", app.Restarts)
 		if !app.LastRestart.IsZero() {
 			line += ", last " + statusAgo(app.LastRestart, now)
 		}
-		return line + ")"
+		line += ")"
+		if app.LoginWait != "" {
+			line += ", " + app.LoginWait
+		}
+		return line
+	case app.LoginWait != "":
+		return "not ready: " + app.LoginWait
 	case app.Reason != "":
 		return "not ready: " + app.Reason
 	default:
 		return "not ready"
+	}
+}
+
+// statusStarting is an app on its way up, or what its container waits on when that is not
+// part of a normal start.
+func statusStarting(reason string) string {
+	switch reason {
+	case "", "ContainerCreating", "PodInitializing":
+		return "starting"
+	default:
+		return reason
 	}
 }
 
@@ -485,12 +527,8 @@ func statusAgo(at, now time.Time) string {
 	return say.Duration(d) + " ago"
 }
 
-// logsCommand is the command that shows why an app is not ready: there is no `box
-// logs`, so it is kubectl's, naming the workload the chart renders (one StatefulSet
-// per instance).
-func logsCommand(namespace, instance string) string {
-	return fmt.Sprintf("kubectl -n %s logs statefulset/%s", namespace, instance)
-}
+// logsCommand is the command that shows why an app is not ready.
+func logsCommand(instance string) string { return "box logs " + instance }
 
 // statusFlags are status's flags, including the dev unit directory.
 type statusFlags struct {
@@ -531,7 +569,7 @@ func runStatus(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	out := &say.Plain{W: os.Stdout, Err: os.Stderr}
-	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom}))
+	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom, Booted: hostBooted}))
 }
 
 // statusRun is the command without its process: it writes the screen and answers
@@ -555,6 +593,8 @@ func statusRun(ctx context.Context, o *statusFlags, unitDir string, out *say.Pla
 type statusSources struct {
 	Cluster statusRead
 	StatFS  statusFS
+	// Booted is the host's boot time; zero when unknown.
+	Booted func() time.Time
 }
 
 // statusFS is one path's total and available bytes, as statfs answers.
@@ -569,9 +609,37 @@ func hostRoom(path string) (int64, int64, error) {
 	return info.Total, info.Free, nil
 }
 
+// hostBooted is when this host booted, from the kernel's stat file.
+func hostBooted() time.Time {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return time.Time{}
+	}
+	return parseBooted(string(raw))
+}
+
+// parseBooted is the btime line of /proc/stat; zero when there is none.
+func parseBooted(stat string) time.Time {
+	for line := range strings.Lines(stat) {
+		value, ok := strings.CutPrefix(line, "btime ")
+		if !ok {
+			continue
+		}
+		secs, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil || secs <= 0 {
+			return time.Time{}
+		}
+		return time.Unix(secs, 0)
+	}
+	return time.Time{}
+}
+
 // readStatus reads files and, under one deadline, the cluster.
 func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusSources) (statusFacts, error) {
 	facts := statusFacts{BoxVersion: version, Name: release.ReleaseName, Now: time.Now()}
+	if src.Booted != nil {
+		facts.Booted = src.Booted()
+	}
 
 	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
 	if err != nil {
@@ -581,7 +649,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	if err != nil {
 		return facts, err
 	}
-	facts.Namespace, facts.Domain = namespace, grantDomain(sb)
+	facts.Domain = grantDomain(sb)
 	conf, _, err := hostconf.Load(hostconf.Path(*o.record))
 	if err != nil {
 		return facts, err

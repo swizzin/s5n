@@ -27,6 +27,7 @@ import (
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/login"
 	"github.com/swizzin/s5n/internal/platform"
+	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -105,6 +106,23 @@ func main() {
 		os.Exit(2)
 	}
 	hostGuardPlanOnly = planOnly
+	// The commands that write hold the lock until the process ends; a busy one says
+	// which command has it and stops. A timer's wake exits 0: the next one retries.
+	lock, busy, code, err := takeCommandLock(ctx, os.Args[1], args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
+		os.Exit(1)
+	}
+	if busy != "" {
+		fmt.Fprintln(os.Stderr, busy)
+		os.Exit(code)
+	}
+	heldLock = lock
+	if heldLock != nil {
+		// A command that returns normally (help does) releases here; os.Exit
+		// leaves the descriptor to the kernel, which is the same thing.
+		defer heldLock.Close()
+	}
 	switch os.Args[1] {
 	case "bootstrap":
 		runBootstrap(ctx, args)
@@ -117,12 +135,16 @@ func main() {
 		runUpdate(ctx, args)
 	case "status":
 		runStatus(ctx, args)
+	case logsCmd:
+		runLogs(ctx, args)
 	case "rollback":
 		runRollback(ctx, args)
 	case pinCommand:
 		runPin(ctx, args)
 	case unpinCommand:
 		runUnpin(ctx, args)
+	case presetCommand:
+		runPreset(ctx, args)
 	case migrateCmd:
 		runMigrate(ctx, args)
 	case "host-guard":
@@ -397,12 +419,24 @@ func runBootstrap(ctx context.Context, args []string) {
 		Prompt:  chooser,
 	}
 
-	res, err := d.Bootstrap(ctx, bootstrap.Options{
-		Kubeconfig:    *kubeconfig,
-		KubeconfigEnv: os.Getenv("KUBECONFIG"),
-		Platform:      bootstrap.DefaultPlatform(),
-		GatewayClass:  *gatewayClass,
-		DryRun:        *dryRun,
+	// A fresh, unattended install checks the data path before the cluster: a path
+	// the apps cannot write refuses now, not after k0s and the release exist.
+	preflight := bootstrapPreflight(*yes, *dryRun, isTerminal(os.Stdin), initFlags.pathsInNode, initFlags.given("data-path"), *initFlags.grantPath, setup.Options{
+		GrantPath: *initFlags.grantPath,
+		DataPath:  *initFlags.dataPath,
+		PUID:      *initFlags.puid,
+		PGID:      *initFlags.pgid,
+		PUIDSet:   initFlags.given("puid"),
+		PGIDSet:   initFlags.given("pgid"),
+	}, out)
+	res, err := preflightThenBootstrap(preflight, func() (bootstrap.Result, error) {
+		return d.Bootstrap(ctx, bootstrap.Options{
+			Kubeconfig:    *kubeconfig,
+			KubeconfigEnv: os.Getenv("KUBECONFIG"),
+			Platform:      bootstrap.DefaultPlatform(),
+			GatewayClass:  *gatewayClass,
+			DryRun:        *dryRun,
+		})
 	})
 	if err != nil {
 		out.Error(err)
@@ -878,6 +912,7 @@ type initFlags struct {
 	dataPath   *string
 	configPath *string
 	apps       *string
+	qbtPreset  string
 	loginName  *string
 	password   *string
 	puid       *int
@@ -923,6 +958,11 @@ func addInitFlags(fs *flag.FlagSet) *initFlags {
 	o.dataPath = fs.String("data-path", "", "where downloads and media live")
 	o.configPath = fs.String("config-path", "", "where the apps keep their settings")
 	o.apps = fs.String("apps", "", "the apps to install: catalog names, comma-separated, or none")
+	// A bad name is refused while the flags are read, before anything is installed.
+	fs.Func("qbittorrent-preset", "qBittorrent's preset: "+strings.Join(qbtconf.Presets(), ", ")+" or none; set once (default: 1g on a new box)", func(v string) error {
+		o.qbtPreset = v
+		return setup.CheckPreset(v)
+	})
 	o.loginName = fs.String("login", "", "the login's account (default: $SUDO_USER, else you)")
 	o.password = fs.String("password-file", "", "read the login's password from a file, or stdin with - (default: ask, or generate one)")
 	o.puid = fs.Int("puid", defaultPUID(), "the uid that owns the data path's files, never 0 (default: their current owner, else $SUDO_UID, else yours)")
@@ -938,6 +978,18 @@ func (o *initFlags) takeDev(d initDevFlags) {
 	o.dnsFile = d.dnsFile
 	o.pathsInNode = d.pathsInNode
 	o.caFile = d.caFile
+}
+
+// given says a flag was set on this run, which --yes runs use to tell a default
+// from an answer.
+func (o *initFlags) given(name string) bool {
+	set := false
+	o.fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 // run asks the questions, writes the files and hands over to apply. The
@@ -1077,6 +1129,9 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		PUIDSet:      set["puid"],
 		PGIDSet:      set["pgid"],
 		SetTransient: *o.transient,
+
+		QbittorrentPreset: o.qbtPreset,
+
 		Login:        *o.loginName,
 		LoginSet:     set["login"],
 		DefaultLogin: defaultLogin(),

@@ -7,10 +7,17 @@ derived once, so no app template can drift from it.
 {{- .Release.Name | trunc 40 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "s5n.labels" -}}
+{{- /* s5n.podLabels: what a pod template carries. It names no chart version, because a
+       version in a pod template restarts every app on every chart bump, changed or not;
+       object metadata keeps helm.sh/chart through s5n.labels below. */}}
+{{- define "s5n.podLabels" -}}
 app.kubernetes.io/part-of: s5n
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "s5n.labels" -}}
+{{ include "s5n.podLabels" . }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
@@ -62,6 +69,15 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- if has (toString (default "default" .image.variant)) (list "lt2.1-10g" "lt2.1-10g-znver3") -}}
 536870912
 {{- end -}}
+{{- end -}}
+
+{{- /* s5n.qbtLibtorrent: the libtorrent line a preset's disk queue depends on, read from the
+       tag the pod runs: 1.2 for a -lt1.2 build, and 2.1 for every other, whose 2.x line takes
+       the same queue. A pinned tag names the line, since a pin may choose another build. */}}
+{{- define "s5n.qbtLibtorrent" -}}
+{{- $apps := .root.Files.Get "variants.yaml" | fromYaml -}}
+{{- $v := default dict (get $apps.qbittorrent (toString (default "default" .image.variant))) -}}
+{{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
 {{- end -}}
 
 {{- /* The claims every pod mounts. The chart creates no storage: box creates them from the

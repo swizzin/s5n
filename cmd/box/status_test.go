@@ -30,7 +30,6 @@ func statusTest() statusFacts {
 		BoxVersion: "0.7.0",
 		Name:       "s5n",
 		Domain:     "tv.example.com",
-		Namespace:  "s5n",
 		Installed:  "0.7.0",
 		Timer:      true, TimerInstalled: true, Interval: time.Hour,
 		Now: last.Add(48 * time.Minute),
@@ -192,6 +191,16 @@ func TestStatusSummary(t *testing.T) {
 				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   timer not installed",
 		},
 		{
+			name: "a skipped check sits beside the last update",
+			edit: func(f *statusFacts) {
+				f.Apps = f.Apps[:1]
+				f.State.Skipped = &update.Skip{At: f.Now, Reason: "box preset was running"}
+			},
+			want: "  ● ok   guard on   " +
+				"last update 0.6.7 → 0.7.0 Nov 30 03:12 ok   " +
+				"last check skipped Nov 30 04:00: box preset was running   next check ~04:14",
+		},
+		{
 			name: "everything held at once",
 			edit: func(f *statusFacts) {
 				f.HoldBox = true
@@ -228,7 +237,7 @@ func TestStatusScreen(t *testing.T) {
 		"apps",
 		"· qbittorrent    5.3.1-lt2.1  ready 12d · pinned (follows 5.3-lt2.1)",
 		"✗ radarr         6.2.0        not ready: restarting (3×, last 4m ago)",
-		"                              $ kubectl -n s5n logs statefulset/radarr",
+		"                              $ box logs radarr",
 		"· sonarr         4.0.15       ready 12d",
 		"seedbox",
 		"✓ wiring         ok Nov 30 03:14, nothing to change",
@@ -271,6 +280,7 @@ func TestStatusAppImageTag(t *testing.T) {
 func TestStatusAppsListsEveryInstance(t *testing.T) {
 	now := time.Date(2026, 11, 30, 3, 0, 0, 0, time.Local)
 	readyAt := now.Add(-90 * time.Minute)
+	booted := now.Add(-10 * time.Minute)
 	for _, c := range []struct {
 		name string
 		app  update.Instance
@@ -297,15 +307,54 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				LastRestart: now.Add(-4 * time.Minute), Reason: "CrashLoopBackOff"},
 			want: []string{
 				"✗ radarr-4k      not ready: restarting (3×, last 4m ago)",
-				"                 $ kubectl -n s5n logs statefulset/radarr-4k",
+				"                 $ box logs radarr-4k",
 			},
+		},
+		{
+			name: "starting after a reboot, whose end is dated after the boot",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 4,
+				LastRestart: booted.Add(19 * time.Second), LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{
+				"✗ radarr         not ready: starting",
+				"                 $ box logs radarr",
+			},
+		},
+		{
+			name: "its container being created after a reboot is starting",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 1, Reason: "ContainerCreating",
+				LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{"✗ radarr         not ready: starting"},
+		},
+		{
+			name: "an image that will not pull after a reboot is named",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 1, Reason: "ImagePullBackOff",
+				LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{"✗ radarr         not ready: ImagePullBackOff"},
+		},
+		{
+			name: "a crash since the boot is restarting",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 2,
+				LastRestart: now.Add(-4 * time.Minute), LastRunStarted: booted.Add(30 * time.Second)},
+			want: []string{"✗ radarr         not ready: restarting (2×, last 4m ago)"},
+		},
+		{
+			name: "a crash loop is restarting whenever its last run started",
+			app: update.Instance{App: "radarr", Name: "radarr", Restarts: 5, Reason: "CrashLoopBackOff",
+				LastRestart: now.Add(-4 * time.Minute), LastRunStarted: booted.Add(-time.Hour)},
+			want: []string{"✗ radarr         not ready: restarting (5×, last 4m ago)"},
+		},
+		{
+			name: "starting after a reboot that the login did not answer",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Restarts: 1,
+				LastRunStarted: booted.Add(-time.Hour), LoginWait: "the login did not answer"},
+			want: []string{"✗ filebrowser    not ready: starting, the login did not answer"},
 		},
 		{
 			name: "restarting with no exit time recorded",
 			app:  update.Instance{App: "radarr", Name: "radarr", Restarts: 1},
 			want: []string{
 				"✗ radarr         not ready: restarting (1×)",
-				"                 $ kubectl -n s5n logs statefulset/radarr",
+				"                 $ box logs radarr",
 			},
 		},
 		{
@@ -313,7 +362,35 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 			app:  update.Instance{App: "plex", Name: "plex", Reason: "ImagePullBackOff"},
 			want: []string{
 				"✗ plex           not ready: ImagePullBackOff",
-				"                 $ kubectl -n s5n logs statefulset/plex",
+				"                 $ box logs plex",
+			},
+		},
+		{
+			name: "waiting for the login replaces the pod's initializing reason",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Reason: "PodInitializing",
+				LoginWait: "waiting for the login", LoginWaiting: true},
+			want: []string{
+				"✗ filebrowser    not ready: waiting for the login",
+				"                 $ box logs filebrowser",
+			},
+		},
+		{
+			name: "waiting for the login after a reboot says nothing of the restart it counted",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Reason: "PodInitializing",
+				Restarts: 1, LastRestart: now.Add(-6 * time.Minute),
+				LoginWait: "waiting for the login", LoginWaiting: true},
+			want: []string{
+				"✗ filebrowser    not ready: waiting for the login",
+				"                 $ box logs filebrowser",
+			},
+		},
+		{
+			name: "restarting, and the login is why it waits now",
+			app: update.Instance{App: "filebrowser", Name: "filebrowser", Restarts: 2,
+				LastRestart: now.Add(-4 * time.Minute),
+				LoginWait:   "the login at https://box.example.com/auth did not answer in 3m0s: status 503"},
+			want: []string{
+				"✗ filebrowser    not ready: restarting (2×, last 4m ago), the login at https://box.example.com/auth did not answer in 3m0s: status 503",
 			},
 		},
 		{
@@ -321,7 +398,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 			app:  update.Instance{App: "plex", Name: "plex", NoPod: true},
 			want: []string{
 				"✗ plex           not ready: no pod",
-				"                 $ kubectl -n s5n logs statefulset/plex",
+				"                 $ box logs plex",
 			},
 		},
 		{
@@ -332,7 +409,7 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := statusTest()
-			f.Now, f.Apps = now, []update.Instance{c.app}
+			f.Now, f.Booted, f.Apps = now, booted, []update.Instance{c.app}
 			got := statusScreenText(f)
 			for _, line := range c.want {
 				if !strings.Contains(got, line+"\n") {
@@ -340,6 +417,19 @@ func TestStatusAppsListsEveryInstance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestParseBooted: the boot time is /proc/stat's btime, and unknown is zero.
+func TestParseBooted(t *testing.T) {
+	for stat, want := range map[string]time.Time{
+		"cpu  1 2 3\nbtime 1796233027\nprocesses 9\n": time.Unix(1796233027, 0),
+		"cpu  1 2 3\n": {},
+		"btime soon\n": {},
+	} {
+		if got := parseBooted(stat); !got.Equal(want) {
+			t.Errorf("parseBooted(%q) = %v, want %v", stat, got, want)
+		}
 	}
 }
 
@@ -592,6 +682,10 @@ func TestStatusExitCode(t *testing.T) {
 			f.Apps = f.Apps[:1]
 			f.Holds = []snapshot.Hold{{App: "radarr", Avoiding: snapshot.ImageRef{Tag: "6.3"}}}
 			f.GuardSet = false
+		}, 0},
+		{"a skipped check is not a problem", func(f *statusFacts) {
+			f.Apps = f.Apps[:1]
+			f.State.Skipped = &update.Skip{At: f.Now, Reason: "box preset was running"}
 		}, 0},
 		{"the cluster cannot be read", func(f *statusFacts) {
 			f.Apps = f.Apps[:1]

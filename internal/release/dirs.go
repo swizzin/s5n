@@ -34,7 +34,7 @@ func planConfigDirs(opts Options, values map[string]any, vols []seedbox.Volume) 
 	if opts.Dirs == nil {
 		return dirs, errors.New("no host: apply gives each enabled instance a settings directory of its own")
 	}
-	uid, gid, err := boxOwner(values)
+	uid, gid, err := BoxOwner(values)
 	if err != nil {
 		return dirs, err
 	}
@@ -59,9 +59,10 @@ func (d configDirs) ensure() (created, given []string, err error) {
 	return d.host.Own(d.root, d.plan, d.uid, d.gid)
 }
 
-// boxOwner is the uid:gid every file on the box belongs to, from the merged values:
-// the grant owns it and the schema requires it.
-func boxOwner(values map[string]any) (int, int, error) {
+// BoxOwner is the uid:gid every file on the box belongs to, from the merged values:
+// the grant owns it and the schema requires it. A pod box runs in the namespace runs
+// as it too, or the ids policy refuses the pod.
+func BoxOwner(values map[string]any) (int, int, error) {
 	uid, uok := numberAt(values, "global.puid")
 	gid, gok := numberAt(values, "global.pgid")
 	if !uok || !gok {

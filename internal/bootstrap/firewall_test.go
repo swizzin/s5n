@@ -211,7 +211,15 @@ func TestTrustReportsARefusedAdd(t *testing.T) {
 // The trusted networks are read back from the config box installs with, so the
 // cluster and the rule cannot disagree.
 func TestK0sNetworksAreTheOnesBoxWrote(t *testing.T) {
-	pod, service, err := k0sNetworks([]byte(k0sNodeConfig(testNodeIP)))
+	config := k0sNodeConfig(testNodeIP)
+	// The metrics blocks sit beside the two networks: the reader must not take one of
+	// their keys for a network, and must not stop at the first nested block.
+	for _, line := range []string{"    kuberouter:", "      metricsPort: 0", "    kubeProxy:", "      metricsBindAddress: 127.0.0.1:10249"} {
+		if !strings.Contains(config, line+"\n") {
+			t.Fatalf("the config does not carry %q:\n%s", line, config)
+		}
+	}
+	pod, service, err := k0sNetworks([]byte(config))
 	if err != nil {
 		t.Fatalf("read the config box writes: %v", err)
 	}

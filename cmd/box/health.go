@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
@@ -31,8 +32,6 @@ type healthRead struct {
 	// ConfigRoot holds snapshots: an app with a copy from the last step can be
 	// rolled back.
 	ConfigRoot string
-	// Namespace is for the command a notice names.
-	Namespace string
 }
 
 func (h healthRead) report() say.Reporter { return say.Or(h.Out, nil) }
@@ -80,7 +79,7 @@ func (h healthRead) command(app string, state update.State) string {
 	if h.rollbackable(app, state) {
 		return "box rollback " + app
 	}
-	return logsCommand(h.Namespace, app)
+	return logsCommand(app)
 }
 
 // rollbackable: the app moved in the last step, was not put back, and that
@@ -132,25 +131,24 @@ func healthOnly(ctx context.Context, o *updateFlags, out say.Reporter, conf host
 		out.Warn(fmt.Sprintf("not checking on the apps: %v", err))
 		return
 	}
-	boxHealth(kc, namespace, configRoot, out, conf, o.statePath(), grantDomain(sb)).run(ctx)
+	boxHealth(kc, namespace, configRoot, out, conf, o.statePath(), grantDomain(sb), hostBooted()).run(ctx)
 }
 
 // boxHealth is one box's read, record and notices.
-func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf.Config, statePath string, domain string) healthRead {
+func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf.Config, statePath string, domain string, booted time.Time) healthRead {
 	return healthRead{
 		Read: func(ctx context.Context) (map[string]update.AppHealth, error) {
 			w, err := update.NewWorkloads(kc, namespace, release.ReleaseName)
 			if err != nil {
 				return nil, err
 			}
-			return w.Readiness(ctx)
+			return w.Readiness(ctx, booted)
 		},
 		State:      update.FileState{Path: statePath},
 		Poster:     notice.Poster{URL: conf.NoticeURL},
 		Options:    notice.Options{Box: domain, Seedbox: namespace},
 		Out:        out,
 		ConfigRoot: configRoot,
-		Namespace:  namespace,
 	}
 }
 

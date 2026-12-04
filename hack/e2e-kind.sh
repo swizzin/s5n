@@ -338,19 +338,45 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
-go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort | $K apply -f - >/dev/null
+# The ids are the chart's default puid:pgid, which is what these pods run as.
+go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort 1000 1000 | $K apply -f - >/dev/null
 
-# A binding takes effect a moment after it is created, so this waits for a denial. A
-# dry-run create is a real admission request that persists nothing.
-effective=no
-for i in $(seq 1 30); do
-  if ! $K -n "$NS" create --dry-run=server -f "$WORK/probe.yaml" >/dev/null 2>"$WORK/deny-image.txt"; then
-    grep -q "not blessed by the chart" "$WORK/deny-image.txt" && { effective=yes; break; }
+# A binding takes effect a moment after it is created, and each of the two on its own, so
+# this waits for a denial from each. A dry-run create is a real admission request that
+# persists nothing.
+cat >"$WORK/probe-svc.yaml" <<'YAML'
+apiVersion: v1
+kind: Service
+metadata:
+  name: admission-probe
+spec:
+  type: ClusterIP
+  externalIPs:
+    - 203.0.113.10
+  selector:
+    app: admission-probe
+  ports:
+    - port: 6881
+      targetPort: 6881
+YAML
+wait_denied() { # wait_denied <manifest> <message> <output file>
+  local i
+  for i in $(seq 1 30); do
+    if ! $K -n "$NS" create --dry-run=server -f "$1" >/dev/null 2>"$3"; then
+      grep -q "$2" "$3" && return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+for probe in "image probe.yaml not blessed by the chart" "service probe-svc.yaml may not set externalIPs"; do
+  read -r what file message <<<"$probe"
+  if wait_denied "$WORK/$file" "$message" "$WORK/deny-${what}.txt"; then
+    echo "${what} policy effective: yes"
+  else
+    echo "${what} policy effective: no"; cat "$WORK/deny-${what}.txt"; fail=1
   fi
-  sleep 1
 done
-echo "policy effective: ${effective}"
-[ "$effective" = yes ] || { cat "$WORK/deny-image.txt"; fail=1; }
 
 log "a namespace-scoped user identity, as a user's box gets"
 $K apply -f - >/dev/null <<EOF
@@ -494,11 +520,11 @@ for res in validatingadmissionpolicies validatingadmissionpolicybindings; do
   can=$($K auth can-i update "${res}.admissionregistration.k8s.io" --as="$SA" 2>/dev/null | tail -1 || true)
   echo "update ${res}: ${can}"; [ "$can" = no ] || fail=1
 done
-# Exactly one seedbox is bound: the policy is tenancy, not a cluster-wide allowlist.
-bindings=$($K get validatingadmissionpolicybindings -o jsonpath='{range .items[*]}{.spec.paramRef.name}{"\n"}{end}')
+# Every params-reading binding reads this one seedbox's grant: the policy is
+# tenancy, not a cluster-wide allowlist.
+bindings=$($K get validatingadmissionpolicybindings -o jsonpath='{range .items[*]}{.spec.paramRef.name}{"\n"}{end}' | awk 'NF' | sort -u)
 echo "bindings:"; echo "$bindings"
-[ "$(echo "$bindings" | grep -c .)" = 2 ] || fail=1
-echo "$bindings" | grep -qx "s5n-grant-${NS}" || fail=1
+[ "$bindings" = "s5n-grant-${NS}" ] || fail=1
 
 log "admission: an unbound namespace still admits an unblessed image"
 $K -n default apply -f "$WORK/unblessed.yaml" >/dev/null || fail=1
@@ -834,6 +860,27 @@ if $HELM upgrade s5n charts/s5n -n "$NS" --reuse-values \
 else
   echo "helm upgrade back to the lt1.2 variant failed:"
   sed 's/^/    /' "$WORK/qbit-lt1.2.upgrade"
+  fail=1
+fi
+
+# A preset writes only what the conf lacks: the disk queue lt2.1-10g was seeded with stays,
+# where a fresh lt1.2 conf would get 128 MiB, and the other values are the preset's.
+log "qBittorrent preset 10g+: what the file lacks, once"
+if $HELM upgrade s5n charts/s5n -n "$NS" --reuse-values \
+  --set-string apps.qbittorrent.preset=10g+ --wait --timeout 15m >"$WORK/qbit-preset.upgrade" 2>&1 &&
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s; then
+  tuning=""
+  if port_forward qbittorrent-0 8080; then
+    tuning=$(curl -s "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
+      python3 -c 'import json,sys; p=json.load(sys.stdin); print(*[p[k] for k in ("disk_queue_size","max_connec","file_pool_size","request_queue_size","bittorrent_protocol")])' 2>/dev/null || true)
+  fi
+  port_forward_stop
+  echo "  qBittorrent holds: ${tuning}"
+  [ "$tuning" = "536870912 -1 25000 50000 1" ] ||
+    { echo "qBittorrent holds '${tuning}' under the 10g+ preset, want '536870912 -1 25000 50000 1'"; fail=1; }
+else
+  echo "helm upgrade to the 10g+ preset failed:"
+  sed 's/^/    /' "$WORK/qbit-preset.upgrade"
   fail=1
 fi
 

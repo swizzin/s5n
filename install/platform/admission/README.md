@@ -18,6 +18,15 @@ enforcement on their own. These policies are the enforcement:
   arbitrary address and intercept traffic to it (CVE-2020-8554). `ExternalName`
   is never admitted either, because it is neither ClusterIP nor a type the
   grant can assign.
+- **`s5n-granted-ids`** admits a pod only as the grant's own uid and gid. Pod
+  Security `restricted` refuses uid 0 and nothing else, so the grant's pair is
+  what keeps a pod from running as another user's: every
+  container (`containers`, `initContainers`, `ephemeralContainers`) must have an
+  *effective* `runAsUser` and `runAsGroup` equal to the grant's — the container's
+  own value if it sets one, else the pod's — and an unset pair is refused,
+  because the image's own `USER` is not the grant's. A pod's `fsGroup` and every
+  entry of `supplementalGroups` must be the granted gid too: they decide the
+  group the volumes' files take.
 - **`s5n-no-auth-routes`** admits an HTTPRoute only when no path match can
   reach `/auth`, the sign-in path Authelia serves without a login. Gateway API
   serves the most specific route, so a user's `PathPrefix /auth/x` would win
@@ -36,8 +45,7 @@ binding exists, so `internal/admission` carries the same image rule in Go:
 `UnblessedImages` takes the pods in a namespace and the blessed list and returns
 every container a binding would strand, using the policy's own boundary test (a
 tag or digest must follow the repository, so `…/s5n-evil` is not `…/s5n`).
-Printing that list at `box adduser`, before the bindings are applied, is the
-caller it is written for.
+No command calls it yet.
 
 All use `failurePolicy: Fail`: a params object that is missing or a CEL error
 refuses the write rather than admitting it.
@@ -49,15 +57,13 @@ the Gateway and MetalLB manifests. It is not part of `charts/s5n`: a release
 stays namespace-scoped and carries no cluster RBAC.
 
 The render is `internal/admission`: a chart directory and one grant in, the
-objects below out, with no cluster access and no client-go. `box adduser` calls
-it as root (and again at `box install`, `box update` and `box bootstrap`); until
-`box` exists, `hack/render-grant` is that same render as a command. For one user
-it prints:
+objects below out, with no cluster access and no client-go. No box command calls it
+yet; `hack/render-grant` is that same render as a command. For one user it prints:
 
 1. `ConfigMap s5n-grant-<namespace>` in **`s5n-system`** — the grant as params:
-   the blessed repositories, the granted Service type and the torrent nodePort.
-   Root owns `s5n-system`; a ConfigMap in the user's own namespace would be
-   writable by them and enforce nothing.
+   the blessed repositories, the granted Service type, the torrent nodePort, and
+   the uid and gid its pods run as. Root owns `s5n-system`; a ConfigMap in the
+   user's own namespace would be writable by them and enforce nothing.
 2. cluster-scoped `ValidatingAdmissionPolicyBinding`s, one per policy,
    selecting exactly that namespace. Cluster-scoped objects are outside the
    user's namespace RBAC.
@@ -79,9 +85,9 @@ A test renders the real `charts/s5n/variants.yaml` and compares the result with 
 committed golden, so changing the variants list fails the suite until the golden
 is regenerated: blessing another repository is a decision, not a side effect.
 
-Until `box` exists, the e2e is the caller:
+No box command applies a user's grant yet; the e2e does:
 
 ```sh
 kubectl apply -f install/platform/admission/policy.yaml
-go run ./hack/render-grant charts/s5n s5n-alice 31111 NodePort | kubectl apply -f -
+go run ./hack/render-grant charts/s5n s5n-alice 31111 NodePort 1000 1000 | kubectl apply -f -
 ```

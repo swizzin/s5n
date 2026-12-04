@@ -165,3 +165,34 @@ func TestConfigAcceptsMaintainerrOnAJellyfinBox(t *testing.T) {
 		t.Fatalf("error = %v, want a refusal naming both media servers", err)
 	}
 }
+
+// A rehearsal box has no internet, so the chart says so in the render: the Job then
+// waits for the real run instead of naming a claim URL that box cannot reach.
+func TestConfigReadsTheRehearsalFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wiring.json")
+	write := func(extra string) {
+		t.Helper()
+		cfg := `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,"instances":[]` + extra + `}`
+		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`, "rehearsal": true`)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("a rehearsal render was refused: %v", err)
+	}
+	if !c.Rehearsal {
+		t.Fatal("rehearsal = false, want the chart's true")
+	}
+
+	write("")
+	c, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Rehearsal {
+		t.Fatal("a render with no rehearsal key read as a rehearsal")
+	}
+}

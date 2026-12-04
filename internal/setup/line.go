@@ -131,6 +131,9 @@ func (p *LinePrompt) Select(f Select) (string, error) {
 	for i, o := range f.Options {
 		p.printf("  %2d) %s%s\n", i+1, o.Label, helpSuffix(o.Help))
 	}
+	if f.Help != "" {
+		p.printf("  %s\n", f.Help)
+	}
 	for {
 		def := f.Default
 		if def == "" {

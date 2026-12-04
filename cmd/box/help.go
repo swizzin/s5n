@@ -183,32 +183,34 @@ const unattendedInstall = "sudo box bootstrap --yes --domain box.example.com \\\
 var (
 	// flagArgs is the value each flag takes, as its help shows it. A flag with none is a switch.
 	flagArgs = map[string]string{
-		"apps":          "<list>",
-		"box-namespace": "<namespace>",
-		"chart-repo":    "<ref>",
-		"chart-version": "<version>",
-		"config-path":   "<dir>",
-		"data-path":     "<dir>",
-		"domain":        "<name>",
-		"from-dir":      "<dir>",
-		"gateway-class": "<name>",
-		"grant":         "<file>",
-		"kubeconfig":    "<file>",
-		"login":         "<name>",
-		"namespace":     "<namespace>",
-		"out":           "<file>",
-		"password-file": "<file>",
-		"pgid":          "<gid>",
-		"puid":          "<uid>",
-		"record":        "<file>",
-		"root":          "<dir>",
-		"set-transient": "<key=value>",
-		"values":        "<file>",
+		"apps":               "<list>",
+		"box-namespace":      "<namespace>",
+		"chart-repo":         "<ref>",
+		"chart-version":      "<version>",
+		"config-path":        "<dir>",
+		"data-path":          "<dir>",
+		"domain":             "<name>",
+		"from-dir":           "<dir>",
+		"gateway-class":      "<name>",
+		"grant":              "<file>",
+		"kubeconfig":         "<file>",
+		"lines":              "<number>",
+		"login":              "<name>",
+		"namespace":          "<namespace>",
+		"out":                "<file>",
+		"password-file":      "<file>",
+		"pgid":               "<gid>",
+		"puid":               "<uid>",
+		"qbittorrent-preset": "<preset>",
+		"record":             "<file>",
+		"root":               "<dir>",
+		"set-transient":      "<key=value>",
+		"values":             "<file>",
 	}
 
 	// The shared groups: where a box's files are and which release it runs. Every command that
 	// takes them lists them last, under Advanced.
-	answerFlags  = []string{"domain", "data-path", "config-path", "apps", "login", "password-file", "set-transient"}
+	answerFlags  = []string{"domain", "data-path", "config-path", "apps", "qbittorrent-preset", "login", "password-file", "set-transient"}
 	ownerFlags   = []string{"namespace", "puid", "pgid"}
 	fileFlags    = []string{"values", "grant", "record", "kubeconfig"}
 	releaseFlags = []string{"chart-version", "chart-repo"}
@@ -283,6 +285,23 @@ var (
 		docs: "/guides/updates/#status-and-notices",
 	}
 
+	logsHelp = helpPage{
+		summary: "Print an app's log, newest lines last.",
+		usage:   []string{"box logs <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, as box status lists it, e.g. sonarr or sonarr-4k"}},
+		groups: []helpGroup{
+			{"Options", []string{"lines", "follow", "previous"}},
+			{"Advanced", fileFlags},
+		},
+		hidden: []string{"f"},
+		examples: []helpRow{
+			{"box logs sonarr", "print Sonarr's last 100 lines"},
+			{"box logs sonarr -f", "follow it until Ctrl-C or the app stops"},
+			{"box logs sonarr --previous", "print the run before its last restart"},
+		},
+		docs: "/guides/updates/#status-and-notices",
+	}
+
 	rollbackHelp = helpPage{
 		summary: "Put an app back on the image it ran before the last update.",
 		usage:   []string{"box rollback <app> [flags]"},
@@ -332,6 +351,26 @@ var (
 			{"box unpin qbittorrent", "move qBittorrent back to the release's image"},
 		},
 		docs: "/guides/updates/#pin-an-app",
+	}
+
+	presetHelp = helpPage{
+		summary: "Set qBittorrent to a preset, replacing the values it has.",
+		usage: []string{
+			"box preset qbittorrent <preset> [flags]",
+			"box preset qbittorrent --undo [flags]",
+		},
+		args: []helpRow{
+			{"<preset>", "light, 1g or 10g+; it writes qBittorrent.conf and the values file's apps.qbittorrent.preset"},
+		},
+		groups: []helpGroup{
+			{"Options", []string{"undo", "plain"}},
+			{"Advanced", []string{"values", "grant", "kubeconfig", "chart-repo"}},
+		},
+		examples: []helpRow{
+			{"sudo box preset qbittorrent 10g+", "stop qBittorrent, write the 10g+ settings, and start it"},
+			{"sudo box preset qbittorrent --undo", "put the settings the newest backup holds back"},
+		},
+		docs: "/apps/qbittorrent/#presets",
 	}
 
 	migrateDiscoverHelp = helpPage{
@@ -397,9 +436,11 @@ Day to day:
   apply       apply the changes in your values file
   update      move box and the seedbox to the newest release
   status      print what this box is: apps, wiring, storage, updates
+  logs        print an app's log, newest lines last
   rollback    put an app back on the image it ran before the last update
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
+  preset      set qBittorrent to a preset, replacing the values it has
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

@@ -61,6 +61,9 @@
 {{- if $bazarrs }}
 {{- $_ := set $cfg "bazarrs" $bazarrs }}
 {{- end }}
+{{- if .Values.rehearsal }}
+{{- $_ := set $cfg "rehearsal" true }}
+{{- end }}
 {{- if and .Values.apps.qbittorrent .Values.apps.qbittorrent.enabled }}
 {{- /* The WebUI skips its login for the release's addresses (the init container seals that),
        so this Job carries no credential: the URL is the whole entry. */}}
@@ -236,7 +239,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "s5n.labels" $root | nindent 8 }}
+        {{- include "s5n.podLabels" $root | nindent 8 }}
         app.kubernetes.io/name: {{ $name }}
         s5n.io/role: wiring
       {{- with .Values.wiring.podAnnotations }}

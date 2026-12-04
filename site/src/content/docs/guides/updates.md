@@ -45,6 +45,21 @@ with the same copy and rollback as any update. It says when the release has move
 pinned version. `box status` marks a pinned app at the end of its row: `pinned (follows
 5.3-lt2.1)`, or `pinned` when a digest freezes it.
 
+### Sonarr, Radarr, Lidarr and Prowlarr
+
+s5n follows upstream for these four, prereleases included. There is no stable-only setting.
+When a major version such as Sonarr 5 or Radarr 7 becomes stable, nothing changes: the app
+keeps its version, then moves to upstream's next one.
+
+To stay on a version, pin it. `box status` shows the version each app runs.
+
+```sh
+sudo box pin sonarr <version>
+```
+
+Do not pin a version older than the one the app runs. An Arr upgrades its database when it
+starts, and an older version may not read it.
+
 ## box itself
 
 box updates itself too, but only from a release whose checksums are signed. `--hold-box`,
@@ -77,6 +92,10 @@ reading the screen:
 ```sh
 box status >/dev/null || echo "something needs a look"
 ```
+
+`box logs <app>` prints an app's last 100 lines; `<app>` is the name on its row. `--lines`
+takes a count, `--follow` keeps printing until Ctrl-C or the app stops, and `--previous`
+prints the run before the last restart.
 
 Notices go to one address: an update, a rollback, an update that stopped, an app that
 stopped being healthy or got better. Slack, Mattermost and Discord show them as a plain

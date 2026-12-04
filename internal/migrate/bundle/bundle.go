@@ -87,6 +87,14 @@ type Snapshot struct {
 	Box string
 	// Now is the clock; empty means time.Now.
 	Now func() time.Time
+	// Step, when set, is called with each app's instance as its config is about
+	// to be copied; the returned done is called once however that copy ends, nil
+	// for one that went in. A caller uses it to show what a long write is doing.
+	Step func(instance string) (done func(error))
+	// Seal, when set, is called once around closing the archive -- the fsync of
+	// everything just written -- and its done is called once with what Close
+	// returned.
+	Seal func() (done func(error))
 }
 
 // Written is what one write did.
@@ -163,47 +171,74 @@ func Write(path string, s Snapshot) (Written, error) {
 		}
 	}
 	for _, c := range s.Configs {
-		if len(c.Files) == 0 {
-			for _, rel := range c.Required {
-				if _, err := os.Stat(filepath.Join(c.Dir, filepath.FromSlash(c.Sub), filepath.FromSlash(rel))); err != nil {
-					w.Discard()
-					return res, fmt.Errorf("%s: %s has no %s, and a snapshot of this app has to hold it: state the app cannot rebuild is a refusal, not a snapshot missing it",
-						c.Instance, c.Dir, rel)
-				}
+		// Every exit from this app's copy, errors included, calls done once.
+		done := func(error) {}
+		if s.Step != nil {
+			if d := s.Step(c.Instance); d != nil {
+				done = d
 			}
-			skipped, err := w.AddTreeExcept(archive.ConfigPrefix+"/"+c.Instance, c.Dir, c.Sub, c.Skip)
-			if err != nil {
-				w.Discard()
-				return res, fmt.Errorf("add %s's config from %s: %w", c.Instance, c.Dir, err)
-			}
-			res.Skipped = append(res.Skipped, skipped...)
-			continue
 		}
-		// Only the state the app cannot rebuild, with the directories above it.
-		names := make([]string, len(c.Files))
-		for i, f := range c.Files {
-			names[i] = f.Path
+		if err := addConfig(w, c, &res); err != nil {
+			done(err)
+			return res, err
 		}
-		carried, err := w.AddFiles(archive.ConfigPrefix+"/"+c.Instance, c.Dir, c.Sub, names)
-		if err != nil {
-			w.Discard()
-			return res, fmt.Errorf("add %s's config from %s: %w", c.Instance, c.Dir, err)
-		}
-		res.Skipped = append(res.Skipped, carried.Skipped...)
-		for _, f := range c.Files {
-			if !f.Required || !has(carried.Missing, f.Path) {
-				continue
-			}
-			w.Discard()
-			return res, fmt.Errorf("%s: %s has no %s, and a snapshot of this app carries only the files it names: state the app cannot start without is a refusal, not a snapshot missing it",
-				c.Instance, c.Dir, f.Path)
+		done(nil)
+	}
+	sealed := func(error) {}
+	if s.Seal != nil {
+		if d := s.Seal(); d != nil {
+			sealed = d
 		}
 	}
 	if err := w.Close(); err != nil {
+		sealed(err)
 		return res, err
 	}
+	sealed(nil)
 	res.Path, res.Mode = path, s.Mode
 	return res, nil
+}
+
+// addConfig copies one app's config into the archive: its whole tree, less the
+// directories it is told to leave out, or the files it names with the directories
+// above them.
+func addConfig(w *archive.Writer, c Config, res *Written) error {
+	if len(c.Files) == 0 {
+		for _, rel := range c.Required {
+			if _, err := os.Stat(filepath.Join(c.Dir, filepath.FromSlash(c.Sub), filepath.FromSlash(rel))); err != nil {
+				w.Discard()
+				return fmt.Errorf("%s: %s has no %s, and a snapshot of this app has to hold it: state the app cannot rebuild is a refusal, not a snapshot missing it",
+					c.Instance, c.Dir, rel)
+			}
+		}
+		skipped, err := w.AddTreeExcept(archive.ConfigPrefix+"/"+c.Instance, c.Dir, c.Sub, c.Skip)
+		if err != nil {
+			w.Discard()
+			return fmt.Errorf("add %s's config from %s: %w", c.Instance, c.Dir, err)
+		}
+		res.Skipped = append(res.Skipped, skipped...)
+		return nil
+	}
+	// Only the state the app cannot rebuild, with the directories above it.
+	names := make([]string, len(c.Files))
+	for i, f := range c.Files {
+		names[i] = f.Path
+	}
+	carried, err := w.AddFiles(archive.ConfigPrefix+"/"+c.Instance, c.Dir, c.Sub, names)
+	if err != nil {
+		w.Discard()
+		return fmt.Errorf("add %s's config from %s: %w", c.Instance, c.Dir, err)
+	}
+	res.Skipped = append(res.Skipped, carried.Skipped...)
+	for _, f := range c.Files {
+		if !f.Required || !has(carried.Missing, f.Path) {
+			continue
+		}
+		w.Discard()
+		return fmt.Errorf("%s: %s has no %s, and a snapshot of this app carries only the files it names: state the app cannot start without is a refusal, not a snapshot missing it",
+			c.Instance, c.Dir, f.Path)
+	}
+	return nil
 }
 
 // writableMode refuses a mode this box does not write a migrate snapshot in.

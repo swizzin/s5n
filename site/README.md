@@ -7,8 +7,9 @@ reference from `charts/s5n`, so neither is copied here.
 ```sh
 npm ci
 npm run dev     # http://localhost:4321
-npm run build   # into dist/
+npm run build   # into dist/, then fails on a broken internal link or anchor
+npm test        # the link checker's own fixtures
 ```
 
-`.github/workflows/docs.yaml` builds it on every pull request that touches it and deploys
-it to GitHub Pages from `main`.
+`.github/workflows/docs.yaml` tests and builds it on every pull request that touches it and
+deploys it to GitHub Pages from `main`.

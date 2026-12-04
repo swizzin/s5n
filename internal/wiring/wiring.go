@@ -760,12 +760,9 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		if ident.Claimed {
 			r.okStep(res, "plex/claim", "machineIdentifier="+ident.MachineIdentifier)
 		} else {
-			// Skipping the claim is allowed, but on an unclaimed server the first
-			// visitor to Seerr owns it. Say that only when Seerr is in the release.
-			detail := "no claim token (or it expired before Plex started): Plex is not signed in to a Plex.tv account"
-			if len(c.Seerrs) > 0 {
-				detail = "Plex is not claimed yet: until it is, whoever signs in to Seerr first becomes its owner. Claim it at https://plex.tv/claim"
-			}
+			// Skipping the claim is allowed; the detail says what that costs, and a
+			// rehearsal box says the claim waits for the real run.
+			detail := plexClaimDetail(c.Rehearsal, len(c.Seerrs) > 0)
 			res.Steps = append(res.Steps, Step{Name: "plex/claim", Result: stepPending, Detail: detail})
 			r.stepLog("plex/claim", "pending (no claim token)")
 		}
@@ -804,10 +801,10 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			if !haveToken {
 				// box fills the token in from Plex's own settings on every apply, so
 				// claiming the server is the person's part here.
-				pendingReason = plexTokenMissing(plexIdentity, "Tautulli")
+				pendingReason = plexTokenMissing(plexIdentity, "Tautulli", c.Rehearsal)
 				pendingShort = noPlexToken
 			} else if err := plex.VerifyToken(ctx, plexToken); err != nil {
-				detail, ok := plexTokenPending(plexIdentity, err)
+				detail, ok := plexTokenPending(plexIdentity, err, c.Rehearsal)
 				if !ok {
 					return r.ensure(res, "tautulli/plex", apps.Unchanged, err)
 				}
@@ -862,10 +859,10 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			// unclaimed server refuses every token, so that state is pending.
 			pendingReason, pendingShort := "", ""
 			if !haveToken {
-				pendingReason = plexTokenMissing(plexIdentity, "Maintainerr")
+				pendingReason = plexTokenMissing(plexIdentity, "Maintainerr", c.Rehearsal)
 				pendingShort = noPlexToken
 			} else if err := plex.VerifyToken(ctx, plexToken); err != nil {
-				detail, ok := plexTokenPending(plexIdentity, err)
+				detail, ok := plexTokenPending(plexIdentity, err, c.Rehearsal)
 				if !ok {
 					return r.ensure(res, maintainerrPlexStep, apps.Unchanged, err)
 				}
@@ -967,28 +964,55 @@ func Summary(res *Result) string {
 	return b.String()
 }
 
+// rehearsalWait is the last clause of a row that needs plex.tv on a rehearsal box: it
+// has no internet, so the claim or the sign-in waits for the real run.
+const rehearsalWait = "a rehearsal has no internet, so this waits for the real run"
+
+// rehearsalTail ends such a row's sentence: the instruction on a real box, and the wait
+// for the real run on a rehearsal one.
+func rehearsalTail(rehearsal bool, instruction string) string {
+	if rehearsal {
+		return rehearsalWait
+	}
+	return instruction
+}
+
+// plexClaimDetail is the plex/claim row's pending sentence. The Seerr-owner consequence
+// is said only when Seerr is in the release.
+func plexClaimDetail(rehearsal, seerr bool) string {
+	switch {
+	case rehearsal:
+		return "Plex is not claimed yet: " + rehearsalWait
+	case seerr:
+		return "Plex is not claimed yet: until it is, whoever signs in to Seerr first becomes its owner. Claim it at https://plex.tv/claim"
+	}
+	return "no claim token (or it expired before Plex started): Plex is not signed in to a Plex.tv account"
+}
+
 // plexTokenPending says a Plex token cannot be used because the server is not
 // signed in to plex.tv at all: it refuses every token until claimed, so a 401 there
 // is the claim's absence.
 //
 // A claimed server that rejects the token is a credential error, and the caller
 // stops the run.
-func plexTokenPending(ident *apps.Identity, err error) (string, bool) {
+func plexTokenPending(ident *apps.Identity, err error, rehearsal bool) (string, bool) {
 	var rejected *apps.TokenRejectedError
 	if ident == nil || ident.Claimed || !errors.As(err, &rejected) {
 		return "", false
 	}
-	return "Plex is not claimed yet, so it refuses every server token: claim it at https://plex.tv/claim, then run box apply", true
+	return "Plex is not claimed yet, so it refuses every server token: " +
+		rehearsalTail(rehearsal, "claim it at https://plex.tv/claim, then run box apply"), true
 }
 
 // plexTokenMissing is the receipt's reason for a Plex-dependent row with no token,
 // and it says what the person's part is: box supplies the token on every apply, so a
 // claimed server only waits for the next run.
-func plexTokenMissing(ident *apps.Identity, app string) string {
+func plexTokenMissing(ident *apps.Identity, app string, rehearsal bool) string {
 	if ident != nil && ident.Claimed {
 		return "no plex-token in the release Secret: box reads it from Plex on the next apply"
 	}
-	return fmt.Sprintf("Plex is not claimed yet: claim it at https://plex.tv/claim, then apply again to connect %s", app)
+	return "Plex is not claimed yet: " +
+		rehearsalTail(rehearsal, "claim it at https://plex.tv/claim, then apply again to connect "+app)
 }
 
 // pbhReady names the one refusal PBH's readiness can produce: it answers 403 to

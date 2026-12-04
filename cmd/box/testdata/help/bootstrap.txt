@@ -13,6 +13,9 @@ Answers:
         where the apps keep their settings
   --apps <list>
         the apps to install: catalog names, comma-separated, or none
+  --qbittorrent-preset <preset>
+        qBittorrent's preset: light, 1g, 10g+ or none; set once (default: 1g on
+        a new box)
   --login <name>
         the login's account (default: $SUDO_USER, else you)
   --password-file <file>

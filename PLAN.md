@@ -13,7 +13,7 @@ What carries over from swizzin is the provisioning contract, not the apps:
 - one data layout where hardlinks always work
 - one uid/gid
 - one place that knows how the client, the indexer manager and the Arrs talk to each other
-- `box install <app>`, and it is safe to run again
+- `box install <app>` (planned), and it is safe to run again
 
 ## Non-goals for v1 (parked for the enterprise track)
 

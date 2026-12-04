@@ -48,6 +48,23 @@ func (s *Seedbox) Namespace() (string, error) {
 	return ns, nil
 }
 
+// Owner is the grant's global.puid: the account every file of this box belongs to,
+// and so the one a config root box opens is trusted to belong to.
+func (s *Seedbox) Owner() (int, bool) {
+	ids, _ := s.Grant.data["global"].(map[string]any)
+	switch v := ids["puid"].(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case uint64:
+		return int(v), true
+	case float64:
+		return int(v), true
+	}
+	return 0, false
+}
+
 // Storage reads the grant's two host paths and derives the claims box creates: the
 // one place that names a volume, so the PV, the claim and the chart cannot
 // disagree.

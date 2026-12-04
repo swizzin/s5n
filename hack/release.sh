@@ -9,15 +9,22 @@
 #                             and whether this is the automatic release
 #   verify-version            (VERSION, AUTOMATED) the chart's version, or one patch
 #                             above the last s5n-v* tag
-#   stamp-digest <workdir>    (DIGEST) copy charts/s5n and stamp s5n.default.digest
-#   package-chart <workdir>   (VERSION, DIGEST, AUTOMATED, IMAGE) validate, package,
+#   image-inputs              the hash of everything the s5n image is built from
+#   image-plan <output>       (VERSION, PREV_TAG, PREV_DIGEST, PREV_INPUTS) build or reuse
+#                             the previous image, and which tag and digest it names
+#   previous-image <chart>    the s5n image an unpacked published chart names, as
+#                             tag= and digest= lines
+#   stamp-digest <workdir>    (TAG, DIGEST) copy charts/s5n and stamp s5n.default's tag
+#                             and digest
+#   package-chart <workdir>   (VERSION, TAG, DIGEST, AUTOMATED, IMAGE) validate, package,
 #                             lint and render
 #   chart-digest <output>     (VERSION, CHART_REPO) the digest an already-published
 #                             chart's tag points at now
 #   sign-chart <dist-dir>     (BOX_SIGNING_KEY, VERSION, CHART_DIGEST) write the chart's
 #                             signature over that digest
 #   sign-sums <dist-dir>      (BOX_SIGNING_KEY, VERSION) sign sha256sums.txt
-#   notes <body>              (VERSION) write the release body and print it
+#   notes <body>              (VERSION, IMAGE_TAG, IMAGE_BUILD, IMAGE_PREVIOUS) write the
+#                             release body and print it
 #
 # Inputs are the variables release.yaml's steps already set. Paths must be absolute. The
 # pushes -- helm registry login, helm push, docker push, gh release create, gh release
@@ -29,6 +36,9 @@ usage() {
   cat >&2 <<'USAGE'
 usage: hack/release.sh route <output>
        hack/release.sh verify-version
+       hack/release.sh image-inputs
+       hack/release.sh image-plan <output>
+       hack/release.sh previous-image <chart-dir>
        hack/release.sh stamp-digest <workdir>
        hack/release.sh package-chart <workdir>
        hack/release.sh chart-digest <output>
@@ -134,12 +144,88 @@ step_verify_version() {
   echo "releasing s5n ${VERSION}"
 }
 
-# step_stamp_digest: the tree as it ships, with this run's image digest in
-# s5n.default.digest. The committed variants.yaml keeps its "" and a checkout stays
-# reproducible.
+# step_image_inputs: one sha256 over everything the s5n image is built from, so a release
+# whose inputs did not move keeps the image it already published. It covers the module's own
+# packages cmd/s5n reaches -- their non-test sources and what they embed -- go.mod's go and
+# toolchain lines, and the Dockerfile. The whole go.mod is not in it: box's dependency bumps
+# change no byte of this image (docs/box.md, "Where a release lives").
+step_image_inputs() {
+  local work
+  work=$(mktemp -d)
+  trap "rm -rf '$work'" EXIT
+
+  # Each package's directory and embedded files, from the one list go itself resolves. The
+  # paths are made relative below, so a checkout in another directory hashes the same.
+  go list -deps -f '{{with .Module}}{{if eq .Path "github.com/swizzin/s5n"}}dir {{$.Dir}}{{"\n"}}{{range $.EmbedFiles}}file {{$.Dir}}/{{.}}{{"\n"}}{{end}}{{end}}{{end}}' ./cmd/s5n |
+    while read -r kind path; do
+      case "$kind" in
+      dir) find "$path" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' ;;
+      file) printf '%s\n' "$path" ;;
+      esac
+    done | sort -u > "$work/files"
+
+  awk '/^(go|toolchain) /' go.mod > "$work/manifest"
+  while IFS= read -r file; do
+    printf '%s  %s\n' "$(sha256sum -- "$file" | cut -d' ' -f1)" "${file#"$root"/}" >> "$work/manifest"
+  done < "$work/files"
+  printf '%s  Dockerfile\n' "$(sha256sum Dockerfile | cut -d' ' -f1)" >> "$work/manifest"
+
+  sha256sum "$work/manifest" | cut -d' ' -f1
+}
+
+# step_image_plan: the image this release names. Equal inputs with a previous release's image
+# digest and its label reuse that image; anything else builds, including a chart, digest or
+# label the workflow could not read.
+step_image_plan() {
+  local out=${1:-}
+  need_path output "$out"
+  : "${VERSION:?VERSION is unset}"
+  local inputs build=true tag="$VERSION" digest=""
+  inputs=$(step_image_inputs)
+  if [[ -n "${PREV_TAG:-}" && -n "${PREV_INPUTS:-}" && "${PREV_INPUTS}" == "$inputs" &&
+    "${PREV_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    build=false
+    tag="$PREV_TAG"
+    digest="$PREV_DIGEST"
+  fi
+  {
+    echo "build=${build}"
+    echo "tag=${tag}"
+    echo "digest=${digest}"
+    echo "inputs=${inputs}"
+  } | tee -a "$out"
+}
+
+# step_previous_image: the s5n image a published chart names, read from the chart as
+# `helm pull --untar` leaves it. The committed variants.yaml keeps its ""s, so a released
+# chart is the only place a release's tag and digest are. A chart from before tags were
+# stamped prints an empty tag, which image-plan reads as build.
+step_previous_image() {
+  local chart=${1:-}
+  need_path chart "$chart"
+  test -f "$chart/variants.yaml" || { echo "${chart}: no variants.yaml" >&2; exit 1; }
+  python3 - "$chart/variants.yaml" <<'PY'
+import sys
+out, in_s5n, in_default = {}, False, False
+for line in open(sys.argv[1]).read().splitlines():
+    s = line.strip()
+    if s and not line[:1].isspace() and not s.startswith("#"):
+        in_s5n, in_default = s == "s5n:", False
+    elif in_s5n and line.startswith("  ") and not line.startswith("    ") and s:
+        in_default = s == "default:"
+    elif in_s5n and in_default and s.split(":")[0] in ("tag", "digest"):
+        out[s.split(":")[0]] = s.split(":", 1)[1].strip().strip('"')
+print("tag=" + out.get("tag", ""))
+print("digest=" + out.get("digest", ""))
+PY
+}
+
+# step_stamp_digest: the tree as it ships, with this run's image tag and digest in
+# s5n.default. The committed variants.yaml keeps its ""s and a checkout stays reproducible.
 step_stamp_digest() {
   local work=${1:-}
   need_path workdir "$work"
+  : "${TAG:?TAG is unset}"
   : "${DIGEST:?DIGEST is unset}"
   rm -rf "$work"
   mkdir -p "$work/charts" "$work/hack" "$work/dist"
@@ -158,13 +244,17 @@ step_stamp_digest() {
     echo "digest '${DIGEST}' is not a sha256 digest" >&2
     exit 1
   fi
+  if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+    echo "tag '${TAG}': an image tag a chart names is a release version" >&2
+    exit 1
+  fi
 
-  # Only s5n.default.digest; every other variant keeps the digest it shipped with.
-  python3 - "$work/charts/s5n/variants.yaml" "$DIGEST" <<'PY'
+  # Only s5n.default's tag and digest; every other variant keeps what it shipped with.
+  python3 - "$work/charts/s5n/variants.yaml" "$TAG" "$DIGEST" <<'PY'
 import sys
-path, digest = sys.argv[1], sys.argv[2]
+path, tag, digest = sys.argv[1], sys.argv[2], sys.argv[3]
 lines = open(path).read().splitlines(keepends=True)
-out, in_s5n, in_default, stamped = [], False, False, False
+out, in_s5n, in_default, stamped = [], False, False, set()
 for line in lines:
     stripped = line.strip()
     if stripped and not line[:1].isspace() and not stripped.startswith("#"):
@@ -172,13 +262,16 @@ for line in lines:
         in_default = False
     elif in_s5n and line.startswith("  ") and not line.startswith("    ") and stripped:
         in_default = stripped == "default:"
-    elif in_s5n and in_default and stripped.startswith("digest:"):
+    elif in_s5n and in_default and stripped.split(":")[0] in ("tag", "digest"):
+        key = stripped.split(":")[0]
+        value = tag if key == "tag" else digest
         indent = line[: len(line) - len(line.lstrip())]
-        line = f'{indent}digest: "{digest}"\n'
-        stamped = True
+        line = f'{indent}{key}: "{value}"\n'
+        stamped.add(key)
     out.append(line)
-if not stamped:
-    sys.exit("variants.yaml: no s5n.default.digest line to stamp")
+for key in ("tag", "digest"):
+    if key not in stamped:
+        sys.exit(f"variants.yaml: no s5n.default.{key} line to stamp")
 open(path, "w").write("".join(out))
 PY
 }
@@ -191,6 +284,7 @@ step_package_chart() {
   local work=${1:-}
   need_path workdir "$work"
   : "${VERSION:?VERSION is unset}"
+  : "${TAG:?TAG is unset}"
   : "${DIGEST:?DIGEST is unset}"
   local automated=${AUTOMATED:-false}
   # release.yaml sets IMAGE at the workflow level; the default is the same value.
@@ -205,10 +299,11 @@ step_package_chart() {
   fi
   local tgz="$work/dist/s5n-${VERSION}.tgz"
   test -f "$tgz" || { echo "helm package did not produce $(basename "$tgz")" >&2; exit 1; }
-  # The package lints, reads back and renders the image this run pushed, by tag and
-  # digest. The chart refuses to render without a login, so the render says there is one
-  # (as box does) and gives the host its apps are served at; it ships no torrent port,
-  # since a helm install sets one from the band Kubernetes does not assign itself.
+  # The package lints, reads back and renders the image this run names, by tag and
+  # digest: the release's own tag, or the one an unchanged image kept. The chart refuses
+  # to render without a login, so the render says there is one (as box does) and gives the
+  # host its apps are served at; it ships no torrent port, since a helm install sets one
+  # from the band Kubernetes does not assign itself.
   helm lint "$tgz" --set auth.edge=true --set gateway.host=box.example.com \
     --set apps.qbittorrent.torrent.port=30080
   helm show values "$tgz" >/dev/null
@@ -216,7 +311,7 @@ step_package_chart() {
   rendered=$(helm template release "$tgz" -n seedbox \
     --set auth.edge=true --set gateway.host=box.example.com \
     --set apps.qbittorrent.torrent.port=30080)
-  want="${image}:${VERSION}@${DIGEST}"
+  want="${image}:${TAG}@${DIGEST}"
   if ! grep -q "$want" <<<"$rendered"; then
     echo "the packaged chart does not render ${want}" >&2
     exit 1
@@ -298,28 +393,44 @@ step_sign_sums() {
 
 # step_notes: the app images and platform pins that moved since the previous s5n-v* tag,
 # or everything a first tag ships -- through the same parser the release decision uses.
+# The s5n image leads the body: it is the one fact about every app that runs it.
 step_notes() {
   local out=${1:-}
   need_path body "$out"
   : "${VERSION:?VERSION is unset}"
+  : "${IMAGE_TAG:?IMAGE_TAG is unset}"
   git fetch --tags --force --quiet
   local tag prev
   tag="s5n-v${VERSION}"
   # The first s5n-v* tag leaves grep nothing to print, and its exit 1 under pipefail would
   # end the step before the --all branch.
   prev=$(git tag --list 's5n-v*' | { grep -vx "$tag" || true; } | sort -V | tail -1)
+  local image_line
+  if [[ "${IMAGE_BUILD:-true}" = false ]]; then
+    : "${IMAGE_PREVIOUS:?IMAGE_PREVIOUS is unset}"
+    image_line="s5n image: ${IMAGE_TAG}, unchanged since ${IMAGE_PREVIOUS}"
+  else
+    image_line="s5n image: ${IMAGE_TAG} (rebuilt)"
+  fi
+  local notes
+  notes=$(mktemp)
+  trap "rm -f '$notes'" EXIT
   mkdir -p "$(dirname "$out")"
   if [[ -n "$prev" ]]; then
-    go run ./hack/release notes "$prev" "$tag" > "$out"
+    go run ./hack/release notes "$prev" "$tag" > "$notes"
   else
-    go run ./hack/release notes --all "$tag" > "$out"
+    go run ./hack/release notes --all "$tag" > "$notes"
   fi
+  { printf '%s\n\n' "$image_line"; cat "$notes"; } > "$out"
   cat "$out"
 }
 
 case "${1:-}" in
   route) step_route "${2:-}" ;;
   verify-version) step_verify_version ;;
+  image-inputs) step_image_inputs ;;
+  image-plan) step_image_plan "${2:-}" ;;
+  previous-image) step_previous_image "${2:-}" ;;
   stamp-digest) step_stamp_digest "${2:-}" ;;
   package-chart) step_package_chart "${2:-}" ;;
   chart-digest) step_chart_digest "${2:-}" ;;

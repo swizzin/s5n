@@ -6,11 +6,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"github.com/swizzin/s5n/internal/settingsdirs"
+	"golang.org/x/sys/unix"
 )
 
 // LinuxPathHost is the real host: stat, statfs, /proc/self/mountinfo, mkdir and
@@ -95,6 +98,88 @@ func (LinuxPathHost) MakeRoot(path string, uid, gid int) (bool, error) {
 // Own is the settings directories' write half on the real host.
 func (LinuxPathHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
 	return settingsdirs.Own(root, plan, uid, gid)
+}
+
+// CanWrite asks the kernel as uid:gid. The directory is opened as this process is
+// (root, in practice), so a parent's permissions do not matter: a pod gets the
+// directory bind-mounted. A name is opened inside root's handle and never through a link.
+func (LinuxPathHost) CanWrite(root, name string, uid, gid int) Access {
+	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
+	fd, err := unix.Open(root, flags, 0)
+	if err != nil {
+		return AccessUnknown
+	}
+	defer unix.Close(fd) //nolint:errcheck // a read-only probe
+	if name == "" {
+		return accessAs(fd, uid, gid)
+	}
+	sub, err := unix.Openat(fd, name, flags|unix.O_NOFOLLOW, 0)
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return accessAs(fd, uid, gid)
+	case err != nil:
+		return AccessUnknown
+	}
+	defer unix.Close(sub) //nolint:errcheck // a read-only probe
+	return accessAs(sub, uid, gid)
+}
+
+// accessAs becomes uid:gid on a thread that never comes back: LockOSThread without
+// UnlockOSThread ends the thread with the goroutine, so no other goroutine's ids
+// move.
+func accessAs(fd, uid, gid int) Access {
+	euid, egid := os.Geteuid(), os.Getegid()
+	done := make(chan Access, 1)
+	go func() {
+		runtime.LockOSThread()
+		if err := becomeID(uid, gid); err != nil {
+			// Without root the ids can only be the ones we already have.
+			if errors.Is(err, unix.EPERM) && euid == uid && egid == gid {
+				done <- checkAccess(fd)
+				return
+			}
+			done <- AccessUnknown
+			return
+		}
+		done <- checkAccess(fd)
+	}()
+	return <-done
+}
+
+// becomeID sets this thread's groups, group and user, in that order, with raw
+// syscalls: syscall.Setuid and friends change every thread in the process.
+func becomeID(uid, gid int) error {
+	groups := []uint32{uint32(gid)}
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETGROUPS, uintptr(len(groups)), uintptr(unsafe.Pointer(&groups[0])), 0); errno != 0 {
+		return errno
+	}
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESGID, uintptr(gid), uintptr(gid), uintptr(gid)); errno != 0 {
+		return errno
+	}
+	if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, uintptr(uid), uintptr(uid), uintptr(uid)); errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// checkAccess is access(2) as the current thread's ids on the opened directory.
+func checkAccess(fd int) Access {
+	err := unix.Faccessat(fd, ".", unix.W_OK|unix.X_OK, 0)
+	// The kernel refuses on the mode before it looks at a read-only mount, which no
+	// chown fixes.
+	var fs unix.Statfs_t
+	if err != nil && unix.Fstatfs(fd, &fs) == nil && fs.Flags&unix.ST_RDONLY != 0 {
+		return AccessReadOnly
+	}
+	switch {
+	case err == nil:
+		return AccessWritable
+	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):
+		return AccessDenied
+	case errors.Is(err, unix.EROFS):
+		return AccessReadOnly
+	}
+	return AccessUnknown
 }
 
 var _ PathHost = LinuxPathHost{}

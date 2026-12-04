@@ -76,7 +76,6 @@ func healthHarness(t *testing.T, state *healthState, now map[string]update.AppHe
 		Options:    notice.Options{Box: "box.example.com", Seedbox: "seedbox"},
 		Out:        &say.Plain{W: &buf},
 		ConfigRoot: t.TempDir(),
-		Namespace:  "seedbox",
 	}, &buf
 }
 
@@ -106,7 +105,7 @@ func TestAHealthFlipPostsOneNotice(t *testing.T) {
 	if !strings.Contains(got.Text, "sonarr is not ready (restarting, 4 restarts)") {
 		t.Fatalf("text = %q", got.Text)
 	}
-	if !strings.Contains(got.Text, "kubectl -n seedbox logs statefulset/sonarr") {
+	if !strings.Contains(got.Text, "box logs sonarr") {
 		t.Fatalf("text = %q, want the logs named for an app box has no copy of", got.Text)
 	}
 	if state.saves != 1 || state.state.Health["sonarr"].Ready || state.state.Health["sonarr"].Reason != "restarting, 4 restarts" {
@@ -167,7 +166,7 @@ func TestTheRollbackCommandNeedsASnapshotFromTheLastStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := update.State{LastStep: &update.StepRecord{From: "0.5.1", To: "0.5.2", Moved: []string{"radarr"}}}
-	h := healthRead{ConfigRoot: root, Namespace: "seedbox"}
+	h := healthRead{ConfigRoot: root}
 
 	if got := h.command("radarr", state); got != "box rollback radarr" {
 		t.Fatalf("command = %q, want the rollback for an app with this step's copy", got)
@@ -185,7 +184,7 @@ func TestTheRollbackCommandNeedsASnapshotFromTheLastStep(t *testing.T) {
 		{"another step's copy", "radarr", update.State{LastStep: &update.StepRecord{From: "0.4.0", To: "0.5.0", Moved: []string{"radarr"}}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			want := "kubectl -n seedbox logs statefulset/" + c.app
+			want := "box logs " + c.app
 			if got := h.command(c.app, c.state); got != want {
 				t.Fatalf("command = %q, want %q", got, want)
 			}

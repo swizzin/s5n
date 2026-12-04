@@ -11,6 +11,8 @@ data:
   blessedRepositories: "registry.example.com/seedbox/arr,registry.example.com/seedbox/arr-alt,registry.example.com/seedbox/qbittorrent"
   serviceType: LoadBalancer
   torrentNodePort: "30500"
+  puid: "1000"
+  pgid: "1000"
 
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -51,6 +53,26 @@ spec:
   matchResources:
     # The binding is cluster-scoped, so the user cannot edit it; it selects
     # their namespace by the name label the API server puts on every namespace.
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["example-user"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: s5n-grant-example-user-ids
+  labels:
+    app.kubernetes.io/part-of: s5n
+spec:
+  policyName: s5n-granted-ids
+  validationActions: ["Deny"]
+  paramRef:
+    name: s5n-grant-example-user
+    namespace: s5n-system
+    parameterNotFoundAction: Deny
+  matchResources:
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name

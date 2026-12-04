@@ -152,7 +152,9 @@ func testConfigPath(k K0sInstaller) string {
 
 // testInstallArgs spells out the flags box runs.
 func testInstallArgs(plan InstallPlan) string {
-	return "install controller --single --config " + plan.ConfigPath + " --kubelet-extra-args=--node-ip=" + plan.NodeIP
+	return "install controller --single --config " + plan.ConfigPath +
+		" --kubelet-extra-args=--node-ip=" + plan.NodeIP +
+		" --disable-components=metrics-server,autopilot,update-prober"
 }
 
 func TestK0sInstallSequence(t *testing.T) {
@@ -170,6 +172,16 @@ func TestK0sInstallSequence(t *testing.T) {
 	// The node IP where the kubelet reads it, the API's in the config beside it.
 	if !strings.Contains(testInstallArgs(plan), "--kubelet-extra-args=--node-ip="+testNodeIP) {
 		t.Errorf("the install does not pin the node IP: %q", testInstallArgs(plan))
+	}
+	// Every component box never uses is off from the first start: an upgrade of a box
+	// installed without this flag has to remove what k0s already deployed for them.
+	for _, component := range []string{"metrics-server", "autopilot", "update-prober"} {
+		if !strings.Contains(testInstallArgs(plan), component) {
+			t.Errorf("the install leaves %s on: %q", component, testInstallArgs(plan))
+		}
+	}
+	if strings.Contains(testInstallArgs(plan), "helm") {
+		t.Errorf("the install disables k0s's Helm controller: %q", testInstallArgs(plan))
 	}
 	gotConfig, err := os.ReadFile(plan.ConfigPath)
 	if err != nil {
@@ -228,7 +240,14 @@ func TestK0sInstallRefusesBeforeFetch(t *testing.T) {
 				k.Evidence = func() []Finding {
 					return []Finding{{Kind: "state", Name: K0sStateDir}}
 				}
-				return testPlan(testConfigPath(*k))
+				p := testPlan(testConfigPath(*k))
+				// A config an earlier box wrote: an existing box is used, never
+				// reinstalled, so its bytes are not compared with today's template.
+				p.ConfigPath = filepath.Join(t.TempDir(), "k0s.yaml")
+				if err := os.WriteFile(p.ConfigPath, []byte(k0sNodeConfigBeforeMetrics(p.NodeIP)), 0o644); err != nil {
+					t.Fatalf("write an earlier box's config: %v", err)
+				}
+				return p
 			},
 			want: "k0s is already on this host (state " + K0sStateDir + ")",
 		},

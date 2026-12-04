@@ -568,7 +568,7 @@ apps:
 		t.Fatalf("encode the read: %v", err)
 	}
 	o := discoverOptions{Root: root, Box: testChartVersion}
-	if _, err := writeSnapshot(path, archive.ModeFinal, o, read); err != nil {
+	if _, err := writeSnapshot(path, archive.ModeFinal, o, read, nil); err != nil {
 		t.Fatalf("write the snapshot: %v", err)
 	}
 	opened, err := bundle.Open(path, filepath.Join(t.TempDir(), "open"), nil, nil)

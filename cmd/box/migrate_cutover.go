@@ -149,13 +149,13 @@ func migrateCutover(ctx context.Context, o cutoverOptions, out say.Reporter) err
 }
 
 // keepSurvey keeps a refusing cutover's read, so the next run has a prior.
-func keepSurvey(read *migrationRead, o cutoverOptions) (string, error) {
+func keepSurvey(read *migrationRead, o cutoverOptions, out say.Reporter) (string, error) {
 	if err := encodeRead(read); err != nil {
 		return "", err
 	}
 	path := surveyPath(o)
 	read.setReport(archive.ModeSurvey, path, o.discoverOptions, nil)
-	survey, err := writeSnapshot(path, archive.ModeSurvey, o.discoverOptions, *read)
+	survey, err := writeSnapshot(path, archive.ModeSurvey, o.discoverOptions, *read, out)
 	if err != nil {
 		return "", err
 	}
@@ -224,7 +224,7 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 	}
 	if len(running) > 0 {
 		// Save the read before printing stops, so the next cutover has it.
-		kept, err := keepSurvey(&read, o)
+		kept, err := keepSurvey(&read, o, out)
 		if err != nil {
 			return errors.Join(errCutoverStillRunning, err)
 		}
@@ -242,7 +242,7 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 	}
 	// The prior read decides whether this one is enough: an app gone missing
 	// stops the run, keeping this read.
-	if err := checkPriorRead(prior, &read, o, out, func() (string, error) { return keepSurvey(&read, o) }); err != nil {
+	if err := checkPriorRead(prior, &read, o, out, func() (string, error) { return keepSurvey(&read, o, out) }); err != nil {
 		return err
 	}
 	// Carry the earlier read's answers and never ask again (rule 10).
@@ -273,7 +273,7 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 		return err
 	}
 	read.setReport(archive.ModeFinal, path, o.discoverOptions, nil)
-	wrote, err := writeSnapshot(path, archive.ModeFinal, o.discoverOptions, read)
+	wrote, err := writeSnapshot(path, archive.ModeFinal, o.discoverOptions, read, out)
 	if err != nil {
 		return err
 	}

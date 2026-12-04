@@ -36,6 +36,25 @@ func TestWiringSeerrRowNamesTheAddressPeopleUse(t *testing.T) {
 	}
 }
 
+// A rehearsal has no internet, so nobody can sign in with Plex there: the row waits for
+// the real run and names no address.
+func TestWiringSeerrRowOnARehearsalWaitsForTheRealRun(t *testing.T) {
+	r, _ := newMediaHarness(t, true)
+	r.Config.Rehearsal = true
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	s := step(res, "seerr/plex")
+	if s == nil || s.Result != stepPending {
+		t.Fatalf("seerr/plex = %+v, want pending", s)
+	}
+	const want = "Seerr has no admin account yet: a rehearsal has no internet, so this waits for the real run"
+	if s.Detail != want {
+		t.Fatalf("seerr/plex detail = %q, want %q", s.Detail, want)
+	}
+}
+
 // A migrated Seerr brings its admin in the settings the snapshot carried, and
 // there is nothing left for the wiring Job to ask of it: the row is not printed
 // at all, because a box with a signed-in Seerr has no to-do there.

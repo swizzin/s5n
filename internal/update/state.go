@@ -1,7 +1,6 @@
 package update
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,12 +41,27 @@ type State struct {
 	// Health is each app's readiness as last read. A notice follows a Ready
 	// flip either way; the first read is recorded silently.
 	Health map[string]AppHealth `json:"health,omitempty"`
+	// Skipped is a timer wake another command kept out: it ran no check. The
+	// next completed check clears it, and it is never a problem.
+	Skipped *Skip `json:"skipped,omitempty"`
 }
 
 // AppHealth is one app's readiness and a short reason when it is not.
 type AppHealth struct {
 	Ready  bool   `json:"ready"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// Skip is one refused timer wake: when it woke, and what held the lock.
+type Skip struct {
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason"`
+}
+
+// Checked records a completed check and clears the skip it answers.
+func (s *State) Checked(at time.Time) {
+	s.LastCheck = at
+	s.Skipped = nil
 }
 
 // Due says whether a timer wake has a check to make: never checked, or a whole
@@ -94,8 +108,9 @@ type FileState struct {
 	Path string
 }
 
-// Load reads the record. A missing file is a box that never checked; a
-// malformed one is an error, because guessing could skip a failed release.
+// Load reads the record. A missing file is a box that never checked; a malformed one
+// is an error, because guessing could skip a failed release. A field a newer box added
+// is not malformed: the record outlives the box that wrote it, so it is left alone.
 func (s FileState) Load() (State, error) {
 	var state State
 	data, err := os.ReadFile(s.Path)
@@ -105,9 +120,7 @@ func (s FileState) Load() (State, error) {
 	if err != nil {
 		return state, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&state); err != nil {
+	if err := json.Unmarshal(data, &state); err != nil {
 		return State{}, fmt.Errorf("%s: %w", s.Path, err)
 	}
 	return state, nil

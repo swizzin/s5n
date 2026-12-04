@@ -183,10 +183,10 @@ func replicasOf(set *appsv1.StatefulSet) int32 {
 	return 1
 }
 
-// Readiness reads every app for the timer: all pods ready, or a short reason.
-// This asks "is anything wrong now", not the gate's "did this step break it", so
-// every app is asked; an app scaled to zero has nothing to run and is ready.
-func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error) {
+// Readiness reads every app for the timer: all pods ready, or a short reason. booted is
+// when the host last booted, zero when unknown: the exits a reboot caused are not the app
+// restarting. This asks "is anything wrong now", so every app is asked, not only moved ones.
+func (w *Workloads) Readiness(ctx context.Context, booted time.Time) (map[string]AppHealth, error) {
 	sets, err := w.statefulSets(ctx)
 	if err != nil {
 		return nil, err
@@ -211,16 +211,25 @@ func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error)
 	}
 	ready := make(map[string]int, len(want))
 	restarts := make(map[string]int32, len(want))
+	rebooted := make(map[string]bool, len(want))
 	for i := range pods {
 		app := pods[i].Labels[appLabel]
 		if _, ok := want[app]; !ok {
 			continue
 		}
-		if podReady(&pods[i]) {
+		isReady := podReady(&pods[i])
+		if isReady {
 			ready[app]++
 		}
-		if n := appRestarts(&pods[i]); n > restarts[app] {
-			restarts[app] = n
+		inst := Instance{App: app}
+		inst.setExits(&pods[i])
+		// The host's reboot ended this run, so its exits are not the app restarting.
+		if inst.RestartedByReboot(booted) {
+			rebooted[app] = rebooted[app] || !isReady
+			continue
+		}
+		if inst.Restarts > restarts[app] {
+			restarts[app] = inst.Restarts
 		}
 	}
 	for app, n := range want {
@@ -233,6 +242,8 @@ func (w *Workloads) Readiness(ctx context.Context) (map[string]AppHealth, error)
 			h.Ready = true
 		case restarts[app] > 0:
 			h.Reason = fmt.Sprintf("restarting, %s", plural(int(restarts[app]), "restart", "restarts"))
+		case rebooted[app]:
+			h.Reason = "starting"
 		default:
 			h.Reason = "not ready"
 		}
@@ -265,6 +276,16 @@ type Instance struct {
 	// Restarts is the app container's exits and when the last one ended.
 	Restarts    int32
 	LastRestart time.Time
+	// LastRunStarted is when the run that ended last had started. It dates a reboot: the
+	// runtime records the end of a run a reboot cut off only once the host is back.
+	LastRunStarted time.Time
+	// LoginWait is what the pod's wait-for-login init container says: that it is still
+	// waiting for the box's login, or the line it left when it stopped waiting. Empty
+	// when the pod is ready or had no such container.
+	LoginWait string
+	// LoginWaiting is that container still running: the app has not started in this pod,
+	// so its restarts are all from before it.
+	LoginWaiting bool
 }
 
 // Instances reads every StatefulSet of the release with its pod: status lists all
@@ -282,8 +303,35 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A StatefulSet's pod carries the instance as its name label; the wiring Job's
-	// pod carries the release and no instance, so it is not an app.
+	newest := newestPods(pods)
+	out := make([]Instance, 0, len(sets))
+	for i := range sets {
+		set := &sets[i]
+		inst := Instance{App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0}
+		pod := newest[set.Name]
+		inst.Image = parseImage(appImage(pod, set, inst.App))
+		if pod == nil {
+			inst.NoPod = true
+		} else {
+			inst.Ready = podReady(pod)
+			inst.Since = readySince(pod)
+			inst.setExits(pod)
+			if !inst.Ready {
+				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
+			}
+		}
+		if inst.Scaled {
+			inst.Ready = true
+		}
+		out = append(out, inst)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// newestPods is each instance's newest pod. A StatefulSet's pod carries the instance as its
+// name label; the wiring Job's pod carries the release and no instance, so it is not an app.
+func newestPods(pods []corev1.Pod) map[string]*corev1.Pod {
 	newest := make(map[string]*corev1.Pod, len(pods))
 	for i := range pods {
 		pod := &pods[i]
@@ -298,26 +346,36 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 			newest[name] = pod
 		}
 	}
-	out := make([]Instance, 0, len(sets))
-	for i := range sets {
-		set := &sets[i]
-		inst := Instance{App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0}
-		pod := newest[set.Name]
-		inst.Image = parseImage(appImage(pod, set, inst.App))
-		if pod == nil {
-			inst.NoPod = true
-		} else {
-			inst.Ready = podReady(pod)
-			inst.Since = readySince(pod)
-			inst.Restarts, inst.LastRestart, inst.Reason = containerExits(pod, inst.App)
+	return newest
+}
+
+// loginWaitContainer is the chart's init container for an app whose start is fatal when the
+// box's login is unreachable (workloads.yaml, filebrowser).
+const loginWaitContainer = "wait-for-login"
+
+// loginWait is that container's sentence: still waiting, or the line it left when it stopped
+// waiting so the app starts anyway. Its message is one line (cmd/s5n's wait-login).
+func loginWait(pod *corev1.Pod) (line string, waiting bool) {
+	for _, status := range pod.Status.InitContainerStatuses {
+		if status.Name != loginWaitContainer {
+			continue
 		}
-		if inst.Scaled {
-			inst.Ready = true
+		switch {
+		case status.State.Running != nil:
+			return "waiting for the login", true
+		case status.State.Terminated != nil:
+			return firstLine(status.State.Terminated.Message), false
 		}
-		out = append(out, inst)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	return "", false
+}
+
+// firstLine is a termination message as the one trimmed line a status row prints.
+func firstLine(message string) string {
+	if nl := strings.IndexByte(message, '\n'); nl >= 0 {
+		message = message[:nl]
+	}
+	return strings.TrimSpace(message)
 }
 
 // readySince is when a pod's Ready condition became true; a pod that is not ready
@@ -331,25 +389,31 @@ func readySince(pod *corev1.Pod) time.Time {
 	return time.Time{}
 }
 
-// containerExits is the app container's restart count, when its last exit ended,
-// and its own waiting reason.
-func containerExits(pod *corev1.Pod, app string) (int32, time.Time, string) {
-	name := appContainer(pod, app)
+// setExits reads the app container's restart count, the run that ended last, and its
+// own waiting reason.
+func (inst *Instance) setExits(pod *corev1.Pod) {
+	name := appContainer(pod, inst.App)
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name != name {
 			continue
 		}
-		var last time.Time
-		if status.LastTerminationState.Terminated != nil {
-			last = status.LastTerminationState.Terminated.FinishedAt.Time
+		inst.Restarts = status.RestartCount
+		if ended := status.LastTerminationState.Terminated; ended != nil {
+			inst.LastRestart, inst.LastRunStarted = ended.FinishedAt.Time, ended.StartedAt.Time
 		}
-		reason := ""
 		if status.State.Waiting != nil {
-			reason = status.State.Waiting.Reason
+			inst.Reason = status.State.Waiting.Reason
 		}
-		return status.RestartCount, last, reason
+		return
 	}
-	return 0, time.Time{}, ""
+}
+
+// RestartedByReboot says the app's exits are the host's reboot alone: the run that ended
+// last started before the boot, so nothing has restarted since. A container in
+// CrashLoopBackOff is restarting whatever its history, and a zero time is unknown.
+func (inst Instance) RestartedByReboot(booted time.Time) bool {
+	return inst.Restarts > 0 && inst.Reason != "CrashLoopBackOff" &&
+		!inst.LastRunStarted.IsZero() && !booted.IsZero() && inst.LastRunStarted.Before(booted)
 }
 
 // podReady is a pod's Ready condition.

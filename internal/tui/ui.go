@@ -399,6 +399,9 @@ func (u *UI) Select(f setup.Select) (string, error) {
 		Title(label(f.Prompt, f.Key)).
 		Options(optionKeys(f.Options)...).
 		Value(&value)
+	if f.Help != "" {
+		field = field.Description(f.Help)
+	}
 	if err := u.run(field, func() {
 		u.record(label(f.Prompt, f.Key), optionLabel(f.Options, value))
 	}); err != nil {

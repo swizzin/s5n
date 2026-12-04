@@ -11,6 +11,8 @@ data:
   blessedRepositories: "docker.io/ghostchu/peerbanhelper,docker.io/jellyfin/jellyfin,ghcr.io/autobrr/autobrr,ghcr.io/autobrr/qui,ghcr.io/gtsteffaniak/filebrowser,ghcr.io/home-operations/bazarr,ghcr.io/home-operations/lidarr,ghcr.io/home-operations/plex,ghcr.io/home-operations/prowlarr,ghcr.io/home-operations/qbittorrent,ghcr.io/home-operations/radarr,ghcr.io/home-operations/sabnzbd,ghcr.io/home-operations/sonarr,ghcr.io/home-operations/tautulli,ghcr.io/maintainerr/maintainerr,ghcr.io/seerr-team/seerr,ghcr.io/swizzin/qbittorrent,ghcr.io/swizzin/s5n"
   serviceType: NodePort
   torrentNodePort: "31111"
+  puid: "1000"
+  pgid: "1000"
 
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -51,6 +53,26 @@ spec:
   matchResources:
     # The binding is cluster-scoped, so the user cannot edit it; it selects
     # their namespace by the name label the API server puts on every namespace.
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["seedbox"]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: s5n-grant-seedbox-ids
+  labels:
+    app.kubernetes.io/part-of: s5n
+spec:
+  policyName: s5n-granted-ids
+  validationActions: ["Deny"]
+  paramRef:
+    name: s5n-grant-seedbox
+    namespace: s5n-system
+    parameterNotFoundAction: Deny
+  matchResources:
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name

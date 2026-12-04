@@ -1,0 +1,35 @@
+Set qBittorrent to a preset, replacing the values it has.
+
+Usage:
+  box preset qbittorrent <preset> [flags]
+  box preset qbittorrent --undo [flags]
+
+Arguments:
+  <preset>
+        light, 1g or 10g+; it writes qBittorrent.conf and the values file's
+        apps.qbittorrent.preset
+
+Options:
+  --undo
+        put back the settings the newest backup holds
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # stop qBittorrent, write the 10g+ settings, and start it
+  sudo box preset qbittorrent 10g+
+
+  # put the settings the newest backup holds back
+  sudo box preset qbittorrent --undo
+
+Docs: https://s5n.swizzin.ltd/apps/qbittorrent/#presets

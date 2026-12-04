@@ -51,6 +51,9 @@ type Config struct {
 	Jellyfin       *JellyfinConfig    `json:"jellyfin,omitempty"`
 	Instances      []Instance         `json:"instances"`
 	Bazarrs        []BazarrConfig     `json:"bazarrs,omitempty"`
+	// Rehearsal is a box rehearsing a migration, which has no internet: a Plex claim
+	// cannot happen there, so its rows wait for the real run.
+	Rehearsal bool `json:"rehearsal,omitempty"`
 }
 
 // JellyfinConfig carries what the Job needs to make the server usable: the

@@ -278,6 +278,17 @@
               },
               "description": "The subnets the WebUI admits without a login. Empty keeps the private ranges a plain install has used; box writes the cluster's pod network with this host's own address removed on every apply, so a host process is asked for the login."
             },
+            "preset": {
+              "type": "string",
+              "enum": [
+                "",
+                "light",
+                "1g",
+                "10g+"
+              ],
+              "default": "",
+              "description": "The tuning preset the init container seeds into qBittorrent.conf once, and only where the file has no value of its own: light, 1g or 10g+. Empty seeds nothing, and a later preset never overwrites a value the file already holds."
+            },
             "rewritePath": {
               "type": "boolean"
             },

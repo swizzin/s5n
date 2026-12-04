@@ -2533,9 +2533,10 @@ PY
   # probe carries no release label, so it proves the login's ingress policy.
   log "the login refuses every caller but the Gateway"
   # A bare `kubectl run` is refused by Pod Security, and that refusal must not read as the timeout.
+  # The pod runs as the seedbox's own user, the only one the grant's binding admits.
   probe_out=$(timeout 90 $K -n "$NS" run oidc-probe --rm -i --restart=Never \
     --labels=s5n.io/probe=oidc --image="$CURL_IMAGE" --quiet \
-    --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":65534,"runAsGroup":65534,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"oidc-probe","image":"'"$CURL_IMAGE"'","command":["curl","-s","-o","/dev/null","--max-time","5","-w","%{http_code}","http://authelia.s5n-system:9091/auth/api/health"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"runAsUser":65534}}]}}' \
+    --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"',"runAsGroup":'"$SEEDBOX_PGID"',"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"oidc-probe","image":"'"$CURL_IMAGE"'","command":["curl","-s","-o","/dev/null","--max-time","5","-w","%{http_code}","http://authelia.s5n-system:9091/auth/api/health"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"'}}]}}' \
     2>&1 || true)
   echo "  probe (no release label) -> authelia.s5n-system:9091/auth/api/health: ${probe_out:-timed out}"
   case "$probe_out" in
@@ -3118,9 +3119,11 @@ PY
   # A namespace-scoped kubeconfig can write a SecurityPolicy in its own namespace, and
   # Envoy Gateway lets a route-targeted policy override the Gateway's -- a working
   # bypass. The bindings root creates at adduser refuse it (hack/render-grant is the same
-  # renderer), and the grant's own port is used so the peers Service is admitted too.
+  # renderer), and the grant's own port and uid:gid are used so the peers Service and the
+  # chart's pods are admitted too.
   log "admission: the login cannot be removed or overridden from ${NS}"
-  go run ./hack/render-grant charts/s5n "$NS" "${TORRENT_PORT:-}" NodePort | $K apply -f - >/dev/null
+  go run ./hack/render-grant charts/s5n "$NS" "${TORRENT_PORT:-}" NodePort \
+    "$SEEDBOX_PUID" "$SEEDBOX_PGID" | $K apply -f - >/dev/null
   $K apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: ServiceAccount
@@ -3293,6 +3296,100 @@ EOF
     fail=1
   fi
 
+  # ---- admission: a pod runs as the grant's uid and gid -----------------------
+  # Pod Security restricted refuses uid 0 and says nothing about the rest, so the grant's
+  # own pair is what holds a pod to this seedbox's user. Every fixture carries a blessed
+  # image and a restricted security context, so the id in each case is the only reason
+  # left to refuse it; the first two are the chart's own shape and must be admitted.
+  log "admission: a pod may only run as its seedbox's own uid and gid in ${NS}"
+  # idpod <name> <pod securityContext> <container securityContext>: "none" leaves that
+  # level's securityContext out.
+  idpod() {
+    local name=$1 podctx=$2 containerctx=$3
+    printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\nspec:\n  restartPolicy: Never\n' "$name"
+    [ "$podctx" = none ] || printf '  securityContext:\n%s\n' "$podctx"
+    printf '  containers:\n    - name: probe\n      image: %s\n      securityContext:\n' "$IMAGE"
+    printf '        allowPrivilegeEscalation: false\n        capabilities: {drop: ["ALL"]}\n'
+    [ "$containerctx" = none ] || printf '%s\n' "$containerctx"
+  }
+  # ctx <indent> <uid|none> <gid|none> [fsGroup|none] [supplementalGroups]: one
+  # restricted-valid block at that indent.
+  ctx() {
+    local pad=$1 uid=$2 gid=$3 fs=${4:-none} sup=${5:-}
+    [ "$uid" = none ] || printf '%srunAsUser: %s\n' "$pad" "$uid"
+    [ "$gid" = none ] || printf '%srunAsGroup: %s\n' "$pad" "$gid"
+    [ "$fs" = none ] || printf '%sfsGroup: %s\n' "$pad" "$fs"
+    [ -z "$sup" ] || printf '%ssupplementalGroups: %s\n' "$pad" "$sup"
+    printf '%srunAsNonRoot: true\n%sseccompProfile: {type: RuntimeDefault}\n' "$pad" "$pad"
+  }
+  granted_pod=$(ctx '    ' "$SEEDBOX_PUID" "$SEEDBOX_PGID" "$SEEDBOX_PGID")
+  granted_container=$(ctx '        ' "$SEEDBOX_PUID" "$SEEDBOX_PGID")
+  # A dry run creates nothing; the binding lands a moment after the grant, so a denial is
+  # retried the way the routes above are.
+  id_case() { # id_case <label> <name> <pod ctx> <container ctx> <allow|deny> <message>
+    local label=$1 name=$2 podctx=$3 containerctx=$4 verdict=$5 want=$6
+    local out="$WORK/ids-$name.txt"
+    : >"$out"
+    for _ in $(seq 1 30); do
+      if idpod "$name" "$podctx" "$containerctx" |
+        $K --as="$SA" -n "$NS" create --dry-run=server -f - >"$out" 2>&1; then
+        if [ "$verdict" = allow ]; then echo "  ${label}: admitted"; return 0; fi
+        sleep 1
+        continue
+      fi
+      if [ "$verdict" = deny ] && grep -q "$want" "$out"; then
+        echo "  ${label}: denied ($(sed -n 's/.*denied request: //p' "$out" | head -1))"
+        return 0
+      fi
+      if [ "$verdict" = allow ]; then
+        echo "  ${label}: refused"
+      else
+        echo "  ${label}: admitted, or refused for another reason"
+      fi
+      sed 's/^/    /' "$out" || true
+      fail=1
+      return 0
+    done
+    echo "  ${label}: no answer from the API server"
+    fail=1
+  }
+  id_case "the chart's own shape" e2e-ids-granted "$granted_pod" none allow ""
+  # A container's own id wins over the pod's, so this pair is the grant's.
+  id_case "ids set per container" e2e-ids-container \
+    "$(ctx '    ' 65534 65534)" "$granted_container" allow ""
+  id_case "another uid" e2e-ids-uid "$(ctx '    ' 65534 "$SEEDBOX_PGID")" none deny \
+    "a container may only run as its seedbox's own uid"
+  id_case "no runAsUser at all" e2e-ids-nouid "$(ctx '    ' none "$SEEDBOX_PGID")" none deny \
+    "a container may only run as its seedbox's own uid"
+  id_case "a container that overrides the pod's uid" e2e-ids-cuid \
+    "$granted_pod" "$(ctx '        ' 65534 "$SEEDBOX_PGID")" deny \
+    "a container may only run as its seedbox's own uid"
+  id_case "runAsGroup 0" e2e-ids-gid0 "$(ctx '    ' "$SEEDBOX_PUID" 0)" none deny \
+    "a container may only run as its seedbox's own gid"
+  id_case "fsGroup another gid" e2e-ids-fsgroup \
+    "$(ctx '    ' "$SEEDBOX_PUID" "$SEEDBOX_PGID" 65534)" none deny \
+    "fsGroup may only be its seedbox's own gid"
+  id_case "supplementalGroups [0]" e2e-ids-sup \
+    "$(ctx '    ' "$SEEDBOX_PUID" "$SEEDBOX_PGID" none '[0]')" none deny \
+    "supplementalGroups may only name its seedbox's own gid"
+  # `kubectl debug` writes `pods/ephemeralcontainers`, which a rule for pods does not
+  # match: the pod here is admitted at the grant's ids, so only a debug container at
+  # another uid can be refused.
+  log "admission: a debug container may not run as another uid either"
+  idpod e2e-ids-debug "$granted_pod" none |
+    $K --as="$SA" -n "$NS" create -f - >/dev/null ||
+    { echo "the grant's own pod was refused"; fail=1; }
+  debug_patch='{"spec":{"ephemeralContainers":[{"name":"dbg","image":"'"$IMAGE"'","securityContext":{"runAsUser":65534,"runAsGroup":'"$SEEDBOX_PGID"',"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
+  if $K --as="$SA" -n "$NS" patch pod e2e-ids-debug --subresource=ephemeralcontainers \
+    --type=merge -p "$debug_patch" >"$WORK/ids-debug.txt" 2>&1; then
+    echo "  a debug container at another uid: admitted"; fail=1
+  else
+    grep -q "a container may only run as its seedbox's own uid" "$WORK/ids-debug.txt" &&
+      echo "  a debug container at another uid: denied" ||
+      { echo "  a debug container at another uid: refused for another reason"; cat "$WORK/ids-debug.txt"; fail=1; }
+  fi
+  $K --as="$SA" -n "$NS" delete pod e2e-ids-debug --ignore-not-found >/dev/null 2>&1 || true
+
   # Zero writes includes the storage: the same resourceVersions after apply 2.
   storage_before=$(storage_state)
   ns_before=$($K get namespace "$NS" -o jsonpath='{.metadata.resourceVersion}')
@@ -3315,7 +3412,7 @@ EOF
     echo "l2=$($K -n metallb-system get l2advertisement s5n-l2 -o json | platform_spec)"
     echo "issuer-le=$($K get clusterissuer s5n-letsencrypt -o json | platform_spec)"
     echo "issuer-ss=$($K get clusterissuer s5n-selfsigned -o json | platform_spec)"
-    for p in s5n-blessed-images s5n-granted-service s5n-no-login-changes s5n-no-auth-routes; do
+    for p in s5n-blessed-images s5n-granted-service s5n-granted-ids s5n-no-login-changes s5n-no-auth-routes; do
       echo "vap-${p}=$($K get validatingadmissionpolicy "$p" -o json | platform_spec)"
     done
     echo "s5n-system=$($K get namespace s5n-system -o json | platform_spec)"
@@ -3654,6 +3751,27 @@ EOF
     *) echo "box status did not say the timer is not installed where no unit is"; fail=1 ;;
   esac
 
+  # box logs reads an installed app's own log and refuses one this box does not have.
+  log "box logs: an app's newest lines, and an unknown app"
+  logs_code=0
+  logs_out=$("$WORK/box" logs qbittorrent --lines 5 --record "$WORK/cluster.yaml" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || logs_code=$?
+  logs_lines=$(printf '%s\n' "$logs_out" | grep -c . || true)
+  echo "  box logs qbittorrent exits ${logs_code}, ${logs_lines} line(s)"
+  [ "$logs_code" = 0 ] || { echo "box logs qbittorrent failed:"; printf '%s\n' "$logs_out"; fail=1; }
+  [ "$logs_lines" -ge 1 ] && [ "$logs_lines" -le 5 ] ||
+    { echo "box logs qbittorrent printed ${logs_lines} lines, want 1 to 5"; fail=1; }
+  logs_unknown_code=0
+  logs_unknown=$("$WORK/box" logs e2e-not-an-app --record "$WORK/cluster.yaml" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || logs_unknown_code=$?
+  echo "  box logs on an unknown app exits ${logs_unknown_code}"
+  [ "$logs_unknown_code" = 1 ] ||
+    { echo "box logs on an unknown app exited ${logs_unknown_code}, want 1"; fail=1; }
+  case "$logs_unknown" in
+    *qbittorrent*) ;;
+    *) echo "box logs on an unknown app does not name an installed app: ${logs_unknown}"; fail=1 ;;
+  esac
+
   # `update.timer: off` in root's file: the wake obeys it, and update.json's bytes are the proof.
   log "update.timer: off: the wake says so, exits 0, and writes nothing"
   sed -i 's/^  timer: on  /  timer: off /' "$conf"
@@ -3689,14 +3807,17 @@ EOF
   # A resources limit, not a claim size: kind's local-path class cannot resize a PVC, so
   # a size edit would fail inside the release. A limit is mutable and lands in the
   # workload spec, so this proves a real rollout too.
-  cat >>"$WORK/values.yaml" <<'EOF'
-
-apps:
-  sonarr:
-    resources:
-      limits:
-        memory: 1Gi
-EOF
+  # configure wrote qBittorrent's preset, so the file has an apps section already.
+  python3 - "$WORK/values.yaml" <<'PY' || { echo "could not edit the values file"; fail=1; }
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+block = "apps:\n  sonarr:\n    resources:\n      limits:\n        memory: 1Gi\n"
+updated, count = re.subn(r"(?m)^apps:\n", lambda m: block, text)
+if count != 1:
+    sys.exit("the values file has %d apps sections, want the one configure wrote" % count)
+open(path, "w").write(updated)
+PY
   if apply "$WORK/apply3.txt"; then
     cat "$WORK/apply3.txt"
   else
@@ -4284,6 +4405,62 @@ PYSONARR
     { echo "autobrr's onboarding endpoint answered ${onboard_code}: the account that closes it is missing"; fail=1; }
   grep -q 'onboarding unavailable' "$WORK/onboard.json" ||
     { echo "the refusal is not autobrr's own onboarding one"; fail=1; }
+
+  # ---- FileBrowser waits for the login instead of crash-looping ---------------
+  # FileBrowser exits on a provider that will not answer at start. The login may keep its
+  # sessions in memory, so this comes after the scenario's last signed-in jar, and both
+  # workloads are put back on every path.
+  log "the login gone: FileBrowser's pod waits in wait-for-login and its app never restarts"
+  authelia_replicas=$($K -n s5n-system get deploy authelia -o jsonpath='{.spec.replicas}' || true)
+  $K -n s5n-system scale deploy/authelia --replicas=0 >/dev/null || fail=1
+  authelia_pods=still
+  for _ in $(seq 1 60); do
+    authelia_pods=$($K -n s5n-system get pods -l app.kubernetes.io/name=authelia -o name 2>/dev/null || true)
+    [ -z "$authelia_pods" ] && break
+    sleep 1
+  done
+  echo "  the login at 0 replicas: pods '${authelia_pods}'"
+  [ -z "$authelia_pods" ] || { echo "the login's pod is still there after scaling it to 0: ${authelia_pods}"; fail=1; }
+  $K -n "$NS" delete pod filebrowser-0 --wait=false >/dev/null 2>&1 || fail=1
+  wait_state=absent
+  for _ in $(seq 1 120); do
+    wait_state=$($K -n "$NS" get pod filebrowser-0 \
+      -o jsonpath='{.status.initContainerStatuses[?(@.name=="wait-for-login")].state}' 2>/dev/null || true)
+    case "$wait_state" in *running*) break ;; esac
+    sleep 1
+  done
+  echo "  filebrowser-0's wait-for-login: ${wait_state:-absent}"
+  case "$wait_state" in
+    *running*) ;;
+    *) echo "FileBrowser's pod is not waiting in wait-for-login with the login gone"; fail=1 ;;
+  esac
+  fb_restarts=$($K -n "$NS" get pod filebrowser-0 \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="filebrowser")].restartCount}' 2>/dev/null || true)
+  fb_started=$($K -n "$NS" get pod filebrowser-0 \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="filebrowser")].started}' 2>/dev/null || true)
+  echo "  its app container: '${fb_restarts}' restarts, started '${fb_started}'"
+  [ "${fb_restarts:-unset}" = 0 ] ||
+    { echo "FileBrowser restarted ${fb_restarts:-once} with the login gone: the wait is not holding it"; fail=1; }
+  [ "${fb_started:-unset}" = false ] || { echo "FileBrowser started before the login answered"; fail=1; }
+  # box status is the screen that has to explain the wait to a person; it exits 1 here, since
+  # a waiting app is a problem.
+  status_wait=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --unit-dir "$units" 2>&1) || true
+  echo "  box status with the login gone: ${status_wait}"
+  case "$status_wait" in
+    *"not ready: waiting for the login"*) ;;
+    *) echo "box status does not say FileBrowser waits for the login"; fail=1 ;;
+  esac
+  $K -n s5n-system scale deploy/authelia --replicas="${authelia_replicas:-1}" >/dev/null || fail=1
+  $K -n s5n-system rollout status deploy/authelia --timeout=300s >/dev/null ||
+    { echo "the login did not come back after being scaled to 0"; fail=1; }
+  $K -n "$NS" rollout status statefulset/filebrowser --timeout=600s >/dev/null ||
+    { echo "FileBrowser did not become ready once the login answered again"; fail=1; }
+  fb_restarts_after=$($K -n "$NS" get pod filebrowser-0 \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="filebrowser")].restartCount}' 2>/dev/null || true)
+  echo "  FileBrowser ready again: its app container has '${fb_restarts_after}' restarts"
+  [ "${fb_restarts_after:-unset}" = 0 ] ||
+    { echo "FileBrowser restarted ${fb_restarts_after:-once} on the way back: the wait did not hold it"; fail=1; }
 
   # ---- a box with no apps at all --------------------------------------------
   # An empty box is a state box installs and reports: what `box configure --apps none`
@@ -4963,7 +5140,7 @@ PY
     echo "l2=$($K -n metallb-system get l2advertisement pre-existing-l2 -o json | platform_spec)"
     echo "issuer-le=$($K get clusterissuer s5n-letsencrypt -o json | platform_spec)"
     echo "issuer-ss=$($K get clusterissuer s5n-selfsigned -o json | platform_spec)"
-    for p in s5n-blessed-images s5n-granted-service s5n-no-login-changes s5n-no-auth-routes; do
+    for p in s5n-blessed-images s5n-granted-service s5n-granted-ids s5n-no-login-changes s5n-no-auth-routes; do
       echo "vap-${p}=$($K get validatingadmissionpolicy "$p" -o json | platform_spec)"
     done
     echo "s5n-system=$($K get namespace s5n-system -o json | platform_spec)"
@@ -6219,6 +6396,91 @@ PY
   plex_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.plex-token}' 2>/dev/null | base64 -d || true)
   [ "$plex_secret" = "a-token-a-person-set" ] ||
     { echo "box wrote over the plex-token the Secret already held: got '${plex_secret:+$fake}'"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # ---- box preset qbittorrent ----------------------------------------------
+  # The command asks on a terminal, so script(1) gives it one. What qBittorrent holds is
+  # read back through its own API: a value it wrote over on its way down would show there.
+  log "box preset qbittorrent: no changes nothing, 10g+ replaces, --undo puts back"
+  local qconf="$CONFIG_PATH/qbittorrent/qBittorrent/qBittorrent.conf" stock before after
+  stock=$(qbit_tuning) || { echo "could not read qBittorrent's settings"; fail=1; return 0; }
+  before=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' || true)
+  box_preset n "$WORK/preset-no.txt" 10g+ &&
+    { echo "box preset exited 0 on a no"; fail=1; }
+  grep -qE "RequestQueueSize.*1500 \(stock\).*50000" "$WORK/preset-no.txt" ||
+    { echo "box preset did not list old and new:"; cat "$WORK/preset-no.txt"; fail=1; }
+  after=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' || true)
+  [ "$before" = "$after" ] || { echo "a no restarted qBittorrent"; fail=1; }
+
+  box_preset y "$WORK/preset-10g.txt" 10g+ ||
+    { echo "box preset 10g+ failed:"; cat "$WORK/preset-10g.txt"; fail=1; return 0; }
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
+  after=$(qbit_tuning) || true
+  [ "$after" = "536870912 -1 25000 50000 1" ] ||
+    { echo "after 10g+ qBittorrent holds '${after}' (it held '${stock}')"; fail=1; }
+  grep -qx 'Preset=10g+' "$qconf" || { echo "the conf carries no 10g+ marker"; fail=1; }
+  grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" || { echo "the values file does not say 10g+"; fail=1; }
+
+  # Another box command is refused while one holds the lock, and runs once it is let go.
+  # box runs as this run's user here, not root, so this is the seedbox user's lock and
+  # the whole of a user's behaviour: root's own lock and its courtesy wait have unit tests.
+  python3 - "$CONFIG_PATH/.box/lock" "$WORK/lock-held" <<'PY' &
+import fcntl, sys, time
+with open(sys.argv[1]) as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    open(sys.argv[2], "w").close()
+    time.sleep(600)
+PY
+  local holder=$!
+  for _ in $(seq 1 50); do [ -e "$WORK/lock-held" ] && break; sleep 0.2; done
+  [ -e "$WORK/lock-held" ] || { echo "the lock was never held, so nothing below proves it"; fail=1; }
+  if "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
+    --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-locked.txt" 2>&1; then
+    echo "box apply ran while box preset's lock was held"; fail=1
+  fi
+  grep -qF "box preset is running: try again when it ends" "$WORK/apply-locked.txt" ||
+    { echo "the refused apply did not say why:"; cat "$WORK/apply-locked.txt"; fail=1; }
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+
+  # The saved preset is one more thing apply has to do, and the conf keeps its values.
+  if ! "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
+    --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-preset.txt" 2>&1; then
+    cat "$WORK/apply-preset.txt"; fail=1; return 0
+  fi
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
+  after=$(qbit_tuning) || true
+  [ "$after" = "536870912 -1 25000 50000 1" ] ||
+    { echo "after the apply qBittorrent holds '${after}'"; fail=1; }
+
+  box_preset y "$WORK/preset-undo.txt" --undo ||
+    { echo "box preset --undo failed:"; cat "$WORK/preset-undo.txt"; fail=1; return 0; }
+  $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
+  after=$(qbit_tuning) || true
+  [ "$after" = "$stock" ] || { echo "after --undo qBittorrent holds '${after}', want '${stock}'"; fail=1; }
+  grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" && { echo "--undo left 10g+ in the values file"; fail=1; }
+  return 0
+}
+
+# box_preset <y|n> <transcript> <preset|--undo>: the command on a terminal of its own, with the answer typed.
+box_preset() {
+  local answer=$1 out=$2 what=$3
+  printf '%s\n' "$answer" | script -qec "$(printf '%q ' "$WORK/box" preset qbittorrent "$what" --plain \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig")" /dev/null >"$out" 2>&1
+}
+
+# qbit_tuning: five of the settings a preset writes, as qBittorrent's own API reports them.
+qbit_tuning() {
+  local got=""
+  if port_forward qbittorrent-0 8080 >&2; then
+    got=$(curl -s "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
+      python3 -c 'import json,sys; p=json.load(sys.stdin); print(*[p[k] for k in ("disk_queue_size","max_connec","file_pool_size","request_queue_size","bittorrent_protocol")])' 2>/dev/null || true)
+  fi
+  port_forward_stop
+  [ -n "$got" ] && echo "$got"
 }
 
 # values_pin_assert <values file> <tag> <digest>: the file pins the image as `box rollback --pin` writes it.

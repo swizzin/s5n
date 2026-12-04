@@ -38,6 +38,10 @@ type ParamsData struct {
 	BlessedRepositories string `yaml:"blessedRepositories"`
 	ServiceType         string `yaml:"serviceType"`
 	TorrentNodePort     string `yaml:"torrentNodePort"`
+	// PUID and PGID are the only user and group every container may run as, read
+	// as int(params.data.puid) because ConfigMap data is a string.
+	PUID string `yaml:"puid"`
+	PGID string `yaml:"pgid"`
 }
 
 // Binding attaches one policy to one namespace with one params object. It is
@@ -152,11 +156,16 @@ func grantDocs(repos []string, g Grant) Docs {
 				BlessedRepositories: strings.Join(repos, ","),
 				ServiceType:         g.ServiceType,
 				TorrentNodePort:     fmt.Sprintf("%d", g.TorrentNodePort),
+				PUID:                fmt.Sprintf("%d", g.PUID),
+				PGID:                fmt.Sprintf("%d", g.PGID),
 			},
 		},
 		Bindings: []Binding{
 			binding(name, "s5n-blessed-images", true),
 			binding(name+"-service", "s5n-granted-service", true),
+			// The ids are the grant's too: the params carry them, and a pod that ran
+			// as another user would be outside the request one applies to.
+			binding(name+"-ids", "s5n-granted-ids", true),
 			// The login is root's, and a namespace-scoped kubeconfig with
 			// namespace-admin rights could otherwise replace the SecurityPolicy and
 			// route around it. The policy needs no params: it refuses outright.

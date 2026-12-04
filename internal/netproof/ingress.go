@@ -35,6 +35,9 @@ type IngressOptions struct {
 	Namespace string
 	// Image is the s5n image the release runs, by tag and digest.
 	Image string
+	// IDs is the user and group the probe pods run as: the grant's own, because
+	// the namespace's admission policy admits no other.
+	IDs IDs
 	// Timeout bounds each pod, create to ended; it must outlast Settle.
 	Timeout time.Duration
 	// Settle is how long a pod keeps dialling (s5n probe --settle): a CNI
@@ -162,6 +165,9 @@ func (o IngressOptions) check() error {
 	if strings.TrimSpace(o.Image) == "" {
 		missing = append(missing, "image")
 	}
+	if !o.IDs.present() {
+		missing = append(missing, "the uid:gid its pods run as")
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("the network policy proof needs %s", strings.Join(missing, ", "))
 	}
@@ -171,13 +177,13 @@ func (o IngressOptions) check() error {
 // listenerPod is one target: it listens on IngressPort until box deletes it.
 func listenerPod(o IngressOptions, role string) *corev1.Pod {
 	command := []string{"/usr/local/bin/s5n", probeArg, "listen", "--port", fmt.Sprint(IngressPort)}
-	return newPod(o.Namespace, o.Image, "s5n-probe-"+role+"-", map[string]string{proofLabel: role}, command)
+	return newPod(o.Namespace, o.Image, "s5n-probe-"+role+"-", map[string]string{proofLabel: role}, command, o.IDs)
 }
 
 // dialPod is one client: it dials one target and answers with its exit code.
 func dialPod(o IngressOptions, role string, t target, want string) *corev1.Pod {
 	command := dialCommand(Target{Host: t.ip, Port: IngressPort}, want, dialTimeout, o.Settle)
-	return newPod(o.Namespace, o.Image, "s5n-probe-"+role+"-", map[string]string{proofLabel: role}, command)
+	return newPod(o.Namespace, o.Image, "s5n-probe-"+role+"-", map[string]string{proofLabel: role}, command, o.IDs)
 }
 
 // denyPolicy denies every source, every port, to the one target it selects. A

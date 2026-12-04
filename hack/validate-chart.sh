@@ -60,6 +60,38 @@ if helm template t charts/s5n -n seedbox --set auth.edge=true --set gateway.host
 fi
 echo "== default render: no PLEX_NO_AUTH_NETWORKS"
 
+# A chart bump restarts only the apps it changed: a pod template carries no label naming the
+# chart version, because Kubernetes rolls a pod when its template changes and a new version
+# in every template would restart every app on an update that changed nothing they run.
+# Secrets are re-minted by a render with no cluster (`lookup` answers nothing) and are no
+# part of a pod template.
+pods_of() { # pods_of <render>: every pod template, Secret documents left out
+  awk '/^---$/ { kind = ""; want = 0 }
+       /^kind: / { kind = $2 }
+       /^  template:$/ && kind != "Secret" { want = 1; print; next }
+       want { if ($0 ~ /^ ? ?[^ ]/) { want = 0; next } print }' "$1"
+}
+tmp=$(mktemp -d)
+cp -a charts/s5n "$tmp/chart"
+sed -i 's/^version: .*/version: 999.999.999/' "$tmp/chart/Chart.yaml"
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set gateway.host=box.example.com >"$tmp/now.yaml"
+helm template t "$tmp/chart" -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set gateway.host=box.example.com >"$tmp/bumped.yaml"
+pods_of "$tmp/now.yaml" >"$tmp/now.pods"
+pods_of "$tmp/bumped.yaml" >"$tmp/bumped.pods"
+if [ "$(grep -c '^  template:$' "$tmp/now.pods")" -lt 10 ]; then
+  echo "the version-bump render carries no pod templates: nothing was compared"
+  rm -rf "$tmp"; exit 1
+fi
+if ! diff "$tmp/now.pods" "$tmp/bumped.pods" >"$tmp/pods.diff"; then
+  changed=$(grep -c '^[<>]' "$tmp/pods.diff" || true)
+  echo "a chart version bump changes ${changed} lines of a pod template: every app would restart, not only the ones it changed"
+  rm -rf "$tmp"; exit 1
+fi
+rm -rf "$tmp"
+echo "== a chart version bump: every pod template is byte-identical, so no app restarts"
+
 # The default qBittorrent is the project's own build, and the image it named is still a
 # variant a box can choose by name: a box already running it keeps that builder, and the
 # admission policy admits both repositories (generated from variants.yaml).
@@ -91,6 +123,33 @@ for variant in default lt1.2 lt1.2-10g lt2.1 lt1.2-10g-znver3; do
     { echo "the ${variant} render seeds a disk queue, and its build runs qBittorrent's own"; exit 1; }
 done
 echo "== qBittorrent: the 10 Gbit libtorrent 2.1 variants seed a 512 MiB disk queue, no other does"
+
+# A preset replaces that seed and names the libtorrent line its disk queue depends on. No
+# preset adds no argument at all, and a name outside the three is refused by the schema.
+qbt_args() { # qbt_args [helm args...]: the qbt-config arguments the init container carries
+  helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml "$@" |
+    awk '/name: webui-credentials/,/securityContext/' | grep -E -- '--(preset|libtorrent|disk-queue-size)=' |
+    tr -d ' "' | tr '\n' ' ' || true
+}
+qbt_preset() { # qbt_preset <want> [helm args...]
+  local want="$1" got
+  shift
+  got=$(qbt_args "$@")
+  [ "$got" = "$want" ] || { echo "qBittorrent's preset arguments with '$*' are '${got}', want '${want}'"; exit 1; }
+}
+qbt_preset ''
+for line in default:2.1 lt2.1:2.1 lt2.1-10g:2.1 home-operations:2.1 lt1.2:1.2 lt1.2-10g:1.2 lt1.2-10g-znver3:1.2; do
+  for preset in light 1g 10g+; do
+    qbt_preset "---preset=${preset} ---libtorrent=${line##*:} " \
+      --set "apps.qbittorrent.image.variant=${line%%:*}" --set-string "apps.qbittorrent.preset=${preset}"
+  done
+done
+qbt_preset '---preset=10g+ ---libtorrent=1.2 ' \
+  --set apps.qbittorrent.image.tag=5.3.1-lt1.2-10g --set-string apps.qbittorrent.preset=10g+
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set-string apps.qbittorrent.preset=20g >/dev/null 2>&1 &&
+  { echo "the chart accepted a preset it does not have"; exit 1; }
+echo "== qBittorrent: a preset is one of three, names its libtorrent line, and none adds nothing"
 
 # A rehearsal box keeps DNS and its own pods as its only egress: the public-internet
 # ipBlocks go, and the policies render even when the grant switched networkPolicy.enabled
@@ -133,6 +192,26 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/rehearsal-values.yaml 
   echo "a rehearsal box with no gate address rendered: its apps would start before their policy"; exit 1
 fi
 echo "== rehearsal render: every app pod gated first, on the grant's address; no gate, no render"
+
+# The wiring Job is told it runs in a rehearsal by one key, and only there: every other
+# release's wiring.json is the same bytes without it.
+wiring_json() { # wiring_json <helm argument>...: the wiring.json a render carries
+  helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml "$@" \
+    -s templates/wiring.yaml | awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+}
+wiring_plain=$(wiring_json)
+wiring_locked=$(wiring_json --set rehearsal=true --set rehearsalGate=10.96.0.10:9153)
+grep -q '"rehearsal"' <<<"$wiring_plain" &&
+  { echo "a box that is not a rehearsal has a rehearsal key in its wiring.json"; exit 1; }
+WIRING_PLAIN="$wiring_plain" WIRING_LOCKED="$wiring_locked" python3 - <<'PY' || exit 1
+import json, os, sys
+plain, locked = (json.loads(os.environ[k]) for k in ("WIRING_PLAIN", "WIRING_LOCKED"))
+if locked.pop("rehearsal", None) is not True:
+    sys.exit("the rehearsal render's wiring.json does not say rehearsal: true")
+if locked != plain:
+    sys.exit("a rehearsal changes more of wiring.json than its one key")
+PY
+echo "== rehearsal render: wiring.json gains the rehearsal key and nothing else"
 
 for values in charts/s5n/ci/*-values.yaml; do
   out=$(mktemp)
@@ -518,6 +597,66 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | 
   exit 1
 fi
 echo "== filebrowser render: sealed config, the provider as its login, no secret in it, noauth without one; nothing when off"
+
+# FileBrowser exits when its provider will not answer at start, and after a reboot the Gateway
+# can take over a minute to answer. Its pod waits for the discovery document in an init
+# container instead of crash-looping -- on that app only: qui and autobrr retry on their own.
+fb_wait_render=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml >"$fb_wait_render"
+fb_wait_problems=$(python3 - "$fb_wait_render" <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+sets = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "StatefulSet"}
+
+
+def inits(name):
+    found = sets.get(name)
+    if found is None:
+        return None
+    return found["spec"]["template"]["spec"].get("initContainers") or []
+
+
+problems = []
+fb = inits("filebrowser")
+if fb is None:
+    problems.append("the catalog render has no filebrowser StatefulSet")
+else:
+    waits = [c for c in fb if c.get("name") == "wait-for-login"]
+    if len(waits) != 1:
+        problems.append(f"filebrowser's init containers are {[c.get('name') for c in fb]}, "
+                        "want exactly one wait-for-login")
+    else:
+        container = waits[0]
+        args = container.get("args") or []
+        if "--issuer=https://box.example.com/auth" not in args:
+            problems.append(f"wait-for-login asks {args}, want --issuer=https://box.example.com/auth")
+        env = {e.get("name"): e.get("value") for e in container.get("env") or []}
+        if env.get("SSL_CERT_DIR") != "/etc/s5n-host-ca":
+            problems.append("wait-for-login does not read the box's own root: "
+                            f"SSL_CERT_DIR is {env.get('SSL_CERT_DIR')!r}")
+        mounted = [m.get("name") for m in container.get("volumeMounts") or []]
+        if "host-ca" not in mounted:
+            problems.append(f"wait-for-login mounts {mounted} and not the host's root")
+for app in ("qui", "autobrr"):
+    names = [c.get("name") for c in (inits(app) or [])]
+    if "wait-for-login" in names:
+        problems.append(f"{app} waits for the login, and it retries on its own (init containers {names})")
+print("; ".join(problems))
+PY
+)
+rm -f "$fb_wait_render"
+if [ -n "$fb_wait_problems" ]; then
+  echo "the filebrowser render's wait for the login is wrong: $fb_wait_problems"
+  exit 1
+fi
+# The other branch, as for the provider itself: with no Gateway address the app is not an
+# OIDC client and has no issuer to ask.
+fb_nowait=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.filebrowser.enabled=true)
+grep -q 'wait-for-login' <<<"$fb_nowait" &&
+  { echo "a filebrowser box with no provider address renders a wait for the login"; exit 1; }
+echo "== filebrowser render: one wait-for-login on its own pod, none on qui or autobrr, none without a provider"
 
 # No app route keeps Envoy's 15s request timeout: a long request (autobrr cleaning a large
 # database, an Arr's bulk import) answered 504 by the gateway is cut off in the app too.

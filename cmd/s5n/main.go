@@ -40,6 +40,8 @@ func main() {
 		err = runSabnzbdConfig(os.Args[2:])
 	case "jellyfin-config":
 		err = runJellyfinConfig(os.Args[2:])
+	case "wait-login":
+		err = runWaitLogin(os.Args[2:])
 	case "probe":
 		err = runProbe(os.Args[2:])
 	case "version":
@@ -63,6 +65,7 @@ commands:
   bazarr-config    seed Bazarr's api key and URL base into config/config.yaml
   sabnzbd-config   seed SABnzbd's URL base, download paths and API key into sabnzbd.ini
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
+  wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
 `)
@@ -112,8 +115,8 @@ func runWiring(args []string) error {
 }
 
 // runQbtConfig is the qBittorrent init container: it seals the WebUI credential
-// into the config file before the app starts, and seeds a variant's tuning where the
-// file has none. Re-running it is a no-op.
+// into the config file before the app starts, and seeds a tuning preset and a variant's
+// disk queue where the file has none. Re-running it is a no-op.
 func runQbtConfig(args []string) error {
 	fs := flag.NewFlagSet("qbt-config", flag.ExitOnError)
 	conf := fs.String("conf", "/config/qBittorrent/qBittorrent.conf", "path to qBittorrent.conf")
@@ -121,6 +124,8 @@ func runQbtConfig(args []string) error {
 	passwordFile := fs.String("password-file", "", "file holding the WebUI password")
 	port := fs.Int("port", 8080, "WebUI port qBittorrent listens on")
 	diskQueueSize := fs.Int64("disk-queue-size", 0, "bytes of disk write queue to seed when the file has none (0: seed nothing)")
+	preset := fs.String("preset", "", "tuning preset to seed once where the file has none ("+strings.Join(qbtconf.Presets(), ", ")+"; empty: seed nothing)")
+	libtorrent := fs.String("libtorrent", "", "the build's libtorrent line, 1.2 or 2.1, which a preset's disk queue depends on (default: 2.1)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -140,8 +145,12 @@ func runQbtConfig(args []string) error {
 	if err != nil {
 		return err
 	}
+	out, presetSeeded, err := qbtconf.SeedPreset(out, *preset, *libtorrent)
+	if err != nil {
+		return err
+	}
 	out, seeded := qbtconf.Seed(out, *diskQueueSize)
-	if !sealed && !seeded {
+	if !sealed && !presetSeeded && !seeded {
 		fmt.Printf("qbt-config: %s already holds the configured WebUI credential\n", *conf)
 		return nil
 	}
@@ -151,14 +160,17 @@ func runQbtConfig(args []string) error {
 	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
 		return err
 	}
-	switch {
-	case sealed && seeded:
-		fmt.Printf("qbt-config: seeded the WebUI credential and Session\\DiskQueueSize=%d into %s\n", *diskQueueSize, *conf)
-	case seeded:
-		fmt.Printf("qbt-config: seeded Session\\DiskQueueSize=%d into %s\n", *diskQueueSize, *conf)
-	default:
-		fmt.Printf("qbt-config: seeded WebUI credential into %s\n", *conf)
+	var parts []string
+	if sealed {
+		parts = append(parts, "the WebUI credential")
 	}
+	if presetSeeded {
+		parts = append(parts, "the "+*preset+" preset")
+	}
+	if seeded {
+		parts = append(parts, fmt.Sprintf("Session\\DiskQueueSize=%d", *diskQueueSize))
+	}
+	fmt.Printf("qbt-config: seeded %s into %s\n", strings.Join(parts, " and "), *conf)
 	return nil
 }
 

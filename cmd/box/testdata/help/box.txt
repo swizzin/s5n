@@ -11,9 +11,11 @@ Day to day:
   apply       apply the changes in your values file
   update      move box and the seedbox to the newest release
   status      print what this box is: apps, wiring, storage, updates
+  logs        print an app's log, newest lines last
   rollback    put an app back on the image it ran before the last update
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
+  preset      set qBittorrent to a preset, replacing the values it has
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

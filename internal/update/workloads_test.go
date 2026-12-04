@@ -347,7 +347,7 @@ func TestReadinessIsEveryAppNotOnlyTheMovedOnes(t *testing.T) {
 		readyPod("sonarr-0", "sonarr", true, 0),
 		readyPod("radarr-0", "radarr", false, 4),
 	)
-	w, err := NewWorkloadsFor("testbox", "s5n", cs).Readiness(context.Background())
+	w, err := NewWorkloadsFor("testbox", "s5n", cs).Readiness(context.Background(), time.Time{})
 	if err != nil {
 		t.Fatalf("Readiness: %v", err)
 	}
@@ -411,7 +411,7 @@ func TestReadinessSaysWhyAnAppIsNotReady(t *testing.T) {
 			for _, p := range c.pods {
 				objs = append(objs, p)
 			}
-			got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(objs...)).Readiness(context.Background())
+			got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(objs...)).Readiness(context.Background(), time.Time{})
 			if err != nil {
 				t.Fatalf("Readiness: %v", err)
 			}
@@ -429,7 +429,7 @@ func TestReadinessKeepsASecondInstanceWithItsApp(t *testing.T) {
 		readyPod("radarr-0", "radarr", true, 0),
 		readyPod("radarr-4k-0", "radarr", false, 2),
 	)
-	got, err := NewWorkloadsFor("testbox", "s5n", cs).Readiness(context.Background())
+	got, err := NewWorkloadsFor("testbox", "s5n", cs).Readiness(context.Background(), time.Time{})
 	if err != nil {
 		t.Fatalf("Readiness: %v", err)
 	}
@@ -438,11 +438,103 @@ func TestReadinessKeepsASecondInstanceWithItsApp(t *testing.T) {
 	}
 }
 
+// exitedPod is a not-ready pod whose app container exited at ended, having started at
+// started; waiting names the container's waiting reason, empty while it runs.
+func exitedPod(name, app string, restarts int32, started, ended time.Time, waiting string) *corev1.Pod {
+	pod := appPod(name, app, containerRestarts{name: app, restarts: restarts})
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+	pod.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{
+			StartedAt:  metav1.NewTime(started),
+			FinishedAt: metav1.NewTime(ended),
+		},
+	}
+	if waiting != "" {
+		pod.Status.ContainerStatuses[0].State = corev1.ContainerState{
+			Waiting: &corev1.ContainerStateWaiting{Reason: waiting},
+		}
+	}
+	return pod
+}
+
+func TestReadinessDoesNotCountTheHostsRebootAsAnAppRestart(t *testing.T) {
+	booted := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)
+	before, since := booted.Add(-time.Hour), booted.Add(30*time.Second)
+	oneSet := func(name string) []*appsv1.StatefulSet {
+		return []*appsv1.StatefulSet{statefulSet(name, "sonarr", 1, 1, 1, 1)}
+	}
+	for _, c := range []struct {
+		name string
+		sets []*appsv1.StatefulSet
+		pods []*corev1.Pod
+		boot time.Time
+		want map[string]AppHealth
+	}{
+		{
+			name: "the reboot alone is starting, not restarting",
+			sets: oneSet("sonarr"),
+			pods: []*corev1.Pod{exitedPod("sonarr-0", "sonarr", 4, before, booted.Add(19*time.Second), "")},
+			boot: booted,
+			want: map[string]AppHealth{"sonarr": {Reason: "starting"}},
+		},
+		{
+			name: "a crash since the boot is restarting",
+			sets: oneSet("sonarr"),
+			pods: []*corev1.Pod{exitedPod("sonarr-0", "sonarr", 2, since, since.Add(time.Minute), "")},
+			boot: booted,
+			want: map[string]AppHealth{"sonarr": {Reason: "restarting, 2 restarts"}},
+		},
+		{
+			name: "a crash loop is restarting whatever its last run's start",
+			sets: oneSet("sonarr"),
+			pods: []*corev1.Pod{exitedPod("sonarr-0", "sonarr", 5, before, booted.Add(19*time.Second), "CrashLoopBackOff")},
+			boot: booted,
+			want: map[string]AppHealth{"sonarr": {Reason: "restarting, 5 restarts"}},
+		},
+		{
+			name: "an unknown boot time reads as it did before",
+			sets: oneSet("sonarr"),
+			pods: []*corev1.Pod{exitedPod("sonarr-0", "sonarr", 1, before, booted.Add(19*time.Second), "")},
+			want: map[string]AppHealth{"sonarr": {Reason: "restarting, 1 restart"}},
+		},
+		{
+			name: "one instance rebooted, another crashed: the crash is the reason",
+			sets: []*appsv1.StatefulSet{
+				statefulSet("radarr", "radarr", 1, 1, 1, 1),
+				statefulSet("radarr-4k", "radarr", 1, 1, 1, 1),
+			},
+			pods: []*corev1.Pod{
+				exitedPod("radarr-0", "radarr", 4, before, booted.Add(19*time.Second), ""),
+				exitedPod("radarr-4k-0", "radarr", 2, since, since.Add(time.Minute), ""),
+			},
+			boot: booted,
+			want: map[string]AppHealth{"radarr": {Reason: "restarting, 2 restarts"}},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			objs := make([]runtime.Object, 0, len(c.sets)+len(c.pods))
+			for _, s := range c.sets {
+				objs = append(objs, s)
+			}
+			for _, p := range c.pods {
+				objs = append(objs, p)
+			}
+			got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(objs...)).Readiness(context.Background(), c.boot)
+			if err != nil {
+				t.Fatalf("Readiness: %v", err)
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("Readiness = %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestReadinessAcceptsAnAppScaledToZero(t *testing.T) {
 	set := statefulSet("sonarr", "sonarr", 1, 1, 0, 0)
 	zero := int32(0)
 	set.Spec.Replicas = &zero
-	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(set)).Readiness(context.Background())
+	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(set)).Readiness(context.Background(), time.Time{})
 	if err != nil {
 		t.Fatalf("Readiness: %v", err)
 	}
@@ -452,7 +544,7 @@ func TestReadinessAcceptsAnAppScaledToZero(t *testing.T) {
 }
 
 func TestReadinessIsEmptyOnAReleaseWithNoWorkloads(t *testing.T) {
-	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset()).Readiness(context.Background())
+	got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset()).Readiness(context.Background(), time.Time{})
 	if err != nil {
 		t.Fatalf("Readiness: %v", err)
 	}
@@ -545,7 +637,8 @@ func instancePod(instance, app string, ready bool, since time.Time, restarts int
 		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: waiting}
 	}
 	if !lastRestart.IsZero() {
-		container.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{FinishedAt: metav1.NewTime(lastRestart)}
+		container.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{
+			StartedAt: metav1.NewTime(lastRestart.Add(-time.Minute)), FinishedAt: metav1.NewTime(lastRestart)}
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -587,7 +680,8 @@ func TestInstancesReadsEveryInstanceReadyOrNot(t *testing.T) {
 	}
 	want := []Instance{
 		{App: "qbittorrent", Name: "qbittorrent", NoPod: true},
-		{App: "radarr", Name: "radarr", Reason: "CrashLoopBackOff", Restarts: 3, LastRestart: restartedAt},
+		{App: "radarr", Name: "radarr", Reason: "CrashLoopBackOff", Restarts: 3,
+			LastRestart: restartedAt, LastRunStarted: restartedAt.Add(-time.Minute)},
 		{App: "sonarr", Name: "sonarr", Ready: true, Since: readyAt},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -623,6 +717,64 @@ func TestInstancesReadsTheImageEachInstanceRuns(t *testing.T) {
 		if inst.Image != want[inst.Name] {
 			t.Errorf("%s's image = %+v, want %+v", inst.Name, inst.Image, want[inst.Name])
 		}
+	}
+}
+
+// TestInstancesReadsTheWaitForTheLogin: an app whose pod waits for the box's login says so,
+// from the chart's own init container: still waiting, or the line it left when it stopped
+// waiting and the app started anyway. A ready pod has nothing to say about it.
+func TestInstancesReadsTheWaitForTheLogin(t *testing.T) {
+	running := &corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	gaveUp := &corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: "" +
+		"the login at https://box.example.com/auth did not answer in 3m0s: status 503\n"}}
+	for _, c := range []struct {
+		name  string
+		ready bool
+		init  *corev1.ContainerStatus
+		want  string
+		waits bool
+	}{
+		{
+			name:  "still waiting",
+			init:  &corev1.ContainerStatus{Name: loginWaitContainer, State: *running},
+			want:  "waiting for the login",
+			waits: true,
+		},
+		{
+			name: "gave up and the app started",
+			init: &corev1.ContainerStatus{Name: loginWaitContainer, State: *gaveUp},
+			want: "the login at https://box.example.com/auth did not answer in 3m0s: status 503",
+		},
+		{
+			name: "another init container says nothing about the login",
+			init: &corev1.ContainerStatus{Name: "config", State: *running},
+			want: "",
+		},
+		{
+			name:  "a ready pod waits for nothing",
+			ready: true,
+			init:  &corev1.ContainerStatus{Name: loginWaitContainer, State: *gaveUp},
+			want:  "",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pod := instancePod("filebrowser", "filebrowser", c.ready, time.Now(), 0, time.Time{}, "PodInitializing")
+			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{*c.init}
+			got, err := NewWorkloadsFor("testbox", "s5n",
+				k8sfake.NewClientset(statefulSet("filebrowser", "filebrowser", 1, 1, 1, 1), pod)).Instances(context.Background())
+			if err != nil {
+				t.Fatalf("Instances: %v", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("Instances = %+v, want one instance", got)
+			}
+			if got[0].LoginWait != c.want {
+				t.Fatalf("LoginWait = %q, want %q", got[0].LoginWait, c.want)
+			}
+			if got[0].LoginWaiting != c.waits {
+				t.Fatalf("LoginWaiting = %v, want %v", got[0].LoginWaiting, c.waits)
+			}
+		})
 	}
 }
 
