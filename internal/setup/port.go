@@ -29,6 +29,13 @@ const (
 	nodePortRangeEnd   = 32767
 )
 
+// A chart from before the catalog declared node ports has exactly one: qBittorrent's
+// peer port, which a box pinned to that release still gets.
+const (
+	legacyTorrentApp     = "qbittorrent"
+	legacyTorrentPortKey = "apps.qbittorrent.torrent.port"
+)
+
 // NodePort is one nodePort a Service holds. Service is that Service
 // (namespace/name), so a refusal counts Services rather than numbers.
 type NodePort struct {
@@ -89,8 +96,10 @@ func pickPort(lo, hi int, held []NodePort, randInt func(int) int) (int, error) {
 	if ports := free(lo, hi); len(ports) > 0 {
 		return ports[randInt(len(ports))], nil
 	}
-	if ports := free(hi+1, nodePortRangeEnd); len(ports) > 0 {
-		return ports[randInt(len(ports))], nil
+	if hi < nodePortRangeEnd {
+		if ports := free(hi+1, nodePortRangeEnd); len(ports) > 0 {
+			return ports[randInt(len(ports))], nil
+		}
 	}
 	return 0, fmt.Errorf("a node port cannot be picked: every port in this cluster's NodePort range (%d-%d) is held by %d %s in this cluster",
 		lo, nodePortRangeEnd, len(blocking), plural(len(blocking), "Service", "Services"))
@@ -111,6 +120,20 @@ func pickRandom(n int) int {
 	return int(v.Int64())
 }
 
+// declaredPorts is the catalog's node ports, or the one a chart from before the
+// catalog declared them has.
+func (d *Decision) declaredPorts() []catalog.NodePort {
+	if ports := d.Catalog.NodePorts(); len(ports) > 0 {
+		return ports
+	}
+	return []catalog.NodePort{{
+		App:   legacyTorrentApp,
+		Block: "torrent",
+		Key:   legacyTorrentPortKey,
+		Row:   "torrent port",
+	}}
+}
+
 // decidePorts settles a grant port for every enabled app's declared node port, in
 // catalog order: it keeps what the grant says and picks only for a box with none,
 // since a working port's peers learned it from the tracker. The apps are the box's,
@@ -122,7 +145,7 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 		running = append(append([]string{}, apps...), opts.SwitchesOn...)
 	}
 	var ports []catalog.NodePort
-	for _, p := range d.Catalog.NodePorts() {
+	for _, p := range d.declaredPorts() {
 		if !contains(running, p.App) {
 			continue
 		}
@@ -187,7 +210,8 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 	return out, nil
 }
 
-// portHeld reports whether a Service in the cluster already holds port.
+// portHeld reports whether a Service in the cluster, or a port this run already
+// decided, holds port.
 func portHeld(port int, held []NodePort) bool {
 	for _, h := range held {
 		if h.Port == port {

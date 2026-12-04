@@ -541,7 +541,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		grantAnswers = append(grantAnswers, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
 	}
 	// The node ports last, so the grant reads app by app.
-	for _, p := range d.Catalog.NodePorts() {
+	for _, p := range d.declaredPorts() {
 		if port, ok := ports[p.Key]; ok {
 			grantAnswers = append(grantAnswers, answer{key: p.Key, value: port})
 		}

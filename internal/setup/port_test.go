@@ -233,6 +233,44 @@ func TestTorrentPortIsKeptAndTheClusterIsNotRead(t *testing.T) {
 	}
 }
 
+// A release from before the catalog declared `ports:` still has qBittorrent's
+// torrent port in its schema, so configure decides it: a box pinned to that chart
+// installs with a port.
+func TestTorrentPortIsDecidedForAChartThatDoesNotDeclarePorts(t *testing.T) {
+	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
+	chart := chartAt(t, h.chartDir)
+	const legacyManifest = `apps:
+  alpha:
+    description: the first app
+  beta:
+    description: the second app
+    instances: true
+  gamma:
+    description: the app with its own host
+    exposure: host
+  qbittorrent:
+    description: the app with the peer port
+  delta:
+    description: the app with a second node port
+`
+	cat, err := catalog.Parse("catalog.yaml", []byte(legacyManifest), chart.Values, chart.Schema)
+	if err != nil {
+		t.Fatalf("parse a chart from before the catalog declared ports: %v", err)
+	}
+	h.decision.Catalog = cat
+
+	res, err := h.run(h.options())
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if !contains(res.GrantChanged, torrentPortKey) {
+		t.Fatalf("grant keys changed = %v, want %s", res.GrantChanged, torrentPortKey)
+	}
+	if grant := h.read(h.grantPath); !strings.Contains(grant, "torrent:\n      port: 30001") {
+		t.Fatalf("the grant does not record the port:\n%s", grant)
+	}
+}
+
 // A full band still gets a port: box moves past the band, into the rest of the
 // range, and records which number it picked.
 func TestTorrentPortIsPickedAboveTheBandWhenItIsFull(t *testing.T) {
