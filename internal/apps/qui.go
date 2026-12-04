@@ -242,25 +242,59 @@ func normalizeQuiHost(raw string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
+// quiBackoffWait bounds how long TestInstance waits out qui's reconnect backoff.
+// An update restarts qBittorrent after qui; qui's dial fails while it is down, and
+// until qui's retry timer runs out its test answers "in backoff period" without
+// dialling (observed at 35s on qui v1.36).
+var (
+	quiBackoffWait = 2 * time.Minute
+	quiBackoffPoll = 3 * time.Second
+)
+
 // TestInstance asks qui to dial now: it answers 200 with connected:false on failure,
-// so the status alone would pass a broken instance.
+// so the status alone would pass a broken instance. An instance in qui's reconnect
+// backoff is asked again until quiBackoffWait passes; any other failure returns at once.
 func (q *Qui) TestInstance(ctx context.Context, id int) error {
+	deadline := time.Now().Add(quiBackoffWait)
+	for {
+		detail, err := q.testInstanceOnce(ctx, id)
+		if err != nil {
+			return err
+		}
+		if detail == "" {
+			return nil
+		}
+		if !strings.Contains(detail, "backoff period") || time.Now().After(deadline) {
+			return fmt.Errorf("qui instance %d is not connected: %s", id, detail)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("qui instance %d is not connected: %s (%w)", id, detail, ctx.Err())
+		case <-time.After(quiBackoffPoll):
+		}
+	}
+}
+
+// testInstanceOnce returns qui's reason when the instance is not connected, "" when it is.
+func (q *Qui) testInstanceOnce(ctx context.Context, id int) (string, error) {
 	var out struct {
 		Connected bool   `json:"connected"`
 		Message   string `json:"message"`
 		Error     string `json:"error"`
 	}
 	if err := q.client.Post(ctx, q.api(fmt.Sprintf("/instances/%d/test", id)), nil, &out); err != nil {
-		return fmt.Errorf("test qui instance %d: %w", id, err)
+		return "", fmt.Errorf("test qui instance %d: %w", id, err)
 	}
-	if !out.Connected {
-		detail := out.Error
-		if detail == "" {
-			detail = out.Message
-		}
-		return fmt.Errorf("qui instance %d is not connected: %s", id, detail)
+	if out.Connected {
+		return "", nil
 	}
-	return nil
+	if out.Error != "" {
+		return out.Error, nil
+	}
+	if out.Message != "" {
+		return out.Message, nil
+	}
+	return "no reason given", nil
 }
 
 // QuiArrSpec is one Arr instance qui registers for ID lookups: a Sonarr or a
