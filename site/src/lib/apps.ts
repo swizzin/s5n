@@ -78,6 +78,7 @@ export const displayNames: Record<string, string> = {
 	pbh: 'PeerBanHelper',
 	filebrowser: 'FileBrowser Quantum',
 	maintainerr: 'Maintainerr',
+	syncthing: 'Syncthing',
 };
 
 export type AppFacts = {

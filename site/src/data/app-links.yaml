@@ -88,3 +88,8 @@ maintainerr:
   home: "https://maintainerr.info/"
   github: "https://github.com/maintainerr/maintainerr"
   docs: "https://docs.maintainerr.info/"
+
+syncthing:
+  home: "https://syncthing.net/"
+  github: "https://github.com/syncthing/syncthing"
+  docs: "https://docs.syncthing.net/"

@@ -1,0 +1,27 @@
+---
+title: Syncthing
+description: Keeps a folder the same on your other devices.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="syncthing" />
+
+Syncthing syncs a folder between this box and your other machines. box's login is in
+front of its page, and the app has no account of its own: whoever the login admits is the
+one user, so keep that login strong.
+
+## What box sets up
+
+- **The sync port,** on the node's own address, the same number on TCP and QUIC. Peers find
+  it through the discovery servers, so nobody types it.
+- **`/data/sync`**, the folder a new one starts in. Anywhere under `/data` works, and every
+  app on the box sees it.
+
+## What's yours
+
+- **Pair a device** from the app's page: each side shows an ID, and accepting one on the
+  other pairs them.
+- **Add a folder,** and choose where it goes under `/data`. A folder box did not create is
+  yours to place.
+- **Its page**, if you want to change how it syncs.
