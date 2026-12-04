@@ -1573,8 +1573,9 @@ func TestThePlanIsTheCallers(t *testing.T) {
 // MetalLB is installed for its L2 announcement only: box writes an
 // IPAddressPool and an L2Advertisement and never a BGP peer. The chart's
 // frr-k8s backend (on by default since 0.15) is BGP's, so it is switched off
-// rather than installed and waited on for nothing.
-func TestMetalLBIsInstalledWithoutItsBGPBackend(t *testing.T) {
+// rather than installed and waited on for nothing; so is the speakers'
+// memberlist, whose one listener here has no peer to coordinate with.
+func TestMetalLBIsInstalledWithoutItsBGPBackendOrMemberlist(t *testing.T) {
 	var got *Release
 	for _, s := range metalLBSteps(pins, "") {
 		if s.Kind == StepRelease && s.Release.Name == MetalLBRelease {
@@ -1588,6 +1589,11 @@ func TestMetalLBIsInstalledWithoutItsBGPBackend(t *testing.T) {
 	frr, _ := got.Values["frrk8s"].(map[string]any)
 	if enabled, ok := frr["enabled"].(bool); !ok || enabled {
 		t.Fatalf("MetalLB values = %v, want frrk8s.enabled false", got.Values)
+	}
+	speaker, _ := got.Values["speaker"].(map[string]any)
+	memberlist, _ := speaker["memberlist"].(map[string]any)
+	if enabled, ok := memberlist["enabled"].(bool); !ok || enabled {
+		t.Fatalf("MetalLB values = %v, want speaker.memberlist.enabled false", got.Values)
 	}
 }
 

@@ -1190,6 +1190,9 @@ func metalLBSteps(pins release.Versions, unless Condition) []Step {
 				// cleaner the install would wait on for nothing.
 				Values: map[string]any{
 					"frrk8s": map[string]any{"enabled": false},
+					// one speaker has no peer to coordinate with, and memberlist
+					// listens on the node's address (7946 tcp and udp).
+					"speaker": map[string]any{"memberlist": map[string]any{"enabled": false}},
 				},
 			},
 			Wait: []Wait{
