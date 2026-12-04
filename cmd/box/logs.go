@@ -35,7 +35,7 @@ type logsFlags struct {
 func addLogsFlags(fs *flag.FlagSet) *logsFlags {
 	status := addStatusFlags(fs)
 	o := &logsFlags{
-		follow:     fs.Bool("follow", false, "keep printing new lines until Ctrl-C (-f for short)"),
+		follow:     fs.Bool("follow", false, "keep printing new lines until Ctrl-C or the app stops (-f for short)"),
 		previous:   fs.Bool("previous", false, "print the run before the app last restarted"),
 		lines:      fs.Int64("lines", logsLines, fmt.Sprintf("how many lines to print, from the end (default: %d)", logsLines)),
 		record:     status.record,

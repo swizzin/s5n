@@ -296,7 +296,7 @@ var (
 		hidden: []string{"f"},
 		examples: []helpRow{
 			{"box logs sonarr", "print Sonarr's last 100 lines"},
-			{"box logs sonarr -f", "keep printing new lines"},
+			{"box logs sonarr -f", "follow it until Ctrl-C or the app stops"},
 			{"box logs sonarr --previous", "print the run before its last restart"},
 		},
 		docs: "/guides/updates/#status-and-notices",

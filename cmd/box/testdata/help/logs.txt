@@ -11,7 +11,7 @@ Options:
   --lines <number>
         how many lines to print, from the end (default: 100)
   --follow
-        keep printing new lines until Ctrl-C (-f for short)
+        keep printing new lines until Ctrl-C or the app stops (-f for short)
   --previous
         print the run before the app last restarted
 
@@ -29,7 +29,7 @@ Examples:
   # print Sonarr's last 100 lines
   box logs sonarr
 
-  # keep printing new lines
+  # follow it until Ctrl-C or the app stops
   box logs sonarr -f
 
   # print the run before its last restart
