@@ -32,6 +32,9 @@ func (v Volume) Key() string {
 // because a box whose data claim is missing has something to lose. Mounts follow.
 var VolumeKinds = []string{"data", "config"}
 
+// strTag is how the YAML parser tags a plain string, the only scalar a host path may be.
+const strTag = "!!str"
+
 // MountPrefix is the chart's name for a granted mount's volume: storage.mounts.<name>
 // is volume mount-<name>, mounted at /data/<name>.
 const MountPrefix = "mount-"
@@ -168,7 +171,7 @@ func (s *Seedbox) mountPath(name string) (string, error) {
 		return "", err
 	}
 	missing := fmt.Errorf("%s: %s is missing; box needs the host directory this mount serves", s.Grant.Path, key)
-	if !ok || n.Kind != yaml.ScalarNode || (n.Tag != "!!str" && n.Tag != "") {
+	if !ok || n.Kind != yaml.ScalarNode || (n.Tag != strTag && n.Tag != "") {
 		return "", missing
 	}
 	path := strings.TrimSpace(n.Value)
@@ -227,7 +230,7 @@ func (s *Seedbox) hostPath(kind string) (string, error) {
 		return "", err
 	}
 	missing := fmt.Errorf("%s: %s is missing; box needs the host directory that backs this box's %s volume", s.Grant.Path, key, kind)
-	if !ok || n.Kind != yaml.ScalarNode || (n.Tag != "!!str" && n.Tag != "") {
+	if !ok || n.Kind != yaml.ScalarNode || (n.Tag != strTag && n.Tag != "") {
 		return "", missing
 	}
 	path := strings.TrimSpace(n.Value)

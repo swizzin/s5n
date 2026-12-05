@@ -15,8 +15,13 @@ import (
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
-// mountKind is the report's first column for a mount, whose name follows it.
-const mountKind = "mount "
+// mountKind is the report's first column for a mount, whose name follows it. The two
+// root flags are named once, so the report, a refusal and the overlap check agree.
+const (
+	mountKind      = "mount "
+	dataPathFlag   = "--data-path"
+	configPathFlag = "--config-path"
+)
 
 // mountTarget is one granted mount after --mount and the grant are settled.
 type mountTarget struct {
@@ -42,93 +47,120 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 	if err != nil {
 		return nil, nil, err
 	}
-	final := make(map[string]string, len(current))
+	final, edits := settleMounts(opts, current)
+	for _, t := range edits {
+		if installed && t.repath {
+			return nil, nil, fmt.Errorf("--mount %s: this box's volume already backs %s, and a volume's path never changes in place: drop it with --mount %s= and grant %s on the next run",
+				t.name, t.old, t.name, t.path)
+		}
+	}
+	all = mountTargets(final, edits)
+	if len(final) == 0 {
+		return all, edits, nil
+	}
+	if err := checkMountPaths(final, dataPath, configPath); err != nil {
+		return nil, nil, err
+	}
+	if !opts.PathsInNode {
+		if err := d.checkMountDirs(final, dataPath, uid, gid); err != nil {
+			return nil, nil, err
+		}
+	}
+	return all, edits, nil
+}
+
+// settleMounts applies --mount to the grant's mounts. With no flag the grant's set is
+// kept whole; each edit is a set, a change or a removal, and the removal that takes the
+// last mount the grant holds is marked: the deletions run first, and an empty mapping
+// cannot be left behind.
+func settleMounts(opts Options, current map[string]string) (final map[string]string, edits []mountTarget) {
+	final = make(map[string]string, len(current))
 	for name, path := range current {
 		final[name] = path
 	}
-	var targets []mountTarget
-	if opts.MountsSet {
-		for _, name := range sortedMountNames(opts.Mounts) {
-			path := strings.TrimSpace(opts.Mounts[name])
-			was, had := final[name]
-			switch {
-			case path == "" && had:
-				delete(final, name)
-				targets = append(targets, mountTarget{name: name, path: was, remove: true})
-			case path == "":
-			default:
-				final[name] = path
-				targets = append(targets, mountTarget{name: name, path: path, change: !had || was != path, repath: had && was != path, old: was})
-			}
+	if !opts.MountsSet {
+		return final, nil
+	}
+	for _, name := range sortedMountNames(opts.Mounts) {
+		path := strings.TrimSpace(opts.Mounts[name])
+		was, had := final[name]
+		switch {
+		case path == "" && had:
+			delete(final, name)
+			edits = append(edits, mountTarget{name: name, path: was, remove: true})
+		case path == "":
+		default:
+			final[name] = path
+			edits = append(edits, mountTarget{name: name, path: path, change: !had || was != path, repath: had && was != path, old: was})
 		}
 	}
-	changed := make(map[string]bool, len(targets))
-	for _, t := range targets {
-		changed[t.name] = t.change
-	}
-	for _, name := range sortedMountNames(final) {
-		all = append(all, mountTarget{name: name, path: final[name], change: changed[name]})
-	}
-	// The deletions run before the writes, so the removal that takes the last mount
-	// the grant holds must take the branch: an empty mapping cannot be left behind.
 	left := len(current)
-	for i := range targets {
-		if !targets[i].remove {
+	for i := range edits {
+		if !edits[i].remove {
 			continue
 		}
 		left--
 		if left == 0 {
-			targets[i].dropAll = true
+			edits[i].dropAll = true
 		}
 	}
-	edits = targets
-	if installed {
-		for _, t := range targets {
-			if t.repath {
-				return nil, nil, fmt.Errorf("--mount %s: this box's volume already backs %s, and a volume's path never changes in place: drop it with --mount %s= and grant %s on the next run",
-					t.name, t.old, t.name, t.path)
-			}
-		}
-	}
-	if len(final) == 0 {
-		return all, edits, nil
-	}
+	return final, edits
+}
 
+// mountTargets is the final set as the report shows it, with each changed mount marked.
+func mountTargets(final map[string]string, edits []mountTarget) []mountTarget {
+	changed := make(map[string]bool, len(edits))
+	for _, t := range edits {
+		changed[t.name] = t.change
+	}
+	all := make([]mountTarget, 0, len(final))
+	for _, name := range sortedMountNames(final) {
+		all = append(all, mountTarget{name: name, path: final[name], change: changed[name]})
+	}
+	return all
+}
+
+// checkMountPaths refuses a name, a path or an overlap the pod cannot carry: a mount is
+// a directory under /data, and its host directory is not one of the two roots.
+func checkMountPaths(final map[string]string, dataPath, configPath string) error {
 	seen := make(map[string]string, len(final))
 	for _, name := range sortedMountNames(final) {
 		path := final[name]
 		if err := seedbox.ValidMountName(name); err != nil {
-			return nil, nil, fmt.Errorf("--mount %s: %w", name, err)
+			return fmt.Errorf("--mount %s: %w", name, err)
 		}
 		if err := validHostPath(path); err != nil {
-			return nil, nil, fmt.Errorf("--mount %s %q: %w", name, path, err)
+			return fmt.Errorf("--mount %s %q: %w", name, path, err)
 		}
 		clean := filepath.Clean(path)
 		if other, ok := seen[clean]; ok {
-			return nil, nil, fmt.Errorf("--mount %s and --mount %s are both %s: one host directory is one mount", other, name, clean)
+			return fmt.Errorf("--mount %s and --mount %s are both %s: one host directory is one mount", other, name, clean)
 		}
 		seen[clean] = name
-		for _, root := range []struct{ name, path string }{{"--data-path", dataPath}, {"--config-path", configPath}} {
+		for _, root := range []struct{ flag, path string }{{dataPathFlag, dataPath}, {configPathFlag, configPath}} {
 			if under(clean, filepath.Clean(root.path)) || under(filepath.Clean(root.path), clean) {
-				return nil, nil, fmt.Errorf("--mount %s %s overlaps %s %s: a mount is served inside the data tree, so grant a directory outside it", name, clean, root.name, root.path)
+				return fmt.Errorf("--mount %s %s overlaps %s %s: a mount is served inside the data tree, so grant a directory outside it", name, clean, root.flag, root.path)
 			}
 		}
 	}
+	return nil
+}
 
-	if opts.PathsInNode {
-		return all, edits, nil
-	}
+// checkMountDirs is what the host can say that the names cannot: the directory is there,
+// is a directory, and its mount point under the data root is empty. A directory the box's
+// user cannot write is a warning: the mount is still worth having.
+func (d *Decision) checkMountDirs(final map[string]string, dataPath string, uid, gid int) error {
 	for _, name := range sortedMountNames(final) {
 		path := filepath.Clean(final[name])
 		info, err := d.Host.Lstat(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return nil, nil, fmt.Errorf("--mount %s %s does not exist: create it (or mount its disk), then run configure again", name, path)
+			return fmt.Errorf("--mount %s %s does not exist: create it (or mount its disk), then run configure again", name, path)
 		case err != nil:
-			return nil, nil, fmt.Errorf("read %s: %w", path, err)
+			return fmt.Errorf("read %s: %w", path, err)
 		}
 		if info.Symlink || !info.IsDir {
-			return nil, nil, fmt.Errorf("--mount %s %s is not a plain directory: box serves a directory, never a link", name, path)
+			return fmt.Errorf("--mount %s %s is not a plain directory: box serves a directory, never a link", name, path)
 		}
 		if access := d.Host.CanWrite(path, "", uid, gid); access != AccessWritable && access != AccessUnknown {
 			d.report().Warn(fmt.Sprintf("%s is %s for this box's user (%d:%d), so the apps cannot write there: give it to them before you add files", path, access, uid, gid))
@@ -140,20 +172,20 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
-			return nil, nil, fmt.Errorf("read %s: %w", point, err)
+			return fmt.Errorf("read %s: %w", point, err)
 		case pointInfo.Symlink || !pointInfo.IsDir:
-			return nil, nil, fmt.Errorf("%s is not a plain directory, and the mount at /data/%s lands on it: move it away, then run configure again", point, name)
+			return fmt.Errorf("%s is not a plain directory, and the mount at /data/%s lands on it: move it away, then run configure again", point, name)
 		default:
 			entries, _, err := d.Host.ReadDir(point, 1)
 			if err != nil {
-				return nil, nil, fmt.Errorf("read %s: %w", point, err)
+				return fmt.Errorf("read %s: %w", point, err)
 			}
 			if len(entries) > 0 {
-				return nil, nil, fmt.Errorf("%s already holds files, and the mount at /data/%s would hide them: move them out, then run configure again", point, name)
+				return fmt.Errorf("%s already holds files, and the mount at /data/%s would hide them: move them out, then run configure again", point, name)
 			}
 		}
 	}
-	return all, edits, nil
+	return nil
 }
 
 // grantMounts reads the grant's mounts as name -> path, refusing a shape box could not
@@ -237,7 +269,7 @@ func (d *Decision) ensureMountpoints(dataPath string, targets []mountTarget, uid
 // hardlink the Arrs rely on needs one filesystem, and it is worth saying before the files
 // are there. Only a box with both a download client and a media server can hit it.
 func (d *Decision) warnMountFilesystems(targets []mountTarget, data Mount, apps []string, dataPath string) {
-	if !(hasAny(apps, downloadClients) && hasAny(apps, mediaServers)) {
+	if !hasAny(apps, downloadClients) || !hasAny(apps, mediaServers) {
 		return
 	}
 	if data.Point == "" {

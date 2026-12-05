@@ -328,7 +328,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 
 	d.step(2, "where should your data and settings live?")
 	dataPath, err := d.askRoot(textQuestion{
-		key: "storage.data.path", flag: "--data-path",
+		key: "storage.data.path", flag: dataPathFlag,
 		prompt: "data path", help: "downloads and media",
 		value: opts.DataPath, prefill: prefill(base, grantNow, "storage.data.path"),
 		unattended: opts.Unattended, decided: opts.Adopting, validate: validHostPath,
@@ -337,7 +337,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, d.stop(err)
 	}
 	configPath, err := d.askRoot(textQuestion{
-		key: "storage.config.path", flag: "--config-path",
+		key: "storage.config.path", flag: configPathFlag,
 		prompt: "config path", help: "the apps' settings",
 		value: opts.ConfigPath, prefill: prefill(base, grantNow, "storage.config.path"),
 		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: validHostPath,
@@ -365,8 +365,8 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, d.stop(err)
 	}
 	paths := []pathTarget{
-		{kind: dataKind, flag: "--data-path", path: dataPath},
-		{kind: "config", flag: "--config-path", path: configPath},
+		{kind: dataKind, flag: dataPathFlag, path: dataPath},
+		{kind: "config", flag: configPathFlag, path: configPath},
 	}
 	for _, m := range mounts {
 		paths = append(paths, pathTarget{kind: mountKind + m.name, flag: "--mount", path: m.path})
