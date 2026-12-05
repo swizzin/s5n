@@ -48,6 +48,11 @@ jellyfin:
   github: "https://github.com/jellyfin/jellyfin"
   docs: "https://jellyfin.org/docs"
 
+emby:
+  home: "https://emby.media/"
+  github: ""
+  docs: "https://emby.media/support/articles/Home.html"
+
 qui:
   lightIcon: true
   home: "https://getqui.com/"

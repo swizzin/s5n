@@ -550,10 +550,10 @@ func TestRealChartManifestLoads(t *testing.T) {
 	}
 	// An absolute /api path or assets built from the site root cannot live under a
 	// prefix, so the chart serves them at a host of their own.
-	if got := strings.Join(cat.Hosted(), ","); got != "plex,seerr,jellyfin,pbh" {
-		t.Fatalf("hosted apps = %s, want plex,seerr,jellyfin,pbh", got)
+	if got := strings.Join(cat.Hosted(), ","); got != "plex,seerr,jellyfin,emby,pbh" {
+		t.Fatalf("hosted apps = %s, want plex,seerr,jellyfin,emby,pbh", got)
 	}
-	for _, name := range []string{"plex", "seerr", "jellyfin", "pbh"} {
+	for _, name := range []string{"plex", "seerr", "jellyfin", "emby", "pbh"} {
 		app, _ := cat.App(name)
 		if app.Exposure != ExposureHost {
 			t.Fatalf("apps.%s exposure = %q, want host", name, app.Exposure)
@@ -1046,6 +1046,7 @@ func TestRealChartSnapshots(t *testing.T) {
 		"pbh":         "config.yml,persist/peerbanhelper-nt.db,persist/peerbanhelper-nt.db-wal,persist/peerbanhelper-nt.db-shm",
 		"maintainerr": "maintainerr.sqlite,maintainerr.sqlite-wal,maintainerr.sqlite-shm",
 		"jellyfin":    "config/*.xml,data/jellyfin.db,data/jellyfin.db-wal,data/jellyfin.db-shm",
+		"emby":        "config/*.xml,data/library.db,data/library.db-wal,data/library.db-shm",
 		// The identity in cert.pem and key.pem is deliberately absent: a peer knows this box by
 		// it, so an update never rewrites it.
 		"syncthing": "config.xml",

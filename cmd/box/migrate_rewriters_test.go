@@ -11,7 +11,11 @@ import (
 // notMoved are the catalog apps `box migrate` has no rewriter for, each with what a
 // migration is waiting on. Listing one is a decision; an app that is neither here nor
 // linked is the failure.
-var notMoved = map[string]string{}
+var notMoved = map[string]string{
+	// Emby is closed source: nothing in this release reads or writes its configuration, so a
+	// migration leaves it as it is.
+	"emby": "closed source: no rewriter, so a migration leaves its configuration as it is",
+}
 
 func TestEveryCatalogAppHasARewriterInTheBinary(t *testing.T) {
 	cat, err := catalog.Load(filepath.Join("..", "..", "charts", "s5n"))

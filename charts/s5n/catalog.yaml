@@ -209,6 +209,31 @@ apps:
       - data/jellyfin.db-shm
     questions: []
 
+  # Opt-in: a third media server, served at emby.<domain> because its players are configured
+  # with a server address and its web client and API are rooted at / (`/web`, `/emby`) with no
+  # base-URL setting. It transcodes in software until a GPU is a platform feature.
+  emby:
+    description: a media server your players talk to, with its own accounts
+    instances: false
+    default: false
+    # It calls nothing in the release: its players are outside it, and nothing here is wired
+    # to it. Every Emby client signs in with a token of its own, so a login page in front of it
+    # is a form no player can answer; its host bypasses the edge login as Plex's does, and the
+    # NetworkPolicy keeps the cluster out. The first-run window that comes with that is closed
+    # inside the pod (templates/workloads.yaml).
+    exposure: host
+    login: own
+    # The configuration files a version rewrites (system.xml holds the wizard flag and the
+    # network settings) and the library database with its SQLite companions. Program data is
+    # /config (apps/emby/entrypoint.sh:19 at 7af34cc1): settings under config/, databases
+    # under data/. data/metadata and data/cache are artwork the server rebuilds.
+    snapshot:
+      - config/*.xml
+      - data/library.db
+      - data/library.db-wal
+      - data/library.db-shm
+    questions: []
+
   # Opt-in: a second UI for the same qBittorrent, not something a box should have because it
   # installed the defaults.
   qui:

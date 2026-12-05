@@ -67,6 +67,9 @@ var catalogApps = map[string]appInfo{
 	// onto itself like Plex's /transcode.
 	"jellyfin": {config: []string{configPath}, port: jellyfinPort, scratch: []string{"/cache"},
 		aliases: []string{"emby"}},
+	// Emby's program data is /config too (-programdata /config, apps/emby/entrypoint.sh:19 at
+	// 7af34cc1), with its settings under config/ and its databases under data/.
+	"emby": {config: []string{configPath}},
 	// Seerr's images default CONFIG_DIRECTORY to /app/config; the chart mounts its
 	// claim there, though its own deployments use /config. It takes instances because a
 	// box runs one per media server: a source with seerr and seerr-jellyfin is two.

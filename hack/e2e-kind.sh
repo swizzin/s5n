@@ -32,6 +32,8 @@ PBH_HOST="pbh.${DOMAIN}"
 # APP_LOGIN is the account its first user is named after: this script installs with
 # Helm, so the value is hack/e2e-values.yaml's.
 JELLYFIN_HOST="jellyfin.${DOMAIN}"
+# Emby's players are given a server address too, so it has a name of its own.
+EMBY_HOST="emby.${DOMAIN}"
 APP_LOGIN="e2e"
 # Envoy Gateway's chart ships its own Gateway API CRDs (crds.enabled), the exact set
 # the pinned version supports, so nothing applies the standard channel separately.
@@ -202,7 +204,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,syncthing}
+           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -1039,7 +1041,7 @@ $K patch clusterissuer s5n-letsencrypt --type=merge \
 
 # The box's own name first: every app path is reached through it and the routes are
 # host-matched, so there is no plain-HTTP rendering to fall back on.
-for spec in "box:${DOMAIN}" "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}"; do
+for spec in "box:${DOMAIN}" "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}" "emby:${EMBY_HOST}"; do
   app=${spec%%:*}; host=${spec##*:}
   log "the ${app} host: certificate and listeners for ${host}"
   go run ./hack/issue-cert --kubeconfig "$KUBECONFIG" --host "$host" --issuer letsencrypt || fail=1
@@ -1142,7 +1144,7 @@ host_get() { # host_get <host> <path> <output-file-or-/dev/null>
   curl -sS --resolve "${1}:443:${GW_ADDR}" --cacert "$WORK/pebble-root.pem" \
     -o "$3" -w '%{http_code}' "https://${1}${2}" || true
 }
-for spec in "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}"; do
+for spec in "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}" "emby:${EMBY_HOST}"; do
   app=${spec%%:*}; host=${spec##*:}
   label=${host//./-}
   cert="s5n-tls-${label}"
@@ -1205,7 +1207,7 @@ echo "GET https://${DOMAIN}/seerr/ -> ${code} (want 404)"
 
 # Port 80 for the box's own name is a redirect; each app host's port-80 listener exists
 # for the challenge and the redirect.
-for host in "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST"; do
+for host in "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" "$EMBY_HOST"; do
   code=$(curl -s -o /dev/null -w '%{http_code}' --resolve "${host}:80:${GW_ADDR}" "http://${host}/" || true)
   echo "GET http://${host}/ -> ${code} (want 301)"
   [ "$code" = 301 ] || { echo "${host} is not redirecting port 80 to HTTPS"; fail=1; }
@@ -1446,6 +1448,50 @@ grep -q '"StartupWizardCompleted":true' "$WORK/jf-info-restart.json" ||
   { echo "the restarted server does not report its wizard complete"; fail=1; }
 [ -n "$(jf_signin "$APP_LOGIN" "$jf_user_pw")" ] ||
   { echo "the person cannot sign in after the restart: the repaired start is not the same server"; fail=1; }
+
+# ---- Emby: its own accounts, a first-run wizard closed before it serves ------
+# Emby keeps its accounts in data/users.db, so nothing can seed it before it starts: the
+# chart's startup-wizard init container completes the first-run wizard inside the pod, while
+# the pod is not Ready and the Service has no endpoint, and its password is the one the
+# release Secret holds.
+emby_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.emby-user-password}' | base64 -d || true)
+[ -n "$emby_pw" ] || { echo "the release Secret has no emby-user-password: the chart did not make one"; fail=1; }
+emby_init_exit=$($K -n "$NS" get pod emby-0 -o jsonpath='{.status.initContainerStatuses[?(@.name=="startup-wizard")].state.terminated.exitCode}' || true)
+echo "startup-wizard init container exit: ${emby_init_exit}"
+[ "$emby_init_exit" = 0 ] || { echo "Emby's wizard init container did not succeed (${emby_init_exit}): the app should not be serving"; fail=1; }
+emby_init_log=$($K -n "$NS" logs emby-0 -c startup-wizard 2>/dev/null || true)
+printf '%s\n' "$emby_init_log" | grep -q 'startup wizard: complete' ||
+  { echo "the init container has no 'startup wizard: complete' line: the wizard was not closed in the pod"; fail=1; }
+emby_main_mounts=$($K -n "$NS" get pod emby-0 -o jsonpath='{range .spec.containers[?(@.name=="emby")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
+if printf '%s\n' "$emby_main_mounts" | grep -qxF keys; then
+  echo "the app container mounts the person's Emby password"; fail=1
+fi
+emby_init_mounts=$($K -n "$NS" get pod emby-0 -o jsonpath='{range .spec.initContainers[?(@.name=="startup-wizard")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
+printf '%s\n' "$emby_init_mounts" | grep -qxF keys ||
+  { echo "the wizard's init container does not mount the person's password"; fail=1; }
+
+# The API is mounted under /emby, and its public info is what a client reads before it holds
+# a token: it is the readiness probe and this run's proof that the app answers.
+code=$(host_get "$EMBY_HOST" /emby/System/Info/Public "$WORK/emby-info.json")
+echo "GET https://${EMBY_HOST}/emby/System/Info/Public -> ${code}"
+[ "$code" = 200 ] || fail=1
+code=$(curl -sS -L --resolve "${EMBY_HOST}:443:${GW_ADDR}" --cacert "$WORK/pebble-root.pem" \
+  -o "$WORK/emby.html" -w '%{http_code}' "https://${EMBY_HOST}/" || true)
+echo "GET https://${EMBY_HOST}/ -> ${code}"
+[ "$code" = 200 ] || { echo "Emby's own host did not serve its UI: ${code}"; fail=1; }
+grep -qi '<!doctype html' "$WORK/emby.html" || { echo "${EMBY_HOST} answered without an HTML document"; fail=1; }
+
+# The account the wizard made, signed in with the Secret's password: a token is the only
+# proof that a person can use it.
+emby_client='MediaBrowser Client="s5n", Device="e2e", DeviceId="e2e-emby", Version="1.0"'
+code=$(curl -sS --max-time 30 --resolve "${EMBY_HOST}:443:${GW_ADDR}" --cacert "$WORK/pebble-root.pem" \
+  -H "X-Emby-Authorization: ${emby_client}" -H 'Content-Type: application/json' \
+  -d "{\"Username\":\"${APP_LOGIN}\",\"Pw\":\"${emby_pw}\"}" \
+  -o "$WORK/emby-token.json" -w '%{http_code}' "https://${EMBY_HOST}/emby/Users/AuthenticateByName" || true)
+echo "POST /emby/Users/AuthenticateByName as ${APP_LOGIN} -> ${code}"
+[ "$code" = 200 ] || { echo "the account the wizard made cannot sign in: ${code}"; fail=1; }
+grep -q '"AccessToken"' "$WORK/emby-token.json" ||
+  { echo "Emby answered the sign-in without a token"; fail=1; }
 
 # ---- PeerBanHelper: one login, and a downloader PBH itself proved ------------
 # The app is served from its own host, and its own WebUI login is switched off:

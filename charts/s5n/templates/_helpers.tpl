@@ -452,6 +452,11 @@ seccompProfile:
        route in that tag: the public info is what a client discovers a server
        with, so it answers before the wizard is complete too. */ -}}
 /system/info/public
+{{- else if eq .app "emby" -}}
+{{- /* The API is mounted under /emby (its dashboard's own apiClient root,
+       modules/emby-apiclient/apiclient.js at 4.10.3.0), and /System/Info/Public is
+       the one endpoint a client reads before it holds a token. */ -}}
+/emby/System/Info/Public
 {{- else if eq .app "syncthing" -}}
 {{- /* Its own health route, on the GUI port and needing no API key: it answers OK as soon as
        the API server is up (lib/api/api.go at v2.1.7 mounts it as noauth). */ -}}

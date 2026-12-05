@@ -60,6 +60,10 @@ apps:
     enabled: true
     knownProxies:
       - 10.244.0.0/16
+  # The third media server: its own host name and accounts, and the first-run wizard its
+  # init container closes before the app starts.
+  emby:
+    enabled: true
   # The sync port is on the node like qBittorrent's peer port, and the chart ships no
   # default for it.
   syncthing:

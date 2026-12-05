@@ -36,6 +36,7 @@ const (
 	appSabnzbd     = "sabnzbd"
 	appFilebrowser = "filebrowser"
 	appJellyfin    = "jellyfin"
+	appEmby        = "emby"
 	appSyncthing   = "syncthing"
 )
 
@@ -168,7 +169,7 @@ func urlBase(app, instance string) (string, bool) {
 		return "/" + instance + "/", true
 	// The apps the chart serves at a host of their own, and the one whose route strips
 	// its prefix: an address that points at one has no path to it.
-	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin, appSyncthing:
+	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin, appEmby, appSyncthing:
 		return "", true
 	}
 	return "", false

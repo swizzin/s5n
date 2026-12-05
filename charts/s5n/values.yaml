@@ -286,6 +286,23 @@ apps:
     resources: {}
     env: {}
 
+  # Opt-in: a third media server, software-transcoding until a GPU is a platform feature.
+  # Served at emby.<domain>: its web client and API are rooted at / (/web, /emby) and it has no
+  # base-URL setting, so no prefix can serve it. It signs its players in itself, so that host
+  # bypasses the box's login (catalog.yaml), and its first-run wizard is closed inside the pod
+  # by an init container (templates/workloads.yaml).
+  emby:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 8096
+    # No prefix is used: the catalog serves this app at its own host name, so the route
+    # matches its whole site root.
+    rewritePath: true
+    resources: {}
+    env: {}
+
   # qui is opt-in: a second UI for the same qBittorrent, for its cross-seed and automation.
   # It serves itself under /qui (its own baseUrl), so the route keeps the prefix.
   qui:

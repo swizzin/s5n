@@ -545,6 +545,38 @@
             }
           }
         },
+        "emby": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            },
+            "host": {
+              "$ref": "#/definitions/hostName"
+            }
+          }
+        },
         "qui": {
           "$ref": "#/definitions/simpleApp"
         },

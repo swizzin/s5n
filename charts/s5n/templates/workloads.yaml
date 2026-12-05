@@ -188,7 +188,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "syncthing") }}
+      {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- if or $root.Values.rehearsal $credentialInit $loginWait }}
       initContainers:
@@ -583,6 +583,100 @@ spec:
             - name: config
               mountPath: /config
               subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "emby" }}
+        {{- /* The first-run wizard, closed before the server the Gateway reaches ever starts: until
+               it completes, /emby/Startup answers anyone and names the administrator. The app's own
+               image finishes the wizard against the same /config and stops that server again, while
+               the pod is not Ready, so the Service has no endpoint to serve it through. */}}
+        - name: startup-wizard
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              system=/config/config/system.xml
+              serverlog=/tmp/.s5n-startup.log
+              port={{ $cfg.port }}
+              pid=
+              # stop the server this container started and wait for it: that is what
+              # flushes library.db and its WAL. The trap runs on every exit of this
+              # shell; a SIGKILL is the runtime's, and it kills every process in this
+              # container with it, so no server outlives this container either way.
+              stop() {
+                if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                  kill -TERM "$pid" 2>/dev/null || true
+                  n=0
+                  while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 60 ]; do
+                    n=$((n + 1))
+                    sleep 1
+                  done
+                  kill -KILL "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                fi
+              }
+              trap stop EXIT
+              if [ -f "$system" ] && grep -q '<IsStartupWizardCompleted>true<' "$system"; then
+                echo "startup wizard: already complete"
+                exit 0
+              fi
+              mkdir -p /config/config
+              # The image's own entrypoint, so the server starts with its environment and
+              # its ffmpeg paths. It execs EmbyServer, so $pid is the server itself and
+              # SIGTERM reaches it.
+              /entrypoint.sh >"$serverlog" 2>&1 &
+              pid=$!
+              login="${S5N_LOGIN:?S5N_LOGIN is the person's account name}"
+              password="$(cat /etc/s5n/keys/emby-user-password)"
+              # The wizard's own read: it answers with the first account's name once the
+              # server is up. Anything else is retried, and the log is the reason it failed.
+              n=0
+              while :; do
+                body="$(curl -sS "http://127.0.0.1:$port/emby/Startup/User" 2>/dev/null || true)"
+                case "$body" in
+                *'"Name"'*) break ;;
+                esac
+                n=$((n + 1))
+                if [ "$n" -gt 180 ]; then
+                  echo "startup wizard: the server did not answer in 180s:" >&2
+                  tail -n 20 "$serverlog" >&2 || true
+                  exit 1
+                fi
+                sleep 1
+              done
+              # post <path> <json>: one wizard step. -f turns a refusal into this
+              # container's failure rather than a half-opened server.
+              post() {
+                curl -fsS -o /dev/null -H 'Content-Type: application/json' \
+                  -d "$2" "http://127.0.0.1:$port/emby/$1"
+              }
+              settings="$(curl -fsS "http://127.0.0.1:$port/emby/Startup/Configuration")"
+              post Startup/Configuration "$settings"
+              post Startup/User "$(printf '{"Name":"%s","Password":"%s"}' "$login" "$password")"
+              # No UPnP: nothing here asks the router to open a port.
+              post Startup/RemoteAccess '{"EnableAutomaticPortMapping":false}'
+              # Complete takes no body, which is what its own wizard page posts.
+              curl -fsS -o /dev/null -X POST "http://127.0.0.1:$port/emby/Startup/Complete"
+              sleep 1
+              grep -q '<IsStartupWizardCompleted>true<' "$system" || {
+                echo "startup wizard: the server still reports it incomplete" >&2
+                exit 1
+              }
+              echo "startup wizard: complete"
+          env:
+            - name: S5N_LOGIN
+              value: {{ required "login: Emby's first account is named after the box login, so the chart needs it (box writes it from the grant)" $root.Values.login | quote }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: tmp
+              mountPath: /tmp
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
         {{- else if eq $inst.app "pbh" }}
         {{- /* PeerBanHelper's config file, prepared before the app reads it. The token comes from the
                environment, so the one thing this file must say without a person is that this box
@@ -1128,6 +1222,16 @@ spec:
             items:
               - key: jellyfin-user-password
                 path: jellyfin-user-password
+        {{- else if eq $inst.app "emby" }}
+        {{- /* The person's password, mounted only for the wizard: the container that serves the
+               Gateway never sees the credential its player uses. */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: emby-user-password
+                path: emby-user-password
         {{- else if eq $inst.app "sabnzbd" }}
         {{- /* The key the init container seals and the entrypoint re-applies, so the file, the app and
                the wiring Job all answer to the release Secret's one value. */}}
