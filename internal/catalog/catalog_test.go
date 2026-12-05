@@ -341,7 +341,7 @@ func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 // the box's login forwards. Envoy writes that header over a client's only when the login
 // answers for the request, so such an app must never be exempt from the login: on a path
 // the login lets through, a client's own Remote-User would reach the app unchanged.
-var trustsLoginHeader = []string{"calibre-web"}
+var trustsLoginHeader = []string{"calibre-web", "navidrome"}
 
 func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
 	manifest, values, schema := realChart(t)
