@@ -11378,8 +11378,8 @@ PY
 # catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
-# Lidarr, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr, Syncthing,
-# Netronome and Calibre-Web, and the Sonarr and Radarr the `migrate` scenario pins,
+# Lidarr, Jackett, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr,
+# Syncthing, Netronome and Calibre-Web, and the Sonarr and Radarr the `migrate` scenario pins,
 # which Bazarr and Prowlarr read. Prowlarr is 2.7.0.5723 -- the release
 # internal/migrate/arr names -- so the chart's 3.1.0.5799 runs the app's own database
 # upgrade on a database a 2.7 wrote.
@@ -11538,10 +11538,12 @@ EOF
   netronome_image=$(chart_image netronome) ||
     { echo "could not read the chart's netronome pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" netronome "$netronome_image" 7575 /data none no
-  for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
+  for app in lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
       prowlarr) port=9696; trees=none; cache=no; env=() ;;
+      # Jackett's state is one directory under the config mount, as the chart has it.
+      jackett) port=9117; trees=none; cache=no; env=() ;;
       # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory
       # of its own, so its path mapping maps.
       bazarr) port=6767; trees=both; cache=no; env=() ;;
@@ -11998,6 +12000,78 @@ PY
       return 1
       ;;
   esac
+}
+
+# migrate_apps_source_jackett <src> <key out>: the app's own API key, and one public
+# indexer configured through its API. A public definition has no login section, so
+# applying its configuration stores it without calling the tracker: the fixture talks
+# to no site. The key is read from the settings file the app wrote it in.
+migrate_apps_source_jackett() { # migrate_apps_source_jackett <src> <key out>
+  local src=$1 keyout=$2 i key
+  for i in $(seq 1 180); do
+    key=$(python3 - "$src/var/data/jackett/Jackett/ServerConfig.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("APIKey") or "")
+except (OSError, ValueError):
+    print("")
+PY
+)
+    [ -n "$key" ] && break
+    sleep 1
+  done
+  [ -n "${key:-}" ] || { echo "the source jackett wrote no API key: the app never started"; return 1; }
+  printf '%s\n' "$key" >"$keyout"
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/jackett 9117 || return 1
+  if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" <<'PY'
+import http.cookiejar, json, sys, time, urllib.error, urllib.request
+
+base = sys.argv[1]
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path, body=None, method="GET"):
+    headers = {} if body is None else {"Content-Type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    with opener.open(request, timeout=60) as resp:
+        raw = resp.read()
+        return resp.status, (json.loads(raw) if raw.strip() else None)
+
+# Its own gate signs a session in when the settings file holds no password, which is
+# the state this source runs in: one request, and the jar holds the cookie.
+for _ in range(120):
+    try:
+        opener.open(base + "/UI/Login?cookiesChecked=1", timeout=30).read()
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("jackett's UI never answered")
+
+code, items = api("/api/v2.0/indexers/1337x/Config")
+if code != 200 or not items:
+    sys.exit(f"jackett answered {code} for one indexer's configuration")
+code, _ = api("/api/v2.0/indexers/1337x/Config", items, "POST")
+if code != 204:
+    sys.exit(f"jackett answered {code} saving the indexer")
+
+# Saving it writes Indexers/1337x.json; the list is what the migration and the check
+# read back.
+for _ in range(60):
+    _, rows = api("/api/v2.0/indexers?configured=true")
+    if [row.get("id") for row in rows or [] if row.get("configured")] == ["1337x"]:
+        print("  jackett: one configured public indexer (1337x)")
+        break
+    time.sleep(1)
+else:
+    sys.exit(f"jackett never listed the indexer it saved: {[row.get('id') for row in rows or []]}")
+PY
+  then
+    migrate_forward_stop
+    return 1
+  fi
+  migrate_forward_stop
 }
 
 # migrate_apps_source_netronome <out>: one account, one saved iperf server and one
@@ -12696,6 +12770,55 @@ if "news.example.test" not in names:
 print(f"  sabnzbd: script_dir {misc.get('script_dir')}, complete_dir {misc.get('complete_dir')}, categories {sorted(by_name)}, server {names}, own login off")
 if problems:
     sys.exit("\n  ".join(["sabnzbd:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_jackett <key file>: the settings the chart seals on the box --
+# port, prefix and no dashboard password -- the API key the source had, and the one
+# indexer it was migrated with. The list is read through the app's own API, so a
+# file the app rejected would not pass.
+migrate_apps_check_jackett() { # migrate_apps_check_jackett <key file>
+  local key rc
+  key=$(cat "$1")
+  migrate_forward "$NS" svc/jackett 9117 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" <<'PY'
+import http.cookiejar, json, sys, time, urllib.error, urllib.request
+
+base, key = sys.argv[1:3]
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path):
+    with opener.open(base + path, timeout=30) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+# The page's own gate, then the API: with the password empty the session is made
+# without a form, which is the state the chart leaves the file in.
+opener.open(base + "/jackett/UI/Login?cookiesChecked=1", timeout=30).read()
+problems = []
+config = api("/jackett/api/v2.0/server/Config") or {}
+if config.get("port") != 9117:
+    problems.append(f"port is {config.get('port')!r}, want the chart's 9117")
+if (config.get("basepathoverride") or "") != "/jackett":
+    problems.append(f"basepathoverride is {config.get('basepathoverride')!r}, want /jackett")
+if config.get("password"):
+    problems.append("it still asks for a dashboard password, and the box's login is the only one")
+if config.get("external") is not True:
+    problems.append("it does not listen on every interface")
+if config.get("updatedisabled") is not True:
+    problems.append("its own update check is on, and the image is pinned")
+if config.get("api_key") != key:
+    problems.append("its API key is not the one the source had")
+rows = [row for row in api("/jackett/api/v2.0/indexers?configured=true") or [] if row.get("configured")]
+if [row.get("id") for row in rows] != ["1337x"]:
+    problems.append(f"its indexers are {[row.get('id') for row in rows]}, want the one the source had")
+print(f"  jackett: port {config.get('port')}, base {config.get('basepathoverride')}, indexers {[row.get('id') for row in rows]}, its own login off, the source's key")
+if problems:
+    sys.exit("\n  ".join(["jackett:"] + problems))
 PY
   rc=$?
   migrate_forward_stop
@@ -13465,6 +13588,7 @@ migrate_apps_box() {
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" "$src/var/data/emby" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" "$src/var/data/flood" \
+    "$src/var/data/jackett" \
     "$src/var/data/calibre-web" "$src/var/data/library/books" \
     "$src/var/data/navidrome" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
@@ -13482,7 +13606,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   printf 's5n e2e: this config directory was the source install\n' \
@@ -13563,7 +13687,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -13610,6 +13734,9 @@ EOF
   if ! migrate_apps_source_sabnzbd "$src" "$WORK/source/sabnzbd.key"; then
     echo "could not seed the source sabnzbd"; fail=1; return 0
   fi
+  if ! migrate_apps_source_jackett "$src" "$WORK/source/jackett.key"; then
+    echo "could not seed the source jackett"; fail=1; return 0
+  fi
   if ! migrate_apps_source_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
     echo "could not seed the source jellyfin"; fail=1; return 0
   fi
@@ -13645,7 +13772,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -13667,7 +13794,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -13768,7 +13895,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -13782,7 +13909,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -13820,6 +13947,7 @@ EOF
   migrate_apps_check_prowlarr "$WORK/source/prowlarr.key" || fail=1
   migrate_apps_check_bazarr "$WORK/source/bazarr.secret" || fail=1
   migrate_apps_check_sabnzbd "$WORK/source/sabnzbd.key" || fail=1
+  migrate_apps_check_jackett "$WORK/source/jackett.key" || fail=1
   migrate_apps_check_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
   migrate_apps_check_emby "$MIGRATE_APPS_EMBY_USER" "$MIGRATE_APPS_EMBY_PASSWORD" || fail=1
   migrate_apps_check_filebrowser || fail=1
@@ -13874,7 +14002,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
