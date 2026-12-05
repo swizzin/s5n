@@ -588,7 +588,7 @@ fi
 log "preparing host paths (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c "
   mkdir -p '$DATA_PATH' \\
-           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome}
+           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome,calibre-web}
   chown -R $SEEDBOX_PUID:$SEEDBOX_PGID '$DATA_PATH' '$CONFIG_PATH'"
 
 # The update and upgrade scenarios' extra step: group and other get the owner's rights.
@@ -647,6 +647,9 @@ fi
 # the whole catalog in front of it; the one step that proves a box with nothing
 # on sets it to `none`, the word for the empty list.
 APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome"
+# Fresh is the one scenario that proves a reader app through the real login: it has a
+# books tree for Calibre-Web, and the checks below are what prove /opds.
+[ "$SCENARIO" = fresh ] && APPS="$APPS,calibre-web"
 # The jellyfin scenario is the one box that runs no Plex: its request page is then the
 # Jellyfin-mode Seerr, which is what it exists to prove.
 [ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,bazarr,prowlarr,jellyfin,seerr"
@@ -1847,6 +1850,92 @@ if problems:
     sys.exit("\n  ".join(["navidrome:"] + problems))
 PYNAV
     then fail=1; fi
+
+    # A phone app speaks Subsonic and sends a password, not a portal session: /rest is
+    # exempt from the login, and the route removes the login's forwarding headers there.
+    # (a) the password works without a cookie, (b) a forged Remote-User without one does
+    # not, (c) the app's own path still gets the portal.
+    nav_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.navidrome-user-password}' 2>/dev/null | base64 -d || true)
+    [ -n "$nav_pw" ] ||
+      { echo "the release Secret carries no navidrome-user-password"; fail=1; }
+    code=$(curl -sS -o "$WORK/navidrome-rest.json" -w '%{http_code}' \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
+      "https://${DOMAIN}/navidrome/rest/ping?u=${LOGIN}&p=${nav_pw}&v=1.16.1&c=s5n-e2e&f=json" \
+      2>"$WORK/front-door.err" || true)
+    nav_ok=$(python3 - "$WORK/navidrome-rest.json" <<'PYNAVREST'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print((json.load(fh).get("subsonic-response") or {}).get("status"))
+except ValueError:
+    print("unreadable")
+PYNAVREST
+)
+    echo "  phone: /navidrome/rest/ping with the printed password, no cookie -> ${code} ${nav_ok}"
+    [ "$code" = 200 ] && [ "$nav_ok" = ok ] ||
+      { echo "the Subsonic API refused the password box printed, without a portal session: ${code} ${nav_ok}"; fail=1; }
+    code=$(curl -sS -o "$WORK/navidrome-forged.json" -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
+      "https://${DOMAIN}/navidrome/rest/ping?v=1.16.1&c=s5n-e2e&f=json" \
+      2>"$WORK/front-door.err" || true)
+    nav_forged=$(python3 - "$WORK/navidrome-forged.json" <<'PYNAVREST'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print((json.load(fh).get("subsonic-response") or {}).get("status"))
+except ValueError:
+    print("unreadable")
+PYNAVREST
+)
+    echo "  phone: /navidrome/rest/ping with a forged Remote-User alone -> ${code} ${nav_forged}"
+    [ "$nav_forged" != ok ] ||
+      { echo "a forged Remote-User authenticated to Navidrome's Subsonic API: the route did not remove the header"; fail=1; }
+    : >"$WORK/navidrome-forged-headers"
+    code=$(curl -sS -o /dev/null -D "$WORK/navidrome-forged-headers" -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/navidrome/" \
+      2>"$WORK/front-door.err" || true)
+    nav_sent=$(grep -i '^location:' "$WORK/navidrome-forged-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+    echo "  phone: /navidrome/ (not a client path) with a forged Remote-User -> ${code} ${nav_sent}"
+    case "$code:$nav_sent" in
+      302:*"/auth/"*) : ;;
+      *) echo "a non-exempt path with a forged header answered ${code} ${nav_sent}, not the portal"; fail=1 ;;
+    esac
+  fi
+
+  # An e-reader reads Calibre-Web's OPDS feed, which authenticates with HTTP basic auth
+  # instead of the portal session: /opds is exempt, and the route removes the login's
+  # forwarding headers there.
+  if $K -n "$NS" get statefulset calibre-web >/dev/null 2>&1; then
+    cw_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.calibre-web-user-password}' 2>/dev/null | base64 -d || true)
+    [ -n "$cw_pw" ] ||
+      { echo "the release Secret carries no calibre-web-user-password"; fail=1; }
+    code=$(curl -sS -o "$WORK/calibre-opds.xml" -w '%{http_code}' \
+      --user "${LOGIN}:${cw_pw}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/opds" \
+      2>"$WORK/front-door.err" || true)
+    echo "  reader: /calibre-web/opds with the printed password, no cookie -> ${code}"
+    [ "$code" = 200 ] && grep -qi '<feed' "$WORK/calibre-opds.xml" ||
+      { echo "OPDS refused the password box printed, without a portal session: ${code}"; fail=1; }
+    code=$(curl -sS -o /dev/null -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/opds" \
+      2>"$WORK/front-door.err" || true)
+    echo "  reader: /calibre-web/opds with a forged Remote-User alone -> ${code}"
+    [ "$code" = 401 ] ||
+      { echo "a forged Remote-User read the OPDS feed (${code}): the route did not remove the header"; fail=1; }
+    : >"$WORK/calibre-forged-headers"
+    code=$(curl -sS -o /dev/null -D "$WORK/calibre-forged-headers" -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/" \
+      2>"$WORK/front-door.err" || true)
+    cw_sent=$(grep -i '^location:' "$WORK/calibre-forged-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+    echo "  reader: /calibre-web/ (not a client path) with a forged Remote-User -> ${code} ${cw_sent}"
+    case "$code:$cw_sent" in
+      302:*"/auth/"*) : ;;
+      *) echo "a non-exempt path with a forged header answered ${code} ${cw_sent}, not the portal"; fail=1 ;;
+    esac
   fi
 }
 
