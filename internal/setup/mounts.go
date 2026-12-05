@@ -65,8 +65,17 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 	for _, name := range sortedMountNames(final) {
 		all = append(all, mountTarget{name: name, path: final[name], change: changed[name]})
 	}
-	if len(final) == 0 && len(targets) > 0 {
-		targets[0].dropAll = true
+	// The deletions run before the writes, so the removal that takes the last mount
+	// the grant holds must take the branch: an empty mapping cannot be left behind.
+	left := len(current)
+	for i := range targets {
+		if !targets[i].remove {
+			continue
+		}
+		left--
+		if left == 0 {
+			targets[i].dropAll = true
+		}
 	}
 	edits = targets
 	if len(final) == 0 {

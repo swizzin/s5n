@@ -218,6 +218,35 @@ func TestConfigureRefusesAMountItCannotServe(t *testing.T) {
 	}
 }
 
+// One run can drop a mount and add another: the grant loses the dropped branch and
+// still holds the new one.
+func TestConfigureDropsOneMountAndAddsAnother(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, grantWithMounts("    hdd:\n      path: /mnt/hdd\n"))
+	write(t, h.valuesPath, reRunValues)
+	h.host.dirs["/mnt/hdd"] = true
+	h.host.dirs["/mnt/slow"] = true
+	opts := mountUnattended(h)
+	opts.Mounts = map[string]string{"hdd": "", "slow": "/mnt/slow"}
+	opts.MountsSet = true
+
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("configure: %v\n%s", err, h.out)
+	}
+	grant := h.read(h.grantPath)
+	if strings.Contains(grant, "/mnt/hdd") {
+		t.Errorf("the dropped mount is still in the grant:\n%s", grant)
+	}
+	for _, want := range []string{"mounts:", "slow:", "path: /mnt/slow"} {
+		if !strings.Contains(grant, want) {
+			t.Errorf("the grant is missing %q:\n%s", want, grant)
+		}
+	}
+	if !h.host.dirs["/srv/s5n/data/slow"] {
+		t.Error("the new mount's point was not made")
+	}
+}
+
 // The warning is the hardlink contract's: only a box with both a download client and a
 // media server can lose an import to a mount on another filesystem, and it says it once.
 func TestTheMountFilesystemWarningNeedsBothEnds(t *testing.T) {
