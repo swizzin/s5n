@@ -345,6 +345,11 @@ func (c mapConfig) ReadTo(name string, w io.Writer) error {
 
 func (c mapConfig) Close() error { return nil }
 
+// ReadDir lists one directory of the app's, as the MapFS holds it.
+func (c mapConfig) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(c.files, c.name(name))
+}
+
 // name is one file of the directory as the MapFS holds it.
 func (c mapConfig) name(name string) string {
 	return strings.TrimPrefix(path.Join(c.dir, name), "/")

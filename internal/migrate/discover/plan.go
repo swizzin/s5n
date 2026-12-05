@@ -49,7 +49,9 @@ func (d *discovery) plan(data *plan.Data) *plan.Plan {
 			Category:         d.categoryOf(in.name),
 			DownloadCategory: in.downloadCategory,
 			MediaServer:      in.mediaServer,
-			Paths:            d.pathRules(in, data),
+			Home:             in.home,
+			HomeHost:         in.homeHost,
+			Paths:            append(d.pathRules(in, data), d.homeRules(in)...),
 		}
 	}
 	for _, s := range d.rep.Skipped {

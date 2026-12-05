@@ -86,8 +86,8 @@ var catalogApps = map[string]appInfo{
 	// v1.27.12 and at v2.1.7), so its config is read from the home under the mount.
 	// linuxserver's image is /config, as the chart is.
 	"syncthing": {
-		config: []string{configPath, "/var/syncthing/config", "/var/syncthing"},
-		home:   map[string]string{"/var/syncthing": "config"},
+		config: []string{configPath, officialSyncthingHome + "/config", officialSyncthingHome},
+		home:   map[string]string{officialSyncthingHome: "config"},
 		port:   syncthingPort,
 	},
 }
@@ -290,6 +290,14 @@ func (d *discovery) readApp(in *instance) error {
 		cm.dir, cm.host = path.Clean(cm.mount.Path), cm.volume.HostPath
 	}
 	in.configMount, in.configDir, in.configVolume = cm.dir, cm.host, cm.mount.Volume
+	if in.app == "syncthing" {
+		// Its folders live in its home, and ~ is relative to it, so both sides of
+		// the home are what a folder path is settled against.
+		in.home = syncthingHome(in)
+		if in.home != "" {
+			in.homeHost, _ = in.wl.hostDirOf(in.container, in.home)
+		}
+	}
 	if in.app == "seerr" {
 		if err := d.readSeerrServer(in); err != nil {
 			return fmt.Errorf("workload %s: %w", workloadID(in.wl), err)

@@ -431,6 +431,10 @@ type instance struct {
 	// mediaServer is the server a Seerr signs in to, plex or jellyfin, read
 	// from its settings; empty for every other app.
 	mediaServer string
+	// home is where the source image keeps its own files, as the container saw
+	// it, and homeHost the same directory on the host. Both are empty for an app
+	// whose files are all in its config, and for a home not on a host mount.
+	home, homeHost string
 }
 
 // classify decides which workloads are catalog apps, and what box will call

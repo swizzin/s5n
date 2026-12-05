@@ -613,6 +613,157 @@ func TestDiscoverSyncthingOnlySourceNamesTheLibraryMount(t *testing.T) {
 	}
 }
 
+// syncthingConfigFolders is a config.xml with one folder per path, so a source
+// that keeps its folders beside its config reads the way the official image's does.
+func syncthingConfigFolders(address string, folders map[string]string) string {
+	var b strings.Builder
+	b.WriteString(`<configuration version="52">
+    <gui enabled="true" tls="false">
+        <address>` + address + `</address>
+        <apikey>Yv4SLxTrijLrfe7buAiK5egSDPmk9hJ6</apikey>
+    </gui>
+`)
+	for id, folder := range folders {
+		b.WriteString(`    <folder id="` + id + `" label="` + id + `" path="` + folder + `" type="sendreceive">
+    </folder>
+`)
+	}
+	b.WriteString("</configuration>\n")
+	return b.String()
+}
+
+// The official image's source keeps every folder in its home, beside the config
+// directory the snapshot carries: each directory a folder uses becomes the
+// chart's sync directory, and one no folder uses stays where it is.
+func TestDiscoverSyncthingFoldersInItsHomeBecomeData(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/apps/syncthing"},
+		},
+	})
+	f.file(t, "/srv/apps/syncthing/config/config.xml", syncthingConfigFolders("0.0.0.0:8384", map[string]string{
+		"tilde": "~/home-tilde",
+		"abs":   "/var/syncthing/home-abs",
+		"deep":  "~/Switch Games/TV",
+		"inbox": "/var/syncthing/config/Sync",
+	}))
+	f.file(t, "/srv/apps/syncthing/config/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/config/key.pem", "the source's key")
+	f.file(t, "/srv/apps/syncthing/home-tilde/a.mkv", "a folder the source kept in its home")
+	f.file(t, "/srv/apps/syncthing/home-abs/b.mkv", "the same, stored by its absolute path")
+	f.file(t, "/srv/apps/syncthing/left-alone/c.mkv", "a directory no folder uses")
+
+	p, rep := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	// The config the snapshot carries is the config directory alone: the home's
+	// other directories are the folders, and they do not travel in it.
+	if app.Config != "/srv/apps/syncthing/config" {
+		t.Errorf("config = %q, want the config directory under the home", app.Config)
+	}
+	if app.Home != "/var/syncthing" || app.HomeHost != "/srv/apps/syncthing" {
+		t.Errorf("home = %q on %q, want /var/syncthing on /srv/apps/syncthing", app.Home, app.HomeHost)
+	}
+	want := [][2]string{
+		{"/var/syncthing/config", "/config"},
+		{"/var/syncthing/Switch Games", "/data/sync/Switch Games"},
+		{"/var/syncthing/home-abs", "/data/sync/home-abs"},
+		{"/var/syncthing/home-tilde", "/data/sync/home-tilde"},
+	}
+	var got [][2]string
+	for _, r := range app.Paths {
+		got = append(got, [2]string{r.From, r.To})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("paths = %#v, want %#v", got, want)
+	}
+	for _, r := range app.Paths {
+		if strings.HasPrefix(r.To, syncthingDir+"/") && r.Why == "" {
+			t.Errorf("the rule onto %s has no reason: %#v", r.To, r)
+		}
+	}
+	for _, r := range app.Paths {
+		if r.From == "/var/syncthing" {
+			t.Errorf("the home itself became a rule, which would carry the config with the folders: %#v", r)
+		}
+	}
+	var listed bool
+	for _, note := range rep.Notes {
+		if strings.Contains(note, "/srv/apps/syncthing/left-alone") {
+			listed = true
+		}
+		if strings.Contains(note, "home-tilde") || strings.Contains(note, "home-abs") {
+			t.Errorf("a directory a folder uses was reported as left: %s", note)
+		}
+	}
+	if !listed {
+		t.Errorf("the directory no folder uses is not in the report: %v", rep.Notes)
+	}
+	roundTrip(t, p)
+}
+
+// linuxserver's image keeps its home at /config, which is the config directory:
+// a folder it stores there is inside the config the snapshot carries, so there is
+// no directory beside it to rename.
+func TestDiscoverSyncthingAtTheChartHomeHasNoSiblingFolders(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "lscr.io/linuxserver/syncthing:2.1.7", port: 8384,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/syncthing"}},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfigFolders("0.0.0.0:8384", map[string]string{
+		"sync": "~/Sync",
+	}))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Home != "/config" || app.HomeHost != "/srv/apps/syncthing" {
+		t.Errorf("home = %q on %q, want /config on /srv/apps/syncthing", app.Home, app.HomeHost)
+	}
+	if want := []plan.PathRule{{From: "/config", To: "/config"}}; !reflect.DeepEqual(app.Paths, want) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
+	}
+}
+
+// An image box does not know names its home in the container's environment, and a
+// source that names none leaves a ~ folder for the rewriter to refuse.
+func TestDiscoverSyncthingHomeFromAnUnknownImagesEnvironment(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "example.com/someone/syncthing:1.2.3", port: 8384,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/syncthing"}},
+		env:    map[string]string{"HOME": "/home/syncthing"},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfigFolders("0.0.0.0:8384", map[string]string{
+		"sync": "~/Sync",
+	}))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+	f.file(t, "/srv/apps/syncthing/Sync/a.mkv", "a folder under the home the environment names")
+
+	p, _ := f.discover(t)
+	app := p.Apps["syncthing"]
+	if app.Home != "/home/syncthing" {
+		t.Errorf("home = %q, want the container's HOME", app.Home)
+	}
+	// The home is not a host directory here, so nothing of it can be renamed and
+	// no rule claims it.
+	for _, r := range app.Paths {
+		if r.From == "/home/syncthing" || r.From == "/home/syncthing/Sync" {
+			t.Errorf("a folder in a home that is not on this host became a rule: %#v", r)
+		}
+	}
+}
+
 func TestDiscoverPortFromThePod(t *testing.T) {
 	f := sourceInstall(t)
 	f.app(t, appSpec{
