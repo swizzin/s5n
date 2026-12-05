@@ -54,7 +54,7 @@ echo "== peer port missing: refused, naming the key and the band box picks from"
 # CIDR, so a PLEX_NO_AUTH_NETWORKS covering it makes the internet look local -- an
 # unauthenticated admin. The default render must not carry the env var at all.
 if helm template t charts/s5n -n seedbox --set auth.edge=true --set gateway.host=box.example.com \
-     --set apps.qbittorrent.torrent.port=30080 | grep -q 'PLEX_NO_AUTH_NETWORKS'; then
+     --set apps.qbittorrent.torrent.port=30080 | grep -c 'PLEX_NO_AUTH_NETWORKS' >/dev/null; then
   echo "default render sets PLEX_NO_AUTH_NETWORKS: Plex would trust the pod network"
   exit 1
 fi
@@ -98,7 +98,8 @@ echo "== a chart version bump: every pod template is byte-identical, so no app r
 all_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
   --set gateway.host=box.example.com)
 client_rule() { # client_rule <app> <path>: one route rule, up to its backend
-  printf '%s\n' "$all_render" | awk -v app="$app" -v path="value: $2" '
+  # awk stops reading at its rule; printf's broken pipe then is not a failure.
+  { printf '%s\n' "$all_render" || true; } | awk -v app="$app" -v path="value: $2" '
     /^---$/ { buf = ""; kind = ""; name = "" }
     { buf = buf $0 "\n" }
     /^kind: / { kind = $2 }
@@ -272,7 +273,7 @@ redact_secret_values() {
        data && /^  [^ ]/ { sub(/:.*/, ": <value>") }
        { print }'
 }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | redact_secret_values | grep -qi 'pbh'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | redact_secret_values | grep -ci 'pbh' >/dev/null; then
   echo "the default render mentions pbh: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -352,7 +353,7 @@ sab=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml
 for want in '- sabnzbd-config' '--url-base=/sabnzbd'             '--complete-dir=/data/downloads' '--download-dir=/data/downloads/incomplete'             '--api-key-file=/etc/s5n/keys/sabnzbd-apikey'             '- name: SABNZBD__API_KEY' '- name: SABNZBD__HOST_WHITELIST_ENTRIES'             'sabnzbd-apikey:' '"sabnzbd":{"apiKeyFile":"/etc/s5n/keys/sabnzbd-apikey"'             'path: /sabnzbd/api?mode=version&output=json'; do
   grep -qF -- "$want" <<<"$sab" || { echo "the sabnzbd render has no ${want}"; exit 1; }
 done
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'sabnzbd'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'sabnzbd' >/dev/null; then
   echo "the default render mentions sabnzbd: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -373,7 +374,7 @@ for want in '- name: defaults' '- name: config' '- nzbget-config' \
 done
 grep -qF 'cp /app/nzbget.conf /config/nzbget.conf' <<<"$nzb" ||
   { echo "the nzbget render does not copy the image's template before the app starts"; exit 1; }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'nzbget'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'nzbget' >/dev/null; then
   echo "the default render mentions nzbget: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -644,7 +645,7 @@ grep -qF 'noauth: true' <<<"$fb_plain" ||
   { echo "the filebrowser render with no provider address has no noauth: nobody could sign in to it"; exit 1; }
 grep -qF 'FILEBROWSER_OIDC_CLIENT_SECRET' <<<"$fb_plain" &&
   { echo "the filebrowser render with no provider address mounts a client secret nobody wrote"; exit 1; }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'filebrowser'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'filebrowser' >/dev/null; then
   echo "the default render mentions filebrowser: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -930,7 +931,7 @@ if grep -qF 'name: netronome-config' <<<"$net"; then
 fi
 grep -qF 'mountPath: /data' <<<"$net" ||
   { echo "the netronome render does not mount the data contract at /data"; exit 1; }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'netronome'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'netronome' >/dev/null; then
   echo "the default render mentions netronome: an opt-in app must render nothing when it is off"
   exit 1
 fi
