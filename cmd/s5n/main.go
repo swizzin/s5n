@@ -562,7 +562,7 @@ func runNzbgetConfig(args []string) error {
 	fs := flag.NewFlagSet("nzbget-config", flag.ExitOnError)
 	conf := fs.String("conf", "/config/nzbget.conf", "path to NZBGet's nzbget.conf")
 	authorizedIP := fs.String("authorized-ip", "", "comma-separated addresses or masks NZBGet lets in without a password")
-	mainDir := fs.String("main-dir", "/data/downloads", "where NZBGet keeps its queue, incoming nzbs and scripts")
+	mainDir := fs.String("main-dir", "/config", "where NZBGet keeps its queue, incoming nzbs, scripts and log")
 	destDir := fs.String("dest-dir", "/data/downloads", "where a finished download waits for an Arr to import")
 	interDir := fs.String("inter-dir", "/data/downloads/incomplete", "where a download is unpacked while it runs")
 	var categories stringList

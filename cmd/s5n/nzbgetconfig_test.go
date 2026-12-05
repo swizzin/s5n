@@ -37,7 +37,7 @@ func TestNzbgetConfigSealsItsKeys(t *testing.T) {
 	args := []string{
 		"--conf", conf,
 		"--authorized-ip", "10.244.0.0/16, fd00::/64",
-		"--main-dir", "/data/downloads",
+		"--main-dir", "/config",
 		"--dest-dir", "/data/downloads",
 		"--inter-dir", "/data/downloads/incomplete",
 		"--category", "movies",
@@ -52,7 +52,7 @@ func TestNzbgetConfigSealsItsKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"MainDir=/data/downloads\n",
+		"MainDir=/config\n",
 		"DestDir=/data/downloads\n",
 		"InterDir=/data/downloads/incomplete\n",
 		"AuthorizedIP=10.244.0.0/16,fd00::/64\n",

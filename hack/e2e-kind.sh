@@ -2604,7 +2604,7 @@ if not version.get("result"):
     print(f"jsonrpc version answered {version!r}")
     sys.exit(1)
 options = {o["Name"]: o["Value"] for o in json.load(open(sys.argv[2], encoding="utf-8"))["result"]}
-want = {"MainDir": "/data/downloads", "DestDir": "/data/downloads",
+want = {"MainDir": "/config", "DestDir": "/data/downloads",
         "InterDir": "/data/downloads/incomplete", "ControlUsername": "", "ControlPassword": ""}
 problems = [f"{k} = {options.get(k)!r}, want {v!r}" for k, v in want.items() if options.get(k) != v]
 cats = {}

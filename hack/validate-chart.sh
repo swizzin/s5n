@@ -363,7 +363,7 @@ echo "== sabnzbd render: sealed settings and key, host whitelist, readiness; not
 # Arr. Its readiness route is the JSON-RPC version a GET answers without a login.
 nzb=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
 for want in '- name: defaults' '- name: config' '- nzbget-config' \
-            '--main-dir=/data/downloads' '--dest-dir=/data/downloads' \
+            '--main-dir=/config' '--dest-dir=/data/downloads' \
             '--inter-dir=/data/downloads/incomplete' '--authorized-ip=10.244.0.0/16' \
             '--category=movies' '--category=music' '--category=tv' \
             '- name: NZBGET__PORT' 'path: /jsonrpc/version' \

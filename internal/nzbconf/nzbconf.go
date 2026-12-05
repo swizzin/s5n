@@ -18,8 +18,9 @@ import (
 //
 // The paths are the data contract: DestDir is where a finished download is left for
 // an Arr to import, InterDir where it is unpacked, and both are on /data so the
-// import is a hardlink. MainDir is their parent, and the app keeps its queue, its
-// incoming nzbs and its scripts below it.
+// import is a hardlink. MainDir is the config claim: the queue, the incoming nzbs,
+// the scripts and the log follow it through ${MainDir} and are the app's state, not
+// the person's downloads (SABnzbd keeps the same split).
 type Settings struct {
 	// AuthorizedIP is the list of addresses NZBGet lets in without a password, as
 	// the app spells them: comma-separated, each an address or a mask.

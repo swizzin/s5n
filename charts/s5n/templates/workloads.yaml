@@ -348,7 +348,7 @@ spec:
           args:
             - nzbget-config
             - --conf=/config/nzbget.conf
-            - --main-dir=/data/downloads
+            - --main-dir=/config
             - --dest-dir=/data/downloads
             - --inter-dir=/data/downloads/incomplete
             {{- with $cfg.authorizedIP }}

@@ -94,7 +94,7 @@ func TestRewritesTheRootsAndCategoryDirectories(t *testing.T) {
 		t.Fatalf("the rewritten file does not parse: %v", err)
 	}
 	want := map[string]string{
-		"MainDir":           "/data/downloads",
+		"MainDir":           "/downloads",
 		"DestDir":           "/data/downloads/complete",
 		"InterDir":          "/data/downloads/incomplete",
 		"Category1.DestDir": "/data/downloads/complete/tv",
@@ -113,8 +113,8 @@ func TestRewritesTheRootsAndCategoryDirectories(t *testing.T) {
 	for _, c := range rep.Changes {
 		where[c.Where] = c.Count
 	}
-	if where["MainDir"] != 1 || where["Category1.DestDir"] != 1 {
-		t.Errorf("the report's changes = %v, want MainDir and Category1.DestDir", rep.Changes)
+	if where["DestDir"] != 1 || where["Category1.DestDir"] != 1 {
+		t.Errorf("the report's changes = %v, want DestDir and Category1.DestDir", rep.Changes)
 	}
 	if _, ok := where["Category2.DestDir"]; ok {
 		t.Errorf("a relative category directory was reported as changed: %v", rep.Changes)

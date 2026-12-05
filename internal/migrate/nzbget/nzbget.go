@@ -28,9 +28,11 @@ func init() { rewrite.Register("nzbget", rewriter{}) }
 const configName = "nzbget.conf"
 
 // The roots this package reads (daemon/main/Options.cpp at v26.3, InitDefaults).
-// The app's queue, incoming and script directories follow MainDir through ${MainDir}
-// in the image's file, so they move with it.
-var pathKeys = []string{"MainDir", "DestDir", "InterDir"}
+// MainDir is not one of them: the chart's init writes it as the config claim on every
+// start, and the queue, incoming nzbs, scripts and log follow it there, so a source's
+// MainDir has nowhere on /data to go. DestDir and InterDir are sealed too, and are
+// rewritten here so the plan reports where the downloads it moved now are.
+var pathKeys = []string{"DestDir", "InterDir"}
 
 type rewriter struct{}
 

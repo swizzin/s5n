@@ -13714,7 +13714,7 @@ def rpc(method):
 
 options = {o["Name"]: o["Value"] for o in rpc("config")["result"]}
 problems = []
-for key, want in (("MainDir", "/data/downloads"), ("DestDir", "/data/downloads"),
+for key, want in (("MainDir", "/config"), ("DestDir", "/data/downloads"),
                   ("InterDir", "/data/downloads/incomplete"),
                   ("ControlUsername", ""), ("ControlPassword", "")):
     if options.get(key) != want:
