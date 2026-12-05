@@ -462,6 +462,10 @@ seccompProfile:
        modules/emby-apiclient/apiclient.js at 4.10.3.0), and /System/Info/Public is
        the one endpoint a client reads before it holds a token. */ -}}
 /emby/System/Info/Public
+{{- else if eq .app "transmission" -}}
+{{- /* The web client answers under rpc-url without a session; the RPC itself answers 409
+       until a request carries its session id (libtransmission/rpc-server.cc:590,596 at 4.1.4). */ -}}
+{{ printf "/%s/web/" .name }}
 {{- else if eq .app "syncthing" -}}
 {{- /* Its own health route, on the GUI port and needing no API key: it answers OK as soon as
        the API server is up (lib/api/api.go at v2.1.7 mounts it as noauth). */ -}}

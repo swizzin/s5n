@@ -164,6 +164,23 @@ apps:
     resources: {}
     env: {}
 
+  transmission:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 9091
+    # Its RPC URL is the route's prefix (rpc-url, set by the init container), so the
+    # route keeps the path rather than stripping it.
+    torrent:
+      # The peer port, as qBittorrent's: peers must reach the one number the grant holds.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    resources: {}
+    env: {}
+
   sonarr:
     enabled: true
     image:

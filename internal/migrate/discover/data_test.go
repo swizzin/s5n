@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -73,6 +74,43 @@ func arrInstall(t *testing.T) *fixture {
 func (f *fixture) withCategories() *fixture {
 	f.categories = categories()
 	return f
+}
+
+// A source can run Transmission instead of qBittorrent: the data root comes from its
+// download directory, and its own paths move through the plan like the other client's.
+func TestDiscoverFindsTheDataRootFromTransmission(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "sonarr", image: "ghcr.io/home-operations/sonarr:5.0.0", port: 8989,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/sonarr"},
+			{volume: "library", path: "/library", host: "/srv/library/library"},
+		},
+	})
+	f.file(t, "/srv/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, []clientRow{
+		{implementation: "QBittorrent", enabled: true, category: "TV"},
+	}))
+	f.app(t, appSpec{
+		name: "transmission", image: "ghcr.io/home-operations/transmission:4.1.4", port: 9091,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/transmission"},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	f.file(t, "/srv/apps/transmission/settings.json", `{"download-dir":"/downloads","peer-port":51413,"rpc-port":9091}`)
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	if want := (&plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}); !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	if got := p.Apps["transmission"].Ports; !reflect.DeepEqual(got, []int{9091}) {
+		t.Fatalf("transmission ports = %v, want its rpc-port 9091", got)
+	}
+	if got, ok := p.Rewrite("transmission", "/downloads/Film"); !ok || got != "/data/downloads/Film" {
+		t.Fatalf("transmission /downloads/Film rewrites to %q (%v), want /data/downloads/Film", got, ok)
+	}
 }
 
 func TestDiscoverMapsTheLibraryOntoBoxCategories(t *testing.T) {

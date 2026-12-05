@@ -114,6 +114,10 @@ var GrantKeys = []Rule{
 	{Path: "apps.qbittorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},
 	{Path: "apps.qbittorrent.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
 
+	{Path: "apps.transmission.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
+	{Path: "apps.transmission.torrent.service.type", Why: "whether the peer port is on the node at all"},
+	{Path: "apps.transmission.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+
 	{Path: "apps.syncthing.sync.port", Why: "the sync port exposed on the node, shared with every other box"},
 	{Path: "apps.syncthing.sync.service.type", Why: "whether the sync port is on the node at all"},
 	{Path: "apps.syncthing.sync.service.annotations", Whole: true, Why: "the address and sharing of the sync Service"},

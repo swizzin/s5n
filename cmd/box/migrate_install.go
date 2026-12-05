@@ -27,6 +27,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/bundle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/qbit"
+	"github.com/swizzin/s5n/internal/migrate/transmission"
 	"github.com/swizzin/s5n/internal/migrate/work"
 	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
@@ -190,6 +191,8 @@ func sourcePorts(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog) map[
 		switch app {
 		case "qbittorrent":
 			port, read = qbit.TorrentPort(dir)
+		case "transmission":
+			port, read = transmission.PeerPort(dir)
 		case "syncthing":
 			port, read = syncthingSyncPort(dir)
 		default:

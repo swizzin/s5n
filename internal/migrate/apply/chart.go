@@ -20,26 +20,27 @@ import (
 // The catalog app names, constants because urlBase and apiKeys key on them; a typo
 // would silently stop a rewrite, so TestTargetsCoverEveryCatalogApp checks them.
 const (
-	appSonarr      = "sonarr"
-	appRadarr      = "radarr"
-	appLidarr      = "lidarr"
-	appBazarr      = "bazarr"
-	appCalibreWeb  = "calibre-web"
-	appProwlarr    = "prowlarr"
-	appQBittorrent = "qbittorrent"
-	appPlex        = "plex"
-	appTautulli    = "tautulli"
-	appSeerr       = "seerr"
-	appQui         = "qui"
-	appAutobrr     = "autobrr"
-	appPBH         = "pbh"
-	appMaintainerr = "maintainerr"
-	appSabnzbd     = "sabnzbd"
-	appFilebrowser = "filebrowser"
-	appJellyfin    = "jellyfin"
-	appEmby        = "emby"
-	appNetronome   = "netronome"
-	appSyncthing   = "syncthing"
+	appSonarr       = "sonarr"
+	appRadarr       = "radarr"
+	appLidarr       = "lidarr"
+	appBazarr       = "bazarr"
+	appCalibreWeb   = "calibre-web"
+	appProwlarr     = "prowlarr"
+	appQBittorrent  = "qbittorrent"
+	appTransmission = "transmission"
+	appPlex         = "plex"
+	appTautulli     = "tautulli"
+	appSeerr        = "seerr"
+	appQui          = "qui"
+	appAutobrr      = "autobrr"
+	appPBH          = "pbh"
+	appMaintainerr  = "maintainerr"
+	appSabnzbd      = "sabnzbd"
+	appFilebrowser  = "filebrowser"
+	appJellyfin     = "jellyfin"
+	appEmby         = "emby"
+	appNetronome    = "netronome"
+	appSyncthing    = "syncthing"
 )
 
 // CatalogApp is an instance's app ("sonarr-4k" is sonarr), discovery's naming read
@@ -168,6 +169,10 @@ func urlBase(app, instance string) (string, bool) {
 	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appQui, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNetronome, appCalibreWeb:
 		return "/" + instance, true
 	case appAutobrr:
+		return "/" + instance + "/", true
+	// Transmission's rpc-url is the route's prefix with the slash its web client
+	// follows (libtransmission/rpc-server.cc:590 at 4.1.4).
+	case appTransmission:
 		return "/" + instance + "/", true
 	// The apps the chart serves at a host of their own, and the one whose route strips
 	// its prefix: an address that points at one has no path to it.
