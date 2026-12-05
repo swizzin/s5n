@@ -1790,14 +1790,20 @@ jackett_key=$($K -n "$NS" exec jackett-0 -- jq -r .APIKey /config/Jackett/Server
 [ -n "$jackett_key" ] && [ "$jackett_key" != null ] ||
   { echo "Jackett's settings file holds no API key"; fail=1; }
 torznab="http://jackett:9117/jackett/api/v2.0/indexers/all/results/torznab/api"
-code=$($K -n "$NS" exec prowlarr-0 -- curl -s -o /dev/null -w '%{http_code}' \
-  --max-time 10 "${torznab}?apikey=${jackett_key}&t=caps" || true)
-echo "prowlarr -> ${torznab}?t=caps -> ${code}"
-[ "$code" = 200 ] || { echo "the Torznab caps endpoint refused an Arr with Jackett's own key: ${code}"; fail=1; }
-code=$($K -n "$NS" exec prowlarr-0 -- curl -s -o /dev/null -w '%{http_code}' \
-  --max-time 10 "${torznab}?t=caps" || true)
-echo "prowlarr -> the same feed with no key -> ${code}"
-[ "$code" = 401 ] || { echo "the Torznab feed answered ${code} without a key: the key is not the credential"; fail=1; }
+# Torznab answers a refusal as HTTP 200 with <error code="100" .../> in the body, so the
+# body decides, not the status.
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${torznab}?apikey=${jackett_key}&t=caps" || true)
+echo "prowlarr -> ${torznab}?t=caps -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<caps>'*) ;;
+  *) echo "the Torznab caps endpoint refused an Arr with Jackett's own key: ${body:0:200}"; fail=1 ;;
+esac
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${torznab}?t=caps" || true)
+echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<error code="100"'*) ;;
+  *) echo "the Torznab feed served a caller with no key: the key is not the credential: ${body:0:200}"; fail=1 ;;
+esac
 
 # Syncthing's GUI is served at the box's root once the route strips /syncthing, and the
 # bundle writes every asset and API URL relative to the page it was served: at
