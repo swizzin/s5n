@@ -176,7 +176,10 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 	rules := []plan.PathRule{{From: in.configMount, To: "/config"}}
 	seen := map[string]bool{in.configMount: true}
 	for _, m := range in.container.Mounts {
-		if path.Clean(m.Path) == in.configMount {
+		if path.Clean(m.Path) == in.configMount || (m.Volume == in.configVolume && covers(m.Path, in.configMount)) {
+			// The volume the config is in is not data: an image whose home is
+			// below its volume mounts it above the home, so the mount path is an
+			// ancestor of the config directory rather than equal to it.
 			continue
 		}
 		vol, ok := in.wl.Volumes[m.Volume]
@@ -221,6 +224,16 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 		}
 	}
 	return rules
+}
+
+// covers reports whether a mount's container path is dir or holds it, at a
+// segment boundary: the volume behind the config's home is mounted above it.
+func covers(dir, target string) bool {
+	dir = path.Clean(dir)
+	if dir == "/" {
+		return path.IsAbs(target)
+	}
+	return target == dir || strings.HasPrefix(target, dir+"/")
 }
 
 // mountRules turns one mount into its rules. A mount of the data root names both

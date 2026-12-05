@@ -278,7 +278,8 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	for _, in := range d.instances {
 		for _, m := range in.container.Mounts {
 			vol, ok := in.wl.Volumes[m.Volume]
-			if !ok || vol.HostPath == "" || path.Clean(m.Path) == in.configMount {
+			if !ok || vol.HostPath == "" || path.Clean(m.Path) == in.configMount ||
+				(m.Volume == in.configVolume && covers(m.Path, in.configMount)) {
 				continue
 			}
 			if path.Dir(vol.HostPath) != root || vol.HostPath == downloadsHost {

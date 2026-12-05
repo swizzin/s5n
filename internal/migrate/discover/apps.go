@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"net"
+	"net/url"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +35,9 @@ type appInfo struct {
 	// config is where a source may mount the config: the chart's path, then the
 	// upstream image's.
 	config []string
+	// home is where an image keeps its own files under a config mount, for one
+	// whose home is below the volume it declares.
+	home map[string]string
 	// port reads the port the app listened on from its own config.
 	port portReader
 	// scratch is the chart's emptyDir paths, the same on the box whatever the
@@ -75,9 +81,15 @@ var catalogApps = map[string]appInfo{
 	// FileBrowser keeps one SQLite database beside its config.yaml; a source keeps
 	// both at /config, the image's default being under its home.
 	"filebrowser": {config: []string{configPath, "/home/filebrowser/data"}, port: filebrowserPort},
-	// Syncthing's GUI port is in config.xml's gui/address, and reading a source's
-	// config is a later lane's: discovery takes the pod's own ports here.
-	"syncthing": {config: []string{configPath}},
+	// The official image declares /var/syncthing as its volume and keeps its home
+	// one level down it: STHOMEDIR=/var/syncthing/config (Dockerfile:42,55 at
+	// v1.27.12 and at v2.1.7), so its config is read from the home under the mount.
+	// linuxserver's image is /config, as the chart is.
+	"syncthing": {
+		config: []string{configPath, "/var/syncthing/config", "/var/syncthing"},
+		home:   map[string]string{"/var/syncthing": "config"},
+		port:   syncthingPort,
+	},
 }
 
 // appAliases maps a renamed image repository onto the catalog's app. imageApp reads
@@ -219,30 +231,65 @@ func instanceName(app string, info appInfo, workload string) (string, bool) {
 	return "", false
 }
 
+// configMount is where an app's config is in its container and on the host.
+type configMount struct {
+	// dir is the container directory the app's own files are in: the mount, or the
+	// home under it for an image that declares a volume above its home.
+	dir string
+	// host is the host directory behind dir.
+	host string
+	// mount is the volumeMount dir came from, and volume the volume behind it.
+	mount  Mount
+	volume Volume
+}
+
 // findConfigMount is the config's container directory and its volume.
-func (in *instance) findConfigMount() (string, Volume, bool) {
+func (in *instance) findConfigMount() (configMount, bool) {
 	for _, dir := range in.info.config {
 		m, ok := in.container.mountAt(dir)
 		if !ok {
 			continue
 		}
-		return path.Clean(m.Path), in.wl.Volumes[m.Volume], true
+		vol := in.wl.Volumes[m.Volume]
+		cm := configMount{dir: path.Clean(dir), host: vol.HostPath, mount: m, volume: vol}
+		if sub := in.info.home[path.Clean(dir)]; sub != "" {
+			cm.dir = path.Join(cm.dir, sub)
+			cm.host = filepath.Join(cm.host, sub)
+		}
+		return cm, true
 	}
-	return "", Volume{}, false
+	return configMount{}, false
+}
+
+// configAt reports whether an app's config.xml is in dir: an image whose home is
+// under its volume may have been run with the volume itself as its home.
+func (d *discovery) configAt(dir string) bool {
+	reader, err := d.opt.Config.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer reader.Close()
+	_, err = reader.ReadFile("config.xml")
+	return err == nil
 }
 
 // readApp settles one app's config directory and the port it listened on.
 func (d *discovery) readApp(in *instance) error {
-	dir, vol, ok := in.findConfigMount()
+	cm, ok := in.findConfigMount()
 	if !ok {
 		return fmt.Errorf("workload %s mounts no config directory: %s keeps its config at %s",
 			workloadID(in.wl), in.app, strings.Join(in.info.config, " or "))
 	}
-	if vol.HostPath == "" {
+	if cm.volume.HostPath == "" {
 		return fmt.Errorf("workload %s mounts its config at %s from %s, which is not a host directory: discovery reads the config off the host, so the volume has to be a hostPath or a claim bound to one",
-			workloadID(in.wl), dir, vol)
+			workloadID(in.wl), cm.dir, cm.volume)
 	}
-	in.configMount, in.configDir = dir, vol.HostPath
+	if sub := in.info.home[path.Clean(cm.mount.Path)]; sub != "" && !d.configAt(cm.host) {
+		// The app's config is not in the home under the volume: an image run with
+		// the volume itself as its home wrote it at the mount's root.
+		cm.dir, cm.host = path.Clean(cm.mount.Path), cm.volume.HostPath
+	}
+	in.configMount, in.configDir, in.configVolume = cm.dir, cm.host, cm.mount.Volume
 	if in.app == "seerr" {
 		if err := d.readSeerrServer(in); err != nil {
 			return fmt.Errorf("workload %s: %w", workloadID(in.wl), err)
@@ -379,6 +426,71 @@ func filebrowserPort(_ string, conf appConfig, _ map[string]string) (int, bool, 
 		return 80, true, nil
 	}
 	return port, true, nil
+}
+
+// syncthingPort is STGUIADDRESS, which overrides the file and may carry a scheme,
+// then gui/address in config.xml (lib/config/guiconfiguration.go:49-66 at v2.1.7:
+// an override with a slash is parsed and its host taken).
+func syncthingPort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
+	if addr, ok := env["STGUIADDRESS"]; ok {
+		// The override wins even when it names no TCP port: the file's address is
+		// not the one the app listens on then.
+		p, ok := addressPort(addr)
+		return p, ok, nil
+	}
+	data, ok, err := conf.file("config.xml")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	addr, ok, err := guiAddress(data)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	p, ok := addressPort(addr)
+	return p, ok, nil
+}
+
+// guiAddress is the text of the first <address> after the GUI's element: the
+// devices above it keep their own addresses.
+func guiAddress(data []byte) (string, bool, error) {
+	s := string(data)
+	gui := strings.Index(s, "<gui")
+	if gui < 0 {
+		return "", false, nil
+	}
+	rest := s[gui:]
+	i := strings.Index(rest, "<address>")
+	if i < 0 {
+		return "", false, nil
+	}
+	rest = rest[i+len("<address>"):]
+	j := strings.Index(rest, "</address>")
+	if j < 0 {
+		return "", false, fmt.Errorf("<address> is not closed")
+	}
+	return strings.TrimSpace(rest[:j]), true, nil
+}
+
+// addressPort is the port in a GUI address: host:port, or a URL's host, since
+// STGUIADDRESS may be https://host:port. A unix socket has none.
+func addressPort(addr string) (int, bool) {
+	addr = strings.TrimSpace(addr)
+	if strings.Contains(addr, "/") {
+		u, err := url.Parse(addr)
+		if err != nil || strings.HasPrefix(u.Scheme, "unix") {
+			return 0, false
+		}
+		addr = u.Host
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0, false
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, false
+	}
+	return p, true
 }
 
 // qbittorrentPort is WebUI/Port; an upgraded conf may still carry the pre-4.x

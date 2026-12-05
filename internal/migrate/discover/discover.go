@@ -419,9 +419,11 @@ type instance struct {
 	// container is the workload's container that runs the app.
 	container Container
 	// configMount is the container directory the app's config is mounted at,
-	// and configDir the host directory behind it.
-	configMount string
-	configDir   string
+	// and configDir the host directory behind it. configVolume is the volume,
+	// which a mount of the same volume elsewhere must not count as data.
+	configMount  string
+	configDir    string
+	configVolume string
 	// ports are the ports the app listened on in the source.
 	ports []int
 	// downloadCategory is the qBittorrent category this app's own download

@@ -443,6 +443,12 @@ func TestDiscoverPorts(t *testing.T) {
 		{name: "SABnzbd's port from the environment", app: "sabnzbd", files: map[string]string{"sabnzbd.ini": "[misc]\nport = 8080\n"}, env: map[string]string{"SABNZBD__PORT": "8090"}, want: 8090, ok: true},
 		{name: "FileBrowser Quantum's http.port", app: "filebrowser", files: map[string]string{"config.yaml": "http:\n  port: 8081\n  baseURL: /files\n"}, want: 8081, ok: true},
 		{name: "FileBrowser Quantum's image default", app: "filebrowser", files: map[string]string{"config.yaml": "auth:\n  methods:\n    noauth: true\n"}, want: 80, ok: true},
+		{name: "Syncthing's gui/address", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("0.0.0.0:8384", "/library/Sync")}, want: 8384, ok: true},
+		{name: "Syncthing's STGUIADDRESS wins over its file", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "0.0.0.0:8484"}, want: 8484, ok: true},
+		{name: "Syncthing's STGUIADDRESS as a URL", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "https://0.0.0.0:8485"}, want: 8485, ok: true},
+		{name: "Syncthing's STGUIADDRESS as a unix socket overrides the file", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "unix:///run/syncthing.sock"}, want: 0, ok: false},
+		{name: "Syncthing's unix socket has no port", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("unix:///run/syncthing.sock", "/library/Sync")}, want: 0, ok: false},
+		{name: "Syncthing's config has never been written", app: "syncthing", want: 0, ok: false},
 		{name: "an app whose config has never been written", app: "sonarr", want: 0, ok: false},
 		{name: "an app with no port setting", app: "gluetun", want: 0, ok: false},
 	}
@@ -456,6 +462,154 @@ func TestDiscoverPorts(t *testing.T) {
 				t.Fatalf("listenPort = %d, %v; want %d, %v", got, ok, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+// syncthingConfig is a config.xml shaped the way Syncthing writes one: its GUI
+// address, the two listen addresses, and one folder.
+func syncthingConfig(address, folder string) string {
+	return `<configuration version="52">
+    <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6" name="peer" compression="metadata">
+        <address>dynamic</address>
+    </device>
+    <gui enabled="true" tls="false">
+        <address>` + address + `</address>
+        <apikey>Yv4SLxTrijLrfe7buAiK5egSDPmk9hJ6</apikey>
+    </gui>
+    <options>
+        <listenAddress>tcp://0.0.0.0:22000</listenAddress>
+        <listenAddress>quic://0.0.0.0:22000</listenAddress>
+        <localAnnounceEnabled>true</localAnnounceEnabled>
+        <natEnabled>true</natEnabled>
+        <startBrowser>true</startBrowser>
+    </options>
+    <folder id="sync" label="Sync" path="` + folder + `" type="sendreceive">
+        <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6"></device>
+    </folder>
+</configuration>
+`
+}
+
+// The official image declares its volume at /var/syncthing and keeps its home one
+// level down it, so the source mounted at /var/syncthing is the config's volume.
+func TestDiscoverSyncthingUnderTheOfficialImagesHome(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/apps/syncthing"},
+			{volume: "library", path: "/library", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/apps/syncthing/config/config.xml", syncthingConfig("0.0.0.0:8384", "/var/syncthing/config/Sync"))
+	f.file(t, "/srv/apps/syncthing/config/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/config/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/syncthing/config" {
+		t.Errorf("config = %q, want the home under the volume (/srv/apps/syncthing/config)", app.Config)
+	}
+	if !reflect.DeepEqual(app.Ports, []int{8384}) {
+		t.Errorf("ports = %v, want the GUI port from config.xml", app.Ports)
+	}
+	want := plan.PathRule{From: "/var/syncthing/config", To: "/config"}
+	if !reflect.DeepEqual(app.Paths[:1], []plan.PathRule{want}) {
+		t.Errorf("the first path rule is %#v, want the home onto /config: %#v", app.Paths[:1], want)
+	}
+	// The volume the config is in is not a data mount: a rule for it would map a
+	// path the app never stored.
+	for _, r := range app.Paths {
+		if r.From == "/var/syncthing" {
+			t.Errorf("the config's own volume became a data rule: %#v", r)
+		}
+	}
+	roundTrip(t, p)
+}
+
+// linuxserver's image keeps config.xml at /config, as the chart does: a source
+// that mounted the config volume there is read where it is.
+func TestDiscoverSyncthingAtTheChartsConfigPath(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "lscr.io/linuxserver/syncthing:2.1.7", port: 8384,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/syncthing"}},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfig("0.0.0.0:8384", "/config/Sync"))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/syncthing" {
+		t.Errorf("config = %q, want the mounted directory", app.Config)
+	}
+	if want := []plan.PathRule{{From: "/config", To: "/config"}}; !reflect.DeepEqual(app.Paths, want) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
+	}
+}
+
+// The same image run with the volume itself as its home wrote config.xml at the
+// mount's root: discovery reads it there and maps the volume onto /config.
+func TestDiscoverSyncthingWithItsVolumeAsItsHome(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/apps/syncthing"},
+			{volume: "library", path: "/library", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfig("0.0.0.0:8384", "/var/syncthing/Sync"))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/syncthing" {
+		t.Errorf("config = %q, want the volume's own directory", app.Config)
+	}
+	if want := (plan.PathRule{From: "/var/syncthing", To: "/config"}); !reflect.DeepEqual(app.Paths[:1], []plan.PathRule{want}) {
+		t.Errorf("the first path rule is %#v, want %#v", app.Paths[:1], want)
+	}
+}
+
+// A source with no Arr names its library from the mounts, and the volume above
+// Syncthing's config is not one of them.
+func TestDiscoverSyncthingOnlySourceNamesTheLibraryMount(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n")
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/library/syncthing"},
+			{volume: "library", path: "/library", host: "/srv/library/media"},
+		},
+	})
+	f.file(t, "/srv/library/syncthing/config/config.xml", syncthingConfig("0.0.0.0:8384", "/library/Sync"))
+	f.file(t, "/srv/library/syncthing/config/cert.pem", "the source's certificate")
+	f.file(t, "/srv/library/syncthing/config/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	if p.Data == nil || p.Data.Media != "media" {
+		t.Fatalf("the media directory = %#v, want the media mount beside the downloads", p.Data)
 	}
 }
 
