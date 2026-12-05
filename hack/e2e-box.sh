@@ -11389,6 +11389,13 @@ EOF
   syncthing_image=$(chart_image syncthing) ||
     { echo "could not read the chart's syncthing pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" syncthing "$syncthing_image" 8384 /var/syncthing library no
+  # Netronome's image keeps its state under the root its Dockerfile declares, HOME
+  # and both XDG roots being /data (distrib/docker/Dockerfile:88-92 at v0.17.0), so
+  # the source mounts there rather than at the chart's /config.
+  local netronome_image
+  netronome_image=$(chart_image netronome) ||
+    { echo "could not read the chart's netronome pin from charts/s5n/variants.yaml"; return 1; }
+  migrate_apps_source_app "$file" netronome "$netronome_image" 7575 /data none no
   for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
@@ -11840,6 +11847,71 @@ PY
       return 1
       ;;
   esac
+}
+
+# migrate_apps_source_netronome <out>: one account, one saved iperf server and one
+# schedule, through the app's own API and its own login. The values the check reads
+# back afterwards are written to <out>.
+migrate_apps_source_netronome() { # migrate_apps_source_netronome <out>
+  local out=$1
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/netronome 7575 || return 1
+  if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$out" <<'PY'
+import http.cookiejar, json, sys, time, urllib.error, urllib.request
+
+base, out = sys.argv[1:3]
+user, password = "sourceuser", "netronome-source-password"
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path, body=None, method="GET"):
+    headers = {} if body is None else {"Content-Type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    with opener.open(request, timeout=60) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+for _ in range(120):
+    try:
+        api("/api/auth/status")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("netronome's API never answered")
+
+api("/api/auth/register", {"username": user, "password": password}, "POST")
+# The source's login is on (its whitelist is empty), so the rest needs a session.
+api("/api/auth/login", {"username": user, "password": password}, "POST")
+api("/api/iperf/servers", {"name": "source iperf", "host": "iperf.example.test", "port": 5201}, "POST")
+schedule = api("/api/schedules", {
+    "serverIds": [],
+    "interval": "6h",
+    "enabled": True,
+    "options": {
+        "enableDownload": True,
+        "enableUpload": True,
+        "enablePacketLoss": False,
+        "enablePing": True,
+        "enableJitter": False,
+        "useIperf": True,
+        "serverHost": "iperf.example.test",
+        "serverName": "source iperf",
+        "isPublicServer": False,
+    },
+}, "POST")
+if not schedule or not schedule.get("id"):
+    sys.exit(f"netronome did not return the schedule it created: {schedule!r}")
+with open(out, "w") as fh:
+    json.dump({"user": user, "schedule": schedule["id"], "interval": "6h",
+               "host": "iperf.example.test"}, fh)
+print(f"  netronome: account {user}, schedule {schedule['id']} every 6h against iperf.example.test")
+PY
+  then
+    migrate_forward_stop
+    return 1
+  fi
+  migrate_forward_stop
 }
 
 # migrate_apps_source_jellyfin <user> <password>: the first-run wizard through the
@@ -12794,6 +12866,64 @@ PY
   return "$rc"
 }
 
+# migrate_apps_check_netronome <seeded>: the box answers with the source's account,
+# schedule and saved server, and with no login of its own, though the accounts that
+# asked for one are still in the database.
+migrate_apps_check_netronome() { # migrate_apps_check_netronome <seeded.json>
+  local rc
+  migrate_forward "$NS" svc/netronome 7575 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/netronome" "$1" <<'PY'
+import json, os, sqlite3, sys, urllib.request
+
+base, config, seeded = sys.argv[1:4]
+want = json.load(open(seeded))
+problems = []
+
+def get(path):
+    with urllib.request.urlopen(base + "/netronome" + path, timeout=60) as resp:
+        return json.loads(resp.read() or b"null")
+
+# No session and no cookie: the box's config covers every address in its
+# whitelist, which is how its own login is off (internal/server/auth.go:606).
+who = get("/api/auth/user")
+if (who or {}).get("user", {}).get("username") != "whitelisted":
+    problems.append(f"the box asks for a login: {who!r}")
+
+schedules = get("/api/schedules")
+rows = [s for s in schedules or [] if s.get("id") == want["schedule"]]
+if not rows:
+    problems.append(f"schedules are {[s.get('id') for s in schedules or []]}, want the source's {want['schedule']}")
+else:
+    row = rows[0]
+    got = (row.get("interval"), (row.get("options") or {}).get("serverHost"))
+    if got != (want["interval"], want["host"]):
+        problems.append(f"the schedule is {got!r}, want {(want['interval'], want['host'])!r}")
+    else:
+        print(f"  netronome: schedule {row['id']} every {got[0]} against {got[1]}, with no login asked")
+
+# The chart's config.toml is the app's whole configuration, so the source's is not
+# on the claim.
+if os.path.exists(os.path.join(config, "config.toml")):
+    problems.append("the source's config.toml is on the config claim, and the chart owns it")
+
+db = sqlite3.connect("file:%s?mode=ro" % os.path.join(config, "netronome.db"), uri=True)
+accounts = [row[0] for row in db.execute("SELECT username FROM users")]
+if accounts != [want["user"]]:
+    problems.append(f"accounts are {accounts}, want the source's {want['user']!r}")
+else:
+    print(f"  netronome: the carried database holds {want['user']!r}")
+for table, want_n in (("schedules", 1), ("saved_iperf_servers", 1)):
+    n = db.execute("SELECT count(*) FROM %s" % table).fetchone()[0]
+    if n != want_n:
+        problems.append(f"{table} holds {n} rows, want the source's {want_n}")
+if problems:
+    sys.exit("\n  ".join(["netronome:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
 # ---- scenario: migrate-apps, the flow -------------------------------------
 migrate_apps_box() {
   local src="$WORK/hostfs/legacy" puid pgid instance folder app expected key snapshot revision
@@ -12832,7 +12962,8 @@ migrate_apps_box() {
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" "$src/var/data/emby" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
-    "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs"
+    "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs" \
+    "$src/var/data/netronome/.config/netronome"
   # Neither tree is box's layout: the downloads keep their capital, the library is
   # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
   for instance in sonarr radarr lidarr; do
@@ -12856,6 +12987,26 @@ migrate_apps_box() {
     >"$src/var/data/syncthing/home-tilde/tilde.txt"
   printf 's5n e2e: a folder stored under the home by its absolute path\n' \
     >"$src/var/data/syncthing/home-abs/abs.txt"
+  # Netronome's own config.toml, at the path its image looks in first, with its login
+  # on: the migration carries the database beside it and the chart writes the file.
+  cat >"$src/var/data/netronome/.config/netronome/config.toml" <<'EOF'
+check_for_updates = false
+
+[database]
+type = "sqlite"
+path = "netronome.db"
+
+[server]
+host = "0.0.0.0"
+port = 7575
+base_url = "/"
+
+[auth]
+whitelist = []
+trusted_proxies = []
+EOF
+  printf 's5n e2e: this config directory was the source install\n' \
+    >"$src/var/data/netronome/.config/netronome/.s5n-e2e-source"
   # An operator's script is one that runs: its execute bit travels.
   migrate_seed_script "$src/var/data/qbittorrent"
   MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
@@ -12900,13 +13051,13 @@ EOF
     find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" || {
     echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
 
-  log "the source install: twelve apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  log "the source install: thirteen apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
   migrate_apps_manifests "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" ||
     { fail=1; return 0; }
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -12969,6 +13120,9 @@ EOF
   if ! migrate_apps_source_syncthing "$src" "$WORK/source/syncthing.id"; then
     echo "could not seed the source syncthing"; fail=1; return 0
   fi
+  if ! migrate_apps_source_netronome "$WORK/source/netronome.json"; then
+    echo "could not seed the source netronome"; fail=1; return 0
+  fi
   [ "$fail" = 0 ] || return 0
   # The apps write their databases as they run, and the snapshot copies them live.
   sleep 10
@@ -12976,7 +13130,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -12998,7 +13152,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -13099,7 +13253,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -13113,7 +13267,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
     app=${instance%%-*}
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
     wait_image_ready "${instance}-0" "$expected" ||
@@ -13157,6 +13311,7 @@ EOF
   migrate_apps_check_maintainerr || fail=1
   migrate_apps_check_syncthing "$WORK/source/syncthing.id" \
     "$src/var/data/syncthing/config/cert.pem" || fail=1
+  migrate_apps_check_netronome "$WORK/source/netronome.json" || fail=1
   [ "$fail" = 0 ] || return 0
 
   # The two apps whose first conversation is the Job's. A migrated Seerr is the
@@ -13200,7 +13355,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
