@@ -11472,7 +11472,7 @@ EOF
       calibre-web) port=8083; trees=library; cache=no; env=() ;;
       # A Flood with its own login off, as the chart runs it, over the source's
       # downloads: the seed below writes one RSS rule into the account it reads.
-      flood) port=3000; trees=downloads; cache=no; env=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}") ;;
+      flood) port=3000; trees=downloads; cache=no; env=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_RUNDIR=/config FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}" FLOOD_OPTION_QBUSER=admin FLOOD_OPTION_QBPASS="${MIGRATE_QBIT_PASSWORD}") ;;
       # Navidrome's data folder is its config mount, as in the chart, and its music is
       # the library's Music directory: the root folder Lidarr seeded.
       navidrome) port=4533; trees=library; cache=no; env=(ND_DATAFOLDER=/config ND_MUSICFOLDER=/library/Music) ;;
