@@ -246,6 +246,28 @@ path = "/config/netronome.db"
 	}
 }
 
+// TestReadsThroughACommentOnTheTableHeader: TOML allows one after a table name, and
+// a parser that stops at the ']' still knows which table the keys belong to.
+func TestReadsThroughACommentOnTheTableHeader(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, configName), `[database] # where the history is
+type = "sqlite"
+path = "history.db"
+`)
+	writeDB(t, filepath.Join(dir, "history.db"), dbFixture)
+	in := rewrite.Input{App: "netronome", Dir: dir}
+	rep, err := (rewriter{}).Write(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if !hasChange(rep, "history.db", "database", "file name") {
+		t.Errorf("the write does not report carrying history.db as %s: %+v", dbName, rep.Changes)
+	}
+	if rows := countRows(t, filepath.Join(dir, dbName)); rows["users"] != 1 {
+		t.Errorf("the carried database holds %v, want the source's one account", rows)
+	}
+}
+
 // TestRefusesADatabaseOutsideTheConfigDirectory: a path elsewhere is not in what
 // the migration carries, and an empty box would be a silent loss of its history.
 func TestRefusesADatabaseOutsideTheConfigDirectory(t *testing.T) {

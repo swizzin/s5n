@@ -158,7 +158,11 @@ func readConfig(file string) (settings, bool, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			table = strings.Trim(line, "[]")
+			// A comment after the name is still TOML, and the keys below belong to
+			// the table the name spells.
+			if end := strings.IndexByte(line, ']'); end > 1 {
+				table = strings.TrimSpace(line[1:end])
+			}
 			continue
 		}
 		if table != "database" {
