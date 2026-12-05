@@ -54,6 +54,13 @@ apps:
   # init container closes before the app starts.
   emby:
     enabled: true
+  # The music server: its page under /navidrome behind the login, and the proxies whose
+  # Remote-User header it believes (box writes this from the cluster's pod network).
+  navidrome:
+    enabled: true
+    trustedProxies:
+      - 10.244.0.0/16
+
   # The sync port is on the node like qBittorrent's peer port, and the chart ships no
   # default for it.
   syncthing:

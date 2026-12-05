@@ -87,6 +87,10 @@ var catalogApps = map[string]appInfo{
 	// FileBrowser keeps one SQLite database beside its config.yaml; a source keeps
 	// both at /config, the image's default being under its home.
 	"filebrowser": {config: []string{configPath, "/home/filebrowser/data"}, port: filebrowserPort},
+	// Navidrome's data folder holds its database and navidrome.toml: ND_DATAFOLDER is
+	// /config in the chart, and the image's own /data (Dockerfile:205-209 at v0.65.0).
+	// Its music is a separate mount, read off the library row.
+	navidromeApp: {config: []string{configPath, "/data"}, port: navidromePort},
 	// Netronome keeps config.toml and the database it names at the chart's /config, and
 	// a source on the image's own root has them under .config/netronome (HOME and both
 	// XDG roots are /data; Dockerfile:88-92 at v0.17.0).
@@ -292,7 +296,7 @@ func (d *discovery) configAt(app, dir string) bool {
 }
 
 // readApp settles one app's config directory and the port it listened on.
-func (d *discovery) readApp(in *instance) error {
+func (d *discovery) readApp(ctx context.Context, in *instance) error {
 	cm, ok := in.findConfigMount()
 	if !ok {
 		return fmt.Errorf("workload %s mounts no config directory: %s keeps its config at %s",
@@ -319,6 +323,19 @@ func (d *discovery) readApp(in *instance) error {
 	if in.app == "seerr" {
 		if err := d.readSeerrServer(in); err != nil {
 			return fmt.Errorf("workload %s: %w", workloadID(in.wl), err)
+		}
+	}
+	if in.app == navidromeApp {
+		folder, ok, err := d.navidromeMusicFolder(ctx, in)
+		if err != nil {
+			return fmt.Errorf("workload %s: %w", workloadID(in.wl), err)
+		}
+		if ok {
+			in.musicFolder = folder
+		} else if fromEnv := strings.TrimSpace(in.container.Env["ND_MUSICFOLDER"]); fromEnv != "" {
+			in.musicFolder = fromEnv
+		} else {
+			d.note("%s did not record a music folder, so the plan maps the directory its music is mounted from", in.name)
 		}
 	}
 
@@ -711,6 +728,23 @@ func maintainerrPort(_ string, _ appConfig, env map[string]string) (int, bool, e
 		return p, true, nil
 	}
 	return 6246, true, nil
+}
+
+// navidromePort is ND_PORT, then Port in navidrome.toml, then 4533: the server's
+// own default (conf/configuration.go:991 at v0.65.0: viper.SetDefault("port", 4533)).
+func navidromePort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
+	if p, ok := envPort(env, "ND_PORT"); ok {
+		return p, true, nil
+	}
+	data, ok, err := conf.file("navidrome.toml")
+	if err != nil || !ok {
+		return 4533, true, nil
+	}
+	p, ok, err := tomlPort(data, "port")
+	if err != nil || !ok {
+		return 4533, true, nil
+	}
+	return p, true, nil
 }
 
 // envPort reads one integer environment variable.

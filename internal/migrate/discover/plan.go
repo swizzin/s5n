@@ -177,6 +177,17 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 	// than a gap.
 	rules := []plan.PathRule{{From: in.configMount, To: "/config"}}
 	seen := map[string]bool{in.configMount: true}
+	// Navidrome's library root is one row, and the chart's music folder is a
+	// category under the media tree: the rule comes before the mount's so the
+	// same From keeps it, and a mount root is not taken for the library.
+	if in.app == navidromeApp {
+		for _, r := range d.navidromeRules(in) {
+			if !seen[r.From] {
+				seen[r.From] = true
+				rules = append(rules, r)
+			}
+		}
+	}
 	for _, m := range in.container.Mounts {
 		if path.Clean(m.Path) == in.configMount || (m.Volume == in.configVolume && covers(m.Path, in.configMount)) {
 			// The volume the config is in is not data: an image whose home is

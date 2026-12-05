@@ -588,24 +588,30 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// key decides whether this release carries it: an older chart would refuse it.
 	// Empty is not fatal -- every request just looks local.
 	if d.PodCIDRs != nil {
-		declared, err := seedbox.Declares(d.Schema, "apps", "jellyfin", "knownProxies")
-		if err != nil {
-			return res, err
-		}
-		if declared && contains(apps, "jellyfin") {
+		for _, proxy := range []struct{ app, key, name, warn string }{
+			{"jellyfin", "knownProxies", "Jellyfin", "Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+			{"navidrome", "trustedProxies", "Navidrome", "Navidrome ignores the login's Remote-User header: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+		} {
+			declared, err := seedbox.Declares(d.Schema, "apps", proxy.app, proxy.key)
+			if err != nil {
+				return res, err
+			}
+			if !declared || !contains(apps, proxy.app) {
+				continue
+			}
 			cidrs, err := d.PodCIDRs(ctx)
 			if err != nil {
 				return res, err
 			}
 			if len(cidrs) == 0 {
-				d.report().Warn("Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR")
-			} else {
-				list := make([]any, len(cidrs))
-				for i, c := range cidrs {
-					list[i] = c
-				}
-				grantAnswers = append(grantAnswers, answer{key: "apps.jellyfin.knownProxies", value: list})
+				d.report().Warn(proxy.warn)
+				continue
 			}
+			list := make([]any, len(cidrs))
+			for i, c := range cidrs {
+				list[i] = c
+			}
+			grantAnswers = append(grantAnswers, answer{key: "apps." + proxy.app + "." + proxy.key, value: list})
 		}
 	}
 

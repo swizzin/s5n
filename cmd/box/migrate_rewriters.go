@@ -12,6 +12,7 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/filebrowser"
 	_ "github.com/swizzin/s5n/internal/migrate/jellyfin"
 	_ "github.com/swizzin/s5n/internal/migrate/maintainerr"
+	_ "github.com/swizzin/s5n/internal/migrate/navidrome"
 	_ "github.com/swizzin/s5n/internal/migrate/netronome"
 	_ "github.com/swizzin/s5n/internal/migrate/peerbanhelper"
 	_ "github.com/swizzin/s5n/internal/migrate/plex"

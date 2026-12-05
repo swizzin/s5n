@@ -470,5 +470,10 @@ seccompProfile:
 {{- /* Its login page, which answers before anyone is signed in: the pod talks to the app
        directly, so no X-Script-Name is set and the page is at the root. */ -}}
 /login
+{{- else if eq .app "navidrome" -}}
+{{- /* chi's heartbeat middleware, registered on the root router with no auth
+       (server/server.go:180 at v0.65.0), so it is /ping whatever the app's base URL is:
+       the probe dials the pod, not the route. */ -}}
+/ping
 {{- end -}}
 {{- end -}}

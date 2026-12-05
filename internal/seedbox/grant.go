@@ -104,6 +104,7 @@ var GrantKeys = []Rule{
 	// the cluster, and a user naming a range they do not own would make the app
 	// trust any client in it. BoxOnly, not BoxSets, because init is the write.
 	{Path: "apps.jellyfin.knownProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is the range the Gateway's proxy connects from, and an app cannot tell whose forwarded address to trust without it"},
+	{Path: "apps.navidrome.trustedProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is the range the Gateway's proxy connects from, and the app believes a Remote-User header only from it"},
 
 	// Read from the cluster on every apply: the pod network with this host's own
 	// address removed, so the WebUI's login skip cannot admit a host process. A

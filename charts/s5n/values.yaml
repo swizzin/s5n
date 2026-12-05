@@ -303,6 +303,26 @@ apps:
     resources: {}
     env: {}
 
+  # Navidrome is opt-in: a music server for the library the Arrs keep, and a box that
+  # installs the defaults has no music tree. Its page is served under /navidrome by its
+  # own ND_BASEURL, behind the box's login, which signs the person in by header.
+  navidrome:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 4533
+    # ND_BASEURL is set from the instance name, so the app builds its own asset URLs
+    # under it and the route keeps the prefix.
+    rewritePath: false
+    # The proxies whose Remote-User header Navidrome believes: the Gateway's pods, as the
+    # cluster's pod network. box writes the Nodes' podCIDRs here at init, as it does for
+    # Jellyfin's knownProxies; empty means the header is ignored and the app's own login
+    # page answers.
+    trustedProxies: []
+    resources: {}
+    env: {}
+
   # qui is opt-in: a second UI for the same qBittorrent, for its cross-seed and automation.
   # It serves itself under /qui (its own baseUrl), so the route keeps the prefix.
   qui:
