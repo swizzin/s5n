@@ -1190,25 +1190,37 @@ echo "  transmission RPC: first call ${tr_first}, session id ${tr_sid:+set}"
 [ "$tr_first" = 409 ] || { echo "Transmission's RPC answered ${tr_first} to a call with no session id, want 409"; fail=1; }
 [ -n "$tr_sid" ] || { echo "Transmission's 409 carried no session id"; fail=1; }
 printf '%s' "$tr_body" >"$WORK/transmission-session.json"
-if python3 - "$WORK/transmission-session.json" <<'PYTR'
+# The RPC reports the session's download directory and peer port; the RPC server's own
+# keys (its URL, login and whitelists) are not session arguments, so they are read from
+# settings.json, where the chart's init wrote them. The RPC answering at /transmission/rpc
+# above is rpc-url working.
+$K -n "$NS" exec transmission-0 -c transmission -- cat /config/settings.json \
+  >"$WORK/transmission-settings.json" 2>/dev/null || true
+if python3 - "$WORK/transmission-session.json" "$WORK/transmission-settings.json" <<'PYTR'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 args = doc.get("arguments") or {}
-want = {
-    "download-dir": "/data/downloads",
-    "rpc-url": "/transmission/",
-    "peer-port": 30082,
-    "rpc-authentication-required": False,
-    "rpc-whitelist-enabled": False,
-    "rpc-host-whitelist-enabled": False,
-}
+try:
+    settings = json.load(open(sys.argv[2], encoding="utf-8"))
+except (OSError, ValueError) as err:
+    settings = {}
+    print("  transmission settings.json unreadable: %s" % err)
 problems = []
 if doc.get("result") != "success":
     problems.append("result is %r" % (doc.get("result"),))
-for key, value in want.items():
-    if args.get(key) != value:
-        problems.append("%s = %r, want %r" % (key, args.get(key), value))
-print("  transmission session-get: " + ", ".join("%s=%r" % (k, args.get(k)) for k in want))
+for source, got, want in (
+    ("session-get", args, {"download-dir": "/data/downloads", "peer-port": 30082}),
+    ("settings.json", settings, {
+        "rpc-url": "/transmission/",
+        "rpc-authentication-required": False,
+        "rpc-whitelist-enabled": False,
+        "rpc-host-whitelist-enabled": False,
+    }),
+):
+    print("  transmission %s: %s" % (source, ", ".join("%s=%r" % (k, got.get(k)) for k in want)))
+    for key, value in want.items():
+        if got.get(key) != value:
+            problems.append("%s %s = %r, want %r" % (source, key, got.get(key), value))
 if problems:
     sys.exit("\n  ".join(["transmission:"] + problems))
 PYTR
