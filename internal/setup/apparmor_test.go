@@ -3,6 +3,7 @@ package setup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +40,46 @@ func TestAppArmorEnabledMatchesWhatKubeletChecks(t *testing.T) {
 				t.Fatalf("AppArmorEnabled = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Every configure records what this host enforces, so the chart's value follows the
+// machine box runs on. A host whose kernel changes says so on the next run.
+func TestConfigureRecordsTheHostsAppArmorAnswer(t *testing.T) {
+	h := newHarness(t)
+	h.decision.AppArmor = func() bool { return true }
+	opts := h.unattended()
+	opts.SetTransient = map[string]string{"apps.beta.token": "tok"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("configure: %v\n%s", err, h.out)
+	}
+	if grant := h.read(h.grantPath); !strings.Contains(grant, "appArmor: true") {
+		t.Fatalf("the grant does not record that this host enforces AppArmor:\n%s", grant)
+	}
+
+	h.decision.AppArmor = func() bool { return false }
+	res, err := h.run(opts)
+	if err != nil {
+		t.Fatalf("configure again: %v\n%s", err, h.out)
+	}
+	if !strings.Contains(strings.Join(res.GrantChanged, ","), "global.appArmor") {
+		t.Fatalf("the re-run did not change the answer: %v", res.GrantChanged)
+	}
+	if grant := h.read(h.grantPath); !strings.Contains(grant, "appArmor: false") {
+		t.Fatalf("the grant still records AppArmor on a host without it:\n%s", grant)
+	}
+}
+
+// A host nobody told it about is "no": the chart's false leaves the pods as a plain
+// install does, which kubelet on a host without AppArmor accepts.
+func TestConfigureRecordsNoAppArmorWhenThereIsNoAnswer(t *testing.T) {
+	h := newHarness(t)
+	opts := h.unattended()
+	opts.SetTransient = map[string]string{"apps.beta.token": "tok"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("configure: %v\n%s", err, h.out)
+	}
+	if grant := h.read(h.grantPath); !strings.Contains(grant, "appArmor: false") {
+		t.Fatalf("the grant records no answer for a host that has none:\n%s", grant)
 	}
 }

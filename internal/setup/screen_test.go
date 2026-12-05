@@ -35,11 +35,11 @@ func TestTheInitScreenIsOneRowPerFact(t *testing.T) {
 		}
 	}
 	// The two files are rows: a count of keys or the word for nothing to do.
-	if !strings.Contains(h.out.String(), "✓ grant          10 keys") {
+	if !strings.Contains(h.out.String(), "✓ grant          11 keys") {
 		t.Fatalf("the grant is not one row:\n%s", h.out)
 	}
 	// No line is a bare sentence about plumbing: paths and directories are the log's.
-	for _, gone := range []string{"edited 12 keys", "created /srv/s5n/config"} {
+	for _, gone := range []string{"edited 13 keys", "created /srv/s5n/config"} {
 		if strings.Contains(h.out.String(), gone) {
 			t.Fatalf("the screen still carries %q:\n%s", gone, h.out)
 		}

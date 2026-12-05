@@ -47,6 +47,9 @@ type Decision struct {
 	// PodCIDRs is the cluster's pod network: an app trusting the forwarded address
 	// sees the proxy's pod, which changes on every restart.
 	PodCIDRs func(context.Context) ([]string, error)
+	// AppArmor answers whether this host enforces AppArmor, which decides whether the
+	// chart may name the runtime's profile at all. nil is a host without it.
+	AppArmor func() bool
 	// Installed answers whether this box's release or one of its volumes is already
 	// in the cluster. A host path backs a static volume from then on, so it does not
 	// move again; moving one is the manual recipe in docs/box.md.
@@ -614,6 +617,10 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			grantAnswers = append(grantAnswers, answer{key: "apps." + proxy.app + "." + proxy.key, value: list})
 		}
 	}
+	// The host's own answer, recorded every run so a host whose kernel changed says so.
+	// A chart before the key leaves it out, and its pods stay unconfined.
+	appArmor := d.AppArmor != nil && d.AppArmor()
+	grantAnswers = append(grantAnswers, answer{key: "global.appArmor", value: appArmor})
 
 	res.GrantChanged, res.ValuesChanged, err = d.writeFiles(opts, sb, grantNow, base, grantAnswers, stored)
 	if err != nil {
