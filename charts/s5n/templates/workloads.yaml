@@ -188,13 +188,12 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") }}
-      {{- $configInit := eq $inst.app "netronome" }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
       {{- $cwInit := eq $inst.app "calibre-web" }}
-      {{- if or $root.Values.rehearsal $credentialInit $loginWait $configInit $cwInit }}
+      {{- if or $root.Values.rehearsal $appInit $loginWait $cwInit }}
       initContainers:
         {{- if $root.Values.rehearsal }}
         {{- /* A rehearsal box's app starts only once its own pod's egress is closed: a CNI programs
@@ -234,11 +233,11 @@ spec:
               mountPath: /etc/s5n-host-ca
               readOnly: true
         {{- end }}
-        {{- if or $credentialInit $configInit }}
-        {{- /* qBittorrent and Tautulli generate their own WebUI/API credential on first start, and
-               qui and autobrr hand out a key only to a signed-in session: none can be given
-               credentials from the environment, so each gets an init container that seals a known
-               value into its own config or user table first, on the app's own config subPath. */}}
+        {{- if $appInit }}
+        {{- /* Each app here needs a file written before it reads one: a credential no image can
+               take from the environment (qBittorrent, Tautulli, qui, autobrr), a config the chart
+               owns (Netronome), a first-run wizard to close (Jellyfin, Emby), a folder nothing
+               else makes (Navidrome). */}}
         {{- if eq $inst.app "sabnzbd" }}
         {{- /* SABnzbd's image copies /defaults/sabnzbd.ini into /config and rewrites api_key,
                nzb_key and host_whitelist from SABNZBD__* on every start. Three settings cannot be
@@ -746,6 +745,26 @@ spec:
               subPath: {{ $inst.name }}
             - name: tmp
               mountPath: /tmp
+        {{- else if eq $inst.app "navidrome" }}
+        {{- /* Navidrome reads its music folder and never makes it, and it must be ready
+               before the wiring Job's hook runs (Helm runs a post-install hook only once
+               the release is ready), so the app's own pod makes the folder: waiting for
+               the Job would leave every pod unready and the hook never run. The data claim
+               is writable here only; the container that serves the Gateway mounts it
+               read-only. The Job's own row for it then reads exists. */}}
+        - name: music-folder
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              mkdir -p /data/media/music
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
         {{- else if eq $inst.app "syncthing" }}
         {{- /* Syncthing's listen addresses, announce and NAT switches and its GUI address are
                config.xml elements with no flag, so this writes those and nothing else before the
@@ -921,6 +940,32 @@ spec:
                    The image's own STHOMEDIR is /var/syncthing, on the read-only root. */}}
             - name: STHOMEDIR
               value: /config
+            {{- else if eq $inst.app "navidrome" }}
+            {{- /* Its data folder is the config claim, where the database, navidrome.toml and
+                   the cache live: the image's own ND_DATAFOLDER is /data, which the data
+                   contract gives to the library. The music is that contract's music tree,
+                   mounted read-only. */}}
+            - name: ND_DATAFOLDER
+              value: /config
+            - name: ND_MUSICFOLDER
+              value: /data/media/music
+            - name: ND_PORT
+              value: {{ $cfg.port | quote }}
+            {{- /* Its own base path, so the bundle's relative asset URLs resolve under the
+                   route's prefix and nothing is stripped (values.yaml, rewritePath). */}}
+            - name: ND_BASEURL
+              value: {{ $urlBase | quote }}
+            {{- /* The box's login forwards the account it admitted as Remote-User; the app
+                   creates that person on first sight, and the first account it creates is
+                   the administrator (server/auth.go:handleLoginFromHeaders at v0.65.0). It
+                   is believed only from the addresses below: the header is otherwise one
+                   any client could send. */}}
+            - name: ND_EXTAUTH_USERHEADER
+              value: Remote-User
+            {{- with $cfg.trustedProxies }}
+            - name: ND_EXTAUTH_TRUSTEDSOURCES
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- else if eq $inst.app "bazarr" }}
             {{- /* The image's own port variable, passed to `bazarr.py --port`
                    (apps/bazarr/entrypoint.sh in home-operations/containers): the flag wins over the
@@ -1204,6 +1249,12 @@ spec:
                      disk for incomplete downloads) must reach the running app, not leave it writing
                      to the directory underneath. Only Bidirectional needs a privileged container. */}}
               mountPropagation: HostToContainer
+              {{- /* Navidrome only reads the music tree, and its own writes are under ND_DATAFOLDER
+                     on the config claim: the data claim is read-only to the app, and the init
+                     container above is the one that makes its folder. */}}
+              {{- if eq $inst.app "navidrome" }}
+              readOnly: true
+              {{- end }}
             {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
             - name: config
               {{- if eq $inst.app "seerr" }}

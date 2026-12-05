@@ -228,6 +228,17 @@ calibre-web:
     tag: "0.6.27"
     digest: sha256:34046ff4c45e104a6a8ab7c4b39a01f1245887705a6a16e119a3cbfa3307d093
 
+navidrome:
+  default:
+    # Upstream's own image: the release pipeline pushes one multi-arch index to both
+    # ghcr.io and Docker Hub (.github/workflows/pipeline.yml:462-473 at v0.65.0). Its
+    # Dockerfile declares no USER, so the chart's runAsUser is what makes it rootless,
+    # and it writes only ND_DATAFOLDER (default /data: the database, its cache and the
+    # transcoding cache) and /tmp (Dockerfile:205-216 at v0.65.0). The digest is the
+    # index's: amd64, arm64, arm/v7, arm/v6, 386 and riscv64.
+    repository: ghcr.io/navidrome/navidrome
+    tag: "0.65.0"
+    digest: sha256:9e53a54af883627d7c4ca54a7a11c804e4b89844544eb715656fa93badce0ce4
 syncthing:
   default:
     # The project's own image, Alpine with the release binary and curl. Its entrypoint su-execs

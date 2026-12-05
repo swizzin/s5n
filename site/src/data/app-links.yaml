@@ -108,3 +108,8 @@ syncthing:
   home: "https://syncthing.net/"
   github: "https://github.com/syncthing/syncthing"
   docs: "https://docs.syncthing.net/"
+
+navidrome:
+  home: "https://www.navidrome.org/"
+  github: "https://github.com/navidrome/navidrome"
+  docs: "https://www.navidrome.org/docs/"

@@ -577,6 +577,44 @@
             }
           }
         },
+        "navidrome": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "trustedProxies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+              },
+              "default": [],
+              "description": "The peers whose Remote-User header Navidrome believes (ExtAuth.TrustedSources), as CIDRs covering the Gateway's proxy pods. Empty makes the app ignore the header, so its own login page answers; box writes the cluster pod network here at init because a range a user chose could admit addresses they do not own."
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
         "qui": {
           "$ref": "#/definitions/simpleApp"
         },

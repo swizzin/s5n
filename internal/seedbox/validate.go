@@ -121,19 +121,29 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 			setPath(base, []string{"login"}, name)
 		}
 	}
-	// The cluster's pod network, for the app that trusts the Gateway's forwarded
+	// The cluster's pod network, for each app that trusts the Gateway's forwarded
 	// address: BoxOnly, so it is injected here, and a chart before the app has no
 	// such key.
-	if declared, err := Declares(c.Schema, "apps", "jellyfin", "knownProxies"); err != nil {
-		return nil, err
-	} else if declared {
-		if proxies := grantStringList(s.Grant.data, "apps", "jellyfin", "knownProxies"); len(proxies) > 0 {
-			list := make([]any, len(proxies))
-			for i, p := range proxies {
-				list[i] = p
-			}
-			setPath(base, []string{"apps", "jellyfin", "knownProxies"}, list)
+	for _, proxy := range []struct{ app, key string }{
+		{"jellyfin", "knownProxies"},
+		{"navidrome", "trustedProxies"},
+	} {
+		declared, err := Declares(c.Schema, "apps", proxy.app, proxy.key)
+		if err != nil {
+			return nil, err
 		}
+		if !declared {
+			continue
+		}
+		proxies := grantStringList(s.Grant.data, "apps", proxy.app, proxy.key)
+		if len(proxies) == 0 {
+			continue
+		}
+		list := make([]any, len(proxies))
+		for i, p := range proxies {
+			list[i] = p
+		}
+		setPath(base, []string{"apps", proxy.app, proxy.key}, list)
 	}
 	if err := Validate(c.Schema, base); err != nil {
 		return nil, err

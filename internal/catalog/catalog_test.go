@@ -1075,6 +1075,9 @@ func TestRealChartSnapshots(t *testing.T) {
 		"netronome":   "config.toml,netronome.db,netronome.db-wal,netronome.db-shm",
 		"jellyfin":    "config/*.xml,data/jellyfin.db,data/jellyfin.db-wal,data/jellyfin.db-shm",
 		"emby":        "config/*.xml,data/library.db,data/library.db-wal,data/library.db-shm",
+		// The database and its WAL companions, and the toml a source may have written
+		// beside them; cache/ is artwork and transcodes the server rebuilds.
+		"navidrome": "navidrome.db,navidrome.db-wal,navidrome.db-shm,navidrome.toml",
 		// The identity in cert.pem and key.pem is deliberately absent: a peer knows this box by
 		// it, so an update never rewrites it.
 		"syncthing": "config.xml",

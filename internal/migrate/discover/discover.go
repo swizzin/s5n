@@ -359,7 +359,7 @@ func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report,
 		return nil, d.rep, errors.New("no catalog app runs in the source: discovery found no workload whose image is one of the apps box installs")
 	}
 	for _, in := range d.instances {
-		if err := d.readApp(in); err != nil {
+		if err := d.readApp(ctx, in); err != nil {
 			return nil, d.rep, err
 		}
 	}
@@ -431,6 +431,9 @@ type instance struct {
 	// mediaServer is the server a Seerr signs in to, plex or jellyfin, read
 	// from its settings; empty for every other app.
 	mediaServer string
+	// musicFolder is the directory a Navidrome library scans, as its pod saw it;
+	// empty for every other app and for one that never started.
+	musicFolder string
 	// home is where the source image keeps its own files, as the container saw
 	// it, and homeHost the same directory on the host. Both are empty for an app
 	// whose files are all in its config, and for a home not on a host mount.

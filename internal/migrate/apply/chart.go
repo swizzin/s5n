@@ -38,6 +38,7 @@ const (
 	appFilebrowser = "filebrowser"
 	appJellyfin    = "jellyfin"
 	appEmby        = "emby"
+	appNavidrome   = "navidrome"
 	appNetronome   = "netronome"
 	appSyncthing   = "syncthing"
 )
@@ -165,7 +166,7 @@ func EnabledIn(values map[string]any, instance string) bool {
 // would answer at the wrong path.
 func urlBase(app, instance string) (string, bool) {
 	switch app {
-	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appQui, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNetronome, appCalibreWeb:
+	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appQui, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNavidrome, appNetronome, appCalibreWeb:
 		return "/" + instance, true
 	case appAutobrr:
 		return "/" + instance + "/", true
