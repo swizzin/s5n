@@ -152,7 +152,8 @@ func printPlan(r say.Reporter, plan Plan) {
 func PrintPlan(r say.Reporter, plan Plan) { printPlan(r, plan) }
 
 // summaryItems is the plan as the screen shows it: installs on one line, verifies on
-// another, each conditional install on its own (it is a question), then the warnings.
+// another, each conditional install on its own (it is a question), then the notes
+// and the warnings.
 func summaryItems(plan Plan) []say.Item {
 	var installs, changes, verifies, questions, notes, warnings []string
 	for _, it := range planItems(plan) {
