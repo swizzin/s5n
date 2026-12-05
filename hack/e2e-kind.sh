@@ -713,7 +713,15 @@ install_release() {
 }
 
 log "installing s5n (the wiring Job runs as the post-install hook)"
-install_release
+if ! install_release; then
+  # Helm says only that the hook failed; the Job's own log names the step.
+  echo "the install failed; the wiring Job's pods and their logs:"
+  $K -n "$NS" get pods -l job-name=s5n-wiring 2>&1 | sed 's/^/  /' || true
+  for pod in $($K -n "$NS" get pods -l job-name=s5n-wiring -o name 2>/dev/null | tail -1); do
+    $K -n "$NS" logs "$pod" 2>&1 | tail -40 | sed 's/^/    /' || true
+  done
+  exit 1
+fi
 # The claims are not release objects: a PV or PVC in the manifest would make `helm
 # uninstall` a data-loss command.
 $HELM get manifest s5n -n "$NS" >"$WORK/manifest.yaml"
