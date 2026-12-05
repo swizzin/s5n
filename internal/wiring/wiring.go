@@ -483,8 +483,9 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				Implementation: "Nzbget",
 				Protocol:       "usenet",
 				Name:           nzbClientName,
-				// NZBGet matches a category without case, so the client carries the
-				// category's own spelling and the directory keeps it too.
+				// NZBGet matches a category without case, but the Arr's own test
+				// compares the name exactly (Nzbget.cs:303-317 at v5.0.0.3041), so
+				// this carries the spelling the chart's init creates.
 				Category: downloadCategory(inst),
 				Host:     nzbHost,
 				Port:     nzbPort,
