@@ -18,13 +18,15 @@ func navUser(id, name string) map[string]any {
 // navFake is the app's account state: who exists, the password the Subsonic API
 // accepts, and whether the header has ever made an account.
 type navFake struct {
-	users    []map[string]any
-	password string
-	own      bool // the stored password is one a person set
-	setup    bool // at least one account exists
-	create   int  // /auth/createAdmin calls
-	pingHead bool // a ping arrived carrying the forwarding header
-	put      int
+	users     []map[string]any
+	password  string
+	own       bool // the stored password is one a person set
+	regular   bool // the box login is not an administrator
+	untrusted bool // the app does not believe the forwarding header
+	setup     bool // at least one account exists
+	create    int  // /auth/createAdmin calls
+	pingHead  bool // a ping arrived carrying the forwarding header
+	put       int
 }
 
 func (f *navFake) handler() http.HandlerFunc {
@@ -78,7 +80,7 @@ func (f *navFake) ping(w http.ResponseWriter, r *http.Request) {
 
 func (f *navFake) index(w http.ResponseWriter, r *http.Request) {
 	login := r.Header.Get("Remote-User")
-	if login == "" {
+	if login == "" || f.untrusted {
 		http.Error(w, "no header", http.StatusUnauthorized)
 		return
 	}
@@ -95,8 +97,12 @@ func (f *navFake) index(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *navFake) list(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Remote-User") == "" || !f.setup {
+	if r.Header.Get("Remote-User") == "" || !f.setup || f.untrusted {
 		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return
+	}
+	if f.regular {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(f.users)
@@ -194,6 +200,35 @@ func TestNavidromeLeavesAPasswordAPersonSet(t *testing.T) {
 	}
 	if f.password != "mine" {
 		t.Fatalf("the run changed a password a person set to %q", f.password)
+	}
+}
+
+// A migrated server has its own administrator and the header makes the box login a
+// regular user: the Job cannot read the user list, and reports that instead.
+func TestNavidromeNamesAServerWithItsOwnAccounts(t *testing.T) {
+	f := &navFake{setup: true, regular: true, users: []map[string]any{navUser("u1", "alice")}, password: "theirs"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	_, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if !errors.Is(err, ErrNotAdmin) {
+		t.Fatalf("EnsurePassword = %v, want ErrNotAdmin", err)
+	}
+}
+
+// The header from an address the app does not trust makes no account: the Job says
+// so, because the fix is box configure writing the pod network.
+func TestNavidromeNamesAHeaderItCannotTrust(t *testing.T) {
+	f := &navFake{setup: true, untrusted: true, users: []map[string]any{navUser("u1", "someone")}, password: "theirs"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	_, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if !errors.Is(err, ErrHeaderNotTrusted) {
+		t.Fatalf("EnsurePassword = %v, want ErrHeaderNotTrusted", err)
+	}
+	if f.put != 0 {
+		t.Fatalf("the run wrote to an account it is not")
 	}
 }
 

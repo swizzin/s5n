@@ -24,11 +24,25 @@ func (r *Runner) wireNavidrome(ctx context.Context, res *Result, c *NavidromeCon
 	}
 	r.okStep(res, "navidrome/ready", c.URL)
 	change, err := n.EnsurePassword(ctx, password)
-	if errors.Is(err, apps.ErrPasswordOwned) {
-		detail := fmt.Sprintf("the account %q keeps a password box did not set: set it in Navidrome to the one this box printed, or keep your own; a phone app signs in with that password", c.Username)
+	if detail, ok := navidromePending(err, c.Username); ok {
 		res.Steps = append(res.Steps, Step{Name: "navidrome/account", Result: stepPending, Detail: detail})
-		r.stepLog("navidrome/account", stepPending+" (a password a person set)")
+		r.stepLog("navidrome/account", stepPending)
 		return nil
 	}
 	return r.ensure(res, "navidrome/account", change, err)
+}
+
+// navidromePending is the sentence for a box the Job cannot finish, and false for a
+// failure: a migration leaves accounts box does not administer, which is a person's
+// decision, not a broken release.
+func navidromePending(err error, login string) (string, bool) {
+	switch {
+	case errors.Is(err, apps.ErrPasswordOwned):
+		return fmt.Sprintf("the account %q keeps a password box did not set: set it in Navidrome to the one this box printed, or keep your own; a phone app signs in with that password", login), true
+	case errors.Is(err, apps.ErrNotAdmin):
+		return fmt.Sprintf("Navidrome already has its own accounts and %q is not one of their administrators: sign in to Navidrome as an administrator and set that account's password, or use an account it already has", login), true
+	case errors.Is(err, apps.ErrHeaderNotTrusted):
+		return fmt.Sprintf("Navidrome did not accept the login's header, so box could not make %q an account: run box configure again once a Node names its pod network, then apply", login), true
+	}
+	return "", false
 }

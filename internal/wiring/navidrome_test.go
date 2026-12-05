@@ -16,10 +16,11 @@ const navStep = "navidrome/account"
 // navServer answers the three routes the Job uses: the first-run route, the Subsonic
 // ping and the header-authenticated account API.
 type navServer struct {
-	users  bool
-	setup  bool
-	pingOK bool
-	own    bool
+	users   bool
+	setup   bool
+	pingOK  bool
+	own     bool
+	regular bool
 }
 
 func (n *navServer) handler() http.HandlerFunc {
@@ -39,6 +40,10 @@ func (n *navServer) handler() http.HandlerFunc {
 			}
 			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"` + status + `"}}`))
 		case "/api/user":
+			if n.regular {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
 			_, _ = w.Write([]byte(`[{"id":"u1","userName":"alice","name":"alice","isAdmin":true}]`))
 		case "/api/user/u1":
 			if n.own {
@@ -103,6 +108,23 @@ func TestWiringLeavesNavidromesWorkingPassword(t *testing.T) {
 	}
 	if res.Writes.Updated != 0 {
 		t.Fatalf("the run changed %d objects", res.Writes.Updated)
+	}
+}
+
+// A migrated server keeps its own administrator: box's login is a regular user there,
+// so the run says so instead of failing the release.
+func TestWiringReportsNavidromesOwnAdministrator(t *testing.T) {
+	n := &navServer{setup: true, users: true, regular: true}
+	res, err := navRunner(t, n).Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	for _, step := range res.Steps {
+		if step.Name == navStep {
+			if step.Result != "pending" || step.Detail == "" {
+				t.Fatalf("%s = %+v, want pending with a reason", navStep, step)
+			}
+		}
 	}
 }
 
