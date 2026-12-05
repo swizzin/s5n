@@ -30,6 +30,11 @@ grant, remove the claim and its volume, then `box apply`. The five steps, with t
 are in [box's architecture notes](https://github.com/swizzin/s5n/blob/main/docs/box.md)
 under "Storage".
 
+A grant can carry more than the data root: `storage.mounts.<name>.path` is one host
+directory root granted, served at `/data/<name>` in every app, so a second disk stays where
+it is. `box configure --mount <name>=<dir>` grants one and `--mount <name>=` drops it; the
+next apply deletes a dropped mount's claim and volume and leaves its files where they are.
+
 ## A release that failed
 
 `box apply` reads the two files and tries the failing change again, so fix what it names
