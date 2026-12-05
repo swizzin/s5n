@@ -1303,17 +1303,18 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"radarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"lidarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"sonarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"radarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"lidarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
 		"bazarr":      "jellyfin,plex,radarr,sonarr",
-		"prowlarr":    "jackett,lidarr,nzbget,qbittorrent,radarr,sabnzbd,sonarr",
+		"prowlarr":    "jackett,lidarr,nzbget,qbittorrent,radarr,sabnzbd,sonarr,transmission",
 		"tautulli":    "plex",
 		"seerr":       "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":         "prowlarr,qbittorrent,radarr,sonarr",
-		"autobrr":     "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr",
+		"autobrr":     "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr,transmission",
 		"flood":       "qbittorrent",
-		"maintainerr": "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli",
+		"pbh":         "qbittorrent,transmission",
+		"maintainerr": "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli,transmission",
 	}
 	for name, edges := range want {
 		app, ok := cat.App(name)

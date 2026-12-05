@@ -72,8 +72,9 @@ apps:
     description: a second torrent client, an alternative to qBittorrent
     instances: false
     default: false
-    # It calls nothing inside the release: its trackers and peers are outside it, and the
-    # Arrs stay on qBittorrent, so no wiring step names it.
+    # It calls nothing inside the release: its trackers and peers are outside it. Every
+    # Arr, Prowlarr, autobrr, Maintainerr and PeerBanHelper call it, and the wiring Job
+    # adds it to each Arr beside qBittorrent.
     # Snapshot: the session settings, each torrent's destination and progress, its metadata.
     snapshot: [settings.json, resume/*.resume, torrents/*]
     # One peer port on the node, as qBittorrent's: the grant owns it and configure picks it.
@@ -92,7 +93,7 @@ apps:
     # too, through its qBittorrent proxy (docs/features/reverse-proxy.md at v1.37.0). Plex and
     # Jellyfin are its Connect notifications, the library refresh after an import, which the
     # operator adds by hand.
-    calls: [qbittorrent, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett]
+    calls: [qbittorrent, transmission, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett]
     # An Arr's database and the config.xml that points at it, with the SQLite companions a
     # migration writes beside them (PathExtensions.cs at v5.0.0.2907: the DB constant,
     # GetDatabase and GetConfigPath). The log database and MediaCover are not state a migration
@@ -108,7 +109,7 @@ apps:
     default: true
     # The same as Sonarr, for the same reasons
     # (src/NzbDrone.Core/Applications/Radarr/Radarr.cs).
-    calls: [qbittorrent, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett]
+    calls: [qbittorrent, transmission, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett]
     # The same as Sonarr (PathExtensions.cs at v7.0.0.10815: radarr.db, config.xml).
     snapshot: [radarr.db, radarr.db-wal, radarr.db-shm, config.xml]
     questions: []
@@ -119,7 +120,7 @@ apps:
     default: true
     # It pushes indexers to the Arrs and tests each application it registers. The wiring gives
     # it no download client, but its search page grabs a release into one the operator adds.
-    calls: [sonarr, radarr, lidarr, qbittorrent, sabnzbd, nzbget, jackett]
+    calls: [sonarr, radarr, lidarr, qbittorrent, transmission, sabnzbd, nzbget, jackett]
     # The same again (PathExtensions.cs at v2.7.0.5723: prowlarr.db, config.xml).
     snapshot: [prowlarr.db, prowlarr.db-wal, prowlarr.db-shm, config.xml]
     questions: []
@@ -329,7 +330,7 @@ apps:
     # its qBittorrent proxy is a download client autobrr can be pointed at. SABnzbd is an action
     # type, and Prowlarr's Torznab and Newznab endpoints are feeds (internal/domain/action.go and
     # feed.go at v1.91.1). A missing edge is a policy that drops the connection without a word.
-    calls: [qbittorrent, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
+    calls: [qbittorrent, transmission, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
     # Its SQLite database and config.toml (internal/database/database.go at v1.90.0:
     # dataSourceName(cfg.ConfigPath, "autobrr.db"); internal/config/config.go: config.toml).
     snapshot: [config.toml, autobrr.db, autobrr.db-wal, autobrr.db-shm]
@@ -362,7 +363,7 @@ apps:
     default: false
     # Its whole job: read the downloader's peers and drop what its rules ban. Its GeoIP
     # database and rule subscriptions come from the public internet, which needs no entry here.
-    calls: [qbittorrent]
+    calls: [qbittorrent, transmission]
     # Its WebUI fetches /api/... from the site root and builds asset URLs relative to it, so it
     # needs a host name of its own: pbh.<domain>.
     exposure: host
@@ -382,7 +383,7 @@ apps:
     # over Lidarr's /api/v1 (prowlarr@v3.1.0.5799:
     # src/NzbDrone.Core/Applications/Lidarr/Lidarr.cs, LidarrSettings.cs and ILidarrV1Proxy),
     # and the media servers its Connect refreshes.
-    calls: [qbittorrent, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett]
+    calls: [qbittorrent, transmission, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett]
     # Its database, the config.xml that points at it, and the SQLite companions
     # (PathExtensions.cs at v3.1.2.4902: APP_CONFIG_FILE and DB).
     snapshot: [lidarr.db, lidarr.db-wal, lidarr.db-shm, config.xml]
@@ -493,7 +494,7 @@ apps:
     # download-client API modules) except Plex, which the wiring Job connects with the release
     # Secret's plex-token (internal/apps/maintainerr). One it cannot reach is a rule that
     # silently never runs.
-    calls: [plex, jellyfin, sonarr, radarr, seerr, tautulli, qbittorrent]
+    calls: [plex, jellyfin, sonarr, radarr, seerr, tautulli, qbittorrent, transmission]
     # One media server to act on, Plex or Jellyfin. The Job connects Plex; a Jellyfin
     # box's is set up in its own UI, so the requirement is a server, not Plex.
     requires:
