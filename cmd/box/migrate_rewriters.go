@@ -16,5 +16,6 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/qui"
 	_ "github.com/swizzin/s5n/internal/migrate/sabnzbd"
 	_ "github.com/swizzin/s5n/internal/migrate/seerr"
+	_ "github.com/swizzin/s5n/internal/migrate/syncthing"
 	_ "github.com/swizzin/s5n/internal/migrate/tautulli"
 )

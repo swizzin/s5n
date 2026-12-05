@@ -11,9 +11,7 @@ import (
 // notMoved are the catalog apps `box migrate` has no rewriter for, each with what a
 // migration is waiting on. Listing one is a decision; an app that is neither here nor
 // linked is the failure.
-var notMoved = map[string]string{
-	"syncthing": "a source's config.xml and index are a later lane's",
-}
+var notMoved = map[string]string{}
 
 func TestEveryCatalogAppHasARewriterInTheBinary(t *testing.T) {
 	cat, err := catalog.Load(filepath.Join("..", "..", "charts", "s5n"))
