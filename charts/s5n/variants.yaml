@@ -192,6 +192,16 @@ autobrr:
     tag: "v1.92.0"
     digest: sha256:31e3bddf14c9e9ade98610b3f105626dbc67e99b9574e03f3c3866dac01f5fb4
 
+flood:
+  default:
+    # Upstream digest pin: ghcr.io/home-operations has no Flood image. Its Dockerfile ends
+    # USER download and tini as the entrypoint (distribution/containers/Dockerfile.release:24,31
+    # at v4.16.4), and it writes only its rundir, the directory FLOOD_OPTION_RUNDIR names:
+    # config.ts creates <rundir>/db and <rundir>/temp and writes <rundir>/flood.secret.
+    repository: ghcr.io/jesec/flood
+    tag: "4.16.4"
+    digest: sha256:72bdc95ff160e1f6b8ad72c171eff53f0bab8aa651389ca710ffff170278390a
+
 maintainerr:
   default:
     # Upstream digest pin: ghcr.io/home-operations has no Maintainerr image. Its Dockerfile

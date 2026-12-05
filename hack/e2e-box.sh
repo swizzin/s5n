@@ -11235,8 +11235,8 @@ PY
 
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Syncthing, Netronome and
-# Calibre-Web. The source install and the flow are `migrate`'s (docs/box.md "migrate");
+# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Flood, Syncthing, Netronome
+# and Calibre-Web. The source install and the flow are `migrate`'s (docs/box.md "migrate");
 # what this adds is a seed through each app's own API and a read-back through it,
 # because a rewriter that does not do what it promises is what the scenario exists to
 # catch.
@@ -11398,7 +11398,7 @@ EOF
   netronome_image=$(chart_image netronome) ||
     { echo "could not read the chart's netronome pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" netronome "$netronome_image" 7575 /data none no
-  for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr calibre-web; do
+  for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
       prowlarr) port=9696; trees=none; cache=no; env=() ;;
@@ -11419,6 +11419,9 @@ EOF
       # The chart's own shape: app.db on the config mount and the library on the data
       # mount, which the plan renames from library to media.
       calibre-web) port=8083; trees=library; cache=no; env=() ;;
+      # A Flood with its own login off, as the chart runs it, over the source's
+      # downloads: the seed below writes one RSS rule into the account it reads.
+      flood) port=3000; trees=downloads; cache=no; env=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}") ;;
     esac
     if [ "$app" = prowlarr ]; then
       img=$MIGRATE_APPS_PROWLARR_IMAGE
@@ -12938,6 +12941,72 @@ PY
   return "$rc"
 }
 
+# migrate_apps_source_flood <destination out>: one feed and one RSS rule, written
+# through Flood's own API, whose destination is under the source's downloads. The
+# destination is also written into the rule the box must read back.
+migrate_apps_source_flood() { # migrate_apps_source_flood <destination out>
+  local destout=$1
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/flood 3000 || return 1
+  if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$destout" <<'PY'
+import http.cookiejar, json, sys, time, urllib.error, urllib.request
+
+base, destout = sys.argv[1:3]
+destination = "/downloads/FloodFeeds"
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path, body=None, method="GET", attempts=1):
+    headers = {"Content-Type": "application/json"}
+    data = None if body is None else json.dumps(body).encode()
+    last = None
+    for _ in range(attempts):
+        request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+        try:
+            with opener.open(request, timeout=60) as resp:
+                raw = resp.read()
+            return json.loads(raw) if raw.strip() else None
+        except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as err:
+            last = err
+            time.sleep(2)
+    raise SystemExit(f"{method} {path} never answered: {last}")
+
+for _ in range(120):
+    try:
+        api("/api/auth/authenticate", {}, "POST")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    raise SystemExit("flood's API never answered")
+
+feed = api("/api/feed-monitor/feeds", {
+    "label": "Feed",
+    "url": "https://example.com/feed.xml",
+    "interval": 15,
+}, "PUT")
+rule = api("/api/feed-monitor/rules", {
+    "label": "A show",
+    "feedIDs": [feed["_id"]],
+    "field": "title",
+    "match": "A.Show",
+    "exclude": "",
+    "destination": destination,
+    "tags": ["feed"],
+    "startOnLoad": True,
+}, "PUT")
+if rule.get("destination") != destination:
+    raise SystemExit(f"the source stored the rule's destination as {rule.get('destination')!r}, want {destination}")
+with open(destout, "w") as f:
+    f.write(destination + "\n")
+print(f"  flood: rule \"A show\" saves to {destination}, under the source's downloads")
+PY
+  then
+    migrate_forward_stop
+    return 1
+  fi
+  migrate_forward_stop
+}
+
 # migrate_apps_source_calibreweb <uuid out>: the source's library and its one
 # account, written after the app made its own app.db. The library is under the
 # source's mount at /library, which the plan renames onto /data/media; the account
@@ -12983,6 +13052,53 @@ print(uid)' 2>/dev/null) || true
     { echo "the source calibre-web kept no library or its database"; return 1; }
   printf '%s\n' "$uuid" >"$uuidout"
   echo "  calibre-web: library at /library/ebooks (${uuid}), one source account"
+}
+
+# migrate_apps_check_flood <destination file>: the box's Flood reads the rule the
+# source had, with its destination on the box's data root, and drives the release's
+# qBittorrent. Its own login is off, so the cookie comes from its authenticate route.
+migrate_apps_check_flood() { # migrate_apps_check_flood <destination file>
+  local rc
+  migrate_forward "$NS" svc/flood 3000 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$1" <<'PY'
+import http.cookiejar, json, sys, urllib.request
+
+base, destfile = sys.argv[1:3]
+want = open(destfile).read().strip()
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path, body=None, method="GET"):
+    request = urllib.request.Request(
+        base + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method=method,
+    )
+    with opener.open(request, timeout=60) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+auth = api("/api/auth/authenticate", {}, "POST")
+if not auth.get("success"):
+    raise SystemExit(f"flood refused its own authenticate route: {auth!r}")
+
+rules = api("/api/feed-monitor/rules") or []
+destinations = [r.get("destination") for r in rules if r.get("type") == "rule"]
+if destinations != [want]:
+    raise SystemExit(f"flood's migrated rule saves to {destinations}, want [{want!r}]")
+
+try:
+    connected = api("/api/client/connection-test")
+except urllib.error.HTTPError as err:
+    raise SystemExit(f"flood's connection test answered {err.code}: {err.read().decode('utf-8', 'replace')[:200]}")
+if connected.get("isConnected") is not True:
+    raise SystemExit(f"flood is not connected to the box's qBittorrent: {connected!r}")
+print(f"  flood: the migrated rule saves to {want}, and it drives the release's qBittorrent")
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
 }
 
 # migrate_apps_check_calibreweb <uuid>: the library the plan placed is the one the
@@ -13051,7 +13167,7 @@ migrate_apps_box() {
   mkdir -p "$src/var/data/qbittorrent" "$src/var/data/Downloads" "$src/var/data/library" \
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" "$src/var/data/emby" \
-    "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" \
+    "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" "$src/var/data/flood" \
     "$src/var/data/calibre-web" "$src/var/data/library/books" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
     "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs" \
@@ -13068,7 +13184,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr calibre-web; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   printf 's5n e2e: this config directory was the source install\n' \
@@ -13149,7 +13265,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -13215,6 +13331,9 @@ EOF
   if ! migrate_apps_source_netronome "$WORK/source/netronome.json"; then
     echo "could not seed the source netronome"; fail=1; return 0
   fi
+  if ! migrate_apps_source_flood "$WORK/source/flood.destination"; then
+    echo "could not seed the source flood"; fail=1; return 0
+  fi
   if ! migrate_apps_source_calibreweb "$WORK/source/calibre-web.uuid"; then
     echo "could not seed the source calibre-web"; fail=1; return 0
   fi
@@ -13225,7 +13344,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -13247,7 +13366,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -13348,7 +13467,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -13362,7 +13481,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -13409,6 +13528,7 @@ EOF
     "$src/var/data/syncthing/config/cert.pem" || fail=1
   migrate_apps_check_netronome "$WORK/source/netronome.json" || fail=1
   migrate_apps_check_calibreweb "$(cat "$WORK/source/calibre-web.uuid")" || fail=1
+  migrate_apps_check_flood "$WORK/source/flood.destination" || fail=1
   [ "$fail" = 0 ] || return 0
 
   # The two apps whose first conversation is the Job's. A migrated Seerr is the
@@ -13452,7 +13572,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done

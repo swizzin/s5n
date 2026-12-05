@@ -1,0 +1,2 @@
+{"type":"feed","url":"https://example.com/feed.xml","label":"Feed","interval":15,"_id":"ej4uwqqCT06IgevK"}
+{"type":"rule","label":"A show","feedIDs":["ej4uwqqCT06IgevK"],"field":"title","match":"A.Show","exclude":"","destination":"/downloads/Feeds","tags":["feed"],"startOnLoad":true,"_id":"OBvfFqWOn6LU3A1M"}

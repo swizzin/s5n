@@ -64,6 +64,11 @@ autobrr:
   github: "https://github.com/autobrr/autobrr"
   docs: "https://autobrr.com/introduction"
 
+flood:
+  home: "https://flood.js.org/"
+  github: "https://github.com/jesec/flood"
+  docs: "https://flood.js.org/"
+
 pbh:
   home: "https://docs.pbh-btn.com/en/"
   github: "https://github.com/PBH-BTN/PeerBanHelper"
