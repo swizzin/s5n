@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/jackconf"
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 	"github.com/swizzin/s5n/internal/qbtconf"
@@ -69,6 +70,9 @@ var catalogApps = map[string]appInfo{
 	// SABnzbd is not an Arr: no library, port in [misc] sabnzbd.ini.
 	"sabnzbd":  {config: []string{configPath}, port: sabnzbdPort},
 	"prowlarr": {config: []string{configPath}, port: arrPort},
+	// Jackett keeps its state under XDG_CONFIG_HOME, so its settings file is one level
+	// down the chart's /config (RuntimeSettings.DataFolder at v0.25.97).
+	"jackett": {config: []string{configPath}, port: jackettPort},
 	// Plex's config is mostly its library (Metadata, Media: artwork and previews
 	"plex":     {config: []string{configPath}, port: plexPort, scratch: []string{"/transcode"}},
 	"tautulli": {config: []string{configPath}, port: tautulliPort},
@@ -460,6 +464,20 @@ func sabnzbdPort(_ string, conf appConfig, env map[string]string) (int, bool, er
 		return 0, false, err
 	}
 	return iniPort(data, "port")
+}
+
+// jackettPort is Port in Jackett/ServerConfig.json, under the data folder the image
+// names with XDG_CONFIG_HOME=/config; a file without the key reads as the app's own
+// default, 9117 (ServerConfig's constructor at v0.25.97).
+func jackettPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("Jackett/ServerConfig.json")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	if p, ok := jackconf.Port(data); ok {
+		return p, true, nil
+	}
+	return 9117, true, nil
 }
 
 // filebrowserPort is http.port in config.yaml, default 80: it has no port

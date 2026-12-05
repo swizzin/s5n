@@ -188,7 +188,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
@@ -236,7 +236,7 @@ spec:
         {{- if $appInit }}
         {{- /* Each app here needs a file written before it reads one: a credential no image can
                take from the environment (qBittorrent, Tautulli, qui, autobrr), a config the chart
-               owns (Netronome), a first-run wizard to close (Jellyfin, Emby), a folder nothing
+               owns (Netronome, Jackett), a first-run wizard to close (Jellyfin, Emby), a folder nothing
                else makes (Navidrome). */}}
         {{- if eq $inst.app "sabnzbd" }}
         {{- /* SABnzbd's image copies /defaults/sabnzbd.ini into /config and rewrites api_key,
@@ -803,6 +803,24 @@ spec:
             - --port={{ $cfg.port }}
             - --base-url={{ $urlBase }}
             - --database=/config/netronome.db
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "jackett" }}
+        {{- /* The chart owns the port, the URL base, the listen bind, the update switch and an
+               empty dashboard password in the app's settings file; the API key and Indexers/
+               are the operator's and are left alone (internal/jackconf). */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - jackett-config
+            - --conf=/config/Jackett/ServerConfig.json
+            - --port={{ $cfg.port }}
+            - --base-path={{ $urlBase }}
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
           volumeMounts:

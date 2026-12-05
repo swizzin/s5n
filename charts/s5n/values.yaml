@@ -211,6 +211,21 @@ apps:
     resources: {}
     env: {}
 
+  # Jackett is opt-in: a second indexer tool beside Prowlarr, for a person whose indexer
+  # list is a Jackett one. Nothing here wires its indexers into an Arr: each one's
+  # Torznab feed is added by hand, with the key the app minted.
+  jackett:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 9117
+    # Its prefix is its own BasePathOverride, which the init container seals before every
+    # start, so the app builds its URLs under /jackett and the route keeps the path.
+    rewritePath: false
+    resources: {}
+    env: {}
+
   # Plex first: Tautulli and Seerr both attach to it. A missing or expired claim token leaves
   # Plex unclaimed; the wiring Job still deploys it and proves it answers.
   plex:

@@ -99,6 +99,17 @@ prowlarr:
     tag: "3.1.0.5799"
     digest: sha256:15b68a6e69f893a3ede6fed405594d3f5d9e9d13648246a0fefbafe4fd7f595b
 
+jackett:
+  default:
+    # Its Dockerfile ends USER nobody:nogroup behind catatonit, works in /config and
+    # sets XDG_CONFIG_HOME there, so the app's state lands in /config/Jackett and its
+    # log and data-protection keys below it (apps/jackett/Dockerfile:32-36 at 0.25.97).
+    # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
+    # it writes nothing outside /config and /tmp.
+    repository: ghcr.io/home-operations/jackett
+    tag: "0.25.97"
+    digest: sha256:01dedfaf8daa8aa7323add20e785ca1962e93c26ff6e090496944667bbb35fa9
+
 lidarr:
   default:
     repository: ghcr.io/home-operations/lidarr

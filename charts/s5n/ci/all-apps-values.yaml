@@ -58,6 +58,10 @@ apps:
     enabled: true
   netronome:
     enabled: true
+  # Its prefix is its own BasePathOverride, sealed by the init container, so the route
+  # keeps /jackett and its Torznab API answers there.
+  jackett:
+    enabled: true
   # Its library is /data/media/books, made by its init on the data claim; the box's login
   # signs people in through the header.
   calibre-web:

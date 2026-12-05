@@ -471,6 +471,11 @@ seccompProfile:
        answers only once the database is open (internal/server/auth.go:69-83 at v0.17.0).
        The app has no health route of its own: / is its bundle's index. */ -}}
 {{ printf "/%s/api/auth/status" .name }}
+{{- else if eq .app "jackett" -}}
+{{- /* Its own health route, answering any caller with {"status":"OK"} and no session
+       (HealthcheckController at v0.25.97). It is asked for under the base path the init
+       container seals, so a prefix that never reached the app is never Ready. */ -}}
+{{ printf "/%s/health" .name }}
 {{- else if eq .app "jellyfin" -}}
 {{- /* /System/Info/Public carries no [Authorize] at v12.4
        (Jellyfin.Api/Controllers/SystemController.cs) and there is no /health

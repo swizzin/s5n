@@ -28,6 +28,11 @@ prowlarr:
   github: "https://github.com/Prowlarr/Prowlarr"
   docs: "https://wiki.servarr.com/en/prowlarr"
 
+jackett:
+  home: "https://jackett.github.io/"
+  github: "https://github.com/Jackett/Jackett"
+  docs: "https://github.com/Jackett/Jackett/wiki"
+
 plex:
   home: "https://plex.tv"
   github: ""

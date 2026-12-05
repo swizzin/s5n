@@ -1,0 +1,33 @@
+---
+title: Jackett
+description: An indexer proxy the Arrs read over Torznab.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="jackett" />
+
+Jackett runs the trackers and usenet indexers you add, and answers each one as a
+Torznab feed. It is the second indexer tool on the box: [Prowlarr](/apps/prowlarr/) is
+the one the Arrs are set up with, and Jackett is here for a box whose indexer list
+already is a Jackett one. It has no login of its own: box's login is in front of its
+page.
+
+## What box sets up
+
+- **Its page under `/jackett`,** at the address box serves the box's other apps on.
+  Jackett's own URL base is set for it, so the page and its API answer under that
+  path.
+- **Its own dashboard password, left empty,** so the page opens without asking, and
+  box's login is the only one. Only the box's gateway, and the apps it calls, reach
+  its port.
+- **An update check that is off,** because the image is pinned and box moves it.
+
+## What's yours
+
+- **Your indexers.** Add them on its page, as on any Jackett.
+- **One Torznab feed per indexer, added by hand.** An Arr (or Prowlarr) reaches
+  `http://jackett:9117/jackett/api/v2.0/indexers/<indexer>/results/torznab/` inside
+  the box, with the API key from Jackett's own page. Nothing here copies Jackett's
+  indexers into the Arrs, and Prowlarr does not either: the two lists stay separate,
+  so pick one of the two tools to be the list the Arrs read.

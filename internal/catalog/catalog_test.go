@@ -1184,6 +1184,9 @@ func TestRealChartSnapshots(t *testing.T) {
 		"sabnzbd":     "sabnzbd.ini",
 		"filebrowser": "database.sqlite,database.sqlite-wal,database.sqlite-shm",
 		"prowlarr":    "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
+		// The settings file the chart owns keys in, and one JSON per indexer, which is
+		// the credential or cookie it signs in with (internal/jackconf, internal/migrate/jackett).
+		"jackett": "Jackett/ServerConfig.json,Jackett/Indexers/*.json",
 		"plex": "Library/Application Support/Plex Media Server/Preferences.xml," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db-wal," +
@@ -1271,11 +1274,11 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":      "jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"radarr":      "jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"lidarr":      "jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"sonarr":      "jackett,jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"radarr":      "jackett,jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"lidarr":      "jackett,jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
 		"bazarr":      "jellyfin,plex,radarr,sonarr",
-		"prowlarr":    "lidarr,qbittorrent,radarr,sabnzbd,sonarr",
+		"prowlarr":    "jackett,lidarr,qbittorrent,radarr,sabnzbd,sonarr",
 		"tautulli":    "plex",
 		"seerr":       "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":         "prowlarr,qbittorrent,radarr,sonarr",
@@ -1295,7 +1298,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd"} {
+	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}

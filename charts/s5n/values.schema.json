@@ -427,6 +427,9 @@
             }
           }
         },
+        "jackett": {
+          "$ref": "#/definitions/simpleApp"
+        },
         "plex": {
           "type": "object",
           "additionalProperties": false,

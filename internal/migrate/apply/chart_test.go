@@ -148,6 +148,11 @@ func TestURLBasesMatchTheTemplates(t *testing.T) {
 			if app == "netronome" && !strings.Contains(workloads, `- --base-url={{ $urlBase }}`) {
 				t.Error("netronome: the chart gives it /<instance>, and its init container is not told the base URL")
 			}
+			// Jackett's prefix is its own BasePathOverride in ServerConfig.json,
+			// sealed by the init container and read as the app mounts its routes.
+			if app == "jackett" && !strings.Contains(workloads, `- --base-path={{ $urlBase }}`) {
+				t.Error("jackett: the chart gives it /<instance>, and its init container is not told the base path")
+			}
 		case "/srv/":
 			// autobrr mounts its router at the base URL's string plus the
 			// rest of the path, so the template writes it with the slash.
