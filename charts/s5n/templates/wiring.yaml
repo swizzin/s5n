@@ -84,6 +84,13 @@
       "savePath" "/data/downloads"
       "downloadDir" "/data/downloads/incomplete") }}
 {{- end }}
+{{- if and .Values.apps.nzbget .Values.apps.nzbget.enabled }}
+{{- /* The other usenet client: no credential (the chart seals the control login empty)
+       and no prefix (the route strips /nzbget). The Job only adds the client to every
+       Arr; the app's own init container owns the categories. */}}
+{{- $_ := set $cfg "nzbget" (dict
+      "url" (printf "http://nzbget:%v" .Values.apps.nzbget.port)) }}
+{{- end }}
 {{- if and .Values.apps.prowlarr .Values.apps.prowlarr.enabled }}
 {{- $_ := set $cfg "prowlarr" (dict
       "url" (printf "http://prowlarr:%v" .Values.apps.prowlarr.port)

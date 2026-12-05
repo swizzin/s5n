@@ -36,6 +36,10 @@ const qbitClientName = "qBittorrent"
 // qBittorrent's: two clients of different protocols.
 const sabClientName = "SABnzbd"
 
+// nzbClientName is what NZBGet is called in an Arr's download client list, as
+// Sonarr, Radarr and Lidarr name it.
+const nzbClientName = "NZBGet"
+
 // maintainerrPlexStep is the receipt row for Maintainerr's Plex connection.
 const maintainerrPlexStep = "maintainerr/plex"
 
@@ -386,6 +390,24 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
+	// NZBGet is the other usenet client: like SABnzbd it comes before the Arrs,
+	// because an Arr's client test dials it.
+	var nzb *apps.Nzbget
+	nzbHost, nzbPort := "", 0
+	if c.Nzbget != nil {
+		var err error
+		nzb = apps.NewNzbget(c.Nzbget.URL)
+		if nzbHost, nzbPort, err = hostPort(c.Nzbget.URL); err != nil {
+			return r.ensure(res, "nzbget/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for NZBGet at %s", c.Nzbget.URL)
+		if err := nzb.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "nzbget/ready", apps.Unchanged, err)
+		}
+		version, _ := nzb.Version(ctx)
+		r.okStep(res, "nzbget/ready", version)
+	}
+
 	// Every Arr gets the same qBittorrent, its own category, its root folder and
 	// hardlink imports. The Arr keys are collected for Prowlarr.
 	arrKeys := map[string]string{}
@@ -450,6 +472,27 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetArrSabnzbdClientID(inst.Name, result.ID)
 			}
 			if err := r.ensureResult(res, inst.Name+"/sabnzbd", result, err); err != nil {
+				return err
+			}
+		}
+		if nzb != nil {
+			// No urlBase: the route strips /nzbget and the app answers at the pod's
+			// root. The username and password are empty because the chart seals the
+			// control login empty, so the API needs none.
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "Nzbget",
+				Protocol:       "usenet",
+				Name:           nzbClientName,
+				// NZBGet matches a category without case, so the client carries the
+				// category's own spelling and the directory keeps it too.
+				Category: downloadCategory(inst),
+				Host:     nzbHost,
+				Port:     nzbPort,
+			}, owned.ArrNzbgetClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrNzbgetClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/nzbget", result, err); err != nil {
 				return err
 			}
 		}

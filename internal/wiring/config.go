@@ -46,6 +46,7 @@ type Config struct {
 	Maintainerr    *MaintainerrConfig `json:"maintainerr,omitempty"`
 	Qui            *QuiConfig         `json:"qui,omitempty"`
 	Sabnzbd        *SabnzbdConfig     `json:"sabnzbd,omitempty"`
+	Nzbget         *NzbgetConfig      `json:"nzbget,omitempty"`
 	Autobrr        *AutobrrConfig     `json:"autobrr,omitempty"`
 	Pbh            *PbhConfig         `json:"pbh,omitempty"`
 	Jellyfin       *JellyfinConfig    `json:"jellyfin,omitempty"`
@@ -210,6 +211,12 @@ type SabnzbdConfig struct {
 	DownloadDir string `json:"downloadDir"`
 }
 
+// NzbgetConfig points at NZBGet. It carries no credential: the chart seals the
+// control login empty, and the app asks for one only when a password is set.
+type NzbgetConfig struct {
+	URL string `json:"url"`
+}
+
 // BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
 // Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
 // and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
@@ -324,6 +331,9 @@ func (c *Config) validate() error {
 		}); err != nil {
 			return err
 		}
+	}
+	if c.Nzbget != nil && c.Nzbget.URL == "" {
+		return fmt.Errorf("nzbget: url is empty")
 	}
 	if c.Prowlarr != nil {
 		if err := requireFields("prowlarr", map[string]string{

@@ -287,6 +287,18 @@ func (f *fakeStack) serveArrClients(w http.ResponseWriter, r *http.Request, inst
 					map[string]any{"name": arrCategoryField(instance)},
 				},
 			},
+			{
+				"implementation": "Nzbget", "configContract": "NzbgetSettings",
+				"fields": []any{
+					map[string]any{"name": "host"},
+					map[string]any{"name": "port"},
+					map[string]any{"name": "useSsl"},
+					map[string]any{"name": "urlBase"},
+					map[string]any{"name": "username"},
+					map[string]any{"name": "password", "privacy": "password"},
+					map[string]any{"name": arrCategoryField(instance)},
+				},
+			},
 		})
 	case p == api+"/downloadclient" && r.Method == http.MethodGet:
 		out := []apps.Item{}
@@ -407,6 +419,32 @@ func maskedItem(i apps.Item, field string) apps.Item {
 		}
 	}
 	return c
+}
+
+// nzbgetHandler answers NZBGet's JSON-RPC: one POST to /jsonrpc with a method name
+// and its result under "result" (daemon/remote/XmlRpc.cpp at v26.3).
+func (f *fakeStack) nzbgetHandler(fault bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/jsonrpc" {
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if fault || body.Method != "version" {
+			_, _ = w.Write([]byte(`{"version":"1.1","error":{"code":3,"message":"denied"},"id":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"1.1","result":"26.3","id":1}`))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

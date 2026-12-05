@@ -367,6 +367,7 @@ for want in '- name: defaults' '- name: config' '- nzbget-config' \
             '--inter-dir=/data/downloads/incomplete' '--authorized-ip=10.244.0.0/16' \
             '--category=movies' '--category=music' '--category=tv' \
             '- name: NZBGET__PORT' 'path: /jsonrpc/version' \
+            '"nzbget":{"url":"http://nzbget:6789"}' \
             'image: ghcr.io/home-operations/nzbget:26.3.0@sha256:'; do
   grep -qF -- "$want" <<<"$nzb" || { echo "the nzbget render has no ${want}"; exit 1; }
 done
