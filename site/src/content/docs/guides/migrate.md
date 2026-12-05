@@ -151,9 +151,10 @@ snapshot on a clean host.
   the accounts they had, so you sign in to those with the password you already used.
 
 qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Jellyfin, Emby, Seerr,
-Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser Quantum and Syncthing are all
-covered. Syncthing keeps its device ID, so its peers need no new pairing. Anything else the source runs is
-left alone and listed in the report.
+Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser Quantum, Syncthing and
+Netronome are all covered. Syncthing keeps its device ID, so its peers need no new pairing.
+Netronome keeps its account, its results and the schedules and saved servers it measured
+with. Anything else the source runs is left alone and listed in the report.
 
 :::note
 Migrating from a Docker (i.e. saltbox) or bare-metal swizzin install is on the
