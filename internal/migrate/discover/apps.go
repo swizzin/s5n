@@ -83,10 +83,10 @@ var catalogApps = map[string]appInfo{
 	// FileBrowser keeps one SQLite database beside its config.yaml; a source keeps
 	// both at /config, the image's default being under its home.
 	"filebrowser": {config: []string{configPath, "/home/filebrowser/data"}, port: filebrowserPort},
-	// Netronome keeps its config.toml and the database it names at the chart's /config.
-	// The image's own root is /data (HOME and both XDG dirs, Dockerfile:88-92 at
-	// v0.17.0), which is the release's media claim and never a config a migration reads.
-	"netronome": {config: []string{configPath}},
+	// Netronome keeps config.toml and the database it names at the chart's /config, and
+	// a source on the image's own root has them under .config/netronome (HOME and both
+	// XDG roots are /data; Dockerfile:88-92 at v0.17.0).
+	"netronome": {config: []string{configPath, "/data"}, home: map[string]string{"/data": ".config/netronome"}, port: netronomePort},
 	// The official image declares /var/syncthing as its volume and keeps its home
 	// one level down it: STHOMEDIR=/var/syncthing/config (Dockerfile:42,55 at
 	// v1.27.12 and at v2.1.7), so its config is read from the home under the mount.
@@ -267,15 +267,20 @@ func (in *instance) findConfigMount() (configMount, bool) {
 	return configMount{}, false
 }
 
-// configAt reports whether an app's config.xml is in dir: an image whose home is
-// under its volume may have been run with the volume itself as its home.
-func (d *discovery) configAt(dir string) bool {
+// configAt reports whether an app's own config file is in dir: an image whose home
+// is under its volume may have been run with the volume itself as its home.
+func (d *discovery) configAt(app, dir string) bool {
 	reader, err := d.opt.Config.Open(dir)
 	if err != nil {
 		return false
 	}
 	defer reader.Close()
-	_, err = reader.ReadFile("config.xml")
+	// config.xml is every app's with a home below its volume except Netronome's.
+	name := "config.xml"
+	if app == "netronome" {
+		name = "config.toml"
+	}
+	_, err = reader.ReadFile(name)
 	return err == nil
 }
 
@@ -290,7 +295,7 @@ func (d *discovery) readApp(in *instance) error {
 		return fmt.Errorf("workload %s mounts its config at %s from %s, which is not a host directory: discovery reads the config off the host, so the volume has to be a hostPath or a claim bound to one",
 			workloadID(in.wl), cm.dir, cm.volume)
 	}
-	if sub := in.info.home[path.Clean(cm.mount.Path)]; sub != "" && !d.configAt(cm.host) {
+	if sub := in.info.home[path.Clean(cm.mount.Path)]; sub != "" && !d.configAt(in.app, cm.host) {
 		// The app's config is not in the home under the volume: an image run with
 		// the volume itself as its home wrote it at the mount's root.
 		cm.dir, cm.host = path.Clean(cm.mount.Path), cm.volume.HostPath
@@ -548,6 +553,20 @@ func tomlConfigPort(_ string, conf appConfig, _ map[string]string) (int, bool, e
 	return tomlPort(data, "port")
 }
 
+// netronomePort is NETRONOME__PORT, then `port` in the [server] table of
+// config.toml (internal/config/config.go:73-77, :419-427 at v0.17.0: the
+// environment wins over the file).
+func netronomePort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
+	if p, ok := envPort(env, "NETRONOME__PORT"); ok {
+		return p, true, nil
+	}
+	data, ok, err := conf.file("config.toml")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	return tomlBlockPort(data, "server", "port")
+}
+
 // peerBanHelperPort is `server.http` in config.yml, not `port`: the template names
 func peerBanHelperPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
 	data, ok, err := conf.file("config/config.yml")
@@ -718,6 +737,37 @@ func tomlPort(data []byte, key string) (int, bool, error) {
 		p, err := strconv.Atoi(strings.Trim(strings.TrimSpace(v), `"'`))
 		if err != nil {
 			return 0, false, fmt.Errorf("%s: %w", key, err)
+		}
+		return p, true, nil
+	}
+	return 0, false, nil
+}
+
+// tomlBlockPort reads an integer from one table of a TOML file: a later table's
+// key is a different setting, and a commented value is not one.
+func tomlBlockPort(data []byte, block, key string) (int, bool, error) {
+	inBlock := false
+	for _, line := range lines(data) {
+		if strings.HasPrefix(line, "[") {
+			if inBlock {
+				return 0, false, nil
+			}
+			inBlock = strings.Trim(line, "[]") == block
+			continue
+		}
+		if !inBlock {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), key) {
+			continue
+		}
+		if i := strings.IndexByte(v, '#'); i >= 0 {
+			v = v[:i]
+		}
+		p, err := strconv.Atoi(strings.Trim(strings.TrimSpace(v), `"'`))
+		if err != nil {
+			return 0, false, fmt.Errorf("%s.%s: %w", block, key, err)
 		}
 		return p, true, nil
 	}

@@ -452,6 +452,10 @@ func TestDiscoverPorts(t *testing.T) {
 		{name: "Syncthing's STGUIADDRESS as a unix socket overrides the file", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "unix:///run/syncthing.sock"}, want: 0, ok: false},
 		{name: "Syncthing's unix socket has no port", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("unix:///run/syncthing.sock", "/library/Sync")}, want: 0, ok: false},
 		{name: "Syncthing's config has never been written", app: "syncthing", want: 0, ok: false},
+		{name: "Netronome's [server] port", app: "netronome", files: map[string]string{"config.toml": "[database]\ntype = \"sqlite\"\n\n[server]\nhost = \"0.0.0.0\"\nport = 7575\n"}, want: 7575, ok: true},
+		{name: "Netronome's port from the environment wins over its file", app: "netronome", files: map[string]string{"config.toml": "[server]\nport = 7575\n"}, env: map[string]string{"NETRONOME__PORT": "7676"}, want: 7676, ok: true},
+		{name: "Netronome's agent port is not the server's", app: "netronome", files: map[string]string{"config.toml": "[agent]\nport = 8200\n"}, want: 0, ok: false},
+		{name: "Netronome's config has never been written", app: "netronome", want: 0, ok: false},
 		{name: "an app whose config has never been written", app: "sonarr", want: 0, ok: false},
 		{name: "an app with no port setting", app: "gluetun", want: 0, ok: false},
 	}
@@ -764,6 +768,71 @@ func TestDiscoverSyncthingHomeFromAnUnknownImagesEnvironment(t *testing.T) {
 		if r.From == "/home/syncthing" || r.From == "/home/syncthing/Sync" {
 			t.Errorf("a folder in a home that is not on this host became a rule: %#v", r)
 		}
+	}
+}
+
+// Netronome's image keeps its config under the volume its Dockerfile declares,
+// HOME and both XDG roots being /data (distrib/docker/Dockerfile:88-92 at
+// v0.17.0), so an unmodified compose source has it one level down.
+func TestDiscoverNetronomeUnderTheImagesDataRoot(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "netronome", image: "ghcr.io/autobrr/netronome:v0.17.0", port: 7575,
+		mounts: []mount{{volume: "data", path: "/data", host: "/srv/apps/netronome"}},
+	})
+	f.file(t, "/srv/apps/netronome/.config/netronome/config.toml", `check_for_updates = true
+
+[database]
+type = "sqlite"
+path = "netronome.db"
+
+[server]
+host = "0.0.0.0"
+port = 7575
+`)
+	f.bytes(t, "/srv/apps/netronome/.config/netronome/netronome.db", nil)
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["netronome"]
+	if !ok {
+		t.Fatalf("the source's Netronome is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/netronome/.config/netronome" {
+		t.Errorf("config = %q, want the app's directory under the image's /data", app.Config)
+	}
+	if !reflect.DeepEqual(app.Ports, []int{7575}) {
+		t.Errorf("ports = %v, want the port from config.toml", app.Ports)
+	}
+	// The volume is the app's own root, not a library: a rule for /data would
+	// map a path Netronome never stored, and the database's own directory is the
+	// config.
+	want := plan.PathRule{From: "/data/.config/netronome", To: "/config"}
+	if !reflect.DeepEqual(app.Paths, []plan.PathRule{want}) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
+	}
+	roundTrip(t, p)
+}
+
+// The chart's own mount is where a source that ran box had it.
+func TestDiscoverNetronomeAtTheChartsConfigPath(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "netronome", image: "ghcr.io/autobrr/netronome:v0.17.0", port: 7575,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/netronome"}},
+	})
+	f.file(t, "/srv/apps/netronome/config.toml", "[server]\nport = 7575\n")
+	f.bytes(t, "/srv/apps/netronome/netronome.db", nil)
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["netronome"]
+	if !ok {
+		t.Fatalf("the source's Netronome is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/netronome" {
+		t.Errorf("config = %q, want the mounted directory", app.Config)
+	}
+	if want := []plan.PathRule{{From: "/config", To: "/config"}}; !reflect.DeepEqual(app.Paths, want) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
 	}
 }
 
