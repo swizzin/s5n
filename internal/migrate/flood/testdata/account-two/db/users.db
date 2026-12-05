@@ -1,0 +1,4 @@
+{"username":"person","password":"$argon2id$v=19$m=512,t=256,p=1$I+tmYF0ZPbG1LUOonZpzdA$BJrMQw2aeKN/7VVBVYOJXu/5mPwWfbgPR7kL5vGr078","client":{"client":"qBittorrent","type":"web","version":1,"url":"http://127.0.0.1:18080","username":"admin","password":"fixture-password"},"level":10,"timestamp":1796488658,"_id":"qwH6s7BUFEcPswiB"}
+{"$$indexCreated":{"fieldName":"username","unique":true,"sparse":false}}
+{"$$indexCreated":{"fieldName":"username","unique":true}}
+{"username":"other","password":"$argon2id$v=19$m=512,t=256,p=1$JjMRH4G1hB1HuDGkDJ2YFw$NuR6qJ+Xw9B/INwLY5/LWiJikqbJXIvutZLREiuBr1g","client":{"client":"Transmission","type":"rpc","version":1,"url":"http://127.0.0.1:9091","username":"admin","password":"fixture-password"},"level":5,"timestamp":1796488765,"_id":"N8zGYFAgaqxlW2B4"}
