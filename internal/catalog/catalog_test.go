@@ -337,6 +337,33 @@ func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 	}
 }
 
+// trustsLoginHeader are the apps whose chart signs a person in by the Remote-User header
+// the box's login forwards. Envoy writes that header over a client's only when the login
+// answers for the request, so such an app must never be exempt from the login: on a path
+// the login lets through, a client's own Remote-User would reach the app unchanged.
+var trustsLoginHeader = []string{"calibre-web"}
+
+func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	self := "," + strings.Join(cat.SelfAuthenticating(), ",") + ","
+	for _, name := range trustsLoginHeader {
+		app, ok := cat.App(name)
+		if !ok {
+			t.Fatalf("the chart's catalog has no %s", name)
+		}
+		if app.Login != LoginPortal {
+			t.Errorf("apps.%s login = %q: it trusts Remote-User, so it must stay behind the portal", name, app.Login)
+		}
+		if strings.Contains(self, ","+name+",") {
+			t.Errorf("%s is self-authenticating, so the login would exempt it: %v", name, cat.SelfAuthenticating())
+		}
+	}
+}
+
 // Every refusal names the entry that is wrong: a manifest is untrusted input to a
 // root process, and "the catalog is broken" would leave the contributor guessing.
 func TestHostileManifestIsNamed(t *testing.T) {
