@@ -3,8 +3,9 @@
 # chart. Asserts pods Ready, routes Accepted, every app answering through the Gateway's
 # LoadBalancer address (and Plex refusing an unauthenticated library call there), the
 # peers NodePort accepting a TCP connect, the hardlink invariant on /data, a filesystem
-# mounted under /data after the pods started reaching them, and the wiring Job twice:
-# the first run connects everything, the second changes nothing.
+# mounted under /data after the pods started reaching them, Jackett's Torznab feed
+# answering an Arr in the release with its key, and the wiring Job twice: the first run
+# connects everything, the second changes nothing.
 # Usage: hack/e2e-kind.sh [--keep]
 #
 # It takes one of the machine-wide slots hack/e2e-box.sh's scenarios take, for its
@@ -204,7 +205,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -671,6 +672,11 @@ apps:
   # Its page keeps the prefix and the route sets X-Script-Name for it; the init step
   # seeds the library and hands it APP_LOGIN as the account the login's header names.
   calibre-web:
+    enabled: true
+  # A second indexer tool: its page under /jackett, at its own base path, with the
+  # empty dashboard password the chart writes, and its Torznab feed answering an Arr
+  # in the release with the key it minted.
+  jackett:
     enabled: true
   # The music server: its page under /navidrome, and the proxies whose Remote-User
   # header it believes (box writes this from the cluster's pod network).
@@ -1743,6 +1749,54 @@ PY
       fi ;;
   esac
 done
+
+# ---- Jackett: no password of its own, and a Torznab feed an Arr can read ----------
+# The dashboard's own gate signs a person in when the AdminPassword it reads is empty
+# (SecurityService.CheckAuthorised at v0.25.97), which is what the chart writes. The
+# redirects below are the app's own cookie check; a password form would end the chain
+# somewhere else.
+jar="$WORK/jackett-cookies"
+landed=$(gw_get -s -L -c "$jar" -b "$jar" -o "$WORK/jackett-dashboard.html" \
+  -w '%{http_code} %{url_effective}' "https://${DOMAIN}/jackett/UI/Dashboard" || true)
+code=${landed%% *}; url=${landed##* }
+echo "GET /jackett/UI/Dashboard via gateway with no password -> ${code} ${url}"
+[ "$code" = 200 ] || { echo "Jackett's dashboard answered ${code}, so it is asking for a password the chart left empty"; fail=1; }
+[ "$url" = "https://${DOMAIN}/jackett/UI/Dashboard" ] ||
+  { echo "the dashboard ended at ${url}, not under /jackett: its base path did not reach it"; fail=1; }
+grep -qi '<!doctype html' "$WORK/jackett-dashboard.html" ||
+  { echo "the dashboard answered ${code} without an HTML document"; fail=1; }
+
+# Its settings file is the config claim's, one level down the /config mount, and it
+# holds what the chart sealed: the port, the base path, no dashboard password, the
+# listen bind every interface. Nothing of it is on the data claim.
+jackett_config=$($K -n "$NS" exec jackett-0 -- jq -r '[.Port, .BasePathOverride, (.AdminPassword // ""), .AllowExternal, .UpdateDisabled] | @tsv' /config/Jackett/ServerConfig.json || true)
+read -r jackett_port jackett_base jackett_password jackett_external jackett_updates <<<"$jackett_config"
+echo "  ServerConfig.json: port=${jackett_port} base=${jackett_base} password='${jackett_password}' external=${jackett_external} updatesDisabled=${jackett_updates}"
+[ "$jackett_port" = 9117 ] && [ "$jackett_base" = /jackett ] ||
+  { echo "Jackett did not keep the port and base path the init container wrote"; fail=1; }
+[ -z "$jackett_password" ] ||
+  { echo "Jackett's settings file holds a dashboard password: its page would ask for one behind the edge's"; fail=1; }
+[ "$jackett_external" = true ] && [ "$jackett_updates" = true ] ||
+  { echo "Jackett is not on every interface, or checks for updates the image cannot take"; fail=1; }
+if $K -n "$NS" exec jackett-0 -- test -e /data/Jackett; then
+  echo "Jackett wrote its state on the data claim"; fail=1
+fi
+
+# A Torznab feed is read from inside the release, never through the Gateway: the URL
+# carries the app's own key, which is the credential, and the callee's ingress admits
+# the Arrs. The key is read from the file the app minted it in.
+jackett_key=$($K -n "$NS" exec jackett-0 -- jq -r .APIKey /config/Jackett/ServerConfig.json || true)
+[ -n "$jackett_key" ] && [ "$jackett_key" != null ] ||
+  { echo "Jackett's settings file holds no API key"; fail=1; }
+torznab="http://jackett:9117/jackett/api/v2.0/indexers/all/results/torznab/api"
+code=$($K -n "$NS" exec prowlarr-0 -- curl -s -o /dev/null -w '%{http_code}' \
+  --max-time 10 "${torznab}?apikey=${jackett_key}&t=caps" || true)
+echo "prowlarr -> ${torznab}?t=caps -> ${code}"
+[ "$code" = 200 ] || { echo "the Torznab caps endpoint refused an Arr with Jackett's own key: ${code}"; fail=1; }
+code=$($K -n "$NS" exec prowlarr-0 -- curl -s -o /dev/null -w '%{http_code}' \
+  --max-time 10 "${torznab}?t=caps" || true)
+echo "prowlarr -> the same feed with no key -> ${code}"
+[ "$code" = 401 ] || { echo "the Torznab feed answered ${code} without a key: the key is not the credential"; fail=1; }
 
 # Syncthing's GUI is served at the box's root once the route strips /syncthing, and the
 # bundle writes every asset and API URL relative to the page it was served: at
