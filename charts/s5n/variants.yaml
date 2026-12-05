@@ -149,6 +149,17 @@ jellyfin:
     tag: "12.4"
     digest: sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
 
+emby:
+  default:
+    # The index digest for 4.10.3.0 (amd64 sha256:4b5a55570129..., arm64
+    # sha256:8e5b3a020e0f...). Its Dockerfile ends USER nobody:nogroup with no supervisor
+    # (apps/emby/Dockerfile:40 at 7af34cc1), and its entrypoint execs EmbyServer with
+    # -programdata /config (apps/emby/entrypoint.sh:19), so the chart's runAsUser is the one
+    # that runs it and everything it writes is under /config.
+    repository: ghcr.io/home-operations/emby
+    tag: "4.10.3.0"
+    digest: sha256:495b218cd125a5503af8754069b55d56df6474ba7749dc5980f2beeb512ffde5
+
 tautulli:
   default:
     repository: ghcr.io/home-operations/tautulli
