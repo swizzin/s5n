@@ -596,6 +596,12 @@ func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.
 		Probe:   func() (platform.GatewayProbe, error) { return platform.NewGatewayProbe(kubeconfig) },
 		Confirm: confirm,
 		Say:     out,
+		// The root's Secret is read on every run; its key is replaced when it is not
+		// the P-384 one a current box writes.
+		Root: &platform.RootKey{
+			Open: func() (platform.RootKeyCluster, error) { return platform.NewCluster(kubeconfig) },
+			Say:  out,
+		},
 		// The packet filter is bootstrap's host finding, not a cluster object.
 		Firewall:       firewall,
 		HostFirewall:   bootstrap.Firewalld{},

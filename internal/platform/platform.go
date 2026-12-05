@@ -153,6 +153,8 @@ type Step struct {
 	// Unless makes the step conditional; MetalLB and its pool are skipped when the
 	// Gateway has an address without them.
 	Unless Condition
+	// Rekey says the issuer step replaces box's root first: its key is not P-384.
+	Rekey bool
 	// Mode is the ownership a questioning step acts under: external's address comes from
 	// elsewhere, auto's absence is box's to fix.
 	Mode bootstrap.PlatformMode
@@ -167,6 +169,10 @@ type Step struct {
 // Plan is what bootstrap will apply, in order.
 type Plan struct {
 	Steps []Step
+	// Notes are what the plan's component lines cannot say -- box's root is
+	// replaced, which outlives this run -- printed as one `·` row before the
+	// warnings.
+	Notes []string
 	// Warnings are what box saw and will not change, printed with the plan (a firewalld
 	// it does not own, with the commands that would open it).
 	Warnings []string
@@ -182,6 +188,9 @@ var (
 
 	// ErrCancelled says the operator answered no. Nothing was written.
 	ErrCancelled = errors.New("cancelled")
+	// ErrNoRootKey says the plan replaces box's root and this run has no client for
+	// the Secret: a Decision built without Root.
+	ErrNoRootKey = errors.New("box's root must be replaced, and this run has no way to read or delete its Secret")
 )
 
 // Reads is the read side of the cluster.
@@ -253,6 +262,9 @@ type Decision struct {
 	// ACMEServer points s5n-letsencrypt elsewhere; empty in every real run, it exists for
 	// the e2e's Pebble.
 	ACMEServer string
+	// Root is the root-key re-key, opened only when the plan reads the Secret; nil
+	// plans no re-key (a caller with no cluster of its own).
+	Root *RootKey
 	// CallerConfirms says the flow shows the plan and asks itself, as a migration's
 	// single confirm does.
 	CallerConfirms bool
@@ -312,8 +324,32 @@ func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.Component
 	if err := d.resolve(ctx, &plan); err != nil {
 		return plan, err
 	}
+	if err := d.planRootKey(ctx, &plan); err != nil {
+		return plan, err
+	}
 	d.detectGuard(ctx, &plan)
 	return plan, nil
+}
+
+// planRootKey marks the issuer step and adds the plan's note when this run would
+// replace the root's key: the confirm names the change before anything is written.
+func (d *Decision) planRootKey(ctx context.Context, plan *Plan) error {
+	if d.Root == nil {
+		return nil
+	}
+	replace, label, err := d.Root.Plan(ctx)
+	if err != nil || !replace {
+		return err
+	}
+	for i := range plan.Steps {
+		if plan.Steps[i].Kind != StepIssuers {
+			continue
+		}
+		plan.Steps[i].Rekey = true
+		plan.Notes = append(plan.Notes, fmt.Sprintf("box's root: P-%d, replacing its %s key", RootKeyBits, label))
+		return nil
+	}
+	return nil
 }
 
 // AskGuard settles the guard before a flow's own confirm, once: it asks the question
@@ -423,7 +459,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 			}
 			res.Installed = append(res.Installed, "MetalLB address pool")
 		case StepIssuers:
-			if err := d.applyIssuers(ctx, cl, s.Documents); err != nil {
+			if err := d.applyIssuers(ctx, cl, s); err != nil {
 				run.fail(err)
 				return res, err
 			}
@@ -882,14 +918,14 @@ func (d *Decision) applyPool(ctx context.Context, cl Cluster) error {
 	return nil
 }
 
-func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, docs []map[string]any) error {
+func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, s Step) error {
 	r := d.report()
 	step := r.Start(say.Op{Label: "applying the cert-manager ClusterIssuers and box's root"})
 	wait := d.WebhookTimeout
 	if wait <= 0 {
 		wait = 2 * time.Minute
 	}
-	waves, err := splitIssuers(docs)
+	waves, err := splitIssuers(s.Documents)
 	if err != nil {
 		step.Failed(err)
 		return err
@@ -900,6 +936,26 @@ func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, docs []map[stri
 			return ctx.Err()
 		}
 		return fmt.Errorf("cert-manager's webhook refused its ClusterIssuers for %s: %w (cert-manager is installed; fix the cause and run `box bootstrap` again)", wait, err)
+	}
+	// A root on another key is replaced now, after the Certificate's new size is
+	// applied: cert-manager generates the key from the spec it finds, so a delete
+	// before this apply would make a key on the old curve.
+	if s.Rekey {
+		if d.Root == nil {
+			step.Failed(ErrNoRootKey)
+			return ErrNoRootKey
+		}
+		replaced, err := d.Root.Replace(ctx)
+		if err != nil {
+			step.Failed(err)
+			return err
+		}
+		if replaced {
+			if err := d.Root.Await(ctx); err != nil {
+				step.Failed(err)
+				return err
+			}
+		}
 	}
 	// The root's Certificate is issued by the bootstrap issuer applied above, and the
 	// CA issuer below signs with its Secret: applied first, it would point at a Secret
@@ -1228,6 +1284,11 @@ func preflightAccess(plan Plan) []Access {
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "ipaddresspools", Namespace: MetalLBNamespace, What: "MetalLB address pools"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "l2advertisements", Namespace: MetalLBNamespace, What: "MetalLB L2 advertisements"},
 		{Verb: kube.VerbApply, Group: "cert-manager.io", Resource: "clusterissuers", What: "cert-manager ClusterIssuers"},
+	}
+	for _, s := range plan.Steps {
+		if s.Kind == StepIssuers && s.Rekey {
+			access = append(access, Access{Verb: kube.VerbDelete, Resource: "secrets", Namespace: CertManagerNamespace, What: "box's root Secret in " + CertManagerNamespace})
+		}
 	}
 	seen := map[string]bool{}
 	namespaces := []string{}

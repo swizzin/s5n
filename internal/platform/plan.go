@@ -129,7 +129,7 @@ func planItems(plan Plan) []say.Item {
 	for _, s := range plan.Steps {
 		b.add(s)
 	}
-	return b.items(plan.Warnings, plan.NotHandled)
+	return b.items(plan.Notes, plan.Warnings, plan.NotHandled)
 }
 
 // printPlan is the plan's own printer: one line for the installs, one per open
@@ -154,7 +154,7 @@ func PrintPlan(r say.Reporter, plan Plan) { printPlan(r, plan) }
 // summaryItems is the plan as the screen shows it: installs on one line, verifies on
 // another, each conditional install on its own (it is a question), then the warnings.
 func summaryItems(plan Plan) []say.Item {
-	var installs, changes, verifies, questions, warnings []string
+	var installs, changes, verifies, questions, notes, warnings []string
 	for _, it := range planItems(plan) {
 		switch it.Mark {
 		case say.Install:
@@ -165,6 +165,8 @@ func summaryItems(plan Plan) []say.Item {
 			verifies = append(verifies, it.Text)
 		case say.Question:
 			questions = append(questions, it.Text)
+		case say.MarkNote:
+			notes = append(notes, it.Text)
 		default:
 			warnings = append(warnings, it.Text)
 		}
@@ -181,6 +183,9 @@ func summaryItems(plan Plan) []say.Item {
 	}
 	for _, text := range questions {
 		items = append(items, say.Item{Mark: say.Question, Text: text})
+	}
+	for _, text := range notes {
+		items = append(items, say.Item{Mark: say.MarkNote, Text: text})
 	}
 	for _, text := range warnings {
 		items = append(items, say.Item{Mark: say.Warning, Text: text})
@@ -268,8 +273,8 @@ func conditionMark(s Step, g *planGroup) (say.Mark, string) {
 }
 
 // items finishes the plan: components in narrative order with their sub-steps, the
-// plan's own lines, the warnings, then what box will not handle.
-func (b *planBuilder) items(warnings, notHandled []string) []say.Item {
+// plan's own lines, the notes, the warnings, then what box will not handle.
+func (b *planBuilder) items(notes, warnings, notHandled []string) []say.Item {
 	var items []say.Item
 	for _, c := range planComponents {
 		g, ok := b.groups[c.key]
@@ -292,6 +297,9 @@ func (b *planBuilder) items(warnings, notHandled []string) []say.Item {
 		items = append(items, parent)
 	}
 	items = append(items, b.loose...)
+	for _, line := range notes {
+		items = append(items, say.Item{Mark: say.MarkNote, Text: line})
+	}
 	for _, line := range warnings {
 		items = append(items, say.Item{Mark: say.Warning, Text: line})
 	}
