@@ -981,7 +981,7 @@ spec:
                      disk for incomplete downloads) must reach the running app, not leave it writing
                      to the directory underneath. Only Bidirectional needs a privileged container. */}}
               mountPropagation: HostToContainer
-            {{- include "s5n.mountMounts" $root | nindent 12 }}
+            {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
             - name: config
               {{- if eq $inst.app "seerr" }}
               {{- /* Seerr keeps its database, settings and rotated logs in CONFIG_DIRECTORY, which its
@@ -1029,7 +1029,7 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "s5n.dataClaim" $root }}
-        {{- include "s5n.mountVolumes" $root | nindent 8 }}
+        {{- include "s5n.mountVolumes" $root | trim | nindent 8 }}
         - name: config
           persistentVolumeClaim:
             claimName: {{ include "s5n.configClaim" $root }}

@@ -278,7 +278,7 @@ spec:
               readOnly: true
             - name: data
               mountPath: /data
-            {{- include "s5n.mountMounts" . | nindent 12 }}
+            {{- include "s5n.mountMounts" . | trim | nindent 12 }}
       volumes:
         - name: wiring
           configMap:
@@ -292,5 +292,5 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "s5n.dataClaim" . }}
-        {{- include "s5n.mountVolumes" . | nindent 8 }}
+        {{- include "s5n.mountVolumes" . | trim | nindent 8 }}
 {{- end }}
