@@ -346,6 +346,26 @@ s5n
 {{- if $entry.oidc -}}true{{- end -}}
 {{- end -}}
 
+{{- /* s5n.clientPaths: the prefixes one app's phone or reader clients reach with their
+       own credential (catalog.yaml's `clientPaths`), as a JSON list. The route matches
+       each one and removes the login's forwarding headers there: on a bypassed path the
+       login adds none, so the removal takes only what a client sent. */}}
+{{- define "s5n.clientPaths" -}}
+{{- $catalog := .root.Files.Get "catalog.yaml" | fromYaml -}}
+{{- $entry := get $catalog.apps .app | default dict -}}
+{{- toJson ($entry.clientPaths | default list) -}}
+{{- end -}}
+
+{{- /* s5n.loginForwardedHeaders: every header the login's ext-auth sets from the person
+       it admitted (install/platform/authelia/manifests.yaml.tmpl, headersToBackend).
+       One list, so the route cannot strip less than the login can add. */}}
+{{- define "s5n.loginForwardedHeaders" -}}
+- remote-user
+- remote-groups
+- remote-email
+- remote-name
+{{- end -}}
+
 {{- /* s5n.appHost: the name one workload is served on when its app has a host of its own
        (`exposure: host`). The name is the instance's, not the app's, so a second Seerr is
        reachable under a name of its own; the first instance is named after the app, which is

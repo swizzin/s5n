@@ -92,6 +92,37 @@ fi
 rm -rf "$tmp"
 echo "== a chart version bump: every pod template is byte-identical, so no app restarts"
 
+# A client path is exempt from the login (catalog.yaml's clientPaths), so the route must
+# remove every header the login forwards on it: on a bypassed path the login adds none,
+# and without the removal a client's own Remote-User reaches an app that trusts it.
+all_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set gateway.host=box.example.com)
+client_rule() { # client_rule <app> <path>: one route rule, up to its backend
+  printf '%s\n' "$all_render" | awk -v app="$app" -v path="value: $2" '
+    /^---$/ { buf = ""; kind = ""; name = "" }
+    { buf = buf $0 "\n" }
+    /^kind: / { kind = $2 }
+    /^  name: / && kind == "HTTPRoute" { name = $2 }
+    !on && name == app && index($0, path) { on = 1; out = buf; next }
+    on { out = out $0 "\n"; if (/backendRefs:/) { print out; exit } }
+  '
+}
+for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds; do
+  app=${pair%%:*}
+  rule=$(client_rule "$app" "${pair#*:}")
+  case "$rule" in
+    *"value: ${pair#*:}"*) : ;;
+    *) echo "no HTTPRoute rule serves ${pair#*:}: a client app reaches the portal, not the app"; exit 1 ;;
+  esac
+  grep -q -- '- type: RequestHeaderModifier' <<<"$rule" ||
+    { echo "${pair#*:} has no RequestHeaderModifier: a client's Remote-User would reach the app"; exit 1; }
+  for header in remote-user remote-groups remote-email remote-name; do
+    grep -q -- "- ${header}" <<<"$rule" ||
+      { echo "${pair#*:} does not remove ${header}"; exit 1; }
+  done
+done
+echo "== client paths: the route removes every header the login forwards"
+
 # The default qBittorrent is the project's own build, and the image it named is still a
 # variant a box can choose by name: a box already running it keeps that builder, and the
 # admission policy admits both repositories (generated from variants.yaml).

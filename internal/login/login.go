@@ -160,6 +160,9 @@ type Options struct {
 	Hosted []string
 	// OwnLogin are the apps whose own sign-in bypasses the login.
 	OwnLogin []string
+	// ClientPaths are the apps' phone and reader paths: exactly these bypass the
+	// login, and the chart's route strips the login's headers on them.
+	ClientPaths map[string][]string
 	// Namespace is the seedbox's namespace: the per-app Secrets' home and half of
 	// every client id, so an empty one is a refusal.
 	Namespace string
@@ -354,7 +357,7 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 	// is not that decision -- a box whose last OIDC app was turned off keeps the
 	// signing material and has no provider.
 	clients := oidcClients(opts.Host, opts.Namespace, opts.Login, apps, sec.digests)
-	config, assets, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, clients)
+	config, assets, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, opts.ClientPaths, clients)
 	if err != nil {
 		return res, undo(err)
 	}
@@ -418,6 +421,9 @@ type RulesOptions struct {
 	Hosted []string
 	// OwnLogin is the whole list for the same reason.
 	OwnLogin []string
+	// ClientPaths are the apps' phone and reader paths, which the login exempts; the
+	// same whole list again, so a rewrite keeps every exemption.
+	ClientPaths map[string][]string
 	// Namespace and OIDC are the provider's half of the same configuration; a client
 	// left out would be one Authelia stopped answering for.
 	Namespace string
@@ -530,7 +536,7 @@ func (d *Decision) prepare(ctx context.Context, opts RulesOptions, ensure bool) 
 	// and the Deployment's mount come from.
 	clients := oidcClients(opts.Host, opts.Namespace, opts.Login, apps, sec.digests)
 	provider := providerEnabled(clients)
-	config, assets, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, clients)
+	config, assets, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, opts.ClientPaths, clients)
 	if err != nil {
 		return nil, none, false, err
 	}
@@ -865,7 +871,7 @@ func anyMap(in map[string]string) map[string]any {
 // renderLogin is the login's one rendering, from the inputs init and the per-host
 // step both hold: the same inputs must produce the same files, or the login has two
 // faces.
-func renderLogin(values map[string]any, host, name, key string, hosted, ownLogin []string, oidc *authelia.OIDC) ([]byte, authelia.Assets, error) {
+func renderLogin(values map[string]any, host, name, key string, hosted, ownLogin []string, clientPaths map[string][]string, oidc *authelia.OIDC) ([]byte, authelia.Assets, error) {
 	lt, err := authelia.ResolveTheme(themeName(values))
 	if err != nil {
 		return nil, authelia.Assets{}, err
@@ -876,7 +882,7 @@ func renderLogin(values map[string]any, host, name, key string, hosted, ownLogin
 		EncryptionKey: key,
 		Theme:         lt.Base,
 		AssetPath:     authelia.AssetPath,
-		Rules:         authelia.Rules(host, name, seedbox.Instances(values), hosted, ownLogin),
+		Rules:         authelia.Rules(host, name, seedbox.Instances(values), hosted, ownLogin, clientPaths),
 		OIDC:          oidc,
 	})
 	if err != nil {

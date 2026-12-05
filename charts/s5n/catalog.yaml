@@ -33,6 +33,11 @@
 # database a migration moves forward, the settings file a new version rewrites and the
 # SQLite companions; never a cache, a log or Plex's metadata bundles.
 #
+# `clientPaths` are the request prefixes a phone or reader app reaches with its own
+# credential, under the app's own prefix (`/rest`, `/opds`). The chart exempts exactly
+# these from the box's login and strips the login's forwarding headers on them: on a
+# bypassed path the login adds none, so removing them removes only what a client sent.
+#
 # `ports` is the node ports an app exposes: `block` is the values key under the app
 # holding `port`, `service.type` and `service.annotations`, and `row` is the label
 # `box configure` prints for the port it decides. A node port is shared with every
@@ -243,8 +248,11 @@ apps:
     # It calls nothing inside the release: its players are outside it, and it reads the
     # music tree without writing it. The box's login forwards Remote-User, so the person
     # the portal admits is the server's own administrator (the first account a header
-    # creates is an admin); a Subsonic client signs in with a password of its own.
+    # creates is an admin). A Subsonic client reaches /rest with its own password: the
+    # path is exempt from the login because such a client can send no session, and the
+    # route removes the forwarding headers there so a client cannot forge one.
     login: portal
+    clientPaths: [/rest]
     # The database and its SQLite companions under the data folder, and navidrome.toml
     # when one was written there (consts/consts.go:14 at v0.65.0:
     # navidrome.db?cache=shared&_journal_mode=WAL). The cache/ tree beside them is
@@ -455,7 +463,11 @@ apps:
     # The init step turns on its reverse-proxy header and names the one the login forwards
     # (cps/config_sql.py:156-161 and cps/reverse_proxy_auth.py:136-151 at 0.6.27). Its page
     # builds its URLs from X-Script-Name (cps/reverseproxy.py:68-77), which the route sets.
+    # OPDS is what an e-reader reads, and it authenticates with HTTP basic auth instead of
+    # the header (cps/opds.py:46 and cps/usermanagement.py:61 at 0.6.27), so /opds is
+    # exempt and the route strips the forwarding headers there.
     login: portal
+    clientPaths: [/opds]
     # app.db is its settings and users, and .key decrypts the settings stored encrypted
     # (cps/config_sql.py:583-604), so losing it orphans an SMTP or LDAP password. The cache and
     # the log are rebuilt, and the library is the data claim's own /data/media/books.

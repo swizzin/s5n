@@ -237,6 +237,9 @@ type Login struct {
 	// OwnLogin are the apps that sign users in themselves; their host or path bypasses
 	// the login.
 	OwnLogin []string
+	// ClientPaths are the apps' phone and reader paths, which bypass the login exactly
+	// and which the chart's route strips the login's headers on.
+	ClientPaths map[string][]string
 	// Values is the document the release will render: its instance list gives the
 	// access_control rules, so login and release cannot disagree about prefixes.
 	Values map[string]any
@@ -682,6 +685,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			Values:      values,
 			Hosted:      appHostNames(appHosts),
 			OwnLogin:    d.Catalog.SelfAuthenticating(),
+			ClientPaths: d.Catalog.ClientPaths(),
 			Namespace:   namespace,
 			OIDC:        d.Catalog.OIDCApps(apps),
 		}

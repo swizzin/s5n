@@ -1588,6 +1588,29 @@ spec:
               replaceFullPath: {{ printf "%s/" $urlBase }}
             statusCode: 301
     {{- end }}
+    {{- range $clientPath := include "s5n.clientPaths" (dict "root" $root "app" $inst.app) | fromJsonArray }}
+    {{- /* A phone or reader client sends its own credential and no portal session, so this
+           path bypasses the login (internal/authelia). On a bypassed path the login forwards
+           no header, so removing the login's headers here takes only a client's own copy:
+           without it, a client's Remote-User would reach an app that trusts it. Envoy
+           Gateway applies the removal to the upstream request (RequestHeadersToRemove,
+           internal/xds/translator/route.go:60 at v1.9.3). No request timeout: a stream or
+           a book download is not a 15-second request. */}}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ printf "%s%s" (ternary "" $urlBase (eq $exposure "host")) $clientPath }}
+      timeouts:
+        request: 0s
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              {{- include "s5n.loginForwardedHeaders" $root | nindent 14 }}
+      backendRefs:
+        - name: {{ $inst.name }}
+          port: {{ $cfg.port }}
+    {{- end }}
     {{- /* The live task stream is a Server-Sent Events connection that has to stay
            open, and Envoy's route timeout defaults to 15s: the UI's log and task views
            would go quiet with nothing in the logs. It asks for no request timeout

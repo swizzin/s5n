@@ -41,7 +41,10 @@ type Rule struct {
 // an app the chart serves at a name of its own -- because that name, not the app, is
 // what a second instance is reached at; a name with no rule falls into
 // default_policy deny. ownLogin names the apps that sign their users in themselves:
-// their whole host or path bypasses the login.
+// their whole host or path bypasses the login. clientPaths names, per app, the
+// prefixes a phone or reader client reaches with its own credential: exactly those
+// bypass the login, anchored under the instance's prefix, and the chart's route
+// removes the login's forwarding headers there so a client cannot forge one.
 //
 // The order is the design: Authelia takes the first matching rule, and a client
 // presenting a key must never be asked for a form.
@@ -49,7 +52,7 @@ type Rule struct {
 // There is deliberately no bypass for the ACME challenge: it arrives on the
 // host's port-80 listener, which carries no login, and Authelia refuses an http://
 // target before reading any rule ("has an insecure scheme 'http'", 4.39).
-func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string) []Rule {
+func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string, clientPaths map[string][]string) []Rule {
 	rules := []Rule{
 		// The portal itself. Without this the redirect to /auth/ would be
 		// redirected to /auth/, forever.
@@ -86,6 +89,16 @@ func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []
 			continue
 		}
 		prefix := regexpQuote("/" + inst.Name)
+		// A client path is exempt on its own, and nothing else under the app is:
+		// the tail matches the path, its children and its query, never a sibling
+		// that merely starts with the same letters.
+		if paths := clientPaths[inst.App]; len(paths) > 0 {
+			resources := make([]string, 0, len(paths))
+			for _, p := range paths {
+				resources = append(resources, "^"+prefix+regexpQuote(p)+`([/?].*)?$`)
+			}
+			rules = append(rules, Rule{Domain: host, Policy: PolicyBypass, Resources: resources})
+		}
 		switch {
 		case inst.Arr:
 			// The API key is the credential: the Arrs and Prowlarr answer /api and

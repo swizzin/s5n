@@ -136,6 +136,12 @@ type App struct {
 	// apps, at least one of which must be enabled. configure, apply and the chart
 	// all refuse a selection that leaves one unmet, so the rule is this file's.
 	Requires [][]string `yaml:"requires"`
+	// ClientPaths are the request prefixes a phone or reader app reaches with
+	// its own credential, under the app's own prefix: `/rest` for a Subsonic
+	// client, `/opds` for an e-reader. The chart exempts exactly these from the
+	// login and strips the login's forwarding headers on them, because such a
+	// client can send neither a portal session nor a trustworthy `Remote-User`.
+	ClientPaths []string `yaml:"clientPaths"`
 	// Snapshot lists the globs, relative to the app's config directory, whose
 	// files an image upgrade can rewrite beyond going back: a migrated database
 	// and its SQLite companions. box copies what they match before an update and
@@ -284,6 +290,7 @@ type manifestApp struct {
 	OIDC        bool       `yaml:"oidc"`
 	Calls       []string   `yaml:"calls"`
 	Requires    [][]string `yaml:"requires"`
+	ClientPaths []string   `yaml:"clientPaths"`
 	Snapshot    []string   `yaml:"snapshot"`
 	Ports       []Port     `yaml:"ports"`
 	Questions   []Question `yaml:"questions"`
@@ -432,6 +439,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			OIDC:        entry.OIDC,
 			Calls:       entry.Calls,
 			Requires:    entry.Requires,
+			ClientPaths: entry.ClientPaths,
 			Snapshot:    entry.Snapshot,
 			Ports:       entry.Ports,
 			Questions:   entry.Questions,
@@ -547,6 +555,7 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 	}
 	problems = append(problems, validateCalls(app, chartApps)...)
 	problems = append(problems, validateRequires(app, chartApps)...)
+	problems = append(problems, validateClientPaths(app)...)
 	problems = append(problems, validateSnapshot(app)...)
 	problems = append(problems, validatePorts(app, sch, portRows)...)
 	return append(problems, validateQuestions(app, sch)...)
@@ -668,6 +677,87 @@ func validateRequires(app *App, chartApps map[string]chartApp) []string {
 		}
 	}
 	return problems
+}
+
+// ClientPaths returns each app's client-API paths by app name, in manifest order:
+// the login bypasses exactly these, and no other app path.
+func (c *Catalog) ClientPaths() map[string][]string {
+	out := make(map[string][]string, len(c.apps))
+	for _, a := range c.apps {
+		if len(a.ClientPaths) > 0 {
+			out[a.Name] = append([]string(nil), a.ClientPaths...)
+		}
+	}
+	return out
+}
+
+// validateClientPaths checks the prefixes a phone or reader app reaches directly.
+// Each is one literal path under the app's prefix: the login's bypass is anchored
+// to it and the route strips the login's headers on it, so a wildcard, a query or a
+// trailing slash would exempt or strip something the contributor did not name. An
+// app with its own sign-in already bypasses everything, so a path there would be a
+// second, narrower statement of the same rule.
+func validateClientPaths(app *App) []string {
+	var problems []string
+	seen := map[string]int{}
+	for i, p := range app.ClientPaths {
+		where := fmt.Sprintf("apps.%s.clientPaths[%d]", app.Name, i)
+		p = strings.TrimSpace(p)
+		app.ClientPaths[i] = p
+		switch {
+		case p == "":
+			problems = append(problems, fmt.Sprintf("%s: is empty; name the path a client app reaches, or drop the entry", where))
+			continue
+		case !strings.HasPrefix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q does not start with /", where, p))
+			continue
+		case p == "/":
+			problems = append(problems, fmt.Sprintf("%s: / is the whole app; name the one path its clients use", where))
+			continue
+		case strings.HasSuffix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q ends with /; the route and the login match the path and everything under it", where, p))
+			continue
+		case strings.Contains(p, "//"):
+			problems = append(problems, fmt.Sprintf("%s: %q has an empty path segment", where, p))
+			continue
+		}
+		if app.Exposure == ExposureHost {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s is served at a host of its own, where this prefix is the host's whole path; drop the entry", where, app.Name))
+			continue
+		}
+		if !clientPath(p) {
+			problems = append(problems, fmt.Sprintf("%s: %q holds a character a path has no business having (letters, digits, . _ ~ - and / only)", where, p))
+			continue
+		}
+		if j, dup := seen[p]; dup {
+			problems = append(problems, fmt.Sprintf("%s: %s is listed twice (also clientPaths[%d])", where, p, j))
+			continue
+		}
+		seen[p] = i
+		if app.Login == LoginOwn {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s signs its users in itself, so its whole path already bypasses the login; drop the entry", where, app.Name))
+		}
+	}
+	return problems
+}
+
+// clientPath reports whether p is a literal URL path this manifest may exempt:
+// segments of unreserved characters, with no dot segment to walk out of the app.
+func clientPath(p string) bool {
+	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, r := range seg {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			case r == '.', r == '_', r == '~', r == '-':
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // validateSnapshot checks an entry's `snapshot` list: the globs that decide what

@@ -341,6 +341,10 @@ func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 // the box's login forwards. Envoy writes that header over a client's only when the login
 // answers for the request, so such an app must never be exempt from the login: on a path
 // the login lets through, a client's own Remote-User would reach the app unchanged.
+//
+// The one exemption it may have is a client path: a phone or reader client there carries
+// its own credential, and the chart removes every forwarding header on that route
+// (hack/validate-chart.sh asserts the render), so nothing a client sends is believed.
 var trustsLoginHeader = []string{"calibre-web", "navidrome"}
 
 func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
@@ -360,6 +364,92 @@ func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
 		}
 		if strings.Contains(self, ","+name+",") {
 			t.Errorf("%s is self-authenticating, so the login would exempt it: %v", name, cat.SelfAuthenticating())
+		}
+		// A client path is the only exemption left, and it is one the chart strips the
+		// login's headers on. Its validation is what keeps it from being wider.
+		for _, p := range app.ClientPaths {
+			if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "*?[]") {
+				t.Errorf("apps.%s clientPaths holds %q, which is not one literal path under the app", name, p)
+			}
+		}
+	}
+}
+
+// The chart's client-path route must remove every header the login forwards. It is a
+// template, so this reads the two files and pins the shared list rather than rendering:
+// hack/validate-chart.sh proves the rendered rule carries it.
+func TestTheRouteStripsEveryHeaderTheLoginForwards(t *testing.T) {
+	helpers, err := os.ReadFile(filepath.Join("..", "..", "charts", "s5n", "templates", "_helpers.tpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workloads, err := os.ReadFile(filepath.Join("..", "..", "charts", "s5n", "templates", "workloads.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, header := range []string{"remote-user", "remote-groups", "remote-email", "remote-name"} {
+		if !strings.Contains(string(helpers), "\n- "+header+"\n") {
+			t.Errorf("s5n.loginForwardedHeaders does not name %q", header)
+		}
+	}
+	block := clientPathBlock(t, string(workloads))
+	for _, want := range []string{"RequestHeaderModifier", "s5n.loginForwardedHeaders"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the client-path rule has no %s", want)
+		}
+	}
+}
+
+// clientPathBlock is the template's client-path rule: from the range over the catalog's
+// paths to its end, so a filter outside the rule cannot satisfy the test.
+func clientPathBlock(t *testing.T, template string) string {
+	t.Helper()
+	start := strings.Index(template, `include "s5n.clientPaths"`)
+	if start < 0 {
+		t.Fatal("workloads.yaml has no rule over catalog.yaml's clientPaths")
+	}
+	end := strings.Index(template[start:], "backendRefs:")
+	if end < 0 {
+		t.Fatal("the client-path rule has no backend")
+	}
+	return template[start : start+end]
+}
+
+// A client path is read from the manifest, so the login and the chart derive the same
+// exemption from one field.
+func TestClientPathsAreReadAndChecked(t *testing.T) {
+	manifest := strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alpha, _ := cat.App("alpha")
+	if strings.Join(alpha.ClientPaths, ",") != "/rest" {
+		t.Fatalf("apps.alpha clientPaths = %v, want [/rest]", alpha.ClientPaths)
+	}
+	if got := cat.ClientPaths()["alpha"]; len(got) != 1 || got[0] != "/rest" {
+		t.Fatalf("Catalog.ClientPaths() = %v", cat.ClientPaths())
+	}
+}
+
+// The chart's two clients, at their pinned versions: Navidrome's Subsonic API under
+// /rest and Calibre-Web's OPDS feed under /opds.
+func TestTheChartsClientAPIPaths(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	for app, want := range map[string]string{"navidrome": "/rest", "calibre-web": "/opds"} {
+		got, ok := cat.App(app)
+		if !ok {
+			t.Fatalf("the chart's catalog has no %s", app)
+		}
+		if len(got.ClientPaths) != 1 || got.ClientPaths[0] != want {
+			t.Errorf("apps.%s clientPaths = %v, want [%s]", app, got.ClientPaths, want)
+		}
+		if got.Login != LoginPortal {
+			t.Errorf("apps.%s login = %q, want the portal", app, got.Login)
 		}
 	}
 }
@@ -476,6 +566,41 @@ func TestHostileManifestIsNamed(t *testing.T) {
 			name:     "no apps key",
 			manifest: "apps: {}\n",
 			wants:    []string{"names no apps"},
+		},
+		{
+			name:     "client path without a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [rest]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "does not start with /"},
+		},
+		{
+			name:     "client path is the whole app",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "the whole app"},
+		},
+		{
+			name:     "client path trails a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest/]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "ends with /"},
+		},
+		{
+			name:     "client path holds a wildcard",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/re*st]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "no business having"},
+		},
+		{
+			name:     "client path walks up",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest/../api]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "no business having"},
+		},
+		{
+			name:     "client path twice",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest, /rest]", 1),
+			wants:    []string{"apps.alpha.clientPaths[1]", "listed twice"},
+		},
+		{
+			name:     "client path on an app with its own sign-in",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    login: own\n    clientPaths: [/rest]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "signs its users in itself"},
 		},
 	}
 	for _, tc := range cases {

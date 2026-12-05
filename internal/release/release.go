@@ -130,7 +130,10 @@ type HostRule struct {
 	// OwnLogin are apps that sign users in themselves and bypass the login; the
 	// whole list, so a rewrite never puts the login back in front of them.
 	OwnLogin []string
-	Values   map[string]any
+	// ClientPaths are the apps' phone and reader paths: exactly these bypass the
+	// login, and the chart's route removes the login's headers on them.
+	ClientPaths map[string][]string
+	Values      map[string]any
 	// Namespace is half of every OIDC client id; OIDC are the apps that sign in
 	// through the login. Both halves need init's inputs.
 	Namespace string
@@ -1174,13 +1177,14 @@ func loginRule(sb *seedbox.Seedbox, chart Chart, values map[string]any, hosts []
 		return HostRule{}, err
 	}
 	return HostRule{
-		Login:     login,
-		Hosted:    hosts,
-		OwnLogin:  cat.SelfAuthenticating(),
-		Values:    values,
-		Image:     chart.Pins.Authelia,
-		Namespace: namespace,
-		OIDC:      cat.OIDCApps(EnabledApps(values)),
+		Login:       login,
+		Hosted:      hosts,
+		OwnLogin:    cat.SelfAuthenticating(),
+		ClientPaths: cat.ClientPaths(),
+		Values:      values,
+		Image:       chart.Pins.Authelia,
+		Namespace:   namespace,
+		OIDC:        cat.OIDCApps(EnabledApps(values)),
 	}, nil
 }
 
