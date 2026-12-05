@@ -13454,9 +13454,13 @@ PY
     # and from this host.
     echo "  the source Transmission's view of /downloads:"
     $K -n "$MIGRATE_LEGACY_NS" exec deployment/transmission -- sh -c \
-      'id; ls -lan /downloads; wc -c /downloads/transmission.mkv' 2>&1 | sed 's/^/    /' || true
+      'id; ls -lan /downloads; wc -c /downloads/transmission.mkv; sha1sum /downloads/transmission.mkv' 2>&1 | sed 's/^/    /' || true
     echo "  this host's view:"
     ls -lan "$src/var/data/Downloads" 2>&1 | sed 's/^/    /' || true
+    sha1sum "$file" 2>&1 | sed 's/^/    /' || true
+    cat "$WORK/source/transmission-torrent.json" 2>&1 | sed 's/^/    torrent: /' || true
+    echo "  the source Transmission's log:"
+    $K -n "$MIGRATE_LEGACY_NS" logs deployment/transmission --tail=60 2>&1 | sed 's/^/    /' || true
     return "$rc"
   fi
   for i in $(seq 1 60); do
