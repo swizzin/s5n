@@ -23,6 +23,10 @@ box names the directory in the plan, makes it after you answer yes, and does it 
 anything in the cluster changes. A directory from an older install that the box's ids do
 not own is named in the plan too, and handed back to them the same way.
 
+`box configure` also reads whether the host enforces AppArmor: where it does, every pod is
+confined by the runtime's default profile, and where it does not, no profile is named,
+because a kubelet on such a host refuses a pod that names one.
+
 The two paths themselves are settled once, at install: each one backs a volume that box
 does not change in place. A re-run shows them without asking, and a different `--data-path`
 or `--config-path` is refused. Moving one is manual: stop the apps, move the files, edit the
