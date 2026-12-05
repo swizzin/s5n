@@ -11235,16 +11235,17 @@ PY
 
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr and Syncthing. The source install
-# and the flow are `migrate`'s (docs/box.md "migrate"); what this adds is a seed
-# through each app's own API and a read-back through it, because a rewriter that does
-# not do what it promises is what the scenario exists to catch.
+# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Syncthing and Netronome. The
+# source install and the flow are `migrate`'s (docs/box.md "migrate"); what this adds
+# is a seed through each app's own API and a read-back through it, because a rewriter
+# that does not do what it promises is what the scenario exists to catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
-# Lidarr, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr and Syncthing,
-# and the Sonarr and Radarr the `migrate` scenario pins, which Bazarr and Prowlarr
-# read. Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names -- so the
-# chart's 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
+# Lidarr, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr, Syncthing and
+# Netronome, and the Sonarr and Radarr the `migrate` scenario pins, which Bazarr and
+# Prowlarr read. Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names --
+# so the chart's 3.1.0.5799 runs the app's own database upgrade on a database a 2.7
+# wrote.
 
 # The source Prowlarr: the release the rewriter's schema is taken from, older than
 # the chart's. Digest-pinned with no renovate comment: a bump would stop exercising
