@@ -205,7 +205,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,jackett,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -652,6 +652,12 @@ apps:
     enabled: true
   sabnzbd:
     enabled: true
+  # The second usenet client: the addresses box writes are the cluster's own pod
+  # network, as for the apps that believe a forwarded address.
+  nzbget:
+    enabled: true
+    authorizedIP:
+      - 10.244.0.0/16
   filebrowser:
     enabled: true
   # The third media server: its own host name and accounts, and the first-run wizard its
@@ -2434,6 +2440,8 @@ for expected in \
   sabnzbd/ready sabnzbd/data-contract \
   sabnzbd/category/tv sabnzbd/category/movies sabnzbd/category/4K/Movies sabnzbd/category/music \
   sonarr/sabnzbd radarr/sabnzbd radarr-4k/sabnzbd lidarr/sabnzbd \
+  nzbget/ready \
+  sonarr/nzbget radarr/nzbget radarr-4k/nzbget lidarr/nzbget \
   qbittorrent/data-contract qbittorrent/category/tv qbittorrent/category/movies \
   qbittorrent/category/4K/Movies qbittorrent/category/music \
   data/hardlink/tv data/hardlink/movies data/hardlink/4K/Movies data/hardlink/music \
@@ -2567,6 +2575,93 @@ if problems:
     print(f"{app}: " + "; ".join(problems))
     sys.exit(1)
 print(f"{app}: SABnzbd client, category {category}")
+PY
+done
+
+# NZBGet's page and JSON-RPC through the Gateway. The route strips /nzbget, which the
+# app's relative assets and calls need; the UI answers with no login, and a GET to
+# /jsonrpc/version is the app's own version command.
+: >"$WORK/nzbget-headers"
+nzb_code=$(gw_get -s -L -D "$WORK/nzbget-headers" -o "$WORK/nzbget.html" -w '%{http_code}' \
+  "https://${DOMAIN}/nzbget/" || true)
+nzb_loc=$(grep -i '^location:' "$WORK/nzbget-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /nzbget/ via gateway -> ${nzb_code} ${nzb_loc}"
+[ "$nzb_code" = 200 ] || { echo "NZBGet's UI did not serve through the Gateway (${nzb_code})"; fail=1; }
+case "$nzb_loc" in
+  "" | /nzbget/* | "https://${DOMAIN}/nzbget/"*) ;;
+  *) echo "/nzbget/ redirected to ${nzb_loc}, which is outside the prefix: the app is asking for a login of its own"; fail=1 ;;
+esac
+grep -qi '<html' "$WORK/nzbget.html" || { echo "/nzbget/ answered without an HTML document"; fail=1; }
+nzb_version=$(gw_get -s "https://${DOMAIN}/nzbget/jsonrpc/version" || true)
+nzb_config=$($K -n "$NS" exec nzbget-0 -- curl -s -X POST -H 'Content-Type: application/json' \
+  --data '{"method":"config","params":[],"id":1}' http://localhost:6789/jsonrpc || true)
+printf '%s' "$nzb_version" >"$WORK/nzbget-version.json"
+printf '%s' "$nzb_config" >"$WORK/nzbget-config.json"
+python3 - "$WORK/nzbget-version.json" "$WORK/nzbget-config.json" <<'PY' || fail=1
+import json, sys
+version = json.load(open(sys.argv[1], encoding="utf-8"))
+if not version.get("result"):
+    print(f"jsonrpc version answered {version!r}")
+    sys.exit(1)
+options = {o["Name"]: o["Value"] for o in json.load(open(sys.argv[2], encoding="utf-8"))["result"]}
+want = {"MainDir": "/data/downloads", "DestDir": "/data/downloads",
+        "InterDir": "/data/downloads/incomplete", "ControlUsername": "", "ControlPassword": ""}
+problems = [f"{k} = {options.get(k)!r}, want {v!r}" for k, v in want.items() if options.get(k) != v]
+cats = {}
+for n in range(1, 100):
+    name = options.get(f"Category{n}.Name")
+    if name is None:
+        break
+    cats[name.lower()] = options.get(f"Category{n}.DestDir")
+for name, directory in {"tv": "tv", "movies": "movies", "4k/movies": "4K/Movies", "music": "music"}.items():
+    if cats.get(name) != directory:
+        problems.append(f"category {name}: destdir {cats.get(name)!r}, want {directory!r}")
+if problems:
+    print("; ".join(problems))
+    sys.exit(1)
+print(f"NZBGet {version['result']}: downloads under {options['DestDir']}, categories {sorted(cats)}")
+PY
+
+# Each Arr holds the release's NZBGet too, with that instance's category and no
+# credential or URL base: the app matches a category without case, so the 4K Radarr's
+# client carries 4K/Movies, the directory's own spelling.
+for app in sonarr radarr radarr-4k lidarr; do
+  case "$app" in
+    sonarr) category=tv ;;
+    radarr) category=movies ;;
+    radarr-4k) category=4K/Movies ;;
+    lidarr) category=music ;;
+  esac
+  key=$(arr_key "$app"); port=$(arr_port "$app"); api=api/v3
+  [ "$app" = lidarr ] && api=api/v1
+  $K -n "$NS" exec "${app}-0" -- curl -s -H "X-Api-Key: $key" \
+    "http://localhost:${port}/${app}/${api}/downloadclient" >"$WORK/${app}-clients-nzb.json"
+  python3 - "$WORK/${app}-clients-nzb.json" "$app" "$category" <<'PY' || fail=1
+import json, sys
+clients = json.load(open(sys.argv[1], encoding="utf-8"))
+app, category = sys.argv[2], sys.argv[3]
+found = [c for c in clients if c.get("implementation") == "Nzbget"]
+if len(found) != 1:
+    print(f"{app}: {len(found)} NZBGet clients, want exactly one")
+    sys.exit(1)
+c = found[0]
+fields = {f["name"]: f.get("value") for f in c.get("fields", [])}
+field = "movieCategory" if app.startswith("radarr") else {"sonarr": "tvCategory", "lidarr": "musicCategory"}[app]
+problems = []
+if fields.get("host") != "nzbget":
+    problems.append(f"host = {fields.get('host')!r}, want nzbget")
+if fields.get("port") != 6789:
+    problems.append(f"port = {fields.get('port')!r}, want 6789")
+if (fields.get("urlBase") or "") != "":
+    problems.append(f"urlBase = {fields.get('urlBase')!r}, want none")
+if fields.get("username") or fields.get("password"):
+    problems.append("a credential is stored where the app has no login")
+if fields.get(field) != category:
+    problems.append(f"{field} = {fields.get(field)!r}, want {category!r}")
+if problems:
+    print(f"{app}: " + "; ".join(problems))
+    sys.exit(1)
+print(f"{app}: NZBGet client, category {category}")
 PY
 done
 

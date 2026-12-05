@@ -11546,7 +11546,7 @@ EOF
   transmission_image=$(chart_image transmission) ||
     { echo "could not read the chart's transmission pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" transmission "$transmission_image" 9091 /config downloads no
-  for app in lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
+  for app in lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
       prowlarr) port=9696; trees=none; cache=no; env=() ;;
@@ -11569,6 +11569,9 @@ EOF
       # The chart's own shape: app.db on the config mount and the library on the data
       # mount, which the plan renames from library to media.
       calibre-web) port=8083; trees=library; cache=no; env=() ;;
+      # The other usenet client: its config is /config and its downloads are the same
+      # host tree, which the plan renames onto /data/downloads.
+      nzbget) port=6789; trees=downloads; cache=no; env=() ;;
       # A Flood with its own login off, as the chart runs it, over the source's
       # downloads: the seed below writes one RSS rule into the account it reads.
       flood) port=3000; trees=downloads; cache=no; env=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_RUNDIR=/config FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}" FLOOD_OPTION_QBUSER=admin FLOOD_OPTION_QBPASS="${MIGRATE_QBIT_PASSWORD}") ;;
@@ -13474,6 +13477,54 @@ PY
   echo "  transmission: one torrent, its resume saved under the source's config"
 }
 
+# migrate_apps_source_nzbget <src>: the source's roots on its data mount, a category
+# with a directory of its own, and its own control login, all through the app's
+# JSON-RPC saveconfig (daemon/remote/XmlRpc.cpp:3227-3247 at v26.3). The category is
+# one no Arr carries, so the chart's own categories cannot be what the read-back sees.
+migrate_apps_source_nzbget() { # migrate_apps_source_nzbget <src>
+  local src=$1 i code base
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/nzbget 6789 || return 1
+  base="http://127.0.0.1:${MIGRATE_PF_PORT}/jsonrpc"
+  nzb_rpc() { # nzb_rpc <json>
+    curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST \
+      -H 'Content-Type: application/json' --data-raw "$1" "$base" || true
+  }
+  for i in $(seq 1 180); do
+    code=$(nzb_rpc '{"method":"version","params":[],"id":1}')
+    [ "$code" = 200 ] && break
+    sleep 1
+  done
+  if [ "${code:-}" != 200 ]; then
+    echo "the source nzbget never answered its JSON-RPC API"
+    migrate_forward_stop
+    return 1
+  fi
+  code=$(nzb_rpc '{"method":"saveconfig","params":["","MainDir","","/downloads","","DestDir","","/downloads/complete","","InterDir","","/downloads/incomplete","","Category5.Name","","Manual","","Category5.DestDir","","/downloads/complete/Manual","","ControlUsername","","source","","ControlPassword","","source-password"],"id":2}')
+  if [ "$code" != 200 ]; then
+    echo "the source nzbget refused the settings (${code:-nothing})"
+    migrate_forward_stop
+    return 1
+  fi
+  # Reload applies them to the running app; the file is already written.
+  nzb_rpc '{"method":"reload","params":[],"id":3}' >/dev/null
+  migrate_forward_stop
+  if ! python3 - "$src/var/data/nzbget/nzbget.conf" <<'PY'
+import sys
+raw = open(sys.argv[1]).read()
+want = ["MainDir=/downloads", "DestDir=/downloads/complete", "InterDir=/downloads/incomplete",
+        "Category5.Name=Manual", "Category5.DestDir=/downloads/complete/Manual",
+        "ControlUsername=source"]
+missing = [line for line in want if line not in raw]
+if missing:
+    sys.exit("nzbget.conf is missing %r" % missing)
+PY
+  then
+    echo "the source nzbget never wrote its roots and category into nzbget.conf"
+    return 1
+  fi
+  echo "  nzbget: MainDir /downloads, category Manual on its own directory, its own control login on"
+}
+
 # migrate_apps_source_calibreweb <uuid out>: the source's library and its one
 # account, written after the app made its own app.db. The library is under the
 # source's mount at /library, which the plan renames onto /data/media; the account
@@ -13645,6 +13696,45 @@ PY
   return "$rc"
 }
 
+# migrate_apps_check_nzbget: the roots the chart seals on every start, the source's
+# category with the directory the plan mapped, and the login off.
+migrate_apps_check_nzbget() {
+  local rc
+  migrate_forward "$NS" svc/nzbget 6789 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/jsonrpc" <<'PY'
+import json, sys, urllib.request
+
+url = sys.argv[1]
+
+def rpc(method):
+    body = json.dumps({"method": method, "params": [], "id": 1}).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+options = {o["Name"]: o["Value"] for o in rpc("config")["result"]}
+problems = []
+for key, want in (("MainDir", "/data/downloads"), ("DestDir", "/data/downloads"),
+                  ("InterDir", "/data/downloads/incomplete"),
+                  ("ControlUsername", ""), ("ControlPassword", "")):
+    if options.get(key) != want:
+        problems.append(f"{key} is {options.get(key)!r}, want {want!r}")
+categories = {}
+n = 1
+while f"Category{n}.Name" in options:
+    categories[options[f"Category{n}.Name"]] = options.get(f"Category{n}.DestDir")
+    n += 1
+if categories.get("Manual") != "/data/downloads/complete/Manual":
+    problems.append(f"category Manual is {categories.get('Manual')!r}, want /data/downloads/complete/Manual")
+print(f"  nzbget: MainDir {options.get('MainDir')}, category Manual {categories.get('Manual')}, own login off")
+if problems:
+    sys.exit("\n  ".join(["nzbget:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
 # migrate_apps_check_calibreweb <uuid>: the library the plan placed is the one the
 # app now uses, the source's user is still there, and the box's login is an
 # administrator the chart's init made.
@@ -13774,7 +13864,7 @@ migrate_apps_box() {
     chown -R '${puid}:${pgid}' '$WORK/hostfs'"
   mkdir -p "$src/var/data/qbittorrent" "$src/var/data/Downloads" "$src/var/data/library" \
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
-    "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" "$src/var/data/emby" \
+    "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/nzbget" "$src/var/data/jellyfin" "$src/var/data/emby" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" "$src/var/data/flood" \
     "$src/var/data/jackett" \
     "$src/var/data/calibre-web" "$src/var/data/library/books" \
@@ -13795,7 +13885,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   # The source Transmission's session: its RPC reachable from this run and its own
@@ -13893,7 +13983,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -13968,6 +14058,9 @@ EOF
   if ! migrate_apps_source_transmission "$src"; then
     echo "could not seed the source transmission"; fail=1; return 0
   fi
+  if ! migrate_apps_source_nzbget "$src"; then
+    echo "could not seed the source nzbget"; fail=1; return 0
+  fi
   if ! migrate_apps_source_calibreweb "$WORK/source/calibre-web.uuid"; then
     echo "could not seed the source calibre-web"; fail=1; return 0
   fi
@@ -13981,7 +14074,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -14003,7 +14096,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -14104,7 +14197,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -14118,7 +14211,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -14166,6 +14259,7 @@ EOF
     "$src/var/data/syncthing/config/cert.pem" || fail=1
   migrate_apps_check_netronome "$WORK/source/netronome.json" || fail=1
   migrate_apps_check_calibreweb "$(cat "$WORK/source/calibre-web.uuid")" || fail=1
+  migrate_apps_check_nzbget || fail=1
   migrate_apps_check_transmission || fail=1
   migrate_apps_check_flood "$WORK/source/flood.destination" || fail=1
   migrate_apps_check_navidrome || fail=1
@@ -14212,7 +14306,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
