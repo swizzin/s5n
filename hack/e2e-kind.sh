@@ -1653,9 +1653,11 @@ for app in qui autobrr flood maintainerr lidarr bazarr filebrowser netronome; do
       python3 - "$WORK/${app}-torrents.json" <<'PY' || fail=1
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
-if not isinstance(d, list):
-    sys.exit(f"Flood's torrent list is not a list: {d!r}")
-print(f"  Flood lists {len(d)} torrent(s) from the box's qBittorrent")
+# A snapshot keyed by hash: {"id": <revision>, "torrents": {<hash>: {...}}}.
+torrents = d.get("torrents") if isinstance(d, dict) else None
+if not isinstance(torrents, dict):
+    sys.exit(f"Flood's torrent list has no torrents map: {d!r}")
+print(f"  Flood lists {len(torrents)} torrent(s) from the box's qBittorrent")
 PY
       ;;
     lidarr)
