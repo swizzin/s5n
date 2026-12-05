@@ -204,7 +204,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing,calibre-web,navidrome}
+           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -642,6 +642,8 @@ apps:
   qui:
     enabled: true
   autobrr:
+    enabled: true
+  flood:
     enabled: true
   maintainerr:
     enabled: true
@@ -1594,7 +1596,7 @@ echo "qBittorrent enable_multi_connections_from_same_ip = ${multi} (PBH turns it
 # no login here -- the edge is the login, as the Arrs run External -- while autobrr does,
 # because this install gives the release no provider. So the HTML must arrive without a
 # redirect, and the asset URLs it builds must resolve through the same prefix.
-for app in qui autobrr maintainerr lidarr bazarr filebrowser netronome; do
+for app in qui autobrr flood maintainerr lidarr bazarr filebrowser netronome; do
   : >"$WORK/${app}-headers"
   code=$(gw_get -s -D "$WORK/${app}-headers" -o "$WORK/${app}.html" -w '%{http_code}' \
     "https://${DOMAIN}/${app}/" || true)
@@ -1632,6 +1634,30 @@ for app in qui autobrr maintainerr lidarr bazarr filebrowser netronome; do
       # never ran configure has. Its base path covers every route.
       code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/healthz/readiness" || true)
       echo "GET /${app}/api/healthz/readiness via gateway -> ${code}"; [ "$code" = 200 ] || fail=1 ;;
+    flood)
+      # Its own login is off (FLOOD_OPTION_AUTH=none), so the edge is the only one; its
+      # API still wants the cookie its authenticate route hands out unconditionally.
+      # With the client connected, the torrent list is the box's qBittorrent's.
+      code=$(gw_get -s -c "$WORK/${app}-jar" -X POST -H 'content-type: application/json' -d '{}' \
+        -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/auth/authenticate" || true)
+      echo "POST /${app}/api/auth/authenticate via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+      connected=$(gw_get -s -b "$WORK/${app}-jar" "https://${DOMAIN}/${app}/api/client/connection-test" || true)
+      echo "  connection-test: ${connected}"
+      case "$connected" in
+        *'"isConnected":true'*) ;;
+        *) echo "Flood is not connected to the box's qBittorrent"; fail=1 ;;
+      esac
+      code=$(gw_get -s -b "$WORK/${app}-jar" -o "$WORK/${app}-torrents.json" -w '%{http_code}' \
+        "https://${DOMAIN}/${app}/api/torrents" || true)
+      echo "GET /${app}/api/torrents via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+      python3 - "$WORK/${app}-torrents.json" <<'PY' || fail=1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(d, list):
+    sys.exit(f"Flood's torrent list is not a list: {d!r}")
+print(f"  Flood lists {len(d)} torrent(s) from the box's qBittorrent")
+PY
+      ;;
     lidarr)
       # An Arr's health endpoint is /ping at its URL base, unauthenticated.
       code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/ping" || true)
