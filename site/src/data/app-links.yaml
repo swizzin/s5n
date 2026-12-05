@@ -84,6 +84,11 @@ sabnzbd:
   github: "https://github.com/sabnzbd/sabnzbd"
   docs: "https://sabnzbd.org/wiki/"
 
+calibre-web:
+  home: ""
+  github: "https://github.com/janeczku/calibre-web"
+  docs: "https://github.com/janeczku/calibre-web/wiki"
+
 filebrowser:
   home: "https://filebrowserquantum.com/en/"
   github: "https://github.com/gtsteffaniak/filebrowser"

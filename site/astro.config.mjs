@@ -44,6 +44,7 @@ export default defineConfig({
 						// By name, as the overview lists them.
 						'apps/autobrr',
 						'apps/bazarr',
+						'apps/calibre-web',
 						'apps/emby',
 						'apps/filebrowser',
 						'apps/jellyfin',

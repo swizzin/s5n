@@ -1,0 +1,35 @@
+---
+title: Calibre-Web
+description: Reads the ebooks the box keeps, in a browser.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="calibre-web" />
+
+Calibre-Web is a shelf for the ebooks on the box. box's login is what signs you in: the app
+takes the person the edge authenticated, so there is no second account to remember and none
+to share.
+
+## What box sets up
+
+- **`/data/media/books`,** a Calibre library. On its first start the box fills it from the
+  empty library the image ships, with a library id of this box's own; an existing
+  `metadata.db` is never touched, so a library you already have stays exactly as it is.
+- **Your account,** named after the box's login and an administrator. Other users you add in
+  the app are the app's own.
+- **The sign-in,** by the header the Gateway's login forwards. The app's own login form is
+  still there, but nothing reaches it through the Gateway: a request without the login's
+  header is signed out by the edge first.
+
+## What's yours
+
+- **Books.** Put them under `/data/media/books` in the app, or point the library at another
+  directory under `/data` in the app's settings.
+- **Users and shelves,** in the app's own settings.
+
+## E-readers
+
+OPDS, the catalogue e-readers use, is also behind the box's login, and an e-reader cannot
+follow the login page. Downloading a book from your phone's browser works; adding the box as
+an OPDS catalogue does not.

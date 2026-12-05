@@ -77,6 +77,7 @@ export const displayNames: Record<string, string> = {
 	autobrr: 'autobrr',
 	pbh: 'PeerBanHelper',
 	filebrowser: 'FileBrowser Quantum',
+	'calibre-web': 'Calibre-Web',
 	maintainerr: 'Maintainerr',
 	netronome: 'Netronome',
 	syncthing: 'Syncthing',
