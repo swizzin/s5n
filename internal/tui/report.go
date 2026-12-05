@@ -251,8 +251,8 @@ func (r *Reporter) List(title string, rows []string) {
 }
 
 // Plan is the list box prints before a confirm, marks coloured: + installs, ~
-// changes, ? depends on an answer, ! warns, = verifies, - removes. A component's
-// sub-steps are drawn under it with marks of their own.
+// changes, ? depends on an answer, ! warns, = verifies, - removes, · notes. A
+// component's sub-steps are drawn under it with marks of their own.
 func (r *Reporter) Plan(title string, items []say.Item) {
 	r.plan(title, items)
 }
@@ -587,6 +587,8 @@ func (r *Reporter) planStyle(m say.Mark) lipgloss.Style {
 	case say.Warning, say.Remove:
 		return badStyle
 	case say.Question:
+		return mutedStyle
+	case say.MarkNote:
 		return mutedStyle
 	}
 	return inkStyle
