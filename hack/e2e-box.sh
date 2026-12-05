@@ -1994,11 +1994,18 @@ fresh() {
   fi
   # The peer port, and the three places that must agree: grant, Service, app preference.
   assert_torrent_port "first install"
-  # The data path was empty before this run: the Job makes both trees before the Arr steps need them.
+  # The data path was empty before this run: the Job makes both trees before the Arr steps
+  # need them. The music folder is the one exception: Navidrome's pod has to be ready
+  # before the Job's hook runs, and it makes that folder itself before it scans, so the
+  # Job finds it there and says so.
   for d in downloads/tv media/tv downloads/movies media/movies downloads/music media/music; do
     got=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='data/dirs/$d'][0]" 2>/dev/null || echo missing)
     echo "  data/dirs/${d}: ${got}"
-    [ "$got" = created ] || { echo "the wiring Job did not create data/dirs/${d}"; fail=1; }
+    case "$d:$got" in
+      media/music:created|media/music:exists) ;;
+      *:created) ;;
+      *) echo "the wiring Job did not create data/dirs/${d}"; fail=1 ;;
+    esac
   done
   # Created by the Job, so owned by the release's uid:gid.
   for d in /srv/s5n/data/downloads/tv /srv/s5n/data/media/tv; do
@@ -13563,8 +13570,8 @@ EOF
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
   for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web navidrome; do
-    # One per app here, and an app's own name may hold a hyphen.
-    app=${instance%%-*}
+    # One instance per app here, and an app's own name may hold a hyphen.
+    app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
     wait_image_ready "${instance}-0" "$expected" ||
       { echo "${instance}-0 is not ready on the chart's ${expected} (it runs $(pod_image "${instance}-0" || true))"; fail=1; }

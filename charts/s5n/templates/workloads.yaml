@@ -746,10 +746,12 @@ spec:
             - name: tmp
               mountPath: /tmp
         {{- else if eq $inst.app "navidrome" }}
-        {{- /* Navidrome reads its music folder and never makes it; the wiring Job makes an
-               Arr's category directories, and a box with Navidrome alone has no Arr. The
-               app's own image makes it as puid, with the data claim writable here only:
-               the container that serves the Gateway mounts /data read-only. */}}
+        {{- /* Navidrome reads its music folder and never makes it, and it must be ready
+               before the wiring Job's hook runs (Helm runs a post-install hook only once
+               the release is ready), so the app's own pod makes the folder: waiting for
+               the Job would leave every pod unready and the hook never run. The data claim
+               is writable here only; the container that serves the Gateway mounts it
+               read-only. The Job's own row for it then reads exists. */}}
         - name: music-folder
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
