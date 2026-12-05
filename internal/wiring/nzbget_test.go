@@ -14,8 +14,8 @@ func TestWiringWiresNzbget(t *testing.T) {
 	h := newHarness(t)
 	srv := httptest.NewServer(h.stack.nzbgetHandler(false))
 	t.Cleanup(srv.Close)
-	// The 4K instance's category is the nested one: NZBGet matches a category
-	// without case, so the client carries the spelling the directory keeps.
+	// The 4K instance's category is the nested one: the Arr's own test compares the
+	// name exactly, so the client carries the spelling the chart's init creates.
 	h.config.Instances[1].DownloadCategory = "4K/Movies"
 	h.config.Nzbget = &NzbgetConfig{URL: srv.URL}
 	h.runner.Config = h.config
@@ -29,37 +29,8 @@ func TestWiringWiresNzbget(t *testing.T) {
 			t.Errorf("%s = %+v, want ok", name, step)
 		}
 	}
-	for instance, category := range map[string]string{"sonarr": "tv", "radarr": "4K/Movies"} {
-		var got apps.Item
-		for _, c := range h.stack.clients[instance] {
-			if c.Str("implementation") == "Nzbget" {
-				got = c
-			}
-		}
-		if got == nil {
-			t.Fatalf("%s has no NZBGet client: %v", instance, h.stack.clients[instance])
-		}
-		fields := map[string]any{}
-		for _, f := range got.Fields() {
-			fields[f.Str("name")] = f["value"]
-		}
-		if fields["host"] != "127.0.0.1" {
-			t.Errorf("%s: host = %v, want the app's address", instance, fields["host"])
-		}
-		if fields["urlBase"] != "" {
-			t.Errorf("%s: urlBase = %v, want none: the route strips the prefix", instance, fields["urlBase"])
-		}
-		if fields["username"] != "" || fields["password"] != "" {
-			t.Errorf("%s: username/password = %v/%v, want none", instance, fields["username"], fields["password"])
-		}
-		field := "tvCategory"
-		if instance == "radarr" {
-			field = "movieCategory"
-		}
-		if fields[field] != category {
-			t.Errorf("%s: %s = %v, want %q", instance, field, fields[field], category)
-		}
-	}
+	assertNzbgetClient(t, h.stack, "sonarr", "tv", "tvCategory")
+	assertNzbgetClient(t, h.stack, "radarr", "4K/Movies", "movieCategory")
 
 	// A second run adopts the recorded clients and writes nothing.
 	again, err := h.runner.Run(context.Background())
@@ -74,6 +45,37 @@ func TestWiringWiresNzbget(t *testing.T) {
 	}
 	if again.Writes.Created != 0 || again.Writes.Updated != 0 {
 		t.Errorf("second run wrote: %+v", again.Writes)
+	}
+}
+
+// assertNzbgetClient is the one client an Arr holds for the app: the release's
+// Service, no prefix, no credential, and the category field that Arr's kind spells.
+func assertNzbgetClient(t *testing.T, stack *fakeStack, instance, category, field string) {
+	t.Helper()
+	var found apps.Item
+	for _, c := range stack.clients[instance] {
+		if c.Str("implementation") == "Nzbget" {
+			found = c
+		}
+	}
+	if found == nil {
+		t.Fatalf("%s has no NZBGet client: %v", instance, stack.clients[instance])
+	}
+	fields := map[string]any{}
+	for _, f := range found.Fields() {
+		fields[f.Str("name")] = f["value"]
+	}
+	if fields["host"] != "127.0.0.1" {
+		t.Errorf("%s: host = %v, want the app's address", instance, fields["host"])
+	}
+	if fields["urlBase"] != "" {
+		t.Errorf("%s: urlBase = %v, want none: the route strips the prefix", instance, fields["urlBase"])
+	}
+	if fields["username"] != "" || fields["password"] != "" {
+		t.Errorf("%s: username/password = %v/%v, want none", instance, fields["username"], fields["password"])
+	}
+	if fields[field] != category {
+		t.Errorf("%s: %s = %v, want %q", instance, field, fields[field], category)
 	}
 }
 
