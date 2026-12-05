@@ -2,6 +2,8 @@ package release
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -171,6 +173,31 @@ func TestKubeStorageRefusesABoundClaim(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "someone-elses-pv") || !strings.Contains(err.Error(), "testbox-s5n-data") {
 		t.Fatalf("error does not name both volumes: %v", err)
+	}
+}
+
+// A granted mount that is a link points the kubelet somewhere root did not grant, so
+// apply refuses it; the two roots keep their own semantics.
+func TestCheckHostPathsRefusesALinkedMount(t *testing.T) {
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	vols := []seedbox.Volume{{Kind: "mount-real", Path: realDir, Claim: "testbox-s5n-mount-real", Mount: "real"}}
+	if err := checkHostPaths(vols); err != nil {
+		t.Fatalf("checkHostPaths on a real directory: %v", err)
+	}
+
+	vols = []seedbox.Volume{{Kind: "mount-link", Path: link, Claim: "testbox-s5n-mount-link", Mount: "link"}}
+	err := checkHostPaths(vols)
+	if err == nil || !strings.Contains(err.Error(), "is a symlink") || !strings.Contains(err.Error(), "storage.mounts.link.path") {
+		t.Fatalf("error = %v, want a refusal naming the grant's key", err)
 	}
 }
 

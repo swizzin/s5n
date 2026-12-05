@@ -383,9 +383,16 @@ func (s *KubeStorage) Backed(ctx context.Context, vols []seedbox.Volume) (bool, 
 
 // checkHostPaths refuses missing host directories: box does not create them
 // (`box configure` does), and an empty volume under a path meant to be filled is
-// worse. Skipped under --paths-in-node.
+// worse. A granted mount is refused when it is a link: the grant names the directory
+// itself, and the kubelet would follow a link to anywhere on the host. Skipped under
+// --paths-in-node.
 func checkHostPaths(vols []seedbox.Volume) error {
 	for _, v := range vols {
+		if v.Mount != "" {
+			if link, err := os.Lstat(v.Path); err == nil && link.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s %s is a symlink: a granted mount is the directory root named, never a link to another", v.Key(), v.Path)
+			}
+		}
 		info, err := os.Stat(v.Path)
 		if err != nil {
 			return fmt.Errorf("%s %s: %w; run `box configure` to create the host directories, then apply again", v.Key(), v.Path, err)
