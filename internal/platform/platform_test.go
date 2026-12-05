@@ -1293,7 +1293,7 @@ func TestEmbeddedIssuers(t *testing.T) {
 
 	// The root is a CA Certificate in cert-manager -- the namespace a
 	// ClusterIssuer's ca.secretName is read from -- with a long life and a
-	// year's renewal margin, ECDSA P-256, and no key anywhere in this file.
+	// year's renewal margin, ECDSA P-384, and no key anywhere in this file.
 	root := byName[RootCertificateName]
 	if root == nil {
 		t.Fatalf("no %s", RootCertificateName)
@@ -1312,8 +1312,8 @@ func TestEmbeddedIssuers(t *testing.T) {
 		t.Fatalf("the root lives %v and renews %v before expiry, want ten years and one", spec["duration"], spec["renewBefore"])
 	}
 	key, _ := spec["privateKey"].(map[string]any)
-	if key["algorithm"] != "ECDSA" || key["size"] != float64(256) {
-		t.Fatalf("the root's key = %v, want ECDSA P-256", spec["privateKey"])
+	if key["algorithm"] != "ECDSA" || key["size"] != float64(384) {
+		t.Fatalf("the root's key = %v, want ECDSA P-384", spec["privateKey"])
 	}
 	// A rotated root key would orphan every anchor copied into a seedbox
 	// namespace the moment the root renews.
