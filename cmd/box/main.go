@@ -922,8 +922,9 @@ type initFlags struct {
 	adopting bool
 	// switchesOn are the apps migrate turns on afterwards, by instance name.
 	switchesOn []string
-	// sourceTorrentPort is the port a migration read; zero means none.
-	sourceTorrentPort int
+	// sourcePorts are the peer ports a migration read, by values path; nil means
+	// none, and configure picks each.
+	sourcePorts map[string]int
 	// recordPath is bootstrap's record; init has no --record flag, so each
 	// caller sets it. Root's config sits beside it.
 	recordPath string
@@ -1137,7 +1138,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		Unattended:   unattended,
 		Adopting:     o.adopting,
 		SwitchesOn:   o.switchesOn,
-		SourcePorts:  sourcePorts(cat, o.sourceTorrentPort),
+		SourcePorts:  o.sourcePorts,
 		PathsInNode:  o.pathsInNode,
 		NoticePath:   hostconf.Path(o.recordPath),
 		BeforeWrite:  o.beforeWrite,
