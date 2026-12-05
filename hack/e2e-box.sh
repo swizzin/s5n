@@ -1826,11 +1826,13 @@ import json, re, sys
 
 page, login = sys.argv[1:3]
 html = open(page, encoding="utf-8", errors="replace").read()
-m = re.search(r"window\.__APP_CONFIG__ = (\{.*?\})\s*;?\s*</script>", html, re.S)
+# The page writes the config as a JS string literal holding JSON (html/template
+# escapes it), and the UI parses it: the check unpacks the same two layers.
+m = re.search(r'window\.__APP_CONFIG__ = ("(?:[^"\\]|\\.)*")', html, re.S)
 if not m:
     sys.exit("/navidrome/ carries no app config: the page is not the app's index")
 try:
-    config = json.loads(m.group(1))
+    config = json.loads(json.loads(m.group(1)))
 except ValueError as exc:
     sys.exit("/navidrome/'s app config is not JSON: %s" % exc)
 auth = config.get("auth") or {}
