@@ -2,6 +2,7 @@
     "alt-speed-down": 50,
     "alt-speed-enabled": false,
     "blocklist-enabled": false,
+    "blocklist-url": "http://www.example.com/blocklist",
     "download-dir": "/config/Downloads",
     "incomplete-dir": "/config/Incomplete",
     "incomplete-dir-enabled": false,

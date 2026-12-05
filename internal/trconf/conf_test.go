@@ -53,6 +53,17 @@ func TestSealWritesOnlyTheChartsKeys(t *testing.T) {
 	if got["incomplete-dir"] != "/config/Incomplete" || got["incomplete-dir-enabled"] != false {
 		t.Errorf("incomplete-dir = %#v/%#v, want the file's own", got["incomplete-dir"], got["incomplete-dir-enabled"])
 	}
+	// The blocklist is PeerBanHelper's: it writes both keys over the RPC after the
+	// daemon starts, and a reset here would send the next start fetching nowhere
+	// (Transmission.java:124-141 at v9.5.4).
+	for key, value := range map[string]any{
+		"blocklist-enabled": false,
+		"blocklist-url":     "http://www.example.com/blocklist",
+	} {
+		if got[key] != value {
+			t.Errorf("%s = %#v, want the file's own %#v", key, got[key], value)
+		}
+	}
 	// A secret and an unrelated setting are untouched.
 	for key, value := range map[string]any{
 		"rpc-password":         "{f1d2d2f924e986ac86fdf7b36c94bcdf32beec15",
