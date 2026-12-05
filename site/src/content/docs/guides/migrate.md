@@ -145,8 +145,9 @@ snapshot on a clean host.
 - **Your apps' own accounts.** autobrr's and qui's single account becomes box's own, so you
   sign in through the box's login rather than the password you had.
 
-qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Seerr, Tautulli,
-autobrr, qui, PeerBanHelper and Maintainerr are all covered. Anything else the source runs is
+qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Jellyfin, Seerr,
+Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser Quantum and Syncthing are all
+covered. Syncthing keeps its device ID, so its peers need no new pairing. Anything else the source runs is
 left alone and listed in the report.
 
 :::note

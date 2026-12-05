@@ -248,8 +248,8 @@ fails. When the band has no free port, box picks from the rest of the range inst
 only a range with no free port at all refuses, before any write; a port above the band
 is never reassigned once its Service exists, so the exposure is only between the pick
 and the first apply. A migrate install decides them too, though it installs with every
-app off (the plan's apps are switched on afterwards): the source's peer port is kept
-when it lies in this cluster's NodePort range and no Service holds it, because trackers
+app off (the plan's apps are switched on afterwards): each port the source announced
+(qBittorrent's peer port, Syncthing's sync port) is kept when it lies in this cluster's NodePort range and no Service holds it, because trackers
 and any forward the operator set already point at it, and one is picked otherwise. The
 line configure prints says which. The chart ships no default for qBittorrent's torrent
 port: a fixed number is the collision this decision exists for, so a helm install must
@@ -1531,7 +1531,7 @@ data. Everything it will change is written down before it changes anything.
   finished is never on a schedule, and a host that already had a box keeps the units
   its own bootstrap wrote, because that run adopts and writes none.
   The torrent port is decided for the box rather than for the app list this run writes,
-  and the source's own peer port is kept when this cluster can use it.
+  and each port the source announced is kept when this cluster can use it.
   The install is what the run's one answer buys, so it comes after that answer: on a
   host with no box the run decides what it would install and what it would move first,
   asks, and only then installs. An answer of no leaves the host as it was -- no k0s, no
