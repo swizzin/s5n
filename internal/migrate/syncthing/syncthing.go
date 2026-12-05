@@ -64,13 +64,17 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	counts := map[[2]string]int{}
 	note := func(where, what string) { counts[[2]string{where, what}]++ }
 	loginDropped := false
+	var homeGap error
 	out, changed, err := stconf.Edit(raw, func(root *stconf.Element) {
-		rewriteFolders(in, root, &rep, note)
+		homeGap = rewriteFolders(in, root, &rep, note)
 		loginDropped = rewriteGUI(root, note)
 		rep.Left = append(rep.Left, leftByTheChart(root)...)
 	})
 	if err != nil {
 		return rep, fmt.Errorf("syncthing: %s: %w", configName, err)
+	}
+	if homeGap != nil {
+		return rep, fmt.Errorf("syncthing: %w", homeGap)
 	}
 	for key, n := range counts {
 		rep.Changes = append(rep.Changes, rewrite.Change{File: configName, Where: key[0], What: key[1], Count: n})
@@ -122,17 +126,26 @@ func checkIdentity(dir string) error {
 
 // rewriteFolders moves every stored folder path through the plan; a path no rule
 // covers is a gap for the operator, since a folder is live state rather than a
-// setting a default can stand in for.
-func rewriteFolders(in rewrite.Input, root *stconf.Element, rep *rewrite.Report, note func(where, what string)) {
+// setting a default can stand in for. A path written from the image's home is
+// expanded first and written absolute: box's own filesystem has no such home.
+func rewriteFolders(in rewrite.Input, root *stconf.Element, rep *rewrite.Report, note func(where, what string)) error {
+	home := ""
+	if in.Plan != nil {
+		home = in.Plan.Apps[in.App].Home
+	}
 	for _, folder := range root.Children("folder") {
 		stored, ok := folder.Attr("path")
 		if !ok || stored == "" {
 			continue
 		}
-		moved, covered := settle(in, stored)
+		expanded, ok := plan.ExpandHome(home, stored)
+		if !ok {
+			return fmt.Errorf("%s stores its path as %s, and the source image sets no HOME for box to expand it with: name the folder by the directory the app saw", folderWhere(folder), stored)
+		}
+		moved, covered := settle(in, expanded)
 		if !covered {
 			rep.Uncovered = append(rep.Uncovered, plan.Uncovered{
-				App: in.App, File: configName, Key: folderWhere(folder) + "/path", Path: stored,
+				App: in.App, File: configName, Key: folderWhere(folder) + "/path", Path: expanded,
 			})
 			continue
 		}
@@ -142,6 +155,7 @@ func rewriteFolders(in rewrite.Input, root *stconf.Element, rep *rewrite.Report,
 		folder.SetAttr("path", moved)
 		note(folderWhere(folder)+"/path", "path")
 	}
+	return nil
 }
 
 // settle is a stored folder path through the plan. A path already under a rule's

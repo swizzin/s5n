@@ -181,6 +181,108 @@ func TestA1xConfigIsRewrittenToo(t *testing.T) {
 	}
 }
 
+// syncthingHomePlan: the official image's home, and two folders kept in it, one
+// stored as ~/<name> and one by its absolute path.
+const syncthingHomePlan = `version: 2
+apps:
+  syncthing:
+    kind: kubernetes
+    source: syncthing
+    config: /srv/apps/syncthing/config
+    home: /var/syncthing
+    homeHost: /srv/apps/syncthing
+    paths:
+      - from: /var/syncthing/config
+        to: /config
+      - from: /var/syncthing/home-abs
+        to: /data/sync/home-abs
+      - from: /var/syncthing/home-tilde
+        to: /data/sync/home-tilde
+`
+
+// homeConfig is a config.xml whose folders are in the image's home, as a source
+// that added them through its GUI writes them.
+const homeConfig = `<configuration version="52">
+    <folder id="tilde" label="Tilde" path="~/home-tilde" type="sendreceive"></folder>
+    <folder id="abs" label="Absolute" path="/var/syncthing/home-abs" type="sendreceive"></folder>
+</configuration>
+`
+
+// staged writes one config and the identity beside it into a fresh directory and
+// returns the input a rewriter is handed for it.
+func staged(t *testing.T, planDoc, config string) rewrite.Input {
+	t.Helper()
+	p, err := plan.Parse([]byte(planDoc))
+	if err != nil {
+		t.Fatalf("parse plan: %v", err)
+	}
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		configName: config,
+		"cert.pem": "the device's certificate",
+		"key.pem":  "the device's key",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rewrite.Input{App: "syncthing", Dir: dir, Plan: p}
+}
+
+// A folder written ~/<name> is in the source image's home: the file gets the
+// absolute path the plan settles, so the box's copy holds no path it cannot read.
+func TestItExpandsAFolderPathWrittenFromTheHome(t *testing.T) {
+	in := staged(t, syncthingHomePlan, homeConfig)
+	rep, err := (rewriter{}).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("the plan blocked the run: %v", rep.Uncovered)
+	}
+	if _, ok := changes(rep)["folder[tilde]/path"]; !ok {
+		t.Errorf("the report does not name the expanded folder path: %v", rep.Changes)
+	}
+	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	out := read(t, in.Dir)
+	for _, want := range []string{`path="/data/sync/home-tilde"`, `path="/data/sync/home-abs"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the result does not hold %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `path="~`) {
+		t.Errorf("the result still holds a ~ path:\n%s", out)
+	}
+	// The absolute path is the plan's target, so a second pass has nothing to do.
+	again, err := (rewriter{}).Write(context.Background(), in)
+	if err != nil {
+		t.Fatalf("second Write: %v", err)
+	}
+	if len(again.Changes) != 0 {
+		t.Errorf("the second pass reports %v", again.Changes)
+	}
+}
+
+// An image whose home box cannot name leaves a ~ path with no directory to be
+// relative to: the rewriter refuses and names the folder, and writes nothing.
+func TestAFolderPathWithNoKnownHomeIsRefused(t *testing.T) {
+	doc := strings.Replace(syncthingHomePlan, "    home: /var/syncthing\n    homeHost: /srv/apps/syncthing\n", "", 1)
+	in := staged(t, doc, homeConfig)
+	source := read(t, in.Dir)
+	_, err := (rewriter{}).Check(context.Background(), in)
+	if err == nil {
+		t.Fatal("Check accepted a ~ folder path with no home to expand it from")
+	}
+	if !strings.Contains(err.Error(), "tilde") || !strings.Contains(err.Error(), "~/home-tilde") {
+		t.Errorf("the refusal does not name the folder: %v", err)
+	}
+	if got := read(t, in.Dir); got != source {
+		t.Error("the refused Check changed the file")
+	}
+}
+
 // A folder path no rule covers is the operator's to settle: Check names it and
 // nothing is written.
 func TestAnUncoveredFolderPathStopsTheWrite(t *testing.T) {
