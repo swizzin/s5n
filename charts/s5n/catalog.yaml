@@ -365,6 +365,27 @@ apps:
     snapshot: [database.sqlite, database.sqlite-wal, database.sqlite-shm]
     questions: []
 
+  # Opt-in: it measures the line and keeps the history, and nothing here starts a test.
+  #
+  # It serves itself under /netronome, from its own `server.base_url`: every asset and API
+  # URL in its bundle is built from the base the index it serves carries
+  # (web/src/utils/baseUrl.ts, web/build.go at v0.17.0), so the route keeps the prefix.
+  netronome:
+    description: measures the line's speed and keeps the history
+    instances: false
+    default: false
+    # Its own login is off, in the way its own config file documents for a reverse proxy: a
+    # whitelist that covers every address (internal/config/config.go:726-732 at v0.17.0).
+    # Only the Gateway reaches its port, and the edge's login is in front of it, so the
+    # second password would be the only one anybody saw.
+    login: portal
+    # It calls nothing inside the release: its speed-test servers are on the internet, which
+    # needs no entry here. config.toml, which the chart owns and the app never writes back,
+    # and the SQLite database it names beside it with the WAL companions it opens
+    # (internal/config/config.go:348 at v0.17.0; internal/database/database.go:253).
+    snapshot: [config.toml, netronome.db, netronome.db-wal, netronome.db-shm]
+    questions: []
+
   # Opt-in, and louder so: it deletes media and torrents on rules the operator writes.
   # Nothing here configures it; it is set up in its own UI.
   maintainerr:

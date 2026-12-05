@@ -83,6 +83,10 @@ var catalogApps = map[string]appInfo{
 	// FileBrowser keeps one SQLite database beside its config.yaml; a source keeps
 	// both at /config, the image's default being under its home.
 	"filebrowser": {config: []string{configPath, "/home/filebrowser/data"}, port: filebrowserPort},
+	// Netronome keeps its config.toml and the database it names at the chart's /config.
+	// The image's own root is /data (HOME and both XDG dirs, Dockerfile:88-92 at
+	// v0.17.0), which is the release's media claim and never a config a migration reads.
+	"netronome": {config: []string{configPath}},
 	// The official image declares /var/syncthing as its volume and keeps its home
 	// one level down it: STHOMEDIR=/var/syncthing/config (Dockerfile:42,55 at
 	// v1.27.12 and at v2.1.7), so its config is read from the home under the mount.

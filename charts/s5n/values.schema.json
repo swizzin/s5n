@@ -595,6 +595,9 @@
         "filebrowser": {
           "$ref": "#/definitions/simpleApp"
         },
+        "netronome": {
+          "$ref": "#/definitions/simpleApp"
+        },
         "syncthing": {
           "type": "object",
           "additionalProperties": false,

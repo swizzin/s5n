@@ -11,7 +11,11 @@ import (
 // notMoved are the catalog apps `box migrate` has no rewriter for, each with what a
 // migration is waiting on. Listing one is a decision; an app that is neither here nor
 // linked is the failure.
-var notMoved = map[string]string{}
+var notMoved = map[string]string{
+	// Netronome names no other app: its speed-test servers are on the internet, so a
+	// migrated copy has no in-release address to rewrite.
+	"netronome": "its config points at speed-test servers on the internet, not at this release",
+}
 
 func TestEveryCatalogAppHasARewriterInTheBinary(t *testing.T) {
 	cat, err := catalog.Load(filepath.Join("..", "..", "charts", "s5n"))

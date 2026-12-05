@@ -434,6 +434,21 @@ apps:
     resources: {}
     env: {}
 
+  # Netronome is opt-in: it measures the connection and keeps the history, and nothing here
+  # starts a test. Its own configuration is the ConfigMap this chart owns, on the config
+  # claim, and it serves itself under /netronome by its own base URL.
+  netronome:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 7575
+    # The app builds its asset and API URLs from server.base_url, which the ConfigMap sets
+    # to this instance's path, so the route keeps the prefix.
+    rewritePath: false
+    resources: {}
+    env: {}
+
   # Maintainerr is opt-in: it deletes media, torrents and leftover folders on rules the
   # operator writes. It has no login of its own, so the edge is the only thing between it and
   # the network.

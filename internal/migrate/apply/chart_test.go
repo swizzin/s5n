@@ -142,6 +142,11 @@ func TestURLBasesMatchTheTemplates(t *testing.T) {
 			if app == "filebrowser" && !strings.Contains(workloads, "baseURL: {{ $urlBase | quote }}") {
 				t.Error("filebrowser: the chart gives it /<instance>, and its config.yaml does not set http.baseURL")
 			}
+			// Netronome's prefix is server.base_url in the config.toml the chart
+			// writes, and the app builds its asset and API URLs from it.
+			if app == "netronome" && !strings.Contains(workloads, `base_url = {{ $urlBase | quote }}`) {
+				t.Error("netronome: the chart gives it /<instance>, and its config.toml does not set server.base_url")
+			}
 		case "/srv/":
 			// autobrr mounts its router at the base URL's string plus the
 			// rest of the path, so the template writes it with the slash.

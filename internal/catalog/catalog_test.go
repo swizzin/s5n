@@ -1045,6 +1045,7 @@ func TestRealChartSnapshots(t *testing.T) {
 		"autobrr":     "config.toml,autobrr.db,autobrr.db-wal,autobrr.db-shm",
 		"pbh":         "config.yml,persist/peerbanhelper-nt.db,persist/peerbanhelper-nt.db-wal,persist/peerbanhelper-nt.db-shm",
 		"maintainerr": "maintainerr.sqlite,maintainerr.sqlite-wal,maintainerr.sqlite-shm",
+		"netronome":   "config.toml,netronome.db,netronome.db-wal,netronome.db-shm",
 		"jellyfin":    "config/*.xml,data/jellyfin.db,data/jellyfin.db-wal,data/jellyfin.db-shm",
 		"emby":        "config/*.xml,data/library.db,data/library.db-wal,data/library.db-shm",
 		// The identity in cert.pem and key.pem is deliberately absent: a peer knows this box by

@@ -446,6 +446,11 @@ seccompProfile:
 {{ printf "/%s/api?mode=version&output=json" .name }}
 {{- else if eq .app "filebrowser" -}}
 {{ printf "/%s/health" .name }}
+{{- else if eq .app "netronome" -}}
+{{- /* /netronome/api/auth/status is the app's public route that reads the users table, so it
+       answers only once the database is open (internal/server/auth.go:69-83 at v0.17.0).
+       The app has no health route of its own: / is its bundle's index. */ -}}
+{{ printf "/%s/api/auth/status" .name }}
 {{- else if eq .app "jellyfin" -}}
 {{- /* /System/Info/Public carries no [Authorize] at v12.4
        (Jellyfin.Api/Controllers/SystemController.cs) and there is no /health
