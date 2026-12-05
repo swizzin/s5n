@@ -24,6 +24,11 @@ import (
 // (charts/s5n/templates/workloads.yaml); Seerr is the exception.
 const configPath = "/config"
 
+// imageDataRoot is where the images that keep their state in a /data workdir put
+// it: Navidrome's ND_DATAFOLDER and Netronome's HOME and XDG roots, until a source
+// moves them (both Dockerfiles declare and use /data).
+const imageDataRoot = "/data"
+
 // preferencesSection is [Preferences]: QSettings writes a key A/B as section [A]
 // and key B\C, and an upgraded conf still carries the old spelling.
 const preferencesSection = "Preferences"
@@ -90,11 +95,11 @@ var catalogApps = map[string]appInfo{
 	// Navidrome's data folder holds its database and navidrome.toml: ND_DATAFOLDER is
 	// /config in the chart, and the image's own /data (Dockerfile:205-209 at v0.65.0).
 	// Its music is a separate mount, read off the library row.
-	navidromeApp: {config: []string{configPath, "/data"}, port: navidromePort},
+	navidromeApp: {config: []string{configPath, imageDataRoot}, port: navidromePort},
 	// Netronome keeps config.toml and the database it names at the chart's /config, and
 	// a source on the image's own root has them under .config/netronome (HOME and both
 	// XDG roots are /data; Dockerfile:88-92 at v0.17.0).
-	"netronome": {config: []string{configPath, "/data"}, home: map[string]string{"/data": ".config/netronome"}, port: netronomePort},
+	"netronome": {config: []string{configPath, imageDataRoot}, home: map[string]string{imageDataRoot: ".config/netronome"}, port: netronomePort},
 	// The official image declares /var/syncthing as its volume and keeps its home
 	// one level down it: STHOMEDIR=/var/syncthing/config (Dockerfile:42,55 at
 	// v1.27.12 and at v2.1.7), so its config is read from the home under the mount.
