@@ -63,6 +63,7 @@ const links = (parse(linksRaw) ?? {}) as Record<string, Links>;
 // The names people know the apps by; the catalog's keys are what box and the values use.
 export const displayNames: Record<string, string> = {
 	qbittorrent: 'qBittorrent',
+	transmission: 'Transmission',
 	sonarr: 'Sonarr',
 	radarr: 'Radarr',
 	lidarr: 'Lidarr',

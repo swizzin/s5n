@@ -140,8 +140,9 @@ snapshot on a clean host.
   `data/library.db` and `data/users.db`, and a migrated one serves the libraries the plan
   moved to the accounts the source had.
 - **Your torrents, where they are.** qBittorrent's torrents and the categories they are in
-  are kept, and downloads are not moved, so seeding carries on from the same files and
-  every import is still a hardlink.
+  are kept, and a Transmission source's resume store travels too, with every torrent's
+  destination moved onto `/data/downloads`. Downloads are not moved, so seeding carries on
+  from the same files and every import is still a hardlink.
 - **Your library, in box's layout.** The source's library directories become box's own
   (`Movies` becomes `media/movies`, `4K/TV` becomes `tv-4k`), renamed in place so hardlinks
   survive, with the Arrs' root folders, Plex's libraries and Seerr's root folders following
@@ -150,11 +151,12 @@ snapshot on a clean host.
   sign in through the box's login rather than the password you had. Jellyfin and Emby keep
   the accounts they had, so you sign in to those with the password you already used.
 
-qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Jellyfin, Emby, Seerr,
-Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser Quantum, Syncthing and
-Netronome are all covered. Syncthing keeps its device ID, so its peers need no new pairing.
-Netronome keeps its account, its results and the schedules and saved servers it measured
-with. Anything else the source runs is left alone and listed in the report.
+qBittorrent, Transmission, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex,
+Jellyfin, Emby, Seerr, Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser
+Quantum, Syncthing, Netronome and Calibre-Web are all covered. Syncthing keeps its device
+ID, so its peers need no new pairing. Netronome keeps its account, its results and the
+schedules and saved servers it measured with. Anything else the source runs is left alone
+and listed in the report.
 
 :::note
 Migrating from a Docker (i.e. saltbox) or bare-metal swizzin install is on the
