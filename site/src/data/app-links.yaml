@@ -99,6 +99,11 @@ sabnzbd:
   github: "https://github.com/sabnzbd/sabnzbd"
   docs: "https://sabnzbd.org/wiki/"
 
+nzbget:
+  home: "https://nzbget.com/"
+  github: "https://github.com/nzbgetcom/nzbget"
+  docs: "https://nzbget.com/documentation/"
+
 calibre-web:
   home: ""
   github: "https://github.com/janeczku/calibre-web"

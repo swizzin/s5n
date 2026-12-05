@@ -151,12 +151,12 @@ snapshot on a clean host.
   sign in through the box's login rather than the password you had. Jellyfin and Emby keep
   the accounts they had, so you sign in to those with the password you already used.
 
-qBittorrent, Transmission, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex,
-Jellyfin, Emby, Seerr, Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser
-Quantum, Syncthing, Netronome and Calibre-Web are all covered. Syncthing keeps its device
-ID, so its peers need no new pairing. Netronome keeps its account, its results and the
-schedules and saved servers it measured with. Anything else the source runs is left alone
-and listed in the report.
+qBittorrent, Transmission, Flood, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, NZBGet,
+Prowlarr, Jackett, Plex, Jellyfin, Emby, Navidrome, Seerr, Tautulli, autobrr, qui,
+PeerBanHelper, Maintainerr, FileBrowser Quantum, Syncthing, Netronome and Calibre-Web are
+all covered. Syncthing keeps its device ID, so its peers need no new pairing. Netronome
+keeps its account, its results and the schedules and saved servers it measured with.
+Anything else the source runs is left alone and listed in the report.
 
 :::note
 Migrating from a Docker (i.e. saltbox) or bare-metal swizzin install is on the

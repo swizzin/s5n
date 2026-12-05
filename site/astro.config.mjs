@@ -52,6 +52,7 @@ export default defineConfig({
 						'apps/lidarr',
 						'apps/maintainerr',
 						'apps/navidrome',
+						'apps/nzbget',
 						'apps/netronome',
 						'apps/pbh',
 						'apps/plex',

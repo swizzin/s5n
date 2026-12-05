@@ -71,6 +71,7 @@ export const displayNames: Record<string, string> = {
 	jackett: 'Jackett',
 	bazarr: 'Bazarr',
 	sabnzbd: 'SABnzbd',
+	nzbget: 'NZBGet',
 	plex: 'Plex',
 	jellyfin: 'Jellyfin',
 	tautulli: 'Tautulli',
