@@ -802,6 +802,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		} else {
 			result, err := p.EnsureDownloader(ctx, apps.PbhDownloaderSpec{
 				ID:       "qbittorrent",
+				Type:     apps.PbhQbittorrent,
 				Name:     qbitClientName,
 				Endpoint: strings.TrimRight(c.Qbittorrent.URL, "/"),
 				// Owned as empty: PBH reads qBittorrent's API without a login.

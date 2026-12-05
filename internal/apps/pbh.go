@@ -10,13 +10,14 @@ import (
 	"time"
 )
 
-// Pbh is PeerBanHelper's WebAPI (v9.5.4): it reads qBittorrent's API for peers to
-// ban, so the only object s5n owns is one downloader.
+// Pbh is PeerBanHelper's WebAPI (v9.5.4): it reads each torrent client's API for
+// peers to ban, so the only objects s5n owns are one downloader per client.
 //
 // Every answer is wrapped in {"success","message","data"}; downloaders are keys in
 // its config.yml, so the id is a chosen string; PUT creates and PATCH replaces (a
-// second PUT answers 400), and the list reports the /api/v2 endpoint while the config
-// carries the plain one. The token goes in an Authorization: Bearer header.
+// second PUT answers 400), and the list reports the /api/v2 endpoint for qBittorrent
+// while the config carries the plain one. The token goes in an Authorization: Bearer
+// header.
 type Pbh struct {
 	client *Client
 }
@@ -163,23 +164,50 @@ func (p *Pbh) DownloaderStatus(ctx context.Context, id string) (Item, error) {
 	return out, nil
 }
 
-// PbhDownloaderSpec is the qBittorrent PBH should read.
+// The downloader types this client writes, spelled as PBH files a downloader's config
+// class (DownloaderManagerImpl.createDownloader at v9.5.4).
+const (
+	PbhQbittorrent  = "qbittorrent"
+	PbhTransmission = "transmission"
+)
+
+// pbhFieldRPCURL is Transmission's JSON-RPC path, a full path and not the prefix it
+// mounts under: PBH posts to the endpoint concatenated with this
+// (Transmission.java:47 at v9.5.4).
+const pbhFieldRPCURL = "rpcUrl"
+
+// PbhDownloaderSpec is a downloader PBH should read.
 type PbhDownloaderSpec struct {
 	// ID is the key PBH stores the downloader under (its `client:` section).
 	ID string
+	// Type is the downloader kind: PbhQbittorrent or PbhTransmission.
+	Type string
 	// Name is the label a person sees in PBH's UI.
 	Name string
 	// Endpoint is the plain http://host:port, with no /api/v2 and no trailing
-	// slash: PBH appends /api/v2 itself.
+	// slash: PBH appends /api/v2 for qBittorrent itself.
 	Endpoint string
+	// RPCURL is Transmission's JSON-RPC path, e.g. /transmission/rpc. It is
+	// required: Transmission.java:47 concatenates it with the endpoint, and a
+	// missing one reads as the string "null".
+	RPCURL   string
 	Username string
 	Password string
 }
 
 // pbhDesired is the stored config with the owned fields overlaid; everything else
-// survives. The password is written empty (qBittorrent skips its login) and never
-// compared.
+// survives. The password is written empty (neither daemon has a login behind the
+// release) and never compared.
 func pbhDesired(live Item, spec PbhDownloaderSpec) (Item, []FieldChange) {
+	if spec.Type == PbhTransmission {
+		return overlayOwned(live, []ownedField{
+			{pbhFieldEndpoint, spec.Endpoint, false},
+			{pbhFieldRPCURL, spec.RPCURL, false},
+			{"type", PbhTransmission, false},
+			{fieldUsername, spec.Username, false},
+			{fieldPassword, spec.Password, true},
+		})
+	}
 	desired, drift := overlayOwned(live, []ownedField{
 		{pbhFieldEndpoint, spec.Endpoint, false},
 		{fieldUsername, spec.Username, false},
@@ -196,8 +224,23 @@ func pbhDesired(live Item, spec PbhDownloaderSpec) (Item, []FieldChange) {
 // pbhCreateConfig is the whole object a create sends: PBH's config class has no
 // defaults, so every field is written.
 func pbhCreateConfig(spec PbhDownloaderSpec) Item {
+	if spec.Type == PbhTransmission {
+		// Transmission.Config's fields as Gson reads them, not the YAML keys
+		// (Transmission.java:367-378 at v9.5.4).
+		return Item{
+			"type":           PbhTransmission,
+			fieldName:        spec.Name,
+			pbhFieldEndpoint: spec.Endpoint,
+			fieldUsername:    spec.Username,
+			fieldPassword:    spec.Password,
+			"verifySsl":      true,
+			pbhFieldRPCURL:   spec.RPCURL,
+			"ignorePrivate":  false,
+			"paused":         false,
+		}
+	}
 	return Item{
-		"type":           "qbittorrent",
+		"type":           PbhQbittorrent,
 		fieldName:        spec.Name,
 		pbhFieldEndpoint: spec.Endpoint,
 		fieldUsername:    spec.Username,
@@ -272,8 +315,11 @@ func normalizePbhEndpoint(endpoint string) string {
 
 // EnsureDownloader makes the downloader match the spec and returns its id, which the
 // caller records only after WaitHealthy proves the write. There is no fingerprint:
-// the only secret was the qBittorrent password, written empty.
+// neither client's config holds a secret the Job writes.
 func (p *Pbh) EnsureDownloader(ctx context.Context, spec PbhDownloaderSpec, ownedID string) (EnsureResult, error) {
+	if spec.Type != PbhQbittorrent && spec.Type != PbhTransmission {
+		return EnsureResult{}, fmt.Errorf("pbh: unknown downloader type %q", spec.Type)
+	}
 	list, err := p.Downloaders(ctx)
 	if err != nil {
 		return EnsureResult{}, err
