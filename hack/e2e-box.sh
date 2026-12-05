@@ -13040,6 +13040,11 @@ migrate_home_box() {
   mkdir -p "$BOX_TMP"
   chmod 700 "$BOX_TMP"
   BOX_ROOT_TMPFS=64m
+  mkdir -p "$WORK/boxroot"
+  cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
+  printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
+  docker build -q -t "$BOX_ROOT_IMAGE" "$WORK/boxroot" >/dev/null || {
+    echo "could not build the image box runs in as root"; fail=1; return 0; }
 
   log "the source install's host tree: the configs on the data root, the Syncthing home on a tmpfs"
   docker exec "${CLUSTER}-control-plane" bash -c "
