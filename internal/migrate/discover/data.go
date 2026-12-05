@@ -19,31 +19,36 @@ import (
 )
 
 // findData decides where the source kept downloads and library, the one fact the
-// path table is built from. Downloads come from qBittorrent's save path, the
+// path table is built from. Downloads come from a torrent client's save path, the
 // library from the Arrs' root folders, and both must be directories directly under
 // one root: otherwise a download and its import cannot share an inode, the one
 // thing this migration keeps. The library's directories map onto box's
 // categories.
 func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
-	qbit := d.byApp("qbittorrent")
-	if qbit == nil {
-		return nil, errors.New("the source runs no qBittorrent: discovery finds the data root from its save path, and a plan with no data adopts nothing")
+	client := d.byApp("qbittorrent")
+	name := "qBittorrent"
+	if client == nil {
+		client = d.byApp("transmission")
+		name = "Transmission"
 	}
-	savePath, fallback, err := d.qbtSavePath(qbit)
+	if client == nil {
+		return nil, errors.New("the source runs no qBittorrent or Transmission: discovery finds the data root from a torrent client's save path, and a plan with no data adopts nothing")
+	}
+	savePath, fallback, err := d.clientSavePath(client)
 	if err != nil {
 		return nil, err
 	}
-	downloadsHost, ok := qbit.wl.hostDirOf(qbit.container, savePath)
+	downloadsHost, ok := client.wl.hostDirOf(client.container, savePath)
 	if !ok {
-		return nil, fmt.Errorf("qBittorrent saves under %s, which no host-backed mount of %s covers: discovery cannot tell which host directory the downloads are in",
-			savePath, workloadID(qbit.wl))
+		return nil, fmt.Errorf("%s saves under %s, which no host-backed mount of %s covers: discovery cannot tell which host directory the downloads are in",
+			name, savePath, workloadID(client.wl))
 	}
 	if fallback {
-		d.note("qBittorrent's config names no save path, so its downloads are the mount it keeps at %s: %s", savePath, downloadsHost)
+		d.note("%s's config names no save path, so its downloads are the mount it keeps at %s: %s", name, savePath, downloadsHost)
 	}
 	root := path.Dir(downloadsHost)
 	if root == "/" || root == "." {
-		return nil, fmt.Errorf("qBittorrent downloads into %s, which has no parent directory to be the data root", downloadsHost)
+		return nil, fmt.Errorf("%s downloads into %s, which has no parent directory to be the data root", name, downloadsHost)
 	}
 
 	placed, err := d.rootFolderPaths(ctx)
@@ -218,6 +223,38 @@ func (d *discovery) byApp(app string) *instance {
 		}
 	}
 	return nil
+}
+
+// clientSavePath is where one torrent client stored its downloads, as the app saw it.
+func (d *discovery) clientSavePath(in *instance) (string, bool, error) {
+	if in.app == "transmission" {
+		return d.transmissionSavePath(in)
+	}
+	return d.qbtSavePath(in)
+}
+
+// transmissionSavePath is download-dir in settings.json (or its snake_case spelling),
+// and the mount the chart names when the source never wrote one.
+func (d *discovery) transmissionSavePath(in *instance) (string, bool, error) {
+	data, ok, err := appConfig{d: d, dir: in.configDir}.file("settings.json")
+	if err != nil {
+		return "", false, fmt.Errorf("read Transmission's settings: %w", err)
+	}
+	if ok {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(data, &fields) == nil {
+			for _, key := range []string{"download-dir", "download_dir"} {
+				var dir string
+				if raw, ok := fields[key]; ok && json.Unmarshal(raw, &dir) == nil && strings.TrimSpace(dir) != "" {
+					return dir, false, nil
+				}
+			}
+		}
+	}
+	if _, ok := in.container.mountAt("/downloads"); ok {
+		return "/downloads", true, nil
+	}
+	return "", false, fmt.Errorf("transmission's settings name no download directory and %s mounts nothing at /downloads: discovery cannot tell where the downloads are", workloadID(in.wl))
 }
 
 // qbtSavePath is the directory qBittorrent saved into, as qBittorrent saw it,

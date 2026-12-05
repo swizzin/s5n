@@ -60,8 +60,10 @@ type appInfo struct {
 // catalogApps is every app box can install, by the catalog's name.
 var catalogApps = map[string]appInfo{
 	"qbittorrent": {config: []string{configPath}, port: qbittorrentPort},
-	"sonarr":      {instances: true, library: true, config: []string{configPath}, port: arrPort},
-	"radarr":      {instances: true, library: true, config: []string{configPath}, port: arrPort},
+	// Transmission keeps settings.json and its resume store side by side in /config.
+	"transmission": {config: []string{configPath}, port: transmissionPort},
+	"sonarr":       {instances: true, library: true, config: []string{configPath}, port: arrPort},
+	"radarr":       {instances: true, library: true, config: []string{configPath}, port: arrPort},
 	// Lidarr is the third Arr (PathExtensions.cs at v3.1.2.4902).
 	"lidarr": {instances: true, library: true, config: []string{configPath}, port: arrPort},
 	// Bazarr takes instances but is not an Arr: no library, no root folders, and
@@ -613,6 +615,30 @@ func qbittorrentPort(_ string, conf appConfig, env map[string]string) (int, bool
 			if p, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 				return p, true, nil
 			}
+		}
+	}
+	return 0, false, nil
+}
+
+// transmissionPort is rpc-port (or the snake_case spelling 4.1.4 also reads): the one
+// port its RPC server and web client share.
+func transmissionPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("settings.json")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return 0, false, fmt.Errorf("parse settings.json: %w", err)
+	}
+	for _, key := range []string{"rpc-port", "rpc_port"} {
+		raw, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var port int
+		if err := json.Unmarshal(raw, &port); err == nil && port > 0 && port <= 65535 {
+			return port, true, nil
 		}
 	}
 	return 0, false, nil

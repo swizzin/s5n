@@ -492,6 +492,10 @@ seccompProfile:
        baseURI (server/routes/clientAppAssets.ts:71 with server/routes/index.ts:26 at
        v4.16.4), and registers its routes only after the database it reads is open. */ -}}
 {{ printf "/%s/" .name }}
+{{- else if eq .app "transmission" -}}
+{{- /* The web client answers under rpc-url without a session; the RPC itself answers 409
+       until a request carries its session id (libtransmission/rpc-server.cc:590,596 at 4.1.4). */ -}}
+{{ printf "/%s/web/" .name }}
 {{- else if eq .app "syncthing" -}}
 {{- /* Its own health route, on the GUI port and needing no API key: it answers OK as soon as
        the API server is up (lib/api/api.go at v2.1.7 mounts it as noauth). */ -}}

@@ -27,6 +27,10 @@ apps:
       # No chart default: a helm install chooses its peer port, in the band Kubernetes does
       # not assign by itself.
       port: 30080
+  transmission:
+    enabled: true
+    torrent:
+      port: 30082
   sonarr:
     instances:
       - { suffix: "", category: tv, enabled: true }

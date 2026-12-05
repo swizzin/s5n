@@ -11,6 +11,25 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestTransmissionPortComesFromItsSettings(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"rpc-port": 9091}`: 9091,
+		`{"rpc_port": 9092}`: 9092,
+	} {
+		port, ok, err := transmissionPort("transmission", mapFiles(map[string]string{"settings.json": body}), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if !ok || port != want {
+			t.Errorf("%s: port %d (%v), want %d", body, port, ok, want)
+		}
+	}
+	// A file with no rpc port says nothing; the caller takes the pod's ports.
+	if _, ok, err := transmissionPort("transmission", mapFiles(map[string]string{"settings.json": `{"peer-port": 51413}`}), nil); err != nil || ok {
+		t.Errorf("a file without rpc-port: ok %v, %v", ok, err)
+	}
+}
+
 func TestTableMatchesTheChart(t *testing.T) {
 	chart := filepath.Join("..", "..", "..", "charts", "s5n")
 	var catalog struct {
