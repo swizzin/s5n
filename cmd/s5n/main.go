@@ -18,6 +18,7 @@ import (
 	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
 	"github.com/swizzin/s5n/internal/stconf"
+	"github.com/swizzin/s5n/internal/trconf"
 	"github.com/swizzin/s5n/internal/ttlconf"
 	"github.com/swizzin/s5n/internal/wiring"
 )
@@ -49,6 +50,8 @@ func main() {
 		err = runNetronomeConfig(os.Args[2:])
 	case "jackett-config":
 		err = runJackettConfig(os.Args[2:])
+	case "transmission-config":
+		err = runTransmissionConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
 	case "probe":
@@ -77,6 +80,7 @@ commands:
   syncthing-config write the listen addresses, GUI address and folder default into config.xml
   netronome-config write the listen address, URL base, database path and login whitelist into config.toml
   jackett-config   write the port, URL base, listen bind, update switch and empty dashboard password into ServerConfig.json
+  transmission-config write the RPC prefix, peer port and download paths into settings.json
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
@@ -318,6 +322,49 @@ func runSyncthingConfig(args []string) error {
 	if err := os.MkdirAll(*folder, 0o775); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --folder is under the data claim that user owns
 		return fmt.Errorf("create %s: %w", *folder, err)
 	}
+	return nil
+}
+
+// runTransmissionConfig seals the RPC prefix, the granted peer port and the download
+// directory into settings.json before the daemon reads it. Its own login is off because
+// the NetworkPolicy admits only the Gateway, whose login is already in front.
+func runTransmissionConfig(args []string) error {
+	fs := flag.NewFlagSet("transmission-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/settings.json", "path to Transmission's settings.json")
+	port := fs.Int("port", 9091, "the port the RPC server and web client listen on")
+	rpcURL := fs.String("rpc-url", "/transmission/", "the prefix the RPC server mounts under, e.g. /transmission/")
+	peerPort := fs.Int("peer-port", 0, "the port peers reach this box on, from the grant")
+	downloadDir := fs.String("download-dir", "/data/downloads", "where finished torrents wait for an Arr to import")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *peerPort <= 0 {
+		return fmt.Errorf("--peer-port is required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed, err := trconf.Seal(existing, trconf.Settings{
+		RPCURL:      *rpcURL,
+		RPCPort:     *port,
+		PeerPort:    *peerPort,
+		DownloadDir: *downloadDir,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if !changed {
+		fmt.Printf("transmission-config: %s already holds the sealed settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("transmission-config: sealed %s (rpc-url %s, peer port %d, downloads under %s)\n", *conf, *rpcURL, *peerPort, *downloadDir)
 	return nil
 }
 
