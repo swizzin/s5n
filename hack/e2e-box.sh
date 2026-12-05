@@ -11644,9 +11644,10 @@ PY
 }
 
 # migrate_apps_source_syncthing <src> <device id out>: a running Syncthing's own
-# generated identity and two folders, one under its home and one under the library,
-# added through its REST API, and its GUI login switched on. The migration must keep
-# the identity and drop that login.
+# generated identity and four folders -- one under its config, one under the
+# library, and two in its home, one stored as ~/<name> and one absolute -- added
+# through its REST API, and its GUI login switched on. The migration must keep the
+# identity, drop that login and move the home's folders into the data root.
 migrate_apps_source_syncthing() { # migrate_apps_source_syncthing <src> <id out>
   local src=$1 idout=$2 i key code
   for i in $(seq 1 180); do
@@ -11687,12 +11688,15 @@ my_id = status["myID"]
 with open(idout, "w") as f:
     f.write(my_id + "\n")
 
-# One folder under the home the official image declares, one under the data mount.
-# Both are the app's own rows: the migration moves a path, never an id or its
-# versioning.
+# One folder under the home the official image declares and one under the data
+# mount, plus the two shapes a folder in its home takes: ~/home-tilde, which is
+# what the image's default folder looks like, and an absolute path under the same
+# home. Both home folders hold a file the run must carry by renaming.
 for folder_id, label, path in (
     ("sync", "Sync", "/var/syncthing/config/Sync"),
     ("shared", "Shared", "/library/Synced"),
+    ("home-tilde", "Home tilde", "~/home-tilde"),
+    ("home-abs", "Home absolute", "/var/syncthing/home-abs"),
 ):
     if [f for f in api("/rest/config/folders") if f.get("id") == folder_id]:
         continue
@@ -11714,6 +11718,14 @@ if not gui.get("user") or not gui.get("password"):
 print(f"  syncthing: device {my_id}, its GUI login is on")
 PY
   then
+    migrate_forward_stop
+    return 1
+  fi
+  # The source stores a folder path as it was given: ~/home-tilde is what a folder
+  # in the image's home looks like, and rewriting it is the migration's job.
+  if ! grep -q 'path="~/home-tilde"' "$src/var/data/syncthing/config/config.xml"; then
+    echo "the source syncthing did not store the folder as ~/home-tilde:"
+    grep -o 'path="[^"]*"' "$src/var/data/syncthing/config/config.xml" | head -5
     migrate_forward_stop
     return 1
   fi
@@ -12492,7 +12504,7 @@ else:
 
 folders = json.loads(get("/rest/config/folders", {"X-API-Key": key})[1])
 paths = sorted(f["path"] for f in folders)
-want = ["/config/Sync", "/data/media/Synced"]
+want = ["/config/Sync", "/data/media/Synced", "/data/sync/home-abs", "/data/sync/home-tilde"]
 if paths != want:
     problems.append(f"folders are at {paths}, want {want}")
 else:
@@ -12542,7 +12554,8 @@ migrate_apps_box() {
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" \
-    "$src/var/data/syncthing/config" "$src/var/data/library/Synced"
+    "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
+    "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs"
   # Neither tree is box's layout: the downloads keep their capital, the library is
   # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
   for instance in sonarr radarr lidarr; do
@@ -12560,6 +12573,12 @@ migrate_apps_box() {
   done
   printf 's5n e2e: this config directory was the source install\n' \
     >"$src/var/data/syncthing/config/.s5n-e2e-source"
+  # A file per folder in the source's home, which the run must carry by renaming
+  # the folder: a copy into the config claim is the failure this proves against.
+  printf 's5n e2e: a folder stored as ~/home-tilde\n' \
+    >"$src/var/data/syncthing/home-tilde/tilde.txt"
+  printf 's5n e2e: a folder stored under the home by its absolute path\n' \
+    >"$src/var/data/syncthing/home-abs/abs.txt"
   # An operator's script is one that runs: its execute bit travels.
   migrate_seed_script "$src/var/data/qbittorrent"
   MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
@@ -12901,6 +12920,36 @@ EOF
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
+  # Syncthing's folders lived in its home, not in its config directory: the run
+  # renamed each into the data root, and the source's own directory is gone. A
+  # copy into the config claim is the failure this proves against.
+  for pair in "home-tilde tilde.txt" "home-abs abs.txt"; do
+    read -r folder file <<<"$pair"
+    [ -f "$DATA_PATH/sync/${folder}/${file}" ] ||
+      { echo "${DATA_PATH}/sync/${folder}/${file} is not there: the folder in the source's home was not renamed into the data root"; fail=1; }
+    if [ -e "$src/var/data/syncthing/${folder}" ]; then
+      echo "${src}/var/data/syncthing/${folder} is still there: the rename left the source's directory behind"; fail=1
+    fi
+    if [ -e "$CONFIG_PATH/syncthing/${folder}" ]; then
+      echo "${CONFIG_PATH}/syncthing/${folder} exists: the config the snapshot carries took the home's folders with it"; fail=1
+    fi
+  done
+  owner=$(stat -c '%u:%g' "$DATA_PATH/sync/home-tilde" 2>/dev/null) || true
+  [ "$owner" = "${puid}:${pgid}" ] ||
+    { echo "${DATA_PATH}/sync/home-tilde is owned by ${owner:-nobody}, want the source's ${puid}:${pgid}"; fail=1; }
+  echo "  syncthing: folders renamed out of the home, still owned by their source user ${owner:-none}"
+  for folder in home-tilde home-abs; do
+    grep -qF "path=\"/data/sync/${folder}\"" "$CONFIG_PATH/syncthing/config.xml" ||
+      { echo "${CONFIG_PATH}/syncthing/config.xml does not move ${folder} to /data/sync/${folder}"; fail=1; }
+  done
+  if grep -qF 'path="~' "$CONFIG_PATH/syncthing/config.xml"; then
+    echo "${CONFIG_PATH}/syncthing/config.xml still stores a ~ path: the box's own home is not the source's"
+    grep -o 'path="~[^"]*"' "$CONFIG_PATH/syncthing/config.xml" | head -5 | sed 's/^/    /'
+    fail=1
+  fi
+  grep -qF "~/home-tilde → /data/sync/home-tilde" "$WORK/apply-page.txt" ||
+    { echo "the run's page does not name the folder it renamed out of the source's home";
+      grep -E '^  folders ' "$WORK/apply-page.txt" | head -3; fail=1; }
   migrate_check_script "$CONFIG_PATH/qbittorrent" || fail=1
 
   # ---- the login: each Arr's API through the Gateway, its UI through the portal
