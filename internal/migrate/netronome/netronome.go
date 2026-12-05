@@ -2,16 +2,17 @@
 //
 // Everything a person set up lives in one SQLite database: accounts, results,
 // schedules, saved iperf servers, packet-loss and DNS monitors, notification
-// channels and the settings read as app_settings rows (the migrations under
-// internal/database/migrations/sqlite at v0.17.0). No table holds a path, and no
-// table holds an address of another app in the release: the host and url columns
-// are the operator's own targets on the internet -- speed_tests.server_host,
+// channels, and the theme and dashboard settings kept as app_settings rows (the
+// migrations under internal/database/migrations/sqlite at v0.17.0). No table holds
+// a path, and no table holds an address of another app in the release: the host and
+// url columns are the operator's own targets on the internet -- speed_tests.server_host,
 // saved_iperf_servers.host, packet_loss_monitors.host, dns_monitors.host,
 // monitor_agents.url, notification_channels.url and speedtest_servers.url -- which
-// no plan rule can mean. So the database travels exactly as it is, with the WAL companions its
-// writer left beside it (internal/database/database.go:253), and config.toml does
-// not travel at all: the chart writes it, and the settings it holds (listen
-// address, port, base URL, the login switched off, update checks) are the box's.
+// no plan rule can mean. So the database travels exactly as it is, with the WAL
+// companions its writer left beside it (internal/database/database.go:253), and
+// config.toml does not travel at all: the chart writes it, and the settings it holds
+// (listen address, port, base URL, the login switched off, update checks) are the
+// box's.
 //
 // The source's login goes unanswered without touching the accounts: a whitelist
 // covering every address is read before any session or user row
