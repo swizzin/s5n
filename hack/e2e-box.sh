@@ -12958,10 +12958,10 @@ migrate_apps_source_transmission() { # migrate_apps_source_transmission <src>
     --meta "$WORK/source/transmission-torrent.json" >/dev/null ||
     { echo "could not make the source Transmission's torrent"; return 1; }
   migrate_forward "$MIGRATE_LEGACY_NS" svc/transmission 9091 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" <<'PY'
-import json, sys, time, urllib.error, urllib.request
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$torrent" <<'PY'
+import base64, json, sys, time, urllib.error, urllib.request
 
-base = sys.argv[1]
+base, torrent_file = sys.argv[1:3]
 sid = None
 
 def rpc(payload):
@@ -12991,8 +12991,12 @@ for _ in range(120):
 else:
     sys.exit("Transmission's RPC never answered")
 
+# The torrent's bytes travel in the call: a path the daemon cannot read is answered
+# "unrecognized info", the same as a file that is not a torrent.
+with open(torrent_file, "rb") as fh:
+    metainfo = base64.b64encode(fh.read()).decode()
 added = rpc({"method": "torrent-add", "arguments": {
-    "filename": "/config/transmission.torrent",
+    "metainfo": metainfo,
     "download-dir": "/downloads",
     "paused": False,
 }})
