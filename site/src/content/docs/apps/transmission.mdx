@@ -1,0 +1,39 @@
+---
+title: Transmission
+description: A second torrent client, an alternative to qBittorrent.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="transmission" />
+
+Transmission is a torrent client you can run instead of qBittorrent. It is off by default:
+switch it on with `apps.transmission.enabled` in your values file, or answer the app
+question in `box configure`. box's login is in front of its page, and the app asks for no
+account of its own.
+
+## What box sets up
+
+- **Its page and API under `/transmission`.** box sets the app's own `rpc-url`, so both the
+  web client and the RPC endpoint are served under the route's prefix.
+- **The peer port,** on the node's own address, the same number on TCP and UDP. `box
+  configure` picks it from the grant; open it in your firewall so peers reach you.
+- **Downloads on the data contract.** `download-dir` is `/data/downloads`, so a finished
+  torrent is a hardlink away from the Arr that imports it. The incomplete directory is
+  yours, and box leaves it where it is.
+- **No password between apps.** `rpc-authentication-required` is off, and so are the RPC
+  whitelists: the NetworkPolicy admits only the Gateway, whose login is already in front.
+  Every other setting in `settings.json` stays as you or a source set it.
+
+## Migrating a source
+
+A migrated box keeps its torrents seeding. box rewrites `download-dir` and the incomplete
+directory in `settings.json`, and every torrent's destination in `resume/`, so the data
+already in `/data/downloads` is found and verifies complete instead of downloading again.
+The torrent's `.torrent` file travels with it.
+
+## Download clients
+
+The Arrs keep qBittorrent: box wires them to it, and nothing points them at Transmission.
+A box that serves the Arrs therefore runs qBittorrent for them; Transmission is a client
+for the torrents you add yourself.

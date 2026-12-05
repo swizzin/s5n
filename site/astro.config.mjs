@@ -61,6 +61,7 @@ export default defineConfig({
 						'apps/seerr',
 						'apps/sonarr',
 						'apps/tautulli',
+						'apps/transmission',
 					],
 				},
 				{
