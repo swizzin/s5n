@@ -12340,7 +12340,8 @@ def subsonic(endpoint, **params):
     _, raw = call("/rest/" + endpoint + "?" + urllib.parse.urlencode(params))
     return json.loads(raw).get("subsonic-response", {})
 
-subsonic("startScan")
+# A full scan: the fast one skips a folder it has already seen untouched.
+subsonic("startScan", fullScan=True)
 for _ in range(120):
     status = subsonic("getScanStatus").get("scanStatus") or {}
     if not status.get("scanning") and int(status.get("count") or 0) > 0:
