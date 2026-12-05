@@ -11235,13 +11235,13 @@ PY
 
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, FileBrowser Quantum, Seerr, Maintainerr and Syncthing. The source install
+# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr and Syncthing. The source install
 # and the flow are `migrate`'s (docs/box.md "migrate"); what this adds is a seed
 # through each app's own API and a read-back through it, because a rewriter that does
 # not do what it promises is what the scenario exists to catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
-# Lidarr, Bazarr, SABnzbd, Jellyfin, FileBrowser, Seerr, Maintainerr and Syncthing,
+# Lidarr, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr and Syncthing,
 # and the Sonarr and Radarr the `migrate` scenario pins, which Bazarr and Prowlarr
 # read. Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names -- so the
 # chart's 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
@@ -11255,6 +11255,10 @@ MIGRATE_APPS_PROWLARR_IMAGE=ghcr.io/home-operations/prowlarr:2.7.0.5723@sha256:f
 # what the assertions read.
 MIGRATE_APPS_JF_USER=sourceuser
 MIGRATE_APPS_JF_PASSWORD=jellyfin-source-password
+# The source Emby's one account, made by its own first-run wizard: a migrated server
+# keeps the accounts it had, so the box must not name its own account on it.
+MIGRATE_APPS_EMBY_USER=sourceuser
+MIGRATE_APPS_EMBY_PASSWORD=emby-source-password
 # The source's library mount, as an operator's install names it, and Bazarr's own
 # view of the same tree: a directory the Arr does not have, which is what makes its
 # path mapping a mapping rather than a no-op.
@@ -11385,7 +11389,7 @@ EOF
   syncthing_image=$(chart_image syncthing) ||
     { echo "could not read the chart's syncthing pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" syncthing "$syncthing_image" 8384 /var/syncthing library no
-  for app in lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
       prowlarr) port=9696; trees=none; cache=no; env=() ;;
@@ -11397,6 +11401,8 @@ EOF
         port=8096; trees=library; cache=cache
         env=(JELLYFIN_DATA_DIR=/config JELLYFIN_CONFIG_DIR=/config/config JELLYFIN_CACHE_DIR=/cache)
         ;;
+      # Emby's program data is /config, the same directory the chart mounts.
+      emby) port=8096; trees=library; cache=no; env=() ;;
       filebrowser) port=8080; trees=trees; cache=cache; env=(FILEBROWSER_CONFIG=/config/config.yaml) ;;
       # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
       seerr) port=5055; trees=none; cache=no; env=(PORT=5055) ;;
@@ -11927,6 +11933,89 @@ PY
   echo "  jellyfin: the wizard is complete, ${user} is its one account, Movies and TV are libraries"
 }
 
+# migrate_apps_source_emby <user> <password>: the first-run wizard through Emby's own
+# API and a Movies library over the source's media path. The scan matters: the paths
+# the migration rewrites are the rows it writes, so a library nothing was scanned into
+# would prove less.
+migrate_apps_source_emby() { # migrate_apps_source_emby <user> <password>
+  local rc
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/emby 8096 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" \
+    "${MIGRATE_APPS_LIBRARY}/Movies" <<'PY'
+import json, sys, time, urllib.error, urllib.parse, urllib.request
+
+base, user, password, movies = sys.argv[1:5]
+AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e-emby", Version="1.0.0"'
+
+def call(path, body=None, token=None, method="GET"):
+    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + "/emby" + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+def as_json(raw):
+    return json.loads(raw) if raw and raw.strip() else None
+
+for _ in range(150):
+    code, _ = call("/System/Info/Public")
+    if code == 200:
+        break
+    time.sleep(2)
+else:
+    sys.exit("emby never answered /emby/System/Info/Public")
+
+for _ in range(60):
+    code, raw = call("/Startup/Configuration")
+    if code == 200:
+        break
+    time.sleep(2)
+else:
+    sys.exit("emby never offered its configuration (%d)" % code)
+code, raw = call("/Startup/Configuration", as_json(raw), method="POST")
+if code not in (200, 204):
+    sys.exit("emby refused its configuration (%d): %r" % (code, raw[:200]))
+for _ in range(60):
+    code, raw = call("/Startup/User", {"Name": user, "Password": password}, method="POST")
+    if code in (200, 204, 403):
+        break
+    time.sleep(2)
+else:
+    sys.exit("emby refused to name its first user (%d): %r" % (code, raw[:200]))
+call("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False}, method="POST")
+call("/Startup/Complete", method="POST")
+
+code, raw = call("/Users/AuthenticateByName", {"Username": user, "Pw": password}, method="POST")
+if code != 200:
+    sys.exit("emby refused the account its wizard made (%d): %r" % (code, raw[:200]))
+token = as_json(raw)["AccessToken"]
+
+query = urllib.parse.urlencode({"name": "Movies", "collectionType": "movies",
+                                "paths": movies, "refreshLibrary": "true"})
+code, raw = call("/Library/VirtualFolders?" + query, token=token, method="POST")
+if code not in (200, 204):
+    sys.exit("emby refused the Movies library (%d): %r" % (code, raw[:200]))
+
+for _ in range(120):
+    code, raw = call("/Items?Recursive=true&IncludeItemTypes=Movie", token=token)
+    if code == 200 and (as_json(raw) or {}).get("TotalRecordCount"):
+        break
+    time.sleep(2)
+else:
+    sys.exit("emby scanned no movie out of %r" % movies)
+PY
+  rc=$?
+  migrate_forward_stop
+  [ "$rc" = 0 ] || return "$rc"
+  echo "  emby: the wizard is complete, ${1} is its one account, Movies is a library over ${MIGRATE_APPS_LIBRARY}/Movies"
+}
+
 # migrate_apps_source_seerr <jellyfin key>: Seerr in Jellyfin mode, the way its setup
 # page makes it -- a Jellyfin sign-in (which creates its first admin), the two Arrs,
 # and an override rule over a root folder, the one row a fixture without metadata can
@@ -12402,6 +12491,107 @@ PYJFAPI
   return "$rc"
 }
 
+# migrate_apps_check_emby: the library the database holds, and the server it belongs
+# to -- the rewritten paths in data/library.db, then the account the source had, which
+# the box's own wizard must not have replaced.
+migrate_apps_check_emby() { # migrate_apps_check_emby <user> <password>
+  local rc
+  python3 - "$CONFIG_PATH/emby/data/library.db" <<'PYEB'
+import json, sqlite3, sys
+
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+problems = []
+
+def paths_in(value):
+    """Every string in a column: a path, or the JSON blob a library keeps."""
+    if not value:
+        return []
+    if value.lstrip().startswith(("{", "[")):
+        try:
+            doc = json.loads(value)
+        except ValueError:
+            return []
+        out, stack = [], [doc]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, list):
+                stack.extend(item)
+            elif isinstance(item, dict):
+                stack.extend(item.values())
+        return out
+    return [value]
+
+for name, path in db.execute("SELECT Name, Path FROM MediaItems WHERE Path IS NOT NULL"):
+    # The source kept the library at /library; /data/media is the box's.
+    for stored in paths_in(path):
+        if stored == "/library" or stored.startswith("/library/"):
+            problems.append(f"MediaItems.{name} still names the source's {stored}")
+libraries = {}
+for name, value in db.execute(
+        "SELECT i.Name, e.Value FROM MediaItems i"
+        " JOIN ItemExtradata e ON e.ItemId = i.Id"
+        " JOIN ItemExtradataTypes t ON t.ExtradataTypeId = e.ExtradataTypeId"
+        " WHERE t.Name = 'LibraryOptions'"):
+    roots = sorted(p.get("Path") or "" for p in (json.loads(value).get("PathInfos") or []))
+    # The library's own row under /config is the app's state, not media.
+    libraries[name] = [p for p in roots if not p.startswith("/config")]
+want = {"Movies": ["/data/media/movies"]}
+for name, roots in want.items():
+    if libraries.get(name) != roots:
+        problems.append(f"the {name} library's options are at {libraries.get(name)}, want {roots}")
+print(f"  emby: the database's libraries are {libraries}")
+if problems:
+    sys.exit("\n  ".join(["emby:"] + problems))
+PYEB
+  rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  # The chart's wizard container ran and found the source's wizard complete: the one
+  # thing that could have replaced the source's accounts and libraries.
+  emby_init_log=$($K -n "$NS" logs emby-0 -c startup-wizard 2>/dev/null || true)
+  case "$emby_init_log" in
+    *"startup wizard: already complete"*) ;;
+    *) echo "Emby's startup-wizard did not find the source's wizard complete: ${emby_init_log:-no log}" ; return 1 ;;
+  esac
+  migrate_forward "$NS" svc/emby 8096 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PYEBAPI'
+import json, sys, urllib.error, urllib.request
+
+base, source_user, password = sys.argv[1:4]
+AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e-emby", Version="1.0.0"'
+
+def call(path, body=None, token=None, method="GET"):
+    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + "/emby" + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=60) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+token = call("/Users/AuthenticateByName", {"Username": source_user, "Pw": password}, method="POST")["AccessToken"]
+users = [u.get("Name") for u in call("/Users", token=token)]
+libraries = {l.get("Name"): sorted(l.get("Locations") or []) for l in call("/Library/VirtualFolders", token=token)}
+print(f"  emby: the server serves {libraries} to {users}")
+problems = []
+# The source's one account, and no account box's init container would have named: a
+# reset would have taken the password this signed in with, too.
+if users != [source_user]:
+    problems.append(f"the accounts are {users}, want only the source's {source_user!r}")
+for name, want in (("Movies", ["/data/media/movies"]),):
+    if libraries.get(name) != want:
+        problems.append(f"the server serves {name} at {libraries.get(name)}, want {want}")
+if problems:
+    sys.exit("\n  ".join(["emby:"] + problems))
+PYEBAPI
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
 # migrate_apps_check_filebrowser: the app answers on the database the migration
 # rewrote, and every source path in it is the box's one /data.
 migrate_apps_check_filebrowser() { # migrate_apps_check_filebrowser
@@ -12639,7 +12829,7 @@ migrate_apps_box() {
     chown -R '${puid}:${pgid}' '$WORK/hostfs'"
   mkdir -p "$src/var/data/qbittorrent" "$src/var/data/Downloads" "$src/var/data/library" \
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
-    "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" \
+    "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" "$src/var/data/emby" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
     "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs"
@@ -12655,7 +12845,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   printf 's5n e2e: this config directory was the source install\n' \
@@ -12716,7 +12906,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -12766,6 +12956,9 @@ EOF
   if ! migrate_apps_source_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
     echo "could not seed the source jellyfin"; fail=1; return 0
   fi
+  if ! migrate_apps_source_emby "$MIGRATE_APPS_EMBY_USER" "$MIGRATE_APPS_EMBY_PASSWORD"; then
+    echo "could not seed the source emby"; fail=1; return 0
+  fi
   if ! migrate_apps_source_seerr "$(cat "$WORK/source/jellyfin-seerr.key")"; then
     echo "could not seed the source seerr"; fail=1; return 0
   fi
@@ -12783,7 +12976,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -12805,7 +12998,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -12822,6 +13015,9 @@ EOF
   grep -qxF "config/jellyfin/data/jellyfin.db" "$WORK/snapshot-entries.txt" ||
     { echo "the snapshot carries no jellyfin database:";
       grep jellyfin "$WORK/snapshot-entries.txt" | head -20; fail=1; }
+  grep -qxF "config/emby/data/library.db" "$WORK/snapshot-entries.txt" ||
+    { echo "the snapshot carries no emby database:";
+      grep emby "$WORK/snapshot-entries.txt" | head -20; fail=1; }
   [ "$fail" = 0 ] || return 0
 
   # ---- a fresh cluster, with box's roots bound in --------------------------
@@ -12903,7 +13099,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -12917,7 +13113,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
     app=${instance%%-*}
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
     wait_image_ready "${instance}-0" "$expected" ||
@@ -12955,6 +13151,7 @@ EOF
   migrate_apps_check_bazarr "$WORK/source/bazarr.secret" || fail=1
   migrate_apps_check_sabnzbd "$WORK/source/sabnzbd.key" || fail=1
   migrate_apps_check_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
+  migrate_apps_check_emby "$MIGRATE_APPS_EMBY_USER" "$MIGRATE_APPS_EMBY_PASSWORD" || fail=1
   migrate_apps_check_filebrowser || fail=1
   migrate_apps_check_seerr || fail=1
   migrate_apps_check_maintainerr || fail=1
@@ -13003,7 +13200,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done

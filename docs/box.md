@@ -376,7 +376,12 @@ The person's password is the one app credential box shows, once, on the run that
 made it: the chart generates it into the release Secret and box reads it back after
 that apply, so no values file and no later run carries it. The release Secret is its
 only copy, so a person who changes it in the app breaks nothing and a re-run never
-resets it. A migrated server keeps the accounts it had -- the database rewriter
+resets it. Emby's is the same rule and the same shape -- a key in the Secret, shown
+by the apply that made it -- and a migrated Emby keeps the accounts it had: its
+wizard flag is `config/system.xml`'s `IsStartupWizardCompleted`, and the chart's init
+container finds it complete, so it names nobody and writes no password over an
+account the source had. A person signs in to a migrated one with the account they
+already used. A migrated server keeps the accounts it had -- the database rewriter
 renames nothing -- and box's automation account is added beside them; when the
 source's own administrator password is not one box holds, the receipt names the
 accounts it found rather than renaming or resetting one. When box holds no password

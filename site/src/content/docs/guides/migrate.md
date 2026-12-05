@@ -135,6 +135,10 @@ snapshot on a clean host.
   behind the caches, logs and other files the server rebuilds or downloads again. On a disk
   without the room (`--minimal`, or a snapshot that will not fit beside the config) it
   carries only the state which cannot be rebuilt and the server builds the rest again.
+  Emby is the exception for now: its config directory travels whole, caches and artwork
+  included, so `--minimal` does not apply to it. Its settings, users and libraries are in
+  `data/library.db` and `data/users.db`, and a migrated one serves the libraries the plan
+  moved to the accounts the source had.
 - **Your torrents, where they are.** qBittorrent's torrents and the categories they are in
   are kept, and downloads are not moved, so seeding carries on from the same files and
   every import is still a hardlink.
@@ -143,9 +147,10 @@ snapshot on a clean host.
   survive, with the Arrs' root folders, Plex's libraries and Seerr's root folders following
   them.
 - **Your apps' own accounts.** autobrr's and qui's single account becomes box's own, so you
-  sign in through the box's login rather than the password you had.
+  sign in through the box's login rather than the password you had. Jellyfin and Emby keep
+  the accounts they had, so you sign in to those with the password you already used.
 
-qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Jellyfin, Seerr,
+qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Jellyfin, Emby, Seerr,
 Tautulli, autobrr, qui, PeerBanHelper, Maintainerr, FileBrowser Quantum and Syncthing are all
 covered. Syncthing keeps its device ID, so its peers need no new pairing. Anything else the source runs is
 left alone and listed in the report.
