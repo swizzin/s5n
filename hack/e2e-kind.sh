@@ -103,6 +103,18 @@ HELM="helm --kube-context ${CTX}"
 # tag carries the checkout's id: the docker store is the machine's.
 IMAGE_TAG="e2e-${E2E_ID}"
 IMAGE="ghcr.io/swizzin/s5n:${IMAGE_TAG}"
+# Kubelet's own AppArmor test (pkg/security/apparmor/validate.go:78 at v1.37.0): the
+# securityfs directory exists and the enabled parameter starts with Y. box records that
+# same answer from the host it runs on, and the chart names a profile only there.
+HOST_APPARMOR=0
+if [ -e /sys/kernel/security/apparmor ] &&
+  [ "$(head -c 1 /sys/module/apparmor/parameters/enabled 2>/dev/null || true)" = Y ]; then
+  HOST_APPARMOR=1
+fi
+APPARMOR_ARGS=()
+if [ "$HOST_APPARMOR" = 1 ]; then
+  APPARMOR_ARGS=(--set global.appArmor=true)
+fi
 WORK=$(mktemp -d)
 # The last line of every log is the run's own answer, whatever the cleanup says.
 trap 'code=$?; rm -rf "$WORK"; printf "E2E EXIT: %s\n" "$code"' EXIT
@@ -689,6 +701,7 @@ install_release() {
     -f "$WORK/apps-values.yaml" \
     --set gateway.host="$DOMAIN" \
     --set wiring.image.tag="$IMAGE_TAG" \
+    "${APPARMOR_ARGS[@]}" \
     --wait --timeout 15m
 }
 
@@ -709,6 +722,20 @@ log "asserting"
 $K -n "$NS" get pods -o wide
 # Only the apps: the wiring Job's pod shares the instance label and ends Completed.
 $K -n "$NS" wait --for=condition=Ready pod -l 'app.kubernetes.io/instance=s5n,s5n.io/app' --timeout=300s || fail=1
+
+# On an AppArmor host every pod names the runtime's default profile and the runtime
+# applies it: a pod that started unconfined would be taken by a host profile matching the
+# app's own binary. sonarr runs as the box's uid, so its own process is readable.
+if [ "$HOST_APPARMOR" = 1 ]; then
+  profile=$($K -n "$NS" get pod sonarr-0 -o jsonpath='{.spec.securityContext.appArmorProfile.type}')
+  [ "$profile" = RuntimeDefault ] ||
+    { echo "sonarr-0 names AppArmor profile '${profile:-none}', want RuntimeDefault on this host"; fail=1; }
+  current=$($K -n "$NS" exec sonarr-0 -c sonarr -- cat /proc/1/attr/current 2>/dev/null || true)
+  case "$current" in
+    ""|unconfined*) echo "sonarr's own process runs '${current:-unreadable}', not confined by the runtime's default profile"; fail=1 ;;
+    *) echo "sonarr's own process is confined by: ${current}" ;;
+  esac
+fi
 
 # The variant this run tests: hack/e2e-values.yaml selects lt1.2. A values file that
 # lost the line, or names another blessed build, would leave every assertion below green
