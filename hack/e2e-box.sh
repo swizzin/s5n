@@ -13203,7 +13203,12 @@ migrate_apps_check_flood() { # migrate_apps_check_flood <destination file>
 import http.cookiejar, json, sys, urllib.request
 
 base, destfile = sys.argv[1:3]
-want = open(destfile).read().strip()
+# The source saved under its /downloads; the plan renames that onto the box's
+# /data/downloads, so the migrated rule must name the box's path.
+source = open(destfile).read().strip()
+if not source.startswith("/downloads/"):
+    raise SystemExit(f"the seeded destination {source!r} is not under the source's /downloads")
+want = "/data/downloads/" + source[len("/downloads/"):]
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
