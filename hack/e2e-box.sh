@@ -13242,8 +13242,8 @@ EOF
     grep -qF "$want" "$WORK/apply-refused.txt" ||
       { echo "the refusal does not print ${want}:"; grep -n 'mv \|mkdir' "$WORK/apply-refused.txt" | head -5; fail=1; }
   done
-  for pair in "Ace ace.txt" "Switch Games switch.txt"; do
-    read -r folder file <<<"$pair"
+  for pair in "Ace|ace.txt" "Switch Games|switch.txt"; do
+    IFS='|' read -r folder file <<<"$pair"
     [ -f "${sync_home}/${folder}/${file}" ] ||
       { echo "the refused run moved ${sync_home}/${folder}: its file is not there"; fail=1; }
   done
@@ -13278,8 +13278,8 @@ EOF
   migrate_assert_ready "$CTX" qbittorrent syncthing || { fail=1; return 0; }
 
   log "the box serves the folders the operator moved, and a second apply renames nothing"
-  for pair in "Ace ace.txt" "Switch Games switch.txt"; do
-    read -r folder file <<<"$pair"
+  for pair in "Ace|ace.txt" "Switch Games|switch.txt"; do
+    IFS='|' read -r folder file <<<"$pair"
     [ -f "${DATA_PATH}/sync/${folder}/${file}" ] ||
       { echo "${DATA_PATH}/sync/${folder}/${file} is not there: the box does not have the folder"; fail=1; }
     grep -qF "path=\"/data/sync/${folder}\"" "$CONFIG_PATH/syncthing/config.xml" ||
