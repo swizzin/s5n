@@ -91,6 +91,14 @@
 {{- $_ := set $cfg "nzbget" (dict
       "url" (printf "http://nzbget:%v" .Values.apps.nzbget.port)) }}
 {{- end }}
+{{- if and .Values.apps.transmission .Values.apps.transmission.enabled }}
+{{- /* The second torrent client: no credential (the chart seals its RPC login off) and the
+       route keeps /transmission, which the init container writes as the daemon's rpc-url.
+       The Job adds the client to every Arr, with that instance's own download directory. */}}
+{{- $_ := set $cfg "transmission" (dict
+      "url" (printf "http://transmission:%v" .Values.apps.transmission.port)
+      "urlBase" "/transmission/") }}
+{{- end }}
 {{- if and .Values.apps.prowlarr .Values.apps.prowlarr.enabled }}
 {{- $_ := set $cfg "prowlarr" (dict
       "url" (printf "http://prowlarr:%v" .Values.apps.prowlarr.port)

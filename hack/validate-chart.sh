@@ -380,6 +380,21 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | 
 fi
 echo "== nzbget render: template copy, sealed paths and addresses, categories, readiness; nothing when off"
 
+# Transmission's RPC is behind the route's prefix and asks for no login: the init container
+# seals both, and the Job is given the same prefix so every Arr's client dials /transmission/rpc.
+tr=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+for want in '- transmission-config' '--rpc-url=/transmission/' '--download-dir=/data/downloads' \
+            'path: /transmission/web/' \
+            '"transmission":{"url":"http://transmission:9091","urlBase":"/transmission/"}' \
+            'image: ghcr.io/home-operations/transmission:4.1.4@sha256:'; do
+  grep -qF -- "$want" <<<"$tr" || { echo "the transmission render has no ${want}"; exit 1; }
+done
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'transmission' >/dev/null; then
+  echo "the default render mentions transmission: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== transmission render: sealed rpc-url and downloads, the Job's prefix, readiness; nothing when off"
+
 # A Seerr talks to one media server, so the Job's config names one per instance and a box
 # with both servers runs two Seerrs at names of their own. On a box with no Plex the server
 # is Jellyfin: the Job signs its owner in with the person's own server account, so the entry

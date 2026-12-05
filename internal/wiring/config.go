@@ -36,23 +36,24 @@ type Config struct {
 	ConfigMap string `json:"configMap"`
 	// Domain is the box's public domain (gateway.host), which a pending row names in
 	// a URL a person can open; empty is a plain install that matches any host.
-	Domain         string             `json:"domain,omitempty"`
-	TimeoutSeconds int                `json:"timeoutSeconds"`
-	Qbittorrent    *QbitConfig        `json:"qbittorrent,omitempty"`
-	Prowlarr       *ProwlarrConfig    `json:"prowlarr,omitempty"`
-	Plex           *PlexConfig        `json:"plex,omitempty"`
-	Tautulli       *TautulliConfig    `json:"tautulli,omitempty"`
-	Seerrs         []SeerrConfig      `json:"seerrs,omitempty"`
-	Maintainerr    *MaintainerrConfig `json:"maintainerr,omitempty"`
-	Qui            *QuiConfig         `json:"qui,omitempty"`
-	Sabnzbd        *SabnzbdConfig     `json:"sabnzbd,omitempty"`
-	Nzbget         *NzbgetConfig      `json:"nzbget,omitempty"`
-	Autobrr        *AutobrrConfig     `json:"autobrr,omitempty"`
-	Pbh            *PbhConfig         `json:"pbh,omitempty"`
-	Jellyfin       *JellyfinConfig    `json:"jellyfin,omitempty"`
-	Navidrome      *NavidromeConfig   `json:"navidrome,omitempty"`
-	Instances      []Instance         `json:"instances"`
-	Bazarrs        []BazarrConfig     `json:"bazarrs,omitempty"`
+	Domain         string              `json:"domain,omitempty"`
+	TimeoutSeconds int                 `json:"timeoutSeconds"`
+	Qbittorrent    *QbitConfig         `json:"qbittorrent,omitempty"`
+	Prowlarr       *ProwlarrConfig     `json:"prowlarr,omitempty"`
+	Plex           *PlexConfig         `json:"plex,omitempty"`
+	Tautulli       *TautulliConfig     `json:"tautulli,omitempty"`
+	Seerrs         []SeerrConfig       `json:"seerrs,omitempty"`
+	Maintainerr    *MaintainerrConfig  `json:"maintainerr,omitempty"`
+	Qui            *QuiConfig          `json:"qui,omitempty"`
+	Sabnzbd        *SabnzbdConfig      `json:"sabnzbd,omitempty"`
+	Nzbget         *NzbgetConfig       `json:"nzbget,omitempty"`
+	Transmission   *TransmissionConfig `json:"transmission,omitempty"`
+	Autobrr        *AutobrrConfig      `json:"autobrr,omitempty"`
+	Pbh            *PbhConfig          `json:"pbh,omitempty"`
+	Jellyfin       *JellyfinConfig     `json:"jellyfin,omitempty"`
+	Navidrome      *NavidromeConfig    `json:"navidrome,omitempty"`
+	Instances      []Instance          `json:"instances"`
+	Bazarrs        []BazarrConfig      `json:"bazarrs,omitempty"`
 	// Rehearsal is a box rehearsing a migration, which has no internet: a Plex claim
 	// cannot happen there, so its rows wait for the real run.
 	Rehearsal bool `json:"rehearsal,omitempty"`
@@ -217,6 +218,14 @@ type NzbgetConfig struct {
 	URL string `json:"url"`
 }
 
+// TransmissionConfig points at Transmission. It carries no credential: the chart
+// seals rpc-authentication-required false. URLBase is the prefix the route keeps,
+// which the init container writes as the daemon's rpc-url.
+type TransmissionConfig struct {
+	URL     string `json:"url"`
+	URLBase string `json:"urlBase"`
+}
+
 // BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
 // Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
 // and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
@@ -334,6 +343,13 @@ func (c *Config) validate() error {
 	}
 	if c.Nzbget != nil && c.Nzbget.URL == "" {
 		return fmt.Errorf("nzbget: url is empty")
+	}
+	if c.Transmission != nil {
+		if err := requireFields("transmission", map[string]string{
+			fieldURL: c.Transmission.URL, fieldURLBase: c.Transmission.URLBase,
+		}); err != nil {
+			return err
+		}
 	}
 	if c.Prowlarr != nil {
 		if err := requireFields("prowlarr", map[string]string{

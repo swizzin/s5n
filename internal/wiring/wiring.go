@@ -40,6 +40,15 @@ const sabClientName = "SABnzbd"
 // Sonarr, Radarr and Lidarr name it.
 const nzbClientName = "NZBGet"
 
+// trClientName is what Transmission is called in an Arr's download client list, as
+// Sonarr, Radarr and Lidarr name it.
+const trClientName = "Transmission"
+
+// trClientPriority is the last place in an Arr's order: priority 1 is what the Arr
+// picks first, 50 last (DownloadClientProvider.cs:50-53 at v5.0.0.3041), so the
+// person's existing grabs keep going to qBittorrent until they change it.
+const trClientPriority = 50
+
 // maintainerrPlexStep is the receipt row for Maintainerr's Plex connection.
 const maintainerrPlexStep = "maintainerr/plex"
 
@@ -408,6 +417,24 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		r.okStep(res, "nzbget/ready", version)
 	}
 
+	// Transmission is the second torrent client: like the usenet clients it comes
+	// before the Arrs, because an Arr's client test dials it.
+	var tr *apps.Transmission
+	trHost, trPort := "", 0
+	if c.Transmission != nil {
+		var err error
+		tr = apps.NewTransmission(c.Transmission.URL, c.Transmission.URLBase)
+		if trHost, trPort, err = hostPort(c.Transmission.URL); err != nil {
+			return r.ensure(res, "transmission/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for Transmission at %s", c.Transmission.URL)
+		if err := tr.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "transmission/ready", apps.Unchanged, err)
+		}
+		version, _ := tr.Version(ctx)
+		r.okStep(res, "transmission/ready", version)
+	}
+
 	// Every Arr gets the same qBittorrent, its own category, its root folder and
 	// hardlink imports. The Arr keys are collected for Prowlarr.
 	arrKeys := map[string]string{}
@@ -494,6 +521,31 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetArrNzbgetClientID(inst.Name, result.ID)
 			}
 			if err := r.ensureResult(res, inst.Name+"/nzbget", result, err); err != nil {
+				return err
+			}
+		}
+		if tr != nil {
+			// Transmission's category is a label, and each Arr restricts it to
+			// letters and hyphens (TransmissionSettings.cs:18 at the pinned tags),
+			// which a migrated category like 4K/Movies cannot be. The client carries
+			// no category and the instance's own download directory instead, the
+			// same /data/downloads/<category> qBittorrent saves under. Lidarr refuses
+			// a category beside a directory outright (TransmissionSettings.cs:22-24
+			// at v3.1.2.4902).
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "Transmission",
+				Protocol:       "torrent",
+				Name:           trClientName,
+				Directory:      inst.SavePath,
+				Host:           trHost,
+				Port:           trPort,
+				URLBase:        c.Transmission.URLBase,
+				Priority:       trClientPriority,
+			}, owned.ArrTransmissionClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrTransmissionClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/transmission", result, err); err != nil {
 				return err
 			}
 		}

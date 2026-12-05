@@ -212,6 +212,16 @@ func arrCategoryField(instance string) string {
 	return "tvCategory"
 }
 
+func arrDirectoryField(instance string) string {
+	switch {
+	case strings.HasPrefix(instance, "radarr"):
+		return "movieDirectory"
+	case strings.HasPrefix(instance, "lidarr"):
+		return "musicDirectory"
+	}
+	return "tvDirectory"
+}
+
 func (f *fakeStack) arrHandler(instance, urlBase string) http.HandlerFunc {
 	api := arrAPI(instance)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -297,6 +307,19 @@ func (f *fakeStack) serveArrClients(w http.ResponseWriter, r *http.Request, inst
 					map[string]any{"name": "username"},
 					map[string]any{"name": "password", "privacy": "password"},
 					map[string]any{"name": arrCategoryField(instance)},
+				},
+			},
+			{
+				"implementation": "Transmission", "configContract": "TransmissionSettings",
+				"fields": []any{
+					map[string]any{"name": "host"},
+					map[string]any{"name": "port"},
+					map[string]any{"name": "useSsl"},
+					map[string]any{"name": "urlBase"},
+					map[string]any{"name": "username"},
+					map[string]any{"name": "password", "privacy": "password"},
+					map[string]any{"name": arrCategoryField(instance)},
+					map[string]any{"name": arrDirectoryField(instance)},
 				},
 			},
 		})
@@ -444,6 +467,38 @@ func (f *fakeStack) nzbgetHandler(fault bool) http.HandlerFunc {
 			return
 		}
 		_, _ = w.Write([]byte(`{"version":"1.1","result":"26.3","id":1}`))
+	}
+}
+
+// transmissionHandler answers the daemon's RPC: a call without the session id is a
+// 409 that carries one, and a session-get then answers the version
+// (libtransmission/rpc-server.cc at 4.1.4).
+func (f *fakeStack) transmissionHandler(fault bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/transmission/rpc" {
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("X-Transmission-Session-Id") != "wiring-session" {
+			w.Header().Set("X-Transmission-Session-Id", "wiring-session")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		var body struct {
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if fault || body.Method != "session-get" {
+			_, _ = w.Write([]byte(`{"result":"method name not recognized"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"result":"success","arguments":{"version":"4.1.4"}}`))
 	}
 }
 
