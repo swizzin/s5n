@@ -1769,8 +1769,9 @@ grep -qi '<!doctype html' "$WORK/jackett-dashboard.html" ||
 # Its settings file is the config claim's, one level down the /config mount, and it
 # holds what the chart sealed: the port, the base path, no dashboard password, the
 # listen bind every interface. Nothing of it is on the data claim.
-jackett_config=$($K -n "$NS" exec jackett-0 -- jq -r '[.Port, .BasePathOverride, (.AdminPassword // ""), .AllowExternal, .UpdateDisabled] | @tsv' /config/Jackett/ServerConfig.json || true)
-read -r jackett_port jackett_base jackett_password jackett_external jackett_updates <<<"$jackett_config"
+# "|", not @tsv: read collapses a run of tabs, and the empty password is an empty field.
+jackett_config=$($K -n "$NS" exec jackett-0 -- jq -r '[.Port, .BasePathOverride, (.AdminPassword // ""), .AllowExternal, .UpdateDisabled] | map(tostring) | join("|")' /config/Jackett/ServerConfig.json || true)
+IFS='|' read -r jackett_port jackett_base jackett_password jackett_external jackett_updates <<<"$jackett_config"
 echo "  ServerConfig.json: port=${jackett_port} base=${jackett_base} password='${jackett_password}' external=${jackett_external} updatesDisabled=${jackett_updates}"
 [ "$jackett_port" = 9117 ] && [ "$jackett_base" = /jackett ] ||
   { echo "Jackett did not keep the port and base path the init container wrote"; fail=1; }
