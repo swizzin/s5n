@@ -15,6 +15,7 @@ import (
 	"github.com/swizzin/s5n/internal/jackconf"
 	"github.com/swizzin/s5n/internal/jellyconf"
 	"github.com/swizzin/s5n/internal/netconf"
+	"github.com/swizzin/s5n/internal/nzbconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
 	"github.com/swizzin/s5n/internal/stconf"
@@ -42,6 +43,8 @@ func main() {
 		err = runBazarrConfig(os.Args[2:])
 	case "sabnzbd-config":
 		err = runSabnzbdConfig(os.Args[2:])
+	case "nzbget-config":
+		err = runNzbgetConfig(os.Args[2:])
 	case "jellyfin-config":
 		err = runJellyfinConfig(os.Args[2:])
 	case "syncthing-config":
@@ -76,6 +79,7 @@ commands:
   tautulli-config  seed Tautulli's api_key into config.ini
   bazarr-config    seed Bazarr's api key and URL base into config/config.yaml
   sabnzbd-config   seed SABnzbd's URL base, download paths and API key into sabnzbd.ini
+  nzbget-config    seed NZBGet's download paths, login and authorized addresses into nzbget.conf
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
   syncthing-config write the listen addresses, GUI address and folder default into config.xml
   netronome-config write the listen address, URL base, database path and login whitelist into config.toml
@@ -547,5 +551,56 @@ func runSabnzbdConfig(args []string) error {
 		return err
 	}
 	fmt.Printf("sabnzbd-config: sealed %s (url_base %s, downloads under %s)\n", *conf, *urlBase, *completeDir)
+	return nil
+}
+
+// runNzbgetConfig seals the download paths, the control login and the authorized
+// addresses into nzbget.conf, and leaves each Arr's category in a directory of its
+// own: the image's template puts the downloads under /config, where no import can be
+// a hardlink, and its login on.
+func runNzbgetConfig(args []string) error {
+	fs := flag.NewFlagSet("nzbget-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/nzbget.conf", "path to NZBGet's nzbget.conf")
+	authorizedIP := fs.String("authorized-ip", "", "comma-separated addresses or masks NZBGet lets in without a password")
+	mainDir := fs.String("main-dir", "/data/downloads", "where NZBGet keeps its queue, incoming nzbs and scripts")
+	destDir := fs.String("dest-dir", "/data/downloads", "where a finished download waits for an Arr to import")
+	interDir := fs.String("inter-dir", "/data/downloads/incomplete", "where a download is unpacked while it runs")
+	var categories stringList
+	fs.Var(&categories, "category", "an Arr's category, left in a directory of that name under --dest-dir (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	existing, err := os.ReadFile(*conf)
+	if os.IsNotExist(err) {
+		return fmt.Errorf("%s: %w (the pod's defaults step writes it from the image's template first)", *conf, err)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	var authorized []string
+	for _, part := range strings.Split(*authorizedIP, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			authorized = append(authorized, part)
+		}
+	}
+	out, changed, err := nzbconf.Seal(existing, nzbconf.Settings{
+		AuthorizedIP: authorized,
+		MainDir:      *mainDir,
+		DestDir:      *destDir,
+		InterDir:     *interDir,
+		Categories:   categories,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if !changed {
+		fmt.Printf("nzbget-config: %s already holds the sealed settings\n", *conf)
+		return nil
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("nzbget-config: sealed %s (downloads under %s, %d categories)\n", *conf, *destDir, len(categories))
 	return nil
 }
