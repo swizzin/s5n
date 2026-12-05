@@ -51,7 +51,7 @@ func (d *discovery) plan(data *plan.Data) *plan.Plan {
 			MediaServer:      in.mediaServer,
 			Home:             in.home,
 			HomeHost:         in.homeHost,
-			Paths:            append(d.pathRules(in, data), d.homeRules(in)...),
+			Paths:            addRules(d.pathRules(in, data), d.homeRules(in)),
 		}
 	}
 	for _, s := range d.rep.Skipped {

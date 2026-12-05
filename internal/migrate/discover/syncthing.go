@@ -159,3 +159,20 @@ func (d *discovery) noteHomeLeft(in *instance, configTop string, used map[string
 func plainName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
 }
+
+// addRules is base with every rule of extra whose From no rule names yet: one
+// container path is one directory, and a mount that already has a rule keeps it.
+func addRules(base, extra []plan.PathRule) []plan.PathRule {
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, r := range base {
+		seen[r.From] = true
+	}
+	for _, r := range extra {
+		if seen[r.From] {
+			continue
+		}
+		seen[r.From] = true
+		base = append(base, r)
+	}
+	return base
+}

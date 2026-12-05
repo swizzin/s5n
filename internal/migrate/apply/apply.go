@@ -100,6 +100,9 @@ type Summary struct {
 	// Renames and MediaRenames are the data and library renames (plan.Data).
 	Renames      []string
 	MediaRenames []string
+	// HomeRenames are the folders the run moves out of an app's home into the
+	// data root, as `~/Ace to /data/sync/Ace`.
+	HomeRenames []string
 	// Defaults are the plan's own decisions (plan.Defaults), never silent: the
 	// confirm names every one.
 	Defaults []string
@@ -196,6 +199,9 @@ func (s Summary) Lines() []string {
 	}
 	for _, r := range s.MediaRenames {
 		rows = append(rows, "data: rename media/"+r)
+	}
+	for _, r := range s.HomeRenames {
+		rows = append(rows, "folders: rename "+r)
 	}
 	if s.Stopped > 0 {
 		rows = append(rows, fmt.Sprintf("%d torrents written stopped", s.Stopped))
@@ -363,6 +369,9 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	if err := m.renameData(); err != nil {
 		return m.res, err
 	}
+	if err := m.renameHome(); err != nil {
+		return m.res, err
+	}
 	if err := m.move(); err != nil {
 		return m.res, err
 	}
@@ -440,6 +449,7 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 		defer data.Close()
 	}
 	items = append(items, preflightData(p, env, st, data)...)
+	items = append(items, preflightHome(p, env, st, data)...)
 	for _, name := range planApps(p) {
 		items = append(items, preflightApp(p, env, st, config, name)...)
 	}
@@ -793,6 +803,12 @@ func (m *migration) summary() Summary {
 			}
 			s.MediaRenames = append(s.MediaRenames, pair[0]+" to "+pair[1])
 		}
+	}
+	for _, r := range homeRenames(m.p) {
+		if has(m.st.Renamed, r.Key) {
+			continue
+		}
+		s.HomeRenames = append(s.HomeRenames, "~/"+r.Name+" to "+r.InBox)
 	}
 	for _, name := range planApps(m.p) {
 		rep := m.checks[name]
