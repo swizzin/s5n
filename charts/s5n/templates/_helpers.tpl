@@ -414,6 +414,13 @@ fsGroupChangePolicy: OnRootMismatch
 runAsNonRoot: true
 seccompProfile:
   type: RuntimeDefault
+{{- /* The runtime's default AppArmor profile, only where the host enforces AppArmor:
+       kubelet refuses any profile on a host without it (pkg/security/apparmor/validate.go:78
+       at v1.37.0), and an unconfined pod is taken by a host's path-attached profile. */}}
+{{- if .Values.global.appArmor }}
+appArmorProfile:
+  type: RuntimeDefault
+{{- end }}
 {{- end -}}
 
 {{- /* s5n.readinessPath: the path an app's readinessProbe asks for, or "" for a TCP connect

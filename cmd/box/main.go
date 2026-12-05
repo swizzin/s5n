@@ -1111,9 +1111,12 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		HasLogin:   hasLogin(o.pathsInNode),
 		GatewayIP:  gatewayProxyIP(kubeconfig),
 		PodCIDRs:   podCIDRs(kubeconfig),
-		NodePorts:  nodePorts(kubeconfig),
-		Installed:  boxIsInstalled(kubeconfig),
-		Schema:     chart.Schema,
+		// Read from the host box runs on, not the cluster: kubelet enforces the profile
+		// a pod names, or refuses the pod when the host has no AppArmor at all.
+		AppArmor:  func() bool { return setup.AppArmorEnabled("/") },
+		NodePorts: nodePorts(kubeconfig),
+		Installed: boxIsInstalled(kubeconfig),
+		Schema:    chart.Schema,
 		Apply: func(ctx context.Context, req setup.ApplyOptions) error {
 			// Resolve bootstrap's cluster here, after the files are written, so a
 			// host without one still gets them.

@@ -106,6 +106,19 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 		base["rehearsal"] = true
 		base["rehearsalGate"] = gate
 	}
+	// The host's AppArmor answer, BoxOnly and injected the same way: written only for a
+	// release that declares the key, because an older chart's schema would refuse it.
+	if global, ok := s.Grant.data["global"].(map[string]any); ok {
+		if on, _ := global["appArmor"].(bool); on {
+			declared, err := Declares(c.Schema, "global", "appArmor")
+			if err != nil {
+				return nil, err
+			}
+			if declared {
+				setPath(base, []string{"global", "appArmor"}, true)
+			}
+		}
+	}
 	// The claim names are box's, from the volumes it creates, applied last so
 	// nothing can shadow them.
 	overlay(base, claims(vols), nil)
