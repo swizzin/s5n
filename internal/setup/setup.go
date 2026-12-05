@@ -249,6 +249,47 @@ type Login struct {
 	OIDC []string
 }
 
+// podNetworkAnswers writes the cluster's pod network for every app whose chart
+// declares a proxy key. It does not read the granted app list: a migrate install
+// answers with every app off and switches the plan's on afterwards, and an app
+// switched on then must still believe the login's header. A missing network warns
+// only for an app this run switched on; nothing is on in that case on a migrate
+// install, and the next configure fills it in.
+func (d *Decision) podNetworkAnswers(ctx context.Context, apps []string) ([]answer, error) {
+	if d.PodCIDRs == nil {
+		return nil, nil
+	}
+	var out []answer
+	for _, proxy := range []struct{ app, key, name, warn string }{
+		{"jellyfin", "knownProxies", "Jellyfin", "Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+		{"navidrome", "trustedProxies", "Navidrome", "Navidrome ignores the login's Remote-User header: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+	} {
+		declared, err := seedbox.Declares(d.Schema, "apps", proxy.app, proxy.key)
+		if err != nil {
+			return nil, err
+		}
+		if !declared {
+			continue
+		}
+		cidrs, err := d.PodCIDRs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(cidrs) == 0 {
+			if contains(apps, proxy.app) {
+				d.report().Warn(proxy.warn)
+			}
+			continue
+		}
+		list := make([]any, len(cidrs))
+		for i, c := range cidrs {
+			list[i] = c
+		}
+		out = append(out, answer{key: "apps." + proxy.app + "." + proxy.key, value: list})
+	}
+	return out, nil
+}
+
 // report is the one place init writes progress.
 func (d *Decision) report() say.Reporter { return say.Or(d.Say, nil) }
 
@@ -590,34 +631,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// The cluster's pod network for an app trusting the forwarded address. The chart's
 	// key decides whether this release carries it: an older chart would refuse it.
 	// Empty is not fatal -- every request just looks local.
-	if d.PodCIDRs != nil {
-		for _, proxy := range []struct{ app, key, name, warn string }{
-			{"jellyfin", "knownProxies", "Jellyfin", "Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
-			{"navidrome", "trustedProxies", "Navidrome", "Navidrome ignores the login's Remote-User header: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
-		} {
-			declared, err := seedbox.Declares(d.Schema, "apps", proxy.app, proxy.key)
-			if err != nil {
-				return res, err
-			}
-			if !declared || !contains(apps, proxy.app) {
-				continue
-			}
-			cidrs, err := d.PodCIDRs(ctx)
-			if err != nil {
-				return res, err
-			}
-			if len(cidrs) == 0 {
-				d.report().Warn(proxy.warn)
-				continue
-			}
-			list := make([]any, len(cidrs))
-			for i, c := range cidrs {
-				list[i] = c
-			}
-			grantAnswers = append(grantAnswers, answer{key: "apps." + proxy.app + "." + proxy.key, value: list})
-		}
+	proxies, err := d.podNetworkAnswers(ctx, apps)
+	if err != nil {
+		return res, err
 	}
-
+	grantAnswers = append(grantAnswers, proxies...)
 	res.GrantChanged, res.ValuesChanged, err = d.writeFiles(opts, sb, grantNow, base, grantAnswers, stored)
 	if err != nil {
 		return res, err

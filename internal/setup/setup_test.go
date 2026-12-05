@@ -1377,3 +1377,37 @@ func TestAGatewayWithNoProxyAddressSaysWhatToRun(t *testing.T) {
 		t.Fatalf("the screen does not carry the warning %q:\n%s", want, h.out)
 	}
 }
+
+// A migrate install answers with every app off and switches the plan's on afterwards,
+// so the pod network has to be in the grant for an app this run does not enable: the
+// app switched on later still has to believe the login's header.
+func TestThePodNetworkIsWrittenForAnAppThisRunSwitchesOff(t *testing.T) {
+	h := newHarness(t)
+	h.decision.Schema = chartAt(t, "../../charts/s5n").Schema
+	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
+		return []string{"10.244.0.0/16"}, nil
+	}
+	got, err := h.decision.podNetworkAnswers(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("pod network answers: %v", err)
+	}
+	want := map[string]bool{
+		"apps.jellyfin.knownProxies":    false,
+		"apps.navidrome.trustedProxies": false,
+	}
+	for _, a := range got {
+		if _, ok := want[a.key]; !ok {
+			continue
+		}
+		list, _ := a.value.([]any)
+		if len(list) != 1 || list[0] != "10.244.0.0/16" {
+			t.Fatalf("%s = %v, want the cluster's pod network", a.key, a.value)
+		}
+		want[a.key] = true
+	}
+	for key, found := range want {
+		if !found {
+			t.Fatalf("the grant has no %s, so an app a later apply switches on cannot trust the login's header", key)
+		}
+	}
+}
