@@ -247,6 +247,37 @@ func TestConfigureDropsOneMountAndAddsAnother(t *testing.T) {
 	}
 }
 
+// A mount already backing a volume cannot point at another directory: the volume's
+// path is fixed, so the run refuses and names the two steps that move it.
+func TestConfigureRefusesMovingAMountOnAnInstalledBox(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, grantWithMounts("    hdd:\n      path: /mnt/hdd\n"))
+	write(t, h.valuesPath, reRunValues)
+	h.host.dirs["/mnt/hdd"] = true
+	h.host.dirs["/mnt/new"] = true
+	h.installedOn(true)
+	before := h.read(h.grantPath)
+	opts := mountUnattended(h)
+	opts.Mounts = map[string]string{"hdd": "/mnt/new"}
+	opts.MountsSet = true
+
+	_, err := h.run(opts)
+	if err == nil {
+		t.Fatalf("configure moved a mount's volume:\n%s", h.out)
+	}
+	for _, want := range []string{"never changes in place", "/mnt/hdd", "/mnt/new", "--mount hdd="} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if got := h.read(h.grantPath); got != before {
+		t.Errorf("a refused move rewrote the grant:\n%s", got)
+	}
+	if len(h.applied) > 0 {
+		t.Error("a refused move handed over to apply")
+	}
+}
+
 // The warning is the hardlink contract's: only a box with both a download client and a
 // media server can lose an import to a mount on another filesystem, and it says it once.
 func TestTheMountFilesystemWarningNeedsBothEnds(t *testing.T) {

@@ -24,6 +24,10 @@ type mountTarget struct {
 	path string
 	// change says the grant's path for this mount is new or different.
 	change bool
+	// repath says an existing mount is asked for another directory: old is the one the
+	// grant holds, and a volume never changes its path in place.
+	repath bool
+	old    string
 	// remove says the grant no longer names it, so the grant loses the key.
 	remove bool
 	// dropAll says this removal is the last mount, so the whole branch goes.
@@ -33,7 +37,7 @@ type mountTarget struct {
 // decideMounts settles --mount against the grant: with no flag every mount stays, and
 // a flag adds or changes one, or (with an empty directory) drops it. Every name, path
 // and overlap is checked before anything is written.
-func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath, configPath string, uid, gid int) (all, edits []mountTarget, err error) {
+func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath, configPath string, uid, gid int, installed bool) (all, edits []mountTarget, err error) {
 	current, err := grantMounts(grantNow)
 	if err != nil {
 		return nil, nil, err
@@ -54,7 +58,7 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 			case path == "":
 			default:
 				final[name] = path
-				targets = append(targets, mountTarget{name: name, path: path, change: !had || was != path})
+				targets = append(targets, mountTarget{name: name, path: path, change: !had || was != path, repath: had && was != path, old: was})
 			}
 		}
 	}
@@ -78,6 +82,14 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 		}
 	}
 	edits = targets
+	if installed {
+		for _, t := range targets {
+			if t.repath {
+				return nil, nil, fmt.Errorf("--mount %s: this box's volume already backs %s, and a volume's path never changes in place: drop it with --mount %s= and grant %s on the next run",
+					t.name, t.old, t.name, t.path)
+			}
+		}
+	}
 	if len(final) == 0 {
 		return all, edits, nil
 	}

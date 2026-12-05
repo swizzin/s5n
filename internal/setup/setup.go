@@ -360,7 +360,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 
 	// What is at those paths and whether a missing one may be created; the report is
 	// read-only. A granted mount is one more root here, under the data tree.
-	mounts, mountEdits, err := d.decideMounts(opts, grantNow, dataPath, configPath, puid, pgid)
+	mounts, mountEdits, err := d.decideMounts(opts, grantNow, dataPath, configPath, puid, pgid, fixed)
 	if err != nil {
 		return res, d.stop(err)
 	}
