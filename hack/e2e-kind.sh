@@ -2620,10 +2620,13 @@ for n in range(1, 100):
     name = options.get(f"Category{n}.Name")
     if name is None:
         break
-    cats[name.lower()] = options.get(f"Category{n}.DestDir")
-for name, directory in {"tv": "tv", "movies": "movies", "4k/movies": "4K/Movies", "music": "music"}.items():
-    if cats.get(name) != directory:
-        problems.append(f"category {name}: destdir {cats.get(name)!r}, want {directory!r}")
+    cats[name] = options.get(f"Category{n}.DestDir")
+# Names exactly as each Arr spells its category, because the Arr's own client test
+# compares them exactly. The config RPC reports a relative DestDir resolved against
+# DestDir, so either spelling of the same directory is the init's.
+for name in ("tv", "movies", "4K/Movies", "music"):
+    if cats.get(name) not in (name, f"{options.get('DestDir')}/{name}"):
+        problems.append(f"category {name}: destdir {cats.get(name)!r}, want {name!r} under DestDir (categories {sorted(cats)})")
 if problems:
     print("; ".join(problems))
     sys.exit(1)
