@@ -49,6 +49,7 @@ export default defineConfig({
 						'apps/jellyfin',
 						'apps/lidarr',
 						'apps/maintainerr',
+						'apps/netronome',
 						'apps/pbh',
 						'apps/plex',
 						'apps/prowlarr',

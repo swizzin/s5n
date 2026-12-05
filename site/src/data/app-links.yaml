@@ -94,6 +94,11 @@ maintainerr:
   github: "https://github.com/maintainerr/maintainerr"
   docs: "https://docs.maintainerr.info/"
 
+netronome:
+  home: "https://netrono.me/"
+  github: "https://github.com/autobrr/netronome"
+  docs: "https://netrono.me/docs/"
+
 syncthing:
   home: "https://syncthing.net/"
   github: "https://github.com/syncthing/syncthing"

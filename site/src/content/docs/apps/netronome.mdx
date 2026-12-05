@@ -1,0 +1,25 @@
+---
+title: Netronome
+description: Measures the line's speed and keeps the history.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="netronome" />
+
+Netronome runs a speed test against a server you pick and keeps what it measured: the
+throughput of a test, a traceroute to a host, packet loss over time. It is idle until a test
+is started or a schedule fires. It has no login of its own: box's login is the only thing in
+front of it.
+
+## What box sets up
+
+- **Its configuration file,** with the address the box serves it at and its database on the
+  config volume, so an update never touches its history.
+- **Its own login, switched off.** box's login is in front of it, and only the box's gateway
+  reaches its port.
+
+## What's yours
+
+- A speed-test server, a traceroute target, and the schedules for each: Netronome dials
+  them on the internet, so nothing here has an address inside the box.
