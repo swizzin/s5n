@@ -47,6 +47,7 @@ export default defineConfig({
 						'apps/calibre-web',
 						'apps/emby',
 						'apps/filebrowser',
+						'apps/flood',
 						'apps/jellyfin',
 						'apps/lidarr',
 						'apps/maintainerr',
