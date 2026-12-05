@@ -65,11 +65,10 @@ var catalogApps = map[string]appInfo{
 	"tautulli": {config: []string{configPath}, port: tautulliPort},
 	// Jellyfin's /config is the image's JELLYFIN_DATA_DIR; /cache is scratch, mapped
 	// onto itself like Plex's /transcode.
-	"jellyfin": {config: []string{configPath}, port: jellyfinPort, scratch: []string{"/cache"},
-		aliases: []string{"emby"}},
+	"jellyfin": {config: []string{configPath}, port: jellyfinPort, scratch: []string{"/cache"}},
 	// Emby's program data is /config too (-programdata /config, apps/emby/entrypoint.sh:19 at
 	// 7af34cc1), with its settings under config/ and its databases under data/.
-	"emby": {config: []string{configPath}},
+	"emby": {config: []string{configPath}, port: embyPort},
 	// Seerr's images default CONFIG_DIRECTORY to /app/config; the chart mounts its
 	// claim there, though its own deployments use /config. It takes instances because a
 	// box runs one per media server: a source with seerr and seerr-jellyfin is two.
@@ -555,6 +554,7 @@ func peerBanHelperPort(_ string, conf appConfig, _ map[string]string) (int, bool
 }
 
 // jellyfinPort is NetworkConfiguration.InternalHttpPort in config/network.xml, or
+// 8096, its default (MediaBrowser.Common/Net/NetworkConfiguration.cs at v12.4).
 func jellyfinPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
 	data, ok, err := conf.file("config/network.xml")
 	if err != nil || !ok {
@@ -568,6 +568,25 @@ func jellyfinPort(_ string, conf appConfig, _ map[string]string) (int, bool, err
 	}
 	if network.InternalHttpPort > 0 {
 		return network.InternalHttpPort, true, nil
+	}
+	return 8096, true, nil
+}
+
+// embyPort is ServerConfiguration.HttpServerPortNumber in config/system.xml: the
+// port 4.10.3.0 writes the value it listens on to, and reads again at start.
+func embyPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config/system.xml")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	var server struct {
+		HttpPort int `xml:"HttpServerPortNumber"`
+	}
+	if err := xml.Unmarshal(data, &server); err != nil {
+		return 0, false, nil
+	}
+	if server.HttpPort > 0 {
+		return server.HttpPort, true, nil
 	}
 	return 8096, true, nil
 }
