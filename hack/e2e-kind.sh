@@ -205,7 +205,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,jackett,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -342,7 +342,7 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
 # The ids are the chart's default puid:pgid, which is what these pods run as.
-go run ./hack/render-grant charts/s5n "$NS" 30080,30081 NodePort 1000 1000 | $K apply -f - >/dev/null
+go run ./hack/render-grant charts/s5n "$NS" 30080,30081,30082 NodePort 1000 1000 | $K apply -f - >/dev/null
 
 # A binding takes effect a moment after it is created, and each of the two on its own, so
 # this waits for a denial from each. A dry-run create is a real admission request that
@@ -684,6 +684,12 @@ apps:
     enabled: true
     trustedProxies:
       - 10.244.0.0/16
+  # The second torrent client: on for this install, and its peer Service is the same shape
+  # with its own granted port.
+  transmission:
+    enabled: true
+    torrent:
+      port: 30082
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -1113,6 +1119,10 @@ code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/initia
 echo "GET /sonarr/initialize.json via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/qbittorrent/")
 echo "GET /qbittorrent/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# Transmission's web client is served under the rpc-url prefix, and its RPC answers 409
+# until a request carries the session id it returned; a plain GET proves the first.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/transmission/web/" || true)
+echo "GET /transmission/web/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 
 # qBittorrent's WebUI skips its login for the private ranges and loopback (docs/box.md,
 # "Logins"), which is what lets every app that calls it hold no credential. A 403 here
@@ -1163,6 +1173,46 @@ printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelistEnabled=true" ||
   { echo "qBittorrent.conf does not enable the subnet whitelist"; fail=1; }
 printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelist=10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7" ||
   { echo "qBittorrent.conf does not carry the five private ranges in QSettings' list form"; fail=1; }
+
+# Transmission's RPC answers only to a request carrying the session id it hands out with
+# its 409, so the first call is the shape a client uses. The settings it reports are the
+# chart's: its own login and whitelists off, the route's prefix, the granted peer port and
+# the data claim's download directory.
+port_forward transmission-0 9091 || { echo "could not reach Transmission"; fail=1; }
+tr_headers="$WORK/transmission-rpc-headers.txt"
+tr_first=$(curl -s -D "$tr_headers" -o /dev/null -w '%{http_code}' \
+  "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+tr_sid=$(awk 'tolower($1) == "x-transmission-session-id:" {print $2}' "$tr_headers" 2>/dev/null | tr -d '\r' | tail -1)
+tr_body=$(curl -s -H "X-Transmission-Session-Id: ${tr_sid}" \
+  -d '{"method":"session-get"}' "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+port_forward_stop
+echo "  transmission RPC: first call ${tr_first}, session id ${tr_sid:+set}"
+[ "$tr_first" = 409 ] || { echo "Transmission's RPC answered ${tr_first} to a call with no session id, want 409"; fail=1; }
+[ -n "$tr_sid" ] || { echo "Transmission's 409 carried no session id"; fail=1; }
+printf '%s' "$tr_body" >"$WORK/transmission-session.json"
+if python3 - "$WORK/transmission-session.json" <<'PYTR'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+args = doc.get("arguments") or {}
+want = {
+    "download-dir": "/data/downloads",
+    "rpc-url": "/transmission/",
+    "peer-port": 30082,
+    "rpc-authentication-required": False,
+    "rpc-whitelist-enabled": False,
+    "rpc-host-whitelist-enabled": False,
+}
+problems = []
+if doc.get("result") != "success":
+    problems.append("result is %r" % (doc.get("result"),))
+for key, value in want.items():
+    if args.get(key) != value:
+        problems.append("%s = %r, want %r" % (key, args.get(key), value))
+print("  transmission session-get: " + ", ".join("%s=%r" % (k, args.get(k)) for k in want))
+if problems:
+    sys.exit("\n  ".join(["transmission:"] + problems))
+PYTR
+then :; else fail=1; fi
 # ---- apps with a host of their own ------------------------------------------
 # Plex and Seerr are not under a path: their route is <app>.<domain>, their own listener
 # serves the certificate Pebble issued, and their UI's absolute asset paths resolve from
@@ -2005,6 +2055,22 @@ then
   :
 else
   echo "TCP ${PEER_ADDR}:30080 -> REFUSED/TIMEOUT"; fail=1
+fi
+
+# Transmission's peer Service is the same shape on the port the grant gave it.
+tr_peer_type=$($K -n "$NS" get svc transmission-peers \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
+echo "transmission peers Service: ${tr_peer_type}"; [ "$tr_peer_type" = NodePort/30082/30082/TCP/UDP ] || fail=1
+if python3 - "$PEER_ADDR" <<'PY'
+import socket, sys
+s = socket.create_connection((sys.argv[1], 30082), timeout=10)
+s.close()
+print("TCP", sys.argv[1], "30082 -> connected")
+PY
+then
+  :
+else
+  echo "TCP ${PEER_ADDR}:30082 -> REFUSED/TIMEOUT"; fail=1
 fi
 
 # Syncthing's sync Service is the same shape on the number its own config listens on, so a

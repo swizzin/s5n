@@ -588,7 +588,7 @@ fi
 log "preparing host paths (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c "
   mkdir -p '$DATA_PATH' \\
-           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome,calibre-web}
+           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome,calibre-web,transmission}
   chown -R $SEEDBOX_PUID:$SEEDBOX_PGID '$DATA_PATH' '$CONFIG_PATH'"
 
 # The update and upgrade scenarios' extra step: group and other get the owner's rights.
@@ -653,6 +653,8 @@ APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,
 # The jellyfin scenario is the one box that runs no Plex: its request page is then the
 # Jellyfin-mode Seerr, which is what it exists to prove.
 [ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,bazarr,prowlarr,jellyfin,seerr"
+# The migration scenario carries a second torrent client, so its box runs one too.
+[ "$SCENARIO" = migrate-apps ] && APPS="$APPS,transmission"
 
 # page_args: the chart's signature page, for this tree's box. The published box the
 # upgrade scenario installs with predates the flag and verifies nothing, so it gets none.
@@ -11371,15 +11373,15 @@ PY
 
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Flood, Syncthing, Netronome
-# and Calibre-Web. The source install and the flow are `migrate`'s (docs/box.md "migrate");
+# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Flood, Syncthing, Netronome,
+# Calibre-Web and Transmission. The source install and the flow are `migrate`'s (docs/box.md "migrate");
 # what this adds is a seed through each app's own API and a read-back through it,
 # because a rewriter that does not do what it promises is what the scenario exists to
 # catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
 # Lidarr, Jackett, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr,
-# Syncthing, Netronome and Calibre-Web, and the Sonarr and Radarr the `migrate` scenario pins,
+# Syncthing, Netronome, Calibre-Web and Transmission, and the Sonarr and Radarr the `migrate` scenario pins,
 # which Bazarr and Prowlarr read. Prowlarr is 2.7.0.5723 -- the release
 # internal/migrate/arr names -- so the chart's 3.1.0.5799 runs the app's own database
 # upgrade on a database a 2.7 wrote.
@@ -11538,6 +11540,12 @@ EOF
   netronome_image=$(chart_image netronome) ||
     { echo "could not read the chart's netronome pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" netronome "$netronome_image" 7575 /data none no
+  # The second torrent client, over the same downloads tree qBittorrent mounts: its
+  # settings.json is the source's own, and one torrent is added through its RPC below.
+  local transmission_image
+  transmission_image=$(chart_image transmission) ||
+    { echo "could not read the chart's transmission pin from charts/s5n/variants.yaml"; return 1; }
+  migrate_apps_source_app "$file" transmission "$transmission_image" 9091 /config downloads no
   for app in lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
@@ -13358,6 +13366,93 @@ PY
   migrate_forward_stop
 }
 
+# migrate_apps_source_transmission <src>: one torrent added through Transmission's own
+# RPC, from a .torrent this script makes, over the same downloads tree the Arrs import
+# from. The torrent is stopped at the end so the resume file the migration rewrites is
+# on the host before the source is cut over.
+migrate_apps_source_transmission() { # migrate_apps_source_transmission <src>
+  local src=$1 file="$src/var/data/Downloads/transmission.mkv" torrent="$src/var/data/transmission/transmission.torrent" rc
+  printf 's5n e2e: a downloaded file Transmission checks the torrent against\n' >"$file"
+  python3 hack/make-torrent.py --file "$file" --name transmission.mkv \
+    --announce http://tracker.example.test/announce --out "$torrent" \
+    --meta "$WORK/source/transmission-torrent.json" >/dev/null ||
+    { echo "could not make the source Transmission's torrent"; return 1; }
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/transmission 9091 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base = sys.argv[1]
+sid = None
+
+def rpc(payload):
+    global sid
+    headers = {"Content-Type": "application/json"}
+    if sid:
+        headers["X-Transmission-Session-Id"] = sid
+    request = urllib.request.Request(base + "/transmission/rpc",
+                                     data=json.dumps(payload).encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as err:
+        if err.code != 409:
+            sys.exit("Transmission RPC answered %d: %s" % (err.code, err.read().decode("utf-8", "replace")[:300]))
+        sid = err.headers.get("X-Transmission-Session-Id")
+        if not sid:
+            sys.exit("Transmission's 409 carried no session id")
+        return rpc(payload)
+
+for _ in range(120):
+    try:
+        rpc({"method": "session-get"})
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("Transmission's RPC never answered")
+
+added = rpc({"method": "torrent-add", "arguments": {
+    "filename": "/config/transmission.torrent",
+    "download-dir": "/downloads",
+    "paused": False,
+}})
+if added.get("result") != "success":
+    sys.exit("Transmission refused the torrent: %r" % added)
+torrent = (added.get("arguments") or {}).get("torrent-added") or {}
+tid = torrent.get("id")
+if tid is None:
+    sys.exit("Transmission added no torrent: %r" % added)
+
+for _ in range(120):
+    got = rpc({"method": "torrent-get", "arguments": {"ids": [tid],
+               "fields": ["id", "name", "downloadDir", "percentDone", "status"]}})
+    rows = (got.get("arguments") or {}).get("torrents") or []
+    if rows and rows[0].get("percentDone") == 1:
+        break
+    time.sleep(1)
+else:
+    sys.exit("Transmission never verified the torrent: %r" % got)
+row = rows[0]
+if row.get("downloadDir") != "/downloads":
+    sys.exit("the source torrent's downloadDir is %r, want /downloads" % row.get("downloadDir"))
+rpc({"method": "torrent-stop", "arguments": {"ids": [tid]}})
+print("  transmission: added %r at %s, verified complete, stopped so its resume is saved"
+      % (row.get("name"), row.get("downloadDir")), file=sys.stderr)
+PY
+  rc=$?
+  migrate_forward_stop
+  [ "$rc" = 0 ] || return "$rc"
+  for i in $(seq 1 60); do
+    if find "$src/var/data/transmission/resume" -name '*.resume' -print -quit 2>/dev/null | grep -q .; then
+      break
+    fi
+    sleep 1
+  done
+  find "$src/var/data/transmission/resume" -name '*.resume' -print -quit 2>/dev/null | grep -q . ||
+    { echo "the source Transmission wrote no .resume file, so the migration has no stored destination to rewrite"; return 1; }
+  echo "  transmission: one torrent, its resume saved under the source's config"
+}
+
 # migrate_apps_source_calibreweb <uuid out>: the source's library and its one
 # account, written after the app made its own app.db. The library is under the
 # source's mount at /library, which the plan renames onto /data/media; the account
@@ -13451,6 +13546,78 @@ except urllib.error.HTTPError as err:
 if connected.get("isConnected") is not True:
     raise SystemExit(f"flood is not connected to the box's qBittorrent: {connected!r}")
 print(f"  flood: the migrated rule saves to {want}, and it drives the release's qBittorrent")
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_transmission: the torrent the source added is still there, its
+# download directory is the box's, and the same bytes verify complete through the
+# release's own client.
+migrate_apps_check_transmission() {
+  local rc
+  migrate_forward "$NS" svc/transmission 9091 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base = sys.argv[1]
+sid = None
+
+def rpc(payload):
+    global sid
+    headers = {"Content-Type": "application/json"}
+    if sid:
+        headers["X-Transmission-Session-Id"] = sid
+    request = urllib.request.Request(base + "/transmission/rpc",
+                                     data=json.dumps(payload).encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as err:
+        if err.code != 409:
+            sys.exit("Transmission RPC answered %d: %s" % (err.code, err.read().decode("utf-8", "replace")[:300]))
+        sid = err.headers.get("X-Transmission-Session-Id")
+        if not sid:
+            sys.exit("Transmission's 409 carried no session id")
+        return rpc(payload)
+
+for _ in range(120):
+    try:
+        settings = rpc({"method": "session-get"})
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("the migrated Transmission's RPC never answered")
+
+args = settings.get("arguments") or {}
+if args.get("download-dir") != "/data/downloads":
+    sys.exit("the migrated Transmission downloads into %r, want /data/downloads" % args.get("download-dir"))
+
+got = rpc({"method": "torrent-get", "arguments": {
+    "fields": ["id", "name", "downloadDir", "percentDone", "status", "error"]}})
+rows = (got.get("arguments") or {}).get("torrents") or []
+if len(rows) != 1:
+    sys.exit("the migrated Transmission holds %d torrents, want the one it was seeded with" % len(rows))
+row = rows[0]
+if row.get("downloadDir") != "/data/downloads":
+    sys.exit("the torrent's downloadDir is %r, want the box's /data/downloads" % row.get("downloadDir"))
+# The resume the migration rewrote names the box's paths, so the files are found where
+# they are: a full check either passes at once or is asked for and polled.
+rpc({"method": "torrent-verify", "arguments": {"ids": [row["id"]]}})
+for _ in range(120):
+    got = rpc({"method": "torrent-get", "arguments": {
+        "ids": [row["id"]], "fields": ["id", "percentDone", "status", "error"]}})
+    live = ((got.get("arguments") or {}).get("torrents") or [{}])[0]
+    if live.get("percentDone") == 1 and live.get("status") == 0:
+        break
+    time.sleep(1)
+else:
+    sys.exit("the migrated torrent did not verify complete: %r" % live)
+if live.get("error"):
+    sys.exit("the migrated torrent reports error %r" % live.get("error"))
+print("  transmission: the torrent's downloadDir is /data/downloads and it verifies complete")
 PY
   rc=$?
   migrate_forward_stop
@@ -13593,7 +13760,8 @@ migrate_apps_box() {
     "$src/var/data/navidrome" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
     "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs" \
-    "$src/var/data/netronome/.config/netronome"
+    "$src/var/data/netronome/.config/netronome" \
+    "$src/var/data/transmission"
   # Neither tree is box's layout: the downloads keep their capital, the library is
   # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
   for instance in sonarr radarr lidarr; do
@@ -13606,9 +13774,26 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
+  # The source Transmission's session: its RPC reachable from this run and its own
+  # login off, downloads on the mount its torrent is added over, and the stock peer
+  # port. The chart's init container writes these on the box; the source needs them to
+  # answer the seed at all.
+  cat >"$src/var/data/transmission/settings.json" <<'EOF'
+{
+    "download-dir": "/downloads",
+    "peer-port": 51413,
+    "rpc-authentication-required": false,
+    "rpc-bind-address": "0.0.0.0",
+    "rpc-enabled": true,
+    "rpc-host-whitelist-enabled": false,
+    "rpc-port": 9091,
+    "rpc-url": "/transmission/",
+    "rpc-whitelist-enabled": false
+}
+EOF
   printf 's5n e2e: this config directory was the source install\n' \
     >"$src/var/data/syncthing/config/.s5n-e2e-source"
   # A file per folder in the source's home, which the run must carry by renaming
@@ -13687,7 +13872,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -13759,6 +13944,9 @@ EOF
   if ! migrate_apps_source_flood "$WORK/source/flood.destination"; then
     echo "could not seed the source flood"; fail=1; return 0
   fi
+  if ! migrate_apps_source_transmission "$src"; then
+    echo "could not seed the source transmission"; fail=1; return 0
+  fi
   if ! migrate_apps_source_calibreweb "$WORK/source/calibre-web.uuid"; then
     echo "could not seed the source calibre-web"; fail=1; return 0
   fi
@@ -13772,7 +13960,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -13794,7 +13982,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -13895,7 +14083,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -13909,7 +14097,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -13957,6 +14145,7 @@ EOF
     "$src/var/data/syncthing/config/cert.pem" || fail=1
   migrate_apps_check_netronome "$WORK/source/netronome.json" || fail=1
   migrate_apps_check_calibreweb "$(cat "$WORK/source/calibre-web.uuid")" || fail=1
+  migrate_apps_check_transmission || fail=1
   migrate_apps_check_flood "$WORK/source/flood.destination" || fail=1
   migrate_apps_check_navidrome || fail=1
   [ "$fail" = 0 ] || return 0
@@ -14002,7 +14191,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
