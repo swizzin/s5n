@@ -13,6 +13,7 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/calibreweb"
 	_ "github.com/swizzin/s5n/internal/migrate/emby"
 	_ "github.com/swizzin/s5n/internal/migrate/filebrowser"
+	_ "github.com/swizzin/s5n/internal/migrate/jackett"
 	_ "github.com/swizzin/s5n/internal/migrate/jellyfin"
 	_ "github.com/swizzin/s5n/internal/migrate/maintainerr"
 	_ "github.com/swizzin/s5n/internal/migrate/peerbanhelper"
