@@ -111,6 +111,16 @@
         },
         "config": {
           "$ref": "#/definitions/claim"
+        },
+        "mounts": {
+          "type": "object",
+          "description": "Directories root granted besides the data root, by name: each claim already exists and every app mounts it at /data/<name>. A name may not be one of the data contract's directories (downloads, media, sync).",
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/claim"
+          }
         }
       }
     },

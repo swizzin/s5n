@@ -91,6 +91,27 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- required "storage.config.existingClaim: create the PersistentVolumeClaim before helm install; the chart creates no storage (box does)" .Values.storage.config.existingClaim -}}
 {{- end -}}
 
+{{- /* s5n.mountMounts: one volumeMount per granted mount, under /data so the data contract
+       stays one tree. Included at every data mount site, so a new app cannot forget one.
+       HostToContainer like /data itself: a disk mounted under the host directory later
+       reaches the running app. */}}
+{{- define "s5n.mountMounts" -}}
+{{- range $name, $m := (default dict .Values.storage.mounts) }}
+- name: mount-{{ $name }}
+  mountPath: /data/{{ $name }}
+  mountPropagation: HostToContainer
+{{- end -}}
+{{- end -}}
+
+{{- /* s5n.mountVolumes: the claims s5n.mountMounts mounts, named here once. */}}
+{{- define "s5n.mountVolumes" -}}
+{{- range $name, $m := (default dict .Values.storage.mounts) }}
+- name: mount-{{ $name }}
+  persistentVolumeClaim:
+    claimName: {{ required (printf "storage.mounts.%s.existingClaim: create the PersistentVolumeClaim before helm install; the chart creates no storage (box does)" $name) $m.existingClaim }}
+{{- end -}}
+{{- end -}}
+
 {{- /* s5n.claimsExist: the claims the pods mount must exist before install. Without this check
        a missing claim renders a Pending pod minutes later, far from the values line that
        named it.
@@ -108,6 +129,11 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- $claim := (index $.Values.storage $kind).existingClaim -}}
 {{- if and $claim (not (has $claim $names)) -}}
 {{- fail (printf "storage.%s.existingClaim: PersistentVolumeClaim %q does not exist in namespace %q; create it before helm install, the chart creates no storage (box does)" $kind $claim $.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $m := (default dict $.Values.storage.mounts) -}}
+{{- if and $m.existingClaim (not (has $m.existingClaim $names)) -}}
+{{- fail (printf "storage.mounts.%s.existingClaim: PersistentVolumeClaim %q does not exist in namespace %q; create it before helm install, the chart creates no storage (box does)" $name $m.existingClaim $.Release.Namespace) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

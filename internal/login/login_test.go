@@ -160,6 +160,10 @@ type fakeStorage struct {
 func (f *fakeStorage) Plan(context.Context, string, []seedbox.Volume) ([]release.StorageObject, error) {
 	return f.objects, nil
 }
+func (f *fakeStorage) PlanRemovals(context.Context, string, []seedbox.Volume) ([]release.Removal, error) {
+	return nil, nil
+}
+func (f *fakeStorage) Remove(context.Context, release.Removal) error { return nil }
 func (f *fakeStorage) PlanNamespace(context.Context) (release.NamespacePlan, error) {
 	return release.NamespacePlan{Name: Namespace, Exists: true}, nil
 }

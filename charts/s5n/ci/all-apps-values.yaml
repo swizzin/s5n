@@ -16,6 +16,10 @@ storage:
     existingClaim: box-all-data
   config:
     existingClaim: box-all-config
+  # A granted mount: one more directory under /data, its own claim.
+  mounts:
+    hdd:
+      existingClaim: box-all-hdd
 
 apps:
   qbittorrent:

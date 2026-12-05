@@ -27,7 +27,8 @@ global:
 #   /data/downloads/<category>   qBittorrent save paths
 #   /data/media/<category>      Arr root folders
 #   /data/sync                  Syncthing's folders (its default; any /data path works)
-# One filesystem, one path, so hardlinks always work.
+# One filesystem, one path, so hardlinks always work. A granted mount is one more
+# directory under /data, and its name may not be one of these three.
 #
 # The chart creates no storage: both settings name claims that already exist in the
 # release namespace, and a render that can see the cluster refuses a name no object has.
@@ -42,6 +43,10 @@ storage:
     # /config/sonarr. Those subdirectories must already exist and be owned by
     # puid:pgid.
     existingClaim: s5n-config
+  # Directories root granted besides the data root, one entry per name: box creates
+  # each claim and every app mounts it at /data/<name>, so a second disk stays where
+  # it is. A name may not be one of the contract directories above.
+  mounts: {}
 
 # TLS. Nothing in this chart renders from this key: `box configure` picks Let's Encrypt when the
 # box has a public address and a self-signed certificate when it does not, and setting

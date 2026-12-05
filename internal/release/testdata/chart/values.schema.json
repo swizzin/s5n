@@ -33,7 +33,11 @@
       "additionalProperties": false,
       "properties": {
         "data": { "$ref": "#/$defs/volume" },
-        "config": { "$ref": "#/$defs/volume" }
+        "config": { "$ref": "#/$defs/volume" },
+        "mounts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/volume" }
+        }
       }
     },
     "gateway": {

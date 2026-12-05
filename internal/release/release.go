@@ -401,6 +401,9 @@ type Result struct {
 	Login bool
 	// Storage is what box found it had to create, as Plan returned it.
 	Storage []StorageObject
+	// StorageRemovals are the mounts the grant no longer names: this run deletes their
+	// claims and volumes, and their host directories stay.
+	StorageRemovals []Removal
 	// AnchorWrote says this run wrote or removed the host CA ConfigMap.
 	AnchorWrote bool
 	// PlexToken says this run wrote Plex's token (plextoken.go).
@@ -409,6 +412,8 @@ type Result struct {
 	NamespaceCreated bool
 	// StorageCreated is how many of those it wrote.
 	StorageCreated int
+	// StorageRemoved is how many mounts' claims and volumes it deleted.
+	StorageRemoved int
 	// JellyfinPassword and JellyfinLogin are set only on the apply that created
 	// the key: the chart generates and keeps it, so a later run would print a
 	// credential the person already has.
@@ -652,6 +657,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Storage = plan
+	// A mount the grant no longer names is one the release will stop mounting: its
+	// claim and volume go with that apply, and its host directory stays.
+	removals, err := store.PlanRemovals(ctx, namespace, vols)
+	if err != nil {
+		return res, err
+	}
+	res.StorageRemovals = removals
 
 	// Read per-host TLS with the diff: a host with no listener is a route
 	// nothing answers on (docs/box.md, "No run leaves an app host without its
@@ -688,7 +700,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && !dirs.plan.Work() {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && !dirs.plan.Work() {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Name: ReleaseName, Facts: []string{"nothing to change", namespace}}})
 		return res, nil
 	}
@@ -733,7 +745,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			r.List("", details)
 		}
 	}
-	a.printPlan(r, nsp, plan)
+	a.printPlan(r, nsp, plan, removals)
 	if len(hostPlan.Hosts) > 0 {
 		lines := make([]string, 0, len(hostPlan.Hosts))
 		for _, host := range hostPlan.Hosts {
@@ -846,7 +858,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// Only steps outside the release had work, so make no Helm revision: a
 	// certificate or login page must not churn what users roll back to.
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && nsp.Exists && !chartMoved && !hooksWait {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && !chartMoved && !hooksWait {
 		return res, nil
 	}
 
@@ -879,7 +891,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	if len(plan) > 0 {
+	if len(plan) > 0 || len(removals) > 0 {
 		step := r.Start(say.Op{Name: "storage", Label: "writing the storage", Plain: "writing the storage"})
 		r.Detail(fmt.Sprintf("writing the storage for %s", namespace))
 		for _, obj := range plan {
@@ -892,7 +904,15 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 				created = append(created, obj)
 			}
 		}
-		step.Done(fmt.Sprintf("%d object%s", len(plan), plural(len(plan), "", "s")))
+		for _, r := range removals {
+			if err := store.Remove(ctx, r); err != nil {
+				step.Failed(err)
+				return res, a.undo(ctx, store, created, err)
+			}
+			res.StorageRemoved++
+		}
+		written := len(plan) + 2*len(removals)
+		step.Done(fmt.Sprintf("%d object%s", written, plural(written, "", "s")))
 	}
 
 	// Stop the apps immediately before the release: everything else has already
@@ -1362,10 +1382,10 @@ func (a *Applier) undo(ctx context.Context, store StorageClient, created []Stora
 	return errors.Join(errs...)
 }
 
-// printPlan shows the namespace and claims this run creates; Helm never sees
-// them.
-func (a *Applier) printPlan(r say.Reporter, nsp NamespacePlan, objs []StorageObject) {
-	if nsp.Exists && len(objs) == 0 {
+// printPlan shows the namespace, claims and mounts this run writes or removes; Helm
+// never sees them.
+func (a *Applier) printPlan(r say.Reporter, nsp NamespacePlan, objs []StorageObject, removals []Removal) {
+	if nsp.Exists && len(objs) == 0 && len(removals) == 0 {
 		return
 	}
 	var items []say.Item
@@ -1374,6 +1394,13 @@ func (a *Applier) printPlan(r say.Reporter, nsp NamespacePlan, objs []StorageObj
 	}
 	for _, o := range objs {
 		items = append(items, say.Item{Mark: say.Install, Text: fmt.Sprintf("%s %s (%s)", o.Kind, o.Name, o.Detail)})
+	}
+	for _, r := range removals {
+		text := fmt.Sprintf("mount %s (its claim and volume, and its files stay where they are)", r.Mount)
+		if r.Path != "" {
+			text = fmt.Sprintf("mount %s (hostPath %s, and its files stay there)", r.Mount, r.Path)
+		}
+		items = append(items, say.Item{Mark: say.Remove, Text: text})
 	}
 	r.Plan("plan", items)
 }

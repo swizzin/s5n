@@ -174,6 +174,107 @@ func TestKubeStorageRefusesABoundClaim(t *testing.T) {
 	}
 }
 
+// A mount the grant drops is found by the name box derives and the label box writes,
+// and Remove deletes its claim and its volume; the claim and volume of a grant that
+// still names it are not candidates.
+func TestKubeStoragePlansAndRemovesADroppedMount(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset()
+	keep := &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "testbox-s5n-mount-keep", Labels: map[string]string{kube.ManagedByLabel: "box"}},
+		Spec: corev1.PersistentVolumeSpec{
+			PersistentVolumeSource: corev1.PersistentVolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: "/mnt/keep", Type: ptr(corev1.HostPathDirectory)},
+			},
+			ClaimRef: &corev1.ObjectReference{Namespace: "testbox", Name: "testbox-s5n-mount-keep"},
+		},
+	}
+	drop := &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "testbox-s5n-mount-drop", Labels: map[string]string{kube.ManagedByLabel: "box"}},
+		Spec: corev1.PersistentVolumeSpec{
+			PersistentVolumeSource: corev1.PersistentVolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: "/mnt/drop", Type: ptr(corev1.HostPathDirectory)},
+			},
+			ClaimRef: &corev1.ObjectReference{Namespace: "testbox", Name: "testbox-s5n-mount-drop"},
+		},
+	}
+	for _, pv := range []*corev1.PersistentVolume{keep, drop} {
+		if _, err := cs.CoreV1().PersistentVolumes().Create(ctx, pv, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cs.CoreV1().PersistentVolumeClaims("testbox").Create(ctx, &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: pv.Name, Namespace: "testbox", Labels: map[string]string{kube.ManagedByLabel: "box"}},
+		}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := NewStorageFor("testbox", cs)
+	vols := append(testVolumes, seedbox.Volume{Kind: "mount-keep", Path: "/mnt/keep", Claim: "testbox-s5n-mount-keep", Mount: "keep"})
+	removals, err := s.PlanRemovals(ctx, "testbox", vols)
+	if err != nil {
+		t.Fatalf("PlanRemovals: %v", err)
+	}
+	if len(removals) != 1 || removals[0].Mount != "drop" || removals[0].Path != "/mnt/drop" {
+		t.Fatalf("removals = %+v, want the dropped mount only, with its host path", removals)
+	}
+	if err := s.Remove(ctx, removals[0]); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := cs.CoreV1().PersistentVolumeClaims("testbox").Get(ctx, "testbox-s5n-mount-drop", metav1.GetOptions{}); err == nil {
+		t.Error("the dropped mount's claim is still there")
+	}
+	if _, err := cs.CoreV1().PersistentVolumes().Get(ctx, "testbox-s5n-mount-drop", metav1.GetOptions{}); err == nil {
+		t.Error("the dropped mount's volume is still there")
+	}
+	if _, err := cs.CoreV1().PersistentVolumes().Get(ctx, "testbox-s5n-mount-keep", metav1.GetOptions{}); err != nil {
+		t.Errorf("the granted mount's volume went: %v", err)
+	}
+}
+
+// Only box's label and this box's own name make a candidate: a hand-made claim under a
+// mounts-like name, and another box's, are left alone.
+func TestKubeStorageLeavesAVolumeItDidNotWrite(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset()
+	for _, pv := range []*corev1.PersistentVolume{
+		{ObjectMeta: metav1.ObjectMeta{Name: "testbox-s5n-mount-handmade"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "other-s5n-mount-theirs", Labels: map[string]string{kube.ManagedByLabel: "box"}}},
+	} {
+		if _, err := cs.CoreV1().PersistentVolumes().Create(ctx, pv, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removals, err := NewStorageFor("testbox", cs).PlanRemovals(ctx, "testbox", testVolumes)
+	if err != nil {
+		t.Fatalf("PlanRemovals: %v", err)
+	}
+	if len(removals) != 0 {
+		t.Fatalf("removals = %+v, want nothing box did not write", removals)
+	}
+}
+
+// A labeled volume whose claim is someone else's is a conflict, not a removal.
+func TestKubeStorageRefusesToRemoveAVolumeBoundElsewhere(t *testing.T) {
+	ctx := context.Background()
+	cs := fake.NewClientset()
+	if _, err := cs.CoreV1().PersistentVolumes().Create(ctx, &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "testbox-s5n-mount-drop", Labels: map[string]string{kube.ManagedByLabel: "box"}},
+		Spec: corev1.PersistentVolumeSpec{
+			PersistentVolumeSource: corev1.PersistentVolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: "/mnt/drop", Type: ptr(corev1.HostPathDirectory)},
+			},
+			ClaimRef: &corev1.ObjectReference{Namespace: "other", Name: "other-data"},
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewStorageFor("testbox", cs).PlanRemovals(ctx, "testbox", testVolumes)
+	if err == nil || !strings.Contains(err.Error(), "testbox/testbox-s5n-mount-drop") {
+		t.Fatalf("error = %v, want a refusal naming the claim box would have bound", err)
+	}
+}
+
 func TestKubeStorageDeletesOnlyAVolumeItWouldRemove(t *testing.T) {
 	ctx := context.Background()
 	cs := fake.NewClientset()

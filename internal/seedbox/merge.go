@@ -39,6 +39,10 @@ func (s *Seedbox) Merge() (map[string]any, error) {
 // merged key by key so a grant's global.puid does not discard the user's
 // global.tz. A BoxOnly key is skipped at any depth: it is box's own record and
 // never a chart value.
+//
+// A branch absent from dst is built as a mapping rather than copied whole, or a
+// BoxOnly leaf under a key the chart does not default (a grant's storage.mounts.<name>)
+// would ride into the values.
 func overlay(dst, src map[string]any, path []string) {
 	for k, v := range src {
 		keys := make([]string, len(path)+1)
@@ -48,10 +52,15 @@ func overlay(dst, src map[string]any, path []string) {
 			continue
 		}
 		if sm, ok := v.(map[string]any); ok {
-			if dm, ok := dst[k].(map[string]any); ok {
-				overlay(dm, sm, keys)
-				continue
+			dm, ok := dst[k].(map[string]any)
+			if !ok {
+				dm = map[string]any{}
 			}
+			overlay(dm, sm, keys)
+			if len(dm) > 0 || len(sm) == 0 {
+				dst[k] = dm
+			}
+			continue
 		}
 		dst[k] = cloneValue(v)
 	}

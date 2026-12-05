@@ -508,6 +508,12 @@ func (applyStorage) Plan(context.Context, string, []seedbox.Volume) ([]release.S
 	return nil, nil
 }
 
+func (applyStorage) PlanRemovals(context.Context, string, []seedbox.Volume) ([]release.Removal, error) {
+	return nil, nil
+}
+
+func (applyStorage) Remove(context.Context, release.Removal) error { return nil }
+
 func (applyStorage) CreateNamespace(context.Context) error { return nil }
 
 func (applyStorage) Apply(context.Context, release.StorageObject) error { return nil }

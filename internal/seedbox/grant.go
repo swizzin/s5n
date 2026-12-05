@@ -73,6 +73,9 @@ var GrantKeys = []Rule{
 
 	{Path: "storage.data.path", BoxOnly: true, Why: "where this box's downloads and media live on the host"},
 	{Path: "storage.config.path", BoxOnly: true, Why: "where this box's app configs live on the host"},
+	// A granted mount's host directory, like the two roots: a host path into a pod is a
+	// privilege, and the name is a directory under /data.
+	{Path: "storage.mounts.*.path", BoxOnly: true, Why: "a host directory this box serves under /data, which root grants by hand"},
 	// The chart's storage keys, as a unit: box names the claims it creates and
 	// there is nothing under storage for a file to decide.
 	{Path: "storage", Whole: true, BoxSets: true, Why: "box creates the claims from the grant's host paths, and a static claim has no size or storage class to set"},
