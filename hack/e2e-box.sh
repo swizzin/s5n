@@ -11724,9 +11724,22 @@ for folder_id, label, path in (
     print(f"  syncthing: folder {folder_id} at {path}")
 
 # A login of the source's own, which the migration must take off: the box's login
-# is the login.
-api("/rest/config/gui", {"user": "sourceuser", "password": "syncthing-source-password"}, "PATCH")
-gui = api("/rest/config/gui")
+# is the login. A GUI change restarts the GUI listener, which can close this very
+# request before its reply: read the login back rather than trust the response.
+try:
+    api("/rest/config/gui", {"user": "sourceuser", "password": "syncthing-source-password"}, "PATCH")
+except (urllib.error.URLError, ConnectionError, OSError):
+    pass
+gui = {}
+for _ in range(30):
+    try:
+        gui = api("/rest/config/gui")
+    except (urllib.error.URLError, ConnectionError, OSError):
+        time.sleep(1)
+        continue
+    if gui.get("user") and gui.get("password"):
+        break
+    time.sleep(1)
 if not gui.get("user") or not gui.get("password"):
     sys.exit(f"syncthing did not keep the GUI login the seed set: {gui!r}")
 print(f"  syncthing: device {my_id}, its GUI login is on")
