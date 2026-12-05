@@ -15,7 +15,7 @@
 # generated for the run (THE KEY A CHART IS CHECKED AGAINST); `fresh` also pushes one
 # version nothing signed and proves box refuses it.
 #
-# Eight scenarios, eight clusters (`all` runs each once, with its own work directory,
+# Ten scenarios, ten clusters (`all` runs each once, with its own work directory,
 # cluster name and exit code):
 #   fresh         nothing installed: box installs MetalLB, the address answers from
 #                 the host, a second bootstrap changes nothing and the claims outlive
@@ -42,6 +42,11 @@
 #   migrate       an install box did not make, taken over by `box migrate discover`
 #                 and `box migrate apply` after its cluster is thrown away; Plex's
 #                 database is rewritten by a one-shot Job in its own image.
+#   migrate-apps  the apps `migrate` does not move, each seeded and read back through
+#                 its own API.
+#   migrate-home  a Syncthing whose folders live in its home on another filesystem:
+#                 apply refuses, the operator's printed mv moves them, and the run
+#                 after it finishes.
 #
 # The login is part of every install: one Authelia in s5n-system, one SecurityPolicy
 # on the Gateway, and an account root's configure creates; the app paths redirect to the
@@ -53,7 +58,7 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-apps|migrate-home|all]   (default: all)
 #
 # Every `==> ` line ends with the seconds since the script started (`==> PASS
 # (fresh)  [+412s]`), so a grep for `^==> PASS` still matches; both come from bash's
@@ -109,13 +114,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | migrate-home | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps, migrate-home or all)" >&2
       exit 2
       ;;
   esac
@@ -12956,9 +12961,9 @@ EOF
     grep -o 'path="~[^"]*"' "$CONFIG_PATH/syncthing/config.xml" | head -5 | sed 's/^/    /'
     fail=1
   fi
-  grep -qF "~/home-tilde → /data/sync/home-tilde" "$WORK/apply-page.txt" ||
+  grep -qF "~/home-tilde → /data/sync/home-tilde" "$WORK/apply-report-rows.txt" ||
     { echo "the run's page does not name the folder it renamed out of the source's home";
-      grep -E '^  folders ' "$WORK/apply-page.txt" | head -3; fail=1; }
+      grep -E '^  folders ' "$WORK/apply-report-rows.txt" | head -3; fail=1; }
   # The run records each rename, so a second apply finds the folders done instead
   # of refusing a source directory it has already moved.
   state=$(node_root "$CLUSTER" "cat $CONFIG_PATH/.box/migrate/*/state.json" 2>/dev/null) || true
