@@ -11781,25 +11781,13 @@ for folder_id, label, path in (
     print(f"  syncthing: folder {folder_id} at {path}")
 
 # A login of the source's own, which the migration must take off: the box's login
-# is the login. A GUI change restarts the GUI listener, which can close this very
-# request before its reply: read the login back rather than trust the response.
+# is the login. A GUI change restarts the GUI listener, which can drop this very
+# request and the port-forward with it: the shell reads the login back from the file.
 try:
     api("/rest/config/gui", {"user": "sourceuser", "password": "syncthing-source-password"}, "PATCH")
 except (urllib.error.URLError, ConnectionError, OSError):
     pass
-gui = {}
-for _ in range(30):
-    try:
-        gui = api("/rest/config/gui")
-    except (urllib.error.URLError, ConnectionError, OSError):
-        time.sleep(1)
-        continue
-    if gui.get("user") and gui.get("password"):
-        break
-    time.sleep(1)
-if not gui.get("user") or not gui.get("password"):
-    sys.exit(f"syncthing did not keep the GUI login the seed set: {gui!r}")
-print(f"  syncthing: device {my_id}, its GUI login is on")
+print(f"  syncthing: device {my_id}")
 PY
   then
     migrate_forward_stop
@@ -11813,6 +11801,21 @@ PY
     migrate_forward_stop
     return 1
   fi
+  for i in $(seq 1 30); do
+    grep -q '<user>sourceuser</user>' "$src/var/data/syncthing/config/config.xml" 2>/dev/null &&
+      grep -q '<password>.' "$src/var/data/syncthing/config/config.xml" 2>/dev/null && break
+    sleep 1
+  done
+  if ! grep -q '<user>sourceuser</user>' "$src/var/data/syncthing/config/config.xml"; then
+    echo "syncthing did not keep the GUI login the seed set:"
+    sed -n '/<gui /,/<\/gui>/p' "$src/var/data/syncthing/config/config.xml"
+    migrate_forward_stop
+    return 1
+  fi
+  echo "  syncthing: its GUI login is on"
+  # The listener's restart can take the tunnel with it: open it again.
+  migrate_forward_stop
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/syncthing 8384 || return 1
   # An API with no key and no session is open when the GUI has no login and refuses
   # when it has one; the app reloads its config, so wait for the refusal.
   for i in $(seq 1 60); do
