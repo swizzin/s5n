@@ -172,6 +172,15 @@
       "knownProxies" (.Values.apps.jellyfin.knownProxies | default list)
       "libraries" $libraries) }}
 {{- end }}
+{{- if and .Values.apps.navidrome .Values.apps.navidrome.enabled }}
+{{- /* The account is the box login's, made by the login's forwarding header; a phone app
+       signs in to the Subsonic API with a password the header path never sets, so this Job
+       writes the release Secret's. The URL carries the app's own ND_BASEURL. */}}
+{{- $_ := set $cfg "navidrome" (dict
+      "url" (printf "http://navidrome:%v/navidrome" .Values.apps.navidrome.port)
+      "username" (required "login: Navidrome's account is the box login's, named after it; box writes that into the release values" .Values.login)
+      "passwordFile" "/etc/s5n/keys/navidrome-user-password") }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap

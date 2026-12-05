@@ -902,6 +902,12 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
+	if c.Navidrome != nil {
+		if err := r.wireNavidrome(ctx, res, c.Navidrome); err != nil {
+			return err
+		}
+	}
+
 	if len(c.Seerrs) > 0 {
 		if err := r.wireSeerrs(ctx, res, owned, &c); err != nil {
 			return err

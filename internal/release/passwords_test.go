@@ -47,6 +47,10 @@ func passwordBox(t *testing.T, apps ...string) (*fakes, *chartSecret) {
 			generate["jellyfin-user-password"] = "generated-jellyfin-password"
 		case "emby":
 			generate["emby-user-password"] = "generated-emby-password"
+		case "calibre-web":
+			generate["calibre-web-user-password"] = "generated-calibre-web-password"
+		case "navidrome":
+			generate["navidrome-user-password"] = "generated-navidrome-password"
 		}
 	}
 	rewrite(t, f.grantPath, map[string]string{
@@ -58,7 +62,7 @@ func passwordBox(t *testing.T, apps ...string) (*fakes, *chartSecret) {
 }
 
 func TestEachGeneratedPasswordIsShownByTheApplyThatMakesIt(t *testing.T) {
-	f, _ := passwordBox(t, "jellyfin", "emby")
+	f, _ := passwordBox(t, "jellyfin", "emby", "calibre-web", "navidrome")
 	res, err := f.apply(t)
 	if err != nil {
 		t.Fatalf("apply: %v", err)
@@ -69,6 +73,8 @@ func TestEachGeneratedPasswordIsShownByTheApplyThatMakesIt(t *testing.T) {
 	want := []AppPassword{
 		{App: "jellyfin", Name: "Jellyfin", Login: "alice", Password: "generated-jellyfin-password"},
 		{App: "emby", Name: "Emby", Login: "alice", Password: "generated-emby-password"},
+		{App: "calibre-web", Name: "Calibre-Web", Login: "alice", Password: "generated-calibre-web-password"},
+		{App: "navidrome", Name: "Navidrome", Login: "alice", Password: "generated-navidrome-password"},
 	}
 	if !reflect.DeepEqual(res.Passwords, want) {
 		t.Errorf("Passwords = %+v, want %+v", res.Passwords, want)

@@ -16,8 +16,9 @@ to share.
 - **`/data/media/books`,** a Calibre library. On its first start the box fills it from the
   empty library the image ships, with a library id of this box's own; an existing
   `metadata.db` is never touched, so a library you already have stays exactly as it is.
-- **Your account,** named after the box's login and an administrator. Other users you add in
-  the app are the app's own.
+- **Your account,** named after the box's login and an administrator, with a password box
+  prints on the run that installs it. The app shows it as the account's password and nowhere
+  else; change it in the app and the printed one stops working.
 - **The sign-in,** by the header the Gateway's login forwards. The app's own login form is
   still there, but nothing reaches it through the Gateway: a request without the login's
   header is signed out by the edge first.
@@ -27,9 +28,21 @@ to share.
 - **Books.** Put them under `/data/media/books` in the app, or point the library at another
   directory under `/data` in the app's settings.
 - **Users and shelves,** in the app's own settings.
+- **Your password,** in the app's own account page. OPDS keeps using whatever the account's
+  password is.
 
 ## E-readers
 
-OPDS, the catalogue e-readers use, is also behind the box's login, and an e-reader cannot
-follow the login page. Downloading a book from your phone's browser works; adding the box as
-an OPDS catalogue does not.
+The OPDS catalogue is an exception to the login: `/calibre-web/opds` is served without a
+portal session, because an e-reader cannot follow a login page, and it authenticates with
+HTTP basic auth instead. Add this address in your reader, with the box login's name and the
+password box printed:
+
+```
+https://<domain>/calibre-web/opds
+```
+
+That address is the only part of Calibre-Web served without the login. The browser page
+under `/calibre-web/` still asks the portal first, and no other path on the box is served
+without it.
+

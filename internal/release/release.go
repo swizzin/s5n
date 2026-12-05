@@ -36,6 +36,8 @@ type appPassword struct {
 var appPasswords = []appPassword{
 	{app: "jellyfin", name: "Jellyfin", key: "jellyfin-user-password"},
 	{app: "emby", name: "Emby", key: "emby-user-password"},
+	{app: "calibre-web", name: "Calibre-Web", key: "calibre-web-user-password"},
+	{app: "navidrome", name: "Navidrome", key: "navidrome-user-password"},
 }
 
 // AppPassword is one app's own account as the run that generated it left it: who to

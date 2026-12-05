@@ -22,12 +22,25 @@ this box, Navidrome reads it as it is, and its first scan is the one that fills 
 
 The box's login is the app's login. The login tells Navidrome which account it admitted,
 and the first account it sees becomes Navidrome's administrator, so the person box knows
-is the one who can change its settings. There is no second password to look up.
+is the one who can change its settings. There is no second password for the browser.
 
-A phone app that speaks Subsonic signs in with a password of its own rather than with a
-header, and the box's login does not let the Subsonic API through: the portal refuses it
-the way it refuses any other unauthenticated request. Keep those players off until the
-API is exempted.
+## Phone apps
+
+A player that speaks Subsonic (Symfonium, DSub and the rest) signs in with a username and a
+password, not with a browser session. The address is:
+
+```
+https://<domain>/navidrome
+```
+
+The username is the box login's name and the password is the one box prints on the run that
+installs Navidrome: the wiring Job gives the administrator that password, because the header
+login creates it with one nobody can type. The printed password is shown once, so keep it;
+changing it in Navidrome's own account page replaces it.
+
+`/navidrome/rest` is the only part of Navidrome served without the login, and the Gateway
+removes the login's forwarding headers on it, so a player cannot present itself as someone
+it is not. The browser page under `/navidrome/` still asks the portal first.
 
 ## What box sets up
 

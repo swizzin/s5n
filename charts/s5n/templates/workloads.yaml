@@ -867,27 +867,49 @@ spec:
               if cur.rowcount != 1:
                   raise SystemExit("settings has %d rows, want the one the app made" % cur.rowcount)
               login = os.environ["S5N_LOGIN"]
-              row = con.execute("SELECT id FROM \"user\" WHERE lower(name) = lower(?)", (login,)).fetchone()
-              if row is None:
-                  admin = con.execute("SELECT id FROM \"user\" WHERE lower(name) = 'admin'").fetchone()
-                  password = generate_password_hash(uuid.uuid4().hex)
-                  if admin is None:
-                      # constants.py at 0.6.27: ADMIN_USER_ROLES is every role but anonymous
-                      # (479) and ADMIN_USER_SIDEBAR is (SIDEBAR_LIST << 1) - 1 (262143).
-                      con.execute(
-                          "INSERT INTO \"user\" (name, email, password, role, sidebar_view)"
-                          " VALUES (?, ?, ?, 479, 262143)",
-                          (login, login + "@s5n.invalid", password),
-                      )
+              with open(os.environ["S5N_PASSWORD_FILE"], encoding="utf-8") as fh:
+                  password = fh.read().strip()
+              if not password:
+                  raise SystemExit("the release Secret's calibre-web-user-password is empty")
+              # OPDS authenticates with this account's password (cps/opds.py:46 at 0.6.27),
+              # so the row the box makes gets the Secret's, not one nobody can read.
+              marker = "/config/.s5n-user-password"
+              try:
+                  with open(marker, encoding="utf-8") as fh:
+                      written = fh.read().strip()
+              except FileNotFoundError:
+                  written = ""
+              row = con.execute("SELECT id, password FROM \"user\" WHERE lower(name) = lower(?)", (login,)).fetchone()
+              # A password the person set in the app is theirs: only a row box made, or one
+              # still carrying the hash box wrote last, is reset.
+              mine = row is None or written in ("", row[1])
+              hashed = generate_password_hash(password)
+              if mine:
+                  if row is None:
+                      admin = con.execute("SELECT id FROM \"user\" WHERE lower(name) = 'admin'").fetchone()
+                      if admin is None:
+                          # constants.py at 0.6.27: ADMIN_USER_ROLES is every role but anonymous
+                          # (479) and ADMIN_USER_SIDEBAR is (SIDEBAR_LIST << 1) - 1 (262143).
+                          con.execute(
+                              "INSERT INTO \"user\" (name, email, password, role, sidebar_view)"
+                              " VALUES (?, ?, ?, 479, 262143)",
+                              (login, login + "@s5n.invalid", hashed),
+                          )
+                      else:
+                          con.execute("UPDATE \"user\" SET name = ?, password = ? WHERE id = ?",
+                                      (login, hashed, admin[0]))
                   else:
-                      con.execute("UPDATE \"user\" SET name = ?, password = ? WHERE id = ?",
-                                  (login, password, admin[0]))
+                      con.execute("UPDATE \"user\" SET password = ? WHERE id = ?", (hashed, row[0]))
+                  with open(marker, "w", encoding="utf-8") as fh:
+                      fh.write(hashed)
               con.commit()
               con.close()
               PY
           env:
             - name: S5N_LOGIN
               value: {{ required "login: apps.calibre-web signs people in as the box's login, so set login to that account's name" $root.Values.login | quote }}
+            - name: S5N_PASSWORD_FILE
+              value: /etc/s5n/keys/calibre-web-user-password
             - name: S5N_PORT
               value: {{ $cfg.port | quote }}
           securityContext:
@@ -896,6 +918,9 @@ spec:
             - name: config
               mountPath: /config
               subPath: {{ $inst.name }}
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
             - name: data
               mountPath: /data
         {{- end }}
@@ -1443,6 +1468,16 @@ spec:
             items:
               - key: emby-user-password
                 path: emby-user-password
+        {{- else if eq $inst.app "calibre-web" }}
+        {{- /* The OPDS password: the init container hashes it into app.db, and the app sees
+               only the hash. */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: calibre-web-user-password
+                path: calibre-web-user-password
         {{- else if eq $inst.app "sabnzbd" }}
         {{- /* The key the init container seals and the entrypoint re-applies, so the file, the app and
                the wiring Job all answer to the release Secret's one value. */}}

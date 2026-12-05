@@ -49,6 +49,7 @@ type Config struct {
 	Autobrr        *AutobrrConfig     `json:"autobrr,omitempty"`
 	Pbh            *PbhConfig         `json:"pbh,omitempty"`
 	Jellyfin       *JellyfinConfig    `json:"jellyfin,omitempty"`
+	Navidrome      *NavidromeConfig   `json:"navidrome,omitempty"`
 	Instances      []Instance         `json:"instances"`
 	Bazarrs        []BazarrConfig     `json:"bazarrs,omitempty"`
 	// Rehearsal is a box rehearsing a migration, which has no internet: a Plex claim
@@ -88,6 +89,15 @@ type JellyfinLibrary struct {
 // QuiConfig points at qui's API. PasswordFile is the release Secret's qui-password,
 // which qui's init container writes into the app's user table on every start. No API
 // key is minted: qui issues one only to a session, and the Job can open one.
+
+// NavidromeConfig points at the music server. The account is the box login's; its
+// password is the release Secret's navidrome-user-password, which a header-made account
+// does not have until the Job writes it (see internal/apps.Navidrome).
+type NavidromeConfig struct {
+	URL          string `json:"url"`
+	Username     string `json:"username"`
+	PasswordFile string `json:"passwordFile"`
+}
 type QuiConfig struct {
 	URL          string `json:"url"`
 	URLBase      string `json:"urlBase"`
@@ -366,6 +376,13 @@ func (c *Config) validate() error {
 	if c.Pbh != nil {
 		if err := requireFields("pbh", map[string]string{
 			fieldURL: c.Pbh.URL, fieldTokenFile: c.Pbh.TokenFile,
+		}); err != nil {
+			return err
+		}
+	}
+	if c.Navidrome != nil {
+		if err := requireFields("navidrome", map[string]string{
+			fieldURL: c.Navidrome.URL, "username": c.Navidrome.Username, "passwordFile": c.Navidrome.PasswordFile,
 		}); err != nil {
 			return err
 		}
