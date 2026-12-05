@@ -230,8 +230,8 @@ func decide(in rewrite.Input, rep *rewrite.Report) (work, error) {
 	if moveOne != "" {
 		w.moves = append(w.moves, move{from: path.Join(dbDir, moveOne), to: path.Join(dbDir, noLoginAccount)})
 		rep.Notes = append(rep.Notes, fmt.Sprintf("moved %s's settings and feeds to the account Flood reads without a login; its Flood account is not carried, because the box's login is the only one", accountName(accounts)))
-	} else if len(accounts) > 1 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("kept %d Flood accounts' settings and feeds: box runs Flood without accounts, so none of them is read", len(accounts)))
+	} else if len(accounts) > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("kept %d Flood accounts' settings and feeds: box runs Flood without accounts, so they are not read", len(accounts)))
 	}
 	for _, id := range accountDirs(entries) {
 		label := path.Join(dbDir, id)
@@ -254,6 +254,14 @@ func accountToMove(db string, accounts []doc) (string, error) {
 	}
 	id, _ := accounts[0].val["_id"].(string)
 	if id == "" || id == noLoginAccount {
+		return "", nil
+	}
+	info, err := os.Stat(filepath.Join(db, id))
+	if err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("flood: %w", err)
+	}
+	if err != nil || !info.IsDir() {
+		// A row with no directory carries no data to move: the row is all there is.
 		return "", nil
 	}
 	if _, err := os.Stat(filepath.Join(db, noLoginAccount)); err != nil {
