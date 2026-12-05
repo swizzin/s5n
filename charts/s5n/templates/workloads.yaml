@@ -1061,6 +1061,37 @@ spec:
             - name: AUTOBRR__CORS_ALLOWED_ORIGINS
               value: {{ printf "https://%s" . | quote }}
             {{- end }}
+            {{- else if eq $inst.app "flood" }}
+            {{- /* Flood takes every option from FLOOD_OPTION_<NAME> (config.ts at v4.16.4: yargs'
+                   .env('FLOOD_OPTION_')), and a flag is a value in its environment, not a file.
+                   auth=none is its own switch for "the edge signs people in" (config.ts:45-49),
+                   and with it Flood drives the client named by the qb* flags instead of a stored
+                   account (config.ts:112-121). */}}
+            - name: FLOOD_OPTION_RUNDIR
+              value: /config
+            - name: FLOOD_OPTION_HOST
+              value: 0.0.0.0
+            - name: FLOOD_OPTION_PORT
+              value: {{ $cfg.port | quote }}
+            {{- /* Its baseuri, not a stripped prefix: every route and asset URL is built under
+                   it (server/routes/index.ts:26 at v4.16.4), so the route keeps the path and
+                   rewritePath stays false. */}}
+            - name: FLOOD_OPTION_BASEURI
+              value: {{ $urlBase | quote }}
+            - name: FLOOD_OPTION_AUTH
+              value: none
+            - name: FLOOD_OPTION_QBURL
+              value: {{ printf "http://qbittorrent:%v" (required "apps.flood: Flood shows the box's qBittorrent, so apps.qbittorrent.port must be set" $root.Values.apps.qbittorrent.port) | quote }}
+            - name: FLOOD_OPTION_QBUSER
+              value: {{ default "admin" $root.Values.apps.qbittorrent.webuiUsername | quote }}
+            {{- /* The same Secret the init container seals into qBittorrent, read from the
+                   Secret rather than a value: a pod's environment is what the app itself needs,
+                   and this is the only spelling Flood has for it. */}}
+            - name: FLOOD_OPTION_QBPASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "s5n.secretName" $root }}
+                  key: qbittorrent-password
             {{- else if eq $inst.app "pbh" }}
             {{- /* PeerBanHelper keeps its whole state under `data` in its working directory (/app/data),
                    and that root is a Java system property, not a setting: the image's entrypoint is a

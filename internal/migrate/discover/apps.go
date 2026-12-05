@@ -85,6 +85,9 @@ var catalogApps = map[string]appInfo{
 	"qui":   {config: []string{configPath}, port: tomlConfigPort},
 	// autobrr runs `--config /config` with HOME there.
 	"autobrr": {config: []string{configPath}, port: tomlConfigPort},
+	// Flood's rundir is its whole state (FLOOD_OPTION_RUNDIR); an image run without it keeps
+	// it under its home (~/.local/share/flood, config.ts:21-26 at v4.16.4).
+	"flood": {config: []string{configPath, "/home/download/.local/share/flood"}, port: floodPort},
 	// PBH's -Dpbh.datadir is the config claim; the image defaults under $HOME.
 	"pbh": {config: []string{configPath, "/app/data"}, port: peerBanHelperPort, aliases: []string{"peerbanhelper"}},
 	// Maintainerr's DATA_DIR is the config claim; the image defaults to /opt/data.
@@ -627,6 +630,44 @@ func netronomePort(_ string, conf appConfig, env map[string]string) (int, bool, 
 		return 0, false, err
 	}
 	return tomlBlockPort(data, "server", "port")
+}
+
+// floodPort is FLOOD_OPTION_PORT -- the chart's own spelling -- then the FLOOD_PORT an
+// env file beside the rundir sets (swizzin's install writes one), then Flood's default 3000
+// (config.ts:34 at v4.16.4).
+func floodPort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
+	if p, ok := envPort(env, "FLOOD_OPTION_PORT"); ok {
+		return p, true, nil
+	}
+	if p, ok := envPort(env, "FLOOD_PORT"); ok {
+		return p, true, nil
+	}
+	data, ok, err := conf.file("env")
+	if err != nil {
+		return 0, false, err
+	}
+	if ok {
+		if p, found := envFilePort(data, "FLOOD_PORT"); found {
+			return p, true, nil
+		}
+	}
+	return 3000, true, nil
+}
+
+// envFilePort is one NAME=VALUE line of an env file, unquoted as a shell allows.
+func envFilePort(data []byte, name string) (int, bool) {
+	for _, line := range strings.Split(string(data), "\n") {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), name+"=")
+		if !ok {
+			continue
+		}
+		p, err := strconv.Atoi(strings.Trim(strings.TrimSpace(value), `"'`))
+		if err != nil || p < 1 || p > 65535 {
+			return 0, false
+		}
+		return p, true
+	}
+	return 0, false
 }
 
 // peerBanHelperPort is `server.http` in config.yml, not `port`: the template names

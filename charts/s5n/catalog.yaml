@@ -295,6 +295,25 @@ apps:
     snapshot: [config.toml, autobrr.db, autobrr.db-wal, autobrr.db-shm]
     questions: []
 
+  # Opt-in: a second UI over the same qBittorrent, for its RSS rules and its torrent list. It
+  # is a UI over the client rather than a client, so a box with no qBittorrent has nothing it
+  # can show.
+  flood:
+    description: a second web UI for qBittorrent, with its own RSS rules
+    instances: false
+    default: false
+    requires:
+      - [qbittorrent]
+    # Flood's own login is off with `auth=none` (config.ts:45-49 at v4.16.4): the edge is the
+    # only login, and the client it drives is the box's qBittorrent, named by the flags the
+    # chart sets. A missing edge here is a connection qBittorrent's policy refuses.
+    calls: [qbittorrent]
+    # Its NeDB database, a directory of JSON-lines files: users, then one set of settings and
+    # RSS feeds per account (server/services/settingService.ts:21, feedService.ts:19 and
+    # server/models/Users.ts:30 at v4.16.4), and the secret its cookies are signed with.
+    snapshot: [db/*.db, db/*/*.db, db/*/settings/*.db, flood.secret]
+    questions: []
+
   # Opt-in: an anti-leech firewall for the download client. It reads qBittorrent's peer list
   # and tells it to drop the peers its rules reject, so it acts the moment it is connected.
   pbh:

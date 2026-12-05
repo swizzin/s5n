@@ -1070,6 +1070,7 @@ func TestRealChartSnapshots(t *testing.T) {
 		"seerr":       "settings.json,db/db.sqlite3,db/db.sqlite3-wal,db/db.sqlite3-shm",
 		"qui":         "config.toml,qui.db,qui.db-wal,qui.db-shm",
 		"autobrr":     "config.toml,autobrr.db,autobrr.db-wal,autobrr.db-shm",
+		"flood":       "db/*.db,db/*/*.db,db/*/settings/*.db,flood.secret",
 		"pbh":         "config.yml,persist/peerbanhelper-nt.db,persist/peerbanhelper-nt.db-wal,persist/peerbanhelper-nt.db-shm",
 		"maintainerr": "maintainerr.sqlite,maintainerr.sqlite-wal,maintainerr.sqlite-shm",
 		"netronome":   "config.toml,netronome.db,netronome.db-wal,netronome.db-shm",
@@ -1112,6 +1113,7 @@ func TestRealChartRequires(t *testing.T) {
 	want := map[string]string{
 		"tautulli":    "plex",
 		"maintainerr": "plex,jellyfin",
+		"flood":       "qbittorrent",
 	}
 	for name, requires := range want {
 		app, ok := cat.App(name)
@@ -1153,6 +1155,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		"seerr":       "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":         "prowlarr,qbittorrent,radarr,sonarr",
 		"autobrr":     "lidarr,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr",
+		"flood":       "qbittorrent",
 		"maintainerr": "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli",
 	}
 	for name, edges := range want {

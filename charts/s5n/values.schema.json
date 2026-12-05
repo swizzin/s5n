@@ -621,6 +621,9 @@
         "autobrr": {
           "$ref": "#/definitions/simpleApp"
         },
+        "flood": {
+          "$ref": "#/definitions/simpleApp"
+        },
         "maintainerr": {
           "$ref": "#/definitions/simpleApp"
         },

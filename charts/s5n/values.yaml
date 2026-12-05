@@ -352,6 +352,20 @@ apps:
     resources: {}
     env: {}
 
+  # flood is opt-in: a second UI over the same qBittorrent, and an idle one until it is pointed
+  # at a client. It serves itself under /flood (its own baseuri).
+  flood:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 3000
+    # Flood's baseuri is set by the chart from the instance name; nothing is stripped,
+    # because the app builds its own asset URLs under the prefix.
+    rewritePath: false
+    resources: {}
+    env: {}
+
   # Lidarr is opt-in: a box that installs the defaults has no music library, and its root
   # folder wants quality and metadata profiles the operator tunes. The third Arr, so its pod
   # spec, URL base, API key and Prowlarr registration are Sonarr's and Radarr's shape.
