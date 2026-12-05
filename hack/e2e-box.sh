@@ -5189,6 +5189,10 @@ PY
   # ConfigMap carries the certificate and never a key.
   root_crt=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d || true)
   [ -n "$root_crt" ] || { echo "the box root's Secret cert-manager/s5n-root-ca is empty or missing"; fail=1; }
+  # Browsers are withdrawing trust from CA keys on P-256, so box writes a P-384 one.
+  printf '%s\n' "$root_crt" >"$WORK/root-ca.pem"
+  openssl x509 -in "$WORK/root-ca.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
+    { echo "the box root's key is not ECDSA P-384"; fail=1; }
   # A CA issuer over the root, not the bare self-signed one 0.3.0 shipped.
   [ "$($K get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}' || true)" = s5n-root-ca ] ||
     { echo "s5n-selfsigned is not a CA issuer over s5n-root-ca"; fail=1; }
@@ -5462,6 +5466,62 @@ EOF
   same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$root_crt" ||
     { echo "the re-issued certificate does not chain to the box root"; fail=1; }
   echo "  upgraded serial: ${serial_old_shape} -> ${serial_after_upgrade}, chained to s5n-root-ca"
+
+  # ---- an upgraded box: the previous release's ECDSA P-256 root --------------
+  # box writes a P-384 root now, so a box whose root is on another key gets a new
+  # root once: this run re-issues every self-signed host from it and rewrites the
+  # anchor. Put the old key back the way the previous release left it, then let one
+  # bootstrap move the root.
+  log "the previous release's root: an ECDSA P-256 key"
+  $K -n cert-manager patch certificate s5n-root-ca --type=merge \
+    -p '{"spec":{"privateKey":{"size":256}}}' >/dev/null ||
+    { echo "could not put the root's Certificate back on P-256"; fail=1; }
+  $K -n cert-manager delete secret s5n-root-ca --ignore-not-found >/dev/null ||
+    { echo "could not delete the root's Secret to re-make it on P-256"; fail=1; }
+  p256_root=""
+  for i in $(seq 1 90); do
+    p256_root=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d || true)
+    [ -n "$p256_root" ] && break
+    sleep 2
+  done
+  [ -n "$p256_root" ] || { echo "the P-256 root never came back"; fail=1; }
+  printf '%s\n' "$p256_root" >"$WORK/root-ca-p256.pem"
+  openssl x509 -in "$WORK/root-ca-p256.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: prime256v1" ||
+    { echo "the simulated previous root is not ECDSA P-256"; fail=1; }
+  # A host issued from that root is what the upgrade has to move.
+  $K -n s5n-gateway delete secret "$cert" --ignore-not-found >/dev/null ||
+    { echo "could not delete the host's Secret to issue it from the P-256 root"; fail=1; }
+  $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s ||
+    { echo "the host certificate never came back from the P-256 root"; fail=1; }
+  same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$p256_root" ||
+    { echo "the host certificate is not a child of the P-256 root"; fail=1; }
+  echo "  a host certificate chains to the P-256 root"
+
+  log "box bootstrap: the root is re-keyed to P-384 and the host follows it"
+  if bootstrap "$WORK/bootstrap-rekey.txt"; then
+    cat "$WORK/bootstrap-rekey.txt"
+  else
+    cat "$WORK/bootstrap-rekey.txt"; fail=1
+  fi
+  grep -qF "its key was P-256" "$WORK/bootstrap-rekey.txt" ||
+    { echo "box did not report replacing the P-256 root"; fail=1; }
+  grep -qF "box's root: P-384, replacing its P-256 key" "$WORK/bootstrap-rekey.txt" ||
+    { echo "the plan did not name the root's replacement"; fail=1; }
+  rekey_root=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d || true)
+  printf '%s\n' "$rekey_root" >"$WORK/root-ca-rekeyed.pem"
+  openssl x509 -in "$WORK/root-ca-rekeyed.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
+    { echo "the root is not ECDSA P-384 after the upgrade"; fail=1; }
+  [ "$rekey_root" != "$p256_root" ] ||
+    { echo "bootstrap kept the P-256 root"; fail=1; }
+  $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
+  serial_after_rekey=$(tls_serial "$cert" || true)
+  [ -n "$serial_after_rekey" ] && [ "$serial_after_rekey" != "$serial_after_upgrade" ] ||
+    { echo "the host certificate was not re-issued after the re-key (still ${serial_after_rekey})"; fail=1; }
+  same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$rekey_root" ||
+    { echo "the host certificate does not chain to the P-384 root"; fail=1; }
+  same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' || true)" "$rekey_root" ||
+    { echo "the anchor was not rewritten to the P-384 root"; fail=1; }
+  echo "  re-keyed serial: ${serial_after_upgrade} -> ${serial_after_rekey}, chained to the P-384 root"
 
   # ---- an upgraded box: the Arr's stored qBittorrent password is cleared -----
   # The previous release's wiring wrote its own copy of the password into every Arr's
