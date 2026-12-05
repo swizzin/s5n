@@ -24,12 +24,30 @@ import (
 // hack/e2e-kind.sh installs under, so the receipt is the same object.
 const ReleaseName = "s5n"
 
-// The app whose person-facing password the chart generates, and its Secret key
-// (charts/s5n/templates/secret.yaml); box reads it once and never writes it.
-const (
-	jellyfinApp             = "jellyfin"
-	jellyfinUserPasswordKey = "jellyfin-user-password"
-)
+// appPassword is one app whose person-facing account password the chart generates
+// into the release Secret (charts/s5n/templates/secret.yaml), with the key it is
+// under: box reads it once and never writes it.
+type appPassword struct {
+	app, name, key string
+}
+
+// appPasswords are the apps box shows a generated password for, in the order it
+// prints them.
+var appPasswords = []appPassword{
+	{app: "jellyfin", name: "Jellyfin", key: "jellyfin-user-password"},
+	{app: "emby", name: "Emby", key: "emby-user-password"},
+}
+
+// AppPassword is one app's own account as the run that generated it left it: who to
+// sign in as, and the password shown once.
+type AppPassword struct {
+	// App is the catalog app and Name the word box prints for it.
+	App, Name string
+	// Login is the box login the account is named after.
+	Login string
+	// Password is what the Secret held after the release.
+	Password string
+}
 
 // ErrCancelled says the operator answered no; nothing was written.
 var ErrCancelled = errors.New("cancelled")
@@ -414,14 +432,13 @@ type Result struct {
 	StorageCreated int
 	// StorageRemoved is how many mounts' claims and volumes it deleted.
 	StorageRemoved int
-	// JellyfinPassword and JellyfinLogin are set only on the apply that created
-	// the key: the chart generates and keeps it, so a later run would print a
-	// credential the person already has.
-	JellyfinPassword string
-	JellyfinLogin    string
-	Applied          bool
-	Revision         int
-	Receipt          Receipt
+	// Passwords are the app accounts this apply generated, in appPasswords' order.
+	// They are set only on the run that made each key: the chart generates and
+	// keeps it, so a later run would print a credential the person already has.
+	Passwords []AppPassword
+	Applied   bool
+	Revision  int
+	Receipt   Receipt
 }
 
 // NetworkProof proves the cluster's CNI enforces NetworkPolicy. It runs after the
@@ -930,14 +947,20 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		res.PlexToken = a.writePlexToken(ctx, r, plexToken)
 	}
 
-	// The chart generates jellyfin-user-password once and keeps it. Read before
-	// the release: absent means this apply creates it. A failed read shows
-	// nothing, because printing a stored password later is the failure to avoid.
-	var jellyfinPasswordNew bool
-	if a.OpenSecret != nil && appEnabled(values, jellyfinApp) {
+	// The chart generates each app's account password once and keeps it by
+	// lookup. Read before the release: an absent key means this apply creates it.
+	// A failed read shows nothing, because printing a stored password later is the
+	// failure to avoid.
+	var passwordNew []appPassword
+	if a.OpenSecret != nil {
 		if store, err := a.OpenSecret(namespace); err == nil {
-			if pw, err := store.Get(ctx, jellyfinUserPasswordKey); err == nil && pw == "" {
-				jellyfinPasswordNew = true
+			for _, pw := range appPasswords {
+				if !appEnabled(values, pw.app) {
+					continue
+				}
+				if got, err := store.Get(ctx, pw.key); err == nil && got == "" {
+					passwordNew = append(passwordNew, pw)
+				}
 			}
 		}
 	}
@@ -971,11 +994,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	// The key is new; a still-absent one is an older chart, so print nothing.
-	if jellyfinPasswordNew {
+	if len(passwordNew) > 0 {
 		if store, err := a.OpenSecret(namespace); err == nil {
-			if pw, err := store.Get(ctx, jellyfinUserPasswordKey); err == nil && pw != "" {
-				res.JellyfinPassword = pw
-				res.JellyfinLogin, _ = values["login"].(string)
+			login, _ := values["login"].(string)
+			for _, pw := range passwordNew {
+				if got, err := store.Get(ctx, pw.key); err == nil && got != "" {
+					res.Passwords = append(res.Passwords, AppPassword{App: pw.app, Name: pw.name, Login: login, Password: got})
+				}
 			}
 		}
 	}

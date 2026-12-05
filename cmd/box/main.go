@@ -792,7 +792,7 @@ func runApply(ctx context.Context, args []string) {
 	if res.Host != "" {
 		out.Banner("seedbox ready", res.Host)
 	}
-	showJellyfinPassword(out, res)
+	showAppPasswords(out, res)
 }
 
 // applyRoot is the one apply over the record's cluster: `box apply`, and the one a
@@ -1095,7 +1095,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	if o.dnsFile != "" {
 		resolver = setup.FileResolver{Path: o.dnsFile}
 	}
-	// applied carries the one Jellyfin password when this run made it.
+	// applied carries the app passwords this run generated.
 	var applied release.Result
 	mounts, mountsSet := o.mountOptions()
 	d := &setup.Decision{
@@ -1223,7 +1223,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		out.Line("password: " + res.GeneratedPassword + "  (shown once; box keeps only the hash)")
 	}
 	// The second credential, only on the run that made it.
-	showJellyfinPassword(out, applied)
+	showAppPasswords(out, applied)
 	// A name with no DNS record leaves the records to add and the command that
 	// moves the certificates, in the run's final block.
 	if row, ok := noDNSFollowUp(res.Hosts); ok {
@@ -1235,14 +1235,16 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	return nil
 }
 
-// showJellyfinPassword prints the password only on the run that made it; the log
+// showAppPasswords prints each app password only on the run that made it; the log
 // keeps the fact, not the value, because a terminal may be scrolled back.
-func showJellyfinPassword(out say.Reporter, res release.Result) {
-	if res.JellyfinPassword == "" {
-		return
+func showAppPasswords(out say.Reporter, res release.Result) {
+	for _, p := range res.Passwords {
+		if p.Password == "" {
+			continue
+		}
+		redact(p.Password)
+		out.Line(p.App + " password: " + p.Password + "  (shown once; sign in to " + p.Name + " as " + p.Login + ", and change it there if you like)")
 	}
-	redact(res.JellyfinPassword)
-	out.Line("jellyfin password: " + res.JellyfinPassword + "  (shown once; sign in to Jellyfin as " + res.JellyfinLogin + ", and change it there if you like)")
 }
 
 // noDNSFollowUp names the hosts without records and the command that moves them

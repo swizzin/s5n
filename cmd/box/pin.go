@@ -403,7 +403,7 @@ func runPinOnce(ctx context.Context, o *pinFlags, app, ref string, unpin bool) {
 	if res.Host != "" {
 		out.Banner("seedbox ready", res.Host)
 	}
-	showJellyfinPassword(out, res)
+	showAppPasswords(out, res)
 }
 
 // sayPin is the one row after the files changed: what the app is on now.
