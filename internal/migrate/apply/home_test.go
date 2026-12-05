@@ -238,11 +238,48 @@ func TestPreflightRefusesAFolderOnAnotherFilesystem(t *testing.T) {
 		"different filesystems",
 		filepath.Join(f.home, "Switch Games"),
 		filepath.Join(f.dataRoot, "sync", "Switch Games"),
+		"$ mkdir -p '" + filepath.Join(f.dataRoot, "sync") + "'",
 		"$ mv '" + filepath.Join(f.home, "Switch Games") + "' '" + filepath.Join(f.dataRoot, "sync", "Switch Games") + "'",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not hold %q: %v", want, err)
 		}
+	}
+}
+
+// A folder the operator moved with the printed command is where the plan says it
+// goes: preflight accepts it, and the run records it as done rather than refusing
+// a source directory it has already moved.
+func TestPreflightAcceptsAFolderMovedByHand(t *testing.T) {
+	f := newHomeFixture(t)
+	p, raw := f.plan()
+	if err := os.MkdirAll(filepath.Join(f.dataRoot, "sync"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{"Ace", "Switch Games"} {
+		if err := os.Rename(filepath.Join(f.home, folder), filepath.Join(f.dataRoot, "sync", folder)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Preflight(p, raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatalf("preflight refused a folder already at its target: %v", err)
+	}
+	values := &fakeValues{}
+	var shown Summary
+	res, err := Run(context.Background(), p, raw, f.env(values, yes(t, &shown)))
+	if err != nil {
+		t.Fatalf("run after the operator's mv: %v", err)
+	}
+	if len(res.Renamed) != 0 {
+		t.Errorf("the run renamed %v, and the folders were already where it wanted them", res.Renamed)
+	}
+	st, err := loadState(anchorFor(t, f.configRoot), stateName(PlanID(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"sync/Ace", "sync/Switch Games"}
+	if strings.Join(st.Renamed, ",") != strings.Join(want, ",") {
+		t.Errorf("the record says %v, want the folders it found done: %v", st.Renamed, want)
 	}
 }
 

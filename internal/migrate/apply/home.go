@@ -8,6 +8,7 @@ package apply
 // renameat between them.
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -139,33 +140,44 @@ func preflightHome(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []stri
 		if home == nil {
 			continue
 		}
-		from := home.Path(r.Name)
-		to := data.Path(r.Rel)
-		info, err := home.Root().Lstat(r.Name)
-		switch {
-		case err != nil:
-			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says %s's folder %s becomes %s", from, r.Instance, r.Name, to))
-			continue
-		case info.Mode()&fs.ModeSymlink != 0:
-			items = append(items, fmt.Sprintf("data: %s is a symbolic link, and the run renames the directory itself: replace it with the directory it names before this run", from))
-			continue
-		case !info.IsDir():
-			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says %s's folder %s becomes %s", from, r.Instance, r.Name, to))
-			continue
-		}
-		if rootExists(data.Root(), r.Rel) {
-			// Only a target holding a file is the operator's data; an empty
-			// box-made directory is removed by the rename.
-			if empty, err := rootEmptyTree(data.Root(), r.Rel); err != nil || !empty {
-				items = append(items, fmt.Sprintf("data: %s already exists and is not empty, and %s has to become %s: move its contents into %s by hand first", to, from, to, from))
-				continue
-			}
-		}
-		if parent := targetParent(data, r.Rel); parent != nil && differentFilesystem(info, parent) {
-			items = append(items, fmt.Sprintf("data: %s and %s are on different filesystems, and a folder moves only by a rename: move it by hand first\n  $ %s", from, to, mvLine(from, to)))
+		if item := homeProblem(data, home, r); item != "" {
+			items = append(items, item)
 		}
 	}
 	return items
+}
+
+// homeProblem is the one reason a folder cannot be renamed, or "" when it can.
+func homeProblem(data, home *safefs.Anchor, r homeRename) string {
+	from, to := home.Path(r.Name), data.Path(r.Rel)
+	notDir := fmt.Sprintf("data: %s is not a directory: the plan says %s's folder %s becomes %s", from, r.Instance, r.Name, to)
+	info, err := home.Root().Lstat(r.Name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if rootExists(data.Root(), r.Rel) {
+			// The operator moved it with the command the refusal printed: the
+			// target is where the plan says the folder goes.
+			return ""
+		}
+		return notDir
+	case err != nil:
+		return notDir
+	case info.Mode()&fs.ModeSymlink != 0:
+		return fmt.Sprintf("data: %s is a symbolic link, and the run renames the directory itself: replace it with the directory it names before this run", from)
+	case !info.IsDir():
+		return notDir
+	}
+	if rootExists(data.Root(), r.Rel) {
+		// Only a target holding a file is the operator's data; an empty box-made
+		// directory is removed by the rename.
+		if empty, err := rootEmptyTree(data.Root(), r.Rel); err != nil || !empty {
+			return fmt.Sprintf("data: %s already exists and is not empty, and %s has to become %s: move its contents into %s by hand first", to, from, to, from)
+		}
+	}
+	if parent := targetParent(data, r.Rel); parent != nil && differentFilesystem(info, parent) {
+		return fmt.Sprintf("data: %s and %s are on different filesystems, and a folder moves only by a rename: move it by hand first\n  $ %s\n  $ %s", from, to, mkdirLine(path.Dir(to)), mvLine(from, to))
+	}
+	return ""
 }
 
 // targetParent is the directory the rename lands in, for the filesystem question:
@@ -313,6 +325,12 @@ func ownerNote(uid, gid, puid, pgid int, at string) string {
 		return ""
 	}
 	return fmt.Sprintf("%s stays owned by %d:%d, and this box's apps run as %d:%d", at, uid, gid, puid, pgid)
+}
+
+// mkdirLine is the command that makes the directory a rename lands in, which the
+// run would have made before the rename: the operator's mv needs it.
+func mkdirLine(dir string) string {
+	return "mkdir -p " + shellQuote(dir)
 }
 
 // mvLine is the command that moves one folder by hand, which is the way out of
