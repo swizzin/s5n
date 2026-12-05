@@ -73,7 +73,7 @@ type statusFacts struct {
 	// the receipt could not be read.
 	Wiring       wiring.Result
 	WiringReason string
-	// Storage is the grant's two host paths.
+	// Storage is the grant's host paths, one entry per mount included.
 	Storage []statusStorage
 }
 
@@ -95,6 +95,7 @@ func statusScreen(f statusFacts, out *say.Plain) {
 	}
 	out.Phase("seedbox")
 	seedbox := []say.Row{statusWiringRow(f), statusStorageRow(f)}
+	seedbox = append(seedbox, statusMountRows(f)...)
 	if f.Failed != nil {
 		seedbox = append([]say.Row{{
 			Mark: say.MarkFailed, Name: f.Failed.Name, Facts: f.Failed.Facts,
@@ -445,11 +446,15 @@ func statusWiringStopped(res wiring.Result) string {
 }
 
 // statusStorageRow is both host paths on one line: what each holds, or where it
-// could not be read.
+// could not be read. A granted mount gets a row of its own, below: it is another
+// directory, not another root.
 func statusStorageRow(f statusFacts) say.Row {
 	row := say.Row{Name: "storage"}
 	facts := make([]string, 0, len(f.Storage))
 	for _, v := range f.Storage {
+		if v.Mount != "" {
+			continue
+		}
 		if v.Err != "" {
 			facts = append(facts, v.Kind+" "+v.Path+" "+statusUnreadable(v.Err))
 			continue
@@ -469,6 +474,27 @@ func statusStorageRow(f statusFacts) say.Row {
 		row.Mark = say.MarkNeeds
 	}
 	return row
+}
+
+// statusMountRows is one row per granted mount: its name and the host directory it
+// serves, and a problem when that directory is at the threshold.
+func statusMountRows(f statusFacts) []say.Row {
+	var rows []say.Row
+	for _, v := range f.Storage {
+		if v.Mount == "" {
+			continue
+		}
+		row := say.Row{Name: "mount " + v.Mount, Facts: []string{v.Path}}
+		if v.Err != "" {
+			row.Facts = []string{v.Path + " " + statusUnreadable(v.Err)}
+		} else if v.Full() {
+			row.Mark = say.MarkNeeds
+			row.Facts = []string{fmt.Sprintf("%s %s of %s (%d%%)",
+				v.Path, space.Human(v.Used), space.Human(v.Total), v.Percent())}
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // statusStorageFull says whether any volume the row prints is at the problem
@@ -697,7 +723,9 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 
 // statusStorage is one host volume: what statfs answered, or why it could not.
 type statusStorage struct {
-	Kind  string
+	Kind string
+	// Mount is a granted mount's name, empty for the two roots.
+	Mount string
 	Path  string
 	Used  int64
 	Total int64
@@ -726,7 +754,7 @@ func (s statusStorage) Full() bool {
 func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
 	out := make([]statusStorage, 0, len(volumes))
 	for _, v := range volumes {
-		s := statusStorage{Kind: v.Kind, Path: v.Path}
+		s := statusStorage{Kind: v.Kind, Mount: v.Mount, Path: v.Path}
 		total, free, err := statfs(v.Path)
 		switch {
 		case err != nil:

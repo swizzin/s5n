@@ -24,6 +24,9 @@ Answers:
   --set-transient <key=value>
         an answer kept in no file (repeatable), e.g.
         secrets.plexClaimToken=claim-xxxx
+  --mount <name=dir>
+        a host directory this box serves at /data/<name>, as <name>=<dir>
+        (repeatable); <name>= drops it (default: the grant's mounts)
 
 Options:
   --yes

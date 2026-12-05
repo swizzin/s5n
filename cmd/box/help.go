@@ -196,6 +196,7 @@ var (
 		"kubeconfig":         "<file>",
 		"lines":              "<number>",
 		"login":              "<name>",
+		"mount":              "<name=dir>",
 		"namespace":          "<namespace>",
 		"out":                "<file>",
 		"password-file":      "<file>",
@@ -235,7 +236,7 @@ var (
 		summary: "Ask the seedbox's questions, write the grant and values file, then apply. Current answers are filled in.",
 		usage:   []string{"sudo box configure [flags]"},
 		groups: []helpGroup{
-			{"Answers", answerFlags},
+			{"Answers", join(answerFlags, []string{"mount"})},
 			{"Options", []string{"yes", "plain"}},
 			{"Advanced", join(ownerFlags, []string{"values", "grant", "kubeconfig"}, releaseFlags)},
 		},

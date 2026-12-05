@@ -45,6 +45,12 @@
         },
         "config": {
           "$ref": "#/definitions/claim"
+        },
+        "mounts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/claim"
+          }
         }
       }
     },

@@ -151,6 +151,9 @@ func (d *Decision) inspect(kind, path string, uid, gid int) (PathReport, error) 
 		if kind == dataKind {
 			access, _ := writableDirs(d.Host, path, uid, gid)
 			rep.Summary += dataWriteNote(info.UID, info.GID, uid, gid, access)
+		} else if strings.HasPrefix(kind, mountKind) {
+			access := d.Host.CanWrite(path, "", uid, gid)
+			rep.Summary += dataWriteNote(info.UID, info.GID, uid, gid, access)
 		} else if info.UID != uid || info.GID != gid {
 			rep.Summary += fmt.Sprintf("\n          note: owned %d:%d, not this box's %d:%d; the apps cannot write there as it is", info.UID, info.GID, uid, gid)
 		}

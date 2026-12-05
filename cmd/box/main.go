@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -872,6 +873,8 @@ func runConfigure(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet(configureCmd, flag.ExitOnError)
 	usageFor(fs, configureHelp)
 	initFlags := addInitFlags(fs, chartVersionApplies)
+	initFlags.mounts = &mountFlag{}
+	fs.Var(initFlags.mounts, "mount", "a host directory this box serves at /data/<name>, as <name>=<dir> (repeatable); <name>= drops it (default: the grant's mounts)")
 	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
@@ -891,6 +894,61 @@ func runConfigure(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 	out.ToFinish(initFlags.followUps)
+}
+
+// mountFlag is --mount <name>=<host directory>, repeatable: an empty directory drops
+// the mount, and a run without the flag keeps the grant's.
+type mountFlag struct {
+	values map[string]string
+}
+
+func (m *mountFlag) String() string {
+	if m == nil || len(m.values) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(m.values))
+	for name := range m.values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	pairs := make([]string, 0, len(names))
+	for _, name := range names {
+		pairs = append(pairs, name+"="+m.values[name])
+	}
+	return strings.Join(pairs, ",")
+}
+
+func (m *mountFlag) Set(v string) error {
+	name, path, ok := strings.Cut(v, "=")
+	if !ok {
+		return errors.New("--mount takes <name>=<host directory>, or <name>= to drop it")
+	}
+	if err := seedbox.ValidMountName(name); err != nil {
+		return fmt.Errorf("--mount %q: %w", name, err)
+	}
+	if path != "" {
+		if !strings.HasPrefix(path, "/") {
+			return fmt.Errorf("--mount %s %q: give an absolute path, e.g. /mnt/array/media", name, path)
+		}
+		path = filepath.Clean(path)
+	}
+	if m.values == nil {
+		m.values = map[string]string{}
+	}
+	m.values[name] = path
+	return nil
+}
+
+// given reports whether the flag was passed, so a run without it keeps the grant's
+// mounts rather than clearing them.
+func (m *mountFlag) given() bool { return m != nil && len(m.values) > 0 }
+
+// runConfigure's copy of the flag's answers, for the run's options.
+func (o *initFlags) mountOptions() (map[string]string, bool) {
+	if o.mounts == nil {
+		return nil, false
+	}
+	return o.mounts.values, o.mounts.given()
 }
 
 // initFlags are init's questions as flags; bootstrap accepts the same ones.
@@ -925,6 +983,8 @@ type initFlags struct {
 	// sourcePorts are the peer ports a migration read, by values path; nil means
 	// none, and configure picks each.
 	sourcePorts map[string]int
+	// mounts is --mount's answers; bootstrap has no such flag.
+	mounts *mountFlag
 	// recordPath is bootstrap's record; init has no --record flag, so each
 	// caller sets it. Root's config sits beside it.
 	recordPath string
@@ -1037,6 +1097,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	}
 	// applied carries the one Jellyfin password when this run made it.
 	var applied release.Result
+	mounts, mountsSet := o.mountOptions()
 	d := &setup.Decision{
 		Host:     setup.LinuxPathHost{},
 		Prompt:   prompt,
@@ -1130,6 +1191,9 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		SetTransient: *o.transient,
 
 		QbittorrentPreset: o.qbtPreset,
+
+		Mounts:    mounts,
+		MountsSet: mountsSet,
 
 		Login:        *o.loginName,
 		LoginSet:     set["login"],

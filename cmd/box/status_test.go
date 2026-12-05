@@ -554,6 +554,20 @@ func TestStatusStorage(t *testing.T) {
 			},
 			want: "· storage        data /srv/s5n/data ? (no such file or directory)",
 		},
+		{
+			name: "a granted mount has a row of its own",
+			edit: func(f *statusFacts) {
+				f.Storage = append(f.Storage, statusStorage{Kind: "mount-hdd", Mount: "hdd", Path: "/mnt/hdd", Used: 10 * gib, Total: 100 * gib, Free: 90 * gib})
+			},
+			want: "· mount hdd      /mnt/hdd",
+		},
+		{
+			name: "a mount at the threshold is a problem",
+			edit: func(f *statusFacts) {
+				f.Storage = append(f.Storage, statusStorage{Kind: "mount-hdd", Mount: "hdd", Path: "/mnt/hdd", Used: 95 * gib, Total: 100 * gib, Free: 5 * gib})
+			},
+			want: "! mount hdd      /mnt/hdd 95.0 GiB of 100.0 GiB (95%)",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := statusTest()
@@ -563,6 +577,9 @@ func TestStatusStorage(t *testing.T) {
 			got := statusScreenText(f)
 			if !strings.Contains(got, c.want+"\n") {
 				t.Fatalf("the storage row is not %q:\n%s", c.want, got)
+			}
+			if c.name == "a granted mount has a row of its own" && strings.Contains(strings.SplitN(got, "\n· storage", 2)[0], "mount hdd") {
+				t.Fatalf("the mount is on the roots' line:\n%s", got)
 			}
 		})
 	}

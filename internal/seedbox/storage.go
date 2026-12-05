@@ -132,7 +132,7 @@ func (s *Seedbox) mounts(namespace string) ([]Volume, error) {
 	paths := make(map[string]string, len(table))
 	for _, name := range sortedKeys(table) {
 		key := "storage.mounts." + name + ".path"
-		if err := checkMountName(name); err != nil {
+		if err := ValidMountName(name); err != nil {
 			return nil, fmt.Errorf("%s: storage.mounts.%s: %w", s.Grant.Path, name, err)
 		}
 		path, err := s.mountPath(name)
@@ -181,9 +181,9 @@ func (s *Seedbox) mountPath(name string) (string, error) {
 	return path, nil
 }
 
-// checkMountName refuses a name the pod cannot carry: it is a directory under /data, a
+// ValidMountName refuses a name the pod cannot carry: it is a directory under /data, a
 // DNS label's characters, and the claim always begins with "<namespace>-s5n-mount-".
-func checkMountName(name string) error {
+func ValidMountName(name string) error {
 	if name == "" {
 		return errors.New("a mount needs a name")
 	}

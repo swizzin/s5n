@@ -103,6 +103,11 @@ type Options struct {
 	PGIDSet    bool
 	// QbittorrentPreset is --qbittorrent-preset: a preset, "none", or empty for the question.
 	QbittorrentPreset string
+	// Mounts is --mount: each granted mount's name and host directory, an empty
+	// directory dropping it. MountsSet says the flag was given, so a run without it
+	// keeps the grant's mounts.
+	Mounts    map[string]string
+	MountsSet bool
 	// SetTransient is the unattended form of a question that lives in no file.
 	SetTransient map[string]string
 
@@ -354,10 +359,17 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	// What is at those paths and whether a missing one may be created; the report is
-	// read-only.
+	// read-only. A granted mount is one more root here, under the data tree.
+	mounts, mountEdits, err := d.decideMounts(opts, grantNow, dataPath, configPath, puid, pgid)
+	if err != nil {
+		return res, d.stop(err)
+	}
 	paths := []pathTarget{
 		{kind: dataKind, flag: "--data-path", path: dataPath},
 		{kind: "config", flag: "--config-path", path: configPath},
+	}
+	for _, m := range mounts {
+		paths = append(paths, pathTarget{kind: mountKind + m.name, flag: "--mount", path: m.path})
 	}
 	if !opts.PathsInNode {
 		d.step(2, "where should your data and settings live?")
@@ -376,6 +388,9 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		// nothing.
 		d.report().Muted("nothing runs yet: this box has no apps. box configure adds one, box migrate brings an existing install")
 	}
+	// The hardlink contract has two ends, and only a box with both can lose one to a
+	// mount on another filesystem.
+	d.warnMountFilesystems(mounts, paths[0].report.Mount, apps, dataPath)
 	// The app list decides whether there is a fifth step: correct the counter.
 	d.steps = 4
 	for _, name := range apps {
@@ -537,6 +552,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		{key: "storage.config.path", value: configPath},
 		{key: "gateway.host", value: domain},
 	}
+	grantAnswers = append(grantAnswers, mountAnswers(mountEdits)...)
 	for _, name := range d.Catalog.Names() {
 		grantAnswers = append(grantAnswers, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
 	}
@@ -622,6 +638,14 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		}
 		res.Created = append(res.Created, made...)
 		res.Given = given
+		// The mount points under the data root: a nested mount hides whatever is at
+		// its target, so box makes them itself, owned by the box.
+		pointsMade, pointsGiven, err := d.ensureMountpoints(dataPath, mounts, puid, pgid)
+		if err != nil {
+			return res, err
+		}
+		res.Created = append(res.Created, pointsMade...)
+		res.Given = append(res.Given, pointsGiven...)
 		if len(res.Created) > 0 {
 			d.report().Created(res.Created)
 		}
@@ -1273,6 +1297,9 @@ type answer struct {
 	// record writes the value even when it is the default or empty: the key itself is
 	// the record that the choice was made.
 	record bool
+	// remove takes the key out of the grant: a mount --mount dropped. A branch with no
+	// leaf left goes instead, so the file never holds an empty mapping.
+	remove bool
 }
 
 // writeFiles splices each changed answer: only a difference is written, so hand edits
@@ -1284,7 +1311,24 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 		}
 	}
 	var grantChanged, valuesChanged []string
+	// The removals go first: taking the last mount out deletes the branch a new one
+	// would otherwise leave half-written.
 	for _, a := range grantAnswers {
+		if !a.remove {
+			continue
+		}
+		if _, ok := lookupPath(grantNow, a.key); !ok {
+			continue
+		}
+		if err := sb.DeleteGrant(a.key); err != nil {
+			return grantChanged, valuesChanged, err
+		}
+		grantChanged = append(grantChanged, a.key)
+	}
+	for _, a := range grantAnswers {
+		if a.remove {
+			continue
+		}
 		if same(lookup(grantNow, a.key), a.value) {
 			continue
 		}

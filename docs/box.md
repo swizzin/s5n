@@ -141,6 +141,17 @@ after the apps started is seen by them: each app's `/data` is mounted with
   point, free space and owner. Unattended runs make the same check. Both
   refuse a data path the apps can't write.
 
+**A grant can carry more than the data root.** A second disk, or an array someone will
+not move, is `storage.mounts.<name>.path`: root grants one host directory per name, and
+every app sees it at `/data/<name>`, so the data contract stays one tree. A name may not be
+`downloads`, `media` or `sync`, and a path may not overlap the data or config root. box
+creates its claim like the two roots (`<namespace>-s5n-mount-<name>`), and `configure`
+makes the directory under the data root the mount lands on. `box configure --mount
+<name>=<dir>` grants one and `--mount <name>=` drops it: the next apply deletes its claim
+and volume and leaves the host directory alone. Configure checks the box's user can write
+there and warns, without refusing, when the directory is on another filesystem than the
+data root: a download moved into such a mount is a copy, not a hardlink.
+
 **A path does not move once the box is installed.** The first `apply` binds each host path to
 a static volume of box's own, and a volume's path never changes in place: `configure` shows
 both paths as they are, and `--data-path` or `--config-path` naming another one on a box
