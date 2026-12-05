@@ -651,6 +651,10 @@ apps:
     enabled: true
   filebrowser:
     enabled: true
+  # The third media server: its own host name and accounts, and the first-run wizard its
+  # init container closes before the app starts.
+  emby:
+    enabled: true
   # Its sync Service is a NodePort like the peers Service, and the chart ships no
   # default for the number: this install names the one the grant below assigns.
   syncthing:
