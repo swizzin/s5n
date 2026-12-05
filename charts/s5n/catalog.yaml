@@ -63,6 +63,20 @@ apps:
         row: torrent port
     questions: []
 
+  transmission:
+    description: a second torrent client, an alternative to qBittorrent
+    instances: false
+    default: false
+    # It calls nothing inside the release: its trackers and peers are outside it, and the
+    # Arrs stay on qBittorrent, so no wiring step names it.
+    # Snapshot: the session settings, each torrent's destination and progress, its metadata.
+    snapshot: [settings.json, resume/*.resume, torrents/*]
+    # One peer port on the node, as qBittorrent's: the grant owns it and configure picks it.
+    ports:
+      - block: torrent
+        row: transmission torrent port
+    questions: []
+
   sonarr:
     description: TV, from the tracker to the library
     instances: true

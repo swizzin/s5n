@@ -230,7 +230,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
-    {{- if eq $inst.app "qbittorrent" }}
+    {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
     - ports:
         - port: bt-tcp
           protocol: TCP

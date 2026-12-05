@@ -21,4 +21,5 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/seerr"
 	_ "github.com/swizzin/s5n/internal/migrate/syncthing"
 	_ "github.com/swizzin/s5n/internal/migrate/tautulli"
+	_ "github.com/swizzin/s5n/internal/migrate/transmission"
 )

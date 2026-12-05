@@ -727,11 +727,12 @@ func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	ports := cat.NodePorts()
-	if len(ports) != 2 {
-		t.Fatalf("the chart declares %d node ports, want qBittorrent's and Syncthing's", len(ports))
+	if len(ports) != 3 {
+		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's and Syncthing's", len(ports))
 	}
 	want := []NodePort{
 		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"},
+		{App: "transmission", Block: "torrent", Key: "apps.transmission.torrent.port", Row: "transmission torrent port"},
 		{App: "syncthing", Block: "sync", Key: "apps.syncthing.sync.port", Row: "sync port"},
 	}
 	for i := range want {
@@ -1051,14 +1052,15 @@ func TestRealChartSnapshots(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"qbittorrent": "qBittorrent/qBittorrent.conf",
-		"sonarr":      "sonarr.db,sonarr.db-wal,sonarr.db-shm,config.xml",
-		"radarr":      "radarr.db,radarr.db-wal,radarr.db-shm,config.xml",
-		"lidarr":      "lidarr.db,lidarr.db-wal,lidarr.db-shm,config.xml",
-		"bazarr":      "config/config.yaml,db/bazarr.db,db/bazarr.db-wal,db/bazarr.db-shm",
-		"sabnzbd":     "sabnzbd.ini",
-		"filebrowser": "database.sqlite,database.sqlite-wal,database.sqlite-shm",
-		"prowlarr":    "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
+		"qbittorrent":  "qBittorrent/qBittorrent.conf",
+		"transmission": "settings.json,resume/*.resume,torrents/*",
+		"sonarr":       "sonarr.db,sonarr.db-wal,sonarr.db-shm,config.xml",
+		"radarr":       "radarr.db,radarr.db-wal,radarr.db-shm,config.xml",
+		"lidarr":       "lidarr.db,lidarr.db-wal,lidarr.db-shm,config.xml",
+		"bazarr":       "config/config.yaml,db/bazarr.db,db/bazarr.db-wal,db/bazarr.db-shm",
+		"sabnzbd":      "sabnzbd.ini",
+		"filebrowser":  "database.sqlite,database.sqlite-wal,database.sqlite-shm",
+		"prowlarr":     "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
 		"plex": "Library/Application Support/Plex Media Server/Preferences.xml," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db-wal," +
@@ -1095,6 +1097,32 @@ func TestRealChartSnapshots(t *testing.T) {
 		if _, ok := want[app.Name]; !ok {
 			t.Fatalf("apps.%s has no snapshot list here: decide what an image upgrade can rewrite, add it to the chart and to this table", app.Name)
 		}
+	}
+}
+
+// Transmission is a second client a box may run beside qBittorrent: off by default,
+// one instance, one peer port and no caller, and its snapshot is the state an upgrade
+// can rewrite -- the session settings, the resume store and the torrent metadata.
+func TestTheChartRunsTransmissionAsASecondTorrentClient(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	app, ok := cat.App("transmission")
+	if !ok {
+		t.Fatal("the chart's catalog has no transmission entry")
+	}
+	if app.Default || app.Instances {
+		t.Fatalf("transmission: default %v, instances %v, want an opt-in single instance", app.Default, app.Instances)
+	}
+	if app.Login != "" && app.Login != LoginPortal {
+		t.Fatalf("transmission login = %q, want the box's portal login", app.Login)
+	}
+	if len(app.Ports) != 1 || app.Ports[0] != (Port{Block: "torrent", Row: "transmission torrent port"}) {
+		t.Fatalf("transmission ports = %+v, want its one peer port", app.Ports)
+	}
+	if got := strings.Join(app.Snapshot, ","); got != "settings.json,resume/*.resume,torrents/*" {
+		t.Fatalf("transmission snapshot = %s, want settings.json, resume/*.resume, torrents/*", got)
 	}
 }
 
@@ -1164,7 +1192,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd"} {
+	for _, name := range []string{"qbittorrent", "transmission", "plex", "jellyfin", "sabnzbd"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}

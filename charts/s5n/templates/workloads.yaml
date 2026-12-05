@@ -32,12 +32,12 @@
 {{- $oidc := and (eq (include "s5n.oidc" (dict "root" $root "app" $inst.app) | trim) "true") (ne (toString $root.Values.gateway.host) "") (ne $oidcIP "") }}
 {{- $appHost := "" }}
 {{- if eq $exposure "host" }}{{ $appHost = include "s5n.appHost" (dict "root" $root "app" $inst.app "name" $inst.name "host" $inst.host) | trim }}{{ end }}
-{{- /* The peer port qBittorrent's Service and container take. The chart ships no default: a
-       fixed number in the upper NodePort band is one the API server may hand to another
-       Service first. box picks a free one from the lower band and records it in the grant. */}}
+{{- /* The peer port a torrent client's Service and container take. The chart ships no
+       default: a fixed number in the upper NodePort band is one the API server may hand to
+       another Service first. box picks a free one from the lower band and records it. */}}
 {{- $torrentPort := "" }}
-{{- if eq $inst.app "qbittorrent" }}
-{{- $torrentPort = required "apps.qbittorrent.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" (($cfg.torrent | default dict).port) }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+{{- $torrentPort = required (printf "apps.%s.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" $inst.app) (($cfg.torrent | default dict).port) }}
 {{- end }}
 {{- /* The sync port, on TCP and QUIC together: a peer is told the one number it dials, and
        the Service holds it on both protocols. No chart default, as the peer port. */}}
@@ -194,7 +194,8 @@ spec:
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
       {{- $cwInit := eq $inst.app "calibre-web" }}
-      {{- if or $root.Values.rehearsal $credentialInit $loginWait $configInit $cwInit }}
+      {{- $trInit := eq $inst.app "transmission" }}
+      {{- if or $root.Values.rehearsal $credentialInit $loginWait $configInit $cwInit $trInit }}
       initContainers:
         {{- if $root.Values.rehearsal }}
         {{- /* A rehearsal box's app starts only once its own pod's egress is closed: a CNI programs
@@ -233,6 +234,28 @@ spec:
             - name: host-ca
               mountPath: /etc/s5n-host-ca
               readOnly: true
+        {{- end }}
+        {{- if $trInit }}
+        {{- /* Transmission reads settings.json at start, and the keys box owns are the ones
+               that make it answer behind the edge: its own login off, the route's prefix as
+               rpc-url, the granted peer port, and downloads on the data claim. Paths a person
+               or a migration set stay. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - transmission-config
+            - --conf=/config/settings.json
+            - --port={{ $cfg.port }}
+            - --rpc-url={{ printf "%s/" $urlBase }}
+            - --peer-port={{ $torrentPort }}
+            - --download-dir=/data/downloads
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
         {{- end }}
         {{- if or $credentialInit $configInit }}
         {{- /* qBittorrent and Tautulli generate their own WebUI/API credential on first start, and
@@ -1147,7 +1170,7 @@ spec:
           ports:
             - name: http
               containerPort: {{ $cfg.port }}
-            {{- if eq $inst.app "qbittorrent" }}
+            {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
             - name: bt-tcp
               containerPort: {{ $torrentPort }}
               protocol: TCP
@@ -1388,7 +1411,7 @@ spec:
     - name: http
       port: {{ $cfg.port }}
       targetPort: http
-{{- if eq $inst.app "qbittorrent" }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
 ---
 apiVersion: v1
 kind: Service
