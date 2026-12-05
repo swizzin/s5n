@@ -11164,16 +11164,16 @@ PY
 
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, FileBrowser Quantum, Seerr and Maintainerr. The source install and the
-# flow are `migrate`'s (docs/box.md "migrate"); what this adds is a seed through
-# each app's own API and a read-back through it, because a rewriter that does not do
-# what it promises is what the scenario exists to catch.
+# Jellyfin, FileBrowser Quantum, Seerr, Maintainerr and Syncthing. The source install
+# and the flow are `migrate`'s (docs/box.md "migrate"); what this adds is a seed
+# through each app's own API and a read-back through it, because a rewriter that does
+# not do what it promises is what the scenario exists to catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
-# Lidarr, Bazarr, SABnzbd, Jellyfin, FileBrowser, Seerr and Maintainerr, and the
-# Sonarr and Radarr the `migrate` scenario pins, which Bazarr and Prowlarr read.
-# Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names -- so the chart's
-# 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
+# Lidarr, Bazarr, SABnzbd, Jellyfin, FileBrowser, Seerr, Maintainerr and Syncthing,
+# and the Sonarr and Radarr the `migrate` scenario pins, which Bazarr and Prowlarr
+# read. Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names -- so the
+# chart's 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
 
 # The source Prowlarr: the release the rewriter's schema is taken from, older than
 # the chart's. Digest-pinned with no renovate comment: a bump would stop exercising
@@ -11307,6 +11307,13 @@ EOF
   migrate_apps_source_app "$file" qbittorrent "$MIGRATE_QBITTORRENT_IMAGE" "$MIGRATE_QBIT_PORT" /config downloads no
   migrate_apps_source_app "$file" sonarr "$MIGRATE_SONARR_IMAGE" 8989 /config library no
   migrate_apps_source_app "$file" radarr "$MIGRATE_RADARR_IMAGE" 7878 /config library no
+  # Syncthing's official image declares /var/syncthing as its volume and keeps its
+  # home one level down it, so the config volume is mounted where the image's own
+  # Dockerfile puts it, not where the chart does.
+  local syncthing_image
+  syncthing_image=$(chart_image syncthing) ||
+    { echo "could not read the chart's syncthing pin from charts/s5n/variants.yaml"; return 1; }
+  migrate_apps_source_app "$file" syncthing "$syncthing_image" 8384 /var/syncthing library no
   for app in lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
@@ -11634,6 +11641,100 @@ PY
     return 1
   fi
   echo "  sabnzbd: complete_dir /downloads/complete, two categories, one server, its own web login on"
+}
+
+# migrate_apps_source_syncthing <src> <device id out>: a running Syncthing's own
+# generated identity and two folders, one under its home and one under the library,
+# added through its REST API, and its GUI login switched on. The migration must keep
+# the identity and drop that login.
+migrate_apps_source_syncthing() { # migrate_apps_source_syncthing <src> <id out>
+  local src=$1 idout=$2 i key code
+  for i in $(seq 1 180); do
+    key=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' \
+      "$src/var/data/syncthing/config/config.xml" 2>/dev/null | head -1) || true
+    [ -n "${key:-}" ] && break
+    sleep 1
+  done
+  [ -n "${key:-}" ] ||
+    { echo "the source syncthing wrote no <apikey>: the app never started"; return 1; }
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/syncthing 8384 || return 1
+  if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$idout" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base, key, idout = sys.argv[1:4]
+
+def api(path, body=None, method="GET"):
+    headers = {"X-API-Key": key}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(request, timeout=60) as resp:
+        raw = resp.read()
+    return json.loads(raw) if raw.strip() else None
+
+for _ in range(120):
+    try:
+        status = api("/rest/system/status")
+        break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("syncthing's API never answered")
+
+my_id = status["myID"]
+with open(idout, "w") as f:
+    f.write(my_id + "\n")
+
+# One folder under the home the official image declares, one under the data mount.
+# Both are the app's own rows: the migration moves a path, never an id or its
+# versioning.
+for folder_id, label, path in (
+    ("sync", "Sync", "/var/syncthing/config/Sync"),
+    ("shared", "Shared", "/library/Synced"),
+):
+    if [f for f in api("/rest/config/folders") if f.get("id") == folder_id]:
+        continue
+    api("/rest/config/folders", {
+        "id": folder_id,
+        "label": label,
+        "path": path,
+        "type": "sendreceive",
+        "devices": [{"deviceID": my_id}],
+    }, "POST")
+    print(f"  syncthing: folder {folder_id} at {path}")
+
+# A login of the source's own, which the migration must take off: the box's login
+# is the login.
+api("/rest/config/gui", {"user": "sourceuser", "password": "syncthing-source-password"}, "PATCH")
+gui = api("/rest/config/gui")
+if not gui.get("user") or not gui.get("password"):
+    sys.exit(f"syncthing did not keep the GUI login the seed set: {gui!r}")
+print(f"  syncthing: device {my_id}, its GUI login is on")
+PY
+  then
+    migrate_forward_stop
+    return 1
+  fi
+  # An API with no key and no session is open when the GUI has no login and refuses
+  # when it has one; the app reloads its config, so wait for the refusal.
+  for i in $(seq 1 60); do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+      "http://127.0.0.1:${MIGRATE_PF_PORT}/rest/system/status" 2>/dev/null || true)
+    case "$code" in
+      401 | 403) break ;;
+    esac
+    sleep 1
+  done
+  migrate_forward_stop
+  case "${code:-}" in
+    401 | 403) ;;
+    *)
+      echo "the source syncthing's API answered ${code:-nothing} with no key: its login is not on, so the check would prove nothing"
+      return 1
+      ;;
+  esac
 }
 
 # migrate_apps_source_jellyfin <user> <password>: the first-run wizard through the
@@ -12342,6 +12443,68 @@ PY
   return "$rc"
 }
 
+# migrate_apps_check_syncthing <device id file> <source cert>: the box is the same
+# device, both folders answer at the paths the plan rewrote, and the GUI no longer
+# asks for the source's login.
+migrate_apps_check_syncthing() { # migrate_apps_check_syncthing <device id> <cert>
+  local wanted cert=$2 key rc
+  wanted=$(cat "$1")
+  key=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$CONFIG_PATH/syncthing/config.xml" 2>/dev/null | head -1) || true
+  [ -n "${key:-}" ] || { echo "the migrated syncthing's config.xml holds no <apikey>"; return 1; }
+  # The identity file the source generated is the one box carries: a copy, not a
+  # device that merely looks similar.
+  if ! cmp -s "$cert" "$CONFIG_PATH/syncthing/cert.pem"; then
+    echo "the migrated syncthing's cert.pem is not the source's: every peer would see a new device"
+    return 1
+  fi
+  migrate_forward "$NS" svc/syncthing 8384 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$wanted" <<'PY'
+import json, sys, urllib.request
+
+base, key, wanted = sys.argv[1:4]
+
+def get(path, headers=None):
+    request = urllib.request.Request(base + path, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=60) as resp:
+        return resp.status, resp.read()
+
+status, raw = get("/rest/system/status", {"X-API-Key": key})
+status_doc = json.loads(raw)
+problems = []
+if status_doc.get("myID") != wanted:
+    problems.append(f"device id is {status_doc.get('myID')!r}, want the source's {wanted!r}")
+else:
+    print(f"  syncthing: the same device ({wanted})")
+
+# The GUI serves on the box (the route and the probes reach it), and it holds no
+# login: no user, no password and no LDAP mode, so IsAuthEnabled is false
+# (lib/config/guiconfiguration.go:40-43 at v2.1.7) and the box's login is the only
+# one in front of it. The JSON spells the default authMode "static" whatever the
+# file holds, and static without a user is no login.
+code, _ = get("/")
+if code != 200:
+    problems.append(f"the GUI answers {code}, want 200")
+gui = json.loads(get("/rest/config/gui", {"X-API-Key": key})[1])
+if gui.get("user") or gui.get("password") or gui.get("authMode") == "ldap":
+    problems.append(f"the GUI still holds a login: user={gui.get('user')!r} authMode={gui.get('authMode')!r}")
+else:
+    print("  syncthing: the GUI holds no login of its own")
+
+folders = json.loads(get("/rest/config/folders", {"X-API-Key": key})[1])
+paths = sorted(f["path"] for f in folders)
+want = ["/config/Sync", "/data/media/Synced"]
+if paths != want:
+    problems.append(f"folders are at {paths}, want {want}")
+else:
+    print(f"  syncthing: folders at {', '.join(paths)}")
+if problems:
+    sys.exit("\n  ".join(["syncthing:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
 # ---- scenario: migrate-apps, the flow -------------------------------------
 migrate_apps_box() {
   local src="$WORK/hostfs/legacy" puid pgid instance folder app expected key snapshot revision
@@ -12361,7 +12524,7 @@ migrate_apps_box() {
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
   mkdir -p "$WORK/source"
-  # The temporary directory box gets: a size that holds eleven configs and one
+  # The temporary directory box gets: a size that holds twelve configs and one
   # chart, so a run that kept a snapshot there would still fail on the larger tree
   # and this one is not the fixture.
   BOX_TMP="$WORK/box-tmp"
@@ -12378,7 +12541,8 @@ migrate_apps_box() {
   mkdir -p "$src/var/data/qbittorrent" "$src/var/data/Downloads" "$src/var/data/library" \
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" \
-    "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr"
+    "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" \
+    "$src/var/data/syncthing/config" "$src/var/data/library/Synced"
   # Neither tree is box's layout: the downloads keep their capital, the library is
   # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
   for instance in sonarr radarr lidarr; do
@@ -12394,6 +12558,8 @@ migrate_apps_box() {
   for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
+  printf 's5n e2e: this config directory was the source install\n' \
+    >"$src/var/data/syncthing/config/.s5n-e2e-source"
   # An operator's script is one that runs: its execute bit travels.
   migrate_seed_script "$src/var/data/qbittorrent"
   MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
@@ -12438,13 +12604,13 @@ EOF
     find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" || {
     echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
 
-  log "the source install: eleven apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  log "the source install: twelve apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
   migrate_apps_manifests "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" ||
     { fail=1; return 0; }
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -12501,6 +12667,9 @@ EOF
     "$(cat "$WORK/source/jellyfin-user-id")"; then
     echo "could not seed the source maintainerr"; fail=1; return 0
   fi
+  if ! migrate_apps_source_syncthing "$src" "$WORK/source/syncthing.id"; then
+    echo "could not seed the source syncthing"; fail=1; return 0
+  fi
   [ "$fail" = 0 ] || return 0
   # The apps write their databases as they run, and the snapshot copies them live.
   sleep 10
@@ -12508,7 +12677,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -12530,7 +12699,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -12628,7 +12797,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -12642,7 +12811,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
     app=${instance%%-*}
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
     wait_image_ready "${instance}-0" "$expected" ||
@@ -12683,6 +12852,8 @@ EOF
   migrate_apps_check_filebrowser || fail=1
   migrate_apps_check_seerr || fail=1
   migrate_apps_check_maintainerr || fail=1
+  migrate_apps_check_syncthing "$WORK/source/syncthing.id" \
+    "$src/var/data/syncthing/config/cert.pem" || fail=1
   [ "$fail" = 0 ] || return 0
 
   # The two apps whose first conversation is the Job's. A migrated Seerr is the
@@ -12726,7 +12897,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr syncthing; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
