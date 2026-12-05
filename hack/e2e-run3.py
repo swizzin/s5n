@@ -188,7 +188,10 @@ def do_assert(ctx, ns, work):
 
     clients = curl_get(ctx, ns, "sonarr-0", sonarr_key, f"http://localhost:{sonarr_port}/sonarr/api/v3/downloadclient")
     others = [c for c in clients if c["id"] != mine_id]
-    failures += check(len(others) == 2, f"both owned sonarr clients besides mine (got {len(others)})")
+    # The release's own clients, one per download client the release runs.
+    owned_impls = {"QBittorrent", "Sabnzbd", "Nzbget"}
+    got_impls = sorted(c.get("implementation") for c in others)
+    failures += check(sorted(owned_impls) == got_impls, f"sonarr's owned clients besides mine are the release's (got {got_impls})")
     owned = next((c for c in others if c.get("implementation") == "QBittorrent"), None)
     failures += check(owned is not None, "sonarr still has its qBittorrent client")
     if owned is not None:
@@ -211,7 +214,8 @@ def do_assert(ctx, ns, work):
     failures += check(got_sync == "addOnly", f"prowlarr sonarr application keeps syncLevel addOnly (got {got_sync!r})")
 
     radarr_clients = curl_get(ctx, ns, "radarr-0", radarr_key, f"http://localhost:{radarr_port}/radarr/api/v3/downloadclient")
-    failures += check(len(radarr_clients) == 2, f"radarr has its owned clients again (got {len(radarr_clients)})")
+    got_radarr = sorted(c.get("implementation") for c in radarr_clients)
+    failures += check(sorted(owned_impls) == got_radarr, f"radarr has its owned clients again (got {got_radarr})")
 
     sonarr_step = step("sonarr/downloadclient") or {}
     drift = sonarr_step.get("drift") or []
