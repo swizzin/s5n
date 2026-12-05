@@ -91,16 +91,24 @@ type DownloadClientSpec struct {
 	Protocol string
 	Name     string
 	Category string
-	Host     string
-	Port     int
-	UseSSL   bool
-	// URLBase is the client's prefix ("/sabnzbd"), or empty for qBittorrent.
+	// Directory is the client's own download directory ("/data/downloads/tv"), or
+	// empty when the client has none: Transmission takes one per instance where the
+	// Arrs call qBittorrent's category.
+	Directory string
+	Host      string
+	Port      int
+	UseSSL    bool
+	// URLBase is the client's prefix ("/sabnzbd", "/transmission/"), or empty for
+	// qBittorrent.
 	URLBase  string
 	Username string
 	Password string
 	// APIKey is SABnzbd's key: a masked field, overlaid like a password and never
 	// compared.
 	APIKey string
+	// Priority is a new client's place in the Arr's order, 1 first and 50 last
+	// (DownloadClientProvider.cs:50-53 at v5.0.0.3041); 0 is the app's default of 1.
+	Priority int
 }
 
 func (s DownloadClientSpec) implementation() string {
@@ -117,6 +125,13 @@ func (s DownloadClientSpec) protocol() string {
 	return s.Protocol
 }
 
+func (s DownloadClientSpec) priority() int {
+	if s.Priority == 0 {
+		return 1
+	}
+	return s.Priority
+}
+
 // categoryField is the field each app's qBittorrent settings call the download
 // category (Download/Clients/QBittorrent/QBittorrentSettings.cs at each tag).
 func (a *Arr) categoryField() string {
@@ -127,6 +142,18 @@ func (a *Arr) categoryField() string {
 		return "musicCategory"
 	}
 	return "tvCategory"
+}
+
+// directoryField is the same client's own download directory, which Transmission
+// settings carry (Download/Clients/Transmission/TransmissionSettings.cs at each tag).
+func (a *Arr) directoryField() string {
+	switch a.Kind {
+	case Radarr:
+		return "movieDirectory"
+	case Lidarr:
+		return "musicDirectory"
+	}
+	return "tvDirectory"
 }
 
 // EnsureDownloadClient makes the Arr's client match the spec and proves it with the
@@ -162,6 +189,9 @@ func (a *Arr) EnsureDownloadClient(ctx context.Context, spec DownloadClientSpec,
 		{fieldAPIKey, spec.APIKey, true},
 		{a.categoryField(), spec.Category, false},
 	}
+	if spec.Directory != "" {
+		fields = append(fields, ownedField{a.directoryField(), spec.Directory, false})
+	}
 
 	var desired Item
 	var drift []FieldChange
@@ -187,7 +217,7 @@ func (a *Arr) EnsureDownloadClient(ctx context.Context, spec DownloadClientSpec,
 		desired["name"] = spec.Name
 		desired["enable"] = true
 		desired["protocol"] = spec.protocol()
-		desired["priority"] = 1
+		desired["priority"] = spec.priority()
 		desired["tags"] = []any{}
 		for _, f := range fields {
 			desired.SetField(f.name, f.value)
