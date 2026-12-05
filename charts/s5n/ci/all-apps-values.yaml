@@ -54,6 +54,8 @@ apps:
     enabled: true
   filebrowser:
     enabled: true
+  netronome:
+    enabled: true
   # The second media server: its own host name and accounts, and the /cache emptyDir
   # its transcodes need on a read-only root filesystem.
   jellyfin:

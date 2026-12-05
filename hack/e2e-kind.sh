@@ -204,7 +204,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing}
+           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -654,6 +654,10 @@ apps:
   # The third media server: its own host name and accounts, and the first-run wizard its
   # init container closes before the app starts.
   emby:
+    enabled: true
+  # Its whole configuration is the chart's ConfigMap, and its database lands on the config
+  # claim beside it: the app's own default would be a path under its /data workdir.
+  netronome:
     enabled: true
   # Its sync Service is a NodePort like the peers Service, and the chart ships no
   # default for the number: this install names the one the grant below assigns.
@@ -1579,7 +1583,7 @@ echo "qBittorrent enable_multi_connections_from_same_ip = ${multi} (PBH turns it
 # no login here -- the edge is the login, as the Arrs run External -- while autobrr does,
 # because this install gives the release no provider. So the HTML must arrive without a
 # redirect, and the asset URLs it builds must resolve through the same prefix.
-for app in qui autobrr maintainerr lidarr bazarr filebrowser; do
+for app in qui autobrr maintainerr lidarr bazarr filebrowser netronome; do
   : >"$WORK/${app}-headers"
   code=$(gw_get -s -D "$WORK/${app}-headers" -o "$WORK/${app}.html" -w '%{http_code}' \
     "https://${DOMAIN}/${app}/" || true)
@@ -1684,6 +1688,20 @@ if missing:
 print(f"FileBrowser Quantum lists /data: {sorted(folders)}")
 PY
       ;;
+    netronome)
+      # The public route that reads its users table, so a 200 is the app's own answer and
+      # not the bundle's index: the app has no health route of its own.
+      code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/auth/status" || true)
+      echo "GET /${app}/api/auth/status via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+      # Its state is the config claim: the config file the chart owns and the database it
+      # names beside it, never the data claim the app mounts for the contract's sake.
+      state=$($K -n "$NS" exec netronome-0 -- ls -1 /config || true)
+      echo "  /config holds: $(echo "$state" | tr '\n' ' ')"
+      grep -qx "netronome.db" <<<"$state" ||
+        { echo "netronome's database is not on the config mount"; fail=1; }
+      if $K -n "$NS" exec netronome-0 -- test -e /data/netronome.db; then
+        echo "netronome wrote its database on the data claim"; fail=1
+      fi ;;
   esac
 done
 
