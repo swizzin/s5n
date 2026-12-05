@@ -12,6 +12,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/bazconf"
+	"github.com/swizzin/s5n/internal/jackconf"
 	"github.com/swizzin/s5n/internal/jellyconf"
 	"github.com/swizzin/s5n/internal/netconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
@@ -46,6 +47,8 @@ func main() {
 		err = runSyncthingConfig(os.Args[2:])
 	case "netronome-config":
 		err = runNetronomeConfig(os.Args[2:])
+	case "jackett-config":
+		err = runJackettConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
 	case "probe":
@@ -73,6 +76,7 @@ commands:
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
   syncthing-config write the listen addresses, GUI address and folder default into config.xml
   netronome-config write the listen address, URL base, database path and login whitelist into config.toml
+  jackett-config   write the port, URL base, listen bind, update switch and empty dashboard password into ServerConfig.json
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
@@ -347,6 +351,42 @@ func runNetronomeConfig(args []string) error {
 		return err
 	}
 	fmt.Printf("netronome-config: wrote %s (port %d, base URL %s)\n", *conf, *port, *baseURL)
+	return nil
+}
+
+// runJackettConfig writes the settings the chart owns into ServerConfig.json before
+// the app reads them (internal/jackconf). Every other key in the file is the
+// operator's and is left exactly as it is.
+func runJackettConfig(args []string) error {
+	fs := flag.NewFlagSet("jackett-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/"+jackconf.ServerConfig, "path to Jackett's ServerConfig.json")
+	port := fs.Int("port", 0, "the port the app listens on")
+	basePath := fs.String("base-path", "", "the URL prefix the app is served under, e.g. /jackett")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *port == 0 {
+		return fmt.Errorf("--port is required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed, err := jackconf.Ensure(existing, jackconf.Settings{Port: *port, BasePath: *basePath})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if !changed {
+		fmt.Printf("jackett-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("jackett-config: wrote %s (port %d, base path %q, no dashboard password)\n", *conf, *port, *basePath)
 	return nil
 }
 
