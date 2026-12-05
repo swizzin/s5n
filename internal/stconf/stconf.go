@@ -168,6 +168,102 @@ func escape(s string) string {
 	return strings.ReplaceAll(b.String(), "&#34;", "&quot;")
 }
 
+// Edit parses a Syncthing config and hands its root element to edit, then returns
+// the file with every token edit did not touch as the file had it. changed is false
+// when the bytes are the same, so a caller's second pass is a no-op.
+func Edit(raw []byte, edit func(root *Element)) (out []byte, changed bool, err error) {
+	doc, err := parse(raw)
+	if err != nil {
+		return raw, false, err
+	}
+	if name := doc.root.start.Name.Local; name != "configuration" {
+		return raw, false, fmt.Errorf("its root element is <%s>, not <configuration>: this is not the file Syncthing writes", name)
+	}
+	edit(&Element{el: doc.root})
+	out, err = doc.encode()
+	if err != nil {
+		return raw, false, err
+	}
+	return out, !bytes.Equal(out, raw), nil
+}
+
+// Element is one element of a config.xml an Edit walks: the handles a caller needs to
+// read a value, set an attribute or drop a child, and nothing that reorders the file.
+type Element struct {
+	el *element
+}
+
+// Name is the element's local name, without a namespace.
+func (e *Element) Name() string { return e.el.start.Name.Local }
+
+// Attr is an attribute's value as the file stores it.
+func (e *Element) Attr(name string) (string, bool) {
+	for _, a := range e.el.start.Attr {
+		if a.Name.Local == name {
+			return a.Value, true
+		}
+	}
+	return "", false
+}
+
+// SetAttr sets an attribute, adding it when the element has none by that name.
+func (e *Element) SetAttr(name, value string) { e.el.setAttr(name, value) }
+
+// Text is the element's own character data: on a leaf element, its value.
+func (e *Element) Text() string {
+	var b strings.Builder
+	for _, t := range e.el.body {
+		if t.el != nil {
+			continue
+		}
+		if text, ok := t.tok.(xml.CharData); ok {
+			b.Write(text)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// Child is the first child element named name, or nil.
+func (e *Element) Child(name string) *Element {
+	if c := e.el.child(name); c != nil {
+		return &Element{el: c}
+	}
+	return nil
+}
+
+// Children is every child element named name, in document order.
+func (e *Element) Children(name string) []*Element {
+	els := e.el.children(name)
+	out := make([]*Element, len(els))
+	for i, c := range els {
+		out[i] = &Element{el: c}
+	}
+	return out
+}
+
+// Remove drops the element and the whitespace that indented it; the root has no
+// parent and stays.
+func (e *Element) Remove() {
+	p := e.el.parent
+	if p == nil {
+		return
+	}
+	kept := make([]token, 0, len(p.body))
+	for _, t := range p.body {
+		if t.el != e.el {
+			kept = append(kept, t)
+			continue
+		}
+		if n := len(kept); n > 0 && kept[n-1].el == nil {
+			if text, ok := kept[n-1].tok.(xml.CharData); ok && len(bytes.TrimSpace(text)) == 0 {
+				kept = kept[:n-1]
+			}
+		}
+	}
+	p.body = kept
+	e.el.parent = nil
+}
+
 // document is a config.xml kept as tokens: a prolog of whatever came before the root
 // element, and the element tree itself. A decode and encode of an unchanged document is
 // byte-identical for the files Syncthing writes, which is what makes "nothing changed"
@@ -185,9 +281,10 @@ type token struct {
 }
 
 type element struct {
-	start xml.StartElement
-	body  []token
-	end   xml.EndElement
+	parent *element
+	start  xml.StartElement
+	body   []token
+	end    xml.EndElement
 }
 
 // copyBytes keeps a token's own bytes: the decoder hands CharData, Comment and
@@ -227,6 +324,7 @@ func parse(in []byte) (*document, error) {
 				doc.root = el
 			} else {
 				parent := stack[len(stack)-1]
+				el.parent = parent
 				parent.body = append(parent.body, token{el: el})
 			}
 			stack = append(stack, el)
@@ -390,7 +488,7 @@ func (e *element) insertAfter(after *element, name, indent string) *element {
 }
 
 func (e *element) insertAt(at int, name, indent string) *element {
-	el := &element{start: xml.StartElement{Name: xml.Name{Local: name}}, end: xml.EndElement{Name: xml.Name{Local: name}}}
+	el := &element{parent: e, start: xml.StartElement{Name: xml.Name{Local: name}}, end: xml.EndElement{Name: xml.Name{Local: name}}}
 	line := []token{{tok: xml.CharData("\n" + indent)}, {el: el}}
 	// A fresh slice: appending into e.body's own array would overwrite the tail this
 	// insert is meant to shift along.

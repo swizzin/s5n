@@ -228,6 +228,71 @@ func TestUnknownElementsSurvive(t *testing.T) {
 	assertSettings(t, decode(t, out), settings())
 }
 
+// Edit is the other half of this package: a caller that is not the chart changes one
+// element and every other byte stays as the file had it, because the rest is the app's.
+func TestEditKeepsEveryOtherByte(t *testing.T) {
+	in := `<configuration version="52">
+    <gui enabled="true" tls="true">
+        <address>0.0.0.0:8384</address>
+        <user>someone</user>
+        <password>$2a$10$notarealhash</password>
+        <apikey>Yv4SLxTrijLrfe7buAiK5egSDPmk9hJ6</apikey>
+    </gui>
+    <options><futureOption keep="yes">7</futureOption></options>
+</configuration>
+`
+	out, changed, err := Edit([]byte(in), func(root *Element) {
+		gui := root.Child("gui")
+		gui.SetAttr("tls", "false")
+		gui.Child("user").Remove()
+		gui.Child("password").Remove()
+	})
+	if err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if !changed {
+		t.Fatal("an edit that removed two elements was reported unchanged")
+	}
+	want := `<configuration version="52">
+    <gui enabled="true" tls="false">
+        <address>0.0.0.0:8384</address>
+        <apikey>Yv4SLxTrijLrfe7buAiK5egSDPmk9hJ6</apikey>
+    </gui>
+    <options><futureOption keep="yes">7</futureOption></options>
+</configuration>
+`
+	if string(out) != want {
+		t.Errorf("edit changed more than it was asked to:\n%s\nwant\n%s", out, want)
+	}
+}
+
+// An edit that changes nothing leaves the bytes alone: a second run over an app's real
+// file is the proof that this is a token edit and not a struct round trip.
+func TestEditOfNothingIsTheSameBytes(t *testing.T) {
+	existing, err := os.ReadFile("testdata/config-2.1.7.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, changed, err := Edit(existing, func(root *Element) {
+		if gui := root.Child("gui"); gui != nil {
+			gui.Attr("tls")
+		}
+	})
+	if err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if changed || string(out) != string(existing) {
+		t.Error("an edit that changed nothing rewrote the file")
+	}
+}
+
+// Something that is not a config.xml is refused, as Ensure refuses it.
+func TestEditRefusesSomethingElse(t *testing.T) {
+	if _, _, err := Edit([]byte("<preferences/>"), func(*Element) {}); err == nil {
+		t.Error("another root element was accepted")
+	}
+}
+
 // The file is the app's, and one that is not a config.xml is refused rather than rewritten:
 // an Unmarshal-into-a-struct habit is how a file is emptied of what it held.
 func TestSomethingElseIsRefused(t *testing.T) {
