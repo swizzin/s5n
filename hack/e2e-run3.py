@@ -189,7 +189,7 @@ def do_assert(ctx, ns, work):
     clients = curl_get(ctx, ns, "sonarr-0", sonarr_key, f"http://localhost:{sonarr_port}/sonarr/api/v3/downloadclient")
     others = [c for c in clients if c["id"] != mine_id]
     # The release's own clients, one per download client the release runs.
-    owned_impls = {"QBittorrent", "Sabnzbd", "Nzbget"}
+    owned_impls = {"QBittorrent", "Transmission", "Sabnzbd", "Nzbget"}
     got_impls = sorted(c.get("implementation") for c in others)
     failures += check(sorted(owned_impls) == got_impls, f"sonarr's owned clients besides mine are the release's (got {got_impls})")
     owned = next((c for c in others if c.get("implementation") == "QBittorrent"), None)

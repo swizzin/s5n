@@ -2450,11 +2450,14 @@ for expected in \
   sonarr/sabnzbd radarr/sabnzbd radarr-4k/sabnzbd lidarr/sabnzbd \
   nzbget/ready \
   sonarr/nzbget radarr/nzbget radarr-4k/nzbget lidarr/nzbget \
+  transmission/ready \
+  sonarr/transmission radarr/transmission radarr-4k/transmission lidarr/transmission \
   qbittorrent/data-contract qbittorrent/category/tv qbittorrent/category/movies \
   qbittorrent/category/4K/Movies qbittorrent/category/music \
   data/hardlink/tv data/hardlink/movies data/hardlink/4K/Movies data/hardlink/music \
   qui/ready qui/login qui/instance \
   autobrr/ready autobrr/login autobrr/downloader/qbittorrent \
+  autobrr/downloader/transmission \
   autobrr/downloader/sonarr autobrr/downloader/radarr autobrr/downloader/radarr-4k \
   autobrr/downloader/lidarr \
   pbh/ready pbh/downloader \
@@ -2676,6 +2679,54 @@ print(f"{app}: NZBGet client, category {category}")
 PY
 done
 
+# Each Arr holds the release's Transmission too. It carries no category: an Arr's
+# Transmission category is a label it restricts to letters and hyphens, which the 4K
+# Radarr's 4K/Movies cannot be, so the client holds that instance's download directory
+# instead, the same /data/downloads/<category> the data step makes.
+for app in sonarr radarr radarr-4k lidarr; do
+  case "$app" in
+    sonarr) directory=/data/downloads/tv; field=tvDirectory ;;
+    radarr) directory=/data/downloads/movies; field=movieDirectory ;;
+    radarr-4k) directory=/data/downloads/4K/Movies; field=movieDirectory ;;
+    lidarr) directory=/data/downloads/music; field=musicDirectory ;;
+  esac
+  key=$(arr_key "$app"); port=$(arr_port "$app"); api=api/v3
+  [ "$app" = lidarr ] && api=api/v1
+  $K -n "$NS" exec "${app}-0" -- curl -s -H "X-Api-Key: $key" \
+    "http://localhost:${port}/${app}/${api}/downloadclient" >"$WORK/${app}-clients-tr.json"
+  python3 - "$WORK/${app}-clients-tr.json" "$app" "$directory" "$field" <<'PY' || fail=1
+import json, sys
+clients = json.load(open(sys.argv[1], encoding="utf-8"))
+app, directory, field = sys.argv[2], sys.argv[3], sys.argv[4]
+found = [c for c in clients if c.get("implementation") == "Transmission"]
+if len(found) != 1:
+    print(f"{app}: {len(found)} Transmission clients, want exactly one")
+    sys.exit(1)
+c = found[0]
+fields = {f["name"]: f.get("value") for f in c.get("fields", [])}
+problems = []
+if fields.get("host") != "transmission":
+    problems.append(f"host = {fields.get('host')!r}, want transmission")
+if fields.get("port") != 9091:
+    problems.append(f"port = {fields.get('port')!r}, want 9091")
+if (fields.get("urlBase") or "") != "/transmission/":
+    problems.append(f"urlBase = {fields.get('urlBase')!r}, want /transmission/")
+if fields.get("username") or fields.get("password"):
+    problems.append("a credential is stored where the daemon has no login")
+for name, value in fields.items():
+    if name.endswith("Category") and value:
+        problems.append(f"{name} = {value!r}, want none: Transmission's category is a label")
+if fields.get(field) != directory:
+    problems.append(f"{field} = {fields.get(field)!r}, want {directory!r}")
+if c.get("priority") != 50:
+    problems.append(f"priority = {c.get('priority')!r}, want 50: qBittorrent keeps its grabs")
+if problems:
+    print(f"{app}: " + "; ".join(problems))
+    sys.exit(1)
+print(f"{app}: Transmission client, downloads into {directory}")
+PY
+done
+
 # Read back through the apps: exactly one qui instance pointed at qBittorrent with local
 # filesystem access, and one autobrr client per Arr instance (the 4K one's host carries
 # its base path) plus qBittorrent.
@@ -2729,8 +2780,13 @@ qbit = [c for c in clients if c.get("type") == "QBITTORRENT"]
 if len(qbit) != 1 or qbit[0].get("host") != want_qbit:
     print("  qBittorrent: %r, want exactly one client at %r" % (qbit, want_qbit))
     ok = False
-if len(clients) != len(want) + 1:
-    print("  %d clients in total, want %d (qBittorrent + one per Arr instance)" % (len(clients), len(want) + 1))
+want_tr = cfg["transmission"]["url"].rstrip("/") + cfg["transmission"]["urlBase"]
+tr = [c for c in clients if c.get("type") == "TRANSMISSION"]
+if len(tr) != 1 or tr[0].get("host") != want_tr:
+    print("  Transmission: %r, want exactly one client at %r (autobrr appends /rpc)" % (tr, want_tr))
+    ok = False
+if len(clients) != len(want) + 2:
+    print("  %d clients in total, want %d (qBittorrent, Transmission and one per Arr instance)" % (len(clients), len(want) + 2))
     ok = False
 sys.exit(0 if ok else 1)
 PY
