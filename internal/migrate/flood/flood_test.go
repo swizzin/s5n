@@ -176,6 +176,30 @@ func TestASecondAccountIsKeptAndNamed(t *testing.T) {
 	}
 }
 
+// TestAnAccountRowWithNoDirectoryIsNotMoved: users.db can outlive the directory it
+// names (a removed user's files are gone), and moving a directory that is not there
+// would fail the run for nothing.
+func TestAnAccountRowWithNoDirectoryIsNotMoved(t *testing.T) {
+	ctx := context.Background()
+	in := setup(t, "account")
+	if err := os.RemoveAll(filepath.Join(in.Dir, "db", "qwH6s7BUFEcPswiB")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := rewriter{}.Check(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("a row with no directory is not a gap: %v", rep.Uncovered)
+	}
+	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(in.Dir, "db", noLoginAccount)); !os.IsNotExist(err) {
+		t.Errorf("a directory was made for a row with no data (%v)", err)
+	}
+}
+
 // TestAnUncoveredDestinationStopsTheRun: a rule that saves outside the source's trees
 // is a path only the operator can place, and Check names it before anything is
 // written.
