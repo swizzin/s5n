@@ -204,7 +204,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing,calibre-web}
+           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing,calibre-web,navidrome}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -670,6 +670,12 @@ apps:
   # seeds the library and hands it APP_LOGIN as the account the login's header names.
   calibre-web:
     enabled: true
+  # The music server: its page under /navidrome, and the proxies whose Remote-User
+  # header it believes (box writes this from the cluster's pod network).
+  navidrome:
+    enabled: true
+    trustedProxies:
+      - 10.244.0.0/16
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -1798,6 +1804,43 @@ print(sqlite3.connect("/data/media/books/metadata.db").execute("SELECT uuid FROM
 echo "  library uuid: ${clib:-none}"
 [ -n "$clib" ] || { echo "no library was seeded at /data/media/books"; fail=1; }
 
+# Navidrome keeps its prefix (ND_BASEURL=/navidrome) and redirects its own root to the
+# UI's directory, where the bundle's relative asset paths resolve. This install has no
+# login in front of the box, so the app's own page answers: what is proven here is that
+# it serves, not who it admits -- hack/e2e-box.sh proves the login's header.
+: >"$WORK/navidrome-headers"
+code=$(gw_get -s -D "$WORK/navidrome-headers" -o /dev/null -w '%{http_code}' \
+  "https://${DOMAIN}/navidrome/" || true)
+loc=$(grep -i '^location:' "$WORK/navidrome-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /navidrome/ via gateway -> ${code} ${loc}"
+[ "$code" = 302 ] || { echo "/navidrome/ did not redirect to its own UI: ${code}"; fail=1; }
+case "$loc" in
+  /navidrome/*) : ;;
+  *) echo "/navidrome/ sent the browser to ${loc}, outside its prefix: ND_BASEURL did not reach the app"; fail=1 ;;
+esac
+code=$(gw_get -s -o "$WORK/navidrome.html" -w '%{http_code}' "https://${DOMAIN}/navidrome/app/" || true)
+echo "GET /navidrome/app/ via gateway -> ${code}"
+[ "$code" = 200 ] || { echo "/navidrome/app/ did not serve its UI: ${code}"; fail=1; }
+grep -qi '<!doctype html' "$WORK/navidrome.html" || { echo "/navidrome/app/ answered ${code} without an HTML document"; fail=1; }
+grep -q 'id="root"' "$WORK/navidrome.html" || { echo "/navidrome/app/ served a page with no app mount"; fail=1; }
+nasset=$(grep -oE '(src|href)="\./assets/[^"]+"' "$WORK/navidrome.html" | head -1 | sed 's/^[a-z]*="//; s/"$//' || true)
+nasset="/navidrome/app/${nasset#./}"
+echo "  asset the page references: ${nasset}"
+[ "$nasset" != "/navidrome/app/" ] || { echo "/navidrome/app/ referenced no script or stylesheet"; fail=1; }
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}${nasset}" || true)
+echo "GET ${nasset} via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# The readiness probe's route, asked on the pod: chi's heartbeat is on the root router,
+# not under the app's base URL, so the probe dials the pod rather than the route.
+code=$($K -n "$NS" exec navidrome-0 -- curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4533/ping || true)
+echo "GET /ping in-pod -> ${code}"; [ "$code" = 200 ] || fail=1
+# The music folder the init container makes, and a data mount the app cannot write.
+$K -n "$NS" exec navidrome-0 -- test -d /data/media/music ||
+  { echo "/data/media/music is not a directory in the app's pod"; fail=1; }
+$K -n "$NS" exec navidrome-0 -- sh -c ': >/data/media/music/.s5n-write-test' 2>/dev/null &&
+  { echo "the app can write the data claim, which it only reads"; $K -n "$NS" exec navidrome-0 -- rm -f /data/media/music/.s5n-write-test; fail=1; }
+# The database is on the config claim, not the read-only root.
+$K -n "$NS" exec navidrome-0 -- test -f /config/navidrome.db ||
+  { echo "Navidrome's database is not on the config mount"; fail=1; }
 # Tautulli's prefix is its own setting: the init container seals http_root to /tautulli
 # on every start because the app builds absolute redirects and asset URLs from it. Its
 # index is a redirect that must stay inside the prefix, and the page it lands on must
