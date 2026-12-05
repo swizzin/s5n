@@ -433,6 +433,7 @@ apps:
     description: the other usenet download client; it fetches what the Arrs grab
     instances: false
     default: false
+    login: portal
     # The one file: servers, categories, folders and switches, which its own config writer
     # rewrites as versions add keys. The queue and the history database are not state a new
     # image rewrites.
