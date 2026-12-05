@@ -464,6 +464,22 @@ apps:
     resources: {}
     env: {}
 
+  # Calibre-Web is opt-in: it reads the ebooks a box keeps, and a box with no library has
+  # nothing for it to show. Its page is served under /calibre-web behind the box's login, and
+  # the login is its sign-in: the init step names the header the edge forwards.
+  calibre-web:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    # The image's own listening port (CALIBRE_PORT).
+    port: 8083
+    # The page builds its URLs from X-Script-Name, which the route sets to the instance's
+    # path, so nothing is stripped.
+    rewritePath: false
+    resources: {}
+    env: {}
+
   # Syncthing is opt-in: a box with no other machine to sync with has nothing for it to do.
   # Its GUI is served under /syncthing behind the box's login; its sync port is on the node.
   syncthing:

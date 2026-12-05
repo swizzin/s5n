@@ -409,6 +409,22 @@ apps:
     snapshot: [maintainerr.sqlite, maintainerr.sqlite-wal, maintainerr.sqlite-shm]
     questions: []
 
+  # Opt-in: a shelf for the ebooks on the box, and a box with no library has nothing for it
+  # to show. Its page is served under /calibre-web, and the box's login is its sign-in.
+  calibre-web:
+    description: reads the ebooks the box keeps, in a browser
+    instances: false
+    default: false
+    # The init step turns on its reverse-proxy header and names the one the login forwards
+    # (cps/config_sql.py:156-161 and cps/reverse_proxy_auth.py:136-151 at 0.6.27). Its page
+    # builds its URLs from X-Script-Name (cps/reverseproxy.py:68-77), which the route sets.
+    login: portal
+    # app.db is its settings and users, and .key decrypts the settings stored encrypted
+    # (cps/config_sql.py:583-604), so losing it orphans an SMTP or LDAP password. The cache and
+    # the log are rebuilt, and the library is the data claim's own /data/media/books.
+    snapshot: [app.db, app.db-wal, app.db-shm, .key]
+    questions: []
+
   # Opt-in: a box with no other machine to sync with has nothing for it to do.
   syncthing:
     description: keeps a folder the same on your other devices

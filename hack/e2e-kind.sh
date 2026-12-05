@@ -204,7 +204,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing}
+           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,maintainerr,pbh,syncthing,calibre-web}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -666,6 +666,10 @@ apps:
     enabled: true
     sync:
       port: 30081
+  # Its page keeps the prefix and the route sets X-Script-Name for it; the init step
+  # seeds the library and hands it APP_LOGIN as the account the login's header names.
+  calibre-web:
+    enabled: true
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -1745,6 +1749,54 @@ echo "  config.xml listens on '${slisten}', GUI '${sgui_direct}', ${sfolders} fo
 # The folder a new one starts in is the data contract's, and the app runs as the box's uid.
 $K -n "$NS" exec syncthing-0 -- test -d /data/sync ||
   { echo "/data/sync is not a directory in the app's pod"; fail=1; }
+
+# Calibre-Web keeps its prefix and reads it from X-Script-Name, which the route sets, and
+# it signs a request in by the header the box's login forwards. A helm install has no login
+# at the edge, so the header is sent here: it is what proves the account the init made and
+# the setting that trusts the header. Without one the app's own login page is the answer.
+: >"$WORK/calibre-web-headers"
+code=$(gw_get -s -D "$WORK/calibre-web-headers" -o /dev/null -w '%{http_code}' \
+  "https://${DOMAIN}/calibre-web/" || true)
+cloc=$(grep -i '^location:' "$WORK/calibre-web-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /calibre-web/ via gateway -> ${code} ${cloc}"
+[ "$code" = 302 ] || { echo "/calibre-web/ answered ${code}, want a redirect to its login"; fail=1; }
+case "$cloc" in
+  */calibre-web/login*) ;;
+  *) echo "/calibre-web/ redirected to ${cloc}, which is not its login under the prefix: X-Script-Name did not reach it"; fail=1 ;;
+esac
+code=$(gw_get -s -o "$WORK/calibre-web-login.html" -w '%{http_code}' "https://${DOMAIN}/calibre-web/login" || true)
+echo "GET /calibre-web/login via gateway -> ${code}"
+[ "$code" = 200 ] || fail=1
+grep -qi '<!doctype html' "$WORK/calibre-web-login.html" ||
+  { echo "/calibre-web/login answered ${code} without an HTML document"; fail=1; }
+code=$(gw_get -s -o "$WORK/calibre-web-in.html" -w '%{http_code}' -H "Remote-User: ${APP_LOGIN}" \
+  "https://${DOMAIN}/calibre-web/")
+echo "GET /calibre-web/ with Remote-User ${APP_LOGIN} -> ${code}"
+[ "$code" = 200 ] ||
+  { echo "the box login's header did not sign ${APP_LOGIN} in: the init step's account or its reverse-proxy settings are missing"; fail=1; }
+code=$(gw_get -s -o /dev/null -w '%{http_code}' -H "Remote-User: nobody-on-this-box" \
+  "https://${DOMAIN}/calibre-web/" || true)
+echo "GET /calibre-web/ with an unknown Remote-User -> ${code}"
+[ "$code" = 302 ] || { echo "an unknown header name was served ${code}: the app takes any name for a user"; fail=1; }
+# The chart's init step, read back from the database the app is running on: the library is
+# on the data claim, the header login is on, and APP_LOGIN is an administrator.
+csettings=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+c = sqlite3.connect("/config/app.db")
+print(*c.execute("SELECT config_calibre_dir, config_allow_reverse_proxy_header_login, config_reverse_proxy_login_header_name, config_reverse_proxy_trusted_ips FROM settings").fetchone(), sep="|")' || true)
+echo "  app.db settings: ${csettings}"
+[ "$csettings" = "/data/media/books|1|Remote-User|0.0.0.0/0,::/0" ] ||
+  { echo "app.db does not carry the library and the header sign-in the init step writes"; fail=1; }
+cuser=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+c = sqlite3.connect("/config/app.db")
+print(*c.execute("SELECT name, role FROM \"user\" WHERE (role & 1) = 1").fetchone(), sep="|")' || true)
+echo "  app.db administrator: ${cuser}"
+[ "${cuser%%|*}" = "$APP_LOGIN" ] ||
+  { echo "the app's administrator is ${cuser}, not the box's login ${APP_LOGIN}"; fail=1; }
+# A library the init made from the image's empty one, with a library id of its own.
+clib=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+print(sqlite3.connect("/data/media/books/metadata.db").execute("SELECT uuid FROM library_id").fetchone()[0])' || true)
+echo "  library uuid: ${clib:-none}"
+[ -n "$clib" ] || { echo "no library was seeded at /data/media/books"; fail=1; }
 
 # Tautulli's prefix is its own setting: the init container seals http_root to /tautulli
 # on every start because the app builds absolute redirects and asset URLs from it. Its

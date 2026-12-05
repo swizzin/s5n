@@ -598,6 +598,9 @@
         "netronome": {
           "$ref": "#/definitions/simpleApp"
         },
+        "calibre-web": {
+          "$ref": "#/definitions/simpleApp"
+        },
         "syncthing": {
           "type": "object",
           "additionalProperties": false,

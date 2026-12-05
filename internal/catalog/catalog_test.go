@@ -1051,6 +1051,9 @@ func TestRealChartSnapshots(t *testing.T) {
 		// The identity in cert.pem and key.pem is deliberately absent: a peer knows this box by
 		// it, so an update never rewrites it.
 		"syncthing": "config.xml",
+		// app.db is the settings and the users, and .key decrypts what is stored encrypted;
+		// the library is on the data claim and the cache and the log are rebuilt.
+		"calibre-web": "app.db,app.db-wal,app.db-shm,.key",
 	}
 	for name, globs := range want {
 		app, ok := cat.App(name)

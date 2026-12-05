@@ -1,11 +1,14 @@
 package discover
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -13,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/migrate/carry"
+	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 	"github.com/swizzin/s5n/internal/qbtconf"
 )
 
@@ -96,6 +100,9 @@ var catalogApps = map[string]appInfo{
 		home:   map[string]string{officialSyncthingHome: "config"},
 		port:   syncthingPort,
 	},
+	// Calibre-Web keeps its settings and users in app.db at the config root; the
+	// library is the directory its settings name, which the rewriter maps.
+	"calibre-web": {config: []string{configPath}, port: calibreWebPort},
 }
 
 // appAliases maps a renamed image repository onto the catalog's app. imageApp reads
@@ -467,6 +474,39 @@ func syncthingPort(_ string, conf appConfig, env map[string]string) (int, bool, 
 	}
 	p, ok := addressPort(addr)
 	return p, ok, nil
+}
+
+// calibreWebPort is settings.config_port in app.db, which is where the app keeps the
+// port it listens on (cps/config_sql.py:77 at 0.6.27); CALIBRE_PORT is only its image's
+// default. The database is copied out first, as an Arr's is: reading a live SQLite file
+// can write beside it.
+func calibreWebPort(name string, conf appConfig, env map[string]string) (int, bool, error) {
+	tmp, err := os.MkdirTemp(conf.d.opt.TempDir, "discover-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
+	if err != nil {
+		return 0, false, fmt.Errorf("copy %s's app.db: %w", name, err)
+	}
+	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
+	path := filepath.Join(tmp, "app.db")
+	if err := copyDatabase(conf, "app.db", path); err != nil {
+		// No database to read: the image's own default, or the one its environment names.
+		if p, ok := envPort(env, "CALIBRE_PORT"); ok {
+			return p, true, nil
+		}
+		return 8083, true, nil
+	}
+	db, err := sqlitedb.OpenReadOnly(context.Background(), path)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s's app.db: %w", name, err)
+	}
+	defer db.Close()
+	var port sql.NullInt64
+	if err := db.QueryRowContext(context.Background(), "SELECT config_port FROM settings LIMIT 1").Scan(&port); err != nil {
+		return 0, false, fmt.Errorf("%s's app.db: %w", name, err)
+	}
+	if !port.Valid || port.Int64 < 1 || port.Int64 > 65535 {
+		return 8083, true, nil
+	}
+	return int(port.Int64), true, nil
 }
 
 // guiAddress is the text of the first <address> after the GUI's element: the

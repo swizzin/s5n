@@ -11235,17 +11235,18 @@ PY
 
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Syncthing and Netronome. The
-# source install and the flow are `migrate`'s (docs/box.md "migrate"); what this adds
-# is a seed through each app's own API and a read-back through it, because a rewriter
-# that does not do what it promises is what the scenario exists to catch.
+# Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Syncthing, Netronome and
+# Calibre-Web. The source install and the flow are `migrate`'s (docs/box.md "migrate");
+# what this adds is a seed through each app's own API and a read-back through it,
+# because a rewriter that does not do what it promises is what the scenario exists to
+# catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
-# Lidarr, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr, Syncthing and
-# Netronome, and the Sonarr and Radarr the `migrate` scenario pins, which Bazarr and
-# Prowlarr read. Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names --
-# so the chart's 3.1.0.5799 runs the app's own database upgrade on a database a 2.7
-# wrote.
+# Lidarr, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr, Syncthing,
+# Netronome and Calibre-Web, and the Sonarr and Radarr the `migrate` scenario pins,
+# which Bazarr and Prowlarr read. Prowlarr is 2.7.0.5723 -- the release
+# internal/migrate/arr names -- so the chart's 3.1.0.5799 runs the app's own database
+# upgrade on a database a 2.7 wrote.
 
 # The source Prowlarr: the release the rewriter's schema is taken from, older than
 # the chart's. Digest-pinned with no renovate comment: a bump would stop exercising
@@ -11397,7 +11398,7 @@ EOF
   netronome_image=$(chart_image netronome) ||
     { echo "could not read the chart's netronome pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" netronome "$netronome_image" 7575 /data none no
-  for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr; do
+  for app in lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr calibre-web; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
       prowlarr) port=9696; trees=none; cache=no; env=() ;;
@@ -11415,6 +11416,9 @@ EOF
       # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
       seerr) port=5055; trees=none; cache=no; env=(PORT=5055) ;;
       maintainerr) port=6246; trees=none; cache=no; env=(UI_HOSTNAME=0.0.0.0 UI_PORT=6246 DATA_DIR=/config TELEMETRY=off) ;;
+      # The chart's own shape: app.db on the config mount and the library on the data
+      # mount, which the plan renames from library to media.
+      calibre-web) port=8083; trees=library; cache=no; env=() ;;
     esac
     if [ "$app" = prowlarr ]; then
       img=$MIGRATE_APPS_PROWLARR_IMAGE
@@ -12934,6 +12938,83 @@ PY
   return "$rc"
 }
 
+# migrate_apps_source_calibreweb <uuid out>: the source's library and its one
+# account, written after the app made its own app.db. The library is under the
+# source's mount at /library, which the plan renames onto /data/media; the account
+# is deliberately not box's login, because a migration keeps the users it had.
+migrate_apps_source_calibreweb() { # migrate_apps_source_calibreweb <uuid out>
+  local uuidout=$1 i uuid
+  for i in $(seq 1 180); do
+    if $K -n "$MIGRATE_LEGACY_NS" exec deployment/calibre-web -- test -f /config/app.db 2>/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  uuid=$($K -n "$MIGRATE_LEGACY_NS" exec deployment/calibre-web -- python3 -c '
+import os, shutil, sqlite3, uuid
+
+library = "/library/ebooks"
+os.makedirs(library, exist_ok=True)
+metadata = os.path.join(library, "metadata.db")
+fresh = not os.path.exists(metadata)
+if fresh:
+    shutil.copyfile("/usr/share/calibre-web/empty-library/metadata.db", metadata)
+con = sqlite3.connect(metadata)
+if fresh:
+    uid = str(uuid.uuid4())
+    if con.execute("SELECT count(*) FROM library_id").fetchone()[0]:
+        con.execute("UPDATE library_id SET uuid = ?", (uid,))
+    else:
+        con.execute("INSERT INTO library_id (uuid) VALUES (?)", (uid,))
+    con.commit()
+else:
+    uid = con.execute("SELECT uuid FROM library_id").fetchone()[0]
+con.close()
+
+con = sqlite3.connect("/config/app.db")
+con.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+con.execute("INSERT INTO \"user\" (name, email, role, password) VALUES"
+            " (?, ?, 1, ?) ON CONFLICT(name) DO NOTHING",
+            ("sourceuser", "source@example.com", "hash-of-source-password"))
+con.commit()
+con.close()
+print(uid)' 2>/dev/null) || true
+  [ -n "${uuid:-}" ] ||
+    { echo "the source calibre-web kept no library or its database"; return 1; }
+  printf '%s\n' "$uuid" >"$uuidout"
+  echo "  calibre-web: library at /library/ebooks (${uuid}), one source account"
+}
+
+# migrate_apps_check_calibreweb <uuid>: the library the plan placed is the one the
+# app now uses, the source's user is still there, and the box's login is an
+# administrator the chart's init made.
+migrate_apps_check_calibreweb() { # migrate_apps_check_calibreweb <uuid>
+  local wanted=$1 settings user lib admin
+  settings=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+print(sqlite3.connect("/config/app.db").execute("SELECT config_calibre_dir FROM settings").fetchone()[0])' 2>/dev/null) || true
+  user=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+print(sqlite3.connect("/config/app.db").execute("SELECT password FROM \"user\" WHERE name = ?", ("sourceuser",)).fetchone()[0])' 2>/dev/null) || true
+  admin=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3, sys
+print(sqlite3.connect("/config/app.db").execute("SELECT count(*) FROM \"user\" WHERE name = ? AND (role & 1) = 1", (sys.argv[1],)).fetchone()[0])' "$LOGIN" 2>/dev/null) || true
+  lib=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+print(sqlite3.connect("/data/media/ebooks/metadata.db").execute("SELECT uuid FROM library_id").fetchone()[0])' 2>/dev/null) || true
+  echo "  calibre-web: library ${settings}, source user password ${user:-(missing)}, user ${LOGIN} admin ${admin:-0}, library id ${lib:-(missing)}"
+  [ "$settings" = "/data/media/ebooks" ] ||
+    { echo "the migrated calibre-web reads its library at ${settings}, not the box's /data/media/ebooks"; return 1; }
+  [ "$user" = "hash-of-source-password" ] ||
+    { echo "the source's user did not survive the migration"; return 1; }
+  [ "$admin" = 1 ] ||
+    { echo "the box's login ${LOGIN} is not an administrator of the migrated calibre-web"; return 1; }
+  [ "$lib" = "$wanted" ] ||
+    { echo "the library at /data/media/ebooks is ${lib:-(none)}, not the source's ${wanted}: the init reseeded it"; return 1; }
+  # The chart's own empty library is not the migrated one: the init must not make it beside
+  # a library the plan placed elsewhere.
+  if $K -n "$NS" exec calibre-web-0 -- test -e /data/media/books/metadata.db 2>/dev/null; then
+    echo "the init seeded /data/media/books beside the migrated library: it overrode the plan"
+    return 1
+  fi
+}
+
 # ---- scenario: migrate-apps, the flow -------------------------------------
 migrate_apps_box() {
   local src="$WORK/hostfs/legacy" puid pgid instance folder app expected key snapshot revision
@@ -12953,9 +13034,9 @@ migrate_apps_box() {
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
   mkdir -p "$WORK/source"
-  # The temporary directory box gets: a size that holds twelve configs and one
-  # chart, so a run that kept a snapshot there would still fail on the larger tree
-  # and this one is not the fixture.
+  # The temporary directory box gets: a size that holds every config and one chart, so a
+  # run that kept a snapshot there would still fail on the larger tree and this one is not
+  # the fixture.
   BOX_TMP="$WORK/box-tmp"
   rm -rf "$BOX_TMP"
   mkdir -p "$BOX_TMP"
@@ -12971,6 +13052,7 @@ migrate_apps_box() {
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" "$src/var/data/emby" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" \
+    "$src/var/data/calibre-web" "$src/var/data/library/books" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
     "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs" \
     "$src/var/data/netronome/.config/netronome"
@@ -12986,7 +13068,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr calibre-web; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   printf 's5n e2e: this config directory was the source install\n' \
@@ -13061,13 +13143,13 @@ EOF
     find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" || {
     echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
 
-  log "the source install: thirteen apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  log "the source install: its apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
   migrate_apps_manifests "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" ||
     { fail=1; return 0; }
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -13133,6 +13215,9 @@ EOF
   if ! migrate_apps_source_netronome "$WORK/source/netronome.json"; then
     echo "could not seed the source netronome"; fail=1; return 0
   fi
+  if ! migrate_apps_source_calibreweb "$WORK/source/calibre-web.uuid"; then
+    echo "could not seed the source calibre-web"; fail=1; return 0
+  fi
   [ "$fail" = 0 ] || return 0
   # The apps write their databases as they run, and the snapshot copies them live.
   sleep 10
@@ -13140,7 +13225,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -13162,7 +13247,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -13263,7 +13348,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -13277,7 +13362,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin emby filebrowser seerr maintainerr syncthing netronome calibre-web; do
     app=${instance%%-*}
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
     wait_image_ready "${instance}-0" "$expected" ||
@@ -13322,6 +13407,7 @@ EOF
   migrate_apps_check_syncthing "$WORK/source/syncthing.id" \
     "$src/var/data/syncthing/config/cert.pem" || fail=1
   migrate_apps_check_netronome "$WORK/source/netronome.json" || fail=1
+  migrate_apps_check_calibreweb "$(cat "$WORK/source/calibre-web.uuid")" || fail=1
   [ "$fail" = 0 ] || return 0
 
   # The two apps whose first conversation is the Job's. A migrated Seerr is the

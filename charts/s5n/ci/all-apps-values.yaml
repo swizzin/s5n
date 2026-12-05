@@ -56,6 +56,10 @@ apps:
     enabled: true
   netronome:
     enabled: true
+  # Its library is /data/media/books, made by its init on the data claim; the box's login
+  # signs people in through the header.
+  calibre-web:
+    enabled: true
   # The second media server: its own host name and accounts, and the /cache emptyDir
   # its transcodes need on a read-only root filesystem.
   jellyfin:

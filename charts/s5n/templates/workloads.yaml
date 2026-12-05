@@ -191,7 +191,10 @@ spec:
       {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") }}
       {{- $configInit := eq $inst.app "netronome" }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
-      {{- if or $root.Values.rehearsal $credentialInit $loginWait $configInit }}
+      {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
+             the first app.db, and hands the app the box's login as its sign-in. */}}
+      {{- $cwInit := eq $inst.app "calibre-web" }}
+      {{- if or $root.Values.rehearsal $credentialInit $loginWait $configInit $cwInit }}
       initContainers:
         {{- if $root.Values.rehearsal }}
         {{- /* A rehearsal box's app starts only once its own pod's egress is closed: a CNI programs
@@ -788,6 +791,94 @@ spec:
               mountPath: /config
               subPath: {{ $inst.name }}
         {{- end }}
+        {{- end }}
+        {{- if $cwInit }}
+        {{- /* The library and the first app.db, made only when they are not there: an existing
+               library is never touched, and a migrated app.db is the source's own, which the app
+               migrates on its start. A fresh app.db is made by the app itself (`cps -d`, which
+               creates its schema, its settings row and its admin) because that is the only place
+               its schema is written; the settings and the account are then set here.
+
+               The header is trusted from every address: the NetworkPolicy admits only the
+               Gateway's proxy pods, and Envoy replaces a client's own copy of a header ext-auth
+               returns (allowed_upstream_headers is applied with setCopy). */}}
+        - name: library-and-login
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if [ ! -f /config/app.db ]; then
+                /usr/local/bin/cps -d
+              fi
+              python3 - <<'PY'
+              import os, shutil, sqlite3, uuid
+              from werkzeug.security import generate_password_hash
+
+              con = sqlite3.connect("/config/app.db")
+              row = con.execute("SELECT config_calibre_dir FROM settings").fetchone()
+              stored = (row[0] or "").strip() if row else ""
+              # The chart's own library: seeded when it is missing, for a fresh app.db or one
+              # already pointed at it. A library the plan or the person put elsewhere is theirs.
+              library = "/data/media/books"
+              if stored in ("", library):
+                  os.makedirs(library, exist_ok=True)
+                  metadata = os.path.join(library, "metadata.db")
+                  if not os.path.exists(metadata):
+                      shutil.copyfile("/usr/share/calibre-web/empty-library/metadata.db", metadata)
+                      lib = sqlite3.connect(metadata)
+                      # Calibre's library id (resources/metadata_sqlite.sql at v9.20.0); the
+                      # image bakes one, and a fresh library gets this box's own.
+                      row = lib.execute("SELECT count(*) FROM library_id").fetchone()[0]
+                      sql = "UPDATE library_id SET uuid = ?" if row else "INSERT INTO library_id (uuid) VALUES (?)"
+                      lib.execute(sql, (str(uuid.uuid4()),))
+                      lib.commit()
+                      lib.close()
+                  if stored != library:
+                      con.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+
+              cur = con.execute(
+                  "UPDATE settings SET config_port = ?,"
+                  " config_allow_reverse_proxy_header_login = 1,"
+                  " config_reverse_proxy_login_header_name = 'Remote-User',"
+                  " config_reverse_proxy_trusted_ips = '0.0.0.0/0,::/0'",
+                  (int(os.environ["S5N_PORT"]),),
+              )
+              if cur.rowcount != 1:
+                  raise SystemExit("settings has %d rows, want the one the app made" % cur.rowcount)
+              login = os.environ["S5N_LOGIN"]
+              row = con.execute("SELECT id FROM \"user\" WHERE lower(name) = lower(?)", (login,)).fetchone()
+              if row is None:
+                  admin = con.execute("SELECT id FROM \"user\" WHERE lower(name) = 'admin'").fetchone()
+                  password = generate_password_hash(uuid.uuid4().hex)
+                  if admin is None:
+                      # constants.py at 0.6.27: ADMIN_USER_ROLES is every role but anonymous
+                      # (479) and ADMIN_USER_SIDEBAR is (SIDEBAR_LIST << 1) - 1 (262143).
+                      con.execute(
+                          "INSERT INTO \"user\" (name, email, password, role, sidebar_view)"
+                          " VALUES (?, ?, ?, 479, 262143)",
+                          (login, login + "@s5n.invalid", password),
+                      )
+                  else:
+                      con.execute("UPDATE \"user\" SET name = ?, password = ? WHERE id = ?",
+                                  (login, password, admin[0]))
+              con.commit()
+              con.close()
+              PY
+          env:
+            - name: S5N_LOGIN
+              value: {{ required "login: apps.calibre-web signs people in as the box's login, so set login to that account's name" $root.Values.login | quote }}
+            - name: S5N_PORT
+              value: {{ $cfg.port | quote }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
         {{- end }}
       {{- end }}
       containers:
@@ -1452,6 +1543,16 @@ spec:
             path:
               type: ReplacePrefixMatch
               replacePrefixMatch: /
+      {{- else if eq $inst.app "calibre-web" }}
+      {{- /* It builds its URLs and its session cookie's path from X-Script-Name
+             (cps/reverseproxy.py:68-77 and cps/__init__.py:119-126 at 0.6.27), so the route keeps
+             the prefix and sets the header; `set` replaces a client's own copy. */}}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Script-Name
+                value: {{ $urlBase | quote }}
       {{- end }}
       backendRefs:
         - name: {{ $inst.name }}

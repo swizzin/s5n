@@ -372,6 +372,35 @@ func arrDB(t *testing.T, folders ...string) []byte {
 	return arrDBWith(t, folders, nil)
 }
 
+// calibreWebDB is one app.db with the settings row the port reader queries: a real
+// SQLite file, because discovery copies it and opens the copy.
+func calibreWebDB(t *testing.T, port int) []byte {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "app.db")
+	if err := os.WriteFile(name, nil, 0o600); err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	ctx := context.Background()
+	db, err := sqlitedb.OpenReadWrite(ctx, name)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE settings (id INTEGER PRIMARY KEY, config_port INTEGER)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO settings (id, config_port) VALUES (1, ?)`, port); err != nil {
+		t.Fatalf("insert settings: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read database: %v", err)
+	}
+	return raw
+}
+
 func arrDBWith(t *testing.T, folders []string, clients []clientRow) []byte {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "app.db")

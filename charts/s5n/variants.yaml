@@ -218,6 +218,16 @@ pbh:
     tag: "v9.6.0"
     digest: sha256:f6ecf393e90bfe3ae9db318e4cf4eedd3e2a6503e811c18c176c71a1bedf83c0
 
+calibre-web:
+  default:
+    # Swizzin's build: Calibre-Web 0.6.27 on Debian slim with Python 3.12, tini as PID 1 and
+    # user 65534, and Calibre 9.20.0's empty library at /usr/share/calibre-web/empty-library
+    # (README of github.com/swizzin/containers apps/calibre-web). No ebook-convert: conversion
+    # is off, and the slim image is why.
+    repository: ghcr.io/swizzin/calibre-web
+    tag: "0.6.27"
+    digest: sha256:34046ff4c45e104a6a8ab7c4b39a01f1245887705a6a16e119a3cbfa3307d093
+
 syncthing:
   default:
     # The project's own image, Alpine with the release binary and curl. Its entrypoint su-execs

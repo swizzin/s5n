@@ -457,6 +457,8 @@ func TestDiscoverPorts(t *testing.T) {
 		{name: "Netronome's agent port is not the server's", app: "netronome", files: map[string]string{"config.toml": "[agent]\nport = 8200\n"}, want: 0, ok: false},
 		{name: "Netronome's table header with a comment", app: "netronome", files: map[string]string{"config.toml": "[server] # the listener\nport = 7575\n"}, want: 7575, ok: true},
 		{name: "Netronome's config has never been written", app: "netronome", want: 0, ok: false},
+		{name: "Calibre-Web's settings.config_port", app: "calibre-web", files: map[string]string{"app.db": string(calibreWebDB(t, 8084))}, want: 8084, ok: true},
+		{name: "Calibre-Web's image default", app: "calibre-web", want: 8083, ok: true},
 		{name: "an app whose config has never been written", app: "sonarr", want: 0, ok: false},
 		{name: "an app with no port setting", app: "gluetun", want: 0, ok: false},
 	}

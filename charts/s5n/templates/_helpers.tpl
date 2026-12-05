@@ -466,5 +466,9 @@ seccompProfile:
 {{- /* Its own health route, on the GUI port and needing no API key: it answers OK as soon as
        the API server is up (lib/api/api.go at v2.1.7 mounts it as noauth). */ -}}
 /rest/noauth/health
+{{- else if eq .app "calibre-web" -}}
+{{- /* Its login page, which answers before anyone is signed in: the pod talks to the app
+       directly, so no X-Script-Name is set and the page is at the root. */ -}}
+/login
 {{- end -}}
 {{- end -}}
