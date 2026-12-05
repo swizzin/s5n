@@ -1,9 +1,9 @@
 // Package nzbget rewrites the paths an NZBGet source stored. Its whole state is
 // one flat nzbget.conf: the download root and its two children, and every
 // category's directory; the news servers, the queue and the history are not paths
-// the chart's data contract moves. The chart seals the same three roots on every
-// start (internal/nzbconf), so this covers what it cannot: a category's own
-// directory, and a source whose roots the plan settles differently.
+// the chart's data contract moves. The chart seals the three roots before the app
+// starts, so this moves them for a coherent staged config and covers what the chart
+// cannot: each category's own directory.
 package nzbget
 
 import (
