@@ -1030,7 +1030,7 @@ EOF
 log "Pebble and CoreDNS: the box's names answer where the Gateway is"
 install_pebble
 [ "$fail" = 0 ] || { log "FAIL"; exit 1; }
-patch_coredns "$GW_ADDR" "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" ||
+patch_coredns "$GW_ADDR" "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" "$EMBY_HOST" ||
   { echo "could not patch CoreDNS for the box's names"; fail=1; }
 
 log "cert-manager ${CERT_MANAGER_VERSION} and root's issuers, pointed at Pebble"
