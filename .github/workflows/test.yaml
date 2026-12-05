@@ -357,6 +357,19 @@ jobs:
       - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # kind's node containerd cannot see AppArmor, so it starts every pod unconfined, and an
+      # unconfined process is taken by any profile that attaches to its binary's path. The
+      # runner's distro profile for /usr/bin/transmission-daemon then denies the daemon /config
+      # and /downloads. A real host's containerd gives each pod its own default profile, which
+      # no path profile can take over, so the runner's profile is a property of this VM, not of
+      # a box: unload it.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-kind.sh
 
   # The other half of the acceptance test: the same install done through
@@ -475,4 +488,17 @@ jobs:
       - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # kind's node containerd cannot see AppArmor, so it starts every pod unconfined, and an
+      # unconfined process is taken by any profile that attaches to its binary's path. The
+      # runner's distro profile for /usr/bin/transmission-daemon then denies the daemon /config
+      # and /downloads. A real host's containerd gives each pod its own default profile, which
+      # no path profile can take over, so the runner's profile is a property of this VM, not of
+      # a box: unload it.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-box.sh ${{ matrix.scenario }}
