@@ -60,6 +60,35 @@ if helm template t charts/s5n -n seedbox --set auth.edge=true --set gateway.host
 fi
 echo "== default render: no PLEX_NO_AUTH_NETWORKS"
 
+# A host that enforces AppArmor confines every pod at the runtime's default profile, so
+# the chart names it there; a host without AppArmor has kubelet refuse a pod that names
+# one, so it is never a default.
+all_apps() { # all_apps [helm argument]...: the whole catalog as a render
+  helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+    --set gateway.host=box.example.com "$@"
+}
+plain=$(all_apps)
+pods=$(grep -c '^  template:$' <<<"$plain" || true)
+[ "$pods" -gt 10 ] || { echo "the all-apps render carries ${pods} pod templates: nothing was counted"; exit 1; }
+grep -q '^ *appArmorProfile:' <<<"$plain" &&
+  { echo "the default render names an AppArmor profile: a kubelet on a host without AppArmor refuses such a pod"; exit 1; }
+confined=$(all_apps --set global.appArmor=true | grep -c '^ *appArmorProfile:' || true)
+[ "$confined" = "$pods" ] ||
+  { echo "global.appArmor=true names the runtime's profile in ${confined} of ${pods} pod templates"; exit 1; }
+# The field is the API server's, not the chart's: a render that names it must still be a
+# Pod every version this chart supports accepts.
+on=$(mktemp)
+all_apps --set global.appArmor=true --set 'networkPolicy.apiServerCIDRs[0]=10.0.0.1/32' >"$on"
+if ! summary=$(kubeconform -strict -summary -kubernetes-version "$KUBE" \
+  -schema-location default -schema-location "$CRDS" - <"$on"); then
+  echo "the AppArmor render is not valid on ${KUBE}:"
+  echo "$summary"
+  rm -f "$on"
+  exit 1
+fi
+rm -f "$on"
+echo "== AppArmor: named on every pod only when the host's answer is true, never by default, and valid on ${KUBE}"
+
 # A chart bump restarts only the apps it changed: a pod template carries no label naming the
 # chart version, because Kubernetes rolls a pod when its template changes and a new version
 # in every template would restart every app on an update that changed nothing they run.

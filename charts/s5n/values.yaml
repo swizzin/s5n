@@ -17,6 +17,10 @@ global:
   puid: 1000
   pgid: 1000
   tz: Etc/UTC
+  # Name the runtime's default AppArmor profile on every pod, where the host enforces
+  # AppArmor. box sets it from the host; false keeps a plain helm install portable,
+  # because a kubelet without AppArmor refuses a pod that names a profile.
+  appArmor: false
 
 # The chart ships no login of its own, and the apps behind it are admin panels, so
 # auth.edge is the explicit statement that one sits in front of this release. box sets it

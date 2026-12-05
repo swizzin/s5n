@@ -71,6 +71,11 @@
           "type": "string",
           "minLength": 1,
           "description": "IANA timezone, e.g. Etc/UTC."
+        },
+        "appArmor": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether every pod names the runtime's default AppArmor profile. box reads the host at configure and writes the answer here; false everywhere else, because a kubelet on a host without AppArmor refuses a pod that names one."
         }
       }
     },
