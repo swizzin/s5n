@@ -7,10 +7,10 @@ import AppFacts from '../../../components/AppFacts.astro';
 
 <AppFacts app="transmission" />
 
-Transmission is a torrent client you can run instead of qBittorrent. It is off by default:
-switch it on with `apps.transmission.enabled` in your values file, or answer the app
-question in `box configure`. box's login is in front of its page, and the app asks for no
-account of its own.
+Transmission is a second torrent client you can run beside qBittorrent. It is off by
+default: switch it on with `apps.transmission.enabled` in your values file, or answer
+the app question in `box configure`. box's login is in front of its page, and the app
+asks for no account of its own.
 
 ## What box sets up
 
@@ -34,6 +34,16 @@ The torrent's `.torrent` file travels with it.
 
 ## Download clients
 
-The Arrs keep qBittorrent: box wires them to it, and nothing points them at Transmission.
-A box that serves the Arrs therefore runs qBittorrent for them; Transmission is a client
-for the torrents you add yourself.
+Every app that calls qBittorrent also takes Transmission. box gives each Arr instance
+(Sonarr, Radarr and Lidarr, 4K ones included) a Transmission download client that
+downloads into that instance's own directory under `/data/downloads`, the same one
+qBittorrent saves into, so imports stay hardlinks. The client's category is empty:
+Transmission's category is a label, and the download directory is what separates one
+instance's torrents from another's. Transmission's client is last in each Arr's order,
+so what the Arrs grab keeps going to qBittorrent until you change an Arr's priority.
+[autobrr](/apps/autobrr/) gets a Transmission downloader beside its qBittorrent one.
+Prowlarr, Maintainerr and PeerBanHelper are allowed to reach it, and each one's client
+is added in its own UI.
+
+Turning Transmission off leaves the clients the Arrs have: removing one is your choice
+in the Arr's own settings.

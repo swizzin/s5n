@@ -11,8 +11,9 @@ import AppFacts from '../../../components/AppFacts.astro';
 
 The same as [Sonarr](/apps/sonarr/), for films:
 
-- **qBittorrent as its download client,** in the instance's own category, and SABnzbd
-  and NZBGet beside it when either is on.
+- **qBittorrent as its download client,** in the instance's own category, and SABnzbd,
+  NZBGet and Transmission beside it when any is on. Transmission's client downloads into
+  the same directory, and is last in the client order.
 - **Its root folder,** `/data/media/movies`, and hardlink imports switched on.
 - **Prowlarr,** which registers Radarr as an application and syncs its indexers into it.
 - **Its URL base,** `/radarr`, and its API key.

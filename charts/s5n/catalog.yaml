@@ -69,7 +69,7 @@ apps:
     questions: []
 
   transmission:
-    description: a second torrent client, an alternative to qBittorrent
+    description: a second torrent client, beside qBittorrent
     instances: false
     default: false
     # It calls nothing inside the release: its trackers and peers are outside it. Every

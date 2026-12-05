@@ -9,8 +9,9 @@ import AppFacts from '../../../components/AppFacts.astro';
 
 ## What box sets up
 
-- **qBittorrent as its download client,** in the instance's own category, and SABnzbd
-  and NZBGet beside it when either is on.
+- **qBittorrent as its download client,** in the instance's own category, and SABnzbd,
+  NZBGet and Transmission beside it when any is on. Transmission's client downloads into
+  the same directory, and is last in the client order.
 - **Its root folder,** `/data/media/tv`, and hardlink imports switched on.
 - **Prowlarr,** which registers Sonarr as an application and syncs its indexers into it.
 - **Its URL base,** `/sonarr`, and its API key, kept in the box's own secret so the other
