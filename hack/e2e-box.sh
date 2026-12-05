@@ -13007,9 +13007,13 @@ tid = torrent.get("id")
 if tid is None:
     sys.exit("Transmission added no torrent: %r" % added)
 
+# The file is already on disk: ask for the check rather than trust that adding one
+# starts it.
+rpc({"method": "torrent-verify", "arguments": {"ids": [tid]}})
 for _ in range(120):
     got = rpc({"method": "torrent-get", "arguments": {"ids": [tid],
-               "fields": ["id", "name", "downloadDir", "percentDone", "status"]}})
+               "fields": ["id", "name", "downloadDir", "percentDone", "status",
+                          "error", "errorString", "files"]}})
     rows = (got.get("arguments") or {}).get("torrents") or []
     if rows and rows[0].get("percentDone") == 1:
         break
