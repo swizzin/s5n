@@ -142,3 +142,46 @@ func hasStepName(res *Result, name string) bool {
 	}
 	return false
 }
+
+// TestWiringWiresTransmissionIntoAutobrr: autobrr's download clients are its own
+// objects, and one of them is the release's Transmission with the route's prefix,
+// since autobrr appends /rpc to the host it is given.
+func TestWiringWiresTransmissionIntoAutobrr(t *testing.T) {
+	h := newHarness(t)
+	f := h.withApps(t)
+	srv := httptest.NewServer(h.stack.transmissionHandler(false))
+	t.Cleanup(srv.Close)
+	h.config.Transmission = &TransmissionConfig{URL: srv.URL, URLBase: "/transmission/"}
+	h.runner.Config = h.config
+
+	res, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if step := stepByName(t, res, "autobrr/downloader/transmission"); step.Result != "ok" || step.Detail != "created" {
+		t.Fatalf("autobrr/downloader/transmission = %+v, want created", step)
+	}
+	var row apps.Item
+	for _, c := range f.autoRows {
+		if c.Str("type") == "TRANSMISSION" {
+			row = c
+		}
+	}
+	if row == nil {
+		t.Fatalf("autobrr has no Transmission downloader: %v", f.autoRows)
+	}
+	if got := row.Str("host"); got != srv.URL+"/transmission/" {
+		t.Fatalf("autobrr's Transmission host = %q, want %q: it appends /rpc", got, srv.URL+"/transmission/")
+	}
+	if row.Str("username") != "" || row.Str("password") != "" {
+		t.Fatalf("autobrr stored a credential the daemon has no login for: %v", row)
+	}
+
+	again, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, Summary(again))
+	}
+	if step := stepByName(t, again, "autobrr/downloader/transmission"); step.Detail != "unchanged" {
+		t.Fatalf("second autobrr/downloader/transmission = %+v, want unchanged", step)
+	}
+}

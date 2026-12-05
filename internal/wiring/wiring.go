@@ -725,6 +725,22 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				return err
 			}
 		}
+		if c.Transmission != nil {
+			// autobrr appends /rpc to the host it is given, so the address carries the
+			// route's prefix and not the daemon's endpoint
+			// (internal/domain/downloader.go at v1.91.1: transmissionBuildLegacyHost).
+			result, err := a.EnsureDownloader(ctx, apps.DownloaderSpec{
+				Name: trClientName,
+				Type: "TRANSMISSION",
+				Host: strings.TrimRight(c.Transmission.URL, "/") + c.Transmission.URLBase,
+			}, owned.AutobrrClientID(trClientName), owned.AutobrrClientFingerprint(trClientName))
+			if err == nil && result.ID != 0 {
+				owned.SetAutobrrClientID(trClientName, result.ID)
+			}
+			if err := r.ensureResult(res, "autobrr/downloader/transmission", result, err); err != nil {
+				return err
+			}
+		}
 		// One client per Arr instance, HD and 4K alike. The host carries the Arr's
 		// base path, which autobrr uses verbatim, and the key is the Arr's own from
 		// the release Secret. Filters and actions are the operator's.
