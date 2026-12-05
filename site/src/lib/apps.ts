@@ -81,6 +81,7 @@ export const displayNames: Record<string, string> = {
 	maintainerr: 'Maintainerr',
 	netronome: 'Netronome',
 	syncthing: 'Syncthing',
+	navidrome: 'Navidrome',
 };
 
 export type AppFacts = {
