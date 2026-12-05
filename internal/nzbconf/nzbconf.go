@@ -123,10 +123,21 @@ func (f *File) ensureCategory(name string) (bool, error) {
 		}
 		return true, nil
 	}
+	// The same category by the app's rule, but the Arr's own test compares the name
+	// exactly (Download/Clients/Nzbget/Nzbget.cs at v5.0.0.3041): the image ships
+	// Movies and Music, and an Arr's "movies" fails against them until the name is
+	// the Arr's spelling too.
+	changed := false
+	nameKey := fmt.Sprintf(categoryName, index)
+	if cur, _ := f.Get(nameKey); cur != name {
+		if err := f.Set(nameKey, name); err != nil {
+			return false, err
+		}
+		changed = true
+	}
 	key := fmt.Sprintf(categoryDestDir, index)
-	cur, ok := f.Get(key)
-	if ok && cur == name {
-		return false, nil
+	if cur, ok := f.Get(key); ok && cur == name {
+		return changed, nil
 	}
 	return true, f.Set(key, name)
 }

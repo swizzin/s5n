@@ -1,6 +1,7 @@
 package nzbconf
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -182,5 +183,38 @@ func TestASpaceAroundTheEqualsIsNotTheAppsKey(t *testing.T) {
 	got := string(f.Bytes())
 	if got != "MainDir = /old\nMainDir=/data/downloads\n" {
 		t.Fatalf("file = %q", got)
+	}
+}
+
+// TestAnArrsCategoryTakesItsSpellingFromTheArr: the image ships Movies and Music, and
+// the app matches a category without case, but an Arr's own test compares the name
+// exactly, so a seal that only set the directory left "music" failing against
+// "Music". The existing category keeps its number and takes the Arr's spelling.
+func TestAnArrsCategoryTakesItsSpellingFromTheArr(t *testing.T) {
+	out, _, err := Seal(imageConf(t), Settings{
+		MainDir:    "/config",
+		DestDir:    "/data/downloads",
+		InterDir:   "/data/downloads/incomplete",
+		Categories: []string{"music", "movies"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Parse(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"music", "movies"} {
+		index, found := f.findCategory(want)
+		if !found {
+			t.Fatalf("no category %q after the seal", want)
+		}
+		name, _ := f.Get(fmt.Sprintf(categoryName, index))
+		if name != want {
+			t.Errorf("Category%d.Name = %q, want the Arr's %q", index, name, want)
+		}
+	}
+	if n := strings.Count(string(out), ".Name=music\n") + strings.Count(string(out), ".Name=Music\n"); n != 1 {
+		t.Errorf("the seal left %d music categories, want the image's one, renamed", n)
 	}
 }

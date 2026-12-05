@@ -60,7 +60,8 @@ func TestNzbgetConfigSealsItsKeys(t *testing.T) {
 		"ControlPassword=\n",
 		"WebDir=${AppDir}/webui\n",
 		"ControlPort=6789\n",
-		"Category1.Name=Movies\n",
+		// The Arr tests the name exactly, so the image's "Movies" takes its spelling.
+		"Category1.Name=movies\n",
 		"Category1.DestDir=movies\n",
 		"Category2.Name=tv\n",
 		"Category2.DestDir=tv\n",

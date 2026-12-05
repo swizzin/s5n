@@ -13499,7 +13499,10 @@ migrate_apps_source_nzbget() { # migrate_apps_source_nzbget <src>
     migrate_forward_stop
     return 1
   fi
-  code=$(nzb_rpc '{"method":"saveconfig","params":["","MainDir","","/downloads","","DestDir","","/downloads/complete","","InterDir","","/downloads/incomplete","","Category5.Name","","Manual","","Category5.DestDir","","/downloads/complete/Manual","","ControlUsername","","source","","ControlPassword","","source-password"],"id":2}')
+  # saveconfig replaces the whole option set with what it is sent: the image's four
+  # categories are dropped, so Manual is Category1. At any other number it would sit past
+  # a gap, where the app's own scan never reads it (daemon/main/Options.cpp at v26.3).
+  code=$(nzb_rpc '{"method":"saveconfig","params":["","MainDir","","/downloads","","DestDir","","/downloads/complete","","InterDir","","/downloads/incomplete","","Category1.Name","","Manual","","Category1.DestDir","","/downloads/complete/Manual","","ControlUsername","","source","","ControlPassword","","source-password"],"id":2}')
   if [ "$code" != 200 ]; then
     echo "the source nzbget refused the settings (${code:-nothing})"
     migrate_forward_stop
@@ -13512,7 +13515,7 @@ migrate_apps_source_nzbget() { # migrate_apps_source_nzbget <src>
 import sys
 raw = open(sys.argv[1]).read()
 want = ["MainDir=/downloads", "DestDir=/downloads/complete", "InterDir=/downloads/incomplete",
-        "Category5.Name=Manual", "Category5.DestDir=/downloads/complete/Manual",
+        "Category1.Name=Manual", "Category1.DestDir=/downloads/complete/Manual",
         "ControlUsername=source"]
 missing = [line for line in want if line not in raw]
 if missing:
