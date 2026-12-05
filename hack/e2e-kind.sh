@@ -705,8 +705,16 @@ install_release() {
     --wait --timeout 15m
 }
 
+log "host AppArmor: ${HOST_APPARMOR} (1 means the chart names the runtime's profile)"
 log "installing s5n (the wiring Job runs as the post-install hook)"
-install_release
+if ! install_release; then
+  # Helm's wait reports only the deadline. A pod the runtime refused says why in its
+  # own events, and that message is what a failure here has to carry.
+  $K -n "$NS" get pods -o wide || true
+  $K -n "$NS" describe pods || true
+  $K -n "$NS" get events --sort-by=.lastTimestamp || true
+  exit 1
+fi
 # The claims are not release objects: a PV or PVC in the manifest would make `helm
 # uninstall` a data-loss command.
 $HELM get manifest s5n -n "$NS" >"$WORK/manifest.yaml"
