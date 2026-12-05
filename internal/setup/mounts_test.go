@@ -287,6 +287,7 @@ func TestTheMountFilesystemWarningNeedsBothEnds(t *testing.T) {
 		want bool
 	}{
 		{"a client and a server", []string{"qbittorrent", "plex"}, true},
+		{"the other usenet client and a server", []string{"nzbget", "jellyfin"}, true},
 		{"a client only", []string{"qbittorrent"}, false},
 		{"a server only", []string{"jellyfin"}, false},
 		{"an Arr without a server", []string{"qbittorrent", "sonarr"}, false},

@@ -464,6 +464,12 @@ seccompProfile:
 {{ printf "/%s/api/system/ping" .name }}
 {{- else if eq .app "sabnzbd" -}}
 {{ printf "/%s/api?mode=version&output=json" .name }}
+{{- else if eq .app "nzbget" -}}
+{{- /* GET /jsonrpc/version: the RPC handler takes a GET as /jsonrpc/<method> and runs a
+       safe method without a POST (daemon/remote/XmlRpc.cpp:552-569 at v26.3), and version
+       is the app's own (same file, 776). The app answers it with no login, which the chart
+       leaves empty. */ -}}
+/jsonrpc/version
 {{- else if eq .app "filebrowser" -}}
 {{ printf "/%s/health" .name }}
 {{- else if eq .app "netronome" -}}

@@ -263,6 +263,7 @@ func (d *Decision) podNetworkAnswers(ctx context.Context, apps []string) ([]answ
 	for _, proxy := range []struct{ app, key, name, warn string }{
 		{"jellyfin", "knownProxies", "Jellyfin", "Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
 		{"navidrome", "trustedProxies", "Navidrome", "Navidrome ignores the login's Remote-User header: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+		{"nzbget", "authorizedIP", "NZBGet", "NZBGet is left with no authorized addresses: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
 	} {
 		declared, err := seedbox.Declares(d.Schema, "apps", proxy.app, proxy.key)
 		if err != nil {

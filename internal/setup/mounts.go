@@ -293,7 +293,7 @@ func (d *Decision) warnMountFilesystems(targets []mountTarget, data Mount, apps 
 
 // The apps the hardlink warning is about: what downloads, and what reads the files.
 var (
-	downloadClients = []string{"qbittorrent", "sabnzbd"}
+	downloadClients = []string{"qbittorrent", "sabnzbd", "nzbget"}
 	mediaServers    = []string{"plex", "jellyfin"}
 )
 

@@ -464,6 +464,30 @@ apps:
     resources: {}
     env: {}
 
+  # NZBGet is opt-in: a second usenet client, beside SABnzbd or instead of it. Its web UI
+  # writes relative asset and API URLs (webui/index.html, webui/index.js at v26.3), so it is
+  # served under /nzbget by stripping the prefix rather than by a base-URL key, which its
+  # configuration does not have. Its own login is off: the edge is the only login.
+  #
+  # The init containers move its downloads from the image's /config to the data contract, and
+  # write the Arrs' categories; box writes the addresses NZBGet lets in without a password,
+  # the cluster's pod network, as it does for the other apps that trust a forwarded address.
+  nzbget:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 6789
+    # Nothing is kept, so the route strips /nzbget: the UI's assets and its JSON-RPC calls are
+    # relative, and a prefix it knew nothing about would never be in them.
+    rewritePath: true
+    # The addresses NZBGet lets in without a password, as a comma-separated list of addresses
+    # or masks. box writes the cluster's pod network here at init; empty is a plain install,
+    # where the app's login is already off and the NetworkPolicy is the limit.
+    authorizedIP: []
+    resources: {}
+    env: {}
+
   # PeerBanHelper is opt-in: once connected it bans peers on the rules it ships, and it wants
   # a host name of its own (its WebUI calls /api/... from the site root). Its memory limit is
   # load-bearing: the JVM sizes its heap at 85% of it, and at 85% of the node's without one.

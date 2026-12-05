@@ -358,6 +358,26 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | 
 fi
 echo "== sabnzbd render: sealed settings and key, host whitelist, readiness; nothing when off"
 
+# NZBGet's configuration is one flat file the image writes and the init containers seal: the
+# downloads on /data, the login empty, the authorized addresses box wrote, and one category per
+# Arr. Its readiness route is the JSON-RPC version a GET answers without a login.
+nzb=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+for want in '- name: defaults' '- name: config' '- nzbget-config' \
+            '--main-dir=/data/downloads' '--dest-dir=/data/downloads' \
+            '--inter-dir=/data/downloads/incomplete' '--authorized-ip=10.244.0.0/16' \
+            '--category=movies' '--category=music' '--category=tv' \
+            '- name: NZBGET__PORT' 'path: /jsonrpc/version' \
+            'image: ghcr.io/home-operations/nzbget:26.3.0@sha256:'; do
+  grep -qF -- "$want" <<<"$nzb" || { echo "the nzbget render has no ${want}"; exit 1; }
+done
+grep -qF 'cp /app/nzbget.conf /config/nzbget.conf' <<<"$nzb" ||
+  { echo "the nzbget render does not copy the image's template before the app starts"; exit 1; }
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'nzbget'; then
+  echo "the default render mentions nzbget: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== nzbget render: template copy, sealed paths and addresses, categories, readiness; nothing when off"
+
 # A Seerr talks to one media server, so the Job's config names one per instance and a box
 # with both servers runs two Seerrs at names of their own. On a box with no Plex the server
 # is Jellyfin: the Job signs its owner in with the person's own server account, so the entry

@@ -188,7 +188,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "transmission") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "transmission") (eq $inst.app "nzbget") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
@@ -303,6 +303,70 @@ spec:
             - name: keys
               mountPath: /etc/s5n/keys
               readOnly: true
+        {{- else if eq $inst.app "nzbget" }}
+        {{- /* The image's entrypoint writes /app/nzbget.conf into /config on first start and
+               rewrites the paths that must not stay there (apps/nzbget/entrypoint.sh:5-26 at
+               26.3.0). This step creates that file before the app can, so it applies the same
+               fixups: the unpackers the Dockerfile installed outside /app, the web UI's
+               directory, and the update check and log file this box does not want. The config
+               step then seals the keys box owns over it. */}}
+        - name: defaults
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if [ ! -f /config/nzbget.conf ]; then
+                cp /app/nzbget.conf /config/nzbget.conf
+                sed -i \
+                  -e "s|^MainDir=.*|MainDir=/config|g" \
+                  -e "s|^ScriptDir=.*|ScriptDir=\${MainDir}/scripts|g" \
+                  -e "s|^WebDir=.*|WebDir=\${AppDir}/webui|g" \
+                  -e "s|^ConfigTemplate=.*|ConfigTemplate=\${AppDir}/webui/nzbget.conf.template|g" \
+                  -e "s|^UnrarCmd=.*|UnrarCmd=unrar|g" \
+                  -e "s|^SevenZipCmd=.*|SevenZipCmd=7z|g" \
+                  -e "s|^DestDir=.*|DestDir=\${MainDir}/completed|g" \
+                  -e "s|^InterDir=.*|InterDir=\${MainDir}/intermediate|g" \
+                  -e "s|^LogFile=.*|LogFile=\${MainDir}/nzbget.log|g" \
+                  -e "s|^AuthorizedIP=.*|AuthorizedIP=127.0.0.1|g" \
+                  -e "s|^UpdateCheck=.*|UpdateCheck=none|g" \
+                  -e "s|^ControlUsername=.*|ControlUsername=|g" \
+                  -e "s|^ControlPassword=.*|ControlPassword=|g" \
+                  -e "s|^WriteLog=.*|WriteLog=none|g" \
+                  /config/nzbget.conf
+              fi
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - nzbget-config
+            - --conf=/config/nzbget.conf
+            - --main-dir=/data/downloads
+            - --dest-dir=/data/downloads
+            - --inter-dir=/data/downloads/incomplete
+            {{- with $cfg.authorizedIP }}
+            - --authorized-ip={{ join "," . }}
+            {{- end }}
+            {{- /* One category per Arr instance, with a directory of its own under
+                   DestDir: the same list the wiring Job gives the Arrs. */}}
+            {{- range $i := include "s5n.instances" $root | fromJsonArray }}
+            {{- if and $i.arr (ne $i.app "prowlarr") }}
+            - --category={{ $i.downloadCategory }}
+            {{- end }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
         {{- else if eq $inst.app "qbittorrent" }}
         - name: webui-credentials
           image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
@@ -1060,6 +1124,11 @@ spec:
             - name: SABNZBD__HOST_WHITELIST_ENTRIES
               value: {{ $inst.name | quote }}
             {{- end }}
+            {{- else if eq $inst.app "nzbget" }}
+            {{- /* The image's own variable: its entrypoint passes the port to `--server` as
+                   -o ControlPort, which wins over the file. */}}
+            - name: NZBGET__PORT
+              value: {{ $cfg.port | quote }}
             {{- else if eq $inst.app "plex" }}
             {{- /* Absent when no claim token was supplied, or once it is consumed: the entrypoint only
                    exchanges it for a server token while PlexOnlineToken is empty. */}}

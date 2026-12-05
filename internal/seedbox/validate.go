@@ -127,6 +127,7 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 	for _, proxy := range []struct{ app, key string }{
 		{"jellyfin", "knownProxies"},
 		{"navidrome", "trustedProxies"},
+		{"nzbget", "authorizedIP"},
 	} {
 		declared, err := Declares(c.Schema, "apps", proxy.app, proxy.key)
 		if err != nil {

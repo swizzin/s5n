@@ -46,6 +46,10 @@ apps:
     enabled: true
   sabnzbd:
     enabled: true
+  nzbget:
+    enabled: true
+    authorizedIP:
+      - 10.244.0.0/16
   filebrowser:
     enabled: true
   netronome:

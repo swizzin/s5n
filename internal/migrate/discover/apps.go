@@ -18,6 +18,7 @@ import (
 	"github.com/swizzin/s5n/internal/jackconf"
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
+	"github.com/swizzin/s5n/internal/nzbconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
 )
 
@@ -70,7 +71,9 @@ var catalogApps = map[string]appInfo{
 	// its port is `general.port` in YAML.
 	"bazarr": {instances: true, config: []string{configPath}, port: bazarrPort},
 	// SABnzbd is not an Arr: no library, port in [misc] sabnzbd.ini.
-	"sabnzbd":  {config: []string{configPath}, port: sabnzbdPort},
+	"sabnzbd": {config: []string{configPath}, port: sabnzbdPort},
+	// NZBGet is not an Arr: no library, port in NZBGET__PORT or the flat nzbget.conf.
+	"nzbget":   {config: []string{configPath}, port: nzbgetPort},
 	"prowlarr": {config: []string{configPath}, port: arrPort},
 	// Jackett keeps its state under XDG_CONFIG_HOME, so its settings file is one level
 	// down the chart's /config (RuntimeSettings.DataFolder at v0.25.97).
@@ -480,6 +483,32 @@ func jackettPort(_ string, conf appConfig, _ map[string]string) (int, bool, erro
 		return p, true, nil
 	}
 	return 9117, true, nil
+}
+
+// nzbgetPort is NZBGET__PORT, which the image's entrypoint passes to --server as
+// -o ControlPort, then ControlPort in the flat nzbget.conf
+// (apps/nzbget/entrypoint.sh:28-33 at 26.3.0).
+func nzbgetPort(_ string, conf appConfig, env map[string]string) (int, bool, error) {
+	if p, ok := envPort(env, "NZBGET__PORT"); ok {
+		return p, true, nil
+	}
+	data, ok, err := conf.file("nzbget.conf")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	f, err := nzbconf.Parse(data)
+	if err != nil {
+		return 0, false, err
+	}
+	v, ok := f.Get("ControlPort")
+	if !ok {
+		return 0, false, nil
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil {
+		return 0, false, fmt.Errorf("ControlPort: %w", err)
+	}
+	return p, true, nil
 }
 
 // filebrowserPort is http.port in config.yaml, default 80: it has no port

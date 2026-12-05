@@ -706,6 +706,44 @@
         "sabnzbd": {
           "$ref": "#/definitions/simpleApp"
         },
+        "nzbget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "authorizedIP": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+              },
+              "default": [],
+              "description": "The addresses NZBGet lets in without a password (AuthorizedIP), as masks. box writes the cluster pod network here at init, because that is where the Gateway and the wiring Job connect from; empty writes an empty list, which is safe because the app's own login is off and only the NetworkPolicy admits a caller."
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
         "filebrowser": {
           "$ref": "#/definitions/simpleApp"
         },

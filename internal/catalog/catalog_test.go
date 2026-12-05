@@ -1184,6 +1184,7 @@ func TestRealChartSnapshots(t *testing.T) {
 		"lidarr":       "lidarr.db,lidarr.db-wal,lidarr.db-shm,config.xml",
 		"bazarr":       "config/config.yaml,db/bazarr.db,db/bazarr.db-wal,db/bazarr.db-shm",
 		"sabnzbd":      "sabnzbd.ini",
+		"nzbget":       "nzbget.conf",
 		"filebrowser":  "database.sqlite,database.sqlite-wal,database.sqlite-shm",
 		"prowlarr":     "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
 		// The settings file the chart owns keys in, and one JSON per indexer, which is
@@ -1302,15 +1303,15 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":      "jackett,jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"radarr":      "jackett,jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"lidarr":      "jackett,jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"sonarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"radarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd",
+		"lidarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd",
 		"bazarr":      "jellyfin,plex,radarr,sonarr",
-		"prowlarr":    "jackett,lidarr,qbittorrent,radarr,sabnzbd,sonarr",
+		"prowlarr":    "jackett,lidarr,nzbget,qbittorrent,radarr,sabnzbd,sonarr",
 		"tautulli":    "plex",
 		"seerr":       "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":         "prowlarr,qbittorrent,radarr,sonarr",
-		"autobrr":     "lidarr,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr",
+		"autobrr":     "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr",
 		"flood":       "qbittorrent",
 		"maintainerr": "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli",
 	}
@@ -1326,7 +1327,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "transmission", "plex", "jellyfin", "sabnzbd", "jackett"} {
+	for _, name := range []string{"qbittorrent", "transmission", "plex", "jellyfin", "sabnzbd", "jackett", "nzbget"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}
