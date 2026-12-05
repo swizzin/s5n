@@ -46,6 +46,8 @@ apps:
     enabled: true
   autobrr:
     enabled: true
+  flood:
+    enabled: true
   maintainerr:
     enabled: true
   pbh:
