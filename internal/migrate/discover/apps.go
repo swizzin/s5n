@@ -752,7 +752,13 @@ func tomlBlockPort(data []byte, block, key string) (int, bool, error) {
 			if inBlock {
 				return 0, false, nil
 			}
-			inBlock = strings.Trim(line, "[]") == block
+			// A comment after the name is still TOML, and the keys below it belong
+			// to the table the name spells.
+			end := strings.IndexByte(line, ']')
+			if end < 0 {
+				return 0, false, nil
+			}
+			inBlock = strings.TrimSpace(line[1:end]) == block
 			continue
 		}
 		if !inBlock {

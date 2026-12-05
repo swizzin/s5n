@@ -455,6 +455,7 @@ func TestDiscoverPorts(t *testing.T) {
 		{name: "Netronome's [server] port", app: "netronome", files: map[string]string{"config.toml": "[database]\ntype = \"sqlite\"\n\n[server]\nhost = \"0.0.0.0\"\nport = 7575\n"}, want: 7575, ok: true},
 		{name: "Netronome's port from the environment wins over its file", app: "netronome", files: map[string]string{"config.toml": "[server]\nport = 7575\n"}, env: map[string]string{"NETRONOME__PORT": "7676"}, want: 7676, ok: true},
 		{name: "Netronome's agent port is not the server's", app: "netronome", files: map[string]string{"config.toml": "[agent]\nport = 8200\n"}, want: 0, ok: false},
+		{name: "Netronome's table header with a comment", app: "netronome", files: map[string]string{"config.toml": "[server] # the listener\nport = 7575\n"}, want: 7575, ok: true},
 		{name: "Netronome's config has never been written", app: "netronome", want: 0, ok: false},
 		{name: "an app whose config has never been written", app: "sonarr", want: 0, ok: false},
 		{name: "an app with no port setting", app: "gluetun", want: 0, ok: false},
