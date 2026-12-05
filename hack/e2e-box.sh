@@ -13088,7 +13088,10 @@ destinations = [r.get("destination") for r in rules if r.get("type") == "rule"]
 if destinations != [want]:
     raise SystemExit(f"flood's migrated rule saves to {destinations}, want [{want!r}]")
 
-connected = api("/api/client/connection-test")
+try:
+    connected = api("/api/client/connection-test")
+except urllib.error.HTTPError as err:
+    raise SystemExit(f"flood's connection test answered {err.code}: {err.read().decode('utf-8', 'replace')[:200]}")
 if connected.get("isConnected") is not True:
     raise SystemExit(f"flood is not connected to the box's qBittorrent: {connected!r}")
 print(f"  flood: the migrated rule saves to {want}, and it drives the release's qBittorrent")
