@@ -435,16 +435,17 @@ apps:
     env: {}
 
   # Netronome is opt-in: it measures the connection and keeps the history, and nothing here
-  # starts a test. Its own configuration is the ConfigMap this chart owns, on the config
-  # claim, and it serves itself under /netronome by its own base URL.
+  # starts a test. Its own configuration is a config.toml the chart writes, through the pod's
+  # init container, on the config claim, and it serves itself under /netronome by its own base
+  # URL.
   netronome:
     enabled: false
     image:
       # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
       variant: default
     port: 7575
-    # The app builds its asset and API URLs from server.base_url, which the ConfigMap sets
-    # to this instance's path, so the route keeps the prefix.
+    # The app builds its asset and API URLs from server.base_url, which the chart writes as
+    # this instance's path, so the route keeps the prefix.
     rewritePath: false
     resources: {}
     env: {}

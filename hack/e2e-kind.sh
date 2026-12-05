@@ -655,8 +655,9 @@ apps:
   # init container closes before the app starts.
   emby:
     enabled: true
-  # Its whole configuration is the chart's ConfigMap, and its database lands on the config
-  # claim beside it: the app's own default would be a path under its /data workdir.
+  # Its whole configuration is the chart's config.toml, written by the pod's init container, and
+  # its database lands on the config claim beside it: the app's own default would be a path under
+  # its /data workdir.
   netronome:
     enabled: true
   # Its sync Service is a NodePort like the peers Service, and the chart ships no

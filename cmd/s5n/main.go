@@ -13,6 +13,7 @@ import (
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/bazconf"
 	"github.com/swizzin/s5n/internal/jellyconf"
+	"github.com/swizzin/s5n/internal/netconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
 	"github.com/swizzin/s5n/internal/stconf"
@@ -43,6 +44,8 @@ func main() {
 		err = runJellyfinConfig(os.Args[2:])
 	case "syncthing-config":
 		err = runSyncthingConfig(os.Args[2:])
+	case "netronome-config":
+		err = runNetronomeConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
 	case "probe":
@@ -69,6 +72,7 @@ commands:
   sabnzbd-config   seed SABnzbd's URL base, download paths and API key into sabnzbd.ini
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
   syncthing-config write the listen addresses, GUI address and folder default into config.xml
+  netronome-config write the listen address, URL base, database path and login whitelist into config.toml
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
@@ -310,6 +314,39 @@ func runSyncthingConfig(args []string) error {
 	if err := os.MkdirAll(*folder, 0o775); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --folder is under the data claim that user owns
 		return fmt.Errorf("create %s: %w", *folder, err)
 	}
+	return nil
+}
+
+// runNetronomeConfig writes Netronome's whole configuration before the app starts:
+// the chart owns the file, and the app reads it once (internal/netconf).
+func runNetronomeConfig(args []string) error {
+	fs := flag.NewFlagSet("netronome-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/config.toml", "path to Netronome's config.toml")
+	port := fs.Int("port", 0, "the port the app listens on")
+	baseURL := fs.String("base-url", "", "the URL prefix the app is served under")
+	database := fs.String("database", "", "the database file on the config claim")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *port == 0 || *database == "" {
+		return fmt.Errorf("--port and --database are required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed := netconf.Write(existing, netconf.Config{Port: *port, BaseURL: *baseURL, Database: *database})
+	if !changed {
+		fmt.Printf("netronome-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("netronome-config: wrote %s (port %d, base URL %s)\n", *conf, *port, *baseURL)
 	return nil
 }
 

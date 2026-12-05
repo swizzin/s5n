@@ -861,49 +861,25 @@ if grep -q -- '--known-proxy=' <<<"$jf_noproxy"; then
 fi
 echo "== jellyfin: the wizard runs in an init container on loopback, network-config owns the bind address after it, the app container never sees its password"
 
-# Netronome's configuration is one config.toml the chart owns: its own base URL (so the route
-# keeps the prefix), the database beside the file rather than on the media claim, and its own
-# login off for a reverse proxy. Its readiness route is the public one that reads the database.
+# Netronome's configuration is one config.toml the chart owns, written by an init container as the
+# app's user: a ConfigMap's mount point on the config claim is created root's, and a migrated tree
+# belongs to the seedbox's user. The file's content is internal/netconf's test; this checks the
+# values the chart passes it, that no ConfigMap is mounted over the claim, and the public readiness
+# route that reads the database.
 net=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
-for want in 'name: netronome-config' 'config.toml: |' 'base_url = "/netronome"' \
-            'path = "/config/netronome.db"' 'whitelist = ["0.0.0.0/0", "::/0"]' \
-            '--config=/config/config.toml' '- name: HOME' 'mountPath: /config/config.toml' \
+for want in 'netronome-config' '--conf=/config/config.toml' '--port=7575' '--base-url=/netronome' \
+            '--database=/config/netronome.db' '--config=/config/config.toml' '- name: HOME' \
             'path: /netronome/api/auth/status'; do
   grep -qF -- "$want" <<<"$net" || { echo "the netronome render has no ${want}"; exit 1; }
 done
-grep -qF 'mountPath: /data' <<<"$net" ||
-  { echo "the netronome render does not mount the data contract at /data"; exit 1; }
-net_file=$(mktemp)
-awk '/^  config.toml: \|$/{want=1; next}
-     want && /^[^ ]/{want=0}
-     want{ sub(/^    /, ""); print }' <<<"$net" >"$net_file"
-[ -s "$net_file" ] || { echo "the netronome render has no config.toml block"; rm -f "$net_file"; exit 1; }
-net_problems=$(python3 - "$net_file" <<'PY'
-import sys, tomllib
-c = tomllib.load(open(sys.argv[1], "rb"))
-problems = []
-if c.get("check_for_updates") is not False:
-    problems.append(f"check_for_updates = {c.get('check_for_updates')!r}: the app would call GitHub on every start")
-if ((c.get("database") or {}).get("path")) != "/config/netronome.db":
-    problems.append(f"database.path = {(c.get('database') or {}).get('path')!r}, want the config claim")
-server = c.get("server") or {}
-if server.get("base_url") != "/netronome" or server.get("host") != "0.0.0.0":
-    problems.append(f"server = {server}")
-if (c.get("auth") or {}).get("whitelist") != ["0.0.0.0/0", "::/0"]:
-    problems.append(f"auth.whitelist = {(c.get('auth') or {}).get('whitelist')!r}")
-if (c.get("auth") or {}).get("trusted_proxies") != []:
-    problems.append("auth.trusted_proxies is not empty: a forwarded address is not one the whitelist can be checked against")
-if problems:
-    print("; ".join(problems))
-PY
-)
-rm -f "$net_file"
-if [ -n "$net_problems" ]; then
-  echo "the netronome render's config.toml is not the configuration this chart means: $net_problems"
+if grep -qF 'name: netronome-config' <<<"$net"; then
+  echo "the netronome render mounts a ConfigMap over the config claim: its mount point would be root's"
   exit 1
 fi
+grep -qF 'mountPath: /data' <<<"$net" ||
+  { echo "the netronome render does not mount the data contract at /data"; exit 1; }
 if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'netronome'; then
   echo "the default render mentions netronome: an opt-in app must render nothing when it is off"
   exit 1
 fi
-echo "== netronome render: one config file on the config claim, its own prefix, its own login off, the public readiness route; nothing when off"
+echo "== netronome render: one init container writes the config claim's file, its own prefix, its own login off, the public readiness route; nothing when off"

@@ -154,48 +154,6 @@ data:
         noauth: true
         {{- end }}
 {{- end }}
-{{- /* Netronome's whole configuration is this file, and only `generate-config` and `update`
-       write it: every setting a person changes in its UI is a database row. It is mounted
-       where the container's --config names it. */}}
-{{- if eq $inst.app "netronome" }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ $inst.name }}-config
-  labels:
-    {{- include "s5n.labels" $root | nindent 4 }}
-    app.kubernetes.io/name: {{ $inst.name }}
-data:
-  config.toml: |
-    check_for_updates = false
-
-    [database]
-    type = "sqlite"
-    # The config claim, beside this file: the image's own default is a relative path from
-    # its /data workdir, which is the release's media claim.
-    path = "/config/netronome.db"
-
-    [server]
-    host = "0.0.0.0"
-    port = {{ $cfg.port }}
-    # Its own prefix: the app serves its routes under it and writes every asset and API URL
-    # from the base the index it serves carries, so the route keeps the path.
-    base_url = {{ $urlBase | quote }}
-
-    [logging]
-    level = "info"
-
-    [auth]
-    # Its own login is off, in the way its generated config describes for a reverse proxy: a
-    # whitelist covering every address (internal/config/config.go:726-732 at v0.17.0). Only
-    # the Gateway reaches this port, and the edge's login is in front of it, so a password
-    # here would be a second one.
-    whitelist = ["0.0.0.0/0", "::/0"]
-    # The TCP peer is the Gateway's proxy pod, whose address this chart cannot name, so a
-    # forwarded header is not trusted: the whitelist matches the proxy and nobody else.
-    trusted_proxies = []
-{{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -231,8 +189,9 @@ spec:
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
       {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") }}
+      {{- $configInit := eq $inst.app "netronome" }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
-      {{- if or $root.Values.rehearsal $credentialInit $loginWait }}
+      {{- if or $root.Values.rehearsal $credentialInit $loginWait $configInit }}
       initContainers:
         {{- if $root.Values.rehearsal }}
         {{- /* A rehearsal box's app starts only once its own pod's egress is closed: a CNI programs
@@ -272,7 +231,7 @@ spec:
               mountPath: /etc/s5n-host-ca
               readOnly: true
         {{- end }}
-        {{- if $credentialInit }}
+        {{- if or $credentialInit $configInit }}
         {{- /* qBittorrent and Tautulli generate their own WebUI/API credential on first start, and
                qui and autobrr hand out a key only to a signed-in session: none can be given
                credentials from the environment, so each gets an init container that seals a known
@@ -808,6 +767,26 @@ spec:
               subPath: {{ $inst.name }}
             - name: data
               mountPath: /data
+        {{- else if eq $inst.app "netronome" }}
+        {{- /* The chart owns its config.toml, and only `generate-config` and `update` write it:
+               every setting a person changes in its UI is a database row. An init container
+               writes it as the app's own user, because a ConfigMap's mount point on the config
+               claim is created root's (internal/netconf). */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - netronome-config
+            - --conf=/config/config.toml
+            - --port={{ $cfg.port }}
+            - --base-url={{ $urlBase }}
+            - --database=/config/netronome.db
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
         {{- end }}
         {{- end }}
       {{- end }}
@@ -1157,14 +1136,6 @@ spec:
             - name: cache
               mountPath: /cache
             {{- end }}
-            {{- if eq $inst.app "netronome" }}
-            {{- /* The chart's whole configuration, read-only over the claim: the app reads it
-                   and never writes it back. */}}
-            - name: config-file
-              mountPath: /config/config.toml
-              subPath: config.toml
-              readOnly: true
-            {{- end }}
             {{- if $oidc }}
             {{- if ne $inst.app "filebrowser" }}
             - name: oidc
@@ -1209,14 +1180,6 @@ spec:
             items:
               - key: config.yaml
                 path: config.yaml
-        {{- end }}
-        {{- if eq $inst.app "netronome" }}
-        - name: config-file
-          configMap:
-            name: {{ $inst.name }}-config
-            items:
-              - key: config.toml
-                path: config.toml
         {{- end }}
         {{- if $oidc }}
         {{- if ne $inst.app "filebrowser" }}

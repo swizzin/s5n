@@ -12902,10 +12902,19 @@ else:
     else:
         print(f"  netronome: schedule {row['id']} every {got[0]} against {got[1]}, with no login asked")
 
-# The chart's config.toml is the app's whole configuration, so the source's is not
-# on the claim.
-if os.path.exists(os.path.join(config, "config.toml")):
-    problems.append("the source's config.toml is on the config claim, and the chart owns it")
+# The chart owns config.toml, and its init container writes it as the app's user:
+# the source's file is gone and the box's listen address, prefix and login are there.
+conf = os.path.join(config, "config.toml")
+try:
+    text = open(conf).read()
+except OSError as err:
+    problems.append(f"the chart's config.toml is not on the config claim: {err}")
+else:
+    for needle in ('base_url = "/netronome"', 'path = "/config/netronome.db"',
+                   'whitelist = ["0.0.0.0/0", "::/0"]'):
+        if needle not in text:
+            problems.append(f"the config claim's config.toml does not hold {needle!r}")
+    print("  netronome: the config claim holds the chart's config.toml")
 
 db = sqlite3.connect("file:%s?mode=ro" % os.path.join(config, "netronome.db"), uri=True)
 accounts = [row[0] for row in db.execute("SELECT username FROM users")]
