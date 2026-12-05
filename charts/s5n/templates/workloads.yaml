@@ -1638,8 +1638,22 @@ spec:
       timeouts:
         request: 0s
       filters:
+        {{- if and (eq $exposure "path") $cfg.rewritePath }}
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+        {{- end }}
         - type: RequestHeaderModifier
           requestHeaderModifier:
+            {{- if eq $inst.app "calibre-web" }}
+            {{- /* Its URLs and session cookie's path come from X-Script-Name, and this
+                   rule outranks the general one that sets it. */}}
+            set:
+              - name: X-Script-Name
+                value: {{ $urlBase | quote }}
+            {{- end }}
             remove:
               {{- include "s5n.loginForwardedHeaders" $root | nindent 14 }}
       backendRefs:
