@@ -26,7 +26,8 @@ const fixtureDB = "testdata/navidrome-0.65.0.db"
 const schemaVersion = "20261127164354"
 
 // planFor: the source's music root under /music, becoming the chart's
-// /data/media/music. Paths are invented.
+// /data/media/music, with a subdirectory of it moved somewhere else and one mapped
+// out of the library altogether. Paths are invented.
 func planFor(t *testing.T) *plan.Plan {
 	t.Helper()
 	p, err := plan.Parse([]byte(`version: 2
@@ -40,6 +41,14 @@ apps:
     paths:
       - from: /music
         to: /data/media/music
+      # A rule that moves a directory inside the library: a track stored relative to
+      # the root has to be resolved, rewritten and made relative again.
+      - from: /music/Box Sets
+        to: /data/media/music/Sets
+      # A rule that takes a directory out of the music tree: a relative path cannot
+      # name it afterwards, so the row is left and counted.
+      - from: /music/Films
+        to: /data/media/films
       # What discovery writes on a second run, when the tree already sits where box
       # wants it: a rewriter's own work has to read as covered, or the Write after a
       # Check stops on the Check's own output.
@@ -99,20 +108,23 @@ const (
 	userID     = "user-1"
 	albumID    = "album-1"
 	trackID    = "track-1"
-	track2ID   = "track-2"
+	boxSetID   = "track-2"
+	filmID     = "track-3"
 	playlistID = "playlist-1"
 )
 
 // seed writes one of everything the rewriter reads, plus the user state it must
 // leave alone: a starred track played three times, and a playlist with its owner
-// and one track.
+// and one track. The tracks are stored the way 0.65.0 stores them, relative to the
+// library root; the playlist's file and the artwork's backing file are whole paths.
 func seed(t *testing.T, dir string) {
 	t.Helper()
 	exec(t, dir, `INSERT INTO library (id, name, path, remote_path) VALUES (1, 'Music Library', '/music', '')`)
 	exec(t, dir, `INSERT INTO "user" (id, user_name, name, password, is_admin, created_at, updated_at) VALUES (?, 'alice', 'alice', '__NAVIDROME_AUTOGEN__x', 1, current_timestamp, current_timestamp)`, userID)
-	exec(t, dir, `INSERT INTO album (id, name, album_artist, embed_art_path, library_id) VALUES (?, 'Album', 'Artist', '/music/Artist/Album/01 Track.flac', 1)`, albumID)
-	exec(t, dir, `INSERT INTO media_file (id, path, title, album_id, library_id) VALUES (?, '/music/Artist/Album/01 Track.flac', 'Track', ?, 1)`, trackID, albumID)
-	exec(t, dir, `INSERT INTO media_file (id, path, title, album_id, library_id) VALUES (?, '/music/Artist/Album/02 Other.mp3', 'Other', ?, 1)`, track2ID, albumID)
+	exec(t, dir, `INSERT INTO album (id, name, album_artist, embed_art_path, library_id) VALUES (?, 'Album', 'Artist', 'Artist/Album/01 Track.flac', 1)`, albumID)
+	exec(t, dir, `INSERT INTO media_file (id, path, title, album_id, library_id) VALUES (?, 'Artist/Album/01 Track.flac', 'Track', ?, 1)`, trackID, albumID)
+	exec(t, dir, `INSERT INTO media_file (id, path, title, album_id, library_id) VALUES (?, 'Box Sets/02 Other.flac', 'Other', ?, 1)`, boxSetID, albumID)
+	exec(t, dir, `INSERT INTO media_file (id, path, title, album_id, library_id) VALUES (?, 'Films/03 Elsewhere.mkv', 'Elsewhere', ?, 1)`, filmID, albumID)
 	exec(t, dir, `INSERT INTO annotation (user_id, item_id, item_type, play_count, starred) VALUES (?, ?, 'media_file', 3, 1)`, userID, trackID)
 	exec(t, dir, `INSERT INTO playlist (id, name, path, sync, owner_id) VALUES (?, 'Mix', '/music/Playlists/mix.m3u', 1, ?)`, playlistID, userID)
 	exec(t, dir, `INSERT INTO playlist_tracks (id, playlist_id, media_file_id) VALUES (1, ?, ?)`, playlistID, trackID)
@@ -121,12 +133,12 @@ func seed(t *testing.T, dir string) {
 
 func TestTheFixtureIsThePinnedTagsSchema(t *testing.T) {
 	dir := stage(t)
-	var version string
 	db, err := sqlitedb.OpenReadOnly(context.Background(), filepath.Join(dir, dbFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	var version string
 	if err := db.QueryRowContext(context.Background(), "SELECT max(version_id) FROM goose_db_version").Scan(&version); err != nil {
 		t.Fatalf("read the fixture's migrations: %v", err)
 	}
@@ -135,10 +147,10 @@ func TestTheFixtureIsThePinnedTagsSchema(t *testing.T) {
 	}
 }
 
-func TestCheckReportsEveryPathAndWritesNothing(t *testing.T) {
+func TestCheckReportsThePathsThatMoveAndWritesNothing(t *testing.T) {
 	dir := stage(t)
 	seed(t, dir)
-	before := query(t, dir, `SELECT path FROM media_file WHERE id = ?`, trackID)
+	before := query(t, dir, `SELECT path FROM media_file WHERE id = ?`, boxSetID)
 
 	rep, err := rewriter{}.Check(context.Background(), rewrite.Input{App: "navidrome", Dir: dir, Plan: planFor(t)})
 	if err != nil {
@@ -153,8 +165,7 @@ func TestCheckReportsEveryPathAndWritesNothing(t *testing.T) {
 	}
 	want := map[string]int{
 		"library.path":             1,
-		"album.embed_art_path":     1,
-		"media_file.path":          2,
+		"media_file.path":          1,
 		"playlist.path":            1,
 		"item_artwork.source_path": 1,
 	}
@@ -167,8 +178,11 @@ func TestCheckReportsEveryPathAndWritesNothing(t *testing.T) {
 	if len(rep.Unclassified) != 0 {
 		t.Errorf("unclassified = %v, want none", rep.Unclassified)
 	}
-	if after := query(t, dir, `SELECT path FROM media_file WHERE id = ?`, trackID); after != before {
-		t.Errorf("check wrote the track's path: %q, want %q", after, before)
+	if len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "1 stored tracks are outside") {
+		t.Errorf("notes = %v, want the one track the plan maps out of the library", rep.Notes)
+	}
+	if after := query(t, dir, `SELECT path FROM media_file WHERE id = ?`, boxSetID); after != before {
+		t.Errorf("check wrote a track's path: %q, want %q", after, before)
 	}
 }
 
@@ -184,9 +198,14 @@ func TestWriteRewritesEveryPathAndKeepsThePeopleState(t *testing.T) {
 		want        string
 	}{
 		{"library", `SELECT path FROM library WHERE id = 1`, nil, "/data/media/music"},
-		{"track", `SELECT path FROM media_file WHERE id = ?`, []any{trackID}, "/data/media/music/Artist/Album/01 Track.flac"},
-		{"track 2", `SELECT path FROM media_file WHERE id = ?`, []any{track2ID}, "/data/media/music/Artist/Album/02 Other.mp3"},
-		{"embedded art", `SELECT embed_art_path FROM album WHERE id = ?`, []any{albumID}, "/data/media/music/Artist/Album/01 Track.flac"},
+		// A track under the root is stored relative to it, and the root is what moved.
+		{"track", `SELECT path FROM media_file WHERE id = ?`, []any{trackID}, "Artist/Album/01 Track.flac"},
+		// A track under a directory the plan moves is resolved, rewritten and made
+		// relative to the library's new root.
+		{"box set", `SELECT path FROM media_file WHERE id = ?`, []any{boxSetID}, "Sets/02 Other.flac"},
+		// A track the plan sends out of the music tree cannot be stored relatively.
+		{"film", `SELECT path FROM media_file WHERE id = ?`, []any{filmID}, "Films/03 Elsewhere.mkv"},
+		{"embedded art", `SELECT embed_art_path FROM album WHERE id = ?`, []any{albumID}, "Artist/Album/01 Track.flac"},
 		{"playlist", `SELECT path FROM playlist WHERE id = ?`, []any{playlistID}, "/data/media/music/Playlists/mix.m3u"},
 		{"artwork", `SELECT source_path FROM item_artwork WHERE item_id = ?`, []any{albumID}, "/data/media/music/Artist/Album/cover.jpg"},
 	} {
@@ -229,8 +248,8 @@ func TestASecondCheckFindsNothingToDo(t *testing.T) {
 func TestAGapStopsTheWrite(t *testing.T) {
 	dir := stage(t)
 	seed(t, dir)
-	// A track on a disk the plan never names: where it goes is not known.
-	exec(t, dir, `INSERT INTO media_file (id, path, title, album_id, library_id) VALUES ('track-3', '/other/Album/03.flac', 'Elsewhere', ?, 1)`, albumID)
+	// An imported playlist kept outside the music tree: where it goes is not known.
+	exec(t, dir, `UPDATE playlist SET path = '/elsewhere/mix.m3u' WHERE id = ?`, playlistID)
 	rep, err := (rewriter{}).Write(context.Background(), rewrite.Input{App: "navidrome", Dir: dir, Plan: planFor(t)})
 	if err == nil {
 		t.Fatal("write accepted a path no rule covers")
@@ -246,13 +265,13 @@ func TestAGapStopsTheWrite(t *testing.T) {
 		keys = append(keys, g.Key+" "+g.Path)
 	}
 	sort.Strings(keys)
-	want := "media_file.path /other/Album/03.flac"
+	want := "playlist.path /elsewhere/mix.m3u"
 	if len(keys) != 1 || keys[0] != want {
 		t.Errorf("uncovered = %v, want [%s]", keys, want)
 	}
 	// Nothing moved, the covered rows included: half a rewrite is a library that
 	// disagrees with itself.
-	if got := query(t, dir, `SELECT path FROM media_file WHERE id = ?`, trackID); got != "/music/Artist/Album/01 Track.flac" {
+	if got := query(t, dir, `SELECT path FROM media_file WHERE id = ?`, boxSetID); got != "Box Sets/02 Other.flac" {
 		t.Errorf("track path = %q after a refused write, want it untouched", got)
 	}
 	if got := query(t, dir, `SELECT path FROM library WHERE id = 1`); got != "/music" {
@@ -262,7 +281,7 @@ func TestAGapStopsTheWrite(t *testing.T) {
 
 func TestNullAndEmptyPathsAreNotGaps(t *testing.T) {
 	dir := stage(t)
-	// A Playlist made in the UI stores no path; an artwork row with no backing file
+	// A playlist made in the UI stores no path; an artwork row with no backing file
 	// stores none either. Neither is a path the plan has to settle.
 	exec(t, dir, `INSERT INTO "user" (id, user_name, name, password, is_admin, created_at, updated_at) VALUES ('user-2', 'bob', 'bob', '', 0, current_timestamp, current_timestamp)`)
 	exec(t, dir, `INSERT INTO playlist (id, name, path, sync, owner_id) VALUES ('playlist-2', 'Made here', '', 0, 'user-2')`)
@@ -271,7 +290,8 @@ func TestNullAndEmptyPathsAreNotGaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	if len(rep.Uncovered) != 0 || len(rep.Changes) != 0 {
-		t.Errorf("a playlist with no path or artwork with no file reported %v (uncovered %v), want nothing", rep.Changes, rep.Uncovered)
+	if len(rep.Uncovered) != 0 || len(rep.Changes) != 0 || len(rep.Notes) != 0 {
+		t.Errorf("a playlist with no path or artwork with no file reported %v (uncovered %v, notes %v), want nothing",
+			rep.Changes, rep.Uncovered, rep.Notes)
 	}
 }
