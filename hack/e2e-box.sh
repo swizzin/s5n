@@ -729,26 +729,6 @@ apply() { # apply <output file>
     --kubeconfig "$WORK/kubeconfig" >"$1" 2>&1
 }
 
-# configure_host <output file> [extra flags]: configure as a person runs it on the host,
-# where the paths really are. --paths-in-node skips the checks and the directories
-# configure makes, including a mount's point under the data root, which is what the
-# mount step is about. The chart version is left out: configure keeps the installed one.
-configure_host() { # configure_host <output file> [extra...]
-  local out=$1
-  shift
-  local guard_args=()
-  if [ "$BOX_BIN" = "$WORK/box" ]; then guard_args=(--host-guard-plan-only); fi
-  page_args
-  "$BOX_BIN" configure --yes ${guard_args[@]+"${guard_args[@]}"} \
-    --chart-repo "$CHART_REPO" ${PAGE_ARGS[@]+"${PAGE_ARGS[@]}"} \
-    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --namespace "$NS" \
-    --domain "$DOMAIN" --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" --apps "$APPS" \
-    --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID" --login "$LOGIN" \
-    --password-file "$WORK/authelia-password" ${DNS_ARGS[@]+"${DNS_ARGS[@]}"} \
-    ${CA_ARGS[@]+"${CA_ARGS[@]}"} "$@" \
-    --kubeconfig "$WORK/kubeconfig" >"$out" 2>&1
-}
-
 # storage_state: the claims and volumes by resourceVersion, since they are not release objects.
 storage_state() {
   $K get pv ${NS}-s5n-data ${NS}-s5n-config -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.resourceVersion} {end}'
@@ -5820,6 +5800,62 @@ update_box() {
     { echo "box did not report a healthy receipt"; fail=1; }
   [ "$fail" = 0 ] || return 0
 
+  # ---- a granted mount: a second host directory under /data -----------------
+  # --paths-in-node is the scenario's standing switch, so the mount's point under the
+  # data root is prepared here as `box configure` makes it on a real host (its own
+  # mkdir is a unit test); the host directory a pod writes into is the subject.
+  log "box configure --mount hdd: a host directory every app sees at /data/hdd"
+  MOUNT_PATH="$WORK/hostfs/hdd"
+  mkdir -p "$MOUNT_PATH" "$DATA_PATH/hdd"
+  chmod 0777 "$MOUNT_PATH"
+  chmod 0775 "$DATA_PATH/hdd"
+  chown "$SEEDBOX_PUID:$SEEDBOX_PGID" "$DATA_PATH/hdd" 2>/dev/null || true
+  if configure "$WORK/configure-mount.txt" --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID" \
+    --mount "hdd=${MOUNT_PATH}"; then
+    cat "$WORK/configure-mount.txt"
+  else
+    cat "$WORK/configure-mount.txt"; fail=1; return 0
+  fi
+  grep -qF "+ PersistentVolume ${NS}-s5n-mount-hdd (hostPath ${MOUNT_PATH})" "$WORK/configure-mount.txt" ||
+    { echo "the plan did not name the mount's volume"; fail=1; }
+  $K get pv "${NS}-s5n-mount-hdd" >/dev/null 2>&1 ||
+    { echo "the mount has no PersistentVolume"; fail=1; }
+  $K -n "$NS" get pvc "${NS}-s5n-mount-hdd" >/dev/null 2>&1 ||
+    { echo "the mount has no claim"; fail=1; }
+  apps_ready mount "after the mount's apply" || return 0
+
+  log "the app sees /data/hdd, and what it writes there is the host directory's"
+  $K -n "$NS" exec sonarr-0 -c sonarr -- /bin/sh -c 'echo s5n-e2e > /data/hdd/from-pod.txt' ||
+    { echo "the app could not write to /data/hdd"; fail=1; }
+  [ -f "$MOUNT_PATH/from-pod.txt" ] ||
+    { echo "the pod's /data/hdd is not ${MOUNT_PATH}"; fail=1; }
+  file_owner=$(stat -c %u "$MOUNT_PATH/from-pod.txt" 2>/dev/null || true)
+  [ "$file_owner" = "$SEEDBOX_PUID" ] ||
+    { echo "the file the pod wrote is owned by ${file_owner:-nobody}, want ${SEEDBOX_PUID}"; fail=1; }
+
+  log "box configure --mount hdd=: the claim and the volume go, the files stay"
+  if configure "$WORK/configure-mount-drop.txt" --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID" \
+    --mount "hdd="; then
+    cat "$WORK/configure-mount-drop.txt"
+  else
+    cat "$WORK/configure-mount-drop.txt"; fail=1; return 0
+  fi
+  grep -qF -- "- mount hdd (hostPath ${MOUNT_PATH}, and its files stay there)" "$WORK/configure-mount-drop.txt" ||
+    { echo "the plan did not say the mount's claim and volume go and its files stay"; fail=1; }
+  mount_gone=0
+  for _ in $(seq 1 60); do
+    if ! $K get pv "${NS}-s5n-mount-hdd" >/dev/null 2>&1 &&
+      ! $K -n "$NS" get pvc "${NS}-s5n-mount-hdd" >/dev/null 2>&1; then
+      mount_gone=1
+      break
+    fi
+    sleep 2
+  done
+  [ "$mount_gone" = 1 ] ||
+    { echo "the dropped mount's volume or claim is still there"; fail=1; }
+  [ -f "$MOUNT_PATH/from-pod.txt" ] ||
+    { echo "dropping the mount took the host directory's file with it"; fail=1; }
+
   # ---- an old box: no recorded peer port ------------------------------------
   # Before box recorded the port, the chart defaulted it to 31111: that is what the
   # release renders and what the peers Service is on. Dropping the key is that box,
@@ -6492,61 +6528,6 @@ PY
   [ "$after" = "$stock" ] || { echo "after --undo qBittorrent holds '${after}', want '${stock}'"; fail=1; }
   grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" && { echo "--undo left 10g+ in the values file"; fail=1; }
 
-  # ---- a granted mount: a second host directory under /data -----------------
-  # The host's own paths, so configure creates the mount's point under the data root
-  # and the file a pod writes is a file in this host directory.
-  log "box configure --mount hdd: a host directory every app sees at /data/hdd"
-  MOUNT_PATH="$WORK/hostfs/hdd"
-  mkdir -p "$MOUNT_PATH"
-  chmod 0777 "$MOUNT_PATH"
-  [ ! -e "$DATA_PATH/hdd" ] ||
-    { echo "${DATA_PATH}/hdd exists before the mount, so box's own mkdir is not what makes it"; fail=1; return 0; }
-  if configure_host "$WORK/configure-mount.txt" --mount "hdd=${MOUNT_PATH}"; then
-    cat "$WORK/configure-mount.txt"
-  else
-    cat "$WORK/configure-mount.txt"; fail=1; return 0
-  fi
-  grep -qF "+ PersistentVolume ${NS}-s5n-mount-hdd (hostPath ${MOUNT_PATH})" "$WORK/configure-mount.txt" ||
-    { echo "the plan did not name the mount's volume"; fail=1; }
-  point_owner=$(stat -c %u "$DATA_PATH/hdd" 2>/dev/null || true)
-  [ "$point_owner" = "$SEEDBOX_PUID" ] ||
-    { echo "the mount point is owned by ${point_owner:-nobody}, want ${SEEDBOX_PUID}"; fail=1; }
-  $K get pv "${NS}-s5n-mount-hdd" >/dev/null 2>&1 ||
-    { echo "the mount has no PersistentVolume"; fail=1; }
-  $K -n "$NS" get pvc "${NS}-s5n-mount-hdd" >/dev/null 2>&1 ||
-    { echo "the mount has no claim"; fail=1; }
-  apps_ready mount "after the mount's apply" || return 0
-
-  log "the app sees /data/hdd, and what it writes there is the host directory's"
-  $K -n "$NS" exec sonarr-0 -c sonarr -- /bin/sh -c 'echo s5n-e2e > /data/hdd/from-pod.txt' ||
-    { echo "the app could not write to /data/hdd"; fail=1; }
-  [ -f "$MOUNT_PATH/from-pod.txt" ] ||
-    { echo "the pod's /data/hdd is not ${MOUNT_PATH}"; fail=1; }
-  file_owner=$(stat -c %u "$MOUNT_PATH/from-pod.txt" 2>/dev/null || true)
-  [ "$file_owner" = "$SEEDBOX_PUID" ] ||
-    { echo "the file the pod wrote is owned by ${file_owner:-nobody}, want ${SEEDBOX_PUID}"; fail=1; }
-
-  log "box configure --mount hdd=: the claim and the volume go, the files stay"
-  if configure_host "$WORK/configure-mount-drop.txt" --mount "hdd="; then
-    cat "$WORK/configure-mount-drop.txt"
-  else
-    cat "$WORK/configure-mount-drop.txt"; fail=1; return 0
-  fi
-  grep -qF -- "- mount hdd (hostPath ${MOUNT_PATH}, and its files stay there)" "$WORK/configure-mount-drop.txt" ||
-    { echo "the plan did not say the mount's claim and volume go and its files stay"; fail=1; }
-  mount_gone=0
-  for _ in $(seq 1 60); do
-    if ! $K get pv "${NS}-s5n-mount-hdd" >/dev/null 2>&1 &&
-      ! $K -n "$NS" get pvc "${NS}-s5n-mount-hdd" >/dev/null 2>&1; then
-      mount_gone=1
-      break
-    fi
-    sleep 2
-  done
-  [ "$mount_gone" = 1 ] ||
-    { echo "the dropped mount's volume or claim is still there"; fail=1; }
-  [ -f "$MOUNT_PATH/from-pod.txt" ] ||
-    { echo "dropping the mount took the host directory's file with it"; fail=1; }
   return 0
 }
 
