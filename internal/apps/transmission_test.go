@@ -37,7 +37,7 @@ func fakeTransmission(t *testing.T, version string) (*httptest.Server, *[]string
 		}
 		methods = append(methods, body.Method)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"result":    "success",
+			"result":    transmissionSuccess,
 			"arguments": map[string]any{"version": version, "download-dir": "/data/downloads"},
 		})
 	}))
@@ -106,7 +106,7 @@ func TestTransmissionWaitReadyPollsUntilTheDaemonAnswers(t *testing.T) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"result": "success", "arguments": map[string]any{"version": "4.1.4"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": transmissionSuccess, "arguments": map[string]any{"version": "4.1.4"}})
 	}))
 	t.Cleanup(srv.Close)
 	tr := NewTransmission(srv.URL, "/transmission/")

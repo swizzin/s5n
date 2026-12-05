@@ -34,6 +34,10 @@ func NewTransmission(baseURL, urlBase string) *Transmission {
 	}
 }
 
+// transmissionSuccess is the result a call that worked answers with; anything else
+// is the daemon refusing the call in its own words.
+const transmissionSuccess = "success"
+
 // transmissionResponse is the envelope every RPC call answers with; Arguments is
 // whatever the method returns.
 type transmissionResponse struct {
@@ -79,7 +83,7 @@ func (t *Transmission) rpc(ctx context.Context, method string, args, out any) er
 		if err := json.Unmarshal(bytes.TrimSpace(data), &envelope); err != nil {
 			return fmt.Errorf("transmission %s: decode response: %w", method, err)
 		}
-		if envelope.Result != "success" {
+		if envelope.Result != transmissionSuccess {
 			return fmt.Errorf("transmission %s: %s", method, envelope.Result)
 		}
 		if out != nil && len(envelope.Arguments) > 0 {
