@@ -3016,6 +3016,49 @@ if ! python3 hack/e2e-run3.py assert "$CTX" "$NS" "$WORK"; then
   fail=1
 fi
 
+# ---- apps.<app>.route: false ------------------------------------------------
+# qBittorrent's own WebUI is the door nobody uses once qui is installed, so its route
+# comes off from the values file. Nothing inside the release changes: qui, the Arrs and
+# the wiring Job reach qBittorrent by its Service, and the Job's own test still dials it.
+log "route 4: apps.qbittorrent.route=false, with qui still on the same qBittorrent"
+$HELM upgrade s5n charts/s5n -n "$NS" --reuse-values \
+  --set apps.qbittorrent.route=false --wait --timeout 15m
+$K -n "$NS" wait --for=condition=complete job/s5n-wiring --timeout=600s || fail=1
+route_status=$(status_field 'd["status"]')
+echo "wiring status = ${route_status}"
+[ "$route_status" = ok ] || fail=1
+qui_instance=$(status_field "[s['result'] for s in d['steps'] if s['name']=='qui/instance'][0]" 2>/dev/null || echo missing)
+echo "  qui/instance: ${qui_instance} (expected ok: its dial is unchanged)"
+[ "$qui_instance" = ok ] || fail=1
+if $K -n "$NS" get httproute qbittorrent >/dev/null 2>&1; then
+  echo "apps.qbittorrent.route=false left its HTTPRoute behind"; fail=1
+fi
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/qbittorrent/" || true)
+echo "GET /qbittorrent/ via gateway -> ${code} (want 404: no route carries it)"
+[ "$code" = 404 ] || { echo "an unpublished app still answers through the Gateway: ${code}"; fail=1; }
+# The workload is untouched, and qui's own page still serves the instance it lists.
+ready=$($K -n "$NS" get statefulset qbittorrent -o jsonpath='{.status.readyReplicas}' || true)
+echo "  qBittorrent ready replicas: ${ready}"
+[ "$ready" = 1 ] || { echo "the route came off and the app went with it"; fail=1; }
+code=$(gw_get -s -o "$WORK/qui-after-route.json" -w '%{http_code}' "https://${DOMAIN}/qui/api/instances/" || true)
+echo "GET /qui/api/instances/ via gateway -> ${code}"
+[ "$code" = 200 ] || fail=1
+route_cfg=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}')
+python3 - "$WORK/qui-after-route.json" "$route_cfg" <<'PY' || fail=1
+import json, sys
+rows = json.load(open(sys.argv[1], encoding="utf-8"))
+want = json.loads(sys.argv[2])["qbittorrent"]["url"]
+if len(rows) != 1:
+    sys.exit("qui holds %d instances, want the one on this box" % len(rows))
+row = rows[0]
+print("qui instance: %s -> %s (local filesystem access %s)"
+      % (row.get("name"), row.get("host"), row.get("hasLocalFilesystemAccess")))
+if row.get("host") != want:
+    sys.exit("qui points at %r, want %r: qBittorrent's Service is unaffected by its route" % (row.get("host"), want))
+if not row.get("hasLocalFilesystemAccess"):
+    sys.exit("qui lost local filesystem access: /data is the same mount in both apps")
+PY
+
 if [ "$fail" != 0 ]; then
   log "wiring Job logs"
   $K -n "$NS" logs job/s5n-wiring --tail=80 || true
