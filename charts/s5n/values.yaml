@@ -228,8 +228,9 @@ apps:
     # The tuning preset the init container seeds into session-settings.json once, where the
     # file is empty: light, 1g or 10g+. Empty seeds nothing.
     preset: ""
-    # Deluge's desktop client talks to the daemon's own RPC port, which the daemon keeps on
-    # localhost until allow_remote is set. Off leaves the daemon on the pod's loopback.
+    # Deluge's desktop client talks to the daemon's own RPC port, 58846, which is on the
+    # pod network on either switch (autobrr's downloader dials it). This switch is the
+    # outside: the port on the node, and the person's own account on the daemon.
     thinClient:
       enabled: false
       # The daemon port on the node, as the peer port is: a NodePort is a port on the node,
