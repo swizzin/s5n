@@ -359,8 +359,8 @@ func runJfaConfig(args []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read %s: %w", *conf, err)
 	}
-	out, changed := jfaconf.Seal(existing, settings)
-	if !changed {
+	out, changes := jfaconf.Seal(existing, settings)
+	if len(changes) == 0 {
 		fmt.Printf("jfa-config: %s already holds the chart's settings\n", *conf)
 		return nil
 	}

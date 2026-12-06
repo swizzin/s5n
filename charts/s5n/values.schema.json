@@ -786,6 +786,9 @@
         "calibre-web": {
           "$ref": "#/definitions/simpleApp"
         },
+        "jfa-go": {
+          "$ref": "#/definitions/simpleApp"
+        },
         "syncthing": {
           "type": "object",
           "additionalProperties": false,

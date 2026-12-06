@@ -46,6 +46,7 @@ const (
 	appNavidrome    = "navidrome"
 	appNetronome    = "netronome"
 	appSyncthing    = "syncthing"
+	appJfaGo        = "jfa-go"
 )
 
 // CatalogApp is an instance's app ("sonarr-4k" is sonarr), discovery's naming read
@@ -171,7 +172,7 @@ func EnabledIn(values map[string]any, instance string) bool {
 // would answer at the wrong path.
 func urlBase(app, instance string) (string, bool) {
 	switch app {
-	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appJackett, appNzbhydra2, appQui, appFlood, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNavidrome, appNetronome, appCalibreWeb:
+	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appJackett, appNzbhydra2, appQui, appFlood, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNavidrome, appNetronome, appCalibreWeb, appJfaGo:
 		return "/" + instance, true
 	case appAutobrr:
 		return "/" + instance + "/", true

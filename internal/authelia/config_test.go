@@ -230,6 +230,60 @@ func TestRulesExemptExactlyAClientPath(t *testing.T) {
 	}
 }
 
+// jfa-go's invite page is public and its admin page is at the app's own root, with
+// its invite list, accounts and API beside it under their own names. The login's rule
+// is anchored, so none of those is reached by the exempt page's prefix.
+func TestJfaGosAdminPageAndAPIAreNotExempt(t *testing.T) {
+	host := "box.example.com"
+	values := map[string]any{"apps": map[string]any{
+		"jfa-go":   map[string]any{"enabled": true, "port": 1},
+		"jellyfin": map[string]any{"enabled": true, "port": 1},
+	}}
+	paths := map[string][]string{"jfa-go": {"/invite", "/user/invite", "/lang/form", "/css", "/fonts"}}
+	got := Rules(host, "alice", seedbox.Instances(values), nil, nil, paths)
+	var exempt []*regexp.Regexp
+	for _, r := range got {
+		if r.Domain != host || r.Policy != PolicyBypass {
+			continue
+		}
+		for _, res := range r.Resources {
+			exempt = append(exempt, regexp.MustCompile(res))
+		}
+	}
+	for path, want := range map[string]bool{
+		"/jfa-go/invite/abc123":        true,
+		"/jfa-go/invite/js/form.js":    true,
+		"/jfa-go/user/invite":          true,
+		"/jfa-go/lang/form":            true,
+		"/jfa-go/css/v0.6.0bundle.css": true,
+		"/jfa-go/fonts/hanken.woff2":   true,
+		// The admin page, its list of invites, the API behind it, and the admin
+		// language dump.
+		"/jfa-go":             false,
+		"/jfa-go/":            false,
+		"/jfa-go/accounts":    false,
+		"/jfa-go/settings":    false,
+		"/jfa-go/invites":     false,
+		"/jfa-go/invites/abc": false,
+		"/jfa-go/users":       false,
+		"/jfa-go/config":      false,
+		"/jfa-go/user":        false,
+		"/jfa-go/lang/admin":  false,
+		"/jfa-go/my/account":  false,
+	} {
+		matched := false
+		for _, re := range exempt {
+			if re.MatchString(path) {
+				matched = true
+				break
+			}
+		}
+		if matched != want {
+			t.Errorf("%s exempt = %v, want %v", path, matched, want)
+		}
+	}
+}
+
 // hasRule reports whether one rendered rule is in the list, field for field.
 func hasRule(rules []Rule, want Rule) bool {
 	for _, r := range rules {

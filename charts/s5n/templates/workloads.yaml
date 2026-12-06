@@ -192,7 +192,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") (eq $inst.app "jfa-go") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
@@ -982,6 +982,41 @@ spec:
             - name: config
               mountPath: /config
               subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "jfa-go" }}
+        {{- /* jfa-go signs in to Jellyfin at startup and exits when that is refused
+               (main.go:454-456 at v0.6.0), so the account and the file both come before
+               the process. The account is the Job's own, made here as well because the
+               Job is a post-install hook, which Helm runs only once the release is
+               ready: an app that waited for it would keep the release unready
+               (internal/jfaconf). */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - jfa-config
+            - --conf=/config/config.ini
+            - --port={{ $cfg.port }}
+            - --url-base={{ $urlBase }}
+            {{- with $root.Values.gateway.host }}
+            {{- /* Invite links are built from jfa_url, and the invite page's continue
+                   button points at the Jellyfin host (catalog.yaml's `exposure: host`). */}}
+            - --public-url={{ printf "https://%s%s" . $urlBase }}
+            - --jellyfin-public-url={{ printf "https://jellyfin.%s" . }}
+            {{- end }}
+            - --jellyfin-url={{ printf "http://jellyfin:%v" $root.Values.apps.jellyfin.port }}
+            - --jellyfin-user={{ include "s5n.wiringAccount" $root }}
+            - --jellyfin-password-file=/etc/s5n/keys/jellyfin-box-password
+            - --person-user={{ required "login: jfa-go signs in as Jellyfin's first account, which the box names after its login (box writes it from the grant)" $root.Values.login }}
+            - --person-password-file=/etc/s5n/keys/jellyfin-user-password
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
         {{- end }}
         {{- end }}
         {{- if $cwInit }}
@@ -1108,6 +1143,13 @@ spec:
           args:
             - serve
             - --config=/config/config.toml
+          {{- end }}
+          {{- if eq $inst.app "jfa-go" }}
+          {{- /* The image's CMD is the binary with -data /data (Dockerfile:36 at v0.6.0)
+                 and it has no entrypoint, so both are here: the config claim is /config,
+                 and -data is the one directory the app writes. */}}
+          command: ["/opt/jfa-go/jfa-go"]
+          args: ["-data", "/config"]
           {{- end }}
           env:
             - name: TZ
@@ -1666,6 +1708,19 @@ spec:
             items:
               - key: {{ printf "%s-apikey" $inst.name }}
                 path: {{ printf "%s-apikey" $inst.name }}
+        {{- else if eq $inst.app "jfa-go" }}
+        {{- /* The automation account's password and the person's: the seeder makes the
+               first with the second on a box whose Jellyfin box installed first
+               (internal/jfaconf). */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: jellyfin-box-password
+                path: jellyfin-box-password
+              - key: jellyfin-user-password
+                path: jellyfin-user-password
         {{- end }}
 ---
 apiVersion: v1

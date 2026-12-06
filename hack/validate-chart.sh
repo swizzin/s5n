@@ -108,7 +108,9 @@ client_rule() { # client_rule <app> <path>: one route rule, up to its backend
     on { out = out $0 "\n"; if (/backendRefs:/) { print out; exit } }
   '
 }
-for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds; do
+for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
+            jfa-go:/jfa-go/invite jfa-go:/jfa-go/user/invite jfa-go:/jfa-go/lang/form \
+            jfa-go:/jfa-go/css jfa-go:/jfa-go/fonts; do
   app=${pair%%:*}
   rule=$(client_rule "$app" "${pair#*:}")
   case "$rule" in

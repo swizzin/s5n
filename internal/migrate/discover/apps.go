@@ -128,6 +128,9 @@ var catalogApps = map[string]appInfo{
 	// Calibre-Web keeps its settings and users in app.db at the config root; the
 	// library is the directory its settings name, which the rewriter maps.
 	"calibre-web": {config: []string{configPath}, port: calibreWebPort},
+	// jfa-go keeps config.ini and the badger store its invites, users and profiles
+	// live in at the root of its data directory, which the chart mounts at /config.
+	"jfa-go": {config: []string{configPath}, port: jfaGoPort},
 }
 
 // appAliases maps a renamed image repository onto the catalog's app. imageApp reads
@@ -880,6 +883,20 @@ func navidromePort(_ string, conf appConfig, env map[string]string) (int, bool, 
 	p, ok, err := tomlPort(data, "port")
 	if err != nil || !ok {
 		return 4533, true, nil
+	}
+	return p, true, nil
+}
+
+// jfaGoPort is ui.port in config.ini, then the app's own default 8056
+// (config/config-base.yaml:194-198 at v0.6.0).
+func jfaGoPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("config.ini")
+	if err != nil || !ok {
+		return 8056, true, nil
+	}
+	p, ok, err := iniPort(data, "port")
+	if err != nil || !ok {
+		return 8056, true, nil
 	}
 	return p, true, nil
 }

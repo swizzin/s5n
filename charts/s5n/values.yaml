@@ -596,6 +596,22 @@ apps:
     resources: {}
     env: {}
 
+  # jfa-go is opt-in: it hands out Jellyfin accounts, and a box whose media server is
+  # Plex has nothing for it to invite people onto. Its page is behind the box's login;
+  # the invite page an invited person opens is the one public page (catalog.yaml).
+  jfa-go:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    # The image's own listening port.
+    port: 8056
+    # Every URL comes from ui.url_base, which the init container writes, so the route
+    # keeps /jfa-go and nothing is stripped.
+    rewritePath: false
+    resources: {}
+    env: {}
+
   # Syncthing is opt-in: a box with no other machine to sync with has nothing for it to do.
   # Its GUI is served under /syncthing behind the box's login; its sync port is on the node.
   syncthing:

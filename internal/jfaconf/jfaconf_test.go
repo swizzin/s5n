@@ -45,8 +45,8 @@ func chartSettings() Settings {
 // The chart owns the prefix, the port, the two Jellyfin addresses and the account
 // it signs in with; everything else in the file is the person's and survives.
 func TestSealWritesOnlyTheKeysTheChartOwns(t *testing.T) {
-	out, changed := Seal([]byte(existing), chartSettings())
-	if !changed {
+	out, changes := Seal([]byte(existing), chartSettings())
+	if len(changes) == 0 {
 		t.Fatal("Seal reported no change over a source's config.ini")
 	}
 	doc := parse(out)
@@ -82,9 +82,9 @@ func TestSealWritesOnlyTheKeysTheChartOwns(t *testing.T) {
 		t.Error("Seal dropped a comment the file's writer made")
 	}
 
-	again, changed := Seal(out, chartSettings())
-	if changed {
-		t.Error("Seal reported a change over its own output")
+	again, changes := Seal(out, chartSettings())
+	if len(changes) != 0 {
+		t.Errorf("Seal reported a change over its own output: %v", changes)
 	}
 	if string(again) != string(out) {
 		t.Error("Seal rewrote a file it had already sealed")
@@ -94,8 +94,8 @@ func TestSealWritesOnlyTheKeysTheChartOwns(t *testing.T) {
 // A first start has no config.ini: jfa-go would put its setup wizard on the port
 // instead, so the seeder writes every section it needs.
 func TestSealWritesASectionThatIsNotThere(t *testing.T) {
-	out, changed := Seal(nil, chartSettings())
-	if !changed {
+	out, changes := Seal(nil, chartSettings())
+	if len(changes) == 0 {
 		t.Fatal("Seal reported no change over an empty file")
 	}
 	doc := parse(out)

@@ -262,6 +262,20 @@ netronome:
     tag: "v0.17.0"
     digest: sha256:6fca12258fd3290e532c49d6853f8078db4af8fd9602fe085168b812fffb14f5
 
+jfa-go:
+  default:
+    # The project publishes one container tag, `latest`, and no versioned one: its
+    # release pipeline pushes that alone (.woodpecker/stable-docker.yaml:14 at v0.6.0).
+    # The digest is the index `latest` pointed at when v0.6.0 was published (Docker
+    # Hub, 2025-11-27: amd64, arm64 and arm/v7), so the pull is v0.6.0's build.
+    #
+    # It declares no USER and is a static Go binary started as the image's CMD
+    # `jfa-go -data /data` (Dockerfile:36 at v0.6.0), with no entrypoint: the chart
+    # runs it as the seedbox uid and moves its one write path to /config.
+    repository: docker.io/hrfee/jfa-go
+    tag: "latest"
+    digest: sha256:701cfca823f9278b65f4cf7706b0c7f89b3be33e17ca077f11d89dc119e9f307
+
 pbh:
   default:
     # Upstream digest pin: ghcr.io/home-operations has no PeerBanHelper image. Its Dockerfile

@@ -550,6 +550,40 @@ apps:
     snapshot: [app.db, app.db-wal, app.db-shm, .key]
     questions: []
 
+  # Opt-in: a page that invites people onto the box's Jellyfin, for a box whose media
+  # server is Jellyfin. Its admin page is behind the box's login like every app; the
+  # invite page it hands out is public, because the person opening it has no box login.
+  jfa-go:
+    description: invites people onto the box's Jellyfin, with a link
+    instances: false
+    default: false
+    # Jellyfin's accounts are what it makes, so it signs in to Jellyfin as the
+    # administrator the release Secret holds (jellyfin-box-password), and its own admin
+    # page authenticates through Jellyfin too (ui.jellyfin_login, the app's default at
+    # v0.6.0): the box's person has one credential, not a second.
+    #
+    # The invite page is the one public path. An invite code is the only credential
+    # there: an unknown code answers 404 (views.go:719-731 at v0.6.0), an expired one is
+    # deleted by the app's own housekeeping every 60s (main.go:511, api-invites.go:63-72)
+    # and account creation re-checks it (api-users.go:119-124). What it loads besides the
+    # page is its own static bundle, which every page uses: /css, /fonts, and the
+    # page-relative js under /invite (html/header.html:1, html/form-base.html:43). The
+    # language list the form asks for is /lang/form (ts/modules/lang.ts:76); /lang/admin
+    # is not exempt. The login's headers are stripped on all of these
+    # (templates/workloads.yaml).
+    login: portal
+    clientPaths: [/invite, /user/invite, /lang/form, /css, /fonts]
+    # It creates accounts on one Jellyfin; a box without it has nothing to invite onto.
+    calls: [jellyfin]
+    requires:
+      - [jellyfin]
+    # config.ini (the chart's keys, the person's settings) and the one database the app
+    # keeps its invites, users and profiles in: <data>/db, a badger store
+    # (storage.go:108-113 and main.go:316 at v0.6.0). The older JSON files are read
+    # once and migrated into it.
+    snapshot: [config.ini, db/*, "*.json"]
+    questions: []
+
   # Opt-in: a box with no other machine to sync with has nothing for it to do.
   syncthing:
     description: keeps a folder the same on your other devices

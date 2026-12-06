@@ -3,7 +3,7 @@
 //
 // Two facts make this an init container rather than a settings page. jfa-go
 // authenticates its [jellyfin] account at startup and exits on a refusal
-// (main.go:452-459 at v0.6.0: MustAuthenticate, then Fatalf), so the account has to
+// (main.go:454-456 at v0.6.0: MustAuthenticate, then Fatalf), so the account has to
 // exist before the process does. And the account is the wiring Job's, while the Job
 // is a post-install hook Helm runs only after the release is ready
 // (charts/s5n/templates/wiring.yaml): an app that waited for the Job would keep the
@@ -73,17 +73,26 @@ func (s Settings) Validate() error {
 	return nil
 }
 
+// Change is one key Seal wrote, and where it is.
+type Change struct {
+	Section, Key string
+}
+
+// Get reads one key, the way jfa-go's own ini reader does: the first section of
+// that name, the first key in it.
+func Get(existing []byte, section, key string) string {
+	return parse(existing).get(section, key)
+}
+
 // Seal ensures config.ini names the chart's prefix, port, addresses and account,
-// and leaves every other key byte-identical. changed is false when the file
+// and leaves every other key byte-identical. The changes are empty when the file
 // already says all of it, so a second start writes nothing.
-func Seal(existing []byte, s Settings) (out []byte, changed bool) {
+func Seal(existing []byte, s Settings) (out []byte, changes []Change) {
 	doc := parse(existing)
 	want := []struct{ section, key, value string }{
 		{"ui", "url_base", s.URLBase},
 		{"ui", "port", fmt.Sprintf("%d", s.Port)},
 		{"jellyfin", "server", s.JellyfinServer},
-		{"jellyfin", "username", s.JellyfinUser},
-		{"jellyfin", "password", s.JellyfinPassword},
 		{"jellyfin", "type", "jellyfin"},
 	}
 	// A plain install may name no host (`gateway.host` empty matches any), and a
@@ -98,20 +107,25 @@ func Seal(existing []byte, s Settings) (out []byte, changed bool) {
 			struct{ section, key, value string }{"jellyfin", "public_server", s.JellyfinPublic},
 		)
 	}
-	differs := false
+	// A migration's rewriter holds no credential: the init container writes the
+	// release Secret's on the next start, and one left from the source is wrong.
+	if s.JellyfinUser != "" && s.JellyfinPassword != "" {
+		want = append(want,
+			struct{ section, key, value string }{"jellyfin", "username", s.JellyfinUser},
+			struct{ section, key, value string }{"jellyfin", "password", s.JellyfinPassword},
+		)
+	}
 	for _, w := range want {
-		if doc.get(w.section, w.key) != w.value {
-			differs = true
-			break
+		if doc.get(w.section, w.key) == w.value {
+			continue
 		}
-	}
-	if !differs {
-		return existing, false
-	}
-	for _, w := range want {
 		doc.set(w.section, w.key, w.value)
+		changes = append(changes, Change{Section: w.section, Key: w.key})
 	}
-	return doc.render(), true
+	if len(changes) == 0 {
+		return existing, nil
+	}
+	return doc.render(), changes
 }
 
 // Account is the Jellyfin administrator jfa-go creates users with.

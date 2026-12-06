@@ -375,6 +375,47 @@ func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
 	}
 }
 
+// jfa-go's invite page is the one public page on a box: the person it invites has no
+// box login. What is exempt is exactly the invite flow -- the page, the sign-up call,
+// the language list and the static bundle every page loads -- and its admin page and
+// API stay behind the portal. The rule the login derives from this list anchors each
+// path, so a shorter entry (or this app's `/invite` matching `/invites`) would be the
+// whole admin page exposed.
+func TestJfaGoExemptsOnlyTheInviteFlow(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	app, ok := cat.App("jfa-go")
+	if !ok {
+		t.Fatal("the chart's catalog has no jfa-go")
+	}
+	if app.Login != LoginPortal {
+		t.Errorf("apps.jfa-go login = %q, want the portal: its admin page is behind the box's login", app.Login)
+	}
+	if got, want := strings.Join(app.ClientPaths, ","), "/invite,/user/invite,/lang/form,/css,/fonts"; got != want {
+		t.Fatalf("apps.jfa-go clientPaths = [%s], want [%s]", got, want)
+	}
+	// Its admin page is served at the app's own root, so every route jfa-go registers
+	// outside the invite flow has to fall through to the portal (router.go at v0.6.0).
+	admin := []string{"", "/accounts", "/settings", "/activity", "/invites", "/invites/CODE", "/user", "/users", "/users/1", "/config", "/profiles", "/logs", "/backups", "/restart", "/token/login", "/lang/admin", "/my/account"}
+	for _, path := range admin {
+		for _, exempt := range app.ClientPaths {
+			// The login's rule: the prefix, then its children and query.
+			if path == exempt || strings.HasPrefix(path, exempt+"/") || strings.HasPrefix(path, exempt+"?") {
+				t.Errorf("apps.jfa-go clientPaths exempts %q, and its admin page or API answers on %q", exempt, path)
+			}
+		}
+	}
+	if got := strings.Join(app.Calls, ","); got != "jellyfin" {
+		t.Errorf("apps.jfa-go calls = [%s], want [jellyfin]: that is the NetworkPolicy edge it dials through", got)
+	}
+	if len(app.Requires) != 1 || strings.Join(app.Requires[0], ",") != "jellyfin" {
+		t.Errorf("apps.jfa-go requires = %v, want [jellyfin]: it creates accounts on a Jellyfin", app.Requires)
+	}
+}
+
 // The chart's client-path route must remove every header the login forwards. It is a
 // template, so this reads the two files and pins the shared list rather than rendering:
 // hack/validate-chart.sh proves the rendered rule carries it.
@@ -1219,6 +1260,9 @@ func TestRealChartSnapshots(t *testing.T) {
 		// app.db is the settings and the users, and .key decrypts what is stored encrypted;
 		// the library is on the data claim and the cache and the log are rebuilt.
 		"calibre-web": "app.db,app.db-wal,app.db-shm,.key",
+		// The settings file the chart owns keys in, and the badger store its invites,
+		// users and profiles live in, with the older JSON files those migrate from.
+		"jfa-go": "config.ini,db/*,*.json",
 	}
 	for name, globs := range want {
 		app, ok := cat.App(name)
@@ -1274,6 +1318,7 @@ func TestRealChartRequires(t *testing.T) {
 		"tautulli":    "plex",
 		"maintainerr": "plex,jellyfin",
 		"flood":       "qbittorrent",
+		"jfa-go":      "jellyfin",
 	}
 	for name, requires := range want {
 		app, ok := cat.App(name)

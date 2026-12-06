@@ -13,6 +13,7 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/flood"
 	_ "github.com/swizzin/s5n/internal/migrate/jackett"
 	_ "github.com/swizzin/s5n/internal/migrate/jellyfin"
+	_ "github.com/swizzin/s5n/internal/migrate/jfago"
 	_ "github.com/swizzin/s5n/internal/migrate/maintainerr"
 	_ "github.com/swizzin/s5n/internal/migrate/navidrome"
 	_ "github.com/swizzin/s5n/internal/migrate/netronome"

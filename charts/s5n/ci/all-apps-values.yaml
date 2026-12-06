@@ -94,6 +94,10 @@ apps:
     enabled: true
     trustedProxies:
       - 10.244.0.0/16
+  # The invite page for the second media server: its admin page behind the login, and the
+  # invite links it hands out public.
+  jfa-go:
+    enabled: true
 
   # The sync port is on the node like qBittorrent's peer port, and the chart ships no
   # default for it.
