@@ -1345,8 +1345,9 @@ print("  deluge web.connected=%r libtorrent=%r preset=%r"
       % (connected.get("result"), version.get("result"), preset.get("result")))
 if connected.get("result") is not True:
     problems.append("web.connected is %r: the web UI is not connected to its daemon" % (connected.get("result"),))
-if version.get("result") != "2.1.3":
-    problems.append("core.get_libtorrent_version = %r, want 2.1.3" % (version.get("result"),))
+# libtorrent spells its version with four parts, the image's tag with three.
+if not str(version.get("result") or "").startswith("2.1.3"):
+    problems.append("core.get_libtorrent_version = %r, want 2.1.3.x" % (version.get("result"),))
 applied = (preset.get("result") or {}).get("max_queued_disk_bytes")
 print("  deluge max_queued_disk_bytes=%r" % (applied,))
 if applied != 512 * 1024 * 1024:

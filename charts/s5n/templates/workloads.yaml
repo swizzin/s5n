@@ -2168,7 +2168,7 @@ spec:
       port: 5001
       targetPort: rpc-toolbox
     {{- end }}
-{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
 ---
 apiVersion: v1
 kind: Service

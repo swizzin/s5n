@@ -1149,6 +1149,10 @@ for want in 'name: deluge-daemon' 'type: NodePort' 'nodePort: 30084' '--thin-cli
             '/etc/s5n/keys/deluge-thin-client-password' 'deluge-thin-client-password'; do
   grep -qF -- "$want" <<<"$dl_on" || { echo "the deluge render with the thin client on has no ${want}"; exit 1; }
 done
+# The peer Service is the app's on either switch, on the granted port, both protocols.
+for want in 'name: deluge-peers' 'nodePort: 30083' 'protocol: UDP'; do
+  grep -qF -- "$want" <<<"$dl_off" || { echo "the deluge render has no ${want}"; exit 1; }
+done
 if grep -qF 'name: deluge-daemon' <<<"$dl_off"; then
   echo "the deluge render with the thin client off still exposes the daemon's port"
   exit 1
