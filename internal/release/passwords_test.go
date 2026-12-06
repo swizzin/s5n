@@ -131,3 +131,33 @@ func changePaths(changes []seedbox.Change) []string {
 	}
 	return out
 }
+
+// TestTheThinClientPasswordOnlyExistsWithTheSwitchOn: Deluge's desktop-client account is
+// generated with the switch, and a box that never opened the daemon's port is shown
+// nothing it has no account for.
+func TestTheThinClientPasswordOnlyExistsWithTheSwitchOn(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		f := newFakes(t)
+		add := "  deluge:\n    enabled: true\n    thinClient:\n      enabled: " + map[bool]string{true: "true", false: "false"}[on] + "\n"
+		rewrite(t, f.grantPath, map[string]string{
+			"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n" + add,
+		})
+		secret := &chartSecret{data: map[string]string{}, installed: f.rel,
+			generate: map[string]string{"deluge-thin-client-password": "generated-thin-password"}}
+		f.secret = secret
+		res, err := f.apply(t)
+		if err != nil {
+			t.Fatalf("apply with the thin client %v: %v", on, err)
+		}
+		if on {
+			want := []AppPassword{{App: "deluge", Name: "Deluge (desktop client)", Login: "alice", Password: "generated-thin-password"}}
+			if !reflect.DeepEqual(res.Passwords, want) {
+				t.Fatalf("Passwords = %+v, want %+v", res.Passwords, want)
+			}
+			continue
+		}
+		if len(res.Passwords) != 0 {
+			t.Fatalf("a box with the thin client off was shown %+v", res.Passwords)
+		}
+	}
+}
