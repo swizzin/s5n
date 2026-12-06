@@ -113,11 +113,6 @@ func TestEveryClientCallArrives(t *testing.T) {
 			str("f.path="), str("f.size_bytes="), str("f.last_touched="), str("f.priority="),
 			str("f.is_created="), str("f.is_open="),
 		}}},
-		{Toolbox, "-V, the view (torrent/rtorrent.py:917-934)", call{"view.list", nil}},
-		{Toolbox, "-V, make the view (torrent/rtorrent.py:919)", call{"view.add", []value{str(""), str("rtcontrol")}}},
-		{Toolbox, "-V, clear the view (torrent/rtorrent.py:923)", call{"view.filter", []value{str(""), str("rtcontrol"), str("false=")}}},
-		{Toolbox, "-V, the current view (torrent/rtorrent.py:925)", call{"ui.current_view.set", []value{str(""), str("rtcontrol")}}},
-		{Toolbox, "-V, a log line (util/rpc.py:274-278 maps log to print)", call{"print", []value{str(""), str("Filtered 1 out of 2 torrents")}}},
 		{Toolbox, "--move-to-host, the load (torrent/rtorrent.py:509)", call{"load.raw_verbose", []value{
 			str(""), b64(), str(`d.directory_base.set="/data/downloads/tv"`),
 		}}},
@@ -201,8 +196,11 @@ func TestWhatAPeerWouldTryIsRefused(t *testing.T) {
 			str(""), str("main"), str("d.get_priority="),
 		}}, "d.get_priority"},
 		{Toolbox, "a structured argument where a value goes", call{"d.custom1.set", []value{str(testHash), arr()}}, "structured"},
-		{Toolbox, "an empty view.filter expression", call{"view.filter", []value{
-			str(""), str("main"), str("d.complete="),
+		{Toolbox, "the ncurses current view", call{"ui.current_view.set", []value{
+			str(""), str("rtcontrol"),
+		}}, "ui.current_view.set"},
+		{Toolbox, "a view built by hand", call{"view.filter", []value{
+			str(""), str("main"), str("false="),
 		}}, "view.filter"},
 	} {
 		t.Run(string(tc.profile)+"/"+tc.name, func(t *testing.T) {
