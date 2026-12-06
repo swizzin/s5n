@@ -767,15 +767,16 @@ spec:
               mountPath: /etc/s5n/keys
               readOnly: true
         {{- else if eq $inst.app "pbh" }}
-        {{- /* PeerBanHelper's config file, prepared before the app reads it. The token comes from the
-               environment, so the one thing this file must say without a person is that this box
-               asked for no analytics. Step 2 runs on every start because PBH's own config migrations
-               rewrite blocks of the file as versions move. Step 3 is one of them: the script that
-               reaches config-version 41 sets privacy.analytics from the jar's template, which says
-               true (MainConfigUpdateScript.java at v9.5.4), so a v7 or v8 config would run one start
-               with analytics on -- and skipping past 41 would skip eleven real migrations. So a copy
-               of the image's own template, one value changed, goes on the boot class path, where
-               every migration reads this box's answer. */}}
+        {{- /* PeerBanHelper's config file, prepared before the app reads it. Two keys must be this
+               box's without a person: the blocklist prefix it hands a downloader (the release's own
+               Service, because 127.0.0.1 in another pod is that pod), and no analytics. Step 2 runs
+               on every start because PBH's own config migrations rewrite blocks of the file as
+               versions move. Step 3 is one of them: the script that reaches config-version 41 sets
+               privacy.analytics from the jar's template, which says true
+               (MainConfigUpdateScript.java at v9.5.4), so a v7 or v8 config would run one start with
+               analytics on -- and skipping past 41 would skip eleven real migrations. So a copy of
+               the image's own template, one value changed, goes on the boot class path, where every
+               migration reads this box's answer. */}}
         - name: config
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
@@ -806,12 +807,33 @@ spec:
                   printf '\nprivacy:\n  analytics: false\n' >> "$1"
                 fi
               }
+              # with_prefix <file> <url>: the address PBH gives a downloader as
+              # its blocklist URL (Transmission.java:56-62 at v9.5.4). It must be
+              # a Service in this release: another pod's 127.0.0.1 is itself.
+              with_prefix() {
+                if grep -q '^  prefix:' "$1"; then
+                  awk -v url="$2" '
+                    /^server:/ { block = 1; print; next }
+                    block && /^[^ #]/ { block = 0 }
+                    block && /^  prefix:/ { print "  prefix: \"" url "\""; next }
+                    { print }
+                  ' "$1" > "$1.new"
+                else
+                  awk -v url="$2" '
+                    /^server:/ { print; print "  prefix: \"" url "\""; next }
+                    { print }
+                  ' "$1" > "$1.new"
+                fi
+                mv "$1.new" "$1"
+              }
+              prefix="http://{{ $inst.name }}:{{ $cfg.port }}"
               mkdir -p "$dir" "$template"
               if [ ! -f "$file" ]; then
                 unzip -p /app/PeerBanHelper.jar config.yml > "$file"
               fi
               with_privacy "$file"
               off_analytics "$file"
+              with_prefix "$file" "$prefix"
               unzip -p /app/PeerBanHelper.jar config.yml > "$template/config.yml"
               with_privacy "$template/config.yml"
               off_analytics "$template/config.yml"
@@ -823,6 +845,10 @@ spec:
                   exit 1
                 fi
               done
+              if ! grep -qx "  prefix: \"$prefix\"" "$file"; then
+                echo "$file does not hand downloaders $prefix" >&2
+                exit 1
+              fi
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
           volumeMounts:

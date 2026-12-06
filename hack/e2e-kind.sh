@@ -1191,26 +1191,31 @@ printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelist=10.0.0.0/8, 172.16.0
 # Transmission's RPC answers only to a request carrying the session id it hands out with
 # its 409, so the first call is the shape a client uses. The settings it reports are the
 # chart's: its own login and whitelists off, the route's prefix, the granted peer port and
-# the data claim's download directory.
+# the data claim's download directory. Its blocklist is PeerBanHelper's, and the update
+# below is the daemon's own fetch of it.
 port_forward transmission-0 9091 || { echo "could not reach Transmission"; fail=1; }
 tr_headers="$WORK/transmission-rpc-headers.txt"
 tr_first=$(curl -s -D "$tr_headers" -o /dev/null -w '%{http_code}' \
   "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
 tr_sid=$(awk 'tolower($1) == "x-transmission-session-id:" {print $2}' "$tr_headers" 2>/dev/null | tr -d '\r' | tail -1)
 tr_body=$(curl -s -H "X-Transmission-Session-Id: ${tr_sid}" \
-  -d '{"method":"session-get"}' "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+  -d '{"method":"session-get","arguments":{"fields":["download-dir","peer-port","blocklist-url","blocklist-enabled","blocklist-size"]}}' \
+  "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+tr_update=$(curl -s -H "X-Transmission-Session-Id: ${tr_sid}" \
+  -d '{"method":"blocklist-update"}' "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
 port_forward_stop
 echo "  transmission RPC: first call ${tr_first}, session id ${tr_sid:+set}"
 [ "$tr_first" = 409 ] || { echo "Transmission's RPC answered ${tr_first} to a call with no session id, want 409"; fail=1; }
 [ -n "$tr_sid" ] || { echo "Transmission's 409 carried no session id"; fail=1; }
 printf '%s' "$tr_body" >"$WORK/transmission-session.json"
+printf '%s' "$tr_update" >"$WORK/transmission-blocklist-update.json"
 # The RPC reports the session's download directory and peer port; the RPC server's own
 # keys (its URL, login and whitelists) are not session arguments, so they are read from
 # settings.json, where the chart's init wrote them. The RPC answering at /transmission/rpc
 # above is rpc-url working.
 $K -n "$NS" exec transmission-0 -c transmission -- cat /config/settings.json \
   >"$WORK/transmission-settings.json" 2>/dev/null || true
-if python3 - "$WORK/transmission-session.json" "$WORK/transmission-settings.json" <<'PYTR'
+if python3 - "$WORK/transmission-session.json" "$WORK/transmission-settings.json" "$WORK/transmission-blocklist-update.json" <<'PYTR'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 args = doc.get("arguments") or {}
@@ -1219,6 +1224,11 @@ try:
 except (OSError, ValueError) as err:
     settings = {}
     print("  transmission settings.json unreadable: %s" % err)
+try:
+    update = json.load(open(sys.argv[3], encoding="utf-8"))
+except (OSError, ValueError) as err:
+    update = {}
+    print("  transmission blocklist-update unreadable: %s" % err)
 problems = []
 if doc.get("result") != "success":
     problems.append("result is %r" % (doc.get("result"),))
@@ -1235,6 +1245,20 @@ for source, got, want in (
     for key, value in want.items():
         if got.get(key) != value:
             problems.append("%s %s = %r, want %r" % (source, key, got.get(key), value))
+# PeerBanHelper writes both keys over the RPC, then tells the daemon to fetch; the URL
+# carries PBH's cache-busting timestamp, so only its prefix is fixed.
+blocklist_url = args.get("blocklist-url") or ""
+print("  transmission blocklist: enabled=%r url=%r" % (args.get("blocklist-enabled"), blocklist_url))
+if args.get("blocklist-enabled") is not True:
+    problems.append("blocklist-enabled = %r, want true: PeerBanHelper sets it" % (args.get("blocklist-enabled"),))
+if not blocklist_url.startswith("http://pbh:9898/blocklist/p2p-plain-format"):
+    problems.append("blocklist-url = %r, want PeerBanHelper's own /blocklist/p2p-plain-format" % (blocklist_url,))
+update_args = update.get("arguments") or {}
+print("  transmission blocklist-update: result=%r size=%r" % (update.get("result"), update_args.get("blocklist-size")))
+if update.get("result") != "success":
+    problems.append("blocklist-update = %r: the daemon could not fetch PeerBanHelper's blocklist" % (update.get("result"),))
+if not isinstance(update_args.get("blocklist-size"), int):
+    problems.append("blocklist-update answered no blocklist-size")
 if problems:
     sys.exit("\n  ".join(["transmission:"] + problems))
 PYTR
@@ -1596,7 +1620,7 @@ echo "POST /emby/Users/AuthenticateByName as ${APP_LOGIN} -> ${code}"
 grep -q '"AccessToken"' "$WORK/emby-token.json" ||
   { echo "Emby answered the sign-in without a token"; fail=1; }
 
-# ---- PeerBanHelper: one login, and a downloader PBH itself proved ------------
+# ---- PeerBanHelper: one login, and a downloader per client PBH itself proved --
 # The app is served from its own host, and its own WebUI login is switched off:
 # the page calls /api/... with a token it holds in the browser, which the edge
 # cannot supply, so the chart turns the app's login off and the edge's is the
@@ -1621,8 +1645,9 @@ code=$(host_get "$PBH_HOST" /api/downloaders /dev/null)
 echo "GET https://${PBH_HOST}/api/downloaders with no token -> ${code}"
 [ "$code" = 200 ] || { echo "PBH refused the request its own page makes: the app is asking for a second password"; fail=1; }
 
-# The Job's downloader, read back with the Secret's token: HEALTHY is PBH's own verdict
-# that it logged in with the password written, which nothing s5n does can fake.
+# The Job's downloaders, read back with the Secret's token: HEALTHY is PBH's own
+# verdict that each one logged in with what was written, which nothing s5n does can
+# fake. For Transmission it also covers its blocklist, proven where the daemon reads.
 code=$(curl -sS -o "$WORK/pbh-status.json" -w '%{http_code}' \
   -H "Authorization: Bearer ${pbh_token}" --resolve "${PBH_HOST}:443:${GW_ADDR}" \
   --cacert "$WORK/pebble-root.pem" "https://${PBH_HOST}/api/downloaders/qbittorrent/status" || true)
@@ -1652,6 +1677,53 @@ then
   sed 's/^/  /' "$WORK/pbh-status.txt"
 else
   sed 's/^/  /' "$WORK/pbh-status.txt"; fail=1
+fi
+
+# The second downloader, and both in PBH's own list: a second client's row is not
+# enough if the first one lost its own.
+code=$(curl -sS -o "$WORK/pbh-transmission-status.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${pbh_token}" --resolve "${PBH_HOST}:443:${GW_ADDR}" \
+  --cacert "$WORK/pebble-root.pem" "https://${PBH_HOST}/api/downloaders/transmission/status" || true)
+echo "GET https://${PBH_HOST}/api/downloaders/transmission/status -> ${code}"
+[ "$code" = 200 ] || fail=1
+code=$(curl -sS -o "$WORK/pbh-downloaders.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${pbh_token}" --resolve "${PBH_HOST}:443:${GW_ADDR}" \
+  --cacert "$WORK/pebble-root.pem" "https://${PBH_HOST}/api/downloaders" || true)
+echo "GET https://${PBH_HOST}/api/downloaders -> ${code}"
+[ "$code" = 200 ] || fail=1
+if python3 - "$WORK/pbh-transmission-status.json" "$WORK/pbh-downloaders.json" >"$WORK/pbh-transmission.txt" <<'PYTR'
+import json, sys
+status = json.load(open(sys.argv[1], encoding="utf-8"))["data"]
+cfg = status.get("config") or {}
+rows = json.load(open(sys.argv[2], encoding="utf-8")).get("data") or []
+ok = True
+print("  lastStatus %s, endpoint %s, rpcUrl %r, username %r, password %d characters"
+      % (status.get("lastStatus"), cfg.get("endpoint"), cfg.get("rpcUrl"),
+         cfg.get("username"), len(cfg.get("password") or "")))
+if status.get("lastStatus") != "HEALTHY":
+    print("  PBH is not healthy on its Transmission: %s" % status.get("lastStatusMessage"))
+    ok = False
+if cfg.get("endpoint") != "http://transmission:9091":
+    print("  PBH dials %r, want the release's own Transmission" % (cfg.get("endpoint"),))
+    ok = False
+# The full RPC path, not the prefix the daemon mounts it under: PBH concatenates the two.
+if cfg.get("rpcUrl") != "/transmission/rpc":
+    print("  PBH's rpcUrl is %r, want /transmission/rpc" % (cfg.get("rpcUrl"),))
+    ok = False
+if cfg.get("username") or cfg.get("password"):
+    print("  PBH holds a Transmission credential: the daemon has no login behind the edge")
+    ok = False
+got = sorted((row.get("id"), row.get("type")) for row in rows)
+print("  downloaders: %s" % (got,))
+if got != [("qbittorrent", "qbittorrent"), ("transmission", "transmission")]:
+    print("  PBH holds %r, want the release's qBittorrent and Transmission" % (got,))
+    ok = False
+sys.exit(0 if ok else 1)
+PYTR
+then
+  sed 's/^/  /' "$WORK/pbh-transmission.txt"
+else
+  sed 's/^/  /' "$WORK/pbh-transmission.txt"; fail=1
 fi
 
 # The token is a Secret key the app reads through its environment, never the pod spec.
@@ -2460,7 +2532,7 @@ for expected in \
   autobrr/downloader/transmission \
   autobrr/downloader/sonarr autobrr/downloader/radarr autobrr/downloader/radarr-4k \
   autobrr/downloader/lidarr \
-  pbh/ready pbh/downloader \
+  pbh/ready pbh/downloader/qbittorrent pbh/downloader/transmission \
   plex/ready tautulli/ready seerr/ready; do
   res=$(status_field "[s['result'] for s in d['steps'] if s['name']=='$expected'][0]" 2>/dev/null || echo missing)
   echo "  ${expected}: ${res}"; [ "$res" = ok ] || fail=1

@@ -2110,7 +2110,7 @@ fresh() {
   # password.
   for step in qui/ready qui/login qui/instance autobrr/ready autobrr/login \
               autobrr/downloader/qbittorrent autobrr/downloader/sonarr autobrr/downloader/radarr \
-              autobrr/downloader/lidarr pbh/ready pbh/downloader \
+              autobrr/downloader/lidarr pbh/ready pbh/downloader/qbittorrent \
               lidarr/downloadclient lidarr/rootfolder lidarr/hardlinks \
               prowlarr/application/lidarr qbittorrent/category/music \
               bazarr/ready bazarr/sonarr bazarr/radarr \
@@ -4399,7 +4399,7 @@ PY
   echo "  after the rotation: ${created} created, ${updated} updated"
   [ "$created" = 0 ] && [ "$updated" = 0 ] ||
     { echo "the rotation wrote ${created} created / ${updated} updated: something still holds the qBittorrent password"; fail=1; }
-  for step in qui/instance autobrr/downloader/qbittorrent pbh/downloader sonarr/downloadclient radarr/downloadclient lidarr/downloadclient; do
+  for step in qui/instance autobrr/downloader/qbittorrent pbh/downloader/qbittorrent sonarr/downloadclient radarr/downloadclient lidarr/downloadclient; do
     detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='$step'][0]" 2>/dev/null || echo missing)
     echo "  ${step}: ${detail}"
     [ "$detail" = unchanged ] || { echo "${step} changed after a qBittorrent password rotation: it holds a copy"; fail=1; }
@@ -10641,9 +10641,9 @@ PY
   # and record the id the app really has. A second downloader for one qBittorrent is
   # what PBH refuses at the create.
   log "PeerBanHelper's downloader: adopted by endpoint, not created again"
-  pbh_result=$(status_field "[s['result'] for s in d['steps'] if s['name']=='pbh/downloader'][0]" 2>/dev/null || true)
-  pbh_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='pbh/downloader'][0]" 2>/dev/null || true)
-  echo "  receipt: pbh/downloader ${pbh_result:-missing} (${pbh_detail:-no detail})"
+  pbh_result=$(status_field "[s['result'] for s in d['steps'] if s['name']=='pbh/downloader/qbittorrent'][0]" 2>/dev/null || true)
+  pbh_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='pbh/downloader/qbittorrent'][0]" 2>/dev/null || true)
+  echo "  receipt: pbh/downloader/qbittorrent ${pbh_result:-missing} (${pbh_detail:-no detail})"
   [ "$pbh_result" = ok ] ||
     { echo "the wiring Job did not take over the source's PeerBanHelper downloader: ${pbh_result:-missing} (${pbh_detail:-no detail})"; fail=1; }
   case "$pbh_detail" in
