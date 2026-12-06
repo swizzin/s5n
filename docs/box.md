@@ -60,8 +60,8 @@ What box acts on depends on who runs it.
 | a user | that user's seedbox only |
 
 One user gets one seedbox: their own apps, their own downloads and their own config,
-isolated from everyone else's. Multi-user stays barebones: no quotas, billing,
-panels or other enterprise features.
+isolated from everyone else's. Multi-user stays barebones: no quotas, billing or
+panels.
 
 **A seedbox's namespace is `s5n-<login>` (decided).** Root's own too: login `alice`
 lands in `s5n-alice`, beside box's own `s5n-system` and `s5n-gateway`, so a second
@@ -219,7 +219,7 @@ SSH is the host's business, the way mounts are: box never edits sshd's configura
   and their box acts through their namespace kubeconfig (mode 0600 in their home), not
   through a password.
 - **SFTP-only accounts are not part of v1.** They need sshd configuration, which box
-  doesn't own; they belong with the enterprise track's SSH routing.
+  doesn't own.
 
 ### How a user's box gets its power (proposed)
 
