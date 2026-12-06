@@ -147,6 +147,11 @@ requirement no allowed app can meet is refused at the allow.
 shared with every other box, and a port assigned at allow needs nothing of root's in the user's
 path. A port is held for an app never turned on; disallowing frees it. Reservations past the
 lower band take ports from the rest of the range ("Root assigns the node ports apps declare").
+The user opens and closes each granted port in values (decided); a closed port has no node
+Service. Peer and sync ports start open, the Deluge thin client's daemon port closed. The
+number and the Service's type stay the grant's: a user writes `apps.<app>.<block>.enabled`,
+a closed port keeps its number and the app its own listener, and a path the release dials
+inside the cluster — Deluge's daemon port — stays.
 
 **Instances: root allows, the user runs (decided).** The grant's instance
 list (suffix, host, category) stays whole: a suffix is a host name and a certificate, a category
