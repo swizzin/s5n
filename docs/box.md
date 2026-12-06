@@ -392,6 +392,12 @@ the Job carries on to every other app: nothing about a Jellyfin password is a re
 to leave a box's Arrs unwired. A server that is unreachable or answers 5xx is still a
 failed step.
 
+jfa-go keeps no accounts of its own -- its admin page signs in to Jellyfin's -- so while
+that login is `pending` after a migration, or the release has not run Jellyfin at all,
+box leaves jfa-go out of the release rather than starting it to fail: `box status` shows
+the wait with the receipt's own fix, and the first `apply` after that sign-in works
+switches it on.
+
 That same host has to be told whose forwarded address to trust (`KnownProxies`): with
 the list empty Jellyfin ignores `X-Forwarded-For` and every request through the
 Gateway counts as local, and a local caller reaches the endpoints Jellyfin answers
