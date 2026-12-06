@@ -66,6 +66,8 @@ func main() {
 		err = runTransmissionConfig(os.Args[2:])
 	case "rtorrent-config":
 		err = runRtorrentConfig(os.Args[2:])
+	case "deluge-config":
+		err = runDelugeConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
 	case "rpc-filter":
@@ -102,6 +104,7 @@ commands:
   transmission-config write the RPC prefix, peer port and download paths into settings.json
   rpc-filter       forward rTorrent's XML-RPC requests, allowing only the methods a profile's clients send
   rtorrent-config  seed the person's rc, the tuning preset and ruTorrent's config.local.php
+  deluge-config    write the web prefix and login, the daemon's account and the download paths into Deluge's config
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
