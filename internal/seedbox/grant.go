@@ -47,7 +47,9 @@ type Rule struct {
 //     a category a downloads directory, so the list is one decision, never merged
 //     entry by entry.
 //   - apps.<app>.<port block>.port and .service.type are grant: a NodePort is a
-//     port on the node, shared with every other box.
+//     port on the node, shared with every other box. The block's `enabled` is the
+//     user's: allowing an app reserves the port, and closing it renders no Service
+//     on the node.
 //   - apps.*.image is values only as a choice: the variant name and a pin inside
 //     its repository. The repository is the chart's, and the schema rejects one.
 var GrantKeys = []Rule{
@@ -129,10 +131,9 @@ var GrantKeys = []Rule{
 	{Path: "apps.deluge.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
 	{Path: "apps.deluge.torrent.service.type", Why: "whether the peer port is on the node at all"},
 	{Path: "apps.deluge.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
-	// The daemon's own admin RPC, opened to the node for a desktop client: the switch and
-	// its port are one decision, because the port is shared with every other box and the
-	// account behind it is admin.
-	{Path: "apps.deluge.thinClient.enabled", Why: "whether the daemon's own RPC port, with an admin account on it, is reachable from off this box"},
+	// The daemon's own admin RPC, opened to the node for a desktop client: the number and
+	// the Service's type are one decision, because the port is shared with every other box.
+	// Whether it is a Service on the node at all is the user's, like any granted port's.
 	{Path: "apps.deluge.thinClient.port", Why: "the daemon port exposed on the node, shared with every other box"},
 	{Path: "apps.deluge.thinClient.service.type", Why: "whether the daemon port is on the node at all"},
 	{Path: "apps.deluge.thinClient.service.annotations", Whole: true, Why: "the address and sharing of the daemon Service"},

@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -1035,7 +1036,8 @@ func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
 }
 
 // Every declared block needs the three grant rules that keep a user's values file
-// out of a port on the node: a new app cannot forget them.
+// out of a port on the node, and a values switch that is nobody else's: a new app
+// cannot forget either half.
 func TestEveryDeclaredPortHasItsGrantRules(t *testing.T) {
 	cat, err := Load("../../charts/s5n")
 	if err != nil {
@@ -1065,6 +1067,40 @@ func TestEveryDeclaredPortHasItsGrantRules(t *testing.T) {
 		}
 		if !rule.Whole || rule.Path != key {
 			t.Errorf("%s is owned by %s (whole %v), want the block as a unit", key, rule.Path, rule.Whole)
+		}
+		// The port and its Service are the grant's; whether it is on the node at all
+		// is the user's.
+		if rule, ok := seedbox.GrantRule(strings.Split(block+".enabled", ".")); ok {
+			t.Errorf("%s is a grant key (%s): allowing the app reserves the port, and the user opens or closes it", block+".enabled", rule.Path)
+		}
+	}
+}
+
+// A port block with no switch in the chart's schema is refused: it would be a port on
+// the node nobody but root could close.
+func TestAPortBlockNeedsItsValuesSwitch(t *testing.T) {
+	values, schema := mini(t)
+	var doc map[string]any
+	if err := json.Unmarshal(schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	apps, _ := doc["properties"].(map[string]any)["apps"].(map[string]any)["properties"].(map[string]any)
+	alpha, _ := apps["alpha"].(map[string]any)["properties"].(map[string]any)
+	torrent, _ := alpha["torrent"].(map[string]any)["properties"].(map[string]any)
+	delete(torrent, "enabled")
+	stripped, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := strings.Replace(miniManifest, "    description: the first app\n",
+		"    description: the first app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	_, err = Parse("catalog.yaml", []byte(manifest), values, stripped)
+	if err == nil {
+		t.Fatal("a port block with no values switch was accepted")
+	}
+	for _, want := range []string{"apps.alpha.ports[0].block", "apps.alpha.torrent.enabled", "not a key in values.schema.json"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
 		}
 	}
 }

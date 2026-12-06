@@ -669,15 +669,7 @@ func validatePorts(app *App, sch *schema, portRows map[string]string) []string {
 			} else {
 				blocks[p.Block] = i
 			}
-			key := "apps." + app.Name + "." + p.Block + ".port"
-			node, err := sch.at(strings.Split(key, "."))
-			if err != nil {
-				problems = append(problems, fmt.Sprintf("%s.block: %s: %v", where, key, err))
-			} else if node == nil {
-				problems = append(problems, fmt.Sprintf("%s.block: %s is not a key in values.schema.json", where, key))
-			} else if got, _ := node["type"].(string); got != "" && got != "integer" {
-				problems = append(problems, fmt.Sprintf("%s.block: %s is a %s in values.schema.json, so it holds no port", where, key, got))
-			}
+			problems = append(problems, validateBlockKeys(app, p, sch, where)...)
 		}
 		switch {
 		case p.Row == "":
@@ -693,6 +685,44 @@ func validatePorts(app *App, sch *schema, portRows map[string]string) []string {
 		}
 	}
 	return problems
+}
+
+// validateBlockKeys checks the two keys one port block needs in the chart's schema:
+// the integer `port` the grant writes, and the boolean `enabled` the user writes. The
+// switch is never a grant key, or the user could not close a port root allowed.
+func validateBlockKeys(app *App, p *Port, sch *schema, where string) []string {
+	var problems []string
+	portKey := "apps." + app.Name + "." + p.Block + ".port"
+	node, err := sch.at(strings.Split(portKey, "."))
+	switch {
+	case err != nil:
+		return append(problems, fmt.Sprintf("%s.block: %s: %v", where, portKey, err))
+	case node == nil:
+		return append(problems, fmt.Sprintf("%s.block: %s is not a key in values.schema.json", where, portKey))
+	case nodeType(node) != "" && nodeType(node) != "integer":
+		return append(problems, fmt.Sprintf("%s.block: %s is a %s in values.schema.json, so it holds no port", where, portKey, nodeType(node)))
+	}
+	switchKey := "apps." + app.Name + "." + p.Block + ".enabled"
+	if rule, ok := seedbox.GrantRule(strings.Split(switchKey, ".")); ok {
+		problems = append(problems, fmt.Sprintf("%s.block: %s is a grant key (%s); the grant owns the port and its Service, and the user opens or closes it",
+			where, switchKey, rule.Path))
+	}
+	node, err = sch.at(strings.Split(switchKey, "."))
+	switch {
+	case err != nil:
+		problems = append(problems, fmt.Sprintf("%s.block: %s: %v", where, switchKey, err))
+	case node == nil:
+		problems = append(problems, fmt.Sprintf("%s.block: %s is not a key in values.schema.json, so a helm install cannot close this port", where, switchKey))
+	case nodeType(node) != "" && nodeType(node) != "boolean":
+		problems = append(problems, fmt.Sprintf("%s.block: %s is a %s in values.schema.json, so it is no switch", where, switchKey, nodeType(node)))
+	}
+	return problems
+}
+
+// nodeType is a schema node's JSON type, "" when it names none.
+func nodeType(node map[string]any) string {
+	got, _ := node["type"].(string)
+	return got
 }
 
 // validateCalls checks an entry's `calls` list, which the chart inverts for the

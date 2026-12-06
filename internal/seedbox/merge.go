@@ -192,11 +192,18 @@ func (s *Seedbox) checkGrant() error {
 		if val.Kind == yaml.MappingNode {
 			return // a branch is not a decision; its leaves are
 		}
+		if app, block, on := appSwitch(keys); on {
+			if block == "" {
+				add("%s:%d: apps.%s.enabled is the user's now; the grant allows apps with allow:, and the values file turns them on",
+					g.Path, key.Line, app)
+			} else {
+				add("%s:%d: apps.%s.%s.enabled is the user's; allowing the app reserves the port and the values file opens or closes it",
+					g.Path, key.Line, app, block)
+			}
+			return
+		}
 		rule, ok := GrantRule(keys)
 		switch {
-		case len(keys) == 3 && keys[0] == "apps" && keys[2] == "enabled":
-			add("%s:%d: apps.%s.enabled is the user's now; the grant allows apps with allow:, and the values file turns them on",
-				g.Path, key.Line, keys[1])
 		case ok && rule.BoxOnly:
 			return
 		case ok && rule.BoxSets:
@@ -239,6 +246,19 @@ func (s *Seedbox) checkGrant() error {
 		return errors.New(strings.Join(problems, "\n"))
 	}
 	return nil
+}
+
+// appSwitch reports whether a grant's key path says something runs, which is the user's:
+// `apps.<app>.enabled`, or a granted port's `apps.<app>.<block>.enabled`. The block is ""
+// for the app itself.
+func appSwitch(keys []string) (app, block string, ok bool) {
+	if len(keys) < 3 || len(keys) > 4 || keys[0] != "apps" || keys[len(keys)-1] != "enabled" {
+		return "", "", false
+	}
+	if len(keys) == 3 {
+		return keys[1], "", true
+	}
+	return keys[1], keys[2], true
 }
 
 // checkValues refuses every grant key a user's file sets, all at once. A branch is

@@ -47,10 +47,12 @@ apps:
     torrent:
       # No port: box picks one and records it in the grant, and the chart ships
       # no default, so this fixture chart carries the same shape as the real one.
+      enabled: true
       service:
         type: NodePort
   transmission:
     enabled: false
     torrent:
+      enabled: true
       service:
         type: NodePort

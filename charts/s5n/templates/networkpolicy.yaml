@@ -257,11 +257,16 @@ spec:
       ports:
         - port: rpc-toolbox
           protocol: TCP
+    {{- if $inst.cfg.torrent.enabled }}
+    {{- /* The peer port is on the node only while its switch is on, and a packet from a
+           peer matches no podSelector: with the Service gone nothing off this box dials
+           the port, so no rule admits every source. */}}
     - ports:
         - port: bt-tcp
           protocol: TCP
         - port: bt-udp
           protocol: UDP
+    {{- end }}
     {{- else }}
     {{- if or $published $callers $root.Values.wiring.enabled }}
     - from:
@@ -300,16 +305,18 @@ spec:
     []
     {{- end }}
     {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "deluge") }}
+    {{- if $inst.cfg.torrent.enabled }}
     - ports:
         - port: bt-tcp
           protocol: TCP
         - port: bt-udp
           protocol: UDP
+    {{- end }}
     {{- if and (eq $inst.app "deluge") (or (and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP")) (index $enabledApps "autobrr")) }}
     {{- if and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP") }}
     {{- /* A desktop's packet reaches the pod from an address no podSelector matches, so
            the port the grant opened is admitted from anywhere and the account is the
-           control. The switch is grant-owned; with it off the rule below is autobrr's. */}}
+           control. With the switch off the rule below is autobrr's. */}}
     - ports:
         - port: daemon
           protocol: TCP
@@ -328,13 +335,16 @@ spec:
     {{- end }}
     {{- end }}
     {{- else if eq $inst.app "syncthing" }}
-    {{- /* Every peer on the internet dials the sync port, on either protocol. The GUI has no
-           rule of its own: the http port above admits only the Gateway. */}}
+    {{- /* Every peer on the internet dials the sync port, on either protocol, while its
+           switch is on. The GUI has no rule of its own: the http port above admits only
+           the Gateway. */}}
+    {{- if $inst.cfg.sync.enabled }}
     - ports:
         - port: sync-tcp
           protocol: TCP
         - port: sync-udp
           protocol: UDP
+    {{- end }}
     {{- end }}
     {{- end }}
 {{- end }}

@@ -161,9 +161,13 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,
@@ -203,9 +207,13 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,

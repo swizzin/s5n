@@ -309,9 +309,14 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,
@@ -382,9 +387,14 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,
@@ -471,7 +481,8 @@
               ],
               "properties": {
                 "enabled": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Whether the daemon's own RPC port is a Service on the node, with the desktop client's account behind it. Off renders neither; the daemon's port stays on the pod network for autobrr, and the port on the node stays the grant's."
                 },
                 "port": {
                   "type": "integer",
@@ -514,9 +525,14 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,
@@ -627,9 +643,14 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,
@@ -1062,9 +1083,14 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the sync port is a Service on the node. Off renders no sync Service, so no peer off this box can dial it; the number, its Service type and the port the app listens on stay as they are."
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,

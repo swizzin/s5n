@@ -46,9 +46,11 @@
 # bypassed path the login adds none, so removing them removes only what a client sent.
 #
 # `ports` is the node ports an app exposes: `block` is the values key under the app
-# holding `port`, `service.type` and `service.annotations`, and `row` is the label
-# `box configure` prints for the port it decides. A node port is shared with every
-# other box, so the grant owns those three values.
+# holding `port`, `service.type`, `service.annotations` and the user's `enabled`
+# switch, and `row` is the label `box configure` prints for the port it decides. A node
+# port is shared with every other box, so the grant owns the number and the Service's
+# type; `enabled` is the values', never a grant key, because the user is the one who
+# opens or closes it.
 #
 # A new *kind* of question is the only catalog change that needs a box release
 # (docs/box.md, "The catalog and box").

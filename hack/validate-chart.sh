@@ -1245,3 +1245,94 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | 
   exit 1
 fi
 echo "== deluge render: the daemon's RPC port is the Service's, autobrr alone dials it until the desktop switch opens it; the web UI serves the route, and the switch's node port and account render only with it"
+# A granted port is the grant's; whether it is a Service on the node is the user's
+# (apps.<app>.<block>.enabled, open for every peer and sync port and closed for Deluge's
+# daemon). Closed renders no Service for that block at all, so a box that never needed the
+# port answers nothing there; the port stays the app's own, and the release's own ClusterIP
+# path -- autobrr's daemon port on Deluge's Service -- is untouched.
+port_defaults=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set login=example --set apps.deluge.enabled=true --set apps.deluge.torrent.port=30079)
+grep -qF 'name: deluge-peers' <<<"$port_defaults" ||
+  { echo "a granted peer port renders no Service without a switch: the default must be open"; exit 1; }
+if grep -qF 'name: deluge-daemon' <<<"$port_defaults"; then
+  echo "Deluge's daemon Service renders without its switch: the desktop client's port starts closed"
+  exit 1
+fi
+for app in qbittorrent transmission rtorrent deluge; do
+  closed=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+    --set apps."$app".torrent.enabled=false)
+  if grep -qF "name: ${app}-peers" <<<"$closed"; then
+    echo "apps.${app}.torrent.enabled=false still renders ${app}-peers"
+    exit 1
+  fi
+  for other in qbittorrent transmission rtorrent deluge; do
+    [ "$other" = "$app" ] && continue
+    grep -qF "name: ${other}-peers" <<<"$closed" ||
+      { echo "closing ${app}'s port took ${other}'s Service with it"; exit 1; }
+  done
+done
+# The number is the app's own on either switch: peers learn it from the tracker, so closing
+# the Service must not move the port the client listens on.
+closed_qbt=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.qbittorrent.torrent.enabled=false)
+grep -qF 'name: QBT_TORRENTING_PORT' <<<"$closed_qbt" && grep -qF 'value: "30080"' <<<"$closed_qbt" ||
+  { echo "apps.qbittorrent.torrent.enabled=false moved the peer port the app listens on"; exit 1; }
+# A closed port is closed to the cluster too: the rule that admits every source on the
+# granted port exists while its node Service does, and a pod on another box is no less a
+# stranger. Each template branch that writes such a rule is checked.
+peer_rule_problem() { # peer_rule_problem <render> <policy> <port> <open|closed>
+  printf '%s' "$1" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == sys.argv[1]), None)
+if policy is None:
+    sys.exit("no " + sys.argv[1])
+rules = [rule for rule in policy["spec"].get("ingress") or []
+         if any(p.get("port") == sys.argv[2] for p in rule.get("ports") or [])]
+if sys.argv[3] == "open":
+    if len(rules) != 1:
+        sys.exit("%s has %d rules on %s, want the one that admits a peer from outside" % (sys.argv[1], len(rules), sys.argv[2]))
+    if rules[0].get("from"):
+        sys.exit("%s names sources on %s: a peer off this box matches none of them" % (sys.argv[1], sys.argv[2]))
+elif rules:
+    sys.exit("%s admits every source on %s while the port is closed" % (sys.argv[1], sys.argv[2]))
+' "$2" "$3" "$4"
+}
+qbt_open=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml)
+problem=$(peer_rule_problem "$qbt_open" qbittorrent-ingress bt-tcp open)
+[ -z "$problem" ] || { echo "$problem"; exit 1; }
+problem=$(peer_rule_problem "$closed_qbt" qbittorrent-ingress bt-tcp closed)
+[ -z "$problem" ] || { echo "$problem: apps.qbittorrent.torrent.enabled=false"; exit 1; }
+closed_rt=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.rtorrent.torrent.enabled=false)
+problem=$(peer_rule_problem "$closed_rt" rtorrent-ingress bt-tcp closed)
+[ -z "$problem" ] || { echo "$problem: apps.rtorrent.torrent.enabled=false"; exit 1; }
+closed_sync=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.syncthing.sync.enabled=false)
+problem=$(peer_rule_problem "$closed_sync" syncthing-ingress sync-tcp closed)
+[ -z "$problem" ] || { echo "$problem: apps.syncthing.sync.enabled=false"; exit 1; }
+closed_dl=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.deluge.thinClient.enabled=false)
+if grep -qF 'name: deluge-daemon' <<<"$closed_dl"; then
+  echo "apps.deluge.thinClient.enabled=false still renders the daemon's node Service"
+  exit 1
+fi
+grep -qF 'name: deluge-peers' <<<"$closed_dl" ||
+  { echo "the thin client's switch took Deluge's peer Service with it"; exit 1; }
+dl_cluster=$(printf '%s' "$closed_dl" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+svc = [d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "deluge"]
+if len(svc) != 1:
+    sys.exit("the deluge render with the thin client off carries %d deluge Services, want the ClusterIP one" % len(svc))
+if svc[0]["spec"]["type"] != "ClusterIP":
+    sys.exit("the deluge Service is a %s with the thin client off: only the node Service comes off" % svc[0]["spec"]["type"])
+if not any(p.get("name") == "daemon" and p.get("port") == 58846 for p in svc[0]["spec"]["ports"]):
+    sys.exit("the thin client off took the daemon port autobrr dials from the ClusterIP Service")
+')
+[ -z "$dl_cluster" ] || { echo "$dl_cluster"; exit 1; }
+if grep -qF 'name: syncthing-sync' <<<"$closed_sync"; then
+  echo "apps.syncthing.sync.enabled=false still renders syncthing-sync"
+  exit 1
+fi
+grep -qF -- '--sync-port=30081' <<<"$closed_sync" ||
+  { echo "apps.syncthing.sync.enabled=false took the sync port the app listens on"; exit 1; }
+echo "== apps.<app>.<block>.enabled: a closed granted port renders no node Service, keeps the app's own port and the release's ClusterIP path; peer and sync ports start open, Deluge's daemon port closed"

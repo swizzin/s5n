@@ -2191,7 +2191,10 @@ spec:
       port: {{ include "s5n.delugeDaemonPort" $root | int }}
       targetPort: daemon
     {{- end }}
-{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
+{{- /* A torrent client's peer port is a Service of its own on the node; a closed port
+       (apps.<app>.torrent.enabled false) renders none, which is the only caller it has:
+       peers are outside the release, and nothing in it dials this Service. */}}
+{{- if and (or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge")) $cfg.torrent.enabled }}
 ---
 apiVersion: v1
 kind: Service
@@ -2257,7 +2260,9 @@ spec:
       nodePort: {{ $daemonPort }}
       {{- end }}
 {{- end }}
-{{- if eq $inst.app "syncthing" }}
+{{- /* A closed sync port (apps.syncthing.sync.enabled false) renders no Service: the peers
+       that dial it are outside the release, and the app listens on the number either way. */}}
+{{- if and (eq $inst.app "syncthing") $cfg.sync.enabled }}
 ---
 apiVersion: v1
 kind: Service

@@ -88,6 +88,45 @@ func TestMergeRefusesGrantKeysInValues(t *testing.T) {
 	}
 }
 
+// A granted port's switch is the user's: apps.<app>.<block>.enabled is a values key, and
+// the grant owns only the number on the node and the Service's type. The two merge, so the
+// port the grant records and the switch the user set both reach the chart.
+func TestAPortsSwitchIsAValuesKey(t *testing.T) {
+	grant := writeTemp(t, "grant.yaml", `namespace: alice
+allow: [all]
+gateway:
+  host: alice.example.com
+apps:
+  qbittorrent:
+    torrent:
+      port: 30080
+      service:
+        type: NodePort
+`)
+	values := writeTemp(t, "values.yaml", `apps:
+  qbittorrent:
+    enabled: true
+    torrent:
+      enabled: false
+`)
+	s, err := loadForTest(t, grant, values)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got, err := s.Merge()
+	if err != nil {
+		t.Fatalf("Merge refused a values file that closes a granted port: %v", err)
+	}
+	qbt, _ := got["apps"].(map[string]any)["qbittorrent"].(map[string]any)
+	torrent, _ := qbt["torrent"].(map[string]any)
+	if open, ok := torrent["enabled"].(bool); !ok || open {
+		t.Errorf("apps.qbittorrent.torrent.enabled = %#v, want the values' false", torrent["enabled"])
+	}
+	if torrent["port"] != 30080 {
+		t.Errorf("apps.qbittorrent.torrent.port = %#v, want the grant's 30080", torrent["port"])
+	}
+}
+
 func TestMergeMissingValuesFile(t *testing.T) {
 	s, err := loadForTest(t, fixture(t, "grant.yaml"), filepath.Join(t.TempDir(), "values.yaml"))
 	if err != nil {
@@ -120,6 +159,19 @@ apps:
       - {suffix: "", category: tv, enabled: true}
 `,
 			want: "apps.sonarr.instances[0].enabled is not the grant's",
+		},
+		{
+			name: "a port switch in the grant",
+			grant: `namespace: alice
+allow: [all]
+gateway:
+  host: alice.example.com
+apps:
+  qbittorrent:
+    torrent:
+      enabled: true
+`,
+			want: "apps.qbittorrent.torrent.enabled is the user's",
 		},
 		{
 			name: "an app the grant switches on",

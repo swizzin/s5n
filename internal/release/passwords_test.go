@@ -134,17 +134,14 @@ func changePaths(changes []seedbox.Change) []string {
 
 // TestTheThinClientPasswordOnlyExistsWithTheSwitchOn: Deluge's desktop-client account is
 // generated with the switch, and a box that never opened the daemon's port is shown
-// nothing it has no account for.
+// nothing it has no account for. The port is the grant's and the switch is the user's.
 func TestTheThinClientPasswordOnlyExistsWithTheSwitchOn(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		f := newFakes(t)
-		// The app switch is the values'; whether the daemon's port is open is still
-		// the grant's.
+		// The app switch and the desktop client's are both the values': the grant
+		// reserves the daemon's port whether the switch is on or off.
 		rewrite(t, f.values, map[string]string{
-			"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n  deluge:\n    enabled: true",
-		})
-		rewrite(t, f.grantPath, map[string]string{
-			"allow:\n  - all\n": "allow:\n  - all\napps:\n  deluge:\n    thinClient:\n      enabled: " + map[bool]string{true: "true", false: "false"}[on] + "\n",
+			"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n  deluge:\n    enabled: true\n    thinClient:\n      enabled: " + map[bool]string{true: "true", false: "false"}[on],
 		})
 		secret := &chartSecret{data: map[string]string{}, installed: f.rel,
 			generate: map[string]string{"deluge-thin-client-password": "generated-thin-password"}}

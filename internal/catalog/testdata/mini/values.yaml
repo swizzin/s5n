@@ -10,6 +10,7 @@ apps:
     greeting: hello
     verbose: false
     torrent:
+      enabled: true
       service:
         type: NodePort
   beta:

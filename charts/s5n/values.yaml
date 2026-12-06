@@ -146,6 +146,9 @@ apps:
     # qBittorrent has no URL base setting; the route strips the prefix.
     rewritePath: true
     torrent:
+      # The port's switch is the user's: off renders no peers Service, so nothing off this
+      # box answers on the port. The number and the Service's type stay the grant's.
+      enabled: true
       # The peer port: peers must be told the one they can reach, and with a NodePort Service it
       # must sit in the cluster's NodePort range.
       #
@@ -176,6 +179,8 @@ apps:
     # Its RPC URL is the route's prefix (rpc-url, set by the init container), so the
     # route keeps the path rather than stripping it.
     torrent:
+      # The port's switch is the user's: off renders no peers Service on the node.
+      enabled: true
       # The peer port, as qBittorrent's: peers must reach the one number the grant holds.
       service:
         type: NodePort
@@ -208,6 +213,8 @@ apps:
     # or 10g+. Empty seeds nothing.
     preset: ""
     torrent:
+      # The port's switch is the user's: off renders no peers Service on the node.
+      enabled: true
       # The peer port, as qBittorrent's and Transmission's: the grant owns it.
       service:
         type: NodePort
@@ -230,7 +237,7 @@ apps:
     preset: ""
     # Deluge's desktop client talks to the daemon's own RPC port, 58846, which is on the
     # pod network on either switch (autobrr's downloader dials it). This switch is the
-    # outside: the port on the node, and the person's own account on the daemon.
+    # outside and starts closed; the port on the node is the grant's either way.
     thinClient:
       enabled: false
       # The daemon port on the node, as the peer port is: a NodePort is a port on the node,
@@ -240,6 +247,8 @@ apps:
         externalTrafficPolicy: Local
         annotations: {}
     torrent:
+      # The port's switch is the user's: off renders no peers Service on the node.
+      enabled: true
       # The peer port, as qBittorrent's: peers must reach the one number the grant holds.
       service:
         type: NodePort
@@ -689,6 +698,9 @@ apps:
     # app.js sets `urlbase = 'rest'`), so the route strips the prefix.
     rewritePath: true
     sync:
+      # The port's switch is the user's: off renders no sync Service, so no peer off this
+      # box can dial it. The number and the Service's type stay the grant's.
+      enabled: true
       # The sync port: a peer is told the one it can reach, so with a NodePort Service it must
       # sit in the cluster's NodePort range. No chart default, as qBittorrent's peer port: a
       # fixed number is what collides, and `box configure` picks one in the lower band and
