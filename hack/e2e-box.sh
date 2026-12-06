@@ -4171,15 +4171,16 @@ EOF
   # A resources limit, not a claim size: kind's local-path class cannot resize a PVC, so
   # a size edit would fail inside the release. A limit is mutable and lands in the
   # workload spec, so this proves a real rollout too.
-  # configure wrote qBittorrent's preset, so the file has an apps section already.
+  # configure wrote every app's switch, so the file has sonarr's block already: the
+  # limit goes under that key, never a second apps: section.
   python3 - "$WORK/values.yaml" <<'PY' || { echo "could not edit the values file"; fail=1; }
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
-block = "apps:\n  sonarr:\n    resources:\n      limits:\n        memory: 1Gi\n"
-updated, count = re.subn(r"(?m)^apps:\n", lambda m: block, text)
+block = "    resources:\n      limits:\n        memory: 1Gi\n"
+updated, count = re.subn(r"(?m)^  sonarr:\n", lambda m: m.group(0) + block, text)
 if count != 1:
-    sys.exit("the values file has %d apps sections, want the one configure wrote" % count)
+    sys.exit("the values file has %d sonarr blocks, want the one configure wrote" % count)
 open(path, "w").write(updated)
 PY
   if apply "$WORK/apply3.txt"; then
@@ -4216,16 +4217,10 @@ PY
   # apply must write the rule too: a host with a listener and a Certificate but no rule
   # answers the login's default deny, a 403 nobody gets past.
   log "turning Seerr off, then removing everything root had written for its host"
-  python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Seerr off in the grant"; fail=1; }
-import re, sys
-path = sys.argv[1]
-text = open(path).read()
-updated, count = re.subn(r"(?m)^(  seerr:\n    enabled: )true$", r"\1false", text)
-if count != 1:
-    sys.exit("the grant does not say apps.seerr.enabled: true (%d matches)" % count)
-open(path, "w").write(updated)
-PY
-  if apply "$WORK/apply-off.txt"; then
+  if "$WORK/box" remove seerr --yes --paths-in-node \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-off.txt" 2>&1; then
     cat "$WORK/apply-off.txt"
   else
     cat "$WORK/apply-off.txt"; fail=1
@@ -4267,18 +4262,12 @@ PY
   echo "  rules for ${SEERR_HOST} in the login's configuration: ${still_ruled}"
   [ "$still_ruled" = 0 ] || { echo "the login still has a rule for ${SEERR_HOST}"; fail=1; }
 
-  # Root turns the app back on in the grant: there is no `box install` yet.
-  log "box apply: an app host with none of its objects gets all three before the release moves"
-  python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Seerr on in the grant"; fail=1; }
-import re, sys
-path = sys.argv[1]
-text = open(path).read()
-updated, count = re.subn(r"(?m)^(  seerr:\n    enabled: )false$", r"\1true", text)
-if count != 1:
-    sys.exit("the grant does not say apps.seerr.enabled: false (%d matches)" % count)
-open(path, "w").write(updated)
-PY
-  if apply "$WORK/apply-seerr.txt"; then
+  # Turning the app back on is the user's, in their values.
+  log "box install: an app host with none of its objects gets all three before the release moves"
+  if "$WORK/box" install seerr --yes --paths-in-node \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-seerr.txt" 2>&1; then
     cat "$WORK/apply-seerr.txt"
   else
     cat "$WORK/apply-seerr.txt"; fail=1
@@ -4838,14 +4827,14 @@ PYSONARR
   else
     cat "$WORK/configure-none.txt"; fail=1
   fi
-  apps_on=$(python3 - "$WORK/grant.yaml" <<'PY' || true
+  apps_on=$(python3 - "$WORK/values.yaml" <<'PY' || true
 import sys, yaml
-grant = yaml.safe_load(open(sys.argv[1])) or {}
-print(",".join(n for n, a in (grant.get("apps") or {}).items() if (a or {}).get("enabled")))
+values = yaml.safe_load(open(sys.argv[1])) or {}
+print(",".join(n for n, a in (values.get("apps") or {}).items() if (a or {}).get("enabled")))
 PY
   )
   echo "  apps on after --apps none: ${apps_on:-none}"
-  [ -z "$apps_on" ] || { echo "the grant still has ${apps_on} on after --apps none"; fail=1; }
+  [ -z "$apps_on" ] || { echo "the values still have ${apps_on} on after --apps none"; fail=1; }
   grep -qF "nothing runs yet" "$WORK/configure-none.txt" ||
     { echo "configure did not say what an empty box is"; fail=1; }
   # The wiring Job ran inside that apply: its receipt is the one `box apply` waits for.
@@ -5193,8 +5182,9 @@ import sys, yaml
 path = sys.argv[1]
 grant = yaml.safe_load(open(path, encoding="utf-8"))
 # The instance list is the grant's to write as a whole: configure leaves the chart's default in
-# place, so the rename states the list it wants.
-grant["apps"]["seerr"]["instances"] = [{"suffix": "", "enabled": True, "host": "requests"}]
+# place, so the rename states the list it wants. Whether the instance runs is the values' key.
+seerr = grant.setdefault("apps", {}).setdefault("seerr", {})
+seerr["instances"] = [{"suffix": "", "host": "requests"}]
 open(path, "w", encoding="utf-8").write(yaml.safe_dump(grant, sort_keys=False))
 PY
   [ "$fail" = 0 ] || return 0
@@ -6285,28 +6275,45 @@ PY
     ''|*[!0-9]*) echo "the grant records no torrent port before the removal, so there is nothing to keep"; fail=1; return 0 ;;
   esac
   python3 - "$WORK/grant.yaml" <<'PY' || { fail=1; return 0; }
-import sys
+import sys, yaml
 path = sys.argv[1]
-out, torrent, ports = [], None, 0
-for line in open(path):
+text = open(path).read()
+# Root assigns a port at allow, so every allowed app with a torrent block has one:
+# distinct numbers, each from the range Kubernetes gives node ports.
+ports = {}
+for name, entry in ((yaml.safe_load(text) or {}).get("apps") or {}).items():
+    torrent = (entry or {}).get("torrent") or {}
+    if "port" not in torrent:
+        continue
+    port = torrent["port"]
+    if not isinstance(port, int) or not 30000 <= port <= 32767:
+        sys.exit(f"{path}: apps.{name}.torrent.port is {port!r}, not a NodePort")
+    ports[name] = port
+if "qbittorrent" not in ports:
+    sys.exit(f"{path}: qbittorrent's torrent block records no port to keep")
+if len(set(ports.values())) != len(ports):
+    sys.exit(f"{path}: two apps share a torrent port: {ports}")
+# Drop only qbittorrent's block; the other allowed apps keep the ports root allowed.
+out, apps, app, torrent = [], False, None, None
+for line in text.splitlines(keepends=True):
     bare = line.strip()
     indent = len(line) - len(line.lstrip())
-    if torrent is not None and bare and indent <= torrent:
-        torrent = None
-    if torrent is not None:
-        if bare.startswith("port:"):
-            ports += 1
-        continue
-    if bare == "torrent:":
-        torrent = indent
-        continue
+    if indent == 0 and bare and not bare.startswith("#"):
+        apps, app, torrent = bare == "apps:", None, None
+    elif apps and indent == 2 and bare.endswith(":") and not bare.startswith("#"):
+        app, torrent = bare[:-1], None
+    elif app == "qbittorrent":
+        if torrent is None and bare == "torrent:":
+            torrent = indent
+            continue
+        if torrent is not None:
+            if bare and indent <= torrent:
+                torrent = None
+            else:
+                continue
     out.append(line)
-if torrent is not None:
-    sys.exit(f"{path}: the torrent block never ended")
-if ports != 1:
-    sys.exit(f"{path}: the torrent block held {ports} ports, want one")
 open(path, "w").write("".join(out))
-print("  grant: apps.qbittorrent.torrent dropped, as a box installed before box recorded one")
+print(f"  grant: apps.qbittorrent.torrent dropped, as a box installed before box recorded one ({len(ports)} allowed apps held distinct torrent ports)")
 PY
   svc_port=$($K -n "$NS" get service qbittorrent-peers -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)
   [ "$svc_port" = "$old_port" ] ||
@@ -11130,9 +11137,9 @@ PY
 
   # ---- an app the plan did not bring: Maintainerr, and the token it cannot use
   # Maintainerr is opt-in and was not in this source, so it is switched on here by
-  # hand -- a one-key edit to the grant and an apply, the only way an app is added.
-  # This fixture's Plex is unclaimed and refuses every server token, so the receipt
-  # must say that rather than ask for a token the migration already seeded.
+  # hand -- a one-key edit to the user's values and an apply, the way a person adds
+  # an app. This fixture's Plex is unclaimed and refuses every server token, so the
+  # receipt must say that rather than ask for a token the migration already seeded.
   log "Maintainerr: switched on by hand, waiting for the Plex token this fixture cannot use"
   # `box configure` creates <config>/<instance> for an app it switches on, because a
   # kubelet making a missing subPath makes it root-owned; adding one by hand is
@@ -11141,13 +11148,13 @@ PY
     mkdir -p '$CONFIG_PATH/maintainerr'
     chown '${puid}:${pgid}' '$CONFIG_PATH/maintainerr'" ||
     { echo "could not make the config directory box configure makes for a new app"; fail=1; }
-  python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Maintainerr on in the grant"; fail=1; }
+  python3 - "$WORK/values.yaml" <<'PY' || { echo "could not turn Maintainerr on in the values"; fail=1; }
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
 updated, count = re.subn(r"(?m)^(  maintainerr:\n    enabled: )false$", r"\1true", text)
 if count != 1:
-    sys.exit("the grant does not say apps.maintainerr.enabled: false (%d matches)" % count)
+    sys.exit("the values do not say apps.maintainerr.enabled: false (%d matches)" % count)
 open(path, "w").write(updated)
 PY
   if apply "$WORK/apply-maintainerr.txt"; then
@@ -14982,15 +14989,15 @@ EOF
   # Giving the account those steps name the Secret's password is what the run after it
   # proves; the apply after that switches the app on.
   log "jfa-go: held off while Jellyfin's login is pending, then switched on once one works"
-  python3 - "$WORK/grant.yaml" <<'PYGRANT' || { echo "could not turn jfa-go on in the grant"; fail=1; return 0; }
+  python3 - "$WORK/values.yaml" <<'PYVALUES' || { echo "could not turn jfa-go on in the values"; fail=1; return 0; }
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
 updated, count = re.subn(r"(?m)^(  jfa-go:\n    enabled: )false$", r"\1true", text)
 if count != 1:
-    sys.exit("the grant does not say apps.jfa-go.enabled: false (%d matches)" % count)
+    sys.exit("the values do not say apps.jfa-go.enabled: false (%d matches)" % count)
 open(path, "w").write(updated)
-PYGRANT
+PYVALUES
   apply_jfa() { # apply_jfa <transcript>
     box_root "$CLUSTER" apply --yes --paths-in-node \
       --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
