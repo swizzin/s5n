@@ -1,3 +1,4 @@
+# Generated from internal/admission/testdata/charts/dedupe/variants.yaml; edit the chart, not this.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,13 +8,11 @@ metadata:
     app.kubernetes.io/part-of: s5n
     s5n.io/grant: example-user
 data:
-  # Generated from internal/admission/testdata/charts/dedupe/variants.yaml; edit the chart, not this.
-  blessedRepositories: "registry.example.com/seedbox/arr,registry.example.com/seedbox/arr-alt,registry.example.com/seedbox/qbittorrent"
+  blessedRepositories: registry.example.com/seedbox/arr,registry.example.com/seedbox/arr-alt,registry.example.com/seedbox/qbittorrent
   serviceType: LoadBalancer
   nodePorts: "30500"
   puid: "1000"
   pgid: "1000"
-
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -23,19 +22,19 @@ metadata:
     app.kubernetes.io/part-of: s5n
 spec:
   policyName: s5n-blessed-images
-  validationActions: ["Deny"]
+  validationActions:
+    - Deny
   paramRef:
     name: s5n-grant-example-user
     namespace: s5n-system
     parameterNotFoundAction: Deny
   matchResources:
-    # The binding is cluster-scoped, so the user cannot edit it; it selects
-    # their namespace by the name label the API server puts on every namespace.
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: In
-          values: ["example-user"]
+          values:
+            - example-user
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -45,19 +44,19 @@ metadata:
     app.kubernetes.io/part-of: s5n
 spec:
   policyName: s5n-granted-service
-  validationActions: ["Deny"]
+  validationActions:
+    - Deny
   paramRef:
     name: s5n-grant-example-user
     namespace: s5n-system
     parameterNotFoundAction: Deny
   matchResources:
-    # The binding is cluster-scoped, so the user cannot edit it; it selects
-    # their namespace by the name label the API server puts on every namespace.
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: In
-          values: ["example-user"]
+          values:
+            - example-user
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -67,7 +66,8 @@ metadata:
     app.kubernetes.io/part-of: s5n
 spec:
   policyName: s5n-granted-ids
-  validationActions: ["Deny"]
+  validationActions:
+    - Deny
   paramRef:
     name: s5n-grant-example-user
     namespace: s5n-system
@@ -77,7 +77,8 @@ spec:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: In
-          values: ["example-user"]
+          values:
+            - example-user
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -87,15 +88,15 @@ metadata:
     app.kubernetes.io/part-of: s5n
 spec:
   policyName: s5n-no-login-changes
-  validationActions: ["Deny"]
-  # No paramRef: the login policy is a constant rule, and a binding that
-  # pointed at the grant's ConfigMap would make it depend on one it never reads.
+  validationActions:
+    - Deny
   matchResources:
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: In
-          values: ["example-user"]
+          values:
+            - example-user
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -105,11 +106,12 @@ metadata:
     app.kubernetes.io/part-of: s5n
 spec:
   policyName: s5n-no-auth-routes
-  validationActions: ["Deny"]
-  # No paramRef: the /auth rule is a constant rule too.
+  validationActions:
+    - Deny
   matchResources:
     namespaceSelector:
       matchExpressions:
         - key: kubernetes.io/metadata.name
           operator: In
-          values: ["example-user"]
+          values:
+            - example-user

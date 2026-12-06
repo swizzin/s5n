@@ -59,19 +59,19 @@ func TestRenderMatchesThePreviousRenderer(t *testing.T) {
 		{
 			name:   "the e2e's own input, on the real chart",
 			chart:  "../../charts/s5n",
-			grant:  Grant{Namespace: "seedbox", NodePorts: []int{31111}, ServiceType: "NodePort", PUID: 1000, PGID: 1000},
+			grant:  Grant{Namespace: "seedbox", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 31111}}, ServiceType: "NodePort", PUID: 1000, PGID: 1000},
 			golden: "testdata/golden/seedbox-nodeport.yaml",
 		},
 		{
 			name:   "two apps on one repository, LoadBalancer",
 			chart:  "testdata/charts/dedupe",
-			grant:  Grant{Namespace: "example-user", NodePorts: []int{30500}, ServiceType: "LoadBalancer", PUID: 1000, PGID: 1000},
+			grant:  Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 30500}}, ServiceType: "LoadBalancer", PUID: 1000, PGID: 1000},
 			golden: "testdata/golden/example-user-loadbalancer.yaml",
 		},
 		{
 			name:   "one repository, ClusterIP",
 			chart:  "testdata/charts/clusterip",
-			grant:  Grant{Namespace: "example-media", NodePorts: []int{31999}, ServiceType: "ClusterIP", PUID: 1000, PGID: 1000},
+			grant:  Grant{Namespace: "example-media", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 31999}}, ServiceType: "ClusterIP", PUID: 1000, PGID: 1000},
 			golden: "testdata/golden/example-media-clusterip.yaml",
 		},
 	}
@@ -140,7 +140,7 @@ func TestImagesReadsEveryVariant(t *testing.T) {
 
 func TestRenderRejectsBadInput(t *testing.T) {
 	variants := readFixture(t, "testdata/charts/clusterip/variants.yaml")
-	good := Grant{Namespace: "example-user", NodePorts: []int{30000}, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
+	good := Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 30000}}, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
 	cases := []struct {
 		name   string
 		mutate func(*Grant)
@@ -152,10 +152,10 @@ func TestRenderRejectsBadInput(t *testing.T) {
 		{"leading dash", func(g *Grant) { g.Namespace = "-example" }, `"-example"`},
 		{"trailing dash", func(g *Grant) { g.Namespace = "example-" }, `"example-"`},
 		{"64-character namespace", func(g *Grant) { g.Namespace = strings.Repeat("a", 64) }, strings.Repeat("a", 64)},
-		{"port below the range", func(g *Grant) { g.NodePorts = []int{29999} }, "29999"},
-		{"port above the range", func(g *Grant) { g.NodePorts = []int{32768} }, "32768"},
-		{"port zero", func(g *Grant) { g.NodePorts = []int{0} }, "nodePort 0 "},
-		{"one good port and one bad", func(g *Grant) { g.NodePorts = []int{30000, 1} }, "nodePort 1 "},
+		{"port below the range", func(g *Grant) { g.NodePorts = []NodePort{{Port: 29999}} }, "29999"},
+		{"port above the range", func(g *Grant) { g.NodePorts = []NodePort{{Port: 32768}} }, "32768"},
+		{"port zero", func(g *Grant) { g.NodePorts = []NodePort{{Port: 0}} }, "nodePort 0 "},
+		{"one good port and one bad", func(g *Grant) { g.NodePorts = []NodePort{{Port: 30000}, {Port: 1}} }, "nodePort 1 "},
 		{"ExternalName", func(g *Grant) { g.ServiceType = "ExternalName" }, `"ExternalName"`},
 		{"lowercase type", func(g *Grant) { g.ServiceType = "nodeport" }, `"nodeport"`},
 		{"empty type", func(g *Grant) { g.ServiceType = "" }, `""`},
@@ -182,13 +182,37 @@ func TestRenderRejectsBadInput(t *testing.T) {
 	}
 }
 
+// A grant narrowed to one app blesses its repository alone, plus box's own image,
+// and carries only its node ports: a namespace's kubeconfig cannot start an app
+// the grant does not allow.
+func TestANarrowedGrantBlessesOnlyItsApps(t *testing.T) {
+	docs, err := Render(readFixture(t, "testdata/charts/dedupe/variants.yaml"), Grant{
+		Namespace:   "example-user",
+		Allowed:     []string{"sonarr"},
+		NodePorts:   []NodePort{{App: "qbittorrent", Port: 30000}, {App: "sonarr", Port: 30001}},
+		ServiceType: "NodePort",
+		PUID:        1000,
+		PGID:        1000,
+	})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got, want := docs.Params.Data.BlessedRepositories, "registry.example.com/seedbox/arr"; got != want {
+		t.Fatalf("blessedRepositories = %q, want %q", got, want)
+	}
+	if got, want := docs.Params.Data.NodePorts, "30001"; got != want {
+		t.Fatalf("nodePorts = %q, want only the allowed app's %q", got, want)
+	}
+}
+
 // Every node port the grant assigns is in the params, and one a box does not
 // assign is not: a namespace can publish exactly what it was given.
 func TestEachGrantedNodePortIsInTheParams(t *testing.T) {
 	variants := readFixture(t, "testdata/charts/clusterip/variants.yaml")
 	docs, err := Render(variants, Grant{
 		Namespace:   "example-user",
-		NodePorts:   []int{30000, 30081},
+		Allowed:     []string{AllAllowed},
+		NodePorts:   []NodePort{{Port: 30000}, {Port: 30081}},
 		ServiceType: "NodePort",
 		PUID:        1000,
 		PGID:        1000,
@@ -202,7 +226,7 @@ func TestEachGrantedNodePortIsInTheParams(t *testing.T) {
 
 	// A box that enables no app exposing a port assigns none, and the params say so
 	// rather than carrying a number the CEL would admit.
-	none, err := Render(variants, Grant{Namespace: "example-user", ServiceType: "NodePort", PUID: 1000, PGID: 1000})
+	none, err := Render(variants, Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
 	if err != nil {
 		t.Fatalf("render with no node ports: %v", err)
 	}
@@ -214,7 +238,7 @@ func TestEachGrantedNodePortIsInTheParams(t *testing.T) {
 // The chart owns variants.yaml, so a file this cannot read is a chart bug: the
 // render refuses rather than writing params with a partial blessed list.
 func TestRenderRejectsBadVariants(t *testing.T) {
-	grant := Grant{Namespace: "example-user", NodePorts: []int{30000}, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
+	grant := Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 30000}}, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
 	cases := []struct {
 		name     string
 		variants string
@@ -248,7 +272,7 @@ func TestRenderRejectsBadVariants(t *testing.T) {
 // own name label, reading params from root's namespace, denying when they are
 // gone.
 func TestBindingsSelectExactlyTheNamespace(t *testing.T) {
-	g := Grant{Namespace: "example-user", NodePorts: []int{31111}, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
+	g := Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 31111}}, ServiceType: "NodePort", PUID: 1000, PGID: 1000}
 	docs, err := Render(readFixture(t, "testdata/charts/clusterip/variants.yaml"), g)
 	if err != nil {
 		t.Fatalf("render: %v", err)
@@ -326,7 +350,7 @@ func TestRenderChartKeepsTheBadInputAndTheBadChartApart(t *testing.T) {
 		}
 	}
 	write("plex:\n  default:\n    repository: registry.example.com/plex\n")
-	_, err := RenderChart(chart, Grant{Namespace: "NotALabel", NodePorts: []int{30001}, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
+	_, err := RenderChart(chart, Grant{Namespace: "NotALabel", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 30001}}, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
 	if err == nil {
 		t.Fatal("rendered a namespace that is not a DNS label")
 	}
@@ -334,7 +358,7 @@ func TestRenderChartKeepsTheBadInputAndTheBadChartApart(t *testing.T) {
 		t.Fatalf("bad namespace reported as a chart problem: %v", err)
 	}
 	write("apps: [\n")
-	_, err = RenderChart(chart, Grant{Namespace: "example-user", NodePorts: []int{30001}, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
+	_, err = RenderChart(chart, Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 30001}}, ServiceType: "NodePort", PUID: 1000, PGID: 1000})
 	if err == nil {
 		t.Fatal("rendered a variants.yaml that does not parse")
 	}
@@ -580,7 +604,7 @@ func TestTheIDPolicyChecksTheEffectiveIDs(t *testing.T) {
 // A grant's params are what the ids policy reads, so the render must carry them:
 // an unset pair would render as 0, which the policy refuses for every pod.
 func TestParamsCarryTheIDs(t *testing.T) {
-	g := Grant{Namespace: "example-user", NodePorts: []int{30000}, ServiceType: "NodePort", PUID: 4321, PGID: 8765}
+	g := Grant{Namespace: "example-user", Allowed: []string{AllAllowed}, NodePorts: []NodePort{{Port: 30000}}, ServiceType: "NodePort", PUID: 4321, PGID: 8765}
 	docs, err := Render(readFixture(t, "testdata/charts/clusterip/variants.yaml"), g)
 	if err != nil {
 		t.Fatalf("render: %v", err)

@@ -107,9 +107,10 @@ type ObjectMeta struct {
 // by that label selects that namespace and nothing else.
 const labelSelectorKey = "kubernetes.io/metadata.name"
 
-// grantDocs builds the objects for a validated grant and a repository list.
-// Split from Render so the shape is testable without re-deriving the list.
-func grantDocs(repos []string, g Grant) Docs {
+// grantDocs builds the objects for a validated grant, the repositories its apps
+// bless and the node ports it may set. Split from Render so the shape is testable
+// without re-deriving either list.
+func grantDocs(repos []string, ports []int, g Grant) Docs {
 	name := "s5n-grant-" + g.Namespace
 	binding := func(bindingName, policy string, withParams bool) Binding {
 		var params *ParamRef
@@ -159,7 +160,7 @@ func grantDocs(repos []string, g Grant) Docs {
 			Data: ParamsData{
 				BlessedRepositories: strings.Join(repos, ","),
 				ServiceType:         g.ServiceType,
-				NodePorts:           joinPorts(g.NodePorts),
+				NodePorts:           joinPorts(ports),
 				PUID:                fmt.Sprintf("%d", g.PUID),
 				PGID:                fmt.Sprintf("%d", g.PGID),
 			},
