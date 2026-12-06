@@ -51,10 +51,12 @@ type NodePort struct {
 	Port int
 }
 
-// boxApp is variants.yaml's entry for box's own image, which the wiring Job runs:
-// every grant blesses it, whatever apps it allows. toolbox is box's too, but it
-// runs only inside a shell, which `adduser` will have to decide about.
-const boxApp = "s5n"
+// boxImages are variants.yaml's entries for box's own images, which every grant
+// blesses whatever apps it allows: s5n runs the wiring Job, toolbox runs `box shell`.
+var boxImages = map[string]bool{boxImage: true, "toolbox": true}
+
+// boxImage is box's own image's variants.yaml entry, the one the wiring Job runs.
+const boxImage = "s5n"
 
 // Grant is the part of one user's grant the cluster enforces.
 type Grant struct {
@@ -237,10 +239,7 @@ func blessedRepositories(variants []byte, allowed []string) ([]string, error) {
 	seen := make(map[string]bool, len(apps))
 	var names []string
 	for app, variants := range apps {
-		if app == "toolbox" {
-			continue // box's shell image runs only inside `box shell`
-		}
-		if app != boxApp && !allowAll && !named[app] {
+		if !boxImages[app] && !allowAll && !named[app] {
 			continue
 		}
 		for _, image := range variants {
