@@ -1025,3 +1025,57 @@ lonely=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.y
 grep -qE '^  ingress:$' <<<"$lonely" && grep -qxE '^    \[\]$' <<<"$lonely" ||
   { echo "an unpublished app with no caller renders no empty ingress list: its policy would admit everyone"; exit 1; }
 echo "== apps.<app>.route: absent and true publish, false takes the route, the host and the Gateway's admission; workloads stay"
+# Deluge is two processes from one image: the daemon holds the peer port and the web UI is
+# the one that serves the Service, so the probes and the http port are on the web container.
+# The desktop client's port and its admin account exist only with the switch, and turning it
+# off must leave no Service and no Secret key behind.
+dl_on=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+dl_off=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set apps.deluge.thinClient.enabled=false)
+for want in 'name: deluge-daemon' 'type: NodePort' 'nodePort: 30084' '--thin-client' \
+            '/etc/s5n/keys/deluge-thin-client-password' 'deluge-thin-client-password'; do
+  grep -qF -- "$want" <<<"$dl_on" || { echo "the deluge render with the thin client on has no ${want}"; exit 1; }
+done
+if grep -qF 'name: deluge-daemon' <<<"$dl_off"; then
+  echo "the deluge render with the thin client off still exposes the daemon's port"
+  exit 1
+fi
+for want in 'deluge-thin-client-password' '--thin-client' '--thin-user='; do
+  if grep -qF -- "$want" <<<"$dl_off"; then
+    echo "the deluge render with the thin client off still names ${want}"
+    exit 1
+  fi
+done
+dl_python=$(printf '%s' "$dl_on" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+set_ = [d for d in docs if d.get("kind") == "StatefulSet" and d["metadata"]["name"] == "deluge"]
+problems = []
+if len(set_) != 1:
+    problems.append("no deluge StatefulSet")
+else:
+    pod = set_[0]["spec"]["template"]["spec"]
+    containers = {c["name"]: c for c in pod["containers"]}
+    if set(containers) != {"deluge", "web"}:
+        problems.append("containers are %s, want the daemon and the web UI" % sorted(containers))
+    daemon = containers.get("deluge", {})
+    web = containers.get("web", {})
+    for probe in ("readinessProbe", "startupProbe", "livenessProbe"):
+        if probe in daemon:
+            problems.append("the daemon carries %s: it serves no HTTP" % probe)
+        if probe not in web:
+            problems.append("the web UI carries no %s" % probe)
+    if any(p.get("name") == "http" for p in daemon.get("ports", [])):
+        problems.append("the daemon declares the http port the web UI serves")
+    if not any(p.get("name") == "http" and p.get("containerPort") == 8112 for p in web.get("ports", [])):
+        problems.append("the web UI does not declare port 8112 as http")
+    if web.get("command") != ["/usr/local/bin/deluge-web"]:
+        problems.append("the web container command is %r" % (web.get("command"),))
+if problems:
+    sys.exit("; ".join(["deluge:"] + problems))
+')
+[ -z "$dl_python" ] || { echo "$dl_python"; exit 1; }
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'deluge'; then
+  echo "the default render mentions deluge: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== deluge render: the daemon keeps the peer port and the web UI serves the Service with its probes; the thin client's port and account render only with the switch"
