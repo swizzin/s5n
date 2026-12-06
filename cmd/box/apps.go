@@ -347,21 +347,15 @@ func purgeConfig(_ context.Context, out say.Reporter, files appFiles, t appTarge
 	defer at.Close()
 	names := []string{t.Name()}
 	if t.Suffix == "" {
-		// Every directory the workload could have: an app's own and each of its
-		// instances, matched by name in the root box owns.
-		entries, err := readDir(at, ".")
-		if err != nil {
-			return err
-		}
-		names = names[:0]
-		for _, name := range entries {
-			if name == t.App || strings.HasPrefix(name, t.App+"-") {
-				names = append(names, name)
+		// The app's own directory and one per instance the grant lists, by exact
+		// name: a prefix would also take another app's (calibre and calibre-web)
+		// or anything else in the root that starts with the app's name.
+		for suffix := range files.grantedInstances(t.App) {
+			if suffix != "" {
+				names = append(names, t.App+"-"+suffix)
 			}
 		}
-		if len(names) == 0 {
-			names = []string{t.App}
-		}
+		sort.Strings(names)
 	}
 	for _, name := range names {
 		tree, err := safefs.Open(at, name)
@@ -380,24 +374,6 @@ func purgeConfig(_ context.Context, out say.Reporter, files appFiles, t appTarge
 		out.Rows([]say.Row{{Mark: say.MarkDone, Name: name, Facts: []string{"deleted " + path}}})
 	}
 	return nil
-}
-
-// readDir lists one directory inside an anchor, nothing outside it.
-func readDir(a *safefs.Anchor, name string) ([]string, error) {
-	dir, err := a.Root().Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	entries, err := dir.ReadDir(-1)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		out = append(out, entry.Name())
-	}
-	return out, nil
 }
 
 // runAllowCommand is allow and disallow: the grant's allow list, its ports and,
