@@ -221,8 +221,8 @@ func (f *Filter) rpc2(w http.ResponseWriter, r *http.Request, p *profile) {
 
 func (f *Filter) refuseBody(w http.ResponseWriter, r *http.Request, p *profile) {
 	f.logf("%s %s denied: a body over %s", p.name, r.RemoteAddr, sizeString(f.opts.MaxBody))
-	// Nothing is read and nothing is forwarded: the caller keeps the connection
-	// open by default, and this body is never going to be read.
+	// Nothing is read and nothing is forwarded; closing the connection is what
+	// keeps the rest of the body from being sent.
 	w.Header().Set("Connection", "close")
 	http.Error(w, "the request body is larger than this listener forwards", http.StatusRequestEntityTooLarge)
 }
@@ -249,9 +249,9 @@ func faultName(err error) string {
 }
 
 // writeFault answers a refused call the way rTorrent answers a command that
-// refuses: HTTP 200 and an XML-RPC fault (src/rpc/xmlrpc_tinyxml2.cc:1-360 at
-// v0.16.29). A client that only understands a fault sees the same shape it sees
-// from the daemon, and the filter never has to pretend to be HTTP's error codes.
+// refuses: HTTP 200 and an XML-RPC fault (src/rpc/xmlrpc_tinyxml2.cc:282-300 at
+// v0.16.29), so a client parses one shape whether the daemon or the filter
+// refused it.
 func writeFault(w http.ResponseWriter, code int, message string) {
 	var b bytes.Buffer
 	b.WriteString(`<?xml version="1.0"?>` + "\n<methodResponse><fault><value><struct>")

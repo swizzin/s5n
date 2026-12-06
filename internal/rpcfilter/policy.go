@@ -114,20 +114,20 @@ func (p *profile) permitAt(c *call, depth int) error {
 	if !ok {
 		return newRefused(c.method)
 	}
-	// A multicall inside a multicall is refused: rTorrent answers one level, and
-	// nothing a client sends nests them, so the shape only ever saves a caller
-	// the trouble of writing the calls out.
+	// A multicall inside a multicall is refused: nothing a client sends nests
+	// them, and the shape only saves a caller writing the calls out.
 	if depth > 0 && c.method == methodMulticall {
 		return newRefused(c.method)
+	}
+	// system.multicall is one of the few methods that takes no target
+	// (rpc/xmlrpc_tinyxml2.cc:330-334 at v0.16.29).
+	if c.method == methodMulticall {
+		return p.permitMulticall(c.params, depth)
 	}
 
 	// rTorrent takes the first parameter as the RPC target: an empty string is
 	// no target, a 40-byte hash names one, and it is not the method's own
-	// argument (rpc/rpc_manager.cc:31-64 at v0.16.29). system.multicall is one of
-	// the few methods that takes none (rpc/xmlrpc_tinyxml2.cc:330-334).
-	if c.method == methodMulticall {
-		return p.permitMulticall(c.params, depth)
-	}
+	// argument (rpc/rpc_manager.cc:31-64).
 	params := c.params
 	if len(params) > 0 {
 		if params[0].kind != kindString {
