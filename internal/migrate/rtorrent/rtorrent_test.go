@@ -64,6 +64,7 @@ execute.nothrow = chmod,777,/var/run/u/.rtorrent.sock
 execute2 = chmod,"g+w,o=",/var/run/u/.rtorrent.sock
 schedule2 = chmod_scgi_socket, 0, 0, "execute2=chmod,\"g+w,o=\",/var/run/u/.rtorrent.sock"
 schedule2 = watch_directory,5,5,load.start=/home/u/rwatch/*.torrent
+execute = {sh,-c,/usr/bin/php /srv/rutorrent/php/initplugins.php u &}
 max_peers = 100
 dht = auto
 encryption = allow_incoming,try_outgoing,enable_retry
@@ -95,6 +96,7 @@ func TestRCTranslation(t *testing.T) {
 	for _, gone := range []string{
 		"directory.default.set =", "session.path.set =", "network.scgi.open_local =",
 		"execute.nothrow =", "execute2", "schedule2", "network.port_range", "network.port_random",
+		"initplugins.php",
 		"network.listen.port.range.set", "network.listen.port.random.set",
 	} {
 		if strings.Contains(out, gone) {
