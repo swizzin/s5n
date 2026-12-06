@@ -1978,13 +1978,15 @@ grep -qi '<!doctype html' "$WORK/nzbhydra2.html" ||
   { echo "the page answered ${code} without an HTML document"; fail=1; }
 # Its assets are built from the app's own URL base, so a prefix that never reached
 # the bundle is a page whose script 404s in a browser while the HTML looked fine.
+# The template writes them relative to <base href>, which is the page's own URL
+# base, so a relative path is under /nzbhydra2/ by the final URL above.
 asset=$(grep -oE '(src|href)="[^"]+\.(js|css)"' "$WORK/nzbhydra2.html" | head -1 |
   sed 's/^[a-z]*="//; s/"$//' || true)
 echo "  asset the page references: ${asset}"
 case "$asset" in
   "/nzbhydra2/"*) ;;
   "") echo "/nzbhydra2/ referenced no script or stylesheet"; fail=1 ;;
-  *) echo "the asset ${asset} is outside /nzbhydra2/: the base path did not reach the bundle"; fail=1 ;;
+  /* | *://*) echo "the asset ${asset} is outside /nzbhydra2/: the base path did not reach the bundle"; fail=1 ;;
 esac
 
 # Its settings file is the config claim's, and the app rewrote it at start: the four
@@ -2023,15 +2025,15 @@ newznab="http://nzbhydra2:5076/nzbhydra2/api"
 # Newznab answers a refusal as HTTP 200 with <error code="100" .../> in the body, so
 # the body decides, not the status.
 body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${newznab}?apikey=${nzb_key}&t=caps" || true)
-echo "prowlarr -> ${newznab}?t=caps -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+echo "prowlarr -> ${newznab}?t=caps -> $(printf '%s' "$body" | grep -o '<caps[^>]*>\|<error[^>]*>' | head -1)"
 case "$body" in
-  *'<caps>'*) ;;
+  *'<caps'*) ;;
   *) echo "the Newznab caps endpoint refused an Arr with NZBHydra2's own key: ${body:0:200}"; fail=1 ;;
 esac
 body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${newznab}?t=caps" || true)
-echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '<caps[^>]*>\|<error[^>]*>' | head -1)"
 case "$body" in
-  *'<error code="100"'*) ;;
+  *'<error'*'code="100"'*) ;;
   *) echo "the Newznab feed served a caller with no key: the key is not the credential: ${body:0:200}"; fail=1 ;;
 esac
 
