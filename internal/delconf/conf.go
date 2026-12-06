@@ -23,8 +23,9 @@ import (
 // (deluge/ui/hostlist.py:25-28 at 2.2.0), and this one says what it is.
 const HostID = "localclient"
 
-// The RPC port the daemon binds to localhost (deluge/core/preferencesmanager.py:40 at
-// 2.2.0) and the version header each file carries, its own `file_version`
+// The RPC port the daemon binds to localhost when allow_remote is off
+// (deluge/core/preferencesmanager.py:41-42, deluge/core/rpcserver.py:389-413 at 2.2.0)
+// and the version header each file carries, its own `file_version`
 // (configmanager.py:89: 1 for core.conf, web/server.py:703: 2, hostlist.py:106: 3).
 const (
 	rpcPort    = 58846
@@ -33,11 +34,17 @@ const (
 	fileHosts  = 3
 	saltLen    = 20
 	authAdmin  = 10
+	authNormal = 5
 	authFormat = 3
 )
 
+// AutobrrUser is the daemon account autobrr's Deluge downloader signs in as, written on
+// every start while autobrr is enabled and no file may set it.
+const AutobrrUser = "autobrr"
+
 // Settings is everything the chart owns across those files. A zero ThinUser or a false
-// ThinClient leaves the daemon on localhost and removes the account the chart made.
+// ThinClient removes the desktop client's account; the daemon's port itself is always the
+// pod network's, because autobrr dials it in the release.
 type Settings struct {
 	// Base is the prefix the web UI builds its links and its cookie under, which the
 	// route keeps (values.yaml rewritePath).
@@ -54,13 +61,18 @@ type Settings struct {
 	BypassSubnets []string
 	// WebPort is the port deluge-web listens on.
 	WebPort int
-	// ThinClient exposes the daemon's RPC port for the desktop client, and with it
-	// allow_remote and the account named ThinUser.
+	// ThinClient adds the desktop client's admin account, named ThinUser.
 	ThinClient bool
 	// ThinUser is the box login, the account the thin client signs in as.
 	ThinUser string
 	// ThinPassword is that account's password.
 	ThinPassword string
+	// Autobrr adds autobrr's downloader account, named AutobrrUser, at NORMAL.
+	Autobrr bool
+	// AutobrrUser is that account's name.
+	AutobrrUser string
+	// AutobrrPassword is that account's password.
+	AutobrrPassword string
 	// PeerPort is the granted peer port, which both ends of listen_ports carry.
 	PeerPort int
 	// DownloadDir is where a torrent is left for an Arr to import, on the data claim.
@@ -146,18 +158,44 @@ func SealCore(existing []byte, s Settings) ([]byte, bool, error) {
 		"move_completed":      raw(false),
 		"move_completed_path": raw(s.DownloadDir),
 		// One port, both ends: the grant holds the number peers reach.
-		"listen_ports":    marshal([]int{s.PeerPort, s.PeerPort}),
-		"random_port":     raw(false),
-		"allow_remote":    raw(s.ThinClient),
+		"listen_ports": marshal([]int{s.PeerPort, s.PeerPort}),
+		"random_port":  raw(false),
+		// The daemon answers the pod network: autobrr's Deluge downloader dials 58846
+		// from its own pod, and the release's policy is what keeps every other pod out
+		// (deluge/core/rpcserver.py:410-413 at 2.2.0: this key is the bind address).
+		"allow_remote":    raw(true),
 		"enabled_plugins": marshal(plugins),
 	}
 	return sealFile(existing, fileCore, fields, want)
 }
 
-// SealAuth owns the daemon's localclient line and, when the thin client is on, one
-// account named after the box login. Every other account is a person's or a migration's
-// and comes back exactly as it was.
+// SealAuth owns the daemon's localclient line, the desktop client's account while its
+// switch is on, and autobrr's while autobrr is. Every other account is a person's or a
+// migration's and comes back exactly as it was.
 func SealAuth(existing []byte, s Settings) ([]byte, bool, error) {
+	// The accounts this chart owns, by name, in the order they are written: the desktop
+	// client is an administrator of the daemon, autobrr needs no more than NORMAL
+	// (core.add_torrent_file and the label plugin's calls are @export's default level,
+	// AUTH_LEVEL_NORMAL, deluge/core/rpcserver.py:58 at 2.2.0).
+	type account struct {
+		password string
+		level    int
+	}
+	owned := map[string]account{}
+	order := []string{}
+	own := func(user, password string, level int) {
+		if _, have := owned[user]; have {
+			return
+		}
+		owned[user] = account{password, level}
+		order = append(order, user)
+	}
+	if s.ThinClient && s.ThinUser != "" {
+		own(s.ThinUser, s.ThinPassword, authAdmin)
+	}
+	if s.Autobrr && s.AutobrrUser != "" {
+		own(s.AutobrrUser, s.AutobrrPassword, authNormal)
+	}
 	text := string(existing)
 	trailing := strings.HasSuffix(text, "\n")
 	lines := []string{}
@@ -165,7 +203,8 @@ func SealAuth(existing []byte, s Settings) ([]byte, bool, error) {
 		lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
 	}
 	out := make([]string, 0, len(lines)+2)
-	haveDaemon, haveThin := false, false
+	have := map[string]bool{}
+	ours := func(user string) bool { return user == s.ThinUser || user == s.AutobrrUser }
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -174,24 +213,28 @@ func SealAuth(existing []byte, s Settings) ([]byte, bool, error) {
 		if !ok {
 			return existing, false, fmt.Errorf("auth: %q is not user:password:level", line)
 		}
-		switch user {
-		case s.HostID:
-			out = append(out, authLine(s.HostID, s.DaemonPassword))
-			haveDaemon = true
-		case s.ThinUser:
-			if s.ThinClient && s.ThinUser != "" {
-				out = append(out, authLine(s.ThinUser, s.ThinPassword))
-				haveThin = true
+		switch {
+		case user == s.HostID:
+			out = append(out, authLine(s.HostID, s.DaemonPassword, authAdmin))
+			have[s.HostID] = true
+		case ours(user):
+			// A line this chart owns is rewritten from the spec, and one whose switch
+			// went off is dropped: its Secret key is gone, so nothing could rotate it.
+			if acct, ok := owned[user]; ok {
+				out = append(out, authLine(user, acct.password, acct.level))
+				have[user] = true
 			}
 		default:
 			out = append(out, line)
 		}
 	}
-	if !haveDaemon {
-		out = append(out, authLine(s.HostID, s.DaemonPassword))
+	if !have[s.HostID] {
+		out = append(out, authLine(s.HostID, s.DaemonPassword, authAdmin))
 	}
-	if s.ThinClient && s.ThinUser != "" && !haveThin {
-		out = append(out, authLine(s.ThinUser, s.ThinPassword))
+	for _, user := range order {
+		if !have[user] {
+			out = append(out, authLine(user, owned[user].password, owned[user].level))
+		}
 	}
 	if len(out) == 0 {
 		return existing, false, nil
@@ -206,8 +249,8 @@ func SealAuth(existing []byte, s Settings) ([]byte, bool, error) {
 	return []byte(sealed), true, nil
 }
 
-func authLine(user, password string) string {
-	return user + ":" + password + ":" + strconv.Itoa(authAdmin)
+func authLine(user, password string, level int) string {
+	return user + ":" + password + ":" + strconv.Itoa(level)
 }
 
 // splitAuth reads one auth line: Deluge writes user:password:level (authmanager.py:209-213

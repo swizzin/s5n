@@ -142,6 +142,65 @@ func TestSealAuthAddsAndRemovesTheThinClientAccount(t *testing.T) {
 	}
 }
 
+func TestSealAuthAddsTheAutobrrAccountAtNormalLevel(t *testing.T) {
+	s := settings()
+	s.Autobrr = true
+	s.AutobrrUser = AutobrrUser
+	s.AutobrrPassword = "autobrr-password"
+	out, _, err := SealAuth([]byte("someone:their:5\n"), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), AutobrrUser+":autobrr-password:5\n") {
+		t.Fatalf("auth holds no autobrr account at NORMAL:\n%s", out)
+	}
+	if !strings.Contains(string(out), "someone:their:5\n") {
+		t.Fatalf("a person's account was changed:\n%s", out)
+	}
+	again, changed, err := SealAuth(out, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || string(again) != string(out) {
+		t.Fatalf("a second run rewrote auth:\n%s", again)
+	}
+	// Off, the line goes: the Secret key is gone, so nothing could rotate it.
+	s.Autobrr = false
+	s.AutobrrPassword = ""
+	off, changed, err := SealAuth(out, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("the autobrr account stayed when autobrr went off")
+	}
+	if strings.Contains(string(off), AutobrrUser+":") {
+		t.Fatalf("the autobrr account outlived the app:\n%s", off)
+	}
+}
+
+// A box login that happens to be autobrr is one account, and the desktop client needs
+// the higher level: the thin client's line wins.
+func TestSealAuthKeepsOneAccountWhenTheNamesMeet(t *testing.T) {
+	s := settings()
+	s.ThinClient = true
+	s.ThinUser = AutobrrUser
+	s.ThinPassword = "thin-password"
+	s.Autobrr = true
+	s.AutobrrUser = AutobrrUser
+	s.AutobrrPassword = "autobrr-password"
+	out, _, err := SealAuth(nil, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(out), AutobrrUser+":") != 1 {
+		t.Fatalf("auth holds the name more than once:\n%s", out)
+	}
+	if !strings.Contains(string(out), AutobrrUser+":thin-password:10") {
+		t.Fatalf("the one account is not the desktop client's admin line:\n%s", out)
+	}
+}
+
 func TestSealAuthRefusesALineItCannotRead(t *testing.T) {
 	if _, _, err := SealAuth([]byte("localclient:no-level\n"), settings()); err == nil {
 		t.Fatal("a malformed auth line was accepted")
@@ -204,7 +263,7 @@ func TestSealCoreHoldsTheDataContract(t *testing.T) {
 		"move_completed":        false,
 		"listen_ports":          []any{float64(30000), float64(30000)},
 		"random_port":           false,
-		"allow_remote":          false,
+		"allow_remote":          true,
 	} {
 		if !sameValue(conf[key], want) {
 			t.Errorf("core.conf %s = %#v, want %#v", key, conf[key], want)
@@ -214,6 +273,9 @@ func TestSealCoreHoldsTheDataContract(t *testing.T) {
 		t.Errorf("enabled_plugins = %#v", conf["enabled_plugins"])
 	}
 
+	// The daemon answers the pod network whatever the desktop switch says: autobrr's
+	// Deluge downloader dials 58846 from its own pod, and the NetworkPolicy, not this
+	// key, decides who may.
 	s.ThinClient = true
 	out, _, err = SealCore(nil, s)
 	if err != nil {
@@ -221,7 +283,7 @@ func TestSealCoreHoldsTheDataContract(t *testing.T) {
 	}
 	_, conf = split(t, out)
 	if conf["allow_remote"] != true {
-		t.Error("the thin client left allow_remote off")
+		t.Error("the thin client turned allow_remote off")
 	}
 }
 

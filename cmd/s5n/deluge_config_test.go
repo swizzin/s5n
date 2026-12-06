@@ -69,8 +69,8 @@ func TestDelugeConfigSealsBothProcessesSettings(t *testing.T) {
 	if core["download_location"] != "/data/downloads" {
 		t.Errorf("core.conf download_location = %#v", core["download_location"])
 	}
-	if core["allow_remote"] != false {
-		t.Errorf("core.conf allow_remote = %#v with the thin client off", core["allow_remote"])
+	if core["allow_remote"] != true {
+		t.Errorf("core.conf allow_remote = %#v with the thin client off: autobrr dials the daemon from its pod", core["allow_remote"])
 	}
 
 	// A second run changes nothing: the same files, byte for byte.
@@ -145,8 +145,8 @@ func TestDelugeConfigKeepsThePrivateRangesWithNoList(t *testing.T) {
 	}
 }
 
-// The thin client is a second listening port and an account: both arrive from flags,
-// and the daemon's own login stays off the pod network when it is not asked for.
+// The thin client is a second listening port and an account: the account arrives from
+// flags, and a run that turns the switch off takes the account away with it.
 func TestDelugeConfigOpensTheDaemonForTheThinClient(t *testing.T) {
 	dir := t.TempDir()
 	keys := filepath.Join(dir, "keys")
@@ -167,6 +167,43 @@ func TestDelugeConfigOpensTheDaemonForTheThinClient(t *testing.T) {
 	core := readDelugeJSON(t, filepath.Join(dir, "config", "core.conf"))
 	if core["allow_remote"] != true {
 		t.Fatalf("allow_remote = %#v with the thin client on", core["allow_remote"])
+	}
+	// Off, the name still arrives and the line goes: the Secret's key is gone with the
+	// switch, so nothing could rotate it.
+	runDeluge(t, dir, "--thin-user=alice")
+	auth, err = os.ReadFile(filepath.Join(dir, "config", "auth"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(auth), "alice:") {
+		t.Fatalf("the desktop client's account outlived its switch:\n%s", auth)
+	}
+}
+
+// autobrr's Deluge downloader signs in to the daemon's own RPC port: the chart passes the
+// switch and the generated password, and the account is NORMAL because adding a torrent
+// and setting its label need no more.
+func TestDelugeConfigWritesAutobrrsDaemonAccount(t *testing.T) {
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "keys")
+	if err := os.MkdirAll(keys, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, "autobrr"), []byte("autobrr-password"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDeluge(t, dir, "--autobrr", "--autobrr-password-file="+filepath.Join(keys, "autobrr"))
+	auth, err := os.ReadFile(filepath.Join(dir, "config", "auth"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(auth), "autobrr:autobrr-password:5") {
+		t.Fatalf("auth holds no NORMAL autobrr account:\n%s", auth)
+	}
+	before := readAll(t, filepath.Join(dir, "config"))
+	runDeluge(t, dir, "--autobrr", "--autobrr-password-file="+filepath.Join(keys, "autobrr"))
+	if after := readAll(t, filepath.Join(dir, "config")); !sameFiles(before, after) {
+		t.Fatalf("a second run rewrote a file:\nbefore %v\nafter %v", before, after)
 	}
 }
 

@@ -35,8 +35,10 @@ func runDelugeConfig(args []string) error {
 	webPasswordFile := fs.String("web-password-file", "", "file holding the JSON API's password")
 	daemonPasswordFile := fs.String("daemon-password-file", "", "file holding the daemon's localclient password")
 	thinClient := fs.Bool("thin-client", false, "expose the daemon's RPC port and its account to a desktop client")
-	thinUser := fs.String("thin-user", "", "the account the thin client signs in as, named after the box login")
+	thinUser := fs.String("thin-user", "", "the account the thin client signs in as, named after the box login (passed even with the switch off, so a line it left goes)")
 	thinPasswordFile := fs.String("thin-password-file", "", "file holding that account's password")
+	autobrr := fs.Bool("autobrr", false, "write autobrr's daemon account, which its Deluge downloader signs in as")
+	autobrrPasswordFile := fs.String("autobrr-password-file", "", "file holding autobrr's daemon password")
 	preset := fs.String("preset", "", "tuning preset to seed once where session-settings.json is empty ("+strings.Join(delconf.Presets(), ", ")+"; empty: seed nothing)")
 	libtorrent := fs.String("libtorrent", delconf.Libtorrent21, "the image's libtorrent line, 1.2 or 2.1, which a preset's spelling depends on")
 	if err := fs.Parse(args); err != nil {
@@ -86,6 +88,17 @@ func runDelugeConfig(args []string) error {
 		// The account is named after the box login even when the switch is off, so a
 		// release that had it and turned it off removes it.
 		s.ThinUser = *thinUser
+	}
+	// autobrr's account is the constant name the wiring dials; only the switch is a flag.
+	s.AutobrrUser = delconf.AutobrrUser
+	if *autobrr {
+		if *autobrrPasswordFile == "" {
+			return fmt.Errorf("--autobrr-password-file is required with --autobrr")
+		}
+		s.Autobrr = true
+		if s.AutobrrPassword, err = wiring.ReadSecret(*autobrrPasswordFile); err != nil {
+			return err
+		}
 	}
 
 	writes, err := sealDelugeFiles(*dir, s, *preset, *libtorrent)
