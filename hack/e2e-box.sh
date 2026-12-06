@@ -1423,6 +1423,21 @@ print(u.parse_qs(u.urlparse(sys.stdin.read()).query).get("rd", [""])[0])' || tru
   # A portal redirect always carries rd; without one, the app's own page.
   [ -n "$rd" ] || rd="https://${DOMAIN}${base}/"
 
+  # 1b. A PWA's manifest is the one file the login lets through (catalog.yaml
+  #     publicFiles): a browser fetches it with no cookie. Exactly that file: a
+  #     longer path still gets the portal.
+  if [ "$app" = qui ]; then
+    code=$(curl -sS -o "$WORK/qui-manifest.json" -w '%{http_code}' \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "$url/manifest.webmanifest" 2>"$WORK/oidc.err" || true)
+    echo "  ${app}: GET ${base}/manifest.webmanifest without a cookie: ${code}"
+    [ "$code" = 200 ] && grep -q '"name"' "$WORK/qui-manifest.json" ||
+      { echo "the manifest answered ${code} without a cookie, not the app's manifest"; fail=1; }
+    code=$(curl -sS -o /dev/null -w '%{http_code}' \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "$url/manifest.webmanifestx" 2>"$WORK/oidc.err" || true)
+    echo "  ${app}: GET ${base}/manifest.webmanifestx without a cookie: ${code}"
+    [ "$code" = 302 ] || { echo "a path past the manifest answered ${code} without a cookie, not the portal's redirect"; fail=1; }
+  fi
+
   # 2. The portal, with the password the run generated.
   portal_login "$jar" "$LOGIN" "$AUTHELIA_PASSWORD" "$rd" "$addr" "$ca"
   echo "  ${app}: POST /auth/api/firstfactor: ${PORTAL_CODE}"
