@@ -558,9 +558,9 @@ apps:
     instances: false
     default: false
     # Jellyfin's accounts are what it makes, so it signs in to Jellyfin as the
-    # administrator the release Secret holds (jellyfin-box-password), and its own admin
-    # page authenticates through Jellyfin too (ui.jellyfin_login, the app's default at
-    # v0.6.0): the box's person has one credential, not a second.
+    # administrator the release Secret holds (jellyfin-box-password). Its own admin page
+    # signs in through Jellyfin too (ui.jellyfin_login and admin_only, which the init
+    # container writes): the box's person has one credential, not a second.
     #
     # The invite page is the one public path. An invite code is the only credential
     # there: an unknown code answers 404 (views.go:719-731 at v0.6.0), an expired one is

@@ -60,6 +60,8 @@ func TestSealWritesOnlyTheKeysTheChartOwns(t *testing.T) {
 		{"jellyfin", "username", "s5n"},
 		{"jellyfin", "password", "boxpassword1"},
 		{"jellyfin", "type", "jellyfin"},
+		{"ui", "jellyfin_login", "true"},
+		{"ui", "admin_only", "true"},
 	} {
 		if got := doc.get(want.section, want.key); got != want.value {
 			t.Errorf("[%s] %s = %q, want %q", want.section, want.key, got, want.value)

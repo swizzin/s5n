@@ -98,6 +98,12 @@ func Seal(existing []byte, s Settings) (out []byte, changes []Change) {
 	want := []struct{ section, key, value string }{
 		{sectionUI, "url_base", s.URLBase},
 		{sectionUI, "port", fmt.Sprintf("%d", s.Port)},
+		// The admin page signs in through Jellyfin, and only a Jellyfin
+		// administrator gets in: one credential for the box's person, and no local
+		// account with a password nothing manages (config/config-base.yaml:200-216
+		// at v0.6.0).
+		{sectionUI, "jellyfin_login", "true"},
+		{sectionUI, "admin_only", "true"},
 		{sectionJellyfin, "server", s.JellyfinServer},
 		{sectionJellyfin, "type", "jellyfin"},
 	}
