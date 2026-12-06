@@ -589,7 +589,7 @@ fi
 log "preparing host paths (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c "
   mkdir -p '$DATA_PATH' \\
-           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome,calibre-web,transmission,jfa-go}
+           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome,calibre-web,transmission,deluge,jfa-go}
   chown -R $SEEDBOX_PUID:$SEEDBOX_PGID '$DATA_PATH' '$CONFIG_PATH'"
 
 # The update and upgrade scenarios' extra step: group and other get the owner's rights.
@@ -656,7 +656,7 @@ APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,
 # Jellyfin-mode Seerr, which is what it exists to prove.
 [ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,bazarr,prowlarr,jellyfin,seerr"
 # The migration scenario carries a second torrent client, so its box runs one too.
-[ "$SCENARIO" = migrate-apps ] && APPS="$APPS,transmission"
+[ "$SCENARIO" = migrate-apps ] && APPS="$APPS,transmission,deluge"
 
 # page_args: the chart's signature page, for this tree's box. The published box the
 # upgrade scenario installs with predates the flag and verifies nothing, so it gets none.
@@ -11683,15 +11683,16 @@ PY
 # ---- scenario: migrate-apps ----------------------------------------------------
 # The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
 # Jellyfin, Emby, FileBrowser Quantum, Seerr, Maintainerr, Flood, Syncthing, Netronome,
-# Calibre-Web and Transmission. The source install and the flow are `migrate`'s (docs/box.md "migrate");
+# Calibre-Web, Transmission and Deluge. The source install and the flow are `migrate`'s
+# (docs/box.md "migrate");
 # what this adds is a seed through each app's own API and a read-back through it,
 # because a rewriter that does not do what it promises is what the scenario exists to
 # catch.
 #
 # The source's versions are the ones each rewriter reads: the chart's pins for
 # Lidarr, Jackett, Bazarr, SABnzbd, Jellyfin, Emby, FileBrowser, Seerr, Maintainerr,
-# Syncthing, Netronome, Calibre-Web and Transmission, and the Sonarr and Radarr the `migrate` scenario pins,
-# which Bazarr and Prowlarr read. Prowlarr is 2.7.0.5723 -- the release
+# Syncthing, Netronome, Calibre-Web, Transmission and Deluge, and the Sonarr and Radarr
+# the `migrate` scenario pins, which Bazarr and Prowlarr read. Prowlarr is 2.7.0.5723 -- the release
 # internal/migrate/arr names -- so the chart's 3.1.0.5799 runs the app's own database
 # upgrade on a database a 2.7 wrote.
 
@@ -11712,6 +11713,9 @@ MIGRATE_APPS_EMBY_PASSWORD=emby-source-password
 # server keeps its users, and this one's password is how the check signs in.
 MIGRATE_APPS_NAV_USER=sourceuser
 MIGRATE_APPS_NAV_PASSWORD=navidrome-source-password
+# The source Deluge's web login, written into web.conf before either process starts: the
+# seed adds its one torrent over the JSON API, as a client does.
+MIGRATE_APPS_DELUGE_PASSWORD=deluge-source-password
 # The source's library mount, as an operator's install names it, and Bazarr's own
 # view of the same tree: a directory the Arr does not have, which is what makes its
 # path mapping a mapping rather than a no-op.
@@ -11755,6 +11759,16 @@ migrate_apps_source_app() { # migrate_apps_source_app <file> <name> <image> <por
     mount_lines+="            - name: cache${nl}              mountPath: /cache${nl}"
     volume_lines+="        - name: cache${nl}          emptyDir: {}${nl}"
   fi
+  # Deluge's image is one entry point: the daemon is its default command and the web UI is
+  # the other, over one /config. The seed drives the web API, so it gets the second
+  # container and the only listening process carries the readiness probe.
+  local primary_ports="" primary_probe="" extra_container=""
+  if [ "$name" = deluge ]; then
+    extra_container="        - name: web${nl}          image: ${image}${nl}          command: [\"/usr/local/bin/deluge-web\"]${nl}          args: [\"-d\", \"-c\", \"/config\"]${nl}          ports:${nl}            - name: http${nl}              containerPort: ${port}${nl}          readinessProbe:${nl}            tcpSocket:${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}          volumeMounts:${nl}${mount_lines}"
+  else
+    primary_ports="          ports:${nl}            - name: http${nl}              containerPort: ${port}${nl}"
+    primary_probe="          # Ready means listening: the seed that follows asks the app through its own${nl}          # API, which a container still starting answers nothing to.${nl}          readinessProbe:${nl}            tcpSocket:${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}"
+  fi
   cat >>"$file" <<EOF
 ---
 apiVersion: apps/v1
@@ -11783,18 +11797,8 @@ spec:
           env:
             - name: TZ
               value: UTC
-${env_lines}          ports:
-            - name: http
-              containerPort: ${port}
-          # Ready means listening: the seed that follows asks the app through its own
-          # API, which a container still starting answers nothing to.
-          readinessProbe:
-            tcpSocket:
-              port: http
-            periodSeconds: 2
-            failureThreshold: 150
-          volumeMounts:
-${mount_lines}      volumes:
+${env_lines}${primary_ports}${primary_probe}          volumeMounts:
+${mount_lines}${extra_container}      volumes:
 ${volume_lines}---
 apiVersion: v1
 kind: Service
@@ -11855,6 +11859,12 @@ EOF
   transmission_image=$(chart_image transmission) ||
     { echo "could not read the chart's transmission pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" transmission "$transmission_image" 9091 /config downloads no
+  # The third torrent client: the daemon is the image's default command and the web UI is
+  # a second container over the same /config, which is what the seed dials.
+  local deluge_image
+  deluge_image=$(chart_image deluge) ||
+    { echo "could not read the chart's deluge pin from charts/s5n/variants.yaml"; return 1; }
+  migrate_apps_source_app "$file" deluge "$deluge_image" 8112 /config downloads no
   for app in lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
@@ -13946,6 +13956,190 @@ PY
   echo "  transmission: one torrent, its resume saved under the source's config"
 }
 
+# migrate_apps_deluge_config <config dir>: the files both of the source's processes read,
+# written before either starts, because a fresh pair races two generated daemon passwords
+# (apps/deluge/README.md, "A first start"). The web login is this run's own.
+migrate_apps_deluge_config() { # migrate_apps_deluge_config <config dir>
+  local dir=$1 salt hash
+  salt=$(openssl rand -hex 20)
+  hash=$(printf '%s%s' "$salt" "$MIGRATE_APPS_DELUGE_PASSWORD" | openssl sha1 | awk '{print $2}')
+  printf 'localclient:%s:10\n' "$MIGRATE_APPS_DELUGE_PASSWORD" >"$dir/auth"
+  cat >"$dir/core.conf" <<'EOF'
+{"format": 1, "file": 1}
+{"download_location": "/downloads", "move_completed": false, "allow_remote": false}
+EOF
+  cat >"$dir/hostlist.conf" <<EOF
+{"format": 1, "file": 3}
+{"hosts": [["localclient", "127.0.0.1", 58846, "localclient", "${MIGRATE_APPS_DELUGE_PASSWORD}"]]}
+EOF
+  cat >"$dir/web.conf" <<EOF
+{"format": 1, "file": 2}
+{"default_daemon": "localclient", "interface": "0.0.0.0", "port": 8112, "base": "/", "pwd_salt": "${salt}", "pwd_sha1": "${hash}"}
+EOF
+}
+
+# migrate_apps_source_deluge <src>: one torrent added through the web UI's JSON API, from
+# a .torrent this script makes, over the downloads tree the Arrs import from.
+migrate_apps_source_deluge() { # migrate_apps_source_deluge <src>
+  local src=$1 file="$src/var/data/Downloads/deluge.mkv" torrent="$src/var/data/deluge/deluge.torrent" rc
+  printf 's5n e2e: a downloaded file Deluge checks the torrent against\n' >"$file"
+  python3 hack/make-torrent.py --file "$file" --name deluge.mkv \
+    --announce http://tracker.example.test/announce --out "$torrent" \
+    --meta "$WORK/source/deluge-torrent.json" >/dev/null ||
+    { echo "could not make the source Deluge's torrent"; return 1; }
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/deluge 8112 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$torrent" "$MIGRATE_APPS_DELUGE_PASSWORD" <<'PY'
+import base64, json, sys, time, urllib.error, urllib.request
+
+base, torrent_file, password = sys.argv[1:4]
+cookie = None
+
+def call(method, params):
+    global cookie
+    headers = {"Content-Type": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    request = urllib.request.Request(base + "/json",
+                                     data=json.dumps({"method": method, "params": params, "id": 1}).encode(),
+                                     headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=60) as resp:
+        for value in resp.headers.get_all("Set-Cookie") or []:
+            if value.startswith("_session_id="):
+                cookie = value.split(";", 1)[0]
+        doc = json.loads(resp.read() or b"{}")
+    if doc.get("error"):
+        sys.exit("%s: %r" % (method, doc["error"]))
+    return doc.get("result")
+
+for _ in range(120):
+    try:
+        if call("auth.login", [password]) is True:
+            break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("the source Deluge's web API never answered auth.login")
+
+if call("web.connected", []) is not True:
+    for _ in range(60):
+        hosts = call("web.get_hosts", []) or []
+        if hosts:
+            call("web.connect", [hosts[0][0]])
+            if call("web.connected", []) is True:
+                break
+        time.sleep(1)
+    else:
+        sys.exit("the source Deluge's web UI never connected to its own daemon")
+
+with open(torrent_file, "rb") as fh:
+    filedump = base64.b64encode(fh.read()).decode()
+if not call("core.add_torrent_file", ["deluge.torrent", filedump, {"download_location": "/downloads"}]):
+    sys.exit("the source Deluge added no torrent")
+
+rows = {}
+for _ in range(120):
+    rows = call("core.get_torrents_status", [{}, ["name", "save_path", "progress"]]) or {}
+    if len(rows) == 1 and list(rows.values())[0].get("progress") == 100.0:
+        break
+    time.sleep(1)
+else:
+    sys.exit("the source Deluge never verified the torrent: %r" % (rows,))
+row = list(rows.values())[0]
+if row.get("save_path") != "/downloads":
+    sys.exit("the source torrent's save_path is %r, want /downloads" % (row.get("save_path"),))
+print("  deluge: added %r at %s, verified complete"
+      % (row.get("name"), row.get("save_path")), file=sys.stderr)
+PY
+  rc=$?
+  migrate_forward_stop
+  if [ "$rc" != 0 ]; then
+    echo "  the source Deluge's view of /downloads:"
+    $K -n "$MIGRATE_LEGACY_NS" exec deployment/deluge -c deluge -- sh -c \
+      'id; ls -lan /downloads; wc -c /downloads/deluge.mkv' 2>&1 | sed 's/^/    /' || true
+    echo "  the source Deluge's logs:"
+    $K -n "$MIGRATE_LEGACY_NS" logs deployment/deluge -c deluge --tail=80 2>&1 | sed 's/^/    /' || true
+    return "$rc"
+  fi
+  [ -s "$src/var/data/deluge/state/torrents.state" ] ||
+    { echo "the source Deluge wrote no state/torrents.state, so the migration has no stored save path to rewrite"; return 1; }
+  echo "  deluge: one torrent, its state saved under the source's config"
+}
+
+# migrate_apps_deluge_json <url> <password> <python statements>: one signed-in session
+# against Deluge's JSON API, with the cookie auth.login hands back.
+migrate_apps_deluge_json() { # migrate_apps_deluge_json <url> <password> <statements>
+  python3 - "$1" "$2" "$3" <<'PY'
+import json, sys, time, urllib.error, urllib.request
+
+base, password, script = sys.argv[1:4]
+cookie = None
+
+def call(method, params):
+    global cookie
+    headers = {"Content-Type": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    request = urllib.request.Request(base + "/json",
+                                     data=json.dumps({"method": method, "params": params, "id": 1}).encode(),
+                                     headers=headers, method="POST")
+    with urllib.request.urlopen(request, timeout=60) as resp:
+        for value in resp.headers.get_all("Set-Cookie") or []:
+            if value.startswith("_session_id="):
+                cookie = value.split(";", 1)[0]
+        doc = json.loads(resp.read() or b"{}")
+    if doc.get("error"):
+        sys.exit("%s: %r" % (method, doc["error"]))
+    return doc.get("result")
+
+for _ in range(120):
+    try:
+        if call("auth.login", [password]) is True:
+            break
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        time.sleep(2)
+else:
+    sys.exit("the migrated Deluge's web API never accepted the release Secret's password")
+
+exec(script)
+PY
+}
+
+# migrate_apps_check_deluge: the torrent the source added is still there, its save path is
+# the box's, and the daemon found its file, so the torrent is seeding.
+migrate_apps_check_deluge() {
+  local rc password
+  password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.deluge-web-password}' | base64 -d)
+  migrate_forward "$NS" svc/deluge 8112 || return 1
+  migrate_apps_deluge_json "http://127.0.0.1:${MIGRATE_PF_PORT}" "$password" '
+rows = {}
+for _ in range(120):
+    try:
+        if call("web.connected", []) is not True:
+            hosts = call("web.get_hosts", []) or []
+            if hosts:
+                call("web.connect", [hosts[0][0]])
+        rows = call("core.get_torrents_status", [{}, ["name", "save_path", "progress", "state"]]) or {}
+    except SystemExit:
+        # The web UI may still be waiting for its daemon: the next round dials again.
+        time.sleep(2)
+        continue
+    if len(rows) == 1:
+        row = list(rows.values())[0]
+        if row.get("progress") == 100.0 and row.get("state") == "Seeding":
+            break
+    time.sleep(1)
+else:
+    sys.exit("the migrated torrent never seeded: %r" % (rows,))
+row = list(rows.values())[0]
+if row.get("save_path") != "/data/downloads":
+    sys.exit("the migrated torrent saves into %r, want /data/downloads" % (row.get("save_path"),))
+print("  deluge: the torrent saves into /data/downloads and is seeding")
+'
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
 # migrate_apps_source_nzbget <src>: the source's roots on its data mount, a category
 # with a directory of its own, and its own control login, all through the app's
 # JSON-RPC saveconfig (daemon/remote/XmlRpc.cpp:3227-3247 at v26.3). The category is
@@ -14344,7 +14538,7 @@ migrate_apps_box() {
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
     "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs" \
     "$src/var/data/netronome/.config/netronome" \
-    "$src/var/data/transmission"
+    "$src/var/data/transmission" "$src/var/data/deluge"
   # Neither tree is box's layout: the downloads keep their capital, the library is
   # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
   for instance in sonarr radarr lidarr; do
@@ -14357,7 +14551,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission deluge; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   # The source Transmission's session: its RPC reachable from this run and its own
@@ -14377,7 +14571,10 @@ migrate_apps_box() {
     "rpc-whitelist-enabled": false
 }
 EOF
-  printf 's5n e2e: this config directory was the source install\n' \
+  # The source Deluge: neither file may be missing when both processes start, and its
+  # web login is this run's own, so the seed can sign in.
+  migrate_apps_deluge_config "$src/var/data/deluge"
+printf 's5n e2e: this config directory was the source install\n' \
     >"$src/var/data/syncthing/config/.s5n-e2e-source"
   # A file per folder in the source's home, which the run must carry by renaming
   # the folder: a copy into the config claim is the failure this proves against.
@@ -14455,7 +14652,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -14533,6 +14730,9 @@ EOF
   if ! migrate_apps_source_transmission "$src"; then
     echo "could not seed the source transmission"; fail=1; return 0
   fi
+  if ! migrate_apps_source_deluge "$src"; then
+    echo "could not seed the source deluge"; fail=1; return 0
+  fi
   if ! migrate_apps_source_nzbget "$src"; then
     echo "could not seed the source nzbget"; fail=1; return 0
   fi
@@ -14549,9 +14749,18 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
+  # Deluge writes each torrent's resume data when the daemon stops, and the migration
+  # moves the save path in it: a source that never wrote one has no destination to move.
+  for _ in $(seq 1 60); do
+    [ -s "$src/var/data/deluge/state/torrents.fastresume" ] && break
+    sleep 1
+  done
+  [ -s "$src/var/data/deluge/state/torrents.fastresume" ] ||
+    { echo "the source Deluge wrote no state/torrents.fastresume, so the migration has no stored save path to rewrite"; fail=1; }
+  [ "$fail" = 0 ] || return 0
   snapshot="$WORK/final.tar.gz"
   log "box migrate cutover --replace-cluster: the final snapshot, the reset recipe, the next command"
   # --no-prior-discover: this scenario reads a source it built a minute ago, and the
@@ -14571,7 +14780,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -14672,7 +14881,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -14686,7 +14895,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -14737,6 +14946,7 @@ EOF
   migrate_apps_check_calibreweb "$(cat "$WORK/source/calibre-web.uuid")" || fail=1
   migrate_apps_check_nzbget || fail=1
   migrate_apps_check_transmission || fail=1
+  migrate_apps_check_deluge || fail=1
   migrate_apps_check_flood "$WORK/source/flood.destination" || fail=1
   migrate_apps_check_navidrome || fail=1
   [ "$fail" = 0 ] || return 0
@@ -14917,7 +15127,7 @@ PYLOGIN
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission deluge; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
