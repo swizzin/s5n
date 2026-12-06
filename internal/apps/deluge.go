@@ -36,6 +36,13 @@ func NewDeluge(baseURL, urlBase, password string) *Deluge {
 	}
 }
 
+// methodKey is the method name every call carries, and idKey its reply's id.
+const (
+	methodKey = "method"
+	paramsKey = "params"
+	idKey     = "id"
+)
+
 // delugeResponse is the JSON-RPC envelope, and result is whatever the method returns.
 type delugeResponse struct {
 	Result json.RawMessage `json:"result"`
@@ -46,7 +53,7 @@ type delugeResponse struct {
 }
 
 func (d *Deluge) call(ctx context.Context, method string, params any, out any) error {
-	payload, err := json.Marshal(map[string]any{"method": method, "params": params, "id": 1})
+	payload, err := json.Marshal(map[string]any{methodKey: method, paramsKey: params, idKey: 1})
 	if err != nil {
 		return fmt.Errorf("encode deluge %s: %w", method, err)
 	}
@@ -86,7 +93,7 @@ func (d *Deluge) call(ctx context.Context, method string, params any, out any) e
 
 // login proves the password and keeps the session cookie.
 func (d *Deluge) login(ctx context.Context) error {
-	payload, err := json.Marshal(map[string]any{"method": "auth.login", "params": []any{d.password}, "id": 1})
+	payload, err := json.Marshal(map[string]any{methodKey: "auth.login", paramsKey: []any{d.password}, idKey: 1})
 	if err != nil {
 		return err
 	}
