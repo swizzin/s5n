@@ -343,7 +343,7 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
 # The ids are the chart's default puid:pgid, which is what these pods run as.
-go run ./hack/render-grant charts/s5n "$NS" 30080,30081,30082,30083 NodePort 1000 1000 | $K apply -f - >/dev/null
+go run ./hack/render-grant charts/s5n "$NS" 30079,30080,30081,30082,30083 NodePort 1000 1000 | $K apply -f - >/dev/null
 
 # A binding takes effect a moment after it is created, and each of the two on its own, so
 # this waits for a denial from each. A dry-run create is a real admission request that
@@ -707,14 +707,14 @@ apps:
     enabled: true
     torrent:
       port: 30083
-  # The fourth torrent client, with the tuning preset its SessionSettings plugin applies and
-  # its own granted peer port. The thin-client switch stays off: exposing the daemon's RPC
-  # port is rendered by hack/validate-chart.sh, not installed here.
+  # The fourth torrent client, with the tuning preset its SessionSettings plugin applies
+  # and its own granted peer port; the thin-client switch stays off, and validate-chart
+  # renders that half. 30083 is rTorrent's and Pebble takes the top of the band.
   deluge:
     enabled: true
     preset: 10g+
     torrent:
-      port: 30083
+      port: 30079
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -1360,6 +1360,68 @@ if problems:
     sys.exit("\n  ".join(["deluge:"] + problems))
 PYDL
 then :; else fail=1; fi
+
+# The daemon's own RPC port is on the release's network: autobrr's Deluge downloader
+# signs in there with the account the init container wrote, not with the web password.
+dl_daemon=$($K -n "$NS" get svc deluge -o jsonpath='{range .spec.ports[*]}{.name}={.port} {end}')
+echo "  deluge Service ports: ${dl_daemon}"
+case " $dl_daemon " in
+  *" daemon=58846 "*) : ;;
+  *) echo "the deluge Service has no daemon port: autobrr could not dial the daemon"; fail=1 ;;
+esac
+dl_wiring=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null || true)
+dl_autobrr_user=$(printf '%s' "$dl_wiring" | python3 -c 'import json,sys
+print(json.load(sys.stdin)["autobrr"]["username"])' 2>/dev/null || true)
+dl_autobrr_password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' | base64 -d || true)
+if port_forward autobrr-0 "$($K -n "$NS" get svc autobrr -o jsonpath='{.spec.ports[0].port}')"; then
+  dl_jar="$WORK/autobrr-deluge-jar.txt"
+  curl -sS -c "$dl_jar" -o /dev/null -X POST \
+    "http://127.0.0.1:${PF_PORT}/autobrr/api/auth/login" -H 'Content-Type: application/json' \
+    --data "{\"username\":\"${dl_autobrr_user}\",\"password\":\"${dl_autobrr_password}\"}" 2>/dev/null || true
+  curl -sS -b "$dl_jar" "http://127.0.0.1:${PF_PORT}/autobrr/api/downloaders" >"$WORK/autobrr-downloaders.json" 2>/dev/null || true
+  # The row as autobrr holds it, with its own test endpoint: the stored password is
+  # redacted in the reply and autobrr fills it back in from the client it knows
+  # (internal/downloader/service.go at v1.92.0: IsRedactedString), so the test is the
+  # daemon login plus its version.
+  dl_row=$(python3 -c 'import json,sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit("autobrr answered no downloader list")
+rows = [r for r in rows if r.get("type") == "DELUGE_V2"]
+if len(rows) != 1:
+    sys.exit("autobrr holds %d Deluge clients, want the one the Job made" % len(rows))
+row = rows[0]
+problems = []
+if row.get("host") != "deluge":
+    problems.append("host is %r, want the daemon Service" % (row.get("host"),))
+if row.get("port") != 58846:
+    problems.append("port is %r, want the daemon own port" % (row.get("port"),))
+if row.get("username") != "autobrr":
+    problems.append("username is %r, want the daemon account" % (row.get("username"),))
+if not row.get("enabled"):
+    problems.append("the client is disabled")
+print("  autobrr Deluge client: host=%r port=%r user=%r"
+      % (row.get("host"), row.get("port"), row.get("username")), file=sys.stderr)
+if problems:
+    sys.exit("; ".join(["autobrr deluge:"] + problems))
+print(json.dumps(row))' "$WORK/autobrr-downloaders.json" 2>"$WORK/autobrr-deluge-row.txt") || { cat "$WORK/autobrr-deluge-row.txt"; fail=1; }
+cat "$WORK/autobrr-deluge-row.txt" 2>/dev/null || true
+if [ -n "$dl_row" ]; then
+  dl_test=$(curl -sS -o "$WORK/autobrr-deluge-test.json" -w '%{http_code}' -b "$dl_jar" \
+    -H 'Content-Type: application/json' -X POST --data "$dl_row" \
+    "http://127.0.0.1:${PF_PORT}/autobrr/api/downloaders/test" 2>/dev/null || true)
+  echo "  autobrr -> Deluge daemon: test answered ${dl_test:-nothing}"
+  case "$dl_test" in
+    200|204) : ;;
+    *) echo "autobrr's Deluge test-connection failed: $(head -c 400 "$WORK/autobrr-deluge-test.json" 2>/dev/null)"; fail=1 ;;
+  esac
+fi
+  port_forward_stop
+  rm -f "$dl_jar"
+else
+  echo "could not reach autobrr to read its downloaders"; fail=1
+fi
 
 # ---- apps with a host of their own ------------------------------------------
 # Plex and Seerr are not under a path: their route is <app>.<domain>, their own listener
@@ -2354,17 +2416,17 @@ fi
 # Deluge's peer Service is the same shape again, on the port the grant assigned.
 dl_peer_type=$($K -n "$NS" get svc deluge-peers \
   -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
-echo "deluge peers Service: ${dl_peer_type}"; [ "$dl_peer_type" = NodePort/30083/30083/TCP/UDP ] || fail=1
+echo "deluge peers Service: ${dl_peer_type}"; [ "$dl_peer_type" = NodePort/30079/30079/TCP/UDP ] || fail=1
 if python3 - "$PEER_ADDR" <<'PYDLPEER'
 import socket, sys
-s = socket.create_connection((sys.argv[1], 30083), timeout=10)
+s = socket.create_connection((sys.argv[1], 30079), timeout=10)
 s.close()
-print("TCP", sys.argv[1], "30083 -> connected")
+print("TCP", sys.argv[1], "30079 -> connected")
 PYDLPEER
 then
   :
 else
-  echo "TCP ${PEER_ADDR}:30083 -> REFUSED/TIMEOUT"; fail=1
+  echo "TCP ${PEER_ADDR}:30079 -> REFUSED/TIMEOUT"; fail=1
 fi
 
 # Syncthing's sync Service is the same shape on the number its own config listens on, so a
@@ -2575,6 +2637,53 @@ else
   [ "$undeclared" = 000 ] || { echo "an edge no app declares answered ${undeclared:-nothing}: the ingress is not enforced"; fail=1; }
   $K -n "$NS" delete pod np-undeclared --ignore-not-found >/dev/null 2>&1
 fi
+
+# ---- NetworkPolicy: Deluge's daemon port belongs to autobrr ------------------
+# Not the http API `calls` derives: two pods with the same image and different caller
+# labels dial the daemon, and only autobrr's connects. The pair is the control, since a
+# tool that could not connect at all fails the first half.
+daemon_probe() { # daemon_probe <name> <app-label> <open|closed>
+  local name=$1 app=$2 want=$3 phase=""
+  $K -n "$NS" delete pod "$name" --ignore-not-found >/dev/null 2>&1
+  $K -n "$NS" create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${name}
+  labels:
+    app.kubernetes.io/instance: s5n
+    s5n.io/app: ${app}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: ${IMAGE}
+      args: ["probe", "tcp", "--address=deluge:58846", "--want=${want}", "--timeout=3s", "--settle=30s"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+EOF
+  for _ in $(seq 1 90); do
+    phase=$($K -n "$NS" get pod "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    case "$phase" in Succeeded|Failed) break ;; esac
+    sleep 1
+  done
+  echo "  deluge:58846 from a ${app} pod: ${phase:-unknown} (want ${want})"
+  $K -n "$NS" logs "$name" 2>/dev/null | tail -2 | sed 's/^/    /' || true
+  $K -n "$NS" delete pod "$name" --ignore-not-found >/dev/null 2>&1
+  [ "$phase" = Succeeded ]
+}
+daemon_probe np-deluge-autobrr autobrr open ||
+  { echo "autobrr's pod cannot open the daemon's RPC port: its Deluge downloader would time out"; fail=1; }
+daemon_probe np-deluge-other tautulli closed ||
+  { echo "a pod that is not autobrr opened the daemon's RPC port"; fail=1; }
 
 # ---- wiring -------------------------------------------------------------------
 status_field() { # status_field <python expression over `d`>
@@ -3081,8 +3190,15 @@ rt = [c for c in clients if c.get("type") == "RTORRENT"]
 if len(rt) != 1 or rt[0].get("host") != want_rt:
     print("  rTorrent: %r, want exactly one client at %r (the method filter's Arrs listener)" % (rt, want_rt))
     ok = False
-if len(clients) != len(want) + 3:
-    print("  %d clients in total, want %d (qBittorrent, Transmission, rTorrent and one per Arr instance)" % (len(clients), len(want) + 3))
+# Deluge is the daemon's own protocol: a bare host and its port, not a prefix the client
+# appends to.
+want_dl = cfg["deluge"]["daemonHost"]
+dl = [c for c in clients if c.get("type") == "DELUGE_V2"]
+if len(dl) != 1 or dl[0].get("host") != want_dl or dl[0].get("port") != cfg["deluge"]["daemonPort"]:
+    print("  Deluge: %r, want exactly one client at %s:%s" % (dl, want_dl, cfg["deluge"]["daemonPort"]))
+    ok = False
+if len(clients) != len(want) + 4:
+    print("  %d clients in total, want %d (qBittorrent, Transmission, rTorrent, Deluge and one per Arr instance)" % (len(clients), len(want) + 4))
     ok = False
 sys.exit(0 if ok else 1)
 PY

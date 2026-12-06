@@ -34,12 +34,14 @@ it, and you never need to know it.
 
 ## The desktop client
 
-Deluge's desktop client talks to the daemon's own RPC port, which the daemon keeps on the
-pod's loopback. `apps.deluge.thinClient.enabled` opens that port on the node and gives the
-client an account named after your box login. The password is generated into the release
-Secret and shown once, on the apply that made it. The account is an administrator of the
-daemon, so treat the port like the client it is for: anyone who reaches it and knows the
-password can add and remove torrents.
+Deluge's desktop client talks to the daemon's own RPC port, 58846. That port is always
+open inside the release: autobrr's Deluge downloader uses it, and the release's
+NetworkPolicy admits autobrr's pods, and nothing else while the desktop switch is off.
+`apps.deluge.thinClient.enabled` adds the outside: the port on the node's own address,
+so a desktop anywhere can dial it, and an account named after your box login. The
+password is generated into the release Secret and shown once, on the apply that made it.
+That account is an administrator of the daemon, so treat the port like the client it is
+for: anyone who reaches it and knows the password can add and remove torrents.
 
 ## Presets
 
@@ -68,6 +70,11 @@ empty: Deluge's category is a label the Arrs restrict to letters, digits and hyp
 the download directory is what separates one instance's torrents from another's. Deluge's
 client is last in each Arr's order, so what the Arrs grab keeps going to qBittorrent until
 you change an Arr's priority.
+
+When autobrr is on too, it gets a Deluge downloader as well, over the daemon's own RPC
+port rather than the web API, with an account box generates. The two are wired only while
+both apps are on; its filters and actions stay yours, and a label it sets is Deluge's own
+label plugin.
 
 Turning Deluge off leaves the clients the Arrs have: removing one is your choice in the
 Arr's own settings.
