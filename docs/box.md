@@ -150,8 +150,9 @@ lower band take ports from the rest of the range ("Root assigns the node ports a
 
 **Instances: root allows, the user runs (decided).** The grant's instance
 list (suffix, host, category) stays whole: a suffix is a host name and a certificate, a category
-a directory. The list holds no `enabled`. The user turns an instance on in values by its name;
-box folds that into the list before rendering, and the chart does not change. The key is box's,
+a directory. The list holds no `enabled`. The user names the instances that run in values,
+`apps.sonarr.run: [sonarr, sonarr-4k]`; an app turned on with no `run` runs its default
+instance. box folds that into the list before rendering, and the chart does not change. The key is box's,
 never read by the chart, and says so in its comment. An instance named there that the grant's
 list does not hold is refused like a disallowed app.
 

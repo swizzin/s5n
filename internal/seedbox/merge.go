@@ -333,12 +333,18 @@ func (s *Seedbox) foldedGrant() map[string]any {
 	values, _ := s.Values.data["apps"].(map[string]any)
 	for name, raw := range values {
 		entry, _ := raw.(map[string]any)
-		run, _ := entry[ValuesRunKey].([]any)
+		raw, named := entry[ValuesRunKey]
+		run, _ := raw.([]any)
 		on := make(map[string]bool, len(run))
 		for _, item := range run {
 			if text, ok := item.(string); ok {
 				on[strings.TrimSpace(text)] = true
 			}
+		}
+		// No `run` at all is the default instance, so `enabled: true` written by
+		// hand starts the app rather than none of its workloads.
+		if !named {
+			on[name] = true
 		}
 		cfg, _ := apps[name].(map[string]any)
 		instances, _ := cfg["instances"].([]any)

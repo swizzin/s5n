@@ -143,3 +143,33 @@ func TestMergeFoldsRunIntoTheInstanceList(t *testing.T) {
 		t.Errorf("instances[1].enabled = %v, want the 4k instance on", got)
 	}
 }
+
+// An app the values turn on without a `run` list runs its default instance: a hand
+// edit of `enabled: true` starts the app, never zero workloads.
+func TestEnabledWithoutRunRunsTheDefaultInstance(t *testing.T) {
+	grant := writeTemp(t, "grant.yaml", allowGrant("allow: [all]\n")+`apps:
+  sonarr:
+    instances:
+      - suffix: ""
+        category: tv
+      - suffix: 4k
+        category: tv-4k
+`)
+	values := writeTemp(t, "values.yaml", "apps:\n  sonarr:\n    enabled: true\n")
+	s, err := loadForTest(t, grant, values)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	merged, err := s.Merge()
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	sonarr, _ := merged["apps"].(map[string]any)["sonarr"].(map[string]any)
+	instances, _ := sonarr["instances"].([]any)
+	if got := instances[0].(map[string]any)["enabled"]; got != true {
+		t.Errorf("instances[0].enabled = %v, want the default instance on", got)
+	}
+	if got := instances[1].(map[string]any)["enabled"]; got != false {
+		t.Errorf("instances[1].enabled = %v, want the 4k instance off until named", got)
+	}
+}
