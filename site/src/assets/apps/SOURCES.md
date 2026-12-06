@@ -9,6 +9,7 @@ with the project, and the logo is shown to identify the app, implying no endorse
 | every `.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons) `svg/` at `d767d7327db7f8ebd3715b552523f61889eea41c`, which gathers the projects' logos in one format (`filebrowser.svg` is its `filebrowser-quantum.svg`) | Apache-2.0, `LICENSE-dashboard-icons` |
 | `pbh.png` | [PBH-BTN/PeerBanHelper](https://github.com/PBH-BTN/PeerBanHelper) `src/main/resources/assets/icon.png` at `9bc882d50e7f7b60c4cef32a02868eb6e7d3dca3` | GPL-3.0, the project's own |
 | `netronome.png` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons) `png/netronome.png` at `d767d7327db7f8ebd3715b552523f61889eea41c` | Apache-2.0, `LICENSE-dashboard-icons` |
+| `jfa-go.png` | [hrfee/jfa-go](https://github.com/hrfee/jfa-go) `static/android-chrome-512x512.png` at `v0.6.0` | MIT, the project's own |
 
 An icon drawn in light colours for dark backgrounds (`qui.svg`) is marked `lightIcon: true`
 in `src/data/app-links.yaml`, and sits on an ink tile in the light theme.

@@ -63,6 +63,11 @@ jellyfin:
   github: "https://github.com/jellyfin/jellyfin"
   docs: "https://jellyfin.org/docs"
 
+jfa-go:
+  home: "https://jfa-go.com/"
+  github: "https://github.com/hrfee/jfa-go"
+  docs: "https://wiki.jfa-go.com/"
+
 emby:
   home: "https://emby.media/"
   github: ""
