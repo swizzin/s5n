@@ -81,6 +81,27 @@ func TestRulesLeaveQBittorrentBehindTheLogin(t *testing.T) {
 	}
 }
 
+// An app whose route is off is published nowhere, so the login has nothing to say about
+// it: no path bypass, and no rule for a name nobody serves.
+func TestRulesSkipUnpublishedApps(t *testing.T) {
+	values := fixtureValues()
+	apps := values["apps"].(map[string]any)
+	apps["sonarr"].(map[string]any)["route"] = false
+	apps["plex"].(map[string]any)["route"] = false
+	got := Rules("box.example.com", "alice", seedbox.Instances(values),
+		[]string{"plex.box.example.com"}, selfLogin, nil)
+	for _, r := range got {
+		if r.Domain == "plex.box.example.com" {
+			t.Fatalf("the login has a rule for an unpublished app's host: %#v", r)
+		}
+		for _, resource := range r.Resources {
+			if strings.HasPrefix(resource, `^/sonarr`) {
+				t.Fatalf("an unpublished app is exempted from the login by %q", resource)
+			}
+		}
+	}
+}
+
 // A host with no apps still has a login: the portal is always there.
 func TestRulesWithNoApps(t *testing.T) {
 	got := Rules("box.example.com", "alice", nil, nil, nil, nil)

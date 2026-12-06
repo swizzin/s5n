@@ -52,6 +52,9 @@ type Rule struct {
 // There is deliberately no bypass for the ACME challenge: it arrives on the
 // host's port-80 listener, which carries no login, and Authelia refuses an http://
 // target before reading any rule ("has an insecure scheme 'http'", 4.39).
+//
+// An app whose route is off (`apps.<app>.route`) has no page on this box, so it
+// contributes no rule: a bypass for it would exempt a route nobody serves.
 func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string, clientPaths map[string][]string) []Rule {
 	rules := []Rule{
 		// The portal itself. Without this the redirect to /auth/ would be
@@ -71,6 +74,9 @@ func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []
 	// a rule would fall into default_policy deny.
 	loginHosts := []string{host}
 	for _, inst := range instances {
+		if inst.NoRoute {
+			continue
+		}
 		// The instance's own name: its `host` override when it has one. An override box
 		// refuses resolves to no name here, which leaves the path rule in place instead of
 		// a rule for a host nobody serves.

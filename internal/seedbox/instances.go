@@ -22,6 +22,19 @@ type Instance struct {
 	// Host is the instance's `host` override for an app served at a name of its own: a
 	// label, or a name under the box's domain. Empty means <Name>.<domain>.
 	Host string
+	// NoRoute is apps.<app>.route: false. The app still runs and its Service still
+	// answers the release's own pods, but the box publishes nothing for it: no name, no
+	// certificate, no login rule. The zero value is an app the box serves.
+	NoRoute bool
+}
+
+// Published reports whether one app's web route is on: apps.<app>.route, absent meaning
+// on. Instances carries the answer as Instance.NoRoute for every workload it derives.
+func Published(values map[string]any, app string) bool {
+	apps, _ := values["apps"].(map[string]any)
+	cfg, _ := apps[app].(map[string]any)
+	on, ok := cfg["route"].(bool)
+	return !ok || on
 }
 
 // Instances is the chart's `s5n.instances` list, rebuilt from the values document box
@@ -48,9 +61,10 @@ func Instances(values map[string]any) []Instance {
 			continue
 		}
 		arr := hasEnvPrefix(cfg)
+		noRoute := !Published(values, app)
 		instances, _ := cfg["instances"].([]any)
 		if len(instances) == 0 {
-			out = append(out, Instance{Name: app, App: app, Arr: arr})
+			out = append(out, Instance{Name: app, App: app, Arr: arr, NoRoute: noRoute})
 			continue
 		}
 		for _, raw := range instances {
@@ -66,7 +80,7 @@ func Instances(values map[string]any) []Instance {
 			if suffix != "" {
 				name = app + "-" + suffix
 			}
-			out = append(out, Instance{Name: name, App: app, Arr: arr, Host: suffixHost(inst)})
+			out = append(out, Instance{Name: name, App: app, Arr: arr, Host: suffixHost(inst), NoRoute: noRoute})
 		}
 	}
 	return out

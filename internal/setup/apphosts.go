@@ -33,7 +33,8 @@ type Host struct {
 //
 // A name is the instance's, not its app's (`s5n.appHost`), and the instance's `host`
 // override wins: a second instance of an app that lives at a host of its own is reached at
-// <instance>.<domain>, or at the name its values chose.
+// <instance>.<domain>, or at the name its values chose. An app whose route is off
+// (`apps.<app>.route`) is served at no name, so none is resolved for it.
 //
 // A plain function because apply makes the same decision (TLSHosts.Ensure). Two empty
 // answers are a match on purpose: a made-up name resolves nothing under it, so a test box
@@ -43,7 +44,7 @@ func appHostsFor(ctx context.Context, resolver Resolver, cat *catalog.Catalog, d
 	hosted := make([]seedbox.Instance, 0, len(instances))
 	for _, inst := range instances {
 		entry, ok := cat.App(inst.App)
-		if ok && entry.Exposure == catalog.ExposureHost {
+		if ok && entry.Exposure == catalog.ExposureHost && !inst.NoRoute {
 			hosted = append(hosted, inst)
 		}
 	}

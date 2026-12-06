@@ -675,6 +675,38 @@ func TestAHostIsTheInstancesName(t *testing.T) {
 
 }
 
+// An app whose web route is off is served at no name: apply writes no certificate for it,
+// so a name a previous run served is pruned rather than renewed forever.
+func TestAnUnpublishedAppIsServedAtNoName(t *testing.T) {
+	chart := testChart(t)
+	values := map[string]any{"apps": map[string]any{
+		"radarr": map[string]any{"enabled": true, "route": false},
+	}}
+	hosts, err := hostedHosts(chart, values, "box.example.com")
+	if err != nil {
+		t.Fatalf("hostedHosts: %v", err)
+	}
+	if len(hosts) != 0 {
+		t.Fatalf("hosts = %v, want none: the app publishes no route", hosts)
+	}
+}
+
+func TestAnUnpublishedAppDropsTheNameAPreviousRunServed(t *testing.T) {
+	f := newFakes(t)
+	enableRadarrInGrant(t, f.grantPath)
+	f.writeValues(t, "apps:\n  radarr:\n    route: false\n")
+	f.hosts = &fakeHosts{events: &f.events}
+	if _, err := f.apply(t); err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	if len(f.hosts.prunes) != 1 {
+		t.Fatalf("the pruning step ran %d times, want once", len(f.hosts.prunes))
+	}
+	if got := f.hosts.prunes[0].Served; len(got) != 1 || got[0] != "box.example.com" {
+		t.Fatalf("served = %v, want the box's own name alone: radarr's route is off", got)
+	}
+}
+
 // A run with nothing to add still removes what a previous one wrote and this one does not
 // serve: the plan carries every name this run serves, so the pruning half knows what to
 // keep.

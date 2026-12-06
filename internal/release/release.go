@@ -1253,7 +1253,7 @@ func oidcGatewayIP(values map[string]any) string {
 
 // hostedHosts is <instance>.<domain> for every enabled instance of an `exposure: host`
 // app: the name is the instance's, because a second instance of one app is reached under
-// a name of its own.
+// a name of its own. An app whose route is off is served at no name at all.
 func hostedHosts(chart Chart, values map[string]any, domain string) ([]string, error) {
 	if len(chart.Catalog) == 0 || domain == "" {
 		return nil, nil
@@ -1265,7 +1265,7 @@ func hostedHosts(chart Chart, values map[string]any, domain string) ([]string, e
 	var hosted []seedbox.Instance
 	for _, inst := range seedbox.Instances(values) {
 		app, ok := cat.App(inst.App)
-		if !ok || app.Exposure != catalog.ExposureHost {
+		if !ok || app.Exposure != catalog.ExposureHost || inst.NoRoute {
 			continue
 		}
 		hosted = append(hosted, inst)

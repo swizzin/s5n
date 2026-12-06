@@ -198,6 +198,79 @@ func TestTheHostsWithNoRecordAreOneRow(t *testing.T) {
 	}
 }
 
+// unpublishedGrant is a box that already exists, with alpha on a path and gamma served at
+// a host of its own: the shape a re-run reads its route keys from.
+const unpublishedGrant = `namespace: seedbox
+login: alice
+
+global:
+  puid: 1000
+  pgid: 1000
+
+storage:
+  data:
+    path: /srv/s5n/data
+  config:
+    path: /srv/s5n/config
+
+gateway:
+  host: box.example.com
+
+apps:
+  alpha:
+    enabled: true
+  gamma:
+    enabled: true
+`
+
+// A name is claimed only by an app the box publishes: apps.<app>.route=false leaves the
+// app running (its callers inside the release reach it by Service) and its host unresolved,
+// uncertified and without a login rule.
+func TestAnUnpublishedAppClaimsNoHost(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, unpublishedGrant)
+	write(t, h.valuesPath, "apps:\n  gamma:\n    route: false\n")
+	// Only the domain answers: resolving gamma's name would be work nobody asked for, and
+	// its absence must not stop the run.
+	h.decision.Resolver = stubResolver{addrs: map[string][]string{
+		"box.example.com": {"203.0.113.7"},
+	}}
+	res, err := h.run(hostedOptions(h))
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(res.Hosts) != 1 || res.Hosts[0].Host != "box.example.com" {
+		t.Fatalf("hosts = %+v, want the box's own name alone", res.Hosts)
+	}
+	if len(h.logins) != 1 {
+		t.Fatalf("the login was installed %d times, want once", len(h.logins))
+	}
+	if got := strings.Join(h.logins[0].Hosted, ","); got != "" {
+		t.Fatalf("the login's hosted names = %q, want none: gamma is unpublished", got)
+	}
+	if strings.Contains(h.out.String(), "gamma.box.example.com") {
+		t.Fatalf("init still speaks of gamma's host:\n%s", h.out)
+	}
+}
+
+// A host override on an unpublished app is a key that does nothing: the name is claimed
+// nowhere, so it cannot collide with a served one and is not refused.
+func TestAnUnpublishedAppsHostOverrideIsNotRefused(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, unpublishedGrant)
+	write(t, h.valuesPath, "apps:\n  gamma:\n    route: false\n    host: a.b.box.example.com\n")
+	h.decision.Resolver = stubResolver{addrs: map[string][]string{
+		"box.example.com": {"203.0.113.7"},
+	}}
+	res, err := h.run(hostedOptions(h))
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(res.Hosts) != 1 {
+		t.Fatalf("hosts = %+v, want only the box's own name", res.Hosts)
+	}
+}
+
 // A name is the instance's, not its app's: a second instance of an app served at a host
 // of its own is reached under a name of its own, and App stays the app, which is what
 // the login's own-sign-in list is keyed by.

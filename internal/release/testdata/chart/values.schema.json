@@ -90,6 +90,7 @@
         "properties": {
           "enabled": { "type": "boolean" },
           "port": { "type": "integer" },
+          "route": { "type": "boolean" },
           "image": {
             "type": "object",
             "additionalProperties": false,
