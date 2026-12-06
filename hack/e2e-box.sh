@@ -32,7 +32,8 @@
 #                 stays; then a re-apply keeps the hold, a release pinning another
 #                 image lapses it, and `box rollback --pin` restores a copy as an
 #                 ordinary values pin. One of the four scenarios whose volume roots
-#                 are host directories mounted into the node (see VOLUME ROOTS).
+#                 are host directories mounted into the node (see VOLUME ROOTS), where
+#                 `box shell` runs its commands and writes a file the host then reads.
 #   upgrade       a box a *published* release installed, moved to this tree's chart:
 #                 every published chart mirrored, box 0.6.0 fetched and verified, and
 #                 the update path its upgrade-from floors require. The only scenario
@@ -6940,6 +6941,39 @@ PY
   after=$(qbit_tuning) || true
   [ "$after" = "$stock" ] || { echo "after --undo qBittorrent holds '${after}', want '${stock}'"; fail=1; }
   grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" && { echo "--undo left 10g+ in the values file"; fail=1; }
+
+  # ---- box shell -----------------------------------------------------------
+  # The chart's toolbox in a throwaway pod: a command's own exit code, the data claim as
+  # the only thing it can write, the clients' APIs, and no pod left when it ends. These
+  # roots are host directories, so what a shell wrote is read back where a person would
+  # look for it.
+  log "box shell: mkbrr, a file under /data owned by the seedbox's user, qBittorrent's API, no pod left"
+  local shell_args=(--chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES"
+    --grant "$WORK/grant.yaml" --kubeconfig "$WORK/kubeconfig")
+  if "$WORK/box" shell "${shell_args[@]}" -- mkbrr version >"$WORK/shell-version.txt" 2>&1; then
+    cat "$WORK/shell-version.txt"
+  else
+    cat "$WORK/shell-version.txt"; fail=1; return 0
+  fi
+  grep -qE '[0-9]+\.[0-9]+\.[0-9]+' "$WORK/shell-version.txt" ||
+    { echo "box shell -- mkbrr version printed no version:"; cat "$WORK/shell-version.txt"; fail=1; }
+  if "$WORK/box" shell "${shell_args[@]}" -- sh -c 'touch /data/shell-probe' >"$WORK/shell-touch.txt" 2>&1; then
+    cat "$WORK/shell-touch.txt"
+  else
+    cat "$WORK/shell-touch.txt"; fail=1
+  fi
+  owner=$(stat -c '%u:%g' "$DATA_PATH/shell-probe" 2>/dev/null || true)
+  [ "$owner" = "${SEEDBOX_PUID}:${SEEDBOX_PGID}" ] ||
+    { echo "/data/shell-probe is owned by '${owner:-nothing}', want the seedbox's ${SEEDBOX_PUID}:${SEEDBOX_PGID}"; fail=1; }
+  qbt_port=$($K -n "$NS" get svc qbittorrent -o jsonpath='{.spec.ports[0].port}')
+  api=$("$WORK/box" shell "${shell_args[@]}" -- curl -fsS "http://qbittorrent:${qbt_port}/api/v2/app/version" 2>"$WORK/shell-api.err" || true)
+  case "$api" in
+    v*) echo "  qBittorrent answered ${api} through the shell" ;;
+    *) echo "box shell reached no qBittorrent API: '${api}'"; cat "$WORK/shell-api.err" 2>/dev/null || true; fail=1 ;;
+  esac
+  left=$($K -n "$NS" get pods -l s5n.io/role=shell --no-headers 2>/dev/null | grep -c . || true)
+  [ "$left" = 0 ] ||
+    { echo "${left} shell pods are still in ${NS}:"; $K -n "$NS" get pods -l s5n.io/role=shell; fail=1; }
 
   return 0
 }

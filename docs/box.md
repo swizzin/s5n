@@ -619,6 +619,7 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box status` | root, user | the one-screen answer to "is my box okay?" | D | built |
 | `box doctor` | root, user | the slow probes behind status | D | planned |
 | `box logs <app>` | root, user | the app's last 100 lines; `--follow`, `--lines`, and `--previous` for the run before a restart | D | built |
+| `box shell [-- <cmd>]` | root, user | a shell, or one command, in a throwaway toolbox pod on the box's data | D | built |
 | `box restart <app>` | root, user | restarts one app | P | planned |
 | `box backup` / `restore` | root, user | app configs, qBittorrent state, Arr databases; nothing until configured | D | planned |
 | `box migrate` | root | adopts an install box didn't make: `discover` reads and plans, `cutover` takes the final snapshot, `apply` installs or adopts from it | D | built |
@@ -1109,6 +1110,28 @@ itself — and the row it prints names the command that clears it:
 - **Never `--force-conflicts`.** It makes the rollback succeed by taking box's fields for
   `helm`; the next `box apply` then fails with the same conflict, against `helm` rather than
   `box`.
+
+### box shell (decided)
+
+`sudo box shell` opens a shell on the box; `sudo box shell -- <cmd>` runs one command and
+hands back its exit code. Either way box creates one pod of the chart's toolbox image in
+the release namespace, attaches to it through the API server, and deletes the pod when the
+session ends — on a Ctrl-C, a dropped connection or a signal as well, so nothing of a
+session outlives it.
+
+What the shell has is the box's own files and the clients' APIs: the data claim at `/data`
+read-write, every granted mount under it, an empty home and `/tmp`, and the seedbox's
+`puid`/`pgid`, so what it writes belongs where the apps expect it. It has no config claim,
+no service account token, no ingress, and a read-only root: a shell installs nothing that
+outlives it. Its egress is the release's own — the internet, for rclone and aria2 — plus
+the torrent clients' API ports, which is how `rtcontrol` and qBittorrent's API answer
+without a login.
+
+The image is the chart's, not a value: `box shell` reads the toolbox variant from the
+chart the deployed release is on, so a shell always runs what `box update` last blessed.
+A box with no release deployed is refused with one line. A pod an interrupted run left
+behind is deleted by the next `box shell` once it is twelve hours old, and `box status`
+lists any that are still there.
 
 ### How box versions against the chart (proposed)
 
