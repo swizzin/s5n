@@ -107,26 +107,26 @@ func TestStatusPendingSignInIsNotAFailedRow(t *testing.T) {
 	t.Fatal("no row for jfa-go")
 }
 
-// The grant is where a person asked for an app, including one box holds off: status
-// reads it, so an app the release does not run is still the person's.
-func TestGrantApps(t *testing.T) {
+// The values are where a person turned an app on, including one box holds off: status
+// reads them, so an app the release does not run is still the person's.
+func TestSwitchedOnApps(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
 	doc := "namespace: testbox\n" +
 		"storage:\n  data:\n    path: " + filepath.Join(dir, "data") + "\n  config:\n    path: " + filepath.Join(dir, "config") + "\n" +
-		"apps:\n  jfa-go:\n    enabled: true\n  radarr:\n    enabled: false\n  sonarr:\n    enabled: true\n"
+		"allow: [all]\n"
 	if err := os.WriteFile(grant, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	values := filepath.Join(dir, "values.yaml")
-	if err := os.WriteFile(values, []byte("apps: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(values, []byte("apps:\n  jfa-go:\n    enabled: true\n  radarr:\n    enabled: false\n  sonarr:\n    enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sb, err := seedbox.Load(grant, values)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(grantApps(sb), ","); got != "jfa-go,sonarr" {
-		t.Fatalf("grantApps = %q, want the grant's switched-on apps", got)
+	if got := strings.Join(switchedOnApps(sb), ","); got != "jfa-go,sonarr" {
+		t.Fatalf("switchedOnApps = %q, want the values' switched-on apps", got)
 	}
 }

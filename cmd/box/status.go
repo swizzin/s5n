@@ -72,7 +72,7 @@ type statusFacts struct {
 	// is the block's one clause when it could not be read.
 	Apps       []update.Instance
 	AppsReason string
-	// Granted is the apps the grant switches on, including one box holds off the
+	// Granted is the apps the values switch on, including one box holds off the
 	// release: the files keep what the person asked for.
 	Granted []string
 	// Shells are the toolbox pods a `box shell` holds open: one line each, so a shell
@@ -329,7 +329,7 @@ func statusAppRows(f statusFacts) []say.Row {
 		}
 		rows = append(rows, row)
 	}
-	// An app the grant switches on that the release does not run is one box holds off,
+	// An app the values switch on that the release does not run is one box holds off,
 	// and the receipt says why: the files keep what the person asked for.
 	for _, wait := range statusWaitingApps(f) {
 		rows = append(rows, say.Row{
@@ -340,13 +340,13 @@ func statusAppRows(f statusFacts) []say.Row {
 	return rows
 }
 
-// statusWaitingApp is an app the grant switches on and the release does not run
+// statusWaitingApp is an app the values switch on and the release does not run
 // because box has not proved its sign-in: it is held off rather than started to fail.
 type statusWaitingApp struct {
 	App, Step, Detail string
 }
 
-// statusWaitingApps is those apps, in the grant's order.
+// statusWaitingApps is those apps, in name order.
 func statusWaitingApps(f statusFacts) []statusWaitingApp {
 	running := make(map[string]bool, len(f.Apps))
 	for _, app := range f.Apps {
@@ -785,7 +785,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
 	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
 	facts.Pins = valuePins(sb)
-	facts.Granted = grantApps(sb)
+	facts.Granted = switchedOnApps(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {
 		facts.TimerInstalled = true
 	}
@@ -877,10 +877,10 @@ func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
 	return out
 }
 
-// grantApps is the apps the grant switches on, sorted: what the person asked for, which
-// an app box holds off is not in the release to show.
-func grantApps(sb *seedbox.Seedbox) []string {
-	apps, _ := sb.Grant.Map()["apps"].(map[string]any)
+// switchedOnApps is the apps the values switch on, sorted: what the person asked for,
+// which an app box holds off is not in the release to show.
+func switchedOnApps(sb *seedbox.Seedbox) []string {
+	apps, _ := sb.Values.Map()["apps"].(map[string]any)
 	var out []string
 	for app, entry := range apps {
 		fields, _ := entry.(map[string]any)
