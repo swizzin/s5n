@@ -19,9 +19,8 @@ const (
 
 // presetPlugin is the image's core plugin that applies session-settings.json at every
 // daemon start (apps/deluge/README.md, "Session settings preset"), and labelPlugin is
-// Deluge's own, which the Arrs' categories need: their client sets one per torrent with
-// label.set_torrent (Sonarr's Deluge.cs:74-77 at v5.0.0.3041, DelugeProxy.cs's
-// SetTorrentLabel).
+// Deluge's own: an Arr with a category set fails its client test when the plugin is
+// inactive (Sonarr's Deluge.cs:328-337 at v5.0.0.3041).
 const (
 	presetPlugin = "SessionSettings"
 	labelPlugin  = "Label"
