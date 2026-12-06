@@ -188,7 +188,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "transmission") (eq $inst.app "nzbget") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
@@ -931,6 +931,45 @@ spec:
           args:
             - jackett-config
             - --conf=/config/Jackett/ServerConfig.json
+            - --port={{ $cfg.port }}
+            - --base-path={{ $urlBase }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "nzbhydra2" }}
+        {{- /* NZBHydra2 loads its whole settings file and writes the whole object back at
+               every start (BaseConfigHandler.java:60-65 at v9.4.0), so the chart edits the
+               file the operator's indexers live in rather than owning it: the port, URL
+               base, login type and update check, and no other key (internal/nzhconf). Its
+               image copies /defaults/nzbhydra.yml onto an empty claim only when its own
+               entrypoint runs (apps/nzbhydra2/entrypoint.sh:5-7), which is after the init
+               containers, so this step copies it first: the config step needs the app's
+               full config, not a fragment of one. */}}
+        - name: defaults
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if [ ! -f /config/nzbhydra.yml ]; then
+                cp /defaults/nzbhydra.yml /config/nzbhydra.yml
+              fi
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - nzbhydra2-config
+            - --conf=/config/nzbhydra.yml
             - --port={{ $cfg.port }}
             - --base-path={{ $urlBase }}
           securityContext:

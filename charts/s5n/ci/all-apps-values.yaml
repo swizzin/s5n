@@ -70,6 +70,10 @@ apps:
   # keeps /jackett and its Torznab API answers there.
   jackett:
     enabled: true
+  # Its prefix is its own main.urlBase, sealed in nzbhydra.yml by the init container,
+  # so the route keeps /nzbhydra2 and its Newznab API answers there.
+  nzbhydra2:
+    enabled: true
   # Its library is /data/media/books, made by its init on the data claim; the box's login
   # signs people in through the header.
   calibre-web:

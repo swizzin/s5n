@@ -1190,6 +1190,9 @@ func TestRealChartSnapshots(t *testing.T) {
 		// The settings file the chart owns keys in, and one JSON per indexer, which is
 		// the credential or cookie it signs in with (internal/jackconf, internal/migrate/jackett).
 		"jackett": "Jackett/ServerConfig.json,Jackett/Indexers/*.json",
+		// The whole configuration, and the database beside it: history and stats an
+		// upgrade may convert (internal/nzhconf, internal/migrate/nzbhydra2).
+		"nzbhydra2": "nzbhydra.yml,database/nzbhydra.mv.db",
 		"plex": "Library/Application Support/Plex Media Server/Preferences.xml," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db-wal," +
@@ -1303,11 +1306,11 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":       "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"radarr":       "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"lidarr":       "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"sonarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"radarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"lidarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
 		"bazarr":       "jellyfin,plex,radarr,sonarr",
-		"prowlarr":     "jackett,lidarr,nzbget,qbittorrent,radarr,sabnzbd,sonarr,transmission",
+		"prowlarr":     "jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,sabnzbd,sonarr,transmission",
 		"tautulli":     "plex",
 		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
@@ -1329,7 +1332,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbget"} {
+	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbhydra2", "nzbget"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}

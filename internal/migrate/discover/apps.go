@@ -19,6 +19,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 	"github.com/swizzin/s5n/internal/nzbconf"
+	"github.com/swizzin/s5n/internal/nzhconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
 )
 
@@ -78,6 +79,9 @@ var catalogApps = map[string]appInfo{
 	// Jackett keeps its state under XDG_CONFIG_HOME, so its settings file is one level
 	// down the chart's /config (RuntimeSettings.DataFolder at v0.25.97).
 	"jackett": {config: []string{configPath}, port: jackettPort},
+	// NZBHydra2's whole configuration is nzbhydra.yml at the data folder its image
+	// starts with (--datafolder /config).
+	"nzbhydra2": {config: []string{configPath}, port: nzbhydra2Port},
 	// Plex's config is mostly its library (Metadata, Media: artwork and previews
 	"plex":     {config: []string{configPath}, port: plexPort, scratch: []string{"/transcode"}},
 	"tautulli": {config: []string{configPath}, port: tautulliPort},
@@ -483,6 +487,20 @@ func jackettPort(_ string, conf appConfig, _ map[string]string) (int, bool, erro
 		return p, true, nil
 	}
 	return 9117, true, nil
+}
+
+// nzbhydra2Port is main.port in nzbhydra.yml, the data folder the image starts
+// with (--datafolder /config, apps/nzbhydra2/entrypoint.sh:22-23 at 9.4.0); a file
+// without the key reads as the app's own default, 5076 (baseConfig.yml:325).
+func nzbhydra2Port(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("nzbhydra.yml")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	if p, ok := nzhconf.Port(data); ok {
+		return p, true, nil
+	}
+	return 5076, true, nil
 }
 
 // nzbgetPort is NZBGET__PORT, which the image's entrypoint passes to --server as

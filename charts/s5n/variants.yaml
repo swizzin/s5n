@@ -119,6 +119,17 @@ jackett:
     tag: "0.25.97"
     digest: sha256:01dedfaf8daa8aa7323add20e785ca1962e93c26ff6e090496944667bbb35fa9
 
+nzbhydra2:
+  default:
+    # The same publisher again. Its Dockerfile ends USER nobody:nogroup behind
+    # catatonit, starts the app with --datafolder /config and sets -Xmx256M in
+    # JAVA_TOOL_OPTIONS (apps/nzbhydra2/Dockerfile:9,38,42 and
+    # entrypoint.sh:22-23 at 9.4.0). It writes /config (its logs and database) and
+    # /tmp, which every app's pod mounts as an emptyDir.
+    repository: ghcr.io/home-operations/nzbhydra2
+    tag: "9.4.0"
+    digest: sha256:6ac32f346185da6a9676e91d23842e8cfd8d38af8d7da11252d0c324eaf79a7b
+
 lidarr:
   default:
     repository: ghcr.io/home-operations/lidarr

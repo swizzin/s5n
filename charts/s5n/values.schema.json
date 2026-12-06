@@ -500,6 +500,9 @@
         "jackett": {
           "$ref": "#/definitions/simpleApp"
         },
+        "nzbhydra2": {
+          "$ref": "#/definitions/simpleApp"
+        },
         "plex": {
           "type": "object",
           "additionalProperties": false,

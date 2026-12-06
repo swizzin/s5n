@@ -243,6 +243,29 @@ apps:
     resources: {}
     env: {}
 
+  # NZBHydra2 is opt-in: a Newznab indexer proxy beside Prowlarr and Jackett, for a
+  # box whose indexer list already is an NZBHydra2 one. Nothing here wires its
+  # indexers into an Arr: each one's Newznab feed is added by hand, with the key
+  # the app minted.
+  nzbhydra2:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 5076
+    # Its prefix is its own main.urlBase, which the init container seals before every
+    # start, so the app builds its URLs under /nzbhydra2 and the route keeps the path.
+    rewritePath: false
+    resources:
+      # The image sets -Xmx256M in JAVA_TOOL_OPTIONS (apps/nzbhydra2/Dockerfile:9 at
+      # 9.4.0), so the heap has its own ceiling and the limit only has to hold the
+      # JVM and its metaspace.
+      requests:
+        memory: 192Mi
+      limits:
+        memory: 512Mi
+    env: {}
+
   # Plex first: Tautulli and Seerr both attach to it. A missing or expired claim token leaves
   # Plex unclaimed; the wiring Job still deploys it and proves it answers.
   plex:
