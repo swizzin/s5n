@@ -79,9 +79,9 @@ certificates are per host name.
 
 **Users get a shell (decided).** They need one to run box and to reach their own media.
 
-**Root installs and removes apps; users run their own (decided).** Users can read logs,
+**Root allows apps; users turn them on and off and run them (decided).** Users can read logs,
 restart, update and back up their own apps; restart and backup are planned. Root decides
-which apps they have.
+which apps they may have.
 
 ### Two files per seedbox (decided)
 
@@ -90,10 +90,11 @@ pointing at someone else's downloads would end the isolation. So each seedbox is
 into what root grants and what the user tunes:
 
 - **Grant**, `/etc/s5n/seedboxes/<user>.yaml`, root-owned: domain, namespace,
-  puid/pgid, data and config paths, the apps the user has. Root edits it with
-  `box adduser`, `box install` and `box remove` (planned).
+  puid/pgid, data and config paths, the apps the user may run, their node ports and
+  instances. Root edits it with `box adduser`, `box allow` and `box disallow` (planned).
 - **Values**, `~<user>/.config/box/values.yaml`, user-owned: everything else the
-  schema allows (app settings, tuning, image variants, schedules).
+  schema allows (which allowed apps and instances run, app settings, tuning, image
+  variants, schedules).
 
 Hand edits to either file are preserved: box reads, merges and diffs, and never
 regenerates a file from scratch. box merges the two, and the grant always wins. A grant
@@ -106,6 +107,86 @@ release's `values.schema.json`, and edits either file by splicing the bytes of t
 key that changed, so comments, key order, blank lines and indentation survive. `box` is
 not wired to it yet. The per-key decision of what the grant owns lives in
 `internal/seedbox/grant.go`; the torrent port below is treated as the grant's for now.
+
+### The grant allows apps; values turns them on (decided, mechanism proposed)
+
+The grant says which apps a user may run; whether they run them is the user's (decided). Root
+can keep a user off the media servers and leave them every torrent client.
+
+**The allowlist (decided).** `allow:` is a grant key: app names and catalog groups. `all`
+allows every app.
+
+```yaml
+# /etc/s5n/seedboxes/alice.yaml
+allow: [torrent, usenet, indexers, library, filebrowser]
+```
+
+Each catalog entry names one `group:`, named for the job rather than the app family, so a
+replacement lands in the group of what it replaces. A new catalog app in an allowed group is
+allowed with no root edit, and starts off. The catalog check refuses an app with no group and a
+group named like an app. The groups may still be refined:
+
+| group | apps |
+|---|---|
+| `torrent` | qbittorrent, transmission, qui, flood, autobrr, pbh |
+| `usenet` | sabnzbd, nzbget, nzbhydra2 (an indexer, useless without usenet) |
+| `indexers` | prowlarr, jackett |
+| `library` | sonarr, radarr, lidarr, bazarr |
+| `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web |
+| `tools` | filebrowser, netronome, syncthing |
+
+A grant without `allow:` is an error naming the key; a missing key never means every app.
+`box configure` writes `allow: [all]` for root's own box (decided).
+
+**On and off are the user's (proposed).** `apps.<app>.enabled` is a values key. box refuses an
+app the values turn on that the grant does not allow, naming the app, the values line and the
+grant's `allow:` line. `requires` is checked against the apps turned on; allowing an app whose
+requirement no allowed app can meet is refused at the allow.
+
+**Node ports are assigned when root allows the app (decided).** A user cannot pick a port
+shared with every other box, and a port assigned at allow needs nothing of root's in the user's
+path. A port is held for an app never turned on; disallowing frees it. Reservations past the
+lower band take ports from the rest of the range ("Root assigns the node ports apps declare").
+
+**Instances: root allows, the user runs (decided, mechanism proposed).** The grant's instance
+list (suffix, host, category) stays whole: a suffix is a host name and a certificate, a category
+a directory. The list holds no `enabled`. The user turns an instance on in values by its name;
+box folds that into the list before rendering, and the chart does not change. The key is box's,
+never read by the chart, and says so in its comment. An instance named there that the grant's
+list does not hold is refused like a disallowed app.
+
+**The cluster enforces the allowlist (proposed).** A user's admission parameters
+(`s5n-grant-<namespace>`) narrow to it: `blessedRepositories` holds the blessed repositories of
+the allowed apps plus box's own image, which the wiring Job runs, and `nodePorts` the ports of
+the allowed apps. Otherwise a user's kubeconfig runs a disallowed app's image past box. This
+needs each repository to belong to one app, which the catalog check enforces. Root's box is
+unbound, so `all` narrows nothing there.
+
+**Commands (decided, planned).**
+
+| command | who | does |
+|---|---|---|
+| `box allow <app\|group>` | root | adds to the grant's `allow:`, assigns the node ports, rewrites the admission parameters; `--instance <name>` adds an instance to the grant's list |
+| `box disallow <app\|group>` | root | removes from `allow:`, writes `enabled: false` into the user's values, applies and frees the ports; keeps the config; `--purge` deletes it |
+| `box install <app>` | root, user | writes `enabled: true` into the user's values and applies; `--instance <name>` turns on one instance; refuses an app the grant does not allow |
+| `box remove <app>` | root, user | writes `enabled: false` and applies; keeps the config; `--purge` deletes it |
+
+Root runs `install` and `remove` on a user's box with `--user`. Editing values and `box apply`
+does the same, and so will a dashboard's change requests, which never touch the grant.
+
+`disallow` leaves grant, values and release agreeing (decided): a root action never leaves a
+values file the user's next apply refuses, so the refusal fires only if the user turns the app
+back on by hand. Config is deleted only by a typed `--purge` (decided). The config is the
+user's, under their uid, so `remove --purge` is theirs too; turning an app off in values never
+deletes.
+
+**Migration (proposed; root's own `all` decided).** One grant migration on the first
+`box apply` or `box update` that carries it: each grant `apps.<app>.enabled` and each instance's
+`enabled` move to the user's values file, spliced with comments kept. A user's grant gets
+`allow:` listing exactly the apps that were on, by name, never a group, so nothing widens.
+Root's own grant gets `all`. It raises `upgrade-from` per the version floor policy, and the
+upgrade e2e proves it: a grant from the floor release in, the same apps and instances running
+out.
 
 ### Storage: host paths and claims box creates (decided)
 
@@ -240,8 +321,8 @@ user can't change it:
 user holds a kubeconfig for their namespace and can skip box (`kubectl set image`,
 `helm upgrade` with their own values, a Service on any nodePort). So root installs a
 ValidatingAdmissionPolicy at `bootstrap` and binds it to each user namespace at
-`adduser` (planned), with that user's grant as its parameters: only blessed image
-repositories, only the granted nodePorts and Service type, only the user and group its
+`adduser` (planned), with that user's grant as its parameters: only the blessed image
+repositories of the apps it allows, only the granted nodePorts and Service type, only the user and group its
 pods run as, and no SecurityPolicies or Gateways of the user's own (see Logins). Pod
 Security `restricted` still does the rest. This raises the chart's `kubeVersion` floor to
 1.30, where the API is GA.
@@ -249,7 +330,7 @@ Security `restricted` still does the rest. This raises the chart's `kubeVersion`
 **Root assigns the node ports apps declare (decided).** A port on the node is shared by
 every seedbox, so it lives in the grant with its Service type. The chart's catalog says
 which apps expose one, and `box configure` settles each, in catalog order, for every app
-it enables: a port the grant already holds is kept; otherwise box picks one at random
+it allows: a port the grant already holds is kept; otherwise box picks one at random
 from the lower band of the NodePort range (30000-30085 for the default range), skipping
 every nodePort a Service in the cluster holds and every port this run already picked.
 Kubernetes assigns its own nodePorts (a LoadBalancer's, one per listener) from the rest
@@ -608,8 +689,10 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D | planned |
 | `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D | planned |
 | `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P | planned |
-| `box install <app>` | root | adds an app to a seedbox; an Arr can take a second instance | D | planned |
-| `box remove <app>` | root | removes an app, keeping its config; `--purge` deletes it | D | planned |
+| `box allow <app\|group>` | root | lets a seedbox run an app or a catalog group; `--instance` adds an Arr's second instance | D | planned |
+| `box disallow <app\|group>` | root | takes an app back, turning it off; keeps its config, `--purge` deletes it | D | planned |
+| `box install <app>` | root, user | turns an allowed app or instance on | D | planned |
+| `box remove <app>` | root, user | turns an app off, keeping its config; `--purge` deletes it | D | planned |
 | `box apply` | root, user | makes the seedbox match the edited values: diff, confirm, apply | D | built |
 | `box update` | root, user | moves to the next chart release | D | built |
 | `box update <app>` | root, user | moves only that app to its next image | D | planned |
@@ -1058,7 +1141,8 @@ validated, self-signed otherwise. This is how box would do it.
 The Arrs take multiple instances (an HD and a 4K Sonarr), Bazarr one per Arr pair and
 Seerr one per media server (`mediaServer: plex|jellyfin`, at a name of its own). The chart
 models each as `instances:` on the app's entry, and today the grant's list is edited by
-hand. Proposed syntax: `box install sonarr --instance 4k`.
+hand. Root creates an instance with `box allow sonarr --instance 4k` and the user turns it on
+with `box install sonarr --instance 4k` (see "The grant allows apps").
 
 ### apply and update (decided)
 
