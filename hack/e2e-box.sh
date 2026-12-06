@@ -14730,6 +14730,141 @@ EOF
     { echo "the wiring receipt is not ok: $(status_field 'd.get("error")')"; fail=1; }
   [ "$fail" = 0 ] || return 0
 
+  # ---- jfa-go: the admin login Jellyfin's migration never gave box ---------
+  # jfa-go keeps no accounts of its own: its admin page signs in to Jellyfin's, and a
+  # migrated server keeps the accounts it had. box does not start an app whose sign-in
+  # no run has proved -- it would fail its start and Helm would wait out the release --
+  # so it holds jfa-go off, prints the Job's own steps, and the wiring Job runs anyway.
+  # Giving the account those steps name the Secret's password is what the run after it
+  # proves; the apply after that switches the app on.
+  log "jfa-go: held off while Jellyfin's login is pending, then switched on once one works"
+  python3 - "$WORK/grant.yaml" <<'PYGRANT' || { echo "could not turn jfa-go on in the grant"; fail=1; return 0; }
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+updated, count = re.subn(r"(?m)^(  jfa-go:\n    enabled: )false$", r"\1true", text)
+if count != 1:
+    sys.exit("the grant does not say apps.jfa-go.enabled: false (%d matches)" % count)
+open(path, "w").write(updated)
+PYGRANT
+  apply_jfa() { # apply_jfa <transcript>
+    box_root "$CLUSTER" apply --yes --paths-in-node \
+      --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+      --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+      --kubeconfig "$WORK/kubeconfig" --record "$WORK/cluster.yaml" >"$1" 2>&1
+  }
+  if apply_jfa "$WORK/apply-jfa-waiting.txt"; then
+    cat "$WORK/apply-jfa-waiting.txt"
+  else
+    cat "$WORK/apply-jfa-waiting.txt"; fail=1; return 0
+  fi
+  box_files_back "$CLUSTER" "$CONFIG_PATH"
+  for want in "! jfa-go" "waiting" "jellyfin/login is pending" "jellyfin-box-password"; do
+    grep -qF "$want" "$WORK/apply-jfa-waiting.txt" ||
+      { echo "the plan does not say jfa-go waits for Jellyfin's login (${want}):";
+        grep -v '^$' "$WORK/apply-jfa-waiting.txt" | head -10; fail=1; }
+  done
+  if grep -qF "apps.jfa-go.enabled: true" "$WORK/apply-jfa-waiting.txt"; then
+    echo "the plan showed jfa-go as switched on and did not switch it on"
+    fail=1
+  fi
+  if $K -n "$NS" get statefulset jfa-go >/dev/null 2>&1; then
+    echo "jfa-go was started although no run had proved Jellyfin's login"
+    fail=1
+  fi
+  [ "$fail" = 0 ] || return 0
+  # The receipt's pending row and the grant's switched-on app are what status reads: one
+  # row says the app waits, with the steps that fix it.
+  status_waiting=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || true
+  grep -qF "jellyfin/login is pending" <<<"$status_waiting" ||
+    { echo "box status does not say jfa-go waits for Jellyfin's login:";
+      grep -v '^$' <<<"$status_waiting" | head -12; fail=1; }
+  grep -qF "jellyfin-box-password" <<<"$status_waiting" ||
+    { echo "box status does not carry the steps that fix it:";
+      grep -v '^$' <<<"$status_waiting" | head -12; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # The steps, followed the way a person follows them: sign in as an administrator of
+  # the migrated server and give the account jfa-go uses the Secret's password.
+  jfa_password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.jellyfin-box-password}' 2>/dev/null | base64 -d || true)
+  [ -n "$jfa_password" ] ||
+    { echo "the release Secret holds no jellyfin-box-password to give Jellyfin's account"; fail=1; return 0; }
+  migrate_forward "$NS" svc/jellyfin 8096 || { fail=1; return 0; }
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" "$jfa_password" <<'PYLOGIN'
+import json, sys, urllib.error, urllib.request
+
+base, source_user, password, box_password = sys.argv[1:5]
+AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
+
+def call(path, body=None, token=None, method="GET"):
+    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit("jellyfin refused %s (%d): %r" % (path, err.code, err.read()[:200]))
+    return json.loads(raw) if raw.strip() else None
+
+token = call("/Users/AuthenticateByName", {"Username": source_user, "Pw": password}, method="POST")["AccessToken"]
+users = {u.get("Name"): u.get("Id") for u in call("/Users", token=token)}
+box_user = "s5n"
+if box_user in users:
+    # An administrator sets another account's password without the old one.
+    call("/Users/%s/Password" % users[box_user], {"CurrentPw": "", "NewPw": box_password, "ResetPassword": False},
+         token=token, method="POST")
+else:
+    made = call("/Users/New", {"Name": box_user, "Password": box_password}, token=token, method="POST")
+    users[box_user] = made["Id"]
+    print(f"  jellyfin: made the account {box_user!r} with the release Secret's password")
+# The wiring Job mints an API key with this account, and Jellyfin answers only an
+# administrator that request: the account a person makes in the UI is one too.
+policy = call("/Users/%s" % users[box_user], token=token)["Policy"]
+policy["IsAdministrator"] = True
+call("/Users/%s/Policy" % users[box_user], policy, token=token, method="POST")
+print(f"  jellyfin: {box_user!r} is an administrator")
+PYLOGIN
+  jfa_rc=$?
+  migrate_forward_stop
+  [ "$jfa_rc" = 0 ] || { echo "could not give Jellyfin's box account the Secret's password"; fail=1; return 0; }
+
+  # The run after the steps: this run's wiring signs in, so it is the one that says the
+  # next apply switches jfa-go on.
+  log "jfa-go: the run after the login works proves the sign-in"
+  if apply_jfa "$WORK/apply-jfa-proved.txt"; then
+    cat "$WORK/apply-jfa-proved.txt"
+  else
+    cat "$WORK/apply-jfa-proved.txt"; fail=1; return 0
+  fi
+  box_files_back "$CLUSTER" "$CONFIG_PATH"
+  jfa_login_after=$(status_field "[s['result'] for s in d['steps'] if s['name']=='jellyfin/login'][0]" 2>/dev/null || true)
+  [ "$jfa_login_after" = ok ] ||
+    { echo "the receipt's jellyfin/login is ${jfa_login_after:-missing} after the password was given, want ok"; fail=1; }
+  grep -qF "ready to switch on: jellyfin/login is ok" "$WORK/apply-jfa-proved.txt" ||
+    { echo "the run that proved the sign-in did not say the next apply switches jfa-go on:";
+      grep -v '^$' "$WORK/apply-jfa-proved.txt" | head -10; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  log "jfa-go: the apply after the proof switches it on"
+  # The settings directory box makes on a real host for an app the migration did not
+  # carry; --paths-in-node skips that, so the run's owner makes it here.
+  node_root "$CLUSTER" "mkdir -p '$CONFIG_PATH/jfa-go' && chown '${puid}:${pgid}' '$CONFIG_PATH/jfa-go'" ||
+    { echo "could not make jfa-go's settings directory"; fail=1; return 0; }
+  if apply_jfa "$WORK/apply-jfa-enabled.txt"; then
+    cat "$WORK/apply-jfa-enabled.txt"
+  else
+    cat "$WORK/apply-jfa-enabled.txt"; fail=1; return 0
+  fi
+  box_files_back "$CLUSTER" "$CONFIG_PATH"
+  wait_image_ready jfa-go-0 "$(chart_image jfa-go)" ||
+    { echo "jfa-go-0 is not ready on its chart image after the login worked"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
   # ---- paths on disk: the renames, and the hardlinks that survived them ----
   log "paths: the two renames on disk, and one inode per Arr's pair"
   for pair in "Downloads downloads" "library media"; do
