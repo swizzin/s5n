@@ -1303,18 +1303,19 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"radarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"lidarr":      "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"bazarr":      "jellyfin,plex,radarr,sonarr",
-		"prowlarr":    "jackett,lidarr,nzbget,qbittorrent,radarr,sabnzbd,sonarr,transmission",
-		"tautulli":    "plex",
-		"seerr":       "jellyfin,plex,radarr,sonarr,tautulli",
-		"qui":         "prowlarr,qbittorrent,radarr,sonarr",
-		"autobrr":     "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr,transmission",
-		"flood":       "qbittorrent",
-		"pbh":         "qbittorrent,transmission",
-		"maintainerr": "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli,transmission",
+		"sonarr":       "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"radarr":       "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"lidarr":       "jackett,jellyfin,nzbget,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"bazarr":       "jellyfin,plex,radarr,sonarr",
+		"prowlarr":     "jackett,lidarr,nzbget,qbittorrent,radarr,sabnzbd,sonarr,transmission",
+		"tautulli":     "plex",
+		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
+		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
+		"autobrr":      "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr,transmission",
+		"flood":        "qbittorrent",
+		"pbh":          "qbittorrent,transmission",
+		"transmission": "pbh",
+		"maintainerr":  "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli,transmission",
 	}
 	for name, edges := range want {
 		app, ok := cat.App(name)
@@ -1328,7 +1329,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "transmission", "plex", "jellyfin", "sabnzbd", "jackett", "nzbget"} {
+	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbget"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}

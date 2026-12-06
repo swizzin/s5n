@@ -72,9 +72,12 @@ apps:
     description: a second torrent client, beside qBittorrent
     instances: false
     default: false
-    # It calls nothing inside the release: its trackers and peers are outside it. Every
-    # Arr, Prowlarr, autobrr, Maintainerr and PeerBanHelper call it, and the wiring Job
-    # adds it to each Arr beside qBittorrent.
+    # Its trackers and peers are outside the release. Every Arr, Prowlarr, autobrr,
+    # Maintainerr and PeerBanHelper call it, and the wiring Job adds it to each Arr
+    # beside qBittorrent. It calls PeerBanHelper back for its blocklist: PBH sets
+    # blocklist-url to its own /blocklist/p2p-plain-format and the daemon fetches it
+    # (Transmission.java:56-62,124-152 at v9.5.4).
+    calls: [pbh]
     # Snapshot: the session settings, each torrent's destination and progress, its metadata.
     snapshot: [settings.json, resume/*.resume, torrents/*]
     # One peer port on the node, as qBittorrent's: the grant owns it and configure picks it.
@@ -355,14 +358,17 @@ apps:
     snapshot: [db/*.db, db/*/*.db, db/*/settings/*.db, flood.secret]
     questions: []
 
-  # Opt-in: an anti-leech firewall for the download client. It reads qBittorrent's peer list
-  # and tells it to drop the peers its rules reject, so it acts the moment it is connected.
+  # Opt-in: an anti-leech firewall for the torrent clients. It reads qBittorrent's and
+  # Transmission's peer lists and tells each to drop the peers its rules reject, so it acts
+  # the moment it is connected.
   pbh:
     description: drops the peers that cheat, leech or misbehave
     instances: false
     default: false
-    # Its whole job: read the downloader's peers and drop what its rules ban. Its GeoIP
-    # database and rule subscriptions come from the public internet, which needs no entry here.
+    # Its whole job: read each downloader's peers and drop what its rules ban. The
+    # downloaders also call it for their blocklists, and Transmission's fetch is the
+    # edge its entry lists. Its GeoIP database and rule subscriptions come from the
+    # public internet, which needs no entry here.
     calls: [qbittorrent, transmission]
     # Its WebUI fetches /api/... from the site root and builds asset URLs relative to it, so it
     # needs a host name of its own: pbh.<domain>.
