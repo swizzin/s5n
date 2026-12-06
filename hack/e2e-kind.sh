@@ -731,6 +731,26 @@ if ! install_release; then
   for pod in $($K -n "$NS" get pods -l job-name=s5n-wiring -o name 2>/dev/null | tail -1); do
     $K -n "$NS" logs "$pod" 2>&1 | tail -40 | sed 's/^/    /' || true
   done
+  # Helm names a workload that never became ready, not which container held it back.
+  echo "pods that are not ready, their containers' state and last log lines:"
+  $K -n "$NS" get pods -o json 2>/dev/null | python3 -c '
+import json, sys
+for p in json.load(sys.stdin)["items"]:
+    st = p.get("status", {})
+    ready = [c for c in st.get("conditions", []) if c["type"] == "Ready"]
+    if st.get("phase") == "Succeeded" or (ready and ready[0]["status"] == "True"):
+        continue
+    print(p["metadata"]["name"])
+    for c in st.get("initContainerStatuses", []) + st.get("containerStatuses", []):
+        print("  ", c["name"], "ready=%s" % c.get("ready"), "restarts=%s" % c.get("restartCount"), json.dumps(c.get("state")), json.dumps(c.get("lastState")))
+' 2>&1 | sed 's/^/  /' || true
+  for pod in $($K -n "$NS" get pods -o jsonpath='{range .items[?(@.status.phase!="Succeeded")]}{.metadata.name}{" "}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' 2>/dev/null | awk '$2 != "True" {print $1}'); do
+    $K -n "$NS" get events --field-selector "involvedObject.name=$pod" 2>&1 | tail -15 | sed 's/^/    /' || true
+    for c in $($K -n "$NS" get pod "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null); do
+      echo "  -- $pod/$c"
+      $K -n "$NS" logs "$pod" -c "$c" 2>&1 | tail -25 | sed 's/^/    /' || true
+    done
+  done
   exit 1
 fi
 # The claims are not release objects: a PV or PVC in the manifest would make `helm
