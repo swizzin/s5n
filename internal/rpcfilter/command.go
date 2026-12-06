@@ -31,6 +31,9 @@ type rtCommand struct {
 // ';' starts another command (:28), an unquoted ',' splits arguments (:19), and
 // a value starting with '$' is itself run (rpc/parse_commands.cc:57-80).
 func readCommand(s string) (rtCommand, error) {
+	if len(s) > maxValueLen {
+		return rtCommand{}, errNotPlain
+	}
 	i := skipSpace(s, 0)
 	start := i
 	if i == len(s) || !isLetter(s[i]) {
