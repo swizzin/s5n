@@ -122,7 +122,7 @@ func TestEffectiveWritesAuthEdge(t *testing.T) {
 func TestEffectiveRefusesAuthInEitherFile(t *testing.T) {
 	for _, edge := range []string{"true", "false"} {
 		t.Run("values "+edge, func(t *testing.T) {
-			s, err := Load(fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "auth:\n  edge: "+edge+"\n"))
+			s, err := loadForTest(t, fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "auth:\n  edge: "+edge+"\n"))
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -138,7 +138,7 @@ func TestEffectiveRefusesAuthInEitherFile(t *testing.T) {
 
 	t.Run("grant", func(t *testing.T) {
 		grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nauth:\n  edge: true\n")
-		s, err := Load(grant, "")
+		s, err := loadForTest(t, grant, "")
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -298,7 +298,7 @@ func TestEffectiveRefusesARepositoryInValues(t *testing.T) {
     image:
       repository: ghcr.io/example/radarr
 `)
-	s, err := Load(fixture(t, "grant.yaml"), values)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), values)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	locked, err := Load(writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\nrehearsalGate: 10.96.0.10:9153\n"), "")
+	locked, err := loadForTest(t, writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\nrehearsalGate: 10.96.0.10:9153\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 
 	// A lock with no gate would start each app before its pod's policy is in
 	// place.
-	gateless, err := Load(writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\n"), "")
+	gateless, err := loadForTest(t, writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 	}
 
 	for _, on := range []string{"true", "false"} {
-		s, err := Load(fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "rehearsal: "+on+"\n"))
+		s, err := loadForTest(t, fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "rehearsal: "+on+"\n"))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}

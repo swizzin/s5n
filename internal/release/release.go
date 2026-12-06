@@ -515,18 +515,27 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	if opts.Chart == nil && chart.Version != "" {
 		r.Chart(chart.Name, chart.Version, chart.Ref)
 	}
-	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
-	if err != nil {
-		return res, err
-	}
-	// The catalog's `requires`, before any cluster client: a release the wiring Job would
-	// refuse is never installed, and configure already refused the same selection.
+	// The catalog is read before the files are checked: the grant's allow list names
+	// groups, and a grant from before the allowlist is moved to it here, on the run
+	// that first reads it.
 	var cat *catalog.Catalog
 	if len(chart.Catalog) > 0 {
 		cat, err = catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
 		if err != nil {
 			return res, err
 		}
+		sb.Groups = cat.AppGroups()
+	}
+	if _, err := sb.MigrateGrant(); err != nil {
+		return res, err
+	}
+	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
+	if err != nil {
+		return res, err
+	}
+	// The catalog's `requires`, before any cluster client: a release the wiring Job would
+	// refuse is never installed, and configure already refused the same selection.
+	if cat != nil {
 		if unmet := cat.Unmet(EnabledApps(values)); len(unmet) > 0 {
 			return res, errors.New(strings.Join(unmet, "\n"))
 		}

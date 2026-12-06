@@ -322,6 +322,15 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.ReRun = sb.Grant.Exists
 
+	// The grant's allow list names groups, so box needs the catalog's app->group
+	// map before either file is read.
+	sb.Groups = d.Catalog.AppGroups()
+	// A box from before the allowlist is moved on its first root command, so the
+	// questions below edit the shape this box reads.
+	if _, err := sb.MigrateGrant(); err != nil {
+		return res, err
+	}
+
 	// The baseline every question is prefilled from: today's files or the chart's
 	// defaults.
 	base, err := d.baseline(sb, opts.Chart)
@@ -333,7 +342,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// The questions in docs/box.md's order: four steps, a fifth when an app has its
 	// own questions.
 	d.steps = 4
-	for _, name := range d.appsOn(grantNow, res.ReRun) {
+	for _, name := range d.appsOn(base, res.ReRun) {
 		if app, ok := d.Catalog.App(name); ok && len(app.Stored()) > 0 {
 			d.steps = 5
 			break
@@ -424,7 +433,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	d.step(3, "which apps should run here?")
-	apps, err := d.askApps(opts, grantNow, res.ReRun)
+	apps, err := d.askApps(opts, base, res.ReRun)
 	if err != nil {
 		return res, d.stop(err)
 	}
@@ -504,14 +513,22 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	// The node ports are on the node: read before any answer is written, so no free port
-	// is a refusal, not a half-finished dialog.
-	ports, err := d.decidePorts(ctx, apps, grantNow, opts)
+	// is a refusal, not a half-finished dialog. Root allows every app on this box, so
+	// every app that declares a port gets one, whether it is on now or not: a port
+	// assigned at allow needs nothing of the user's path. A migrate install switches
+	// apps on after the install, and its ports are decided here too.
+	ports, err := d.decidePorts(ctx, d.Catalog.Names(), grantNow, opts)
 	if err != nil {
 		return res, err
 	}
 
 	// Each selected app's own questions; a transient one waits for apply's confirm.
 	var stored []answer
+	// Which apps run is the user's answer, written to their values file: the grant
+	// only allows them.
+	for _, name := range d.Catalog.Names() {
+		stored = append(stored, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
+	}
 	var transient []catalog.Question
 	for _, name := range apps {
 		app, ok := d.Catalog.App(name)
@@ -597,10 +614,10 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		{key: "storage.config.path", value: configPath},
 		{key: "gateway.host", value: domain},
 	}
+	// Root's own box may run every app; which one runs is the user's answer, written
+	// to their values file below.
+	grantAnswers = append(grantAnswers, answer{key: "allow", value: []string{seedbox.All}})
 	grantAnswers = append(grantAnswers, mountAnswers(mountEdits)...)
-	for _, name := range d.Catalog.Names() {
-		grantAnswers = append(grantAnswers, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
-	}
 	// The node ports last, so the grant reads app by app.
 	for _, p := range d.declaredPorts() {
 		if port, ok := ports[p.Key]; ok {
@@ -1108,13 +1125,13 @@ func filesLine(lookup UserLookupFunc, puid, pgid int) string {
 }
 
 // appsOn is the preselected app list; `--apps` stays a starting answer the picker
-// shows.
-func (d *Decision) appsOn(grantNow map[string]any, reRun bool) []string {
+// shows. The values say which apps are on, because they are the user's.
+func (d *Decision) appsOn(base map[string]any, reRun bool) []string {
 	names := d.Catalog.Names()
 	var current []string
 	if reRun {
 		for _, name := range names {
-			if on, ok := lookupPath(grantNow, "apps."+name+".enabled"); ok {
+			if on, ok := lookupPath(base, "apps."+name+".enabled"); ok {
 				if b, _ := on.(bool); b {
 					current = append(current, name)
 				}
@@ -1131,7 +1148,7 @@ const appsNone = "none"
 // AskApps resolves the app list: the flag, else a multi-select. A migration hands over
 // `--apps none` and never sees the picker. Nothing is a legitimate answer, so the
 // picker's minimum is zero.
-func (d *Decision) askApps(opts Options, grantNow map[string]any, reRun bool) ([]string, error) {
+func (d *Decision) askApps(opts Options, base map[string]any, reRun bool) ([]string, error) {
 	names := d.Catalog.Names()
 	options := make([]Option, 0, len(names))
 	for _, name := range names {
@@ -1139,7 +1156,7 @@ func (d *Decision) askApps(opts Options, grantNow map[string]any, reRun bool) ([
 		options = append(options, Option{Value: name, Label: name, Help: app.Description})
 	}
 
-	current := d.appsOn(grantNow, reRun)
+	current := d.appsOn(base, reRun)
 
 	// "none" is the empty list spelled out, so it cannot sit beside an app: one of
 	// the two is not what the operator meant.
@@ -1366,6 +1383,7 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 		}
 		grantChanged = append(grantChanged, a.key)
 	}
+	valuesNow := sb.Values.Map()
 	for _, a := range storedAnswers {
 		if a.record {
 			if err := sb.SetValue(a.key, a.value); err != nil {
@@ -1374,7 +1392,12 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 			valuesChanged = append(valuesChanged, a.key)
 			continue
 		}
+		// Which apps run is compared with the file the answer goes to: the
+		// baseline already carries the chosen list, because the release renders it.
 		current, ok := lookupPath(base, a.key)
+		if strings.HasPrefix(a.key, "apps.") && strings.HasSuffix(a.key, ".enabled") {
+			current, ok = lookupPath(valuesNow, a.key)
+		}
 		if same(current, a.value) {
 			continue
 		}
@@ -1608,8 +1631,46 @@ func same(current, want any) bool {
 	case bool:
 		w, ok := want.(bool)
 		return ok && c == w
+	case []string:
+		return sameStrings(c, want)
+	case []any:
+		return sameStrings(c, want)
 	}
 	return false
+}
+
+// sameStrings compares two lists element by element, whatever YAML decoded them
+// as: the allow list is authored as text and read back as []any.
+func sameStrings(current, want any) bool {
+	w, ok := want.([]string)
+	if !ok {
+		return false
+	}
+	var got []string
+	switch c := current.(type) {
+	case []string:
+		got = c
+	case []any:
+		got = make([]string, 0, len(c))
+		for _, item := range c {
+			text, ok := item.(string)
+			if !ok {
+				return false
+			}
+			got = append(got, text)
+		}
+	default:
+		return false
+	}
+	if len(got) != len(w) {
+		return false
+	}
+	for i := range got {
+		if got[i] != w[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func asInt(v any) (int64, bool) {

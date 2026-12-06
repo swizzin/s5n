@@ -254,7 +254,7 @@ func TestTorrentPortIsDecidedForAChartThatDoesNotDeclarePorts(t *testing.T) {
   qbittorrent:
     description: the app with the peer port
     group: torrent
-  delta:
+  transmission:
     description: the app with a second node port
     group: indexers
 `
@@ -334,7 +334,7 @@ func TestTorrentPortRefusesWhenTheWholeRangeIsFull(t *testing.T) {
 // already decided is held like a Service's: two apps never share a number.
 func TestEveryEnabledAppsPortIsDecided(t *testing.T) {
 	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
-	apps := []string{"alpha", torrentApp, "delta"}
+	apps := []string{"alpha", torrentApp, "transmission"}
 
 	ports, err := h.decision.decidePorts(context.Background(), apps, nil, h.options())
 	if err != nil {
@@ -347,7 +347,7 @@ func TestEveryEnabledAppsPortIsDecided(t *testing.T) {
 		t.Fatalf("qBittorrent's port = %d, want 30001", got)
 	}
 	// 30001 is decided above: the next app's port must not reuse it.
-	if got := ports["apps.delta.listen.port"]; got != 30002 {
+	if got := ports["apps.transmission.torrent.port"]; got != 30002 {
 		t.Fatalf("the second app's port = %d, want 30002", got)
 	}
 	got := h.out.String()
@@ -375,6 +375,7 @@ func TestPlanShowsTheTorrentPortOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the files init wrote: %v", err)
 	}
+	sb.Groups = h.decision.Catalog.AppGroups()
 	effective, err := sb.Effective(chart)
 	if err != nil {
 		t.Fatalf("effective values: %v", err)
@@ -412,6 +413,7 @@ func TestPlanShowsTheTorrentPortOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the files after the second run: %v", err)
 	}
+	again.Groups = h.decision.Catalog.AppGroups()
 	effective2, err := again.Effective(chart)
 	if err != nil {
 		t.Fatalf("effective values: %v", err)
@@ -435,19 +437,20 @@ func TestTorrentPortUnaskedWithoutTheKey(t *testing.T) {
 	}
 }
 
-// A box without qBittorrent has no peer port: nothing listens, so nothing holds it.
-func TestTorrentPortUnaskedWithoutTheApp(t *testing.T) {
+// Root allows every app, so every app that declares a port gets one even when
+// nothing is on yet: a port assigned at allow needs nothing of the user's path, and
+// the first apply that turns the app on keeps the number.
+func TestTorrentPortDecidedWithNoAppOn(t *testing.T) {
 	h := torrentHarness(t, nil)
 	h.prompt.multis = [][]string{{"alpha"}}
-	h.decision.NodePorts = func(context.Context) ([]NodePort, error) {
-		t.Fatal("the cluster was read for a box with no qBittorrent")
-		return nil, nil
-	}
 	if _, err := h.run(h.options()); err != nil {
 		t.Fatalf("init: %v\n%s", err, h.out)
 	}
-	if strings.Contains(h.read(h.grantPath), torrentPortKey) {
-		t.Fatalf("the grant holds a peer port for a box without qBittorrent:\n%s", h.read(h.grantPath))
+	grant := h.read(h.grantPath)
+	for _, want := range []string{torrentPortKey, "apps.transmission.torrent.port"} {
+		if !strings.Contains(grant, strings.Split(want, ".")[2]+":\n      port:") {
+			t.Fatalf("the grant does not record %s:\n%s", want, grant)
+		}
 	}
 }
 
@@ -469,17 +472,16 @@ storage:
 gateway:
   host: box.example.com
 
+allow:
+  - all
+
 apps:
-  alpha:
-    enabled: true
-  beta:
-    enabled: false
-  gamma:
-    enabled: false
   qbittorrent:
-    enabled: true
     torrent:
       port: 30042
+  transmission:
+    torrent:
+      port: 30043
 `
 
 // migratingOptions is what `box migrate apply` gives init on a host with no box:
@@ -513,26 +515,23 @@ func TestTorrentPortIsDecidedForTheAppsAPlanBrings(t *testing.T) {
 	if !strings.Contains(grant, "torrent:\n      port: 30001") {
 		t.Fatalf("the grant does not record the port the plan's qBittorrent will use:\n%s", grant)
 	}
-	if !strings.Contains(grant, "qbittorrent:\n    enabled: false") {
-		t.Fatalf("the box did not go in with qBittorrent off:\n%s", grant)
+	if !strings.Contains(h.read(h.valuesPath), "qbittorrent:\n    enabled: false") {
+		t.Fatalf("the box did not go in with qBittorrent off:\n%s", h.read(h.valuesPath))
 	}
 	if got := h.out.String(); !strings.Contains(got, "· torrent port   picked    30001\n") {
 		t.Fatalf("the migrating init did not say it picked a port:\n%s", got)
 	}
 }
 
-// A plan without qBittorrent has no peer port, and init writes none.
-func TestTorrentPortUnaskedWhenThePlanBringsNoQbittorrent(t *testing.T) {
+// A plan without qBittorrent still gets its ports picked: root allows every app, so
+// the number is ready for the day the user turns it on.
+func TestTorrentPortDecidedWhenThePlanBringsNoQbittorrent(t *testing.T) {
 	h := torrentHarness(t, nil)
-	h.decision.NodePorts = func(context.Context) ([]NodePort, error) {
-		t.Fatal("the cluster was read for a plan with no qBittorrent")
-		return nil, nil
-	}
 	if _, err := h.run(migratingOptions(h, "alpha")); err != nil {
 		t.Fatalf("a migrating init with no qBittorrent in the plan: %v\n%s", err, h.out)
 	}
-	if strings.Contains(h.read(h.grantPath), torrentPortKey) {
-		t.Fatalf("the grant holds a peer port for a plan without qBittorrent:\n%s", h.read(h.grantPath))
+	if !strings.Contains(h.read(h.grantPath), "torrent:\n      port:") {
+		t.Fatalf("the grant holds no peer port:\n%s", h.read(h.grantPath))
 	}
 }
 

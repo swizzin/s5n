@@ -444,16 +444,21 @@ func TestFirstRunAsksTheQuestionsInOrder(t *testing.T) {
 		"path: /srv/s5n/data",
 		"path: /srv/s5n/config",
 		"host: box.example.com",
-		"alpha:\n    enabled: true",
-		"beta:\n    enabled: false",
+		"allow:\n  - all",
 	} {
 		if !strings.Contains(grant, want) {
 			t.Fatalf("the grant is missing %q:\n%s", want, grant)
 		}
 	}
-	// The greeting's answer is the chart's default: nothing to write, no file.
-	if h.exists(h.valuesPath) {
-		t.Fatalf("the values file was written with only defaults:\n%s", h.read(h.valuesPath))
+	values := h.read(h.valuesPath)
+	for _, want := range []string{"alpha:\n    enabled: true", "beta:\n    enabled: false"} {
+		if !strings.Contains(values, want) {
+			t.Fatalf("the values are missing %q:\n%s", want, values)
+		}
+	}
+	// The greeting's answer is the chart's default: only the app flags are written.
+	if strings.Contains(values, "greeting") {
+		t.Fatalf("the values file was written with a default:\n%s", values)
 	}
 	if len(res.Created) != 1 || res.Created[0] != "/srv/s5n/config/alpha" {
 		t.Fatalf("created = %v, want the one selected app's config directory", res.Created)
@@ -667,8 +672,8 @@ func TestThePickerRefusesARequirementLeftOff(t *testing.T) {
 	if pickers != 2 {
 		t.Fatalf("the picker was shown %d times, want 2: the refused selection and the fixed one", pickers)
 	}
-	if !strings.Contains(h.read(h.grantPath), "gamma:\n    enabled: true") {
-		t.Fatalf("the fixed selection is not in the grant:\n%s", h.read(h.grantPath))
+	if !strings.Contains(h.read(h.valuesPath), "gamma:\n    enabled: true") {
+		t.Fatalf("the fixed selection is not in the values:\n%s", h.read(h.valuesPath))
 	}
 	if !res.Applied {
 		t.Fatal("the fixed selection did not reach apply")
@@ -1001,7 +1006,7 @@ func TestTransientAnswerReachesApplyAndNoFile(t *testing.T) {
 	if h.exists(h.valuesPath) && strings.Contains(h.read(h.valuesPath), "tok-do-not-write") {
 		t.Fatal("the transient answer is in the values file")
 	}
-	if len(res.ValuesChanged) != 0 {
+	if contains(res.ValuesChanged, "apps.beta.token") {
 		t.Fatalf("the transient answer was spliced: %v", res.ValuesChanged)
 	}
 	// The transient question is asked after the hand-over, not with the others.
@@ -1241,13 +1246,8 @@ gateway:
   # the name this box answers to
   host: old.example.com
 
-apps:
-  alpha:
-    enabled: true
-  beta:
-    enabled: false
-  gamma:
-    enabled: false
+allow:
+  - all
 `
 
 // reRunValues is the user's own file: comments and an indent a splice must not
@@ -1255,8 +1255,13 @@ apps:
 const reRunValues = `# my tuning, not root's
 apps:
     alpha:
+        enabled: true
         # it says this when it starts
         greeting: "hi"
+    beta:
+        enabled: false
+    gamma:
+        enabled: false
 `
 
 // stubResolver answers a fixed map, so init's issuer decision never depends on the

@@ -539,6 +539,16 @@ func (c *Catalog) Hosted() []string {
 	return out
 }
 
+// AppGroups maps every app to its catalog group: what a grant's `allow` list is
+// expanded against, so a grant names groups and box knows which apps they hold.
+func (c *Catalog) AppGroups() seedbox.AppGroups {
+	out := make(seedbox.AppGroups, len(c.apps))
+	for _, app := range c.apps {
+		out[app.Name] = app.Group
+	}
+	return out
+}
+
 // NodePort is one node port the catalog declares: the app that exposes it, the
 // values block beneath the app, the dotted path of the port itself and the row
 // box prints for it.

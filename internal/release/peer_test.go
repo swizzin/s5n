@@ -37,6 +37,10 @@ func deployedFor(t *testing.T, f *fakes, chart Chart) map[string]any {
 	if err != nil {
 		t.Fatalf("load the fixture files: %v", err)
 	}
+	sb.Groups = chartGroups(t, chart)
+	if _, err := sb.MigrateGrant(); err != nil {
+		t.Fatal(err)
+	}
 	effective, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		t.Fatalf("effective values: %v", err)
@@ -93,9 +97,7 @@ func TestABoxWithNoRecordedPortKeepsThePortItsReleaseHas(t *testing.T) {
 
 func TestARecordedPortIsNotMovedByTheAdoption(t *testing.T) {
 	f, chart := peerFakes(t)
-	rewrite(t, f.grantPath, map[string]string{
-		"  qbittorrent:\n    enabled: true": "  qbittorrent:\n    enabled: true\n    torrent:\n      port: 30042",
-	})
+	appendFile(t, f.grantPath, "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n")
 	deployed := deployedFor(t, f, chart)
 	qbt := deployed["apps"].(map[string]any)["qbittorrent"].(map[string]any)
 	qbt["torrent"].(map[string]any)["port"] = legacyPeerPort
@@ -156,9 +158,7 @@ const sonarrTorrentValues = `apps:
 // chart's old default is qBittorrent's history, not a number to give another app.
 func TestASecondAppsPortIsRefusedWithoutOne(t *testing.T) {
 	f, _ := peerFakes(t)
-	rewrite(t, f.grantPath, map[string]string{
-		"  qbittorrent:\n    enabled: true": "  qbittorrent:\n    enabled: false",
-	})
+	f.writeValues(t, "apps:\n  qbittorrent:\n    enabled: false\n")
 	f.writeValues(t, sonarrTorrentValues)
 	f.rel.exists = false
 
@@ -175,9 +175,7 @@ func TestASecondAppsPortIsRefusedWithoutOne(t *testing.T) {
 // moving it would drop the connections already dialling it.
 func TestASecondAppsPortTheReleaseHasIsKept(t *testing.T) {
 	f, chart := peerFakes(t)
-	rewrite(t, f.grantPath, map[string]string{
-		"  qbittorrent:\n    enabled: true": "  qbittorrent:\n    enabled: false",
-	})
+	f.writeValues(t, "apps:\n  qbittorrent:\n    enabled: false\n")
 	f.writeValues(t, sonarrTorrentValues)
 	deployed := deployedFor(t, f, chart)
 	sonarr := deployed["apps"].(map[string]any)["sonarr"].(map[string]any)

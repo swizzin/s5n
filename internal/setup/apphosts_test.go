@@ -88,8 +88,8 @@ func TestNoDNSAnywhereProceedsSelfSigned(t *testing.T) {
 	if !h.exists(h.grantPath) {
 		t.Fatal("init wrote no grant after the no-DNS match")
 	}
-	if !strings.Contains(h.read(h.grantPath), "gamma:\n    enabled: true") {
-		t.Fatalf("the grant does not enable gamma:\n%s", h.read(h.grantPath))
+	if !strings.Contains(h.read(h.valuesPath), "gamma:\n    enabled: true") {
+		t.Fatalf("the values do not enable gamma:\n%s", h.read(h.valuesPath))
 	}
 	if strings.Contains(h.out.String(), "app hosts:") {
 		t.Fatalf("init printed a mismatch it did not stop on:\n%s", h.out)

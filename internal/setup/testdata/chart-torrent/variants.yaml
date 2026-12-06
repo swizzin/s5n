@@ -20,8 +20,8 @@ qbittorrent:
     repository: ghcr.io/example/qbittorrent
     tag: "1.0.0"
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000004
-delta:
+transmission:
   default:
-    repository: ghcr.io/example/delta
+    repository: ghcr.io/example/transmission
     tag: "1.0.0"
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000005

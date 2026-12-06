@@ -72,14 +72,14 @@ func TestGrantKeysAreRealKeys(t *testing.T) {
 	}
 }
 
-// An app the chart ships but no rule covers would be an app a user's values could
-// switch on; the test proves the wildcard reaches every app.
-func TestEveryAppIsGrantable(t *testing.T) {
+// The user's values decide which allowed apps run: `enabled` is never the
+// grant's, so a user can switch an app on or off without root.
+func TestEveryAppIsTheValuesChoice(t *testing.T) {
 	values := readYAMLFile(t, chartValuesPath)
 	apps := values["apps"].(map[string]any)
 	for _, app := range sortedKeys(apps) {
-		if _, ok := GrantRule([]string{"apps", app, "enabled"}); !ok {
-			t.Errorf("apps.%s.enabled is not a grant key, so a user could decide it", app)
+		if _, ok := GrantRule([]string{"apps", app, "enabled"}); ok {
+			t.Errorf("apps.%s.enabled is a grant key, so the user could not decide it", app)
 		}
 	}
 }
@@ -111,7 +111,8 @@ func TestGrantRule(t *testing.T) {
 	}{
 		{keys: []string{"gateway", "host"}, want: true},
 		{keys: []string{"gateway", "host", "extra"}, want: false},
-		{keys: []string{"apps", "sonarr", "enabled"}, want: true},
+		{keys: []string{"apps", "sonarr", "enabled"}, want: false},
+		{keys: []string{"allow"}, want: true},
 		{keys: []string{"apps", "sonarr", "instances"}, want: true},
 		{keys: []string{"apps", "sonarr", "instances", "enabled"}, want: true},
 		{keys: []string{"apps", "sonarr", "image", "tag"}, want: false},

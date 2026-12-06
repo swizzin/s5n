@@ -15,6 +15,15 @@ func TestEffectiveCarriesTheGrantsLoginAndPodNetwork(t *testing.T) {
 	// The fixture grant has no login; the one this box was made for does.
 	s.Grant.data["login"] = "alice"
 	s.Grant.data["apps"] = map[string]any{
+		"sonarr": map[string]any{
+			"instances": []any{
+				map[string]any{"suffix": "", "category": "tv"},
+				map[string]any{"suffix": "4k", "category": "tv-4k"},
+			},
+		},
+		"radarr": map[string]any{
+			"instances": []any{map[string]any{"suffix": "", "category": "movies"}},
+		},
 		"jellyfin": map[string]any{
 			"enabled":      true,
 			"knownProxies": []any{"10.244.1.0/24", "10.244.0.0/24"},

@@ -1,8 +1,12 @@
 # alice's seedbox: what root granted her.
 #
-# Root owns this file. box adduser, box install and box remove edit it; hand
-# edits are kept, because box reads and splices this file and never rewrites it.
+# Root owns this file. box allow and box disallow edit it; hand edits are kept,
+# because box reads and splices this file and never rewrites it.
 namespace: alice
+
+# Which apps she may run. She turns them on in her values file.
+allow:
+  - all
 
 global:
   puid: 1001
@@ -26,25 +30,15 @@ networkPolicy:
   enabled: true
 
 apps:
-  qbittorrent:
-    enabled: true
-  prowlarr:
-    enabled: true
   sonarr:
-    enabled: true
     instances:
       - suffix: ""
         category: tv
-        enabled: true
       - suffix: 4k
         category: tv-4k
-        enabled: true
   radarr:
-    enabled: true
     instances:
       - suffix: ""
         category: movies
-        enabled: true
       - suffix: 4k
         category: movies-4k
-        enabled: false

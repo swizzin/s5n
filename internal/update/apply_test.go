@@ -407,7 +407,7 @@ func TestApplyWithAnUnchangedTagOnlyPinSaysNothingToChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := string(values) + "apps:\n  sonarr:\n    image:\n      tag: \"4.9.0\"\n"
+	pinned := strings.Replace(string(values), "  sonarr:\n    enabled: true", "  sonarr:\n    enabled: true\n    image:\n      tag: \"4.9.0\"", 1)
 	if err := os.WriteFile(valuesPath, []byte(pinned), 0o600); err != nil {
 		t.Fatal(err)
 	}

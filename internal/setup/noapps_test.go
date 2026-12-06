@@ -9,20 +9,20 @@ import (
 // emptyBox is what init says once about a box with no apps.
 const emptyBox = "nothing runs yet"
 
-// noApps is the grant's app section for a box with every app off.
-func assertNoApps(t *testing.T, grant string) {
+// noApps is the values file's app section for a box with every app off.
+func assertNoApps(t *testing.T, values string) {
 	t.Helper()
 	for _, want := range []string{
 		"alpha:\n    enabled: false",
 		"beta:\n    enabled: false",
 		"gamma:\n    enabled: false",
 	} {
-		if !strings.Contains(grant, want) {
-			t.Fatalf("the grant is missing %q:\n%s", want, grant)
+		if !strings.Contains(values, want) {
+			t.Fatalf("the values are missing %q:\n%s", want, values)
 		}
 	}
-	if strings.Contains(grant, "enabled: true") {
-		t.Fatalf("a box with no apps has one on:\n%s", grant)
+	if strings.Contains(values, "enabled: true") {
+		t.Fatalf("a box with no apps has one on:\n%s", values)
 	}
 }
 
@@ -38,7 +38,7 @@ func TestGuidedInitAcceptsAnEmptySelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init refused an empty app list: %v\n%s", err, h.out)
 	}
-	assertNoApps(t, h.read(h.grantPath))
+	assertNoApps(t, h.read(h.valuesPath))
 	if len(res.Created) != 0 {
 		t.Fatalf("an empty box created %v, want no app config directories", res.Created)
 	}
@@ -67,13 +67,13 @@ func TestGuidedReRunUnticksEveryApp(t *testing.T) {
 	if !res.ReRun {
 		t.Fatal("an existing grant was treated as a fresh host")
 	}
-	assertNoApps(t, h.read(h.grantPath))
+	assertNoApps(t, h.read(h.valuesPath))
 	if got := strings.Count(h.out.String(), emptyBox); got != 1 {
 		t.Fatalf("the empty box was explained %d times, want once:\n%s", got, h.out)
 	}
 	// Only the app keys changed: the rest is the old bytes.
-	if got, want := strings.Join(res.GrantChanged, ","), "apps.alpha.enabled"; got != want {
-		t.Fatalf("grant keys changed = %s, want %s", got, want)
+	if got, want := strings.Join(res.ValuesChanged, ","), "apps.alpha.enabled,apps.beta.enabled,apps.gamma.enabled"; got != want {
+		t.Fatalf("values keys changed = %s, want %s", got, want)
 	}
 }
 
@@ -87,7 +87,7 @@ func TestUnattendedAppsNone(t *testing.T) {
 	if _, err := h.run(opts); err != nil {
 		t.Fatalf("--apps none was refused: %v\n%s", err, h.out)
 	}
-	assertNoApps(t, h.read(h.grantPath))
+	assertNoApps(t, h.read(h.valuesPath))
 	if got := strings.Count(h.out.String(), emptyBox); got != 1 {
 		t.Fatalf("the empty box was explained %d times, want once:\n%s", got, h.out)
 	}
@@ -190,7 +190,7 @@ func TestAMigratingInitSaysNothingAboutAnEmptyBox(t *testing.T) {
 	if !res.Applied {
 		t.Fatal("the migrating init did not hand over to apply")
 	}
-	assertNoApps(t, h.read(h.grantPath))
+	assertNoApps(t, h.read(h.valuesPath))
 	if strings.Contains(h.out.String(), emptyBox) {
 		t.Fatalf("a migrating init told the operator nothing runs yet, and it is about to switch the plan's apps on:\n%s", h.out)
 	}

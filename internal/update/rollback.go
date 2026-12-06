@@ -11,6 +11,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/swizzin/s5n/internal/admission"
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -300,6 +301,16 @@ func (r *Rollback) plan(ctx context.Context, opts RollbackOptions) (RollbackResu
 	chart, err := r.Charts.Load(ctx, release.ChartRef{Repo: opts.Apply.ChartRepo, Version: installed.ChartVersion})
 	if err != nil {
 		return res, fmt.Errorf("the box is on chart %s, which cannot be read: %w", installed.ChartVersion, err)
+	}
+	if len(chart.Catalog) > 0 {
+		cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+		if err != nil {
+			return res, err
+		}
+		sb.Groups = cat.AppGroups()
+	}
+	if _, err := sb.MigrateGrant(); err != nil {
+		return res, err
 	}
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {

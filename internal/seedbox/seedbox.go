@@ -61,6 +61,10 @@ type Doc struct {
 type Seedbox struct {
 	Grant  *Doc
 	Values *Doc
+	// Groups maps every app the chart's catalog names to its group. A grant's
+	// `allow` names apps and groups, and only the chart knows the groups, so the
+	// caller sets this from the release it applies before Merge.
+	Groups AppGroups
 }
 
 // New returns a seedbox whose files may not exist yet: `box configure` writes a grant

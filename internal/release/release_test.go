@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 	"time"
 
 	"github.com/swizzin/s5n/internal/say"
@@ -430,7 +432,56 @@ func rewrite(t *testing.T, path string, repl map[string]string) {
 
 func (f *fakes) writeValues(t *testing.T, content string) {
 	t.Helper()
-	if err := os.WriteFile(f.values, []byte(content), 0o600); err != nil {
+	// The values decide which apps run, so a rewrite merges into the file rather
+	// than replacing it: a test that changes a setting keeps the fixture's two
+	// apps on.
+	var add map[string]any
+	if err := yaml.Unmarshal([]byte(content), &add); err != nil {
+		t.Fatal(err)
+	}
+	base := map[string]any{}
+	if data, err := os.ReadFile(f.values); err == nil {
+		if err := yaml.Unmarshal(data, &base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mergeValues(base, add)
+	data, err := yaml.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.values, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mergeValues merges src into dst the way a values document layers: a mapping
+// merges key by key, anything else replaces.
+func mergeValues(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			dm, ok := dst[k].(map[string]any)
+			if !ok {
+				dm = map[string]any{}
+				dst[k] = dm
+			}
+			mergeValues(dm, sm)
+			continue
+		}
+		dst[k] = v
+	}
+}
+
+// appendFile adds a section to one of box's files; the fixture's grant has no
+// `apps:` section, so a test's port gets one at the end.
+func appendFile(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
 		t.Fatal(err)
 	}
 }

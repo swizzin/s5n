@@ -10,6 +10,7 @@ global:
 
 apps:
   qbittorrent:
+    enabled: true
     image:
       # A blessed variant, by name: the repository comes from the chart's
       # variants.yaml and cannot be written here.
@@ -23,11 +24,19 @@ apps:
       TZ: "Europe/Berlin"
 
   sonarr:
+    enabled: true
+    # Which instances she runs: box's own key, folded into the grant's list.
+    run: [sonarr, sonarr-4k]
     env:
       SONARR__LOG__LEVEL: debug
     resources: {limits: {memory: 1Gi}}
 
+  prowlarr:
+    enabled: true
+
   radarr:
+    enabled: true
+    run: [radarr]
     env: {}
 
 wiring:

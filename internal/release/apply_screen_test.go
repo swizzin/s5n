@@ -55,10 +55,6 @@ func TestTheApplyScreenIsARowPerThingThatHappened(t *testing.T) {
 // because every one of those changes is still written.
 func TestAnOffAppsDefaultsAreOneRowAndTheHeaderCountsEveryChange(t *testing.T) {
 	f := newFakes(t)
-	// Radarr is off in the grant, so the next run finds it off on both sides.
-	rewrite(t, f.grantPath, map[string]string{
-		"  sonarr:\n    enabled: true\n": "  sonarr:\n    enabled: true\n  radarr:\n    enabled: false\n",
-	})
 	f.install(t)
 	f.out.Reset()
 	f.writeValues(t, "apps:\n  radarr:\n    port: 9999\n    image:\n      variant: default\n")

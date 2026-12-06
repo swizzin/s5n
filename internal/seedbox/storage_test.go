@@ -64,7 +64,7 @@ func TestStorageRefusesABadPath(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			s, err := Load(writeTemp(t, "grant.yaml", c.grant), "")
+			s, err := loadForTest(t, writeTemp(t, "grant.yaml", c.grant), "")
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -79,7 +79,7 @@ func TestStorageRefusesABadPath(t *testing.T) {
 // A grant's mounts become volumes after data and config, each with a claim of its own
 // name: box serves it at /data/<name>, so the claim is what the chart mounts there.
 func TestStorageCarriesGrantedMounts(t *testing.T) {
-	s, err := Load(writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: /srv/s5n/data\n  config:\n    path: /srv/s5n/config\n  mounts:\n    ulysses:\n      path: /mnt/ulysses/media\n    brodie:\n      path: /mnt/brodie\n"), "")
+	s, err := loadForTest(t, writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: /srv/s5n/data\n  config:\n    path: /srv/s5n/config\n  mounts:\n    ulysses:\n      path: /mnt/ulysses/media\n    brodie:\n      path: /mnt/brodie\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -138,7 +138,7 @@ storage:
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			s, err := Load(writeTemp(t, "grant.yaml", base+c.mount), "")
+			s, err := loadForTest(t, writeTemp(t, "grant.yaml", base+c.mount), "")
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -153,7 +153,7 @@ storage:
 // A mount's claim is written under storage.mounts, where the chart mounts it, and the
 // user's file cannot name it.
 func TestEffectiveCarriesMountClaims(t *testing.T) {
-	s, err := Load(writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: /srv/s5n/data\n  config:\n    path: /srv/s5n/config\n  mounts:\n    hdd:\n      path: /mnt/hdd\n"), "")
+	s, err := loadForTest(t, writeTemp(t, "grant.yaml", "namespace: alice\nallow: [all]\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: /srv/s5n/data\n  config:\n    path: /srv/s5n/config\n  mounts:\n    hdd:\n      path: /mnt/hdd\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestStorageRulesAreBoxOwned(t *testing.T) {
 
 	// The grant writes a mount's path: it is root's record, so a user's file and a
 	// claim name stay refused while the path is the one edit that belongs here.
-	granted, err := Load(copyFixture(t, "grant.yaml"), fixture(t, "values.yaml"))
+	granted, err := loadForTest(t, copyFixture(t, "grant.yaml"), fixture(t, "values.yaml"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestStorageRulesAreBoxOwned(t *testing.T) {
 
 	// ... and the user's file may not, which is checked with the line.
 	values := writeTemp(t, "values.yaml", "storage:\n  data:\n    existingClaim: mine-data\n")
-	s, err = Load(fixture(t, "grant.yaml"), values)
+	s, err = loadForTest(t, fixture(t, "grant.yaml"), values)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

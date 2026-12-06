@@ -56,7 +56,7 @@ func (f *fakePins) Save(_ string, pins []snapshot.Pin) error {
 // already enabled.
 func (h *harness) tagPinValues(t *testing.T, tag string) {
 	t.Helper()
-	body := "wiring:\n  timeoutSeconds: 300\napps:\n  sonarr:\n    image:\n      tag: \"" + tag + "\"\n"
+	body := "wiring:\n  timeoutSeconds: 300\napps:\n  sonarr:\n    enabled: true\n    image:\n      tag: \"" + tag + "\"\n"
 	path := t.TempDir() + "/values.yaml"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

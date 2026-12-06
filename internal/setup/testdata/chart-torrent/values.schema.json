@@ -189,7 +189,7 @@
             }
           }
         },
-        "delta": {
+        "transmission": {
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -199,7 +199,7 @@
             "enabled": {
               "type": "boolean"
             },
-            "listen": {
+            "torrent": {
               "type": "object",
               "additionalProperties": false,
               "required": [

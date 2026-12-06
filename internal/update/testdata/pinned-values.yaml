@@ -1,7 +1,10 @@
 # The user's file with one app pinned: sonarr runs the digest they chose,
 # whatever the chart published.
 apps:
+  qbittorrent:
+    enabled: true
   sonarr:
+    enabled: true
     image:
       variant: default
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

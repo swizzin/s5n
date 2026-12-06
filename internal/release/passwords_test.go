@@ -38,10 +38,12 @@ func (s *chartSecret) Set(_ context.Context, key, value string) error {
 func passwordBox(t *testing.T, apps ...string) (*fakes, *chartSecret) {
 	t.Helper()
 	f := newFakes(t)
-	add := ""
+	chart := realChart(t)
+	f.chart = &chart
+	f.rel.chartVersion = chart.Version
 	generate := map[string]string{}
 	for _, app := range apps {
-		add += "  " + app + ":\n    enabled: true\n"
+		f.writeValues(t, "apps:\n  "+app+":\n    enabled: true\n")
 		switch app {
 		case "jellyfin":
 			generate["jellyfin-user-password"] = "generated-jellyfin-password"
@@ -53,9 +55,7 @@ func passwordBox(t *testing.T, apps ...string) (*fakes, *chartSecret) {
 			generate["navidrome-user-password"] = "generated-navidrome-password"
 		}
 	}
-	rewrite(t, f.grantPath, map[string]string{
-		"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n" + add,
-	})
+	appendFile(t, f.grantPath, "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n")
 	secret := &chartSecret{data: map[string]string{}, installed: f.rel, generate: generate}
 	f.secret = secret
 	return f, secret

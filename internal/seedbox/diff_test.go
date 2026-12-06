@@ -97,7 +97,7 @@ func TestDiffOfIdenticalDocumentsIsEmpty(t *testing.T) {
 // after, and one line of difference.
 func TestDiffAroundAnEdit(t *testing.T) {
 	path := copyFixture(t, "values.yaml")
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

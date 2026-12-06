@@ -44,12 +44,12 @@ apps:
     questions: []
   # A second app with a port on the node: configure decides every port in catalog
   # order, and this one is how the tests tell one decision from two.
-  delta:
+  transmission:
     description: the app with a second node port
     group: indexers
     instances: false
     default: false
     ports:
-      - block: listen
+      - block: torrent
         row: sync port
     questions: []

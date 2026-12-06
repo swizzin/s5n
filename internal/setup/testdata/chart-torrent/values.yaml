@@ -49,8 +49,8 @@ apps:
       # no default, so this fixture chart carries the same shape as the real one.
       service:
         type: NodePort
-  delta:
+  transmission:
     enabled: false
-    listen:
+    torrent:
       service:
         type: NodePort

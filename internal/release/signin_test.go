@@ -2,7 +2,6 @@ package release
 
 import (
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,18 +16,10 @@ func receiptWith(steps ...Step) Receipt {
 // it, and the Job's sentence is the fix.
 const pendingJellyfinLogin = `neither the box's account "s5n" nor "alice" signs in, so this server holds a password box does not: sign in to Jellyfin as one of its administrators and set "s5n"'s password to the release Secret's jellyfin-box-password, or create that account there as an administrator, then apply again`
 
-// editGrant turns an app on where a person edits the grant by hand: one more entry
-// under apps, which the merge carries into the release's values.
+// editGrant turns an app on where a person edits their values by hand.
 func (f *fakes) editGrant(t *testing.T, app string) {
 	t.Helper()
-	data, err := os.ReadFile(f.grantPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry := "  " + app + ":\n    enabled: true\n"
-	if err := os.WriteFile(f.grantPath, append(data, entry...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.writeValues(t, "apps:\n  "+app+":\n    enabled: true\n")
 }
 
 // enabledIn is whether the values an apply rendered switch app on.

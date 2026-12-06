@@ -19,6 +19,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/swizzin/s5n/internal/admission"
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/pin"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
@@ -465,6 +466,19 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	// is checked against.
 	toChart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
 	if err != nil {
+		return res, err
+	}
+	// The catalog is read before the files are checked: the grant's allow list names
+	// groups, and a grant from before the allowlist is moved here, on the first
+	// update that reads it.
+	if len(toChart.Catalog) > 0 {
+		cat, err := catalog.Parse(toChart.Ref+"/"+catalog.FileName, toChart.Catalog, toChart.Values, toChart.Schema)
+		if err != nil {
+			return res, err
+		}
+		sb.Groups = cat.AppGroups()
+	}
+	if _, err := sb.MigrateGrant(); err != nil {
 		return res, err
 	}
 	values, err := sb.Effective(seedbox.Chart{Values: toChart.Values, Schema: toChart.Schema})

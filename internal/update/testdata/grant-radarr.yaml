@@ -23,10 +23,5 @@ gateway:
 networkPolicy:
   enabled: true
 
-apps:
-  qbittorrent:
-    enabled: true
-  sonarr:
-    enabled: true
-  radarr:
-    enabled: true
+allow:
+  - all

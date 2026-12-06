@@ -27,10 +27,10 @@ type Rule struct {
 }
 
 // GrantKeys is the grant's key set: a key belongs to the grant when it decides
-// what this box can reach or which apps exist -- host names, the namespace, host
-// paths, uids, node ports, storage roots, the network boundary, and the app and
-// instance list. Everything else is the user's: tuning, image variants,
-// schedules.
+// what this box can reach or which apps it may run -- host names, the namespace,
+// host paths, uids, node ports, storage roots, the network boundary, the allowlist
+// and the instance list. Everything else is the user's: which allowed apps are on,
+// tuning, image variants, schedules.
 //
 // The judgement calls:
 //   - auth.edge is BoxSets and Fixed: the chart ships no login and refuses to
@@ -97,7 +97,10 @@ var GrantKeys = []Rule{
 	// whatever namespace they named.
 	{Path: "networkPolicy.gatewayFrom", Whole: true, BoxSets: true, Why: "box reads where the Gateway's proxy runs from the Gateway's own address, so the peer follows the implementation in use rather than a namespace a file guessed"},
 
-	{Path: "apps.*.enabled", Why: "which apps this box has"},
+	// What root lets this box run. Box's own key: it names apps and catalog groups,
+	// and never reaches the chart, so `all` expands against the catalog in Merge.
+	{Path: "allow", Whole: true, BoxOnly: true, Why: "the apps and catalog groups this box may run; a grant without it is refused, because a missing key never means every app"},
+
 	{Path: "apps.*.instances", Whole: true, Why: "which instances exist: a suffix is a host name and a category is a directory"},
 
 	// The cluster's pod network, read from the Nodes at init: only root can read

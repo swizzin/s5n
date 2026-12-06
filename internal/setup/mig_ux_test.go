@@ -65,7 +65,7 @@ func TestAGuidedMigrationAsksNothingItWasGiven(t *testing.T) {
 			t.Errorf("the grant is missing %q:\n%s", want, grant)
 		}
 	}
-	assertNoApps(t, grant)
+	assertNoApps(t, h.read(h.valuesPath))
 }
 
 // One answer left off is one question, with init's own prompt: the app picker and
