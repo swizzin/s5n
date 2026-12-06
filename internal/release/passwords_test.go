@@ -55,7 +55,7 @@ func passwordBox(t *testing.T, apps ...string) (*fakes, *chartSecret) {
 			generate["navidrome-user-password"] = "generated-navidrome-password"
 		}
 	}
-	appendFile(t, f.grantPath, "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n")
+	appendFile(t, f.grantPath)
 	secret := &chartSecret{data: map[string]string{}, installed: f.rel, generate: generate}
 	f.secret = secret
 	return f, secret

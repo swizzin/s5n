@@ -148,6 +148,14 @@ func main() {
 		runPreset(ctx, args)
 	case shellCommand:
 		runShell(ctx, args)
+	case installCmd:
+		runAppCommand(ctx, installCmd, args, true)
+	case removeCmd:
+		runAppCommand(ctx, removeCmd, args, false)
+	case allowCmd:
+		runAllowCommand(ctx, allowCmd, args, true)
+	case disallowCmd:
+		runAllowCommand(ctx, disallowCmd, args, false)
 	case migrateCmd:
 		runMigrate(ctx, args)
 	case "host-guard":

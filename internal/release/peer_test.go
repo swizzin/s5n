@@ -97,7 +97,7 @@ func TestABoxWithNoRecordedPortKeepsThePortItsReleaseHas(t *testing.T) {
 
 func TestARecordedPortIsNotMovedByTheAdoption(t *testing.T) {
 	f, chart := peerFakes(t)
-	appendFile(t, f.grantPath, "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n")
+	appendFile(t, f.grantPath)
 	deployed := deployedFor(t, f, chart)
 	qbt := deployed["apps"].(map[string]any)["qbittorrent"].(map[string]any)
 	qbt["torrent"].(map[string]any)["port"] = legacyPeerPort

@@ -51,7 +51,7 @@ func plexBox(t *testing.T) (*fakes, *fakeSecret) {
 	t.Helper()
 	f := newFakes(t)
 	f.writeValues(t, "apps:\n  plex:\n    enabled: true\n")
-	appendFile(t, f.grantPath, "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n")
+	appendFile(t, f.grantPath)
 	chart := realChart(t)
 	f.chart = &chart
 	f.rel.chartVersion = chart.Version
@@ -193,7 +193,7 @@ func TestApplySkipsTheTokenWhenPlexIsOff(t *testing.T) {
 	chart := realChart(t)
 	f.chart = &chart
 	f.rel.chartVersion = chart.Version
-	appendFile(t, f.grantPath, "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n")
+	appendFile(t, f.grantPath)
 	f.rel.values = deployedFor(t, f, chart)
 	f.rel.exists = true
 	sec := &fakeSecret{data: map[string]string{}}

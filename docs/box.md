@@ -91,7 +91,7 @@ into what root grants and what the user tunes:
 
 - **Grant**, `/etc/s5n/seedboxes/<user>.yaml`, root-owned: domain, namespace,
   puid/pgid, data and config paths, the apps the user may run, their node ports and
-  instances. Root edits it with `box adduser`, `box allow` and `box disallow` (planned).
+  instances. Root edits it with `box adduser` (planned), `box allow` and `box disallow`.
 - **Values**, `~<user>/.config/box/values.yaml`, user-owned: everything else the
   schema allows (which allowed apps and instances run, app settings, tuning, image
   variants, schedules).
@@ -162,7 +162,7 @@ the allowed apps. Otherwise a user's kubeconfig runs a disallowed app's image pa
 needs each repository to belong to one app, which the catalog check enforces. Root's box is
 unbound, so `all` narrows nothing there.
 
-**Commands (decided, planned).**
+**Commands (decided).**
 
 | command | who | does |
 |---|---|---|
@@ -171,8 +171,9 @@ unbound, so `all` narrows nothing there.
 | `box install <app>` | root, user | writes `enabled: true` into the user's values and applies; `--instance <name>` turns on one instance; refuses an app the grant does not allow |
 | `box remove <app>` | root, user | writes `enabled: false` and applies; keeps the config; `--purge` deletes it |
 
-Root runs `install` and `remove` on a user's box with `--user`. Editing values and `box apply`
-does the same, and so will a dashboard's change requests, which never touch the grant.
+Root runs `install` and `remove` on a user's box with `--user`, which arrives with `adduser`:
+today every app command acts on root's own box. Editing values and `box apply` does the
+same, and so will a dashboard's change requests, which never touch the grant.
 
 `disallow` leaves grant, values and release agreeing (decided): a root action never leaves a
 values file the user's next apply refuses, so the refusal fires only if the user turns the app
@@ -689,10 +690,10 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D | planned |
 | `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D | planned |
 | `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P | planned |
-| `box allow <app\|group>` | root | lets a seedbox run an app or a catalog group; `--instance` adds an Arr's second instance | D | planned |
-| `box disallow <app\|group>` | root | takes an app back, turning it off; keeps its config, `--purge` deletes it | D | planned |
-| `box install <app>` | root, user | turns an allowed app or instance on | D | planned |
-| `box remove <app>` | root, user | turns an app off, keeping its config; `--purge` deletes it | D | planned |
+| `box allow <app\|group>` | root | lets a seedbox run an app or a catalog group; `--instance` adds an Arr's second instance | D | built |
+| `box disallow <app\|group>` | root | takes an app back, turning it off; keeps its config, `--purge` deletes it | D | built |
+| `box install <app>` | root, user | turns an allowed app or instance on | D | built |
+| `box remove <app>` | root, user | turns an app off, keeping its config; `--purge` deletes it | D | built |
 | `box apply` | root, user | makes the seedbox match the edited values: diff, confirm, apply | D | built |
 | `box update` | root, user | moves to the next chart release | D | built |
 | `box update <app>` | root, user | moves only that app to its next image | D | planned |
@@ -1136,13 +1137,13 @@ validated, self-signed otherwise. This is how box would do it.
   the host and cert-manager's reason. `apply` changes the seedbox, not the certificate, so
   refusing it would only get in the way of the fix.
 
-### install, remove and instances (decided, planned)
+### install, remove and instances (decided)
 
 The Arrs take multiple instances (an HD and a 4K Sonarr), Bazarr one per Arr pair and
 Seerr one per media server (`mediaServer: plex|jellyfin`, at a name of its own). The chart
-models each as `instances:` on the app's entry, and today the grant's list is edited by
-hand. Root creates an instance with `box allow sonarr --instance 4k` and the user turns it on
-with `box install sonarr --instance 4k` (see "The grant allows apps").
+models each as `instances:` on the app's entry. Root creates an instance with
+`box allow sonarr --instance 4k` and the user turns it on with
+`box install sonarr --instance 4k` (see "The grant allows apps").
 
 ### apply and update (decided)
 

@@ -192,6 +192,7 @@ var (
 		"domain":             "<name>",
 		"from-dir":           "<dir>",
 		"gateway-class":      "<name>",
+		"instance":           "<name>",
 		"grant":              "<file>",
 		"kubeconfig":         "<file>",
 		"lines":              "<number>",
@@ -394,6 +395,67 @@ var (
 		docs: "/reference/data-layout/",
 	}
 
+	installHelp = helpPage{
+		summary: "Turn an allowed app, or one of its instances, on in your values, then apply.",
+		usage:   []string{"box install <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, by its catalog name, e.g. sonarr"}},
+		groups: []helpGroup{
+			{"Options", []string{"instance", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"box install sonarr", "turn Sonarr on"},
+			{"box install sonarr --instance 4k", "turn on the second instance root allowed"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	removeHelp = helpPage{
+		summary: "Turn an app, or one of its instances, off in your values, then apply. Its config is kept unless --purge.",
+		usage:   []string{"box remove <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, by its catalog name, e.g. sonarr"}},
+		groups: []helpGroup{
+			{"Options", []string{"instance", "purge", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"box remove sonarr", "turn Sonarr off and keep its settings"},
+			{"box remove sonarr --purge", "turn it off and delete its settings"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	allowHelp = helpPage{
+		summary: "Let this box run an app or a catalog group, assigning its node ports, then apply.",
+		usage:   []string{"sudo box allow <app|group> [flags]"},
+		args:    []helpRow{{"<app|group>", "an app, or a catalog group such as torrent or media"}},
+		groups: []helpGroup{
+			{"Options", []string{"instance", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box allow plex", "let this box run Plex"},
+			{"sudo box allow sonarr --instance 4k", "add a second Sonarr instance to the grant"},
+			{"sudo box allow media", "allow every app in the media group"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	disallowHelp = helpPage{
+		summary: "Take an app or a catalog group back, turning it off, then apply; --purge deletes the config.",
+		usage:   []string{"sudo box disallow <app|group> [flags]"},
+		args:    []helpRow{{"<app|group>", "an app, or a catalog group such as torrent or media"}},
+		groups: []helpGroup{
+			{"Options", []string{"purge", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box disallow plex", "stop this box running Plex and free its port"},
+			{"sudo box disallow plex --purge", "do that, and delete Plex's settings"},
+		},
+		docs: "/guides/configure/",
+	}
+
 	migrateDiscoverHelp = helpPage{
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
@@ -463,6 +525,12 @@ Day to day:
   unpin       let a pinned app follow the release again
   preset      set qBittorrent to a preset, replacing the values it has
   shell       run a command on the box in a throwaway toolbox pod, or open a shell
+  install     turn an allowed app or instance on, then apply
+  remove      turn an app or instance off, then apply
+
+Root only:
+  allow       let this box run an app or a group, assigning its ports
+  disallow    take an app or a group back, turning it off
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

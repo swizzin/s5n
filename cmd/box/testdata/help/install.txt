@@ -1,0 +1,39 @@
+Turn an allowed app, or one of its instances, on in your values, then apply.
+
+Usage:
+  box install <app> [flags]
+
+Arguments:
+  <app>
+        the app, by its catalog name, e.g. sonarr
+
+Options:
+  --instance <name>
+        one instance of the app, by its suffix (e.g. 4k); empty means the app
+        itself
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # turn Sonarr on
+  box install sonarr
+
+  # turn on the second instance root allowed
+  box install sonarr --instance 4k
+
+Docs: https://s5n.swizzin.ltd/guides/configure/

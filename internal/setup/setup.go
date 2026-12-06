@@ -1148,6 +1148,8 @@ const appsNone = "none"
 // AskApps resolves the app list: the flag, else a multi-select. A migration hands over
 // `--apps none` and never sees the picker. Nothing is a legitimate answer, so the
 // picker's minimum is zero.
+//
+//nolint:gocognit // the picker, --apps none, the refusal and the prefill are one question
 func (d *Decision) askApps(opts Options, base map[string]any, reRun bool) ([]string, error) {
 	names := d.Catalog.Names()
 	options := make([]Option, 0, len(names))

@@ -136,6 +136,16 @@ func (t *Tree) Remove() error {
 	return nil
 }
 
+// Purge deletes the tree opened from its anchor, whoever made it. `box remove
+// --purge` deletes a seedbox user's own config directory, which Remove refuses
+// because box did not make it; the anchor keeps the name from steering out.
+func (t *Tree) Purge() error {
+	if err := t.anchor.root.RemoveAll(t.name); err != nil {
+		return t.anchor.Err(t.name, err)
+	}
+	return nil
+}
+
 // Root is the handle every name inside the tree is resolved against.
 func (t *Tree) Root() *os.Root { return t.root }
 

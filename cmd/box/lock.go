@@ -54,6 +54,10 @@ var commandLocks = map[string]boxlock.Mode{
 	unpinCommand:  boxlock.ModeShared,
 	migrateCmd:    boxlock.ModeShared,
 	presetCommand: boxlock.ModeExclusive,
+	installCmd:    boxlock.ModeShared,
+	removeCmd:     boxlock.ModeShared,
+	allowCmd:      boxlock.ModeShared,
+	disallowCmd:   boxlock.ModeShared,
 	statusCmd:     boxlock.ModeNone,
 	logsCmd:       boxlock.ModeNone,
 	// A shell writes no host file: it creates a pod in the release and deletes it.

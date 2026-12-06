@@ -474,7 +474,8 @@ func mergeValues(dst, src map[string]any) {
 
 // appendFile adds a section to one of box's files; the fixture's grant has no
 // `apps:` section, so a test's port gets one at the end.
-func appendFile(t *testing.T, path, text string) {
+func appendFile(t *testing.T, path string) {
+	text := "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n"
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {

@@ -127,6 +127,8 @@ func (o oldGrant) firstKey() string {
 
 // grantEnabled reads the old shape out of a grant's data, refusing a value that is
 // not a yes or no.
+//
+//nolint:gocognit // the old shape is three nested readings: app flag, its entry, its instances
 func grantEnabled(grant map[string]any) (oldGrant, error) {
 	out := oldGrant{apps: map[string]bool{}, run: map[string][]string{}}
 	apps, _ := grant["apps"].(map[string]any)

@@ -49,10 +49,7 @@ func (s *Seedbox) Merge() (map[string]any, error) {
 		return nil, err
 	}
 	out := cloneMap(s.Values.data)
-	grant, err := s.foldedGrant()
-	if err != nil {
-		return nil, err
-	}
+	grant := s.foldedGrant()
 	// `run` is box's, not the chart's: the fold above used it and the release must
 	// never see it.
 	if apps, ok := out["apps"].(map[string]any); ok {
@@ -246,6 +243,8 @@ func (s *Seedbox) checkGrant() error {
 
 // checkValues refuses every grant key a user's file sets, all at once. A branch is
 // not a decision, so a rule on a branch reports the leaves beneath it.
+//
+//nolint:gocognit // every refusal names a key and its line: one pass reads better than five
 func (s *Seedbox) checkValues(allowed AllowSet) error {
 	v := s.Values
 	var problems []string
@@ -328,7 +327,7 @@ func (s *Seedbox) checkValues(allowed AllowSet) error {
 
 // foldedGrant is the grant with each instance's `enabled` written from the values'
 // `run` list, because the chart reads one list and the user decides it by name.
-func (s *Seedbox) foldedGrant() (map[string]any, error) {
+func (s *Seedbox) foldedGrant() map[string]any {
 	grant := cloneMap(s.Grant.data)
 	apps, _ := grant["apps"].(map[string]any)
 	values, _ := s.Values.data["apps"].(map[string]any)
@@ -369,7 +368,7 @@ func (s *Seedbox) foldedGrant() (map[string]any, error) {
 			}
 		}
 	}
-	return grant, nil
+	return grant
 }
 
 // nodeLine is one key's line in a document, 0 when it is not there.

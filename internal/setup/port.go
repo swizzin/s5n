@@ -210,6 +210,15 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 	return out, nil
 }
 
+// AssignPorts is `box allow`'s picker: one port per allowed app that declares one,
+// keeping what the grant already says and reading the cluster only for a port it
+// lacks. The caller writes the answer into the grant.
+func AssignPorts(ctx context.Context, cat *catalog.Catalog, schema []byte, allowed []string, grantNow map[string]any,
+	nodePorts func(context.Context) ([]NodePort, error), rand func(int) int) (map[string]int, error) {
+	d := &Decision{Catalog: cat, Schema: schema, NodePorts: nodePorts, Rand: rand}
+	return d.decidePorts(ctx, allowed, grantNow, Options{})
+}
+
 // portHeld reports whether a Service in the cluster, or a port this run already
 // decided, holds port.
 func portHeld(port int, held []NodePort) bool {
