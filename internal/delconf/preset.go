@@ -29,10 +29,12 @@ const (
 // mib is the unit every byte-sized setting takes.
 const mib = 1024 * 1024
 
-// presetEntry is one libtorrent session setting and the value a preset writes.
+// presetEntry is one libtorrent session setting and the value a preset writes. The value
+// is an int or a bool: settings_pack keeps its switches and its numbers apart, and a
+// switch given a number is a setting the plugin skips.
 type presetEntry struct {
 	key   string
-	value int
+	value any
 }
 
 // preset is a named tuning, applied through the SessionSettings plugin. A key it leaves
@@ -42,9 +44,9 @@ type preset struct {
 	keys []presetEntry
 }
 
-// The settings_pack names a preset may write, spelled once. Each is an int in both
-// lines' settings_pack (v1.2.20 and v2.1.3): the watermarks are bytes, the factor and
-// peer turnover are percentages, and the queue is bytes.
+// The settings_pack names a preset may write, spelled once. The numbers are int_types in
+// both lines (v1.2.20 and v2.1.3) -- watermarks in bytes, the factor and the turnover in
+// percent, the queue in bytes -- and piece_extent_affinity is a bool.
 const (
 	keySendBufferWatermark       = "send_buffer_watermark"
 	keySendBufferLowWatermark    = "send_buffer_low_watermark"
@@ -85,7 +87,7 @@ var presets = []preset{
 			{keyFilePoolSize, 5000},
 			{keyAioThreads, 8},
 			{keyPeerTurnoverInterval, 30},
-			{keyPieceExtentAffinity, 1},
+			{keyPieceExtentAffinity, true},
 		},
 	},
 	{
@@ -99,7 +101,7 @@ var presets = []preset{
 			{keyFilePoolSize, 25000},
 			{keyAioThreads, 8},
 			{keyPeerTurnoverInterval, 30},
-			{keyPieceExtentAffinity, 1},
+			{keyPieceExtentAffinity, true},
 		},
 	},
 }
@@ -132,19 +134,7 @@ func SeedPreset(existing []byte, name, libtorrent string) ([]byte, bool, error) 
 	if p == nil {
 		return nil, false, fmt.Errorf("unknown preset %q: choose one of %s", name, strings.Join(Presets(), ", "))
 	}
-	settings := map[string]int{}
-	for _, entry := range p.keys {
-		settings[entry.key] = entry.value
-	}
-	if libtorrent == Libtorrent12 {
-		if value, ok := settings[keyMaxQueuedDiskBytes]; ok {
-			// 1.2's queue waits inside its cache: the 2.x size would drain it.
-			settings[keyMaxQueuedDiskBytes] = value / 4
-			settings[keyCacheSize] = value / 4
-		}
-	} else {
-		delete(settings, keyCacheSize)
-	}
+	settings := presetValues(p, libtorrent)
 	out, err := json.Marshal(settings)
 	if err != nil {
 		return nil, false, err
@@ -154,23 +144,31 @@ func SeedPreset(existing []byte, name, libtorrent string) ([]byte, bool, error) 
 
 // PresetValue spells a setting as the file holds it, for a caller that prints what the
 // seed wrote.
-func PresetValue(name, libtorrent, key string) (int, bool) {
+func PresetValue(name, libtorrent, key string) (any, bool) {
 	p := findPreset(name)
 	if p == nil {
-		return 0, false
+		return nil, false
 	}
-	settings := map[string]int{}
+	v, ok := presetValues(p, libtorrent)[key]
+	return v, ok
+}
+
+// presetValues is one preset's settings on one libtorrent line: 1.2's queue waits inside
+// its cache, so the 2.x size would drain it and a quarter of it is what both take.
+func presetValues(p *preset, libtorrent string) map[string]any {
+	settings := make(map[string]any, len(p.keys)+1)
 	for _, entry := range p.keys {
 		settings[entry.key] = entry.value
 	}
 	if libtorrent == Libtorrent12 {
-		if value, ok := settings[keyMaxQueuedDiskBytes]; ok {
+		if value, ok := settings[keyMaxQueuedDiskBytes].(int); ok {
 			settings[keyMaxQueuedDiskBytes] = value / 4
 			settings[keyCacheSize] = value / 4
 		}
+	} else {
+		delete(settings, keyCacheSize)
 	}
-	v, ok := settings[key]
-	return v, ok
+	return settings
 }
 
 // Keys lists a preset's settings for one libtorrent line, sorted: what a test or a

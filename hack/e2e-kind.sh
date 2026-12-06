@@ -1311,21 +1311,21 @@ then :; else fail=1; fi
 code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/deluge/" || true)
 echo "GET /deluge/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 
-# The JSON API is what an Arr's Deluge client signs in to. A request from the Gateway's
-# address gets an admin session with no login, the daemon the init container pointed the
-# web UI at is connected, and auth.login with the release Secret's password still
-# succeeds (a wrong one does not).
-port_forward deluge-0 8112 || { echo "could not reach Deluge"; fail=1; }
-# deluge_call runs one JSON-RPC method against the web UI and prints its envelope.
-deluge_call() { curl -s -H 'Content-Type: application/json' -d "$1" \
-  "http://127.0.0.1:${PF_PORT}/deluge/json" 2>/dev/null || true; }
-dl_connected=$(deluge_call '{"method":"web.connected","params":[],"id":1}')
-dl_version=$(deluge_call '{"method":"core.get_libtorrent_version","params":[],"id":1}')
-dl_preset=$(deluge_call '{"method":"sessionsettings.get_session_settings","params":[["max_queued_disk_bytes"]],"id":1}')
+# The JSON API is what an Arr's Deluge client signs in to. A request through the Gateway
+# comes from the proxy's pod, which the login skip admits as an admin session: every one
+# of these answers with no cookie at all. auth.login with the release Secret's password
+# still succeeds, and a wrong one does not.
+dl_json() { # dl_json <body> [extra curl args]
+  local body=$1
+  shift
+  gw_get -s -H 'Content-Type: application/json' -d "$body" "$@" "https://${DOMAIN}/deluge/json" 2>/dev/null || true
+}
+dl_connected=$(dl_json '{"method":"web.connected","params":[],"id":1}')
+dl_version=$(dl_json '{"method":"core.get_libtorrent_version","params":[],"id":1}')
 dl_password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.deluge-web-password}' | base64 -d || true)
-dl_login=$(deluge_call "{\"method\":\"auth.login\",\"params\":[\"${dl_password}\"],\"id\":1}")
-dl_wrong=$(deluge_call '{"method":"auth.login","params":["not-the-password"],"id":1}')
-port_forward_stop
+dl_login=$(dl_json "{\"method\":\"auth.login\",\"params\":[\"${dl_password}\"],\"id\":1}" -c "$WORK/deluge-cookies")
+dl_preset=$(dl_json '{"method":"sessionsettings.get_session_settings","params":[["max_queued_disk_bytes"]],"id":1}' -b "$WORK/deluge-cookies")
+dl_wrong=$(dl_json '{"method":"auth.login","params":["not-the-password"],"id":1}')
 printf '%s\n' "$dl_connected" >"$WORK/deluge-connected.json"
 printf '%s\n' "$dl_version" >"$WORK/deluge-version.json"
 printf '%s\n' "$dl_preset" >"$WORK/deluge-preset.json"
@@ -1344,7 +1344,7 @@ problems = []
 print("  deluge web.connected=%r libtorrent=%r preset=%r"
       % (connected.get("result"), version.get("result"), preset.get("result")))
 if connected.get("result") is not True:
-    problems.append("web.connected is %r: the init container did not point the web UI at its daemon" % (connected.get("result"),))
+    problems.append("web.connected is %r: the web UI is not connected to its daemon" % (connected.get("result"),))
 if version.get("result") != "2.1.3":
     problems.append("core.get_libtorrent_version = %r, want 2.1.3" % (version.get("result"),))
 applied = (preset.get("result") or {}).get("max_queued_disk_bytes")

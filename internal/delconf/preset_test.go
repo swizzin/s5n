@@ -14,12 +14,17 @@ func TestSeedPresetWritesTheTuningOnce(t *testing.T) {
 	if !changed {
 		t.Fatal("an empty file was left empty")
 	}
-	var got map[string]int
+	var got map[string]any
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("session-settings.json is not one JSON object: %v\n%s", err, out)
 	}
-	if got["max_queued_disk_bytes"] != 512*mib {
-		t.Errorf("max_queued_disk_bytes = %d, want %d", got["max_queued_disk_bytes"], 512*mib)
+	if got["max_queued_disk_bytes"] != float64(512*mib) {
+		t.Errorf("max_queued_disk_bytes = %v, want %d", got["max_queued_disk_bytes"], 512*mib)
+	}
+	// A switch is a bool, not 1: settings_pack keeps them in different lists, and the
+	// plugin skips a setting whose type does not match.
+	if got["piece_extent_affinity"] != true {
+		t.Errorf("piece_extent_affinity = %#v, want true", got["piece_extent_affinity"])
 	}
 	if _, ok := got["cache_size"]; ok {
 		t.Error("a 2.1 preset wrote cache_size, which 2.1 removed")
@@ -42,11 +47,11 @@ func TestSeedPresetSpeaksEachLibtorrentLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string]int
+	var got map[string]any
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["cache_size"] != 128*mib || got["max_queued_disk_bytes"] != 128*mib {
+	if got["cache_size"] != float64(128*mib) || got["max_queued_disk_bytes"] != float64(128*mib) {
 		t.Fatalf("1.2 preset = %#v, want a 128 MiB cache and queue", got)
 	}
 	if keys := Keys("10g+", Libtorrent21); contains(keys, "cache_size") {

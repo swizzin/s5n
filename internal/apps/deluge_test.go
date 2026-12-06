@@ -10,9 +10,14 @@ import (
 	"time"
 )
 
-// fakeDeluge is the web UI's JSON API: auth.login sets the session cookie, and every
-// method after it needs the cookie (deluge/ui/web/auth.py at 2.2.0).
+// fakeDeluge is the web UI's JSON API: auth.login sets the session cookie, every method
+// after it needs the cookie (deluge/ui/web/auth.py at 2.2.0), and the web UI starts
+// disconnected unless connected says otherwise.
 func fakeDeluge(t *testing.T, version, password string) (*httptest.Server, *[]string) {
+	return fakeDelugeConnected(t, version, password, false)
+}
+
+func fakeDelugeConnected(t *testing.T, version, password string, connected bool) (*httptest.Server, *[]string) {
 	t.Helper()
 	var methods []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,31 +50,62 @@ func fakeDeluge(t *testing.T, version, password string) (*httptest.Server, *[]st
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": nil, "error": map[string]any{"code": 1, "message": "Not authenticated"}, "id": call.ID})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"result": version, "error": nil, "id": call.ID})
+		result := any(version)
+		switch call.Method {
+		case "web.connected":
+			result = connected
+		case "web.get_hosts":
+			result = [][]any{{"localclient", "127.0.0.1", 58846, true}}
+		case "web.connect":
+			connected = true
+		case "core.get_libtorrent_version":
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": nil, "error": map[string]any{"code": 2, "message": "Unknown method"}, "id": call.ID})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": result, "error": nil, "id": call.ID})
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &methods
 }
 
-func TestDelugeLogsInAndReadsTheDaemonsVersion(t *testing.T) {
-	srv, methods := fakeDeluge(t, "2.2.0", "web-password")
+func TestDelugeConnectsAndReadsTheLibtorrentLine(t *testing.T) {
+	srv, methods := fakeDeluge(t, "2.1.3", "web-password")
 	d := NewDeluge(srv.URL, "/deluge/", "web-password")
-	version, err := d.Version(context.Background())
+	version, err := d.LibtorrentVersion(context.Background())
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if version != "2.2.0" {
+	if version != "2.1.3" {
 		t.Fatalf("version = %q", version)
 	}
-	if len(*methods) != 2 || (*methods)[0] != "auth.login" || (*methods)[1] != "daemon.get_version" {
-		t.Fatalf("methods = %v", *methods)
+	want := []string{"auth.login", "web.connected", "web.get_hosts", "web.connect", "web.connected", "core.get_libtorrent_version"}
+	if strings.Join(*methods, ",") != strings.Join(want, ",") {
+		t.Fatalf("methods = %v, want %v", *methods, want)
 	}
-	// The session cookie is kept: a second call is one request.
-	if _, err := d.Version(context.Background()); err != nil {
+	// The session cookie and the connection are both kept: a second call asks the
+	// daemon again without logging in or connecting.
+	if _, err := d.LibtorrentVersion(context.Background()); err != nil {
 		t.Fatalf("second version: %v", err)
 	}
-	if len(*methods) != 3 {
-		t.Fatalf("methods = %v, want three calls", *methods)
+	want = append(want, "web.connected", "core.get_libtorrent_version")
+	if strings.Join(*methods, ",") != strings.Join(want, ",") {
+		t.Fatalf("methods = %v, want %v", *methods, want)
+	}
+}
+
+// A web UI that starts before its daemon is listening stays disconnected, and an Arr's
+// client connects it on demand; the Job does the same, so a restart heals.
+func TestDelugeLeavesAConnectedWebUIAlone(t *testing.T) {
+	srv, methods := fakeDelugeConnected(t, "2.1.3", "web-password", true)
+	d := NewDeluge(srv.URL, "/deluge/", "web-password")
+	if _, err := d.LibtorrentVersion(context.Background()); err != nil {
+		t.Fatalf("version: %v", err)
+	}
+	for _, method := range *methods {
+		if method == "web.connect" {
+			t.Fatalf("methods = %v, want no web.connect on a connected web UI", *methods)
+		}
 	}
 }
 
@@ -78,7 +114,7 @@ func TestDelugeLogsInAndReadsTheDaemonsVersion(t *testing.T) {
 func TestDelugeRefusesAWrongPassword(t *testing.T) {
 	srv, _ := fakeDeluge(t, "2.2.0", "web-password")
 	d := NewDeluge(srv.URL, "/deluge/", "guess")
-	_, err := d.Version(context.Background())
+	_, err := d.LibtorrentVersion(context.Background())
 	if err == nil {
 		t.Fatal("a wrong password was accepted")
 	}

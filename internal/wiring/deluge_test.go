@@ -53,7 +53,14 @@ func (f *fakeStack) delugeHandler(password string) http.HandlerFunc {
 			_, _ = w.Write([]byte(`{"result":null,"error":{"code":1,"message":"Not authenticated"},"id":1}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"result":"2.2.0","error":null,"id":1}`))
+		switch call.Method {
+		case "web.connected":
+			_, _ = w.Write([]byte(`{"result":true,"error":null,"id":1}`))
+		case "core.get_libtorrent_version":
+			_, _ = w.Write([]byte(`{"result":"2.1.3","error":null,"id":1}`))
+		default:
+			_, _ = w.Write([]byte(`{"result":null,"error":{"code":2,"message":"Unknown method"},"id":1}`))
+		}
 	}
 }
 
@@ -83,8 +90,8 @@ func TestWiringWiresDeluge(t *testing.T) {
 			t.Errorf("%s = %+v, want ok created", name, step)
 		}
 	}
-	if step := stepByName(t, res, "deluge/ready"); step.Detail != "2.2.0" {
-		t.Errorf("deluge/ready detail = %q, want the daemon's version", step.Detail)
+	if step := stepByName(t, res, "deluge/ready"); step.Detail != "libtorrent 2.1.3" {
+		t.Errorf("deluge/ready detail = %q, want the libtorrent line", step.Detail)
 	}
 	u, err := url.Parse(srv.URL)
 	if err != nil {
