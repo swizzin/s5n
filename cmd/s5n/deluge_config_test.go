@@ -134,6 +134,17 @@ func TestDelugeConfigTakesTheLoginSkipListFromTheEnvironment(t *testing.T) {
 	}
 }
 
+// A plain helm install derives no subnet list, and the web UI then keeps the same private
+// ranges qBittorrent's login skip does: one box cannot have two skip lists.
+func TestDelugeConfigKeepsThePrivateRangesWithNoList(t *testing.T) {
+	dir := t.TempDir()
+	runDeluge(t, dir)
+	web := readDelugeJSON(t, filepath.Join(dir, "config", "web.conf"))
+	if !sameList(web["auth_bypass_subnets"], "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7") {
+		t.Fatalf("auth_bypass_subnets = %#v, want the private ranges", web["auth_bypass_subnets"])
+	}
+}
+
 // The thin client is a second listening port and an account: both arrive from flags,
 // and the daemon's own login stays off the pod network when it is not asked for.
 func TestDelugeConfigOpensTheDaemonForTheThinClient(t *testing.T) {
