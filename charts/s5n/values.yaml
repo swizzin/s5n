@@ -198,9 +198,11 @@ apps:
     web:
       image:
         variant: default
-    # nginx listens here; the route keeps /rtorrent because ruTorrent builds its links
-    # from the page's own location (apps/rutorrent/README.md, "Under a path prefix").
+    # nginx listens here; ruTorrent builds its links from the page's own location, so
+    # the route keeps this prefix and never strips it (apps/rutorrent/README.md,
+    # "Under a path prefix").
     port: 8080
+    urlBase: /rutorrent
     rewritePath: false
     # The tuning preset the init container seeds into rtorrent.preset.rc once: light, 1g
     # or 10g+. Empty seeds nothing.

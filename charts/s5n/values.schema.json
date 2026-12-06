@@ -472,6 +472,11 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "urlBase": {
+              "type": "string",
+              "pattern": "^/[a-z0-9-]+$",
+              "description": "The route prefix ruTorrent is served under. Its links are built from the page's own location, so the route keeps this path and never strips it."
+            },
             "rewritePath": {
               "type": "boolean"
             },

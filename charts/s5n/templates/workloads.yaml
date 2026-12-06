@@ -16,7 +16,7 @@
 {{- $urlBase := printf "/%s" $inst.name }}
 {{- /* ruTorrent is the page, at a name of its own: the app is rtorrent, and the tree the
        web tier serves is /srv/rutorrent (apps/rutorrent/README.md, "The shared tree"). */}}
-{{- if eq $inst.app "rtorrent" }}{{ $urlBase = "/rutorrent" }}{{ end }}
+{{- if eq $inst.app "rtorrent" }}{{ $urlBase = default "/rutorrent" $cfg.urlBase }}{{ end }}
 {{- $exposure := include "s5n.exposure" (dict "root" $root "app" $inst.app) | trim }}
 {{- /* apps.<app>.route: false is an app the Gateway does not publish. Its pods, Service
        and callers inside the release are unchanged: a second UI (qui over qBittorrent)
