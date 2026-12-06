@@ -206,7 +206,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,jackett,nzbhydra2,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,nzbhydra2,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission,deluge}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -701,6 +701,14 @@ apps:
     enabled: true
     torrent:
       port: 30082
+  # The third torrent client, with the tuning preset its SessionSettings plugin applies and
+  # its own granted peer port. The thin-client switch stays off: exposing the daemon's RPC
+  # port is rendered by hack/validate-chart.sh, not installed here.
+  deluge:
+    enabled: true
+    preset: 10g+
+    torrent:
+      port: 30083
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -1268,6 +1276,61 @@ if problems:
     sys.exit("\n  ".join(["transmission:"] + problems))
 PYTR
 then :; else fail=1; fi
+# ---- Deluge, the third torrent client -----------------------------------------
+# Its page is served under web.conf's base, which the route keeps, and its index answers
+# 200 with no login: the chart writes the release's addresses into auth_bypass_subnets.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/deluge/" || true)
+echo "GET /deluge/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+
+# The JSON API is what an Arr's Deluge client signs in to. A request from the Gateway's
+# address gets an admin session with no login, the daemon the init container pointed the
+# web UI at is connected, and auth.login with the release Secret's password still
+# succeeds (a wrong one does not).
+port_forward deluge-0 8112 || { echo "could not reach Deluge"; fail=1; }
+# deluge_call runs one JSON-RPC method against the web UI and prints its envelope.
+deluge_call() { curl -s -H 'Content-Type: application/json' -d "$1" \
+  "http://127.0.0.1:${PF_PORT}/deluge/json" 2>/dev/null || true; }
+dl_connected=$(deluge_call '{"method":"web.connected","params":[],"id":1}')
+dl_version=$(deluge_call '{"method":"core.get_libtorrent_version","params":[],"id":1}')
+dl_preset=$(deluge_call '{"method":"sessionsettings.get_session_settings","params":[["max_queued_disk_bytes"]],"id":1}')
+dl_password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.deluge-web-password}' | base64 -d || true)
+dl_login=$(deluge_call "{\"method\":\"auth.login\",\"params\":[\"${dl_password}\"],\"id\":1}")
+dl_wrong=$(deluge_call '{"method":"auth.login","params":["not-the-password"],"id":1}')
+port_forward_stop
+printf '%s\n' "$dl_connected" >"$WORK/deluge-connected.json"
+printf '%s\n' "$dl_version" >"$WORK/deluge-version.json"
+printf '%s\n' "$dl_preset" >"$WORK/deluge-preset.json"
+printf '%s\n' "$dl_login" >"$WORK/deluge-login.json"
+printf '%s\n' "$dl_wrong" >"$WORK/deluge-wrong-login.json"
+if python3 - "$WORK/deluge-connected.json" "$WORK/deluge-version.json" "$WORK/deluge-preset.json" \
+  "$WORK/deluge-login.json" "$WORK/deluge-wrong-login.json" <<'PYDL'
+import json, sys
+def load(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+connected, version, preset, login, wrong = (load(p) for p in sys.argv[1:6])
+problems = []
+print("  deluge web.connected=%r libtorrent=%r preset=%r"
+      % (connected.get("result"), version.get("result"), preset.get("result")))
+if connected.get("result") is not True:
+    problems.append("web.connected is %r: the init container did not point the web UI at its daemon" % (connected.get("result"),))
+if version.get("result") != "2.1.3":
+    problems.append("core.get_libtorrent_version = %r, want 2.1.3" % (version.get("result"),))
+applied = (preset.get("result") or {}).get("max_queued_disk_bytes")
+print("  deluge max_queued_disk_bytes=%r" % (applied,))
+if applied != 512 * 1024 * 1024:
+    problems.append("the 10g+ preset's queue is %r, want %d: the SessionSettings plugin did not apply it" % (applied, 512 * 1024 * 1024))
+if login.get("result") is not True:
+    problems.append("auth.login with the release Secret's password answered %r" % (login.get("result"),))
+if wrong.get("result") is not False:
+    problems.append("auth.login with a wrong password answered %r, want false" % (wrong.get("result"),))
+if problems:
+    sys.exit("\n  ".join(["deluge:"] + problems))
+PYDL
+then :; else fail=1; fi
+
 # ---- apps with a host of their own ------------------------------------------
 # Plex and Seerr are not under a path: their route is <app>.<domain>, their own listener
 # serves the certificate Pebble issued, and their UI's absolute asset paths resolve from
@@ -2255,6 +2318,22 @@ else
   echo "TCP ${PEER_ADDR}:30082 -> REFUSED/TIMEOUT"; fail=1
 fi
 
+# Deluge's peer Service is the same shape again, on the port the grant assigned.
+dl_peer_type=$($K -n "$NS" get svc deluge-peers \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
+echo "deluge peers Service: ${dl_peer_type}"; [ "$dl_peer_type" = NodePort/30083/30083/TCP/UDP ] || fail=1
+if python3 - "$PEER_ADDR" <<'PYDLPEER'
+import socket, sys
+s = socket.create_connection((sys.argv[1], 30083), timeout=10)
+s.close()
+print("TCP", sys.argv[1], "30083 -> connected")
+PYDLPEER
+then
+  :
+else
+  echo "TCP ${PEER_ADDR}:30083 -> REFUSED/TIMEOUT"; fail=1
+fi
+
 # Syncthing's sync Service is the same shape on the number its own config listens on, so a
 # peer that read the port off global discovery reaches the app through the node.
 sync_type=$($K -n "$NS" get svc syncthing-sync \
@@ -2467,6 +2546,22 @@ status_field() { # status_field <python expression over `d`>
 
 arr_port() { $K -n "$NS" get svc "$1" -o jsonpath='{.spec.ports[0].port}'; }
 arr_key() { $K -n "$NS" get secret s5n-keys -o jsonpath="{.data.$1-apikey}" | base64 -d; }
+
+# Every Arr instance that took Deluge holds the client, and the Job's row is the Arr's own
+# test endpoint passing before the write (internal/wiring).
+for app in sonarr radarr lidarr; do
+  got=$(status_field "\"\".join(s['result'] + ' ' + s.get('detail','') for s in d['steps'] if s['name'] == '${app}/deluge')" || true)
+  echo "  wiring ${app}/deluge: ${got}"
+  case "$got" in created*|unchanged*) : ;; *) echo "${app} has no Deluge client"; fail=1 ;; esac
+  key=$(arr_key "$app")
+  api=api/v3; [ "$app" = lidarr ] && api=api/v1
+  names=$(gw_get -s -H "X-Api-Key: ${key}" "https://${DOMAIN}/${app}/${api}/downloadclient" |
+    python3 -c 'import json,sys
+print(",".join(c.get("implementation","") for c in json.load(sys.stdin)))' 2>/dev/null || true)
+  echo "  ${app} download clients: ${names}"
+  case ",${names}," in *,Deluge,*) : ;; *) echo "${app} does not list Deluge"; fail=1 ;; esac
+done
+
 
 # ---- qui and autobrr: the account the chart owns -----------------------------
 # Both hand an API key only to a signed-in session, so the chart generates a password and

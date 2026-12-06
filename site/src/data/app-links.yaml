@@ -18,6 +18,11 @@ transmission:
   github: "https://github.com/transmission/transmission"
   docs: "https://github.com/transmission/transmission/tree/4.1.4/docs"
 
+deluge:
+  home: "https://deluge-torrent.org/"
+  github: "https://github.com/deluge-torrent/deluge"
+  docs: "https://dev.deluge-torrent.org/wiki"
+
 sonarr:
   home: "https://sonarr.tv/"
   github: "https://github.com/Sonarr/Sonarr"
