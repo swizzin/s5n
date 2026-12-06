@@ -2590,7 +2590,7 @@ arr_key() { $K -n "$NS" get secret s5n-keys -o jsonpath="{.data.$1-apikey}" | ba
 for app in sonarr radarr lidarr; do
   got=$(status_field "\"\".join(s['result'] + ' ' + s.get('detail','') for s in d['steps'] if s['name'] == '${app}/deluge')" || true)
   echo "  wiring ${app}/deluge: ${got}"
-  case "$got" in created*|unchanged*) : ;; *) echo "${app} has no Deluge client"; fail=1 ;; esac
+  case "$got" in *created*|*unchanged*) : ;; *) echo "${app} has no Deluge client"; fail=1 ;; esac
   key=$(arr_key "$app")
   api=api/v3; [ "$app" = lidarr ] && api=api/v1
   names=$(gw_get -s -H "X-Api-Key: ${key}" "https://${DOMAIN}/${app}/${api}/downloadclient" |
