@@ -280,6 +280,12 @@ func dropLine(key, value string) bool {
 	if key != "execute" && key != "execute.nothrow" && key != "execute2" {
 		return false
 	}
+	// swizzin starts ruTorrent's plugin init from the rc; box seeds the per-user
+	// plugins.ini and ruTorrent refreshes its plugins on the page, so the line would
+	// only run a PHP path the image does not have.
+	if strings.Contains(value, "initplugins.php") {
+		return true
+	}
 	first, rest, _ := strings.Cut(value, ",")
 	switch strings.TrimSpace(first) {
 	case "chmod":
