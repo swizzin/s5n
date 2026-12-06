@@ -258,7 +258,7 @@ func pbhCreateConfig(spec PbhDownloaderSpec) Item {
 // locatePbh finds the downloader the Job owns: a recorded id is authoritative, but
 // PBH's config migration 32 re-keys downloaders to a UUID
 // (MainConfigUpdateScript.assignUniqueIdForDownloader at v9.5.4), so a stale id is
-// normal. With none matching, the endpoint (the release's qBittorrent) is adopted,
+// normal. With none matching, the endpoint (the release's client) is adopted,
 // with the name as fallback; a missing one is recreated.
 //
 // PBH refuses a duplicate id or name, never a duplicate endpoint
