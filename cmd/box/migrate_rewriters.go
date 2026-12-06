@@ -17,6 +17,7 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/navidrome"
 	_ "github.com/swizzin/s5n/internal/migrate/netronome"
 	_ "github.com/swizzin/s5n/internal/migrate/nzbget"
+	_ "github.com/swizzin/s5n/internal/migrate/nzbhydra2"
 	_ "github.com/swizzin/s5n/internal/migrate/peerbanhelper"
 	_ "github.com/swizzin/s5n/internal/migrate/plex"
 	_ "github.com/swizzin/s5n/internal/migrate/qbit"
