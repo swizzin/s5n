@@ -6,7 +6,7 @@ import (
 )
 
 func str(s string) value    { return value{kind: kindString, text: s} }
-func b64(s string) value    { return value{kind: kindBase64, text: s} }
+func b64() value            { return value{kind: kindBase64, text: "d4:infod4:name1:xe"} }
 func num(n int64) value     { return value{kind: kindInt, number: n} }
 func arr(vs ...value) value { return value{kind: kindArray, items: vs} }
 func obj(ms ...member) value {
@@ -51,10 +51,10 @@ func TestEveryClientCallArrives(t *testing.T) {
 			str(""), str(testURL), str("d.custom1.set=tv"),
 		}}},
 		{Arrs, "AddTorrentFromFile, started (RTorrentProxy.cs:105)", call{"load.raw_start", []value{
-			str(""), b64("d4:infod4:name1:xe"), str("d.custom1.set=tv"),
+			str(""), b64(), str("d.custom1.set=tv"),
 		}}},
 		{Arrs, "AddTorrentFromFile, stopped (RTorrentProxy.cs:101)", call{"load.raw", []value{
-			str(""), b64("d4:infod4:name1:xe"), str("d.custom1.set=tv"),
+			str(""), b64(), str("d.custom1.set=tv"),
 		}}},
 		{Arrs, "SetTorrentLabel (RTorrentProxy.cs:116)", call{"d.custom1.set", []value{str(testHash), str("tv")}}},
 		{Arrs, "PushTorrentUniqueView (RTorrentProxy.cs:126)", call{"d.views.push_back_unique", []value{str(testHash), str("sonarr_imported")}}},
@@ -69,7 +69,7 @@ func TestEveryClientCallArrives(t *testing.T) {
 			str(`d.priority.set="3"`), str(`view.set_visible="rat_0"`),
 		}}},
 		{Arrs, "add a torrent file, stopped, no subfolder (run_rtorrent.go:51-65,113-121)", call{"load.raw", []value{
-			str(""), b64("d4:infod4:name1:xe"), str(`d.custom1.set="tv"`), str(`d.directory_base.set="/data/downloads/tv"`),
+			str(""), b64(), str(`d.custom1.set="tv"`), str(`d.directory_base.set="/data/downloads/tv"`),
 		}}},
 		{Arrs, "add a magnet, stopped (run_rtorrent.go:94-100)", call{"load.normal", []value{
 			str(""), str(testURL), str(`d.custom1.set="tv"`),
@@ -119,7 +119,7 @@ func TestEveryClientCallArrives(t *testing.T) {
 		{Toolbox, "-V, the current view (torrent/rtorrent.py:925)", call{"ui.current_view.set", []value{str(""), str("rtcontrol")}}},
 		{Toolbox, "-V, a log line (util/rpc.py:274-278 maps log to print)", call{"print", []value{str(""), str("Filtered 1 out of 2 torrents")}}},
 		{Toolbox, "--move-to-host, the load (torrent/rtorrent.py:509)", call{"load.raw_verbose", []value{
-			str(""), b64("d4:infod4:name1:xe"), str(`d.directory_base.set="/data/downloads/tv"`),
+			str(""), b64(), str(`d.directory_base.set="/data/downloads/tv"`),
 		}}},
 	} {
 		t.Run(string(tc.profile)+"/"+tc.name, func(t *testing.T) {

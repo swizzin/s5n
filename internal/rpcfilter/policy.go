@@ -2,6 +2,10 @@ package rpcfilter
 
 import "fmt"
 
+// methodMulticall is the XML-RPC method rTorrent's own layer answers, which the
+// toolbox's client uses to read many fields of one torrent in one request.
+const methodMulticall = "system.multicall"
+
 // maxFields is the most columns one multicall may name. The largest list a
 // client sends is pyrosimple's on-demand prefetch (torrent/engine.py:340-390 at
 // 2.14.2), about twenty-five.
@@ -113,7 +117,7 @@ func (p *profile) permitAt(c *call, depth int) error {
 	// A multicall inside a multicall is refused: rTorrent answers one level, and
 	// nothing a client sends nests them, so the shape only ever saves a caller
 	// the trouble of writing the calls out.
-	if depth > 0 && c.method == "system.multicall" {
+	if depth > 0 && c.method == methodMulticall {
 		return newRefused(c.method)
 	}
 
@@ -121,7 +125,7 @@ func (p *profile) permitAt(c *call, depth int) error {
 	// no target, a 40-byte hash names one, and it is not the method's own
 	// argument (rpc/rpc_manager.cc:31-64 at v0.16.29). system.multicall is one of
 	// the few methods that takes none (rpc/xmlrpc_tinyxml2.cc:330-334).
-	if c.method == "system.multicall" {
+	if c.method == methodMulticall {
 		return p.permitMulticall(c.params, depth)
 	}
 	params := c.params
@@ -154,15 +158,15 @@ func (p *profile) permitAt(c *call, depth int) error {
 
 func (p *profile) permitMulticall(params []value, depth int) error {
 	if len(params) != 1 || params[0].kind != kindArray {
-		return newRefused("system.multicall")
+		return newRefused(methodMulticall)
 	}
 	entries := params[0].items
 	if len(entries) == 0 || len(entries) > maxCalls {
-		return newRefused("system.multicall")
+		return newRefused(methodMulticall)
 	}
 	for _, entry := range entries {
 		if entry.kind != kindStruct {
-			return newRefused("system.multicall")
+			return newRefused(methodMulticall)
 		}
 		name, ok := entry.field("methodName")
 		if !ok || name.kind != kindString {
