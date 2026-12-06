@@ -64,8 +64,10 @@ var catalogApps = map[string]appInfo{
 	"qbittorrent": {config: []string{configPath}, port: qbittorrentPort},
 	// Transmission keeps settings.json and its resume store side by side in /config.
 	"transmission": {config: []string{configPath}, port: transmissionPort},
-	"sonarr":       {instances: true, library: true, config: []string{configPath}, port: arrPort},
-	"radarr":       {instances: true, library: true, config: []string{configPath}, port: arrPort},
+	// rTorrent keeps its rc, sessions and the ruTorrent profile under /config.
+	"rtorrent": {config: []string{configPath}, port: rtorrentPort},
+	"sonarr":   {instances: true, library: true, config: []string{configPath}, port: arrPort},
+	"radarr":   {instances: true, library: true, config: []string{configPath}, port: arrPort},
 	// Lidarr is the third Arr (PathExtensions.cs at v3.1.2.4902).
 	"lidarr": {instances: true, library: true, config: []string{configPath}, port: arrPort},
 	// Bazarr takes instances but is not an Arr: no library, no root folders, and
@@ -692,6 +694,48 @@ func transmissionPort(_ string, conf appConfig, _ map[string]string) (int, bool,
 		}
 	}
 	return 0, false, nil
+}
+
+// rtorrentPort is the peer port the source's rc announces. The canonical 0.16 name is
+// network.listen.port.range (src/command_network.cc:319-324 at v0.16.29); the older
+// spellings are what a pre-0.16 or swizzin rc holds, and a rewrite translates them.
+func rtorrentPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	for _, name := range []string{"rtorrent.rc", ".rtorrent.rc"} {
+		data, ok, err := conf.file(name)
+		if err != nil {
+			return 0, false, err
+		}
+		if !ok {
+			continue
+		}
+		if port := rtorrentRCPort(data); port > 0 {
+			return port, true, nil
+		}
+		return 0, false, nil
+	}
+	return 0, false, nil
+}
+
+// rtorrentRCPort reads the first number of the range the rc sets.
+func rtorrentRCPort(data []byte) int {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "network.listen.port.range.set", "network.port_range.set", "port_range.set":
+			first, _, _ := strings.Cut(strings.TrimSpace(value), "-")
+			if p, err := strconv.Atoi(strings.TrimSpace(first)); err == nil && p > 0 && p <= 65535 {
+				return p
+			}
+		}
+	}
+	return 0
 }
 
 // tautulliPort is matched without case: Tautulli and PlexPy wrote it differently.

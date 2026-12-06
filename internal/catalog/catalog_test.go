@@ -893,12 +893,13 @@ func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	ports := cat.NodePorts()
-	if len(ports) != 3 {
-		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's and Syncthing's", len(ports))
+	if len(ports) != 4 {
+		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's, rTorrent's and Syncthing's", len(ports))
 	}
 	want := []NodePort{
 		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"},
 		{App: "transmission", Block: "torrent", Key: "apps.transmission.torrent.port", Row: "transmission torrent port"},
+		{App: "rtorrent", Block: "torrent", Key: "apps.rtorrent.torrent.port", Row: "rtorrent torrent port"},
 		{App: "syncthing", Block: "sync", Key: "apps.syncthing.sync.port", Row: "sync port"},
 	}
 	for i := range want {
@@ -1263,6 +1264,10 @@ func TestRealChartSnapshots(t *testing.T) {
 		// The settings file the chart owns keys in, and the badger store its invites,
 		// users and profiles live in, with the older JSON files those migrate from.
 		"jfa-go": "config.ini,db/*,*.json",
+		// The session directory and the two rc files box seeds, and ruTorrent's own
+		// profile: per-user settings and uploaded torrents, and the per-user plugin
+		// choices under conf/users (internal/rtconf, internal/migrate/rtorrent).
+		"rtorrent": "sessions/*,rtorrent.rc,rtorrent.preset.rc,rutorrent/share/users/*/settings/*,rutorrent/share/users/*/torrents/*,rutorrent/users/*/plugins.ini,rutorrent/users/*/plugins/*/conf.php",
 	}
 	for name, globs := range want {
 		app, ok := cat.App(name)
@@ -1351,18 +1356,19 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"radarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
-		"lidarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,sabnzbd,transmission",
+		"sonarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"radarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"lidarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
 		"bazarr":       "jellyfin,plex,radarr,sonarr",
-		"prowlarr":     "jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,sabnzbd,sonarr,transmission",
+		"prowlarr":     "jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,rtorrent,sabnzbd,sonarr,transmission",
 		"tautulli":     "plex",
 		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
-		"autobrr":      "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr,transmission",
+		"autobrr":      "lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,rtorrent,sabnzbd,sonarr,transmission",
 		"flood":        "qbittorrent",
 		"pbh":          "qbittorrent,transmission",
 		"transmission": "pbh",
+		"rtorrent":     "",
 		"maintainerr":  "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli,transmission",
 	}
 	for name, edges := range want {
@@ -1377,7 +1383,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbhydra2", "nzbget"} {
+	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbhydra2", "nzbget", "rtorrent"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}

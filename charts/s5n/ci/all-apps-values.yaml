@@ -31,6 +31,10 @@ apps:
     enabled: true
     torrent:
       port: 30082
+  rtorrent:
+    enabled: true
+    torrent:
+      port: 30083
   sonarr:
     instances:
       - { suffix: "", category: tv, enabled: true }

@@ -49,6 +49,15 @@ const trClientName = "Transmission"
 // person's existing grabs keep going to qBittorrent until they change it.
 const trClientPriority = 50
 
+// rtClientName is what rTorrent is called in an Arr's download client list and in
+// autobrr's: each spells it as its own UI does.
+const rtClientName = "rTorrent"
+
+// rtClientPriority is below qBittorrent and above Transmission: qBittorrent is the
+// chart's first grab target, and a box that turns rTorrent on still leaves the order
+// it had for the other two.
+const rtClientPriority = 40
+
 // maintainerrPlexStep is the receipt row for Maintainerr's Plex connection.
 const maintainerrPlexStep = "maintainerr/plex"
 
@@ -452,6 +461,25 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		r.okStep(res, "transmission/ready", version)
 	}
 
+	// rTorrent is the third torrent client, behind the chart's method filter: the Arrs
+	// dial its arrs listener, which is also what proves the daemon answers.
+	var rt *apps.Rtorrent
+	rtHost, rtPort := "", 0
+	//nolint:dupl // a torrent client's wait has its own type and receipt row; the shape is the same on purpose
+	if c.Rtorrent != nil {
+		var err error
+		rt = apps.NewRtorrent(c.Rtorrent.URL)
+		if rtHost, rtPort, err = hostPort(c.Rtorrent.URL); err != nil {
+			return r.ensure(res, "rtorrent/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for rTorrent at %s", c.Rtorrent.URL)
+		if err := rt.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "rtorrent/ready", apps.Unchanged, err)
+		}
+		version, _ := rt.Version(ctx)
+		r.okStep(res, "rtorrent/ready", version)
+	}
+
 	// Every Arr gets the same qBittorrent, its own category, its root folder and
 	// hardlink imports. The Arr keys are collected for Prowlarr.
 	arrKeys := map[string]string{}
@@ -563,6 +591,29 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetArrTransmissionClientID(inst.Name, result.ID)
 			}
 			if err := r.ensureResult(res, inst.Name+"/transmission", result, err); err != nil {
+				return err
+			}
+		}
+		if rt != nil {
+			// rTorrent takes both: its category is a label set through d.custom1, and
+			// its directory the instance's own /data/downloads/<category>
+			// (Download/Clients/rTorrent/RTorrent.cs:86,106 at v5.0.0.3041). The
+			// urlBase is the Arr's default "RPC2", the path the filter answers.
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "RTorrent",
+				Protocol:       "torrent",
+				Name:           rtClientName,
+				Category:       downloadCategory(inst),
+				Directory:      inst.SavePath,
+				Host:           rtHost,
+				Port:           rtPort,
+				URLBase:        "RPC2",
+				Priority:       rtClientPriority,
+			}, owned.ArrRtorrentClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrRtorrentClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/rtorrent", result, err); err != nil {
 				return err
 			}
 		}
@@ -755,6 +806,22 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetAutobrrClientID(trClientName, result.ID)
 			}
 			if err := r.ensureResult(res, "autobrr/downloader/transmission", result, err); err != nil {
+				return err
+			}
+		}
+		if c.Rtorrent != nil {
+			// autobrr's rTorrent host is the whole XML-RPC URL, filter listener and
+			// path included: its client posts it verbatim
+			// (internal/downloader/service.go:395-427 at v1.92.0, rtorrent.Config.Addr).
+			result, err := a.EnsureDownloader(ctx, apps.DownloaderSpec{
+				Name: rtClientName,
+				Type: "RTORRENT",
+				Host: strings.TrimRight(c.Rtorrent.URL, "/") + "/RPC2",
+			}, owned.AutobrrClientID(rtClientName), owned.AutobrrClientFingerprint(rtClientName))
+			if err == nil && result.ID != 0 {
+				owned.SetAutobrrClientID(rtClientName, result.ID)
+			}
+			if err := r.ensureResult(res, "autobrr/downloader/rtorrent", result, err); err != nil {
 				return err
 			}
 		}

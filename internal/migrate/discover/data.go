@@ -32,7 +32,11 @@ func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
 		name = "Transmission"
 	}
 	if client == nil {
-		return nil, errors.New("the source runs no qBittorrent or Transmission: discovery finds the data root from a torrent client's save path, and a plan with no data adopts nothing")
+		client = d.byApp("rtorrent")
+		name = "rTorrent"
+	}
+	if client == nil {
+		return nil, errors.New("the source runs no qBittorrent, Transmission or rTorrent: discovery finds the data root from a torrent client's save path, and a plan with no data adopts nothing")
 	}
 	savePath, fallback, err := d.clientSavePath(client)
 	if err != nil {
@@ -227,8 +231,11 @@ func (d *discovery) byApp(app string) *instance {
 
 // clientSavePath is where one torrent client stored its downloads, as the app saw it.
 func (d *discovery) clientSavePath(in *instance) (string, bool, error) {
-	if in.app == "transmission" {
+	switch in.app {
+	case "transmission":
 		return d.transmissionSavePath(in)
+	case "rtorrent":
+		return d.rtorrentSavePath(in)
 	}
 	return d.qbtSavePath(in)
 }
@@ -255,6 +262,41 @@ func (d *discovery) transmissionSavePath(in *instance) (string, bool, error) {
 		return "/downloads", true, nil
 	}
 	return "", false, fmt.Errorf("transmission's settings name no download directory and %s mounts nothing at /downloads: discovery cannot tell where the downloads are", workloadID(in.wl))
+}
+
+// rtorrentSavePath is directory.default.set in the rc the source kept (or its older
+// spelling), and the mount the chart names when the source never wrote one.
+func (d *discovery) rtorrentSavePath(in *instance) (string, bool, error) {
+	for _, name := range []string{"rtorrent.rc", ".rtorrent.rc"} {
+		data, ok, err := appConfig{d: d, dir: in.configDir}.file(name)
+		if err != nil {
+			return "", false, fmt.Errorf("read rTorrent's rc: %w", err)
+		}
+		if !ok {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "#") {
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			switch strings.TrimSpace(key) {
+			case "directory.default.set", "directory":
+				if dir := strings.TrimSpace(value); dir != "" {
+					return dir, false, nil
+				}
+			}
+		}
+		break
+	}
+	if _, ok := in.container.mountAt("/downloads"); ok {
+		return "/downloads", true, nil
+	}
+	return "", false, fmt.Errorf("rTorrent's rc names no download directory and %s mounts nothing at /downloads: discovery cannot tell where the downloads are", workloadID(in.wl))
 }
 
 // qbtSavePath is the directory qBittorrent saved into, as qBittorrent saw it,
