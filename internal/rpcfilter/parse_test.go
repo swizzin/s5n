@@ -35,6 +35,34 @@ func TestParseRequestReadsEachClientsShape(t *testing.T) {
 			kinds:  []valueKind{kindString, kindString, kindString},
 		},
 		{
+			// What the Arrs put on the wire: XmlRpcRequestBuilder.Apply sends
+			// XDocument.ToString(), which indents every element by two spaces and
+			// drops the declaration (src/NzbDrone.Common/Http/XmlRpcRequestBuilder.cs
+			// at Lidarr 3.2.1.5196, the same file in Sonarr and Radarr).
+			name: "an Arr's indented document",
+			body: "<methodCall>\n  <methodName>d.multicall2</methodName>\n  <params>\n" +
+				"    <param>\n      <value>\n        <string></string>\n      </value>\n    </param>\n" +
+				"    <param>\n      <value>\n        <string>main</string>\n      </value>\n    </param>\n" +
+				"    <param>\n      <value>\n        <string>d.name=</string>\n      </value>\n    </param>\n" +
+				"  </params>\n</methodCall>",
+			method: "d.multicall2",
+			params: 3,
+			kinds:  []valueKind{kindString, kindString, kindString},
+		},
+		{
+			// pyrosimple's xmlrpc.client.dumps: a newline after each element, a
+			// struct's members and an array's values each on their own line.
+			name: "Python's xmlrpc.client layout",
+			body: "<?xml version='1.0'?>\n<methodCall>\n<methodName>system.multicall</methodName>\n<params>\n" +
+				"<param>\n<value><array><data>\n<value><struct>\n" +
+				"<member>\n<name>methodName</name>\n<value><string>d.name</string></value>\n</member>\n" +
+				"<member>\n<name>params</name>\n<value><array><data>\n<value><string>0123456789ABCDEF0123456789ABCDEF01234567</string></value>\n</data></array></value>\n</member>\n" +
+				"</struct></value>\n</data></array></value>\n</param>\n</params>\n</methodCall>\n",
+			method: "system.multicall",
+			params: 1,
+			kinds:  []valueKind{kindArray},
+		},
+		{
 			// Sonarr's AddFromTorrentFile, RTorrentProxy.cs:92-105 at 5.0.0.3041.
 			name: "torrent file is base64",
 			body: `<methodCall><methodName>load.raw_start</methodName><params>` +
