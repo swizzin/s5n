@@ -243,11 +243,9 @@ spec:
                owns (Netronome, Jackett), a first-run wizard to close (Jellyfin, Emby), a folder nothing
                else makes (Navidrome). */}}
         {{- if eq $inst.app "deluge" }}
-        {{- /* Deluge is two processes over one config directory, and a fresh one is not
-               connected to its own daemon: the daemon writes auth on its first start and
-               the web UI waits for a person to press Connect (apps/deluge/README.md, "A
-               first start"). This step writes both files before either starts, with the
-               login skip the box login sits in front of, the route's prefix, the granted
+        {{- /* A fresh Deluge is not connected to its own daemon: the web UI waits for a
+               person to press Connect (apps/deluge/README.md, "A first start"). This writes
+               both files before either starts, with the login skip, the route's prefix, the
                peer port and the data claim's downloads. */}}
         - name: config
           image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
