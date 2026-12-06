@@ -11,6 +11,28 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// TestRtorrentPortComesFromItsRC: the peer port is the one a source announced, in
+// 0.16's name or the older spelling a pre-0.16 or swizzin rc holds.
+func TestRtorrentPortComesFromItsRC(t *testing.T) {
+	files := map[string]string{
+		"rtorrent.rc": "# mine\nnetwork.listen.port.range.set = 51413-51500\n",
+	}
+	if port, ok, err := rtorrentPort("rtorrent", mapFiles(files), nil); err != nil || !ok || port != 51413 {
+		t.Fatalf("canonical rc: port=%d ok=%v err=%v, want 51413", port, ok, err)
+	}
+	old := map[string]string{"rtorrent.rc": "network.port_range.set = 50000-51500\n"}
+	if port, ok, err := rtorrentPort("rtorrent", mapFiles(old), nil); err != nil || !ok || port != 50000 {
+		t.Fatalf("old-name rc: port=%d ok=%v err=%v, want 50000", port, ok, err)
+	}
+	dot := map[string]string{".rtorrent.rc": "port_range.set = 51000-51100\n"}
+	if port, ok, err := rtorrentPort("rtorrent", mapFiles(dot), nil); err != nil || !ok || port != 51000 {
+		t.Fatalf("dot rc: port=%d ok=%v err=%v, want 51000", port, ok, err)
+	}
+	if _, ok, err := rtorrentPort("rtorrent", mapFiles(map[string]string{"rtorrent.rc": "# none\n"}), nil); err != nil || ok {
+		t.Fatalf("an rc naming no port answered ok=%v err=%v", ok, err)
+	}
+}
+
 func TestTransmissionPortComesFromItsSettings(t *testing.T) {
 	for body, want := range map[string]int{
 		`{"rpc-port": 9091}`: 9091,

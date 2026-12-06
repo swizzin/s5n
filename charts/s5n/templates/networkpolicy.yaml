@@ -200,6 +200,52 @@ spec:
       {{- include "s5n.selector" $ctx | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    {{- if eq $inst.app "rtorrent" }}
+    {{- /* ruTorrent's page is the only thing the Gateway serves; the XML-RPC is reached by
+           port, and never through the route. The daemon's own peer port is open to the
+           internet, as qBittorrent's and Transmission's are. */}}
+    - from:
+        {{- toYaml $root.Values.networkPolicy.gatewayFrom | nindent 8 }}
+        {{- with $root.Values.networkPolicy.extraHttpFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+    - from:
+        {{- range $caller, $on := $enabledApps }}
+        {{- $entry := get $catalogApps $caller | default dict }}
+        {{- if has $inst.app ($entry.calls | default list) }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+              s5n.io/app: {{ $caller }}
+        {{- end }}
+        {{- end }}
+        {{- if $root.Values.wiring.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+              s5n.io/role: wiring
+        {{- end }}
+      ports:
+        - port: rpc
+          protocol: TCP
+    {{- /* The toolbox's pod carries the chart's own label, and the filter's toolbox profile
+           is what bounds it: the port is the authorization boundary (rpc-filter's contract). */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: toolbox
+      ports:
+        - port: rpc-toolbox
+          protocol: TCP
+    - ports:
+        - port: bt-tcp
+          protocol: TCP
+        - port: bt-udp
+          protocol: UDP
+    {{- else }}
     - from:
         {{- toYaml $root.Values.networkPolicy.gatewayFrom | nindent 8 }}
         {{- with $root.Values.networkPolicy.extraHttpFrom }}
@@ -244,6 +290,7 @@ spec:
           protocol: TCP
         - port: sync-udp
           protocol: UDP
+    {{- end }}
     {{- end }}
 {{- end }}
 {{- end }}

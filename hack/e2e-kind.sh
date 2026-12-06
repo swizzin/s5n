@@ -206,7 +206,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,jackett,nzbhydra2,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,nzbhydra2,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission,rtorrent}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -343,7 +343,7 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
 # The ids are the chart's default puid:pgid, which is what these pods run as.
-go run ./hack/render-grant charts/s5n "$NS" 30080,30081,30082 NodePort 1000 1000 | $K apply -f - >/dev/null
+go run ./hack/render-grant charts/s5n "$NS" 30080,30081,30082,30083 NodePort 1000 1000 | $K apply -f - >/dev/null
 
 # A binding takes effect a moment after it is created, and each of the two on its own, so
 # this waits for a denial from each. A dry-run create is a real admission request that
@@ -701,6 +701,12 @@ apps:
     enabled: true
     torrent:
       port: 30082
+  # The third torrent client: one pod with the daemon, ruTorrent's php-fpm, the web
+  # server and the method filter, and a peer Service of the same shape.
+  rtorrent:
+    enabled: true
+    torrent:
+      port: 30083
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -724,6 +730,26 @@ if ! install_release; then
   $K -n "$NS" get pods -l job-name=s5n-wiring 2>&1 | sed 's/^/  /' || true
   for pod in $($K -n "$NS" get pods -l job-name=s5n-wiring -o name 2>/dev/null | tail -1); do
     $K -n "$NS" logs "$pod" 2>&1 | tail -40 | sed 's/^/    /' || true
+  done
+  # Helm names a workload that never became ready, not which container held it back.
+  echo "pods that are not ready, their containers' state and last log lines:"
+  $K -n "$NS" get pods -o json 2>/dev/null | python3 -c '
+import json, sys
+for p in json.load(sys.stdin)["items"]:
+    st = p.get("status", {})
+    ready = [c for c in st.get("conditions", []) if c["type"] == "Ready"]
+    if st.get("phase") == "Succeeded" or (ready and ready[0]["status"] == "True"):
+        continue
+    print(p["metadata"]["name"])
+    for c in st.get("initContainerStatuses", []) + st.get("containerStatuses", []):
+        print("  ", c["name"], "ready=%s" % c.get("ready"), "restarts=%s" % c.get("restartCount"), json.dumps(c.get("state")), json.dumps(c.get("lastState")))
+' 2>&1 | sed 's/^/  /' || true
+  for pod in $($K -n "$NS" get pods -o jsonpath='{range .items[?(@.status.phase!="Succeeded")]}{.metadata.name}{" "}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' 2>/dev/null | awk '$2 != "True" {print $1}'); do
+    $K -n "$NS" get events --field-selector "involvedObject.name=$pod" 2>&1 | tail -15 | sed 's/^/    /' || true
+    for c in $($K -n "$NS" get pod "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null); do
+      echo "  -- $pod/$c"
+      $K -n "$NS" logs "$pod" -c "$c" 2>&1 | tail -25 | sed 's/^/    /' || true
+    done
   done
   exit 1
 fi
@@ -1142,6 +1168,9 @@ echo "GET /qbittorrent/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 # until a request carries the session id it returned; a plain GET proves the first.
 code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/transmission/web/" || true)
 echo "GET /transmission/web/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# ruTorrent is the rtorrent app's page, at the name of its tool rather than its app.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/rutorrent/" || true)
+echo "GET /rutorrent/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 
 # qBittorrent's WebUI skips its login for the private ranges and loopback (docs/box.md,
 # "Logins"), which is what lets every app that calls it hold no credential. A 403 here
@@ -2240,6 +2269,9 @@ else
 fi
 
 # Transmission's peer Service is the same shape on the port the grant gave it.
+rt_peer_type=$($K -n "$NS" get svc rtorrent-peers \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[0].port}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}' 2>/dev/null || true)
+echo "rtorrent peers Service: ${rt_peer_type}"; [ "$rt_peer_type" = NodePort/30083/30083/TCP/UDP ] || fail=1
 tr_peer_type=$($K -n "$NS" get svc transmission-peers \
   -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
 echo "transmission peers Service: ${tr_peer_type}"; [ "$tr_peer_type" = NodePort/30082/30082/TCP/UDP ] || fail=1
@@ -2608,12 +2640,14 @@ for expected in \
   sonarr/nzbget radarr/nzbget radarr-4k/nzbget lidarr/nzbget \
   transmission/ready \
   sonarr/transmission radarr/transmission radarr-4k/transmission lidarr/transmission \
+  rtorrent/ready sonarr/rtorrent radarr/rtorrent radarr-4k/rtorrent lidarr/rtorrent \
   qbittorrent/data-contract qbittorrent/category/tv qbittorrent/category/movies \
   qbittorrent/category/4K/Movies qbittorrent/category/music \
   data/hardlink/tv data/hardlink/movies data/hardlink/4K/Movies data/hardlink/music \
   qui/ready qui/login qui/instance \
   autobrr/ready autobrr/login autobrr/downloader/qbittorrent \
   autobrr/downloader/transmission \
+  autobrr/downloader/rtorrent \
   autobrr/downloader/sonarr autobrr/downloader/radarr autobrr/downloader/radarr-4k \
   autobrr/downloader/lidarr \
   pbh/ready pbh/downloader/qbittorrent pbh/downloader/transmission \

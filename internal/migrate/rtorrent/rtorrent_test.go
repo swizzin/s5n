@@ -1,0 +1,250 @@
+package rtorrent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/swizzin/s5n/internal/migrate/bencode"
+	"github.com/swizzin/s5n/internal/migrate/plan"
+	"github.com/swizzin/s5n/internal/migrate/rewrite"
+)
+
+func testPlan() *plan.Plan {
+	return &plan.Plan{
+		Version: plan.Version,
+		Data:    &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"},
+		Apps: map[string]plan.App{
+			"rtorrent": {Paths: []plan.PathRule{
+				{From: "/config", To: "/config"},
+				{From: "/home/u/torrents", To: "/data/downloads"},
+				{From: "/home/u/.sessions", To: "/config/sessions"},
+				{From: "/home/u/rwatch", To: "/data/downloads/watch"},
+			}},
+		},
+	}
+}
+
+func write(t *testing.T, dir, name, body string) {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, dir, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func run(t *testing.T, dir string, rehearsal bool) (rewrite.Report, error) {
+	t.Helper()
+	in := rewrite.Input{App: "rtorrent", Dir: dir, Plan: testPlan(), Rehearsal: rehearsal}
+	return rewriter{}.Write(context.Background(), in)
+}
+
+const sourceRC = `# swizzin's own rc
+directory.default.set = /home/u/torrents/rtorrent
+network.port_range.set = 50000-51500
+network.port_random.set = yes
+session.path.set = /home/u/.sessions/
+network.scgi.open_local = /var/run/u/.rtorrent.sock
+execute.nothrow = chmod,777,/var/run/u/.rtorrent.sock
+execute2 = chmod,"g+w,o=",/var/run/u/.rtorrent.sock
+schedule2 = chmod_scgi_socket, 0, 0, "execute2=chmod,\"g+w,o=\",/var/run/u/.rtorrent.sock"
+schedule2 = watch_directory,5,5,load.start=/home/u/rwatch/*.torrent
+execute = {sh,-c,/usr/bin/php /srv/rutorrent/php/initplugins.php u &}
+max_peers = 100
+dht = auto
+encryption = allow_incoming,try_outgoing,enable_retry
+`
+
+// TestRCTranslation: the person's settings survive with 0.16's names, the paths move,
+// and the keys the chart's rc owns are gone rather than left as dead settings.
+func TestRCTranslation(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, sourceRC)
+	rep, err := run(t, dir, false)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if len(rep.Uncovered) != 0 {
+		t.Fatalf("uncovered: %v", rep.Uncovered)
+	}
+	out := read(t, dir, rcRel)
+	for _, want := range []string{
+		"schedule = watch_directory,5,5,load.start=/data/downloads/watch/*.torrent",
+		"throttle.max_peers.normal.set = 100",
+		"dht.mode.set = auto",
+		"encryption = allow_incoming,try_outgoing,enable_retry",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the rewritten rc has no %q:\n%s", want, out)
+		}
+	}
+	for _, gone := range []string{
+		"directory.default.set =", "session.path.set =", "network.scgi.open_local =",
+		"execute.nothrow =", "execute2", "schedule2", "network.port_range", "network.port_random",
+		"initplugins.php",
+		"network.listen.port.range.set", "network.listen.port.random.set",
+	} {
+		if strings.Contains(out, gone) {
+			t.Errorf("the rewritten rc still holds %q:\n%s", gone, out)
+		}
+	}
+	if len(rep.Changes) == 0 {
+		t.Fatal("the report names no change")
+	}
+}
+
+// TestDotRCIsWrittenAsRtorrentRC: the chart imports /config/rtorrent.rc, so a source's
+// own filename must not leave the person's settings unread.
+func TestDotRCIsWrittenAsRtorrentRC(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcDotRel, "# mine\nthrottle.max_peers.normal.set = 42\n")
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := read(t, dir, rcRel); !strings.Contains(got, "42") {
+		t.Fatalf("rtorrent.rc has no seeded setting:\n%s", got)
+	}
+}
+
+func sessionTorrent(t *testing.T, dir, name string, state int64) {
+	t.Helper()
+	v := bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
+		{Key: []byte("info"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
+			{Key: []byte("name"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("Show")}},
+		}}},
+		{Key: []byte("rtorrent"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
+			{Key: []byte("custom1"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("tv")}},
+			{Key: []byte("directory"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("/home/u/torrents/Show")}},
+			{Key: []byte("state"), Value: bencode.Value{Kind: bencode.Int, Int: state}},
+			{Key: []byte("tied_to_file"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("/home/u/rwatch/show.torrent")}},
+		}}},
+	}}
+	raw, err := bencode.Encode(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, sessionsRel, name), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func decodeSession(t *testing.T, dir, name string) *bencode.Value {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, sessionsRel, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := bencode.Decode(raw)
+	if err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+	return &v
+}
+
+func benchString(v *bencode.Value, key string) string {
+	rt := v.Lookup("rtorrent")
+	if rt == nil {
+		return ""
+	}
+	f := rt.Lookup(key)
+	if f == nil || f.Kind != bencode.String {
+		return ""
+	}
+	return string(f.Bytes)
+}
+
+// TestSessionDirectoryMoves: the per-torrent directory and its tied file move through
+// the plan, and a key that is not a path (custom1's label) is untouched.
+func TestSessionDirectoryMoves(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\n")
+	if err := os.MkdirAll(filepath.Join(dir, sessionsRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrent(t, dir, "abc.torrent.rtorrent", 1)
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	v := decodeSession(t, dir, "abc.torrent.rtorrent")
+	if got := benchString(v, "directory"); got != "/data/downloads/Show" {
+		t.Fatalf("directory = %q, want the box's download path", got)
+	}
+	if got := benchString(v, "tied_to_file"); got != "/data/downloads/watch/show.torrent" {
+		t.Fatalf("tied_to_file = %q, want it moved with its watch directory", got)
+	}
+	if got := benchString(v, "custom1"); got != "tv" {
+		t.Fatalf("custom1 = %q, want the label untouched", got)
+	}
+}
+
+// TestRehearsalStopsEveryTorrent: a rehearsal's copy must not announce or seed, so each
+// session's d.state is written stopped and the report says how many.
+func TestRehearsalStopsEveryTorrent(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\n")
+	if err := os.MkdirAll(filepath.Join(dir, sessionsRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrent(t, dir, "abc.torrent", 1)
+	sessionTorrent(t, dir, "abc.torrent.rtorrent", 1)
+	rep, err := run(t, dir, true)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if rep.Stopped != 1 {
+		t.Fatalf("Stopped = %d, want one torrent", rep.Stopped)
+	}
+	for _, name := range []string{"abc.torrent", "abc.torrent.rtorrent"} {
+		v := decodeSession(t, dir, name)
+		if got := v.Lookup("rtorrent").Lookup("state"); got == nil || got.Int != 0 {
+			t.Fatalf("%s: state = %+v, want 0", name, got)
+		}
+	}
+}
+
+// TestUncoveredPathBlocks: a torrent pointing at a directory no rule covers is a gap,
+// not something to guess at, and Write writes nothing.
+func TestUncoveredPathBlocks(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "schedule = watch_directory,5,5,load.start=/elsewhere/*.torrent\n")
+	in := rewrite.Input{App: "rtorrent", Dir: dir, Plan: testPlan()}
+	if _, err := (rewriter{}).Write(context.Background(), in); err == nil {
+		t.Fatal("Write accepted an rc whose directory no rule covers")
+	}
+	if got := read(t, dir, rcRel); !strings.Contains(got, "/elsewhere") {
+		t.Fatalf("Write changed a file it refused:\n%s", got)
+	}
+}
+
+// TestRutorrentSettingsMove: the settings cache is PHP serialize(), so a rewritten path
+// must carry its new byte length or PHP reads nothing.
+func TestRutorrentSettingsMove(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\n")
+	value := `/home/u/torrents/Show`
+	name := "rutorrent/share/users/u/settings/torrents.dat"
+	write(t, dir, name, fmt.Sprintf(`a:2:{s:5:"label";s:2:"tv";s:3:"dir";s:%d:"%s";}`, len(value), value))
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	out := read(t, dir, name)
+	want := `/data/downloads/Show`
+	if !strings.Contains(out, fmt.Sprintf(`s:%d:"%s"`, len(want), want)) {
+		t.Fatalf("the rewritten settings do not hold the new path and length:\n%s", out)
+	}
+}

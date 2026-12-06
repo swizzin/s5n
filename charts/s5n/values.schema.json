@@ -424,6 +424,119 @@
             }
           }
         },
+        "rtorrent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "rutorrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "image"
+              ],
+              "properties": {
+                "image": {
+                  "$ref": "#/definitions/image"
+                }
+              }
+            },
+            "web": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "image"
+              ],
+              "properties": {
+                "image": {
+                  "$ref": "#/definitions/image"
+                }
+              }
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "urlBase": {
+              "type": "string",
+              "pattern": "^/[a-z0-9-]+$",
+              "description": "The route prefix ruTorrent is served under. Its links are built from the page's own location, so the route keeps this path and never strips it."
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "preset": {
+              "type": "string",
+              "enum": [
+                "",
+                "light",
+                "1g",
+                "10g+"
+              ],
+              "default": "",
+              "description": "The tuning preset the init container seeds into rtorrent.preset.rc once: light, 1g or 10g+. Empty seeds nothing, and a later preset never overwrites a rc file that already exists."
+            },
+            "torrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "service"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "Externally reachable peer port, and the one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant, and a helm install must set it (the render refuses without it). With a NodePort service it must also sit in the cluster's NodePort range; with LoadBalancer the LoadBalancer implementation assigns the address."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the peers Service, e.g. metallb.io/allow-shared-ip or metallb.io/loadBalancerIPs."
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
         "sonarr": {
           "$ref": "#/definitions/arr"
         },
