@@ -6312,6 +6312,20 @@ for line in text.splitlines(keepends=True):
             else:
                 continue
     out.append(line)
+# An app key left with nothing under it is a null, which the grant refuses: drop it too,
+# as a box from before the port was recorded never wrote one.
+def indent_of(line):
+    return len(line) - len(line.lstrip())
+kept = []
+for i, line in enumerate(out):
+    if line.rstrip() == "  qbittorrent:":
+        rest = [l for l in out[i + 1:] if l.strip() and not l.strip().startswith("#")]
+        if not rest or indent_of(rest[0]) <= 2:
+            continue
+    kept.append(line)
+out = kept
+if [l for l in out if l.strip()] and out[-1].strip() == "apps:":
+    out.pop()
 open(path, "w").write("".join(out))
 print(f"  grant: apps.qbittorrent.torrent dropped, as a box installed before box recorded one ({len(ports)} allowed apps held distinct torrent ports)")
 PY
@@ -15024,7 +15038,7 @@ PYVALUES
     fail=1
   fi
   [ "$fail" = 0 ] || return 0
-  # The receipt's pending row and the grant's switched-on app are what status reads: one
+  # The receipt's pending row and the values' switched-on app are what status reads: one
   # row says the app waits, with the steps that fix it.
   status_waiting=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || true
