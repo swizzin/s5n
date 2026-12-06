@@ -94,6 +94,7 @@ type ArrOwned struct {
 	Nzbget         int `json:"nzbget,omitempty"`
 	Transmission   int `json:"transmission,omitempty"`
 	Rtorrent       int `json:"rtorrent,omitempty"`
+	Deluge         int `json:"deluge,omitempty"`
 }
 
 // ProwlarrOwned is what the Job owns in Prowlarr: one application per Arr instance,
@@ -236,6 +237,23 @@ func (o *OwnedRecord) SetArrRtorrentClientID(instance string, id int) {
 	}
 	rec := o.Arr[instance]
 	rec.Rtorrent = id
+	o.Arr[instance] = rec
+}
+
+// ArrDelugeClientID returns the recorded id for an Arr instance's Deluge download
+// client, or 0 when nothing is recorded.
+func (o *OwnedRecord) ArrDelugeClientID(instance string) int {
+	return o.Arr[instance].Deluge
+}
+
+// SetArrDelugeClientID records the id of the Deluge client the Job created or adopted
+// for an Arr instance.
+func (o *OwnedRecord) SetArrDelugeClientID(instance string, id int) {
+	if o.Arr == nil {
+		o.Arr = map[string]ArrOwned{}
+	}
+	rec := o.Arr[instance]
+	rec.Deluge = id
 	o.Arr[instance] = rec
 }
 

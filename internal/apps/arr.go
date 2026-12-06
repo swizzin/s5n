@@ -144,9 +144,14 @@ func (a *Arr) categoryField() string {
 	return "tvCategory"
 }
 
-// directoryField is the same client's own download directory, which Transmission
-// settings carry (Download/Clients/Transmission/TransmissionSettings.cs at each tag).
-func (a *Arr) directoryField() string {
+// directoryField is the same client's own download directory. Transmission's settings
+// spell it per app (Download/Clients/Transmission/TransmissionSettings.cs at each tag);
+// Deluge's carry one field for every app (Download/Clients/Deluge/DelugeSettings.cs,
+// `DownloadDirectory`, serialized camel-case like every other setting).
+func (a *Arr) directoryField(implementation string) string {
+	if implementation == "Deluge" {
+		return "downloadDirectory"
+	}
 	switch a.Kind {
 	case Radarr:
 		return "movieDirectory"
@@ -190,7 +195,7 @@ func (a *Arr) EnsureDownloadClient(ctx context.Context, spec DownloadClientSpec,
 		{a.categoryField(), spec.Category, false},
 	}
 	if spec.Directory != "" {
-		fields = append(fields, ownedField{a.directoryField(), spec.Directory, false})
+		fields = append(fields, ownedField{a.directoryField(spec.implementation()), spec.Directory, false})
 	}
 
 	var desired Item

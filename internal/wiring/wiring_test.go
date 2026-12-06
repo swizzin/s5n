@@ -337,6 +337,19 @@ func (f *fakeStack) serveArrClients(w http.ResponseWriter, r *http.Request, inst
 					map[string]any{"name": arrDirectoryField(instance)},
 				},
 			},
+			{
+				"implementation": "Deluge", "configContract": "DelugeSettings",
+				"fields": []any{
+					map[string]any{"name": "host"},
+					map[string]any{"name": "port"},
+					map[string]any{"name": "useSsl"},
+					map[string]any{"name": "urlBase"},
+					map[string]any{"name": "username"},
+					map[string]any{"name": "password", "privacy": "password"},
+					map[string]any{"name": arrCategoryField(instance)},
+					map[string]any{"name": "downloadDirectory"},
+				},
+			},
 		})
 	case p == api+"/downloadclient" && r.Method == http.MethodGet:
 		out := []apps.Item{}

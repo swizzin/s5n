@@ -58,6 +58,14 @@ const rtClientName = "rTorrent"
 // it had for the other two.
 const rtClientPriority = 40
 
+// dlClientName is what Deluge is called in an Arr's download client list, as Sonarr,
+// Radarr and Lidarr name it (DelugeSettings.cs at each pinned tag).
+const dlClientName = "Deluge"
+
+// delClientPriority is Transmission's place: the second torrent client never outranks
+// qBittorrent, so a person's existing grabs keep going there.
+const delClientPriority = trClientPriority
+
 // maintainerrPlexStep is the receipt row for Maintainerr's Plex connection.
 const maintainerrPlexStep = "maintainerr/plex"
 
@@ -480,6 +488,32 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		r.okStep(res, "rtorrent/ready", version)
 	}
 
+	// Deluge is the torrent client with a login of its own: its web UI's
+	// password is the Secret's, and reading the daemon's version through it is the proof
+	// that the credential the Arrs are about to get works.
+	var dl *apps.Deluge
+	dlHost, dlPort := "", 0
+	dlPassword := ""
+	if c.Deluge != nil {
+		var err error
+		if dlPassword, err = ReadSecret(c.Deluge.PasswordFile); err != nil {
+			return r.ensure(res, "deluge/credentials", apps.Unchanged, err)
+		}
+		dl = apps.NewDeluge(c.Deluge.URL, c.Deluge.URLBase, dlPassword)
+		if dlHost, dlPort, err = hostPort(c.Deluge.URL); err != nil {
+			return r.ensure(res, "deluge/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for Deluge at %s", c.Deluge.URL)
+		if err := dl.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "deluge/ready", apps.Unchanged, err)
+		}
+		version, err := dl.Version(ctx)
+		if err != nil {
+			return r.ensure(res, "deluge/ready", apps.Unchanged, err)
+		}
+		r.okStep(res, "deluge/ready", version)
+	}
+
 	// Every Arr gets the same qBittorrent, its own category, its root folder and
 	// hardlink imports. The Arr keys are collected for Prowlarr.
 	arrKeys := map[string]string{}
@@ -614,6 +648,29 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetArrRtorrentClientID(inst.Name, result.ID)
 			}
 			if err := r.ensureResult(res, inst.Name+"/rtorrent", result, err); err != nil {
+				return err
+			}
+		}
+		if dl != nil {
+			// Deluge's category is a label, and each Arr restricts it to letters and
+			// hyphens (DelugeSettings.cs:8-9 at the pinned tags), which a migrated
+			// category like 4K/Movies cannot be. The client carries the instance's own
+			// download directory instead, as Transmission's does.
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "Deluge",
+				Protocol:       "torrent",
+				Name:           dlClientName,
+				Directory:      inst.SavePath,
+				Host:           dlHost,
+				Port:           dlPort,
+				URLBase:        c.Deluge.URLBase,
+				Password:       dlPassword,
+				Priority:       delClientPriority,
+			}, owned.ArrDelugeClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrDelugeClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/deluge", result, err); err != nil {
 				return err
 			}
 		}
