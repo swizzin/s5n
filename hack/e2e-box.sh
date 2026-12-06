@@ -11606,12 +11606,15 @@ EOF
   transmission_image=$(chart_image transmission) ||
     { echo "could not read the chart's transmission pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" transmission "$transmission_image" 9091 /config downloads no
-  for app in lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
+  for app in lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
       prowlarr) port=9696; trees=none; cache=no; env=() ;;
       # Jackett's state is one directory under the config mount, as the chart has it.
       jackett) port=9117; trees=none; cache=no; env=() ;;
+      # NZBHydra2 keeps its whole configuration and the database beside it at the
+      # data folder its image starts with.
+      nzbhydra2) port=5076; trees=none; cache=no; env=() ;;
       # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory
       # of its own, so its path mapping maps.
       bazarr) port=6767; trees=both; cache=no; env=() ;;
@@ -12137,6 +12140,122 @@ for _ in range(60):
     time.sleep(1)
 else:
     sys.exit(f"jackett never listed the indexer it saved: {[row.get('id') for row in rows or []]}")
+PY
+  then
+    migrate_forward_stop
+    return 1
+  fi
+  migrate_forward_stop
+}
+
+# migrate_apps_source_nzbhydra2 <src> <key out>: the app's own API key and one
+# configured indexer, written through its own config API, which is exactly what its
+# UI does. The key comes from the API help the UI shows a person, because the file
+# stores it obfuscated (SensitiveDataObfuscator at v9.4.0). Writing the config does
+# not run a caps check, so the fixture contacts no site.
+migrate_apps_source_nzbhydra2() { # migrate_apps_source_nzbhydra2 <src> <key out>
+  local src=$1 keyout=$2 i
+  for i in $(seq 1 180); do
+    if [ -f "$src/var/data/nzbhydra2/nzbhydra.yml" ]; then break; fi
+    sleep 1
+  done
+  migrate_forward "$MIGRATE_LEGACY_NS" svc/nzbhydra2 5076 || return 1
+  if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$keyout" <<'PY'
+import http.cookiejar, json, sys, time, urllib.error, urllib.request
+
+base, keyout = sys.argv[1:3]
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def request(path, body=None, method="GET", headers=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(base + path, data=data, method=method, headers=headers or {})
+    req.add_header("Accept", "application/json")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    with opener.open(req, timeout=120) as resp:
+        raw = resp.read()
+    return resp.status, (json.loads(raw) if raw.strip() else None)
+
+key = ""
+for _ in range(120):
+    try:
+        _, help = request("/internalapi/config/apiHelp")
+        key = (help or {}).get("apiKey") or ""
+    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
+        key = ""
+    if key:
+        break
+    time.sleep(2)
+if not key:
+    sys.exit("nzbhydra2 never answered with an API key")
+
+_, config = request("/internalapi/config")
+if not isinstance(config, dict):
+    sys.exit("nzbhydra2 answered its configuration with something that is not an object")
+# The entry's keys are the ones v9.4.0 serializes (its own system test's
+# instanceData/nzbhydra.yml), so the write is the app's own shape.
+config.setdefault("indexers", []).append({
+    "allCapsChecked": True,
+    "apiKey": "fixture-key",
+    "apiPath": None,
+    "backend": "NEWZNAB",
+    "binsearchOtherGroups": False,
+    "categoryMapping": {"anime": 9090, "audiobook": None, "comic": None, "ebook": 7020,
+                        "magazine": None, "categories": []},
+    "color": None,
+    "configComplete": True,
+    "enabledCategories": [],
+    "downloadLimit": None,
+    "forbiddenWordPrefix": "DOUBLE_DASH",
+    "state": "ENABLED",
+    "enabledForSearchSource": "BOTH",
+    "generalMinSize": None,
+    "groupNames": [],
+    "hitLimit": None,
+    "hitLimitResetTime": None,
+    "host": "http://indexer.example.test:8080",
+    "lastError": None,
+    "disabledUntil": None,
+    "disabledLevel": 0,
+    "disabledAt": None,
+    "loadLimitOnRandom": None,
+    "minSeeders": None,
+    "name": "Mock1",
+    "password": None,
+    "customParameters": [],
+    "preselect": True,
+    "schedule": [],
+    "score": 0,
+    "searchModuleType": "NEWZNAB",
+    "showOnSearch": True,
+    "supportedSearchIds": ["IMDB"],
+    "supportedSearchTypes": ["SEARCH"],
+    "timeout": None,
+    "username": None,
+    "userAgent": None,
+    "vipExpirationDate": None,
+    "attributeWhitelist": [],
+    "attributeWhitelistCategories": [],
+})
+token = next((c.value for c in jar if c.name == "HYDRA-XSRF-TOKEN"), "")
+status, result = request("/internalapi/config", config, "PUT", {"X-XSRF-TOKEN": token})
+if status != 200 or not isinstance(result, dict):
+    sys.exit(f"nzbhydra2 answered {status} saving its configuration")
+if result.get("errorMessages"):
+    sys.exit(f"nzbhydra2 refused the configuration: {result.get('errorMessages')}")
+
+for _ in range(60):
+    _, saved = request("/internalapi/config")
+    names = [i.get("name") for i in (saved or {}).get("indexers") or []]
+    if names == ["Mock1"]:
+        with open(keyout, "w") as f:
+            f.write(key + "\n")
+        print("  nzbhydra2: one configured indexer (Mock1) and its own key")
+        break
+    time.sleep(1)
+else:
+    sys.exit(f"nzbhydra2 never listed the indexer it saved: {names}")
 PY
   then
     migrate_forward_stop
@@ -12890,6 +13009,47 @@ if [row.get("id") for row in rows] != ["1337x"]:
 print(f"  jackett: port {config.get('port')}, base {config.get('basepathoverride')}, indexers {[row.get('id') for row in rows]}, its own login off, the source's key")
 if problems:
     sys.exit("\n  ".join(["jackett:"] + problems))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# migrate_apps_check_nzbhydra2 <key file>: the settings the chart seals on the box,
+# the source's key, and the indexer the source had. Its own API is read through the
+# app's URL base, which is the chart's.
+migrate_apps_check_nzbhydra2() { # migrate_apps_check_nzbhydra2 <key file>
+  local key=$1 rc
+  migrate_forward "$NS" svc/nzbhydra2 5076 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" <<'PY'
+import json, sys, urllib.request
+
+base, keyfile = sys.argv[1], sys.argv[2]
+def get(path):
+    with urllib.request.urlopen(base + path, timeout=30) as resp:
+        return json.loads(resp.read())
+
+help = get("/nzbhydra2/internalapi/config/apiHelp")
+config = get("/nzbhydra2/internalapi/config")
+main = config.get("main") or {}
+auth = config.get("auth") or {}
+problems = []
+if (help.get("apiKey") or "") != open(keyfile).read().strip():
+    problems.append("its API key is not the one the source had")
+if main.get("port") != 5076:
+    problems.append(f"main.port is {main.get('port')!r}, want the chart's 5076")
+if main.get("urlBase") != "/nzbhydra2":
+    problems.append(f"main.urlBase is {main.get('urlBase')!r}, want /nzbhydra2")
+if auth.get("authType") != "NONE":
+    problems.append(f"auth.authType is {auth.get('authType')!r}, want NONE: its own login would be a second one")
+if main.get("updateCheckEnabled") is not False:
+    problems.append(f"main.updateCheckEnabled is {main.get('updateCheckEnabled')!r}, want off")
+names = [i.get("name") for i in config.get("indexers") or []]
+if names != ["Mock1"]:
+    problems.append(f"its indexers are {names}, want the one the source had")
+print(f"  nzbhydra2: port {main.get('port')}, base {main.get('urlBase')}, auth {auth.get('authType')}, indexers {names}, its own login off, the source's key")
+if problems:
+    sys.exit("\n  ".join(["nzbhydra2:"] + problems))
 PY
   rc=$?
   migrate_forward_stop
@@ -13929,7 +14089,7 @@ migrate_apps_box() {
     "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
     "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/nzbget" "$src/var/data/jellyfin" "$src/var/data/emby" \
     "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr" "$src/var/data/flood" \
-    "$src/var/data/jackett" \
+    "$src/var/data/jackett" "$src/var/data/nzbhydra2" \
     "$src/var/data/calibre-web" "$src/var/data/library/books" \
     "$src/var/data/navidrome" \
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
@@ -13948,7 +14108,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   # The source Transmission's session: its RPC reachable from this run and its own
@@ -14046,7 +14206,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -14096,6 +14256,9 @@ EOF
   if ! migrate_apps_source_jackett "$src" "$WORK/source/jackett.key"; then
     echo "could not seed the source jackett"; fail=1; return 0
   fi
+  if ! migrate_apps_source_nzbhydra2 "$src" "$WORK/source/nzbhydra2.key"; then
+    echo "could not seed the source nzbhydra2"; fail=1; return 0
+  fi
   if ! migrate_apps_source_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
     echo "could not seed the source jellyfin"; fail=1; return 0
   fi
@@ -14137,7 +14300,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   snapshot="$WORK/final.tar.gz"
@@ -14159,7 +14322,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -14260,7 +14423,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -14274,7 +14437,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -14313,6 +14476,7 @@ EOF
   migrate_apps_check_bazarr "$WORK/source/bazarr.secret" || fail=1
   migrate_apps_check_sabnzbd "$WORK/source/sabnzbd.key" || fail=1
   migrate_apps_check_jackett "$WORK/source/jackett.key" || fail=1
+  migrate_apps_check_nzbhydra2 "$WORK/source/nzbhydra2.key" || fail=1
   migrate_apps_check_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
   migrate_apps_check_emby "$MIGRATE_APPS_EMBY_USER" "$MIGRATE_APPS_EMBY_PASSWORD" || fail=1
   migrate_apps_check_filebrowser || fail=1
@@ -14369,7 +14533,7 @@ EOF
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done

@@ -3,8 +3,9 @@
 # chart. Asserts pods Ready, routes Accepted, every app answering through the Gateway's
 # LoadBalancer address (and Plex refusing an unauthenticated library call there), the
 # peers NodePort accepting a TCP connect, the hardlink invariant on /data, a filesystem
-# mounted under /data after the pods started reaching them, Jackett's Torznab feed
-# answering an Arr in the release with its key, and the wiring Job twice: the first run
+# mounted under /data after the pods started reaching them, Jackett's Torznab and
+# NZBHydra2's Newznab feeds answering an Arr in the release with their keys, and the
+# wiring Job twice: the first run
 # connects everything, the second changes nothing.
 # Usage: hack/e2e-kind.sh [--keep]
 #
@@ -205,7 +206,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,jackett,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,nzbhydra2,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -683,6 +684,10 @@ apps:
   # empty dashboard password the chart writes, and its Torznab feed answering an Arr
   # in the release with the key it minted.
   jackett:
+    enabled: true
+  # A third indexer tool: its page under /nzbhydra2, its own login off, and its
+  # Newznab feed answering an Arr in the release with the key it minted.
+  nzbhydra2:
     enabled: true
   # The music server: its page under /navidrome, and the proxies whose Remote-User
   # header it believes (box writes this from the cluster's pod network).
@@ -1951,6 +1956,83 @@ echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '
 case "$body" in
   *'<error code="100"'*) ;;
   *) echo "the Torznab feed served a caller with no key: the key is not the credential: ${body:0:200}"; fail=1 ;;
+esac
+
+
+# ---- NZBHydra2: no login of its own, and a Newznab feed an Arr can read ------------
+# The chart seals auth.authType NONE and the app keeps it when it writes its whole
+# settings file back at start, so the page opens behind the edge's login. The
+# trailing-slash filter answers /nzbhydra2/ without a redirect, but the app's own
+# URL base is what decides where the page ends, so the final URL is checked.
+: >"$WORK/nzbhydra2-headers"
+landed=$(gw_get -s -L -D "$WORK/nzbhydra2-headers" -o "$WORK/nzbhydra2.html" \
+  -w '%{http_code} %{url_effective}' "https://${DOMAIN}/nzbhydra2/" || true)
+code=${landed%% *}; url=${landed##* }
+echo "GET /nzbhydra2/ via gateway with no login -> ${code} ${url}"
+[ "$code" = 200 ] || { echo "NZBHydra2's page answered ${code}, so it is asking for a login of its own"; fail=1; }
+case "$url" in
+  "https://${DOMAIN}/nzbhydra2" | "https://${DOMAIN}/nzbhydra2/") ;;
+  *) echo "the page ended at ${url}, not under /nzbhydra2: its URL base did not reach it"; fail=1 ;;
+esac
+grep -qi '<!doctype html' "$WORK/nzbhydra2.html" ||
+  { echo "the page answered ${code} without an HTML document"; fail=1; }
+# Its assets are built from the app's own URL base, so a prefix that never reached
+# the bundle is a page whose script 404s in a browser while the HTML looked fine.
+asset=$(grep -oE '(src|href)="[^"]+\.(js|css)"' "$WORK/nzbhydra2.html" | head -1 |
+  sed 's/^[a-z]*="//; s/"$//' || true)
+echo "  asset the page references: ${asset}"
+case "$asset" in
+  "/nzbhydra2/"*) ;;
+  "") echo "/nzbhydra2/ referenced no script or stylesheet"; fail=1 ;;
+  *) echo "the asset ${asset} is outside /nzbhydra2/: the base path did not reach the bundle"; fail=1 ;;
+esac
+
+# Its settings file is the config claim's, and the app rewrote it at start: the four
+# keys below survived that rewrite, which is the yml-merge proof. The database it
+# keeps beside the file is state on the same claim, never the data claim.
+nzb_config=$($K -n "$NS" exec nzbhydra2-0 -- cat /config/nzbhydra.yml || true)
+printf '%s' "$nzb_config" >"$WORK/nzbhydra2.yml"
+nzb_value() { # nzb_value <top-level block> <key>
+  sed -n "/^$1:/,/^[^ ]/p" "$WORK/nzbhydra2.yml" | sed -n "s/^ *$2: *//p" | head -1 | tr -d '"'
+}
+nzb_port=$(nzb_value main port)
+nzb_base=$(nzb_value main urlBase)
+nzb_auth=$(nzb_value auth authType)
+nzb_update=$(nzb_value main updateCheckEnabled)
+echo "  nzbhydra.yml: port=${nzb_port} base=${nzb_base} auth=${nzb_auth} updates=${nzb_update}"
+[ "$nzb_port" = 5076 ] && [ "$nzb_base" = /nzbhydra2 ] ||
+  { echo "NZBHydra2 did not keep the port and URL base the init container wrote"; fail=1; }
+[ "$nzb_auth" = NONE ] ||
+  { echo "NZBHydra2's settings file holds a login type: its page would ask for one behind the edge's"; fail=1; }
+[ "$nzb_update" = false ] ||
+  { echo "NZBHydra2 checks for updates the image cannot take"; fail=1; }
+$K -n "$NS" exec nzbhydra2-0 -- test -e /config/database/nzbhydra.mv.db ||
+  { echo "NZBHydra2's database is not on the config claim"; fail=1; }
+if $K -n "$NS" exec nzbhydra2-0 -- test -e /data/nzbhydra.yml; then
+  echo "NZBHydra2 wrote its state on the data claim"; fail=1
+fi
+
+# Its Newznab API is read from inside the release, never through the Gateway: the URL
+# carries the app's own key, which is the credential, and the callee's ingress admits
+# the Arrs. The key comes from the app's own API help, which the UI shows a person;
+# the file holds it obfuscated (SensitiveDataObfuscator at v9.4.0).
+nzb_key=$($K -n "$NS" exec nzbhydra2-0 -- curl -s http://127.0.0.1:5076/nzbhydra2/internalapi/config/apiHelp |
+  python3 -c 'import json,sys; print(json.load(sys.stdin).get("apiKey") or "")' 2>/dev/null || true)
+[ -n "$nzb_key" ] || { echo "NZBHydra2's settings file holds no API key"; fail=1; }
+newznab="http://nzbhydra2:5076/nzbhydra2/api"
+# Newznab answers a refusal as HTTP 200 with <error code="100" .../> in the body, so
+# the body decides, not the status.
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${newznab}?apikey=${nzb_key}&t=caps" || true)
+echo "prowlarr -> ${newznab}?t=caps -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<caps>'*) ;;
+  *) echo "the Newznab caps endpoint refused an Arr with NZBHydra2's own key: ${body:0:200}"; fail=1 ;;
+esac
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${newznab}?t=caps" || true)
+echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<error code="100"'*) ;;
+  *) echo "the Newznab feed served a caller with no key: the key is not the credential: ${body:0:200}"; fail=1 ;;
 esac
 
 # Syncthing's GUI is served at the box's root once the route strips /syncthing, and the
