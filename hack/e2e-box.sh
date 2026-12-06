@@ -2040,9 +2040,11 @@ assert_jfa_go() {
   invite_code=$(python3 - "$WORK/jfa-go-invites.json" <<'PY'
 import json, sys
 try:
-    invites = json.load(open(sys.argv[1], encoding="utf-8"))
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
 except ValueError:
-    invites = []
+    doc = {}
+# The app answers {"invites": [...]}; an older one may answer the list itself.
+invites = doc.get("invites", []) if isinstance(doc, dict) else doc
 print(next((i.get("code", "") for i in invites if i.get("label") == "e2e"), ""))
 PY
 )
