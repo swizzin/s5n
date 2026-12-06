@@ -1007,44 +1007,99 @@ func (g *grantEditor) Enable(instance string, planned plan.App) error {
 	if suffix != "" && !takesInstances {
 		return fmt.Errorf("%s: %s takes no second instance, so there is nothing to switch on for %q", instance, app, suffix)
 	}
-	edits := []seedbox.Edit{{Path: "apps." + app + ".enabled", Value: true}}
+	// What runs is the user's, in the values; which instances exist is the grant's.
+	valueEdits := []seedbox.Edit{{Path: "apps." + app + ".enabled", Value: true}}
+	var grantEdits []seedbox.Edit
 	if takesInstances {
+		names, ok := runNames(g.sb.Values.Map(), app)
+		if !ok {
+			names = runningNames(g.values, app)
+		}
+		names = toggleName(names, instanceNameFor(app, suffix), true)
+		valueEdits = append(valueEdits, seedbox.Edit{Path: "apps." + app + ".run", Value: names})
 		own, hasOwn := grantInstances(g.sb, app)
-		switch {
-		case !hasOwn:
-			// No list: write the chart's whole default list with this one on.
-			edits = append(edits, seedbox.Edit{
+		if !hasOwn {
+			grantEdits = append(grantEdits, seedbox.Edit{
 				Path:  "apps." + app + ".instances",
 				Value: switchOn(defaults, suffix, app, keys),
 			})
-		default:
-			if index, _ := findInstance(own, suffix); index >= 0 {
-				edits = append(edits, seedbox.Edit{
-					Path:  fmt.Sprintf("apps.%s.instances[%d].enabled", app, index),
-					Value: true,
-				})
+		} else {
+			list := stripEnabled(own)
+			if index, _ := findInstance(list, suffix); index >= 0 {
+				entry := list[index].(map[string]any)
 				for _, k := range keyOrder(keys) {
-					edits = append(edits, seedbox.Edit{
-						Path:  fmt.Sprintf("apps.%s.instances[%d].%s", app, index, k),
-						Value: keys[k],
-					})
+					entry[k] = keys[k]
 				}
 			} else {
-				// A new instance: append an entry with the schema's keys.
-				edits = append(edits, seedbox.Edit{
-					Path:  fmt.Sprintf("apps.%s.instances[%d]", app, len(own)),
-					Value: newInstance(app, suffix, keys),
-				})
+				list = append(list, newInstance(app, suffix, keys))
 			}
+			grantEdits = append(grantEdits, seedbox.Edit{Path: "apps." + app + ".instances", Value: list})
 		}
 	}
-	// One atomic write: an enabled app with no instance entry is one fewer than
-	// asked for.
+	if err := g.sb.SetValues(valueEdits); err != nil {
+		return err
+	}
+	if len(grantEdits) == 0 {
+		return nil
+	}
 	editor := g.sb.Grant.Editor()
-	if err := editor.SetAll(edits); err != nil {
+	if err := editor.SetAll(grantEdits); err != nil {
 		return err
 	}
 	return editor.Save()
+}
+
+// stripEnabled copies an instance list without the enabled flags the grant no
+// longer owns.
+func stripEnabled(list []any) []any {
+	out := make([]any, 0, len(list))
+	for _, raw := range list {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		copy := cloneEntry(entry)
+		delete(copy, "enabled")
+		out = append(out, copy)
+	}
+	return out
+}
+
+// runNames is the values' own instance list for one app, if they name one.
+func runNames(values map[string]any, app string) ([]string, bool) {
+	apps, _ := values["apps"].(map[string]any)
+	entry, _ := apps[app].(map[string]any)
+	run, ok := entry[seedbox.ValuesRunKey].([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(run))
+	for _, item := range run {
+		if name, ok := item.(string); ok {
+			out = append(out, name)
+		}
+	}
+	return out, true
+}
+
+// runningNames is the workloads the effective values render for one app.
+func runningNames(values map[string]any, app string) []string {
+	var out []string
+	for _, inst := range seedbox.Instances(values) {
+		if inst.App == app {
+			out = append(out, inst.Name)
+		}
+	}
+	return out
+}
+
+// instanceNameFor is the workload name a suffix makes.
+func instanceNameFor(app, suffix string) string {
+	if suffix == "" {
+		return app
+	}
+	return app + "-" + suffix
 }
 
 // grantInstances is the grant's own list and whether it names one.
@@ -1104,7 +1159,7 @@ func keyOrder(m map[string]any) []string {
 // newInstance is an entry for an instance the list does not carry yet: the
 // schema's keys, a category only for an app with a library directory.
 func newInstance(app, suffix string, keys map[string]any) map[string]any {
-	entry := map[string]any{"suffix": suffix, "enabled": true}
+	entry := map[string]any{"suffix": suffix}
 	if hasCategory(app) {
 		entry["category"] = categoryFor(app, suffix)
 	}
@@ -1124,7 +1179,7 @@ func switchOn(list []any, suffix, app string, keys map[string]any) []any {
 		if got == suffix {
 			found = true
 			entry = cloneEntry(entry)
-			entry["enabled"] = true
+			delete(entry, "enabled")
 			for k, v := range keys {
 				entry[k] = v
 			}
@@ -1133,6 +1188,11 @@ func switchOn(list []any, suffix, app string, keys map[string]any) []any {
 	}
 	if !found {
 		out = append(out, newInstance(app, suffix, keys))
+	}
+	for _, entry := range out {
+		if m, ok := entry.(map[string]any); ok {
+			delete(m, "enabled")
+		}
 	}
 	return out
 }
@@ -1281,9 +1341,9 @@ func grantLocked(path string) (bool, error) {
 	return on, nil
 }
 
-// enabledApps is the grant's enabled apps, sorted.
+// enabledApps is the values' enabled apps, sorted.
 func enabledApps(sb *seedbox.Seedbox) []string {
-	apps, _ := sb.Grant.Map()["apps"].(map[string]any)
+	apps, _ := sb.Values.Map()["apps"].(map[string]any)
 	var out []string
 	for name, raw := range apps {
 		entry, _ := raw.(map[string]any)

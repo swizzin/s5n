@@ -75,28 +75,26 @@ apps:
 	if err != nil {
 		t.Fatalf("the edited grant does not load: %v", err)
 	}
-	apps, _ := back.Grant.Map()["apps"].(map[string]any)
-	sonarr, _ := apps["sonarr"].(map[string]any)
-	if on, _ := sonarr["enabled"].(bool); !on {
-		t.Error("apps.sonarr.enabled is still false")
+	vapps, _ := back.Values.Map()["apps"].(map[string]any)
+	vsonarr, _ := vapps["sonarr"].(map[string]any)
+	if on, _ := vsonarr["enabled"].(bool); !on {
+		t.Error("apps.sonarr.enabled is still false in the values")
 	}
-	list, _ := sonarr["instances"].([]any)
+	if got, _ := vsonarr["run"].([]any); len(got) != 2 {
+		t.Errorf("run = %v, want the two instances the plan named", got)
+	}
+	apps, _ := back.Grant.Map()["apps"].(map[string]any)
+	list, _ := apps["sonarr"].(map[string]any)["instances"].([]any)
 	if len(list) != 3 {
 		t.Fatalf("instances has %d entries, want 3", len(list))
-	}
-	if on, _ := list[0].(map[string]any)["enabled"].(bool); on {
-		t.Error("the primary instance was switched on, and the plan does not name it")
 	}
 	for i, want := range []string{"", "4k", "1080"} {
 		entry, _ := list[i].(map[string]any)
 		if entry["suffix"] != want {
 			t.Errorf("entry %d is suffix %v, want %q", i, entry["suffix"], want)
 		}
-		if i == 0 {
-			continue
-		}
-		if on, _ := entry["enabled"].(bool); !on {
-			t.Errorf("entry %q is still disabled", want)
+		if _, ok := entry["enabled"]; ok {
+			t.Errorf("entry %q says enabled in the grant: the values decide it", want)
 		}
 	}
 	if got := list[2].(map[string]any)["category"]; got != "1080" {
@@ -124,6 +122,7 @@ func TestGrantEditorWritesTheListWhenTheGrantHasNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := map[string]any{"apps": map[string]any{"sonarr": map[string]any{
+		"enabled": true,
 		"instances": []any{
 			map[string]any{"suffix": "", "category": "tv", "enabled": true},
 			map[string]any{"suffix": "4k", "category": "tv-4k", "enabled": false},
@@ -146,11 +145,15 @@ func TestGrantEditorWritesTheListWhenTheGrantHasNone(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("instances has %d entries, want the chart's two", len(list))
 	}
-	if on, _ := list[1].(map[string]any)["enabled"].(bool); !on {
-		t.Error("the 4k entry the plan names is off")
+	for _, entry := range list {
+		if _, ok := entry.(map[string]any)["enabled"]; ok {
+			t.Errorf("the grant entry says enabled: %v", entry)
+		}
 	}
-	if on, _ := list[0].(map[string]any)["enabled"].(bool); !on {
-		t.Error("the primary instance the chart had on was switched off")
+	vapps, _ := back.Values.Map()["apps"].(map[string]any)
+	run, _ := vapps["sonarr"].(map[string]any)["run"].([]any)
+	if len(run) != 2 {
+		t.Fatalf("run = %v, want the default instance and the one the plan named", run)
 	}
 }
 
@@ -272,11 +275,16 @@ func TestRehearsalSourceHost(t *testing.T) {
 func TestEnabledApps(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
-	doc := "namespace: seedbox\ngateway:\n  host: box.example.com\napps:\n  sonarr:\n    enabled: true\n  prowlarr:\n    enabled: false\n  qbittorrent:\n    enabled: true\n"
+	doc := "namespace: seedbox\nallow: [all]\ngateway:\n  host: box.example.com\n"
 	if err := os.WriteFile(grant, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sb, err := seedbox.Load(grant, "")
+	values := filepath.Join(dir, "values.yaml")
+	user := "apps:\n  sonarr:\n    enabled: true\n  prowlarr:\n    enabled: false\n  qbittorrent:\n    enabled: true\n"
+	if err := os.WriteFile(values, []byte(user), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := seedbox.Load(grant, values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,8 +397,9 @@ func TestGrantEditorKeepsTheMigratedDownloadCategory(t *testing.T) {
 	if got := entry["category"]; got != "tv" {
 		t.Errorf("the instance's category is %v, want box's tv: the library is renamed onto it", got)
 	}
-	if on, _ := entry["enabled"].(bool); !on {
-		t.Error("the instance is off")
+	vapps, _ := back.Values.Map()["apps"].(map[string]any)
+	if on, _ := vapps["sonarr"].(map[string]any)["enabled"].(bool); !on {
+		t.Error("the app is off in the values")
 	}
 	if got := list[1].(map[string]any)["downloadCategory"]; got != nil {
 		t.Errorf("the instance the plan does not name was given a downloadCategory: %v", got)
@@ -421,8 +430,11 @@ func TestSwitchingOnASeerrWritesNoCategory(t *testing.T) {
 		t.Fatalf("instances = %v, want the default and the new one", out)
 	}
 	entry, _ := out[1].(map[string]any)
-	if entry["suffix"] != "jellyfin" || entry["enabled"] != true {
+	if entry["suffix"] != "jellyfin" {
 		t.Fatalf("the new instance = %v", entry)
+	}
+	if _, ok := entry["enabled"]; ok {
+		t.Fatalf("the new instance says enabled in the grant: %v", entry)
 	}
 	if _, ok := entry["category"]; ok {
 		t.Fatalf("the new Seerr instance carries a category: %v", entry)
@@ -468,10 +480,18 @@ func TestGrantEditorGivesASeerrItsServer(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("instances = %v, want seerr and seerr-jellyfin", list)
 	}
+	vapps, _ := back.Values.Map()["apps"].(map[string]any)
+	run, _ := vapps["seerr"].(map[string]any)["run"].([]any)
+	if len(run) != 2 {
+		t.Errorf("run = %v, want both instances the plan named", run)
+	}
 	for i, want := range []string{"plex", "jellyfin"} {
 		entry, _ := list[i].(map[string]any)
-		if entry["mediaServer"] != want || entry["enabled"] != true {
-			t.Errorf("instance %d = %v, want it on and set up against %s", i, entry, want)
+		if entry["mediaServer"] != want {
+			t.Errorf("instance %d = %v, want it set up against %s", i, entry, want)
+		}
+		if _, ok := entry["enabled"]; ok {
+			t.Errorf("instance %d says enabled in the grant: %v", i, entry)
 		}
 		if _, ok := entry["category"]; ok {
 			t.Errorf("instance %d carries a category, which Seerr's schema refuses: %v", i, entry)
