@@ -275,7 +275,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 	// The snapshot, plan and chart refusals have all happened; on a fresh host
 	// the version column and the question did too. What follows reads the
 	// cluster, then writes.
-	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
+	sb, err := migrateSeedbox(*o.grantPath, *o.valuesPath, cat)
 	if err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 			})
 		},
 		prepare: func(ctx context.Context) (adoptRun, error) {
-			return adoptPrepare(ctx, o, opened, sb, chart, rehearsal)
+			return adoptPrepare(ctx, o, opened, sb, chart, cat, rehearsal)
 		},
 		env: func(ctx context.Context, in adoptRun) (apply.Env, kubernetes.Interface, error) {
 			return migrateEnv(p, opened, o, in.sb, chart, cat, in.kubeconfig, in.namespace, in.values, rehearsal, agreed, in.screen, out)
@@ -344,9 +344,21 @@ type adoptRun struct {
 	screen     confirmScreen
 }
 
+// migrateSeedbox reads the grant and values a run acts on, with the catalog's
+// app->group map: the values' run list names instances, and Merge expands and
+// checks those names against the catalog before it folds them into the grant.
+func migrateSeedbox(grantPath, valuesPath string, cat *catalog.Catalog) (*seedbox.Seedbox, error) {
+	sb, err := seedbox.Load(grantPath, valuesPath)
+	if err != nil {
+		return nil, err
+	}
+	sb.Groups = cat.AppGroups()
+	return sb, nil
+}
+
 // adoptPrepare is what a run decides before it opens the release: a rehearsal's grant
 // lock, then the namespace, the kubeconfig and the values the release runs.
-func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Opened, sb *seedbox.Seedbox, chart release.Chart, rehearsal bool) (adoptRun, error) {
+func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Opened, sb *seedbox.Seedbox, chart release.Chart, cat *catalog.Catalog, rehearsal bool) (adoptRun, error) {
 	in := adoptRun{}
 	if rehearsal {
 		// A rehearsal starts its own box: locking a live one would cut its
@@ -367,7 +379,7 @@ func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Open
 			return in, fmt.Errorf("record the rehearsal lock in %s: %w", *o.grantPath, err)
 		}
 		// Re-read the grant so the values carry the flag just written.
-		if sb, err = seedbox.Load(*o.grantPath, *o.valuesPath); err != nil {
+		if sb, err = migrateSeedbox(*o.grantPath, *o.valuesPath, cat); err != nil {
 			return in, err
 		}
 	}

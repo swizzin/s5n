@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/swizzin/s5n/internal/archive"
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/say"
@@ -108,6 +109,62 @@ func TestLoadPlanNamesTheSnapshot(t *testing.T) {
 		t.Fatal("a plan of another version was accepted")
 	} else if !strings.Contains(err.Error(), snapshot+":"+archive.PlanName) {
 		t.Errorf("the refusal does not name the snapshot: %v", err)
+	}
+}
+
+// A second migrate run reads the two files the first one wrote: the values' run
+// list names instances, so the seedbox is checked against the catalog's groups
+// rather than an empty map, where every name is "not an instance of" its app.
+func TestMigrateChecksRunAgainstTheCatalog(t *testing.T) {
+	dir := t.TempDir()
+	grantPath := filepath.Join(dir, "grant.yaml")
+	valuesPath := filepath.Join(dir, "values.yaml")
+	grant := `namespace: seedbox
+login: someone
+allow: [all]
+gateway:
+  host: alice.example.com
+storage:
+  data:
+    path: /srv/data
+  config:
+    path: /srv/config
+apps:
+  sonarr:
+    instances:
+      - suffix: ""
+        category: tv
+      - suffix: 4k
+        category: tv-4k
+`
+	values := "apps:\n  sonarr:\n    enabled: true\n    run: [sonarr, sonarr-4k]\n"
+	if err := os.WriteFile(grantPath, []byte(grant), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(valuesPath, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chart := chartWithVariants(t)
+	cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	sb, err := migrateSeedbox(grantPath, valuesPath, cat)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	effective, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
+	if err != nil {
+		t.Fatalf("the second run's two files do not merge: %v", err)
+	}
+	instances, _ := effective["apps"].(map[string]any)["sonarr"].(map[string]any)["instances"].([]any)
+	if len(instances) != 2 {
+		t.Fatalf("sonarr renders %d instances, want two", len(instances))
+	}
+	for i, want := range []bool{true, true} {
+		if got, _ := instances[i].(map[string]any)["enabled"].(bool); got != want {
+			t.Errorf("instances[%d].enabled = %v, want %v: the run list names it", i, got, want)
+		}
 	}
 }
 
