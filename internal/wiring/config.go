@@ -238,10 +238,17 @@ type RtorrentConfig struct {
 // DelugeConfig points at Deluge's web UI and the release Secret's password for it. The
 // JSON API is what every Arr's own Deluge client signs in to, and the route keeps
 // /deluge, which the init container writes as web.conf's base.
+//
+// The daemon fields are the same app's RPC endpoint: autobrr's Deluge downloader speaks
+// that protocol with the account named in autobrrPasswordFile, and a release without
+// autobrr has no such file and no such downloader.
 type DelugeConfig struct {
-	URL          string `json:"url"`
-	URLBase      string `json:"urlBase"`
-	PasswordFile string `json:"passwordFile"`
+	URL                 string `json:"url"`
+	URLBase             string `json:"urlBase"`
+	PasswordFile        string `json:"passwordFile"`
+	DaemonHost          string `json:"daemonHost,omitempty"`
+	DaemonPort          int    `json:"daemonPort,omitempty"`
+	AutobrrPasswordFile string `json:"autobrrPasswordFile,omitempty"`
 }
 
 // BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
@@ -377,6 +384,9 @@ func (c *Config) validate() error {
 			fieldURL: c.Deluge.URL, fieldURLBase: c.Deluge.URLBase, fieldPasswordFile: c.Deluge.PasswordFile,
 		}); err != nil {
 			return err
+		}
+		if c.Deluge.AutobrrPasswordFile != "" && (c.Deluge.DaemonHost == "" || c.Deluge.DaemonPort == 0) {
+			return fmt.Errorf("deluge: autobrrPasswordFile needs the daemonHost and daemonPort its account is written for")
 		}
 	}
 	if c.Prowlarr != nil {

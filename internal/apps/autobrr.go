@@ -98,12 +98,13 @@ func (a *Autobrr) Downloaders(ctx context.Context) ([]Item, error) {
 	return out, nil
 }
 
-// DownloaderSpec is one download client s5n registers: qBittorrent with a
-// password, or an Arr with its API key.
+// DownloaderSpec is one download client s5n registers: qBittorrent or Transmission
+// with a host that carries its port, Deluge with the account its daemon keeps.
 type DownloaderSpec struct {
 	Name     string
-	Type     string // QBITTORRENT, SONARR or RADARR
-	Host     string // the URL autobrr dials, Arr base path included
+	Type     string // QBITTORRENT, TRANSMISSION, DELUGE_V2, SONARR or RADARR
+	Host     string // the URL autobrr dials, Arr base path included; Deluge's bare Service name
+	Port     int    // Deluge's own field (internal/domain/downloader.go at v1.92.0); 0 folds the port into Host
 	Username string
 	Password string
 	APIKey   string
@@ -168,7 +169,7 @@ func adoptionNote(best Item, same []Item, ownedID int) string {
 // autobrrHostMatches returns the enabled clients of the spec's type at its address:
 // another type is another app, and a disabled one is never dialled.
 func autobrrHostMatches(list []Item, spec DownloaderSpec) []Item {
-	want := normalizeDownloaderHost(spec.Host)
+	want := autobrrSpecAddress(spec)
 	if want == "" {
 		return nil
 	}
@@ -185,6 +186,16 @@ func autobrrHostMatches(list []Item, spec DownloaderSpec) []Item {
 		}
 	}
 	return out
+}
+
+// autobrrSpecAddress is the spec's address as a stored row reads back: a client with a
+// port of its own (Deluge) keeps it beside the host, and the others fold it in.
+func autobrrSpecAddress(spec DownloaderSpec) string {
+	host := strings.TrimSpace(spec.Host)
+	if spec.Port != 0 && !strings.Contains(host, ":") && !strings.Contains(host, "/") {
+		host += ":" + strconv.Itoa(spec.Port)
+	}
+	return normalizeDownloaderHost(host)
 }
 
 // The two schemes a stored download-client address can carry: autobrr dials
@@ -257,8 +268,10 @@ func splitScheme(raw string) (scheme, rest string, ok bool) {
 // autobrrDesired is the complete object an update sends: the live row with the owned
 // fields overlaid. PUT replaces the whole row, so everything else is carried through.
 //
-// port and tls are pinned to 0/false: qBittorrent folds them into the host
-// (domain.Downloader.qbitBuildLegacyHost), and a legacy port would be appended twice.
+// qBittorrent and Transmission fold their port into the host
+// (domain.Downloader.qbitBuildLegacyHost), so a legacy port would be appended twice;
+// Deluge's client keeps host and port apart (internal/downloader/service.go at v1.92.0:
+// deluge.Settings{Hostname: cfg.Host, Port: cfg.Port}), so its port is written.
 // Secrets are written unconditionally; the fingerprint in owned.json says whether they
 // changed.
 func autobrrDesired(live Item, spec DownloaderSpec) (Item, []FieldChange) {
@@ -275,7 +288,7 @@ func autobrrDesired(live Item, spec DownloaderSpec) (Item, []FieldChange) {
 	}
 	set("type", spec.Type)
 	set(fieldHost, spec.Host)
-	set(fieldPort, 0)
+	set(fieldPort, spec.Port)
 	set("tls", false)
 	set(fieldUsername, spec.Username)
 	desired[fieldPassword] = spec.Password
@@ -328,6 +341,7 @@ func (a *Autobrr) EnsureDownloader(ctx context.Context, spec DownloaderSpec, own
 			"type":        spec.Type,
 			"enabled":     true,
 			fieldHost:     spec.Host,
+			fieldPort:     spec.Port,
 			fieldUsername: spec.Username,
 			fieldPassword: spec.Password,
 			"settings":    settings,

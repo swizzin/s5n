@@ -110,11 +110,21 @@
 {{- /* Deluge's JSON API keeps the login the chart generated -- the Arrs' own Deluge client
        sends that password -- and the route keeps /deluge, which the init container writes as
        web.conf's base. The Job adds the client to every Arr, with that instance's own
-       download directory. */}}
-{{- $_ := set $cfg "deluge" (dict
+       download directory.
+
+       The daemon fields are autobrr's: its Deluge downloader speaks the daemon's protocol
+       at 58846 with the account the init container writes, and that account exists only
+       while autobrr does. */}}
+{{- $dl := dict
       "url" (printf "http://deluge:%v" .Values.apps.deluge.port)
       "urlBase" "/deluge/"
-      "passwordFile" "/etc/s5n/keys/deluge-web-password") }}
+      "passwordFile" "/etc/s5n/keys/deluge-web-password"
+      "daemonHost" "deluge"
+      "daemonPort" (include "s5n.delugeDaemonPort" . | int) }}
+{{- if and .Values.apps.autobrr .Values.apps.autobrr.enabled }}
+{{- $_ := set $dl "autobrrPasswordFile" "/etc/s5n/keys/deluge-autobrr-password" }}
+{{- end }}
+{{- $_ := set $cfg "deluge" $dl }}
 {{- end }}
 {{- if and .Values.apps.prowlarr .Values.apps.prowlarr.enabled }}
 {{- $_ := set $cfg "prowlarr" (dict

@@ -146,6 +146,67 @@ func TestWiringRefusesAWrongDelugePassword(t *testing.T) {
 	}
 }
 
+// autobrr's Deluge downloader is the daemon's own protocol: a bare host and its port,
+// signed in with the account the init container wrote, and its own test endpoint proves
+// the pair before the row is written.
+func TestWiringGivesAutobrrDelugeOverTheDaemon(t *testing.T) {
+	h := newHarness(t)
+	f := h.withApps(t)
+	srv := httptest.NewServer(h.stack.delugeHandler("deluge-password"))
+	t.Cleanup(srv.Close)
+	h.config.Deluge = &DelugeConfig{
+		URL: srv.URL, URLBase: "/deluge/",
+		PasswordFile: h.write(t, "deluge-web-password", "deluge-password\n"),
+		DaemonHost:   "deluge", DaemonPort: 58846,
+		AutobrrPasswordFile: h.write(t, "deluge-autobrr-password", "autobrr-password\n"),
+	}
+	h.runner.Config = h.config
+
+	res, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if step := stepByName(t, res, "autobrr/downloader/deluge"); step.Result != "ok" || step.Detail != "created" {
+		t.Fatalf("autobrr/downloader/deluge = %+v, want ok created", step)
+	}
+	var found apps.Item
+	for _, row := range f.autoRows {
+		if row.Str("type") == "DELUGE_V2" {
+			found = row
+		}
+	}
+	if found == nil {
+		t.Fatalf("autobrr holds no Deluge client: %v", f.autoRows)
+	}
+	for field, want := range map[string]any{
+		"name": "Deluge", "host": "deluge", "port": float64(58846), "username": "autobrr",
+	} {
+		if got := found[field]; got != want {
+			t.Errorf("autobrr's Deluge %s = %#v, want %#v", field, got, want)
+		}
+	}
+	if found.Str("password") != "autobrr-password" {
+		t.Errorf("autobrr's Deluge password = %q, want the daemon account's", found.Str("password"))
+	}
+	rec := ownedOf(t, h)
+	if rec.AutobrrClientID("Deluge") == 0 || rec.AutobrrClientFingerprint("Deluge") == "" {
+		t.Fatalf("autobrr's Deluge client not recorded: %+v", rec.Autobrr)
+	}
+
+	// The port and host are what the next run finds it by: a second run writes nothing.
+	writes := f.autoWrites
+	again, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, Summary(again))
+	}
+	if step := stepByName(t, again, "autobrr/downloader/deluge"); step.Result != "ok" || step.Detail != "unchanged" {
+		t.Errorf("second autobrr/downloader/deluge = %+v, want ok unchanged", step)
+	}
+	if f.autoWrites != writes {
+		t.Errorf("the second run wrote to autobrr: %d writes, want %d", f.autoWrites, writes)
+	}
+}
+
 // assertDelugeClient is one client an Arr holds for Deluge: the release's Service under
 // the route's prefix, the Secret's password, and a download directory per instance (a
 // category here is a label, and an Arr restricts it to letters, digits and hyphens).

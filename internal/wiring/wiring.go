@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/apps"
+	"github.com/swizzin/s5n/internal/delconf"
 )
 
 // The two Arrs a Bazarr instance reads, named as the app names its sections.
@@ -879,6 +880,31 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetAutobrrClientID(rtClientName, result.ID)
 			}
 			if err := r.ensureResult(res, "autobrr/downloader/rtorrent", result, err); err != nil {
+				return err
+			}
+		}
+		if c.Deluge != nil && c.Deluge.AutobrrPasswordFile != "" {
+			// Deluge's client is the daemon's protocol, not the web API: host and port
+			// stay apart (internal/downloader/service.go at v1.92.0), and go-deluge
+			// always skips the daemon's self-signed certificate (delugeclient.go:219-224
+			// at v1.4.0).
+			password, err := ReadSecret(c.Deluge.AutobrrPasswordFile)
+			if err != nil {
+				return r.ensure(res, "autobrr/downloader/deluge", apps.Unchanged, err)
+			}
+			result, err := a.EnsureDownloader(ctx, apps.DownloaderSpec{
+				Name:     dlClientName,
+				Type:     "DELUGE_V2",
+				Host:     c.Deluge.DaemonHost,
+				Port:     c.Deluge.DaemonPort,
+				Username: delconf.AutobrrUser,
+				Password: password,
+			}, owned.AutobrrClientID(dlClientName), owned.AutobrrClientFingerprint(dlClientName))
+			if err == nil && result.ID != 0 {
+				owned.SetAutobrrClientID(dlClientName, result.ID)
+				owned.SetAutobrrClientFingerprint(dlClientName, apps.SecretFingerprint(password))
+			}
+			if err := r.ensureResult(res, "autobrr/downloader/deluge", result, err); err != nil {
 				return err
 			}
 		}
