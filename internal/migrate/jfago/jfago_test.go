@@ -35,11 +35,13 @@ smtp_host = mail.example.com
 
 // oneJellyfin is the plan a box with a Jellyfin and this app produces: the
 // rewriter gets endpoints by instance name and the catalog's runs.
-func oneJellyfin(domain string) rewrite.Input {
+const boxDomain = "box.example.com"
+
+func oneJellyfin() rewrite.Input {
 	return rewrite.Input{
 		App: "jfa-go",
 		Plan: &plan.Plan{
-			Domain: domain,
+			Domain: boxDomain,
 			Apps:   map[string]plan.App{"jfa-go": {}, "jellyfin": {}},
 		},
 		Targets: map[string]rewrite.Endpoint{
@@ -62,7 +64,7 @@ func writeSource(t *testing.T, text string) string {
 // Check names the Jellyfin address the box will have and writes nothing.
 func TestCheckNamesTheBoxsJellyfinAndWritesNothing(t *testing.T) {
 	dir := writeSource(t, source)
-	in := oneJellyfin("box.example.com")
+	in := oneJellyfin()
 	in.Dir = dir
 	before, err := os.ReadFile(filepath.Join(dir, "config.ini"))
 	if err != nil {
@@ -100,7 +102,7 @@ func TestCheckNamesTheBoxsJellyfinAndWritesNothing(t *testing.T) {
 // own settings left where they were.
 func TestWriteRepointsTheFileAndKeepsThePersonsSettings(t *testing.T) {
 	dir := writeSource(t, source)
-	in := oneJellyfin("box.example.com")
+	in := oneJellyfin()
 	in.Dir = dir
 	rep, err := rewriter{}.Write(context.Background(), in)
 	if err != nil {
@@ -147,7 +149,7 @@ func TestWriteRepointsTheFileAndKeepsThePersonsSettings(t *testing.T) {
 // without the report saying so.
 func TestAnEmbySourceIsReported(t *testing.T) {
 	dir := writeSource(t, strings.Replace(source, "type = jellyfin", "type = emby", 1))
-	in := oneJellyfin("box.example.com")
+	in := oneJellyfin()
 	in.Dir = dir
 	rep, err := rewriter{}.Check(context.Background(), in)
 	if err != nil {
@@ -161,7 +163,7 @@ func TestAnEmbySourceIsReported(t *testing.T) {
 // A box that runs no Jellyfin cannot be what this app invites people onto.
 func TestAPlanWithoutJellyfinIsRefused(t *testing.T) {
 	dir := writeSource(t, source)
-	in := oneJellyfin("box.example.com")
+	in := oneJellyfin()
 	in.Dir = dir
 	delete(in.Targets, "jellyfin")
 	delete(in.Runs, "jellyfin")
@@ -177,7 +179,7 @@ func TestAPlanWithoutJellyfinIsRefused(t *testing.T) {
 // A source that never started has no config.ini: the app makes one at its first
 // start and the chart's init container sets it, so this is a note, not a gap.
 func TestAMissingConfigIsANote(t *testing.T) {
-	in := oneJellyfin("box.example.com")
+	in := oneJellyfin()
 	in.Dir = t.TempDir()
 	rep, err := rewriter{}.Check(context.Background(), in)
 	if err != nil {

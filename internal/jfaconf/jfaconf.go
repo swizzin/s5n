@@ -30,6 +30,12 @@ import (
 // ErrValue says a setting cannot be written into the ini file.
 var ErrValue = errors.New("jfa-go config")
 
+// The sections this file owns; the app's own settings live in the rest of the file.
+const (
+	sectionUI       = "ui"
+	sectionJellyfin = "jellyfin"
+)
+
 // Settings are the values the chart owns. The Jellyfin addresses are the box's:
 // the in-cluster one the app dials and the public one a sign-up is sent to.
 type Settings struct {
@@ -90,29 +96,29 @@ func Get(existing []byte, section, key string) string {
 func Seal(existing []byte, s Settings) (out []byte, changes []Change) {
 	doc := parse(existing)
 	want := []struct{ section, key, value string }{
-		{"ui", "url_base", s.URLBase},
-		{"ui", "port", fmt.Sprintf("%d", s.Port)},
-		{"jellyfin", "server", s.JellyfinServer},
-		{"jellyfin", "type", "jellyfin"},
+		{sectionUI, "url_base", s.URLBase},
+		{sectionUI, "port", fmt.Sprintf("%d", s.Port)},
+		{sectionJellyfin, "server", s.JellyfinServer},
+		{sectionJellyfin, "type", "jellyfin"},
 	}
 	// A plain install may name no host (`gateway.host` empty matches any), and a
 	// URL of "https:///jfa-go" is worse than none: jfa-go then keeps whatever the
 	// file says and its own settings page takes the answer.
 	if s.PublicURL != "" {
-		want = append(want, struct{ section, key, value string }{"ui", "jfa_url", s.PublicURL})
+		want = append(want, struct{ section, key, value string }{sectionUI, "jfa_url", s.PublicURL})
 	}
 	if s.JellyfinPublic != "" {
 		want = append(want,
-			struct{ section, key, value string }{"ui", "redirect_url", s.JellyfinPublic},
-			struct{ section, key, value string }{"jellyfin", "public_server", s.JellyfinPublic},
+			struct{ section, key, value string }{sectionUI, "redirect_url", s.JellyfinPublic},
+			struct{ section, key, value string }{sectionJellyfin, "public_server", s.JellyfinPublic},
 		)
 	}
 	// A migration's rewriter holds no credential: the init container writes the
 	// release Secret's on the next start, and one left from the source is wrong.
 	if s.JellyfinUser != "" && s.JellyfinPassword != "" {
 		want = append(want,
-			struct{ section, key, value string }{"jellyfin", "username", s.JellyfinUser},
-			struct{ section, key, value string }{"jellyfin", "password", s.JellyfinPassword},
+			struct{ section, key, value string }{sectionJellyfin, "username", s.JellyfinUser},
+			struct{ section, key, value string }{sectionJellyfin, "password", s.JellyfinPassword},
 		)
 	}
 	for _, w := range want {
