@@ -37,7 +37,6 @@ const (
 	roleNone  role = iota // no parameter fits here
 	roleValue             // a value the app reads, never a command
 	roleEmpty             // the parameter must be empty
-	roleFalse             // the literal view-clearing expression pyrosimple sends
 	roleField             // one multicall column: a getter command
 	roleLoad              // one command run against the newly added torrent
 )
@@ -209,11 +208,6 @@ func (p *profile) check(want role, v value) error {
 			return nil
 		}
 		return newRefused("the empty prefilter")
-	case roleFalse:
-		if v.kind == kindString && v.text == "false=" {
-			return nil
-		}
-		return newRefused("the view.filter expression")
 	case roleField:
 		if v.kind != kindString {
 			return newRefused("a multicall column")

@@ -193,20 +193,9 @@ var toolboxMethods = func() map[string]rule {
 		"d.directory_base.set": {lead: []role{roleValue}},
 		"load.verbose":         {lead: []role{roleValue}, rest: roleLoad, limit: 8},
 		"load.raw_verbose":     {lead: []role{roleValue}, rest: roleLoad, limit: 8},
-		// RtorrentEngine.show, torrent/rtorrent.py:900-936.
-		"view.add":             {lead: []role{roleValue}},
-		"view.size":            {lead: []role{roleValue}},
-		"view.filter":          {lead: []role{roleValue, roleFalse}},
-		"view.set_visible":     {lead: []role{roleValue}},
-		"view.set_not_visible": {lead: []role{roleValue}},
-		"ui.current_view":      {},
-		"ui.current_view.set":  {lead: []role{roleValue}},
 		// RtorrentItem.set_throttle, torrent/rtorrent.py:319-321.
 		"throttle.up.max":   {lead: []role{roleValue}},
 		"throttle.down.max": {lead: []role{roleValue}},
-		// The proxy's `log` is rTorrent's `print` (util/rpc.py:274-278), which
-		// rtcontrol -V uses to put its result line in the client's log.
-		"print": {lead: []role{roleValue}},
 	})
 	for name, g := range toolboxFields {
 		if _, ok := m[name]; ok {
