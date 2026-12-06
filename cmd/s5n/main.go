@@ -16,6 +16,7 @@ import (
 	"github.com/swizzin/s5n/internal/jellyconf"
 	"github.com/swizzin/s5n/internal/netconf"
 	"github.com/swizzin/s5n/internal/nzbconf"
+	"github.com/swizzin/s5n/internal/nzhconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
 	"github.com/swizzin/s5n/internal/stconf"
@@ -53,6 +54,8 @@ func main() {
 		err = runNetronomeConfig(os.Args[2:])
 	case "jackett-config":
 		err = runJackettConfig(os.Args[2:])
+	case "nzbhydra2-config":
+		err = runNzbhydra2Config(os.Args[2:])
 	case "transmission-config":
 		err = runTransmissionConfig(os.Args[2:])
 	case "wait-login":
@@ -84,6 +87,7 @@ commands:
   syncthing-config write the listen addresses, GUI address and folder default into config.xml
   netronome-config write the listen address, URL base, database path and login whitelist into config.toml
   jackett-config   write the port, URL base, listen bind, update switch and empty dashboard password into ServerConfig.json
+  nzbhydra2-config write the port, URL base, own login and update check into nzbhydra.yml
   transmission-config write the RPC prefix, peer port and download paths into settings.json
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
@@ -438,6 +442,43 @@ func runJackettConfig(args []string) error {
 		return err
 	}
 	fmt.Printf("jackett-config: wrote %s (port %d, base path %q, no dashboard password)\n", *conf, *port, *basePath)
+	return nil
+}
+
+// runNzbhydra2Config writes the settings the chart owns into nzbhydra.yml before
+// the app reads them (internal/nzhconf). Every other key in the file is the
+// operator's and is left exactly as it is.
+func runNzbhydra2Config(args []string) error {
+	fs := flag.NewFlagSet("nzbhydra2-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/"+nzhconf.Config, "path to NZBHydra2's nzbhydra.yml")
+	port := fs.Int("port", 0, "the port the app listens on")
+	basePath := fs.String("base-path", "", "the URL prefix the app is served under, e.g. /nzbhydra2")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *port == 0 {
+		return fmt.Errorf("--port is required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil {
+		return fmt.Errorf("read %s: %w (the image writes its base config there on a first start; the chart's defaults step fills it before this one)", *conf, err)
+	}
+	info, err := os.Stat(*conf)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", *conf, err)
+	}
+	out, changes, err := nzhconf.Ensure(existing, nzhconf.Settings{Port: *port, URLBase: *basePath})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if len(changes) == 0 {
+		fmt.Printf("nzbhydra2-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := atomicfile.Write(*conf, out, info.Mode()); err != nil {
+		return err
+	}
+	fmt.Printf("nzbhydra2-config: wrote %s (port %d, URL base %q, own login off, update check off)\n", *conf, *port, *basePath)
 	return nil
 }
 
