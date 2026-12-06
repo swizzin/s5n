@@ -60,7 +60,7 @@ type Options struct {
 	Preview bool
 }
 
-// Bootstrap decides which cluster to use, in PLAN.md's fixed order, and never
+// Bootstrap decides which cluster to use, in docs/architecture.md's fixed order, and never
 // installs a second cluster over a broken first one.
 func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) {
 	res := Result{}

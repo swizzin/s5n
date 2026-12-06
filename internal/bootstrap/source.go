@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 )
 
-// FilesystemSource reads kubeconfigs from the distribution conventions in PLAN.md's
+// FilesystemSource reads kubeconfigs from the distribution conventions in docs/architecture.md's
 // order, plus ~/.kube/config.
 type FilesystemSource struct{}
 
-// Candidates returns the paths in PLAN.md's order, each marked with whether a
+// Candidates returns the paths in docs/architecture.md's order, each marked with whether a
 // distribution writes it; a candidate counts only after the prober validates it.
 func (FilesystemSource) Candidates() []Candidate {
 	home, err := os.UserHomeDir()

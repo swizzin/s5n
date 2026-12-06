@@ -159,7 +159,7 @@ func issuerObjects(acmeServer string) ([]map[string]any, error) {
 }
 
 // poolManifest is MetalLB's address pool: the node's primary InternalIP as a
-// /32, which is the PLAN.md decision -- one address, no extra ARP, no cloud
+// /32, which is the docs/architecture.md decision -- one address, no extra ARP, no cloud
 // integration. The L2 advertisement is what makes the speaker answer for it.
 func poolManifest(ip string) []byte {
 	return []byte(fmt.Sprintf(`apiVersion: metallb.io/v1beta1

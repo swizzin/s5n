@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// LinuxHost reports the host-level signs PLAN.md step 3 lists: a running kubelet; a
+// LinuxHost reports the host-level signs docs/architecture.md step 3 lists: a running kubelet; a
 // kubelet/k3s/k0s/rke2/microk8s binary or unit; anything listening on 6443, 10250 or
 // 2379. Docker and containerd are scanned too but never block by themselves -- they
 // run on hosts with no Kubernetes, and k0s brings its own -- so classifyFindings makes

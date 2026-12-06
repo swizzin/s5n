@@ -1,5 +1,5 @@
 // Package platform applies the platform layer box owns: the pieces k0s does not
-// ship (PLAN.md, "platform layer"). internal/bootstrap decides which of the four
+// ship (docs/architecture.md, "platform layer"). internal/bootstrap decides which of the four
 // capabilities is there and which box must install; this is the half that writes.
 //
 // It applies only what the decision says "install": a component it uses is left alone

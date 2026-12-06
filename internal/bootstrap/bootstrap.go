@@ -1,4 +1,4 @@
-// Package bootstrap decides which Kubernetes cluster box should use, in PLAN.md's
+// Package bootstrap decides which Kubernetes cluster box should use, in docs/architecture.md's
 // fixed order, and probes the platform layer. Every dependency is a small
 // interface, so the decision is testable without a cluster; the real (read-only)
 // implementations live here beside the logic.

@@ -1,6 +1,6 @@
 # AGENTS.md — working on s5n
 
-Read `PLAN.md` first: it is the architecture. Product decisions are in `docs/box.md`, each
+Read `docs/architecture.md` first. Product decisions are in `docs/box.md`, each
 marked decided, proposed or open; a proposed one is not built until the maintainer marks it
 decided. What box prints follows `docs/output.md`.
 
@@ -168,7 +168,7 @@ concise, declarative and factual.
    *transient* answer (the Plex claim token) reaches one apply through
    `release.Options.AfterConfirm` and is dropped from diffs by `Options.TransientKeys`.
 8. **Enterprise features stay out** of this repo (quotas, metering, multi-tenancy, SSH,
-   shells). See PLAN.md "Non-goals".
+   shells). See docs/architecture.md, "Non-goals".
 9. **Nothing personal or private enters the repo.** Commit identity comes from the repo's git
    config. No personal names beyond the maintainer's handle, no real hostnames, IPs, domains
    or details of anyone's infrastructure, in code, docs, fixtures or commit messages. Use

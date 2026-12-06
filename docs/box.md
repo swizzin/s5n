@@ -2,7 +2,7 @@
 
 `box` is the host CLI for s5n: it installs the platform, runs seedboxes, keeps them
 updated and removes them again. This document is how box is used and how it behaves.
-`PLAN.md` holds the product plan and the data contract; where the two disagree, this
+`architecture.md` holds the architecture and the data contract; where the two disagree, this
 document is newer for anything about box itself.
 
 Each section marks its status:
@@ -406,7 +406,7 @@ app saves the file whole, so an earlier values file's list would otherwise outli
 Seerr stays on Plex: nothing in this release wires a Jellyfin server to it, so a box
 that runs both has one media server per requester rather than a shared library.
 Hardware transcoding is not here either; Jellyfin transcodes in software until a GPU
-is a platform feature Plex and Jellyfin share (PLAN.md, "Catalog").
+is a platform feature Plex and Jellyfin share (architecture.md, "Catalog").
 
 Tautulli used to be the third, with its own Plex-based login on top of the app. That
 login is switched off behind the box's, and box seals it off on every start: a
@@ -631,7 +631,7 @@ the skip, which `status` shows and the next completed check clears.
 
 They are different jobs. `bootstrap` sets up the machine once. `configure` sets up one
 seedbox: once for root, once per user through `adduser` (planned). Every step of both is
-safe to re-run. The cluster decision is in `PLAN.md`.
+safe to re-run. The cluster decision is in `architecture.md`.
 
 **The cluster, when there isn't one (decided).** On a clean host, bootstrap is the
 installer. It runs only as root, only after the decision found no usable cluster, and it
@@ -1349,7 +1349,7 @@ A user can't run an arbitrary image. A different image can move config files, mo
 users, and the chart can't promise anything about an image it hasn't seen.
 
 Instead, the chart lists **blessed variants** per app, such as a qBittorrent build on
-libtorrent 1.2 or 2.x (see `PLAN.md`, open decisions). Each variant is tested by the
+libtorrent 1.2 or 2.x (see `architecture.md`, open decisions). Each variant is tested by the
 e2e like the default. Proposed command: `box update qbittorrent --variant lt1.2` (planned), which
 writes the choice into values.
 
@@ -1979,7 +1979,7 @@ Goal: everything stays current without anyone thinking about it, apps and k0s
 included.
 
 The chart pins every image by digest; there's no in-cluster image updater and no
-`:latest` (`PLAN.md`, Chart). Freshness comes from the repo side instead:
+`:latest` (`architecture.md`, Chart). Freshness comes from the repo side instead:
 
 1. Renovate opens a digest bump when an app image publishes.
 2. CI runs the e2e suite on it; a passing bump cuts a chart release automatically.
@@ -2274,7 +2274,7 @@ images. Their pins ship in the chart:
    components box manages before it moves any seedbox, with doctor (planned) run before
    and after. A component box doesn't manage (`external`, or `auto` that found the admin's
    own) is never upgraded; it's probed against the release being moved to before that
-   release is taken (`PLAN.md`, the probes). A failed probe is an error: the release is
+   release is taken (`architecture.md`, the probes). A failed probe is an error: the release is
    shown, not taken, and box names the component and what has to change first ("s5n
    0.5.0 needs Gateway API v1.3 CRDs; this cluster serves v1.2"). A version that passes
    the probes but differs from the pin is a warning in status and doctor (planned): it works, but
@@ -2296,7 +2296,7 @@ Renovate too.
 
 ### The cluster itself (decided)
 
-The cluster has the same modes as the platform components in `PLAN.md`:
+The cluster has the same modes as the platform components in `architecture.md`:
 
 - **managed:** box upgrades k0s on the same timer, pinned and tested like everything
   else, with doctor (planned) run before and after. A k0s box installed starts here.

@@ -1,7 +1,7 @@
 // Package release is `box apply`: it turns one seedbox's two files into the
 // release that runs it. Every refusal happens before the first write; a volume
 // this run wrote is removed if the run leaves no release behind. The Helm SDK
-// is the client (PLAN.md), so `helm` can read and roll back what box installs.
+// is the client (docs/architecture.md), so `helm` can read and roll back what box installs.
 package release
 
 import (

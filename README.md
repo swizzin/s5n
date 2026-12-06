@@ -48,7 +48,7 @@ hack/e2e-box.sh    # the same stack through box: fresh, preinstalled, foreign-ga
 ```
 
 `AGENTS.md` is the working brief: the layout of the repo, the rules every change follows,
-and what CI checks. `PLAN.md` holds the plan, and `docs/box.md` describes how box behaves.
+and what CI checks. `docs/architecture.md` holds the architecture, and `docs/box.md` describes how box behaves.
 The site is in `site/`; [Development](https://s5n.swizzin.ltd/project/development/) has the
 rest.
 

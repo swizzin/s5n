@@ -1,4 +1,4 @@
-# s5n — swizzin on Kubernetes, Community Edition plan
+# s5n architecture
 
 Name: **s5n** (swizzin → s5n). Licence: GPL-3.0, continuing swizzin's.
 
@@ -13,23 +13,18 @@ What carries over from swizzin is the provisioning contract, not the apps:
 - one data layout where hardlinks always work
 - one uid/gid
 - one place that knows how the client, the indexer manager and the Arrs talk to each other
-- `box install <app>` (planned), and it is safe to run again
+- one values file that `box apply` makes true, and it is safe to run again
 
-## Non-goals for v1 (parked for the enterprise track)
+## Non-goals
 
-Multi-tenancy, shell pods, SSH routing (sshpiper), SFTP-only accounts, per-user ZFS
-datasets and quotas, uid allocation, user namespaces, the Kata tier, bandwidth metering
-and quotas (`s5n-meter`, torrent-only billing with grace ports), abuse controls, billing
-ledger.
+A monitoring stack. s5n ships no Prometheus, Grafana or exporters. A user who runs their
+own can scrape the apps; the chart's only obligation is that
+`networkPolicy.extraHttpFrom` lets them in.
 
-Also out of v1 entirely: a monitoring stack. s5n ships no Prometheus, Grafana or
-exporters. A user who runs their own can scrape the apps; the chart's only obligation is
-that `networkPolicy.extraHttpFrom` lets them in.
+More than one person per box until the roadmap reaches it, last (site: Project → Roadmap). Until then a box
+is one person's, and nothing built before it may make it harder (see "Constraints").
 
-v1 has to leave room for these without building them (see "Constraints that protect the
-enterprise track").
-
-## Architecture
+## How it fits together
 
 ```
 curl installer ──► k0s (single node) ──► box (Go CLI)
@@ -102,7 +97,8 @@ through the Gateway's LoadBalancer address.
 ingress-nginx was retired in March 2026, so a new project must not start on it. The chart
 emits `HTTPRoute`s against one `Gateway`, served by Envoy Gateway, the one implementation
 box supports (see the platform layer above; the chart itself attaches to any Gateway). Every app gets a path under one
-host (`https://box.example.com/sonarr`), matching swizzin's URL habits.
+host (`https://box.example.com/sonarr`), matching swizzin's URL habits; an app whose UI or
+clients cannot follow a path gets a name of its own (`exposure: host` in the catalog).
 TLS: cert-manager with Let's Encrypt HTTP-01 when a domain is given, self-signed otherwise.
 Optional Tailscale exposure is a later add-on.
 
@@ -146,19 +142,24 @@ intermediate directory (`4K`) too, with the leaf's owner.
 
 - Thin, self-owned templates. bjw-s app-template is not a dependency, because the chart
   exists to guarantee how volumes and security contexts are derived.
-- One app = one values entry (`image`, `port`, `routes`, `dataSubdirs`, `env`).
-  One shared workload template ranges over them, and a per-app template is the exception.
-- HD/4K pairs of an Arr are one entry with `instances: [hd, 4k]`.
-- Images come from `home-operations/containers` (rootless, single-process, semver),
-  pinned by digest. Renovate bumps them in the chart repo, and users get updates through
-  chart releases (`box update`). No keel, no `:latest`.
+- One app = one `catalog.yaml` entry (what it calls, the ports it needs from outside, what
+  a snapshot keeps, whether it is served under a path or at a name of its own) and one
+  values entry (image variant, port, instances). One shared workload template ranges over
+  them, and a per-app block is the exception.
+- Several instances of one Arr (HD and 4K) are one entry with an `instances` list.
+- Images are rootless and single-process, pinned by tag and digest in `variants.yaml`:
+  `home-operations/containers` where it has the app, the project's own image where it is
+  fit, and an image s5n builds in `swizzin/containers` where neither is (qBittorrent,
+  rTorrent and ruTorrent, Deluge, jfa-go, the toolbox). Renovate bumps them; patch, minor
+  and digest bumps release on their own and reach a box through `box update`. No keel,
+  no `:latest`.
 - Secrets (API keys, the qBittorrent password hash, the Plex claim) are generated or
   prompted at install, stored in a Kubernetes Secret, and never written into values.
 
 ### Wiring Job
 
 This is swizzin's `install.sh`, made idempotent and run after every install or upgrade.
-It is written in Go, so it shares code with `box` and later with the operator.
+It is written in Go, so it shares code with `box`.
 
 **Ownership is narrow.** Users live in the Arr and qBittorrent UIs, and an upgrade must
 not undo their settings. The Job owns only the objects it created, and on those only the
@@ -299,7 +300,7 @@ is never touched. `box` owns the lifecycle of exactly what it installed.
 The rest of the bootstrap: the platform layer by mode, `/srv/s5n/{data,config}` owned by
 puid:pgid, then `box configure`. Every step is safe to re-run.
 
-### Default hardening (the community box finally gets it)
+### Default hardening
 
 - Pod Security `restricted` on the namespace. Rootless images allow it.
 - `readOnlyRootFilesystem`, all capabilities dropped, seccomp `RuntimeDefault`.
@@ -317,31 +318,39 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
   than carrying an old port across; trackers accept the new one on the next announce.
 - No credentials in values, in the repo, or in the wiring ConfigMap.
 
+### Migration
+
+`box migrate` adopts a seedbox s5n did not install, whatever the source:
+
+- Source boxes are not empty. It imports catalog apps only and leaves everything else
+  running untouched: other apps, an existing ingress controller, cert-manager,
+  monitoring. It detects shared infrastructure instead of installing a second copy.
+- Foreign clients of migrated apps (exporters, peer-ban tools, a Prometheus scraping the
+  apps) are listed by the dry run and become explicit `networkPolicy` allow entries,
+  because default-deny would otherwise cut them off silently on cut-over.
+- Auto-updaters (keel, Watchtower) watching migrated workloads are reported; a digest-
+  pinned release must not be fought by one.
+- Done for a source means a real box of that kind is migrated in a test VM without
+  losing anything.
+
 ## Catalog
 
-- **v1:** qBittorrent, Sonarr, Radarr (HD and 4K instances), Prowlarr, Plex, Seerr,
-  Tautulli.
-- **v1.x:** most of what comes next waits on something the platform doesn't do yet
-  rather than on the app, so the list is grouped by what each app waits on. New apps
-  are opt-in unless stated otherwise.
-  - *Fits the chart as it is* (a path under the box's name, behind the login): autobrr,
-    qui, Maintainerr, Lidarr, Bazarr (one Sonarr and one Radarr each, so the 4K pair gets
-    a Bazarr of its own), SABnzbd, NZBGet, NZBHydra2, Jackett, Flood, Navidrome,
-    FileBrowser Quantum, Netronome, Calibre-Web, jfa-go, a dashboard. Jackett and
-    NZBHydra2 overlap Prowlarr and are there because a box migrated from swizzin has them.
-    jfa-go's invite page is the one page a box serves to someone without its login.
-  - *A host of its own* (the UI can't live under a path, or its clients and the Arrs
-    can't follow one): PeerBanHelper, The Lounge, Jellyfin, Emby. Seerr and Plex's web
-    app move there too.
-  - *A port from outside besides the torrent port*: Deluge and Transmission (their own
-    peer port), Syncthing (22000).
-  - *Hardware transcoding*: a GPU handed to the pod by a device plugin, never a host
-    path, so Pod Security `restricted` still holds. Plex shares it. Jellyfin and Emby
-    transcode in software until then.
-  - *An image s5n builds*: rTorrent with ruTorrent, as one pod of rtorrent, PHP and the
-    web server sharing a socket. rtorrent's RPC runs commands, so it is never a TCP port,
-    and only the Arrs may reach the web server's RPC path.
-  - librrary, from the autobrr team, once it ships.
+`charts/s5n/catalog.yaml` is the list; this section says why it has the shape it has.
+
+- **On by default:** qBittorrent, Sonarr, Radarr, Prowlarr, Plex, Seerr, Tautulli.
+- **Opt-in, in the catalog:** Transmission, Lidarr, Bazarr (one Sonarr and one Radarr
+  each, so a 4K pair gets a Bazarr of its own), Jackett, NZBHydra2, SABnzbd, NZBGet,
+  Jellyfin, Emby, Navidrome, qui, autobrr, Flood, PeerBanHelper, FileBrowser Quantum,
+  Netronome, Maintainerr, Calibre-Web, Syncthing. Jackett and NZBHydra2 overlap Prowlarr
+  and are there because a box migrated from swizzin has them. A box may run more than one
+  download client, and every app that takes one is wired to each.
+- **Coming:** Deluge; rTorrent with ruTorrent (images s5n builds; rtorrent's RPC runs
+  commands, so only a filtered RPC path is reachable, and never through the Gateway);
+  jfa-go, whose invite page is the one page a box serves to someone without its login;
+  The Lounge; librrary, from the autobrr team, once it ships.
+- **Waiting on the platform:** hardware transcoding, a GPU handed to the pod by a device
+  plugin, never a host path, so Pod Security `restricted` still holds. Plex shares it;
+  Jellyfin and Emby transcode in software until then.
 - **Excluded:** Readarr (archived June 2025); the original File Browser (archived
   September 2026; FileBrowser Quantum is its maintained fork); SickGear, SickChill and
   Medusa (the Arrs cover them); Ombi (Seerr covers Plex, Jellyfin and Emby); Airsonic
@@ -357,16 +366,18 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
 ## Repository layout
 
 ```
-charts/s5n/              chart, values.schema.json, ci/ values matrices
-cmd/s5n/                 in-cluster binary: wiring (the Job), qbt-config (init container); stdlib only
+charts/s5n/              chart, catalog.yaml, variants.yaml, values.schema.json, ci/ values matrices
+cmd/s5n/                 in-cluster binary: the wiring Job and the apps' init containers; stdlib only
 cmd/box/                 host CLI over the Helm SDK; never shipped in the cluster image
-internal/apps/           per-app clients, shared by the Job and box
+internal/apps/           per-app API clients, shared by the Job and box
 internal/wiring/         the wiring reconciler and the receipt it publishes
-internal/qbtconf/        qBittorrent credential hashing and config editing
-install/                 installer script and k0s config fragments
-hack/                    kind config, Envoy Gateway manifest, e2e-kind.sh
-docs/
-Dockerfile               the image the wiring Job and the qBittorrent init container run
+internal/*conf/          one package per app's config file the init containers edit
+internal/migrate/        box migrate: discover, plan, one rewriter per app, apply
+install/platform/        the platform layer box installs: Gateway, cert-manager, the login, admission
+hack/                    kind config, e2e-kind.sh, e2e-box.sh, release and validation scripts
+docs/                    box.md, the design of record
+site/                    the documentation site
+Dockerfile               the image the wiring Job and the init containers run
 ```
 
 ## CI and acceptance
@@ -374,8 +385,8 @@ Dockerfile               the image the wiring Job and the qBittorrent init conta
 - Every PR and every push to main or develop: gofmt, `go vet`, `go test -race`,
   golangci-lint on what the branch adds since develop, and `helm lint` with kubeconform
   against 1.30, 1.34 and 1.37.
-- e2e on kind on every PR and every push to main or develop: a clean install with v1
-  apps, then:
+- e2e on kind on every PR and every push to main or develop: a clean install with the
+  default apps, then:
   - wiring ConfigMap complete
   - hardlink proof passes
   - wiring re-run is a no-op (no writes, verified via Arr API diffs)
@@ -393,49 +404,15 @@ Dockerfile               the image the wiring Job and the qBittorrent init conta
 - Fresh-VPS smoke test (scheduled): Debian and Ubuntu images, curl → working stack in
   under 10 minutes with no `kubectl` typed.
 
-## Phases and exit criteria
+## Constraints
 
-**Phase 0 — foundations**
-- Repo, CI skeleton, values schema, the data contract written down.
-- Exit: empty chart passes lint, kubeconform and the kind smoke test (`hack/e2e-kind.sh`).
-
-**Phase 1 — chart and wiring for the v1 catalog**
-- Exit: the e2e suite above passes on kind, and wiring is idempotent.
-
-**Phase 2 — `box` and the installer**
-- Exit: a fresh VPS goes from curl to a working, wired stack; `install`, `remove`,
-  `update` and `status` all work; hand-edited values survive `box update`.
-
-**Phase 3 — hardening and operations**
-- PSS restricted, NetworkPolicies, a backup → wipe → restore drill, and the update path
-  with rollback.
-- Exit: the restore drill brings back Arr state and qBittorrent torrents with no
-  re-download.
-
-**Phase 4 — breadth and migration**
-- v1.x catalog.
-- `box migrate`: import a bare-metal swizzin install (Arr configs and DBs, qBittorrent
-  BT_backup, paths rewritten to `/data`). This is the adoption lever, and the hard part is
-  rewriting root folders and paths inside the Arr SQLite DBs.
-- Source boxes are not empty. `migrate` imports catalog apps only and leaves everything
-  else running untouched: other apps, an existing ingress controller, cert-manager,
-  monitoring. It detects shared infrastructure instead of installing a second copy.
-- Foreign clients of migrated apps (exporters, peer-ban tools, autobrr/qui before they
-  are catalog entries, a Prometheus scraping the apps) are listed by the dry run and
-  become explicit `networkPolicy` allow entries, because default-deny would otherwise
-  cut them off silently on cut-over.
-- Auto-updaters (keel, Watchtower) watching migrated workloads are reported; a digest-
-  pinned release must not be fought by one.
-- Exit: a real swizzin box is migrated in a test VM without losing anything.
-
-## Constraints that protect the enterprise track
+What keeps a second seedbox, a second person, or a cluster shared with other workloads
+from needing a different chart:
 
 - One release = one namespace = one seedbox. Nothing assumes it is alone in the cluster;
   no hardcoded names, ports or paths.
-- uid/gid, data root, host and torrent port are all per-release values. A future operator
-  stamps out releases rather than replacing the chart.
+- uid/gid, data root, host and torrent port are all per-release values.
 - The wiring Job is namespace-scoped and has no cluster-wide RBAC.
-- The Go packages in `internal/apps` are written to be imported by a controller later.
 
 ## Open decisions
 

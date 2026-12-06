@@ -876,7 +876,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
-	// Plex, then the two apps that attach to it (PLAN.md's catalog order). A missing
+	// Plex, then the two apps that attach to it (docs/architecture.md's catalog order). A missing
 	// or failed claim token leaves Plex unclaimed -- /identity still answers, so that
 	// is not a failure -- and the media rows report pending. Tautulli's PMS link uses
 	// the release Secret's plex-token, which is independent of the claim token.
