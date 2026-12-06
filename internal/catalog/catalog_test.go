@@ -842,7 +842,7 @@ func TestTheChartsGroups(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string][]string{
-		"torrent":  {"autobrr", "flood", "pbh", "qbittorrent", "qui", "transmission"},
+		"torrent":  {"autobrr", "deluge", "flood", "pbh", "qbittorrent", "qui", "rtorrent", "transmission"},
 		"usenet":   {"nzbget", "nzbhydra2", "sabnzbd"},
 		"indexers": {"jackett", "prowlarr"},
 		"library":  {"bazarr", "lidarr", "radarr", "sonarr"},

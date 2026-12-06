@@ -97,6 +97,7 @@ apps:
 
   rtorrent:
     description: a third torrent client, with ruTorrent's own page
+    group: torrent
     instances: false
     default: false
     # The Arrs, autobrr and PeerBanHelper dial its XML-RPC, never the daemon directly: the
@@ -118,6 +119,7 @@ apps:
   # from a Deluge source. Its trackers and peers are outside the release.
   deluge:
     description: a torrent client with its own daemon and web UI
+    group: torrent
     instances: false
     default: false
     # Nothing inside the release: its trackers and peers are outside it, and its web API is

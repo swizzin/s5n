@@ -128,11 +128,11 @@ group named like an app. The groups may still be refined:
 
 | group | apps |
 |---|---|
-| `torrent` | qbittorrent, transmission, qui, flood, autobrr, pbh |
+| `torrent` | qbittorrent, transmission, rtorrent, deluge, qui, flood, autobrr, pbh |
 | `usenet` | sabnzbd, nzbget, nzbhydra2 (an indexer, useless without usenet) |
 | `indexers` | prowlarr, jackett |
 | `library` | sonarr, radarr, lidarr, bazarr |
-| `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web |
+| `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web, jfa-go |
 | `tools` | filebrowser, netronome, syncthing |
 
 A grant without `allow:` is an error naming the key; a missing key never means every app.

@@ -138,9 +138,13 @@ func changePaths(changes []seedbox.Change) []string {
 func TestTheThinClientPasswordOnlyExistsWithTheSwitchOn(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		f := newFakes(t)
-		add := "  deluge:\n    enabled: true\n    thinClient:\n      enabled: " + map[bool]string{true: "true", false: "false"}[on] + "\n"
+		// The app switch is the values'; whether the daemon's port is open is still
+		// the grant's.
+		rewrite(t, f.values, map[string]string{
+			"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n  deluge:\n    enabled: true",
+		})
 		rewrite(t, f.grantPath, map[string]string{
-			"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n" + add,
+			"allow:\n  - all\n": "allow:\n  - all\napps:\n  deluge:\n    thinClient:\n      enabled: " + map[bool]string{true: "true", false: "false"}[on] + "\n",
 		})
 		secret := &chartSecret{data: map[string]string{}, installed: f.rel,
 			generate: map[string]string{"deluge-thin-client-password": "generated-thin-password"}}
