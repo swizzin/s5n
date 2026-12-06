@@ -37,6 +37,9 @@ type fakeRelease struct {
 
 	receipt    Receipt
 	receiptErr error
+	// receiptAfterUpgrade is what this run's wiring writes: the plan read sees the
+	// previous run's receipt, the wait sees this one.
+	receiptAfterUpgrade *Receipt
 
 	// job is the Job's log; jobHang keeps it open and empty, a quiet pod.
 	job     []string
@@ -80,6 +83,9 @@ func (f *fakeRelease) Upgrade(_ context.Context, chart Chart, values map[string]
 	f.values, f.exists = values, true
 	f.releaseRecord = true
 	f.chartVersion = chart.Version
+	if f.receiptAfterUpgrade != nil {
+		f.receipt = *f.receiptAfterUpgrade
+	}
 	if f.events != nil {
 		*f.events = append(*f.events, "helm")
 	}

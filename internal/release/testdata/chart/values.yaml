@@ -56,3 +56,11 @@ apps:
   radarr:
     enabled: true
     port: 7878
+  # The pair one app signs in to the other's accounts through: jfa-go waits for a
+  # release that has run Jellyfin, and the tests turn each on in the grant.
+  jellyfin:
+    enabled: false
+    port: 8096
+  jfa-go:
+    enabled: false
+    port: 8056

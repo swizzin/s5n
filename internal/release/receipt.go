@@ -5,10 +5,14 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/say"
+	"github.com/swizzin/s5n/internal/wiring"
 )
 
 // wiringName is what box calls the wiring Job in rows, waits and its container.
 const wiringName = "wiring"
+
+// Step is one row of the receipt, as internal/wiring writes and reads it.
+type Step = wiring.Step
 
 // The receipt's two not-ok results, as the Job writes them in status.json.
 const (

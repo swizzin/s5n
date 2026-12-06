@@ -91,13 +91,6 @@ type Receipt struct {
 	Steps     []Step
 }
 
-// Step is one row of the receipt.
-type Step struct {
-	Name   string
-	Result string
-	Detail string
-}
-
 // Confirmer asks the one question; def is a bare enter's answer, and these
 // flows ask with no because every one changes a serving box.
 type Confirmer interface {
@@ -660,6 +653,15 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		// Install only to run the wiring again, now that it can read a token.
 		hooksWait = true
 	}
+	// An app whose sign-in box cannot prove stays out of this release: the wiring Job
+	// that proves it runs from this one, and the next apply switches it on.
+	heldOff, err := deferSignIn(ctx, client, deployed, values, exists, r)
+	if err != nil {
+		return res, err
+	}
+	if len(heldOff) > 0 {
+		hooksWait = true
+	}
 	// Write the running node ports before the diff: a box from when the chart
 	// defaulted one has none in either file, and it must not read as a change.
 	if err := keepPeerPort(values, deployed, exists, cat, chart.Schema, r); err != nil {
@@ -1024,6 +1026,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	res.Receipt = receipt
 	if !a.ReceiptByCaller {
 		ReportReceipt(r, receipt, rehearsalOf(values))
+	}
+	// This run's wiring signed in to an app it held off: the next apply switches it on.
+	for _, hold := range heldOff {
+		if hold.proved(receipt) {
+			r.Rows([]say.Row{{Mark: say.MarkNeeds, Name: hold.app, State: "waiting",
+				Facts: []string{"ready to switch on: " + hold.step + " is ok"}, Command: applyCommand}})
+		}
 	}
 	if receipt.Status != "ok" {
 		// The receipt's rows say what failed: drawn here, or kept for the caller

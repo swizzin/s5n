@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,9 @@ type statusFacts struct {
 	// is the block's one clause when it could not be read.
 	Apps       []update.Instance
 	AppsReason string
+	// Granted is the apps the grant switches on, including one box holds off the
+	// release: the files keep what the person asked for.
+	Granted []string
 	// Wiring is the last run's receipt; WiringReason is the block's clause when
 	// the receipt could not be read.
 	Wiring       wiring.Result
@@ -140,6 +144,8 @@ func statusProblemCount(f statusFacts) int {
 	if f.WiringReason == "" && f.Wiring.Status != "" && f.Wiring.Status != "ok" {
 		n++
 	}
+	// An app the files switch on that the release does not run waits on a person.
+	n += len(statusWaitingApps(f))
 	for _, v := range f.Storage {
 		if v.Full() {
 			n++
@@ -292,7 +298,14 @@ func statusAppRows(f statusFacts) []say.Row {
 	rows := make([]say.Row, 0, len(f.Apps))
 	for _, app := range f.Apps {
 		row := say.Row{Mark: say.MarkNote, Name: app.Name, State: statusImageTag(app.Image)}
+		// An app that keeps no accounts of its own and cannot sign in is not a fault to
+		// read the log for: the receipt's row is the fix, and the same sentence apply
+		// refuses with. A ready app is the sign-in proved, whatever the receipt says.
+		step, detail, signInPending := wiring.SignInPending(f.Wiring.Steps, app.App)
 		switch {
+		case signInPending && !app.Ready:
+			row.Mark, row.Facts = say.MarkNeeds, []string{"not ready: " + step + " is pending"}
+			row.Why, row.Command = detail, "sudo box apply"
 		case app.Scaled:
 			row.Facts = []string{"scaled to zero"}
 		case app.NoPod:
@@ -311,7 +324,39 @@ func statusAppRows(f statusFacts) []say.Row {
 		}
 		rows = append(rows, row)
 	}
+	// An app the grant switches on that the release does not run is one box holds off,
+	// and the receipt says why: the files keep what the person asked for.
+	for _, wait := range statusWaitingApps(f) {
+		rows = append(rows, say.Row{
+			Mark: say.MarkNeeds, Name: wait.App, State: "waiting",
+			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: "sudo box apply",
+		})
+	}
 	return rows
+}
+
+// statusWaitingApp is an app the grant switches on and the release does not run
+// because box has not proved its sign-in: it is held off rather than started to fail.
+type statusWaitingApp struct {
+	App, Step, Detail string
+}
+
+// statusWaitingApps is those apps, in the grant's order.
+func statusWaitingApps(f statusFacts) []statusWaitingApp {
+	running := make(map[string]bool, len(f.Apps))
+	for _, app := range f.Apps {
+		running[app.App] = true
+	}
+	var out []statusWaitingApp
+	for _, app := range f.Granted {
+		if running[app] {
+			continue
+		}
+		if step, detail, pending := wiring.SignInPending(f.Wiring.Steps, app); pending {
+			out = append(out, statusWaitingApp{App: app, Step: step, Detail: detail})
+		}
+	}
+	return out
 }
 
 // statusImageTag is a row's image column: the tag the app runs, or the digest
@@ -696,6 +741,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
 	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
 	facts.Pins = valuePins(sb)
+	facts.Granted = grantApps(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {
 		facts.TimerInstalled = true
 	}
@@ -784,6 +830,21 @@ func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
 		}
 		out = append(out, s)
 	}
+	return out
+}
+
+// grantApps is the apps the grant switches on, sorted: what the person asked for, which
+// an app box holds off is not in the release to show.
+func grantApps(sb *seedbox.Seedbox) []string {
+	apps, _ := sb.Grant.Map()["apps"].(map[string]any)
+	var out []string
+	for app, entry := range apps {
+		fields, _ := entry.(map[string]any)
+		if on, _ := fields["enabled"].(bool); on {
+			out = append(out, app)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

@@ -345,11 +345,7 @@ func (h *Helm) Receipt(ctx context.Context) (Receipt, error) {
 		StartedAt       time.Time `json:"startedAt"`
 		DurationSeconds float64   `json:"durationSeconds"`
 		Error           string    `json:"error"`
-		Steps           []struct {
-			Name   string `json:"name"`
-			Result string `json:"result"`
-			Detail string `json:"detail"`
-		} `json:"steps"`
+		Steps           []Step    `json:"steps"`
 	}
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return Receipt{}, fmt.Errorf("wiring receipt: %w", err)
@@ -359,9 +355,7 @@ func (h *Helm) Receipt(ctx context.Context) (Receipt, error) {
 		StartedAt: doc.StartedAt,
 		Duration:  time.Duration(doc.DurationSeconds * float64(time.Second)),
 		Error:     doc.Error,
-	}
-	for _, s := range doc.Steps {
-		out.Steps = append(out.Steps, Step{Name: s.Name, Result: s.Result, Detail: s.Detail})
+		Steps:     doc.Steps,
 	}
 	return out, nil
 }

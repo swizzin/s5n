@@ -15,3 +15,10 @@ apps:
     # It signs its own users in, so its host bypasses the login: the rule
     # write carries this list from the catalog, not from a name in box.
     login: own
+  jellyfin:
+    description: the media server
+  # It keeps no accounts of its own: the app whose sign-in box reads from the receipt.
+  jfa-go:
+    description: invites people onto the media server
+    requires:
+      - [jellyfin]
