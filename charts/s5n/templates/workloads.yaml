@@ -326,10 +326,20 @@ spec:
             - --torrentfiles-dir=/config/torrentfiles
             - --web-password-file=/etc/s5n/keys/deluge-web-password
             - --daemon-password-file=/etc/s5n/keys/deluge-daemon-password
+            {{- /* The desktop client's account is named after the box login on every
+                   start, so a release that turned the switch off loses it; the port
+                   itself is the Service's on either switch. */}}
+            - --thin-user={{ required "login: Deluge's thin client account is named after the box login; box writes it into the release values" $root.Values.login }}
             {{- if $cfg.thinClient.enabled }}
             - --thin-client
-            - --thin-user={{ required "login: Deluge's thin client account is named after the box login; box writes it into the release values" $root.Values.login }}
             - --thin-password-file=/etc/s5n/keys/deluge-thin-client-password
+            {{- end }}
+            {{- if and $root.Values.apps.autobrr $root.Values.apps.autobrr.enabled }}
+            {{- /* autobrr's Deluge downloader dials the daemon's own RPC port with this
+                   account, which is NORMAL: adding a torrent and setting a label need no
+                   more. */}}
+            - --autobrr
+            - --autobrr-password-file=/etc/s5n/keys/deluge-autobrr-password
             {{- end }}
             {{- with $cfg.preset }}
             - {{ printf "--preset=%s" . | quote }}
@@ -1803,11 +1813,12 @@ spec:
             - name: bt-udp
               containerPort: {{ $torrentPort }}
               protocol: UDP
-            {{- if and (eq $inst.app "deluge") $cfg.thinClient.enabled }}
-            {{- /* The daemon's own RPC port, on the pod network because a desktop client
-                   dials the node. Without the switch the daemon stays on localhost. */}}
+            {{- if eq $inst.app "deluge" }}
+            {{- /* The daemon's RPC port on the pod network: autobrr's Deluge downloader
+                   dials it, the policy admits no other caller, and a desktop client
+                   reaches it through the switch's node port. */}}
             - name: daemon
-              containerPort: 58846
+              containerPort: {{ include "s5n.delugeDaemonPort" $root | int }}
               protocol: TCP
             {{- end }}
             {{- else if eq $inst.app "syncthing" }}
@@ -2046,6 +2057,10 @@ spec:
               - key: deluge-thin-client-password
                 path: deluge-thin-client-password
               {{- end }}
+              {{- if and $root.Values.apps.autobrr $root.Values.apps.autobrr.enabled }}
+              - key: deluge-autobrr-password
+                path: deluge-autobrr-password
+              {{- end }}
         {{- else if eq $inst.app "qbittorrent" }}
         - name: keys
           secret:
@@ -2167,6 +2182,14 @@ spec:
     - name: rpc-toolbox
       port: 5001
       targetPort: rpc-toolbox
+    {{- end }}
+    {{- if eq $inst.app "deluge" }}
+    {{- /* The daemon's RPC port inside the release: autobrr's Deluge downloader dials
+           deluge:58846. It is a ClusterIP port on either switch; the desktop client's
+           own node port is the separate Service below. */}}
+    - name: daemon
+      port: {{ include "s5n.delugeDaemonPort" $root | int }}
+      targetPort: daemon
     {{- end }}
 {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
 ---

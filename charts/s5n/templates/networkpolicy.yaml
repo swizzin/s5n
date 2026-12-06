@@ -305,13 +305,27 @@ spec:
           protocol: TCP
         - port: bt-udp
           protocol: UDP
-    {{- if and (eq $inst.app "deluge") $inst.cfg.thinClient.enabled }}
-    {{- /* The daemon's RPC port, when the thin client is on: a desktop anywhere dials the
-           node, and its account is the credential. It is admin on the daemon, which is why
-           the switch is the grant's. */}}
+    {{- if and (eq $inst.app "deluge") (or (and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP")) (index $enabledApps "autobrr")) }}
+    {{- if and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP") }}
+    {{- /* A desktop's packet reaches the pod from an address no podSelector matches, so
+           the port the grant opened is admitted from anywhere and the account is the
+           control. The switch is grant-owned; with it off the rule below is autobrr's. */}}
     - ports:
         - port: daemon
           protocol: TCP
+    {{- else }}
+    {{- /* Not the http API the catalog's `calls` describes: the daemon's own protocol,
+           which exactly one app in the release speaks. autobrr signs in with the account
+           the init container writes, and this podSelector is the whole of 58846. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+              s5n.io/app: autobrr
+      ports:
+        - port: daemon
+          protocol: TCP
+    {{- end }}
     {{- end }}
     {{- else if eq $inst.app "syncthing" }}
     {{- /* Every peer on the internet dials the sync port, on either protocol. The GUI has no

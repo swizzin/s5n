@@ -1138,15 +1138,18 @@ lonely=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.y
 grep -qE '^  ingress:$' <<<"$lonely" && grep -qxE '^    \[\]$' <<<"$lonely" ||
   { echo "an unpublished app with no caller renders no empty ingress list: its policy would admit everyone"; exit 1; }
 echo "== apps.<app>.route: absent and true publish, false takes the route, the host and the Gateway's admission; workloads stay"
-# Deluge is two processes from one image: the daemon holds the peer port and the web UI is
-# the one that serves the Service, so the probes and the http port are on the web container.
-# The desktop client's port and its admin account exist only with the switch, and turning it
-# off must leave no Service and no Secret key behind.
+# Deluge is two processes from one image: the daemon holds the peer port and the web UI
+# serves the Service, so the probes and the http port are on the web container. The daemon's
+# RPC port is on the pod network whichever switch is set -- autobrr's downloader dials it --
+# and the desktop client's node port and account exist only with the switch.
 dl_on=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
 dl_off=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
   --set apps.deluge.thinClient.enabled=false)
-for want in 'name: deluge-daemon' 'type: NodePort' 'nodePort: 30084' '--thin-client' \
-            '/etc/s5n/keys/deluge-thin-client-password' 'deluge-thin-client-password'; do
+dl_no_autobrr=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set apps.autobrr.enabled=false)
+for want in 'name: deluge-daemon' 'nodePort: 30084' '--thin-client' \
+            '/etc/s5n/keys/deluge-thin-client-password' 'deluge-thin-client-password' \
+            '--thin-user=' '--autobrr' '/etc/s5n/keys/deluge-autobrr-password'; do
   grep -qF -- "$want" <<<"$dl_on" || { echo "the deluge render with the thin client on has no ${want}"; exit 1; }
 done
 # The peer Service is the app's on either switch, on the granted port, both protocols.
@@ -1157,9 +1160,18 @@ if grep -qF 'name: deluge-daemon' <<<"$dl_off"; then
   echo "the deluge render with the thin client off still exposes the daemon's port"
   exit 1
 fi
-for want in 'deluge-thin-client-password' '--thin-client' '--thin-user='; do
+for want in 'deluge-thin-client-password' '--thin-client'; do
   if grep -qF -- "$want" <<<"$dl_off"; then
     echo "the deluge render with the thin client off still names ${want}"
+    exit 1
+  fi
+done
+grep -qF -- '--thin-user=' <<<"$dl_off" ||
+  { echo "the deluge render with the thin client off does not name the account any more: a line it left would stay in auth"; exit 1; }
+# autobrr's account is autobrr's: neither it nor its password renders when autobrr is off.
+for want in '--autobrr' '/etc/s5n/keys/deluge-autobrr-password'; do
+  if grep -qF -- "$want" <<<"$dl_no_autobrr"; then
+    echo "the deluge render with autobrr off still names ${want}"
     exit 1
   fi
 done
@@ -1183,16 +1195,53 @@ else:
             problems.append("the web UI carries no %s" % probe)
     if any(p.get("name") == "http" for p in daemon.get("ports", [])):
         problems.append("the daemon declares the http port the web UI serves")
+    if not any(p.get("name") == "daemon" and p.get("containerPort") == 58846 for p in daemon.get("ports", [])):
+        problems.append("the daemon does not declare its RPC port on the pod network")
     if not any(p.get("name") == "http" and p.get("containerPort") == 8112 for p in web.get("ports", [])):
         problems.append("the web UI does not declare port 8112 as http")
     if web.get("command") != ["/usr/local/bin/deluge-web"]:
         problems.append("the web container command is %r" % (web.get("command"),))
+svc = [d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "deluge"]
+if len(svc) != 1:
+    problems.append("no deluge Service")
+elif not any(p.get("name") == "daemon" and p.get("port") == 58846 for p in svc[0]["spec"]["ports"]):
+    problems.append("the deluge Service carries no daemon port: autobrr dials deluge:58846")
 if problems:
     sys.exit("; ".join(["deluge:"] + problems))
 ')
 [ -z "$dl_python" ] || { echo "$dl_python"; exit 1; }
+# With the desktop switch off the daemon's RPC port admits autobrr's pods alone; with it on,
+# the node port carries packets no podSelector matches, so the rule admits every source and
+# the daemon account is the control.
+dl_policy=$(printf '%s' "$dl_off" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "deluge-ingress"), None)
+if policy is None:
+    sys.exit("the deluge render has no ingress policy")
+rules = [rule for rule in policy["spec"].get("ingress", [])
+         if any(p.get("port") == "daemon" for p in rule.get("ports") or [])]
+if len(rules) != 1:
+    sys.exit("the deluge policy has %d daemon rules, want one" % len(rules))
+peers = rules[0].get("from") or []
+if [((peer.get("podSelector") or {}).get("matchLabels") or {}).get("s5n.io/app") for peer in peers] != ["autobrr"]:
+    sys.exit("the daemon rule admits %r, want autobrr alone" % (peers,))
+')
+[ -z "$dl_policy" ] || { echo "$dl_policy"; exit 1; }
+dl_open=$(printf '%s' "$dl_on" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "deluge-ingress"), None)
+if policy is None:
+    sys.exit("the deluge render has no ingress policy")
+rules = [rule for rule in policy["spec"].get("ingress", [])
+         if any(p.get("port") == "daemon" for p in rule.get("ports") or [])]
+if len(rules) != 1:
+    sys.exit("the deluge policy has %d daemon rules, want one" % len(rules))
+if rules[0].get("from"):
+    sys.exit("the daemon rule still names peers %r: a desktop packet matches none" % (rules[0]["from"],))
+')
+[ -z "$dl_open" ] || { echo "$dl_open"; exit 1; }
 if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'deluge'; then
   echo "the default render mentions deluge: an opt-in app must render nothing when it is off"
   exit 1
 fi
-echo "== deluge render: the daemon keeps the peer port and the web UI serves the Service with its probes; the thin client's port and account render only with the switch"
+echo "== deluge render: the daemon's RPC port is the Service's, autobrr alone dials it until the desktop switch opens it; the web UI serves the route, and the switch's node port and account render only with it"

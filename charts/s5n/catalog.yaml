@@ -394,7 +394,11 @@ apps:
     # its qBittorrent proxy is a download client autobrr can be pointed at. SABnzbd is an action
     # type, and Prowlarr's Torznab and Newznab endpoints are feeds (internal/domain/action.go and
     # feed.go at v1.91.1). A missing edge is a policy that drops the connection without a word.
-    calls: [qbittorrent, transmission, rtorrent, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
+    #
+    # Deluge is its torrent downloader too, and that is the one call not over http: the daemon's
+    # own RPC port, which the chart's policy admits to autobrr's pods alone (templates/
+    # networkpolicy.yaml), so this list gives it Deluge's web port and Deluge's pod gives it 58846.
+    calls: [qbittorrent, transmission, rtorrent, deluge, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
     # Its SQLite database and config.toml (internal/database/database.go at v1.90.0:
     # dataSourceName(cfg.ConfigPath, "autobrr.db"); internal/config/config.go: config.toml).
     snapshot: [config.toml, autobrr.db, autobrr.db-wal, autobrr.db-shm]

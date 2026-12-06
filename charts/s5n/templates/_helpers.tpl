@@ -80,6 +80,12 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
 {{- end -}}
 
+{{- /* s5n.delugeDaemonPort: the daemon's own RPC port, which the image's Deluge fixes
+       (deluge/core/preferencesmanager.py:40 at 2.2.0) and autobrr's downloader dials. */}}
+{{- define "s5n.delugeDaemonPort" -}}
+58846
+{{- end -}}
+
 {{- /* s5n.delugeLibtorrent: the libtorrent line a preset's spelling depends on, read from the
        tag the pod runs: the -lt1.2 builds keep a cache a preset sizes, and 2.1 removed it
        (include/libtorrent/settings_pack.hpp at v1.2.20 and v2.1.3). */}}
