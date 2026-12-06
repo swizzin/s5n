@@ -232,6 +232,23 @@ func (r *Runner) ensureResult(res *Result, name string, result apps.EnsureResult
 	return nil
 }
 
+// ensurePbhDownloader writes one downloader, waits for PBH's own HEALTHY verdict, and
+// records its id only after that. HEALTHY is the proof the downloader logged in with
+// what was written; for Transmission it also proves the daemon fetched PBH's blocklist.
+func (r *Runner) ensurePbhDownloader(ctx context.Context, res *Result, p *apps.Pbh, spec apps.PbhDownloaderSpec, step string, timeout time.Duration, ownedID string, record func(string)) error {
+	result, err := p.EnsureDownloader(ctx, spec, ownedID)
+	if err == nil {
+		var status string
+		if status, err = p.WaitHealthy(ctx, result.StringID, timeout); err != nil {
+			err = fmt.Errorf("pbh downloader %q is %s: %w", result.StringID, status, err)
+		}
+	}
+	if err == nil && result.StringID != "" {
+		record(result.StringID)
+	}
+	return r.ensureResult(res, step, result, err)
+}
+
 // loadOwned reads owned.json. An absent or unparsable record falls back to an empty
 // one, which makes every lookup adopt by name; note says why.
 //
@@ -775,9 +792,9 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
-	// PeerBanHelper reads qBittorrent's Web API for peers to ban, so it needs one
-	// downloader. Its id is a key in its own config, and PBH answers HEALTHY only
-	// once its poll loop has logged in with what was written.
+	// PeerBanHelper reads each torrent client's Web API for peers to ban, so it gets
+	// one downloader per client the release runs. Its id is a key in its own config,
+	// and PBH answers HEALTHY only once the downloader's own login and blocklist work.
 	if c.Pbh != nil {
 		token, err := ReadSecret(c.Pbh.TokenFile)
 		if err != nil {
@@ -794,31 +811,38 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 		r.okStep(res, "pbh/ready", detail)
 
-		if c.Qbittorrent == nil {
+		if c.Qbittorrent == nil && c.Transmission == nil {
 			// Nothing to point it at: saying so beats a step that never runs.
 			if err := r.ensure(res, "pbh/downloader", apps.Skipped, nil); err != nil {
 				return err
 			}
-		} else {
-			result, err := p.EnsureDownloader(ctx, apps.PbhDownloaderSpec{
-				ID:       "qbittorrent",
-				Type:     apps.PbhQbittorrent,
-				Name:     qbitClientName,
-				Endpoint: strings.TrimRight(c.Qbittorrent.URL, "/"),
+		}
+		if c.Qbittorrent != nil {
+			err := r.ensurePbhDownloader(ctx, res, p, apps.PbhDownloaderSpec{
+				ID:   "qbittorrent",
+				Type: apps.PbhQbittorrent,
+				Name: qbitClientName,
 				// Owned as empty: PBH reads qBittorrent's API without a login.
+				Endpoint: strings.TrimRight(c.Qbittorrent.URL, "/"),
 				Username: "",
 				Password: "",
-			}, owned.PbhDownloaderID())
-			if err == nil {
-				var status string
-				if status, err = p.WaitHealthy(ctx, result.StringID, timeout); err != nil {
-					err = fmt.Errorf("pbh downloader %q is %s: %w", result.StringID, status, err)
-				}
+			}, "pbh/downloader/qbittorrent", timeout, owned.PbhDownloaderID(), owned.SetPbhDownloaderID)
+			if err != nil {
+				return err
 			}
-			if err == nil && result.StringID != "" {
-				owned.SetPbhDownloaderID(result.StringID)
-			}
-			if err := r.ensureResult(res, "pbh/downloader", result, err); err != nil {
+		}
+		if c.Transmission != nil {
+			err := r.ensurePbhDownloader(ctx, res, p, apps.PbhDownloaderSpec{
+				ID:   "transmission",
+				Type: apps.PbhTransmission,
+				Name: trClientName,
+				// The daemon's own address, and its RPC path: PBH posts to
+				// endpoint + rpcUrl, where the chart writes the prefix the RPC
+				// mounts under (Transmission.java:47 at v9.5.4).
+				Endpoint: strings.TrimRight(c.Transmission.URL, "/"),
+				RPCURL:   strings.TrimRight(c.Transmission.URLBase, "/") + "/rpc",
+			}, "pbh/downloader/transmission", timeout, owned.PbhTransmissionID(), owned.SetPbhTransmissionID)
+			if err != nil {
 				return err
 			}
 		}

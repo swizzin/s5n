@@ -39,10 +39,15 @@ type SeerrOwned struct {
 	Initialized bool `json:"initialized,omitempty"`
 }
 
-// PbhOwned is what the Job owns in PeerBanHelper: one downloader, recorded by the
-// string id in PBH's own config. No fingerprint: it holds no secret.
+// PbhOwned is what the Job owns in PeerBanHelper: one downloader per torrent client
+// the release runs, recorded by the string id in PBH's own config. No fingerprint:
+// neither holds a secret.
+//
+// Downloader is qBittorrent's id and is the key a recorded box already carries;
+// renaming it would forget an owned downloader on upgrade.
 type PbhOwned struct {
-	Downloader string `json:"downloader,omitempty"`
+	Downloader   string `json:"downloader,omitempty"`
+	Transmission string `json:"transmission,omitempty"`
 }
 
 // QuiOwned is what the Job owns in qui, whose instance is registered with the account
@@ -464,4 +469,22 @@ func (o *OwnedRecord) SetPbhDownloaderID(id string) {
 		o.Pbh = &PbhOwned{}
 	}
 	o.Pbh.Downloader = id
+}
+
+// PbhTransmissionID returns the recorded Transmission downloader id, or "" when
+// nothing is recorded.
+func (o *OwnedRecord) PbhTransmissionID() string {
+	if o.Pbh == nil {
+		return ""
+	}
+	return o.Pbh.Transmission
+}
+
+// SetPbhTransmissionID records the Transmission downloader the Job created or
+// adopted.
+func (o *OwnedRecord) SetPbhTransmissionID(id string) {
+	if o.Pbh == nil {
+		o.Pbh = &PbhOwned{}
+	}
+	o.Pbh.Transmission = id
 }
