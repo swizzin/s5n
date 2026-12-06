@@ -29,6 +29,9 @@ const ReleaseName = "s5n"
 // under: box reads it once and never writes it.
 type appPassword struct {
 	app, name, key string
+	// when is a boolean values path under the app that must be on for the key to exist:
+	// Deluge's desktop-client account is generated with the switch that opens its port.
+	when string
 }
 
 // appPasswords are the apps box shows a generated password for, in the order it
@@ -38,6 +41,7 @@ var appPasswords = []appPassword{
 	{app: "emby", name: "Emby", key: "emby-user-password"},
 	{app: "calibre-web", name: "Calibre-Web", key: "calibre-web-user-password"},
 	{app: "navidrome", name: "Navidrome", key: "navidrome-user-password"},
+	{app: "deluge", name: "Deluge (desktop client)", key: "deluge-thin-client-password", when: "apps.deluge.thinClient.enabled"},
 }
 
 // AppPassword is one app's own account as the run that generated it left it: who to
@@ -964,6 +968,11 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			for _, pw := range appPasswords {
 				if !appEnabled(values, pw.app) {
 					continue
+				}
+				if pw.when != "" {
+					if on, _ := valueAt(values, pw.when); on != true {
+						continue
+					}
 				}
 				if got, err := store.Get(ctx, pw.key); err == nil && got == "" {
 					passwordNew = append(passwordNew, pw)
