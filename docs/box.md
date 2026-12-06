@@ -679,10 +679,15 @@ Proposed:
 themed only through its `theme:` and `server.asset_path`, so box draws `logo.png` and
 `favicon.ico` from root's `theme:` and puts them beside the login's configuration. A theme
 pair (`s5n`, the default) gets Authelia's dark page and the pair's dark palette, so the
-mark keeps its real colours; a pinned light variant gets the light page. There is no
-custom CSS, and the sign-in page's Content-Security-Policy is left as Authelia ships it.
-Root's `apply` re-renders the login whenever its configuration or pictures differ, so a
-theme change shows up at once.
+mark keeps its real colours; a pinned light variant gets the light page. The page's own
+colours come through an Envoy Gateway Lua filter on the login's route: the filter serves
+a stylesheet under `/auth` and adds one `<link>` to the portal, and the sheet is the same
+palette as the mark. Lua is enabled only on the Envoy Gateway box installs, so it stays
+off for a controller box did not install; one whose configuration has it off leaves the
+page stock rather than a route that answers 500. Authelia's Content-Security-Policy is
+left as it ships, because `'self'` admits a same-origin sheet. Root's `apply` re-renders
+the login whenever its configuration, pictures or filter differ, so a theme change shows
+up at once.
 
 ## Commands
 

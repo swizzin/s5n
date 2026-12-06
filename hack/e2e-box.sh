@@ -2734,6 +2734,28 @@ print(",".join(s.get("name", "?") for s in endpoint.get("authn_strategies") or [
   echo "  GET https://${DOMAIN}/auth/manifest.json: ${asset_code}"
   [ "$asset_code" = 200 ] || { echo "the portal's assets do not resolve under /auth/"; fail=1; }
 
+  # The login carries box's stylesheet, the stylesheet answers, and Authelia still
+  # declares the tokens it overrides. The first assert catches the filter going away
+  # (the path would fall through to the SPA as text/html and the browser would refuse
+  # the sheet); the last catches an Authelia upgrade renaming a token, which leaves a
+  # perfect stylesheet doing nothing.
+  grep -q 'href="/auth/s5n-login.css"' "$WORK/portal.html" ||
+    { echo "the login page carries no s5n stylesheet (filter missing?)"; fail=1; }
+  login_css_code=$(curl -sS -o "$WORK/login.css" -w '%{http_code}' \
+    --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
+    "https://${DOMAIN}/auth/s5n-login.css" 2>/dev/null || true)
+  echo "  GET https://${DOMAIN}/auth/s5n-login.css: ${login_css_code}"
+  [ "$login_css_code" = 200 ] || { echo "the s5n stylesheet did not answer 200 (${login_css_code})"; fail=1; }
+  grep -q -- '--primary: #3dd6b5' "$WORK/login.css" ||
+    { echo "the s5n stylesheet does not carry the accent"; fail=1; }
+  app_css=$(sed -n 's/.*href="[./]*\(static\/css\/[^"]*\)".*/\1/p' "$WORK/portal.html" | head -1)
+  app_css_code=$(curl -sS -o "$WORK/authelia.css" -w '%{http_code}' \
+    --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
+    "https://${DOMAIN}/auth/${app_css}" 2>/dev/null || true)
+  echo "  GET https://${DOMAIN}/auth/${app_css:-no-style-link}: ${app_css_code}"
+  grep -q -- '--primary:' "$WORK/authelia.css" ||
+    { echo "Authelia no longer declares --primary: the palette tokens moved"; fail=1; }
+
   # The digest in the node's users database is the one this password hashes to.
   login_json=$(printf '{"username":"%s","password":"%s","targetURL":"https://%s/sonarr/"}' \
     "$LOGIN" "$AUTHELIA_PASSWORD" "$DOMAIN")
