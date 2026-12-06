@@ -7,14 +7,17 @@ import AppFacts from '../../../components/AppFacts.astro';
 
 <AppFacts app="pbh" />
 
-PeerBanHelper is an anti-leech firewall for qBittorrent. It reads qBittorrent's peer
-list and tells it to drop the peers its rules reject, so it acts as soon as it is connected.
-It is served at a name of its own, because its web interface loads from the site root.
+PeerBanHelper is an anti-leech firewall for the torrent clients a box runs. It reads
+their peer lists and tells each one to drop the peers its rules reject, so it acts as
+soon as it is connected. It is served at a name of its own, because its web interface
+loads from the site root.
 
 ## What box sets up
 
-- **qBittorrent,** as its one downloader. PeerBanHelper reports healthy only once it has
-  signed in with what box wrote.
+- **A downloader for each client a box runs.** qBittorrent and Transmission each appear
+  in PeerBanHelper, and it reports healthy only once it has connected to them. For
+  Transmission it also makes PeerBanHelper's own list the daemon's blocklist, which the
+  daemon fetches when PeerBanHelper asks it to.
 - **Its own login, switched off.** box's login is in front of it.
 
 ## What's yours
