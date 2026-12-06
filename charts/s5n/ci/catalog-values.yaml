@@ -30,6 +30,10 @@ apps:
     enabled: true
     torrent:
       port: 30082
+  rtorrent:
+    enabled: true
+    torrent:
+      port: 30083
   lidarr:
     enabled: true
   bazarr:

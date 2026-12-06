@@ -30,6 +30,7 @@ const (
 	appNzbhydra2    = "nzbhydra2"
 	appQBittorrent  = "qbittorrent"
 	appTransmission = "transmission"
+	appRtorrent     = "rtorrent"
 	appPlex         = "plex"
 	appTautulli     = "tautulli"
 	appSeerr        = "seerr"
@@ -179,6 +180,10 @@ func urlBase(app, instance string) (string, bool) {
 	// follows (libtransmission/rpc-server.cc:590 at 4.1.4).
 	case appTransmission:
 		return "/" + instance + "/", true
+	// ruTorrent is served at /rutorrent whatever the instance is called: the app is
+	// rtorrent, and the page's tree is /srv/rutorrent.
+	case appRtorrent:
+		return "/rutorrent", true
 	// The apps the chart serves at a host of their own, and the one whose route strips
 	// its prefix: an address that points at one has no path to it.
 	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin, appEmby, appSyncthing, appNzbget:
@@ -200,6 +205,11 @@ func Targets(values map[string]any, catalog, names []string) (map[string]rewrite
 		port, ok := intValue(entry["port"])
 		if !ok {
 			return nil, fmt.Errorf("%s: the chart's values name no port for %s", name, app)
+		}
+		// The Arrs dial rTorrent's method filter, not the web tier: its client's stored
+		// port is the filter's arrs listener (charts/s5n/templates/workloads.yaml).
+		if app == appRtorrent {
+			port = 5000
 		}
 		base, ok := urlBase(app, name)
 		if !ok {

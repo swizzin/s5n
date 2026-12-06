@@ -18,6 +18,7 @@ import (
 	"github.com/swizzin/s5n/internal/nzbconf"
 	"github.com/swizzin/s5n/internal/nzhconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
+	"github.com/swizzin/s5n/internal/rtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
 	"github.com/swizzin/s5n/internal/stconf"
 	"github.com/swizzin/s5n/internal/trconf"
@@ -58,6 +59,8 @@ func main() {
 		err = runNzbhydra2Config(os.Args[2:])
 	case "transmission-config":
 		err = runTransmissionConfig(os.Args[2:])
+	case "rtorrent-config":
+		err = runRtorrentConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
 	case "rpc-filter":
@@ -92,6 +95,7 @@ commands:
   nzbhydra2-config write the port, URL base, own login and update check into nzbhydra.yml
   transmission-config write the RPC prefix, peer port and download paths into settings.json
   rpc-filter       forward rTorrent's XML-RPC requests, allowing only the methods a profile's clients send
+  rtorrent-config  seed the person's rc, the tuning preset and ruTorrent's config.local.php
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
@@ -377,6 +381,108 @@ func runTransmissionConfig(args []string) error {
 	}
 	fmt.Printf("transmission-config: sealed %s (rpc-url %s, peer port %d, downloads under %s)\n", *conf, *rpcURL, *peerPort, *downloadDir)
 	return nil
+}
+
+// runRtorrentConfig seeds rTorrent's rc files and writes ruTorrent's config.local.php.
+// It runs after the tree init container, which is what puts conf/plugins.ini in place.
+func runRtorrentConfig(args []string) error {
+	fs := flag.NewFlagSet("rtorrent-config", flag.ExitOnError)
+	configDir := fs.String("config-dir", "/config", "rTorrent's config directory")
+	srv := fs.String("srv", "/srv/rutorrent", "the shared ruTorrent tree the web tier serves")
+	login := fs.String("login", "", "the box login, which ruTorrent reads as REMOTE_USER")
+	preset := fs.String("preset", "", "tuning preset to seed once into rtorrent.preset.rc ("+strings.Join(rtconf.Presets(), ", ")+"; empty: seed nothing)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *preset != "" {
+		if err := rtconf.ValidatePreset(*preset); err != nil {
+			return err
+		}
+	}
+	if err := rtorrentDirs(*configDir); err != nil {
+		return err
+	}
+	if err := rtorrentSeed(*configDir, *srv, *preset); err != nil {
+		return err
+	}
+	if err := rtorrentPlugins(*configDir, *srv, *login); err != nil {
+		return err
+	}
+	fmt.Printf("rtorrent-config: %s seeded; ruTorrent's config.local.php written\n", *configDir)
+	return nil
+}
+
+// rtorrentDirs makes the profile, temp and per-user directories config.local.php names:
+// ruTorrent creates only what a request asks for, and the first start has no request.
+func rtorrentDirs(configDir string) error {
+	for _, dir := range []string{
+		filepath.Join(configDir, "sessions"),
+		filepath.Join(configDir, "rutorrent", "share"),
+		filepath.Join(configDir, "rutorrent", "tmp"),
+		filepath.Join(configDir, "rutorrent", "users"),
+	} {
+		if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config-dir is the app's own tree
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// rtorrentSeed writes the person's rc (only when it is absent), the preset's rc (only
+// when that is absent and a preset was chosen), and the chart-owned config.local.php.
+func rtorrentSeed(configDir, srv, preset string) error {
+	rc := filepath.Join(configDir, "rtorrent.rc")
+	existing, err := os.ReadFile(rc)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", rc, err)
+	}
+	if out, seeded := rtconf.SeedRC(existing); seeded {
+		if err := atomicfile.Write(rc, out, 0o600); err != nil {
+			return err
+		}
+	}
+	presetPath := filepath.Join(configDir, "rtorrent.preset.rc")
+	if _, err := os.Stat(presetPath); err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("read %s: %w", presetPath, err)
+		}
+		if preset != "" {
+			data, err := rtconf.PresetRC(preset)
+			if err != nil {
+				return err
+			}
+			if err := atomicfile.Write(presetPath, data, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	php := filepath.Join(srv, "conf", "config.local.php")
+	return atomicfile.Write(php, []byte(rtconf.LocalPHP), 0o640)
+}
+
+// rtorrentPlugins seeds a user's plugins.ini from the image's defaults. ruTorrent reads
+// conf/users/<user>/plugins.ini once REMOTE_USER is set
+// (php/utility/fileutil.php:63-77,120-129 at v5.3.28), and conf/users is the image's
+// symlink to /config/rutorrent/users.
+func rtorrentPlugins(configDir, srv, login string) error {
+	if login == "" {
+		return nil
+	}
+	userDir := filepath.Join(configDir, "rutorrent", "users", login)
+	if err := os.MkdirAll(userDir, 0o750); err != nil { //nolint:forbidigo // the pod's own config tree
+		return fmt.Errorf("create %s: %w", userDir, err)
+	}
+	dest := filepath.Join(userDir, "plugins.ini")
+	if _, err := os.Stat(dest); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", dest, err)
+	}
+	defaults, err := os.ReadFile(filepath.Join(srv, "conf", "plugins.ini"))
+	if err != nil {
+		return fmt.Errorf("read the image's plugins.ini: %w", err)
+	}
+	return atomicfile.Write(dest, defaults, 0o640)
 }
 
 // runNetronomeConfig writes Netronome's whole configuration before the app starts:
