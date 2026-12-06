@@ -72,13 +72,30 @@ func (p *parser) next() (xml.Token, error) {
 	}
 }
 
+// nextElement is next without the whitespace between elements: the Arrs indent
+// every element (XDocument.ToString) and Python's xmlrpc.client puts each on its
+// own line, and tinyxml2 keeps no whitespace-only text node there, so rTorrent
+// reads both layouts as the compact one.
+func (p *parser) nextElement() (xml.Token, error) {
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return nil, err
+		}
+		if t, ok := tok.(xml.CharData); ok && isSpace(t) {
+			continue
+		}
+		return tok, nil
+	}
+}
+
 // parseRequest reads one XML-RPC methodCall. It keeps only what the policy has
 // to see: the method name and the parameters as typed values.
 func parseRequest(r io.Reader) (*call, error) {
 	p := &parser{d: xml.NewDecoder(r)}
 	p.d.Strict = true
 
-	tok, err := p.next()
+	tok, err := p.nextElement()
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +119,7 @@ func parseRequest(r io.Reader) (*call, error) {
 			if t.Name.Local != "methodCall" {
 				return nil, fmt.Errorf("unexpected </%s>", t.Name.Local)
 			}
-			if _, err := p.next(); !errors.Is(err, io.EOF) {
+			if _, err := p.nextElement(); !errors.Is(err, io.EOF) {
 				return nil, errors.New("junk after </methodCall>")
 			}
 			if err := checkMethodName(c.method); err != nil {
@@ -235,7 +252,7 @@ func (p *parser) value(depth int) (value, error) {
 	if depth > maxValueDepth {
 		return value{}, errors.New("values are nested too deeply")
 	}
-	tok, err := p.next()
+	tok, err := p.nextElement()
 	if err != nil {
 		return value{}, err
 	}
@@ -247,7 +264,7 @@ func (p *parser) value(depth int) (value, error) {
 	if err != nil {
 		return value{}, err
 	}
-	tok, err = p.next()
+	tok, err = p.nextElement()
 	if err != nil {
 		return value{}, err
 	}
