@@ -63,6 +63,7 @@ func TestEveryClientCallArrives(t *testing.T) {
 
 		// --- autobrr, internal/action/run_rtorrent.go at v1.92.0, over
 		// go-rtorrent v1.13.0 (rtorrent.go:211-216 quotes every value).
+		{Arrs, "the downloader test (internal/downloader/connection.go:160, go-rtorrent rtorrent.go:339-340)", call{"system.hostname", nil}},
 		{Arrs, "Views, for a ratio group (run_rtorrent.go:78)", call{"view.list", nil}},
 		{Arrs, "add a magnet (run_rtorrent.go:92-107)", call{"load.start", []value{
 			str(""), str(testURL), str(`d.custom1.set="tv"`), str(`d.directory.set="/data/downloads/tv"`),

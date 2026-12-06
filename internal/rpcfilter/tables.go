@@ -144,6 +144,10 @@ var arrsMethods = map[string]rule{
 	"d.name":                   {},
 	// autobrr's ratio-group check, run_rtorrent.go:78-89.
 	"view.list": {},
+	// autobrr's downloader test: Name is system.hostname
+	// (internal/downloader/connection.go:160 at v1.92.0; go-rtorrent
+	// rtorrent.go:339-340 at v1.13.0).
+	"system.hostname": {},
 }
 
 // toolboxMethods is arrsMethods plus pyrosimple's listing and actions. Every
