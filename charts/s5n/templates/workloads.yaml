@@ -1144,13 +1144,6 @@ spec:
             - serve
             - --config=/config/config.toml
           {{- end }}
-          {{- if eq $inst.app "jfa-go" }}
-          {{- /* The image's CMD is the binary with -data /data (Dockerfile:36 at v0.6.0)
-                 and it has no entrypoint, so both are here: the config claim is /config,
-                 and -data is the one directory the app writes. */}}
-          command: ["/opt/jfa-go/jfa-go"]
-          args: ["-data", "/config"]
-          {{- end }}
           env:
             - name: TZ
               value: {{ $root.Values.global.tz | quote }}

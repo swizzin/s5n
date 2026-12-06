@@ -136,6 +136,34 @@ jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '
   { echo "jfa-go's route has an Exact redirect, and the app redirects the slash back: a loop"; exit 1; }
 echo "== client paths: the route removes every header the login forwards, and jfa-go's admin page has no redirect loop"
 
+# jfa-go's image carries the binary as its entrypoint with `-data /config`, HOME and both
+# XDG roots in /config and its cache in /tmp (github.com/swizzin/containers apps/jfa-go,
+# "Running it"), so the pod names no command, args or writable path of its own.
+jfa_pod() { # jfa_pod: the jfa-go StatefulSet from the all-apps render
+  { printf '%s\n' "$all_render" || true; } | awk '
+    /^---$/ { on = 0; kind = ""; name = "" }
+    /^kind: / { kind = $2 }
+    /^  name: / && kind == "StatefulSet" { name = $2; on = (name == "jfa-go") }
+    on { print }
+  '
+}
+jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { exit }')
+grep -q 'image: ghcr.io/swizzin/jfa-go:' <<<"$jfa" ||
+  { echo "jfa-go's pod does not run the project's own image"; exit 1; }
+grep -q '/opt/jfa-go/jfa-go' <<<"$jfa" &&
+  { echo "jfa-go's pod names the image's entrypoint: it must inherit it"; exit 1; }
+grep -qE '^ +command:' <<<"$jfa" &&
+  { echo "jfa-go's pod overrides the image's entrypoint"; exit 1; }
+grep -qE '^ +args:' <<<"$jfa" &&
+  { echo "jfa-go's pod overrides the image's default arguments"; exit 1; }
+grep -q 'containerPort: 8056' <<<"$jfa" ||
+  { echo "jfa-go's container does not listen on the image's port 8056"; exit 1; }
+grep -q 'readOnlyRootFilesystem: true' <<<"$jfa" ||
+  { echo "jfa-go's container has a writable root: the image writes only /config and /tmp"; exit 1; }
+grep -q -- '- name: tmp' <<<"$jfa" ||
+  { echo "jfa-go's pod has no /tmp emptyDir for the image's cache"; exit 1; }
+echo "== jfa-go: the image's own entrypoint, arguments and read-only root, with /tmp"
+
 # The default qBittorrent is the project's own build, and the image it named is still a
 # variant a box can choose by name: a box already running it keeps that builder, and the
 # admission policy admits both repositories (generated from variants.yaml).
