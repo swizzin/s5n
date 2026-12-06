@@ -29,6 +29,8 @@ const elemValue = "value"
 type parser struct {
 	d     *xml.Decoder
 	nodes int
+	// seenName and seenParams are which parts of the <methodCall> were read.
+	seenName, seenParams bool
 }
 
 func (p *parser) next() (xml.Token, error) {
@@ -118,11 +120,26 @@ func parseRequest(r io.Reader) (*call, error) {
 // methodCallPart reads one element of a <methodCall>.
 func (p *parser) methodCallPart(start xml.StartElement, c *call) error {
 	var err error
+	// rTorrent takes the first <methodName> and the first <params>
+	// (rpc/xmlrpc_tinyxml2.cc:322-324,372 at v0.16.29) where encoding/xml would
+	// hand this reader the last: one of each, the name first, so both read the
+	// same call.
 	switch start.Name.Local {
 	case "methodName":
+		if p.seenName {
+			return errors.New("a <methodCall> holds one <methodName>")
+		}
+		p.seenName = true
 		c.method, err = p.text(start)
 		return err
 	case "params":
+		if !p.seenName {
+			return errors.New("a <methodCall> names its methodName before its <params>")
+		}
+		if p.seenParams {
+			return errors.New("a <methodCall> holds one <params>")
+		}
+		p.seenParams = true
 		c.params, err = p.params()
 		return err
 	}
