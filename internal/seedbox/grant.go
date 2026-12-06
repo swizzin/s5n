@@ -123,6 +123,17 @@ var GrantKeys = []Rule{
 	{Path: "apps.rtorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},
 	{Path: "apps.rtorrent.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
 
+	{Path: "apps.deluge.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
+	{Path: "apps.deluge.torrent.service.type", Why: "whether the peer port is on the node at all"},
+	{Path: "apps.deluge.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+	// The daemon's own admin RPC, opened to the node for a desktop client: the switch and
+	// its port are one decision, because the port is shared with every other box and the
+	// account behind it is admin.
+	{Path: "apps.deluge.thinClient.enabled", Why: "whether the daemon's own RPC port, with an admin account on it, is reachable from off this box"},
+	{Path: "apps.deluge.thinClient.port", Why: "the daemon port exposed on the node, shared with every other box"},
+	{Path: "apps.deluge.thinClient.service.type", Why: "whether the daemon port is on the node at all"},
+	{Path: "apps.deluge.thinClient.service.annotations", Whole: true, Why: "the address and sharing of the daemon Service"},
+
 	{Path: "apps.syncthing.sync.port", Why: "the sync port exposed on the node, shared with every other box"},
 	{Path: "apps.syncthing.sync.service.type", Why: "whether the sync port is on the node at all"},
 	{Path: "apps.syncthing.sync.service.annotations", Whole: true, Why: "the address and sharing of the sync Service"},

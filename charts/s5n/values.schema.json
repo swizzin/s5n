@@ -430,6 +430,138 @@
             }
           }
         },
+        "deluge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "preset": {
+              "type": "string",
+              "enum": [
+                "",
+                "light",
+                "1g",
+                "10g+"
+              ],
+              "default": "",
+              "description": "The tuning preset the init container seeds into session-settings.json once, and only where the file holds no settings: light, 1g or 10g+. Empty seeds nothing, and a later preset never overwrites a file the person has edited."
+            },
+            "thinClient": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "The daemon port exposed on the node for the desktop client, and one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the daemon Service, e.g. metallb.io/loadBalancerIPs when type is LoadBalancer."
+                    }
+                  }
+                }
+              }
+            },
+            "torrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "service"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "Externally reachable peer port, and the one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant, and a helm install must set it (the render refuses without it). With a NodePort service it must also sit in the cluster's NodePort range; with LoadBalancer the LoadBalancer implementation assigns the address."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the peers Service, e.g. metallb.io/allow-shared-ip or metallb.io/loadBalancerIPs."
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
         "rtorrent": {
           "type": "object",
           "additionalProperties": false,

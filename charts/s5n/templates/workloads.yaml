@@ -43,7 +43,7 @@
        default: a fixed number in the upper NodePort band is one the API server may hand to
        another Service first. box picks a free one from the lower band and records it. */}}
 {{- $torrentPort := "" }}
-{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
 {{- $torrentPort = required (printf "apps.%s.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" $inst.app) (($cfg.torrent | default dict).port) }}
 {{- end }}
 {{- /* The sync port, on TCP and QUIC together: a peer is told the one number it dials, and
@@ -258,7 +258,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") (eq $inst.app "jfa-go") (eq $inst.app "rtorrent") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") (eq $inst.app "jfa-go") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
@@ -308,6 +308,52 @@ spec:
                take from the environment (qBittorrent, Tautulli, qui, autobrr), a config the chart
                owns (Netronome, Jackett), a first-run wizard to close (Jellyfin, Emby), a folder nothing
                else makes (Navidrome). */}}
+        {{- if eq $inst.app "deluge" }}
+        {{- /* Deluge is two processes over one config directory, and a fresh one is not
+               connected to its own daemon: the daemon writes auth on its first start and
+               the web UI waits for a person to press Connect (apps/deluge/README.md, "A
+               first start"). This step writes both files before either starts, with the
+               login skip the box login sits in front of, the route's prefix, the granted
+               peer port and the data claim's downloads. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - deluge-config
+            - --config-dir=/config
+            - --base={{ $urlBase }}
+            - --port={{ $cfg.port }}
+            - --peer-port={{ $torrentPort }}
+            - --download-dir=/data/downloads
+            - --torrentfiles-dir=/config/torrentfiles
+            - --web-password-file=/etc/s5n/keys/deluge-web-password
+            - --daemon-password-file=/etc/s5n/keys/deluge-daemon-password
+            {{- if $cfg.thinClient.enabled }}
+            - --thin-client
+            - --thin-user={{ required "login: Deluge's thin client account is named after the box login; box writes it into the release values" $root.Values.login }}
+            - --thin-password-file=/etc/s5n/keys/deluge-thin-client-password
+            {{- end }}
+            {{- with $cfg.preset }}
+            - {{ printf "--preset=%s" . | quote }}
+            - --libtorrent={{ include "s5n.delugeLibtorrent" (dict "root" $root "image" $cfg.image) }}
+            {{- end }}
+            {{- with $root.Values.apps.qbittorrent }}
+            {{- with .authBypass }}
+          env:
+            - name: S5N_DELUGE_AUTH_BYPASS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
+        {{- end }}
         {{- if eq $inst.app "transmission" }}
         {{- /* Transmission reads settings.json at start, and the keys box owns are the ones
                that make it answer behind the edge: its own login off, the route's prefix as
@@ -1746,15 +1792,26 @@ spec:
               value: {{ $v | quote }}
             {{- end }}
           ports:
+            {{- /* Deluge's daemon listens on the peer port; its web UI is the other
+                   container below, which is where the Service's http port lands. */}}
+            {{- if ne $inst.app "deluge" }}
             - name: http
               containerPort: {{ $cfg.port }}
-            {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+            {{- end }}
+            {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "deluge") }}
             - name: bt-tcp
               containerPort: {{ $torrentPort }}
               protocol: TCP
             - name: bt-udp
               containerPort: {{ $torrentPort }}
               protocol: UDP
+            {{- if and (eq $inst.app "deluge") $cfg.thinClient.enabled }}
+            {{- /* The daemon's own RPC port, on the pod network because a desktop client
+                   dials the node. Without the switch the daemon stays on localhost. */}}
+            - name: daemon
+              containerPort: 58846
+              protocol: TCP
+            {{- end }}
             {{- else if eq $inst.app "syncthing" }}
             {{- /* The container listens on the node port itself, so the port it announces to
                    global discovery is the one a peer reaches through the Service. */}}
@@ -1767,7 +1824,11 @@ spec:
             {{- end }}
           {{- /* Thirty minutes to open the port, for every app: an app migrates its database before it
                  listens, and a migration that outlasted the probe would be restarted mid-way. A crash
-                 still shows at once, because the container exits on its own. */}}
+                 still shows at once, because the container exits on its own.
+
+                 Deluge's probes are on its web container: this one is the daemon, which
+                 answers no HTTP at all. */}}
+          {{- if ne $inst.app "deluge" }}
           startupProbe:
             tcpSocket:
               port: http
@@ -1792,6 +1853,7 @@ spec:
               port: http
             periodSeconds: 30
             failureThreshold: 5
+          {{- end }}
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
           {{- with $cfg.resources }}
@@ -1855,6 +1917,51 @@ spec:
             - name: cache
               mountPath: /cache
             {{- end }}
+        {{- end }}
+        {{- if eq $inst.app "deluge" }}
+        {{- /* The image's second entry point: `deluge-web -d -c /config` (apps/deluge/README.md,
+               "Running it"). It shares the pod's network with the daemon, which is why it
+               reaches 127.0.0.1:58846, and it is the process that serves the Service. */}}
+        - name: web
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/deluge-web"]
+          args: ["-d", "-c", "/config"]
+          env:
+            - name: TZ
+              value: {{ $root.Values.global.tz | quote }}
+          ports:
+            - name: http
+              containerPort: {{ $cfg.port }}
+          {{- /* The web server's index answers 200 as soon as it is up
+                 (apps/deluge/README.md: GET / -> 200). Under base it is served at
+                 /<name>/, and it also accepts the bare first segment
+                 (deluge/ui/web/server.py:616-628 at 2.2.0). */}}
+          startupProbe:
+            httpGet:
+              path: {{ printf "%s/" $urlBase }}
+              port: http
+            periodSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            httpGet:
+              path: {{ printf "%s/" $urlBase }}
+              port: http
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: {{ printf "%s/" $urlBase }}
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: tmp
+              mountPath: /tmp
         {{- end }}
       volumes:
         - name: data
@@ -1924,7 +2031,24 @@ spec:
         - name: cache
           emptyDir: {}
         {{- end }}
-        {{- if eq $inst.app "qbittorrent" }}
+        {{- if eq $inst.app "deluge" }}
+        {{- /* Two generated credentials the init container seals: the web login the Arrs
+               sign in with, and the daemon's own, which never leaves the pod unless the
+               thin client is on. */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: deluge-web-password
+                path: deluge-web-password
+              - key: deluge-daemon-password
+                path: deluge-daemon-password
+              {{- if $cfg.thinClient.enabled }}
+              - key: deluge-thin-client-password
+                path: deluge-thin-client-password
+              {{- end }}
+        {{- else if eq $inst.app "qbittorrent" }}
         - name: keys
           secret:
             secretName: {{ include "s5n.secretName" $root }}
@@ -2080,6 +2204,36 @@ spec:
       protocol: UDP
       {{- if eq $cfg.torrent.service.type "NodePort" }}
       nodePort: {{ $torrentPort }}
+      {{- end }}
+{{- end }}
+{{- if and (eq $inst.app "deluge") $cfg.thinClient.enabled }}
+{{- $daemonPort := required "apps.deluge.thinClient.port: set the daemon port a desktop client dials (box records one at init, from the lower band of the NodePort range)" $cfg.thinClient.port }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $inst.name }}-daemon
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+  {{- with $cfg.thinClient.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $cfg.thinClient.service.type }}
+  {{- if ne $cfg.thinClient.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ $cfg.thinClient.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "s5n.selector" $ctx | nindent 4 }}
+  ports:
+    - name: daemon
+      port: {{ $daemonPort }}
+      targetPort: daemon
+      protocol: TCP
+      {{- if eq $cfg.thinClient.service.type "NodePort" }}
+      nodePort: {{ $daemonPort }}
       {{- end }}
 {{- end }}
 {{- if eq $inst.app "syncthing" }}

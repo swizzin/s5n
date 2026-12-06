@@ -80,6 +80,15 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
 {{- end -}}
 
+{{- /* s5n.delugeLibtorrent: the libtorrent line a preset's spelling depends on, read from the
+       tag the pod runs: the -lt1.2 builds keep a cache a preset sizes, and 2.1 removed it
+       (include/libtorrent/settings_pack.hpp at v1.2.20 and v2.1.3). */}}
+{{- define "s5n.delugeLibtorrent" -}}
+{{- $apps := .root.Files.Get "variants.yaml" | fromYaml -}}
+{{- $v := default dict (get $apps.deluge (toString (default "default" .image.variant))) -}}
+{{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
+{{- end -}}
+
 {{- /* The claims every pod mounts. The chart creates no storage: box creates them from the
        grant's host paths, and a plain `helm install` expects the operator to have. So no host
        path is in a pod spec, and Pod Security "restricted" admits every pod. */}}
@@ -507,6 +516,12 @@ seccompProfile:
 {{- /* The single-page app's own index, which needs no cookie: Flood registers it at its
        baseURI (server/routes/clientAppAssets.ts:71 with server/routes/index.ts:26 at
        v4.16.4), and registers its routes only after the database it reads is open. */ -}}
+{{ printf "/%s/" .name }}
+{{- else if eq .app "deluge" -}}
+{{- /* The web UI's own index, which is what its server answers once it is up
+       (apps/deluge/README.md: GET / -> 200): under the base the chart writes, it is
+       served at /<name>/ and also accepts the bare first segment
+       (deluge/ui/web/server.py:616-628 at 2.2.0). */ -}}
 {{ printf "/%s/" .name }}
 {{- else if eq .app "transmission" -}}
 {{- /* The web client answers under rpc-url without a session; the RPC itself answers 409

@@ -885,21 +885,24 @@ func TestPortEntryProblemsAreNamed(t *testing.T) {
 	}
 }
 
-// The chart's node ports are qBittorrent's torrent port and Syncthing's sync port,
-// each under the key its grant already holds: a live box's files do not change.
+// The chart's node ports are the torrent clients' peer ports, Deluge's daemon port and
+// Syncthing's sync port, each under the key its grant already holds: a live box's files
+// do not change.
 func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
 	cat, err := Load("../../charts/s5n")
 	if err != nil {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	ports := cat.NodePorts()
-	if len(ports) != 4 {
-		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's, rTorrent's and Syncthing's", len(ports))
+	if len(ports) != 6 {
+		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's, rTorrent's, Deluge's two and Syncthing's", len(ports))
 	}
 	want := []NodePort{
 		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"},
 		{App: "transmission", Block: "torrent", Key: "apps.transmission.torrent.port", Row: "transmission torrent port"},
 		{App: "rtorrent", Block: "torrent", Key: "apps.rtorrent.torrent.port", Row: "rtorrent torrent port"},
+		{App: "deluge", Block: "torrent", Key: "apps.deluge.torrent.port", Row: "deluge torrent port"},
+		{App: "deluge", Block: "thinClient", Key: "apps.deluge.thinClient.port", Row: "deluge daemon port"},
 		{App: "syncthing", Block: "sync", Key: "apps.syncthing.sync.port", Row: "sync port"},
 	}
 	for i := range want {
@@ -1221,14 +1224,17 @@ func TestRealChartSnapshots(t *testing.T) {
 	want := map[string]string{
 		"qbittorrent":  "qBittorrent/qBittorrent.conf",
 		"transmission": "settings.json,resume/*.resume,torrents/*",
-		"sonarr":       "sonarr.db,sonarr.db-wal,sonarr.db-shm,config.xml",
-		"radarr":       "radarr.db,radarr.db-wal,radarr.db-shm,config.xml",
-		"lidarr":       "lidarr.db,lidarr.db-wal,lidarr.db-shm,config.xml",
-		"bazarr":       "config/config.yaml,db/bazarr.db,db/bazarr.db-wal,db/bazarr.db-shm",
-		"sabnzbd":      "sabnzbd.ini",
-		"nzbget":       "nzbget.conf",
-		"filebrowser":  "database.sqlite,database.sqlite-wal,database.sqlite-shm",
-		"prowlarr":     "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
+		// The four files the daemon and the web UI read, the state a torrent's place and
+		// save path live in, and the plugins' own state.
+		"deluge":      "core.conf,web.conf,auth,hostlist.conf,state/*,plugins/*",
+		"sonarr":      "sonarr.db,sonarr.db-wal,sonarr.db-shm,config.xml",
+		"radarr":      "radarr.db,radarr.db-wal,radarr.db-shm,config.xml",
+		"lidarr":      "lidarr.db,lidarr.db-wal,lidarr.db-shm,config.xml",
+		"bazarr":      "config/config.yaml,db/bazarr.db,db/bazarr.db-wal,db/bazarr.db-shm",
+		"sabnzbd":     "sabnzbd.ini",
+		"nzbget":      "nzbget.conf",
+		"filebrowser": "database.sqlite,database.sqlite-wal,database.sqlite-shm",
+		"prowlarr":    "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
 		// The settings file the chart owns keys in, and one JSON per indexer, which is
 		// the credential or cookie it signs in with (internal/jackconf, internal/migrate/jackett).
 		"jackett": "Jackett/ServerConfig.json,Jackett/Indexers/*.json",
@@ -1356,11 +1362,11 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
-		"radarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
-		"lidarr":       "jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"sonarr":       "deluge,jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"radarr":       "deluge,jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"lidarr":       "deluge,jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
 		"bazarr":       "jellyfin,plex,radarr,sonarr",
-		"prowlarr":     "jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,rtorrent,sabnzbd,sonarr,transmission",
+		"prowlarr":     "deluge,jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,rtorrent,sabnzbd,sonarr,transmission",
 		"tautulli":     "plex",
 		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":          "prowlarr,qbittorrent,radarr,sonarr",

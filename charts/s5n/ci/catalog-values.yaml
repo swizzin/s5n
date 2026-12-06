@@ -34,6 +34,18 @@ apps:
     enabled: true
     torrent:
       port: 30083
+  # The 1.2 libtorrent line: all-apps-values.yaml renders the default, so both variants
+  # are validated somewhere.
+  deluge:
+    enabled: true
+    image:
+      variant: lt1.2
+    preset: 10g+
+    torrent:
+      port: 30079
+    thinClient:
+      enabled: true
+      port: 30084
   lidarr:
     enabled: true
   bazarr:

@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -55,6 +56,9 @@ type appInfo struct {
 	// scratch is the chart's emptyDir paths, the same on the box whatever the
 	// source mounted; a stored path there maps onto itself.
 	scratch []string
+	// configSuffix is how an app that keeps its config under a person's home is found:
+	// the tail of the directory a source mounted, whatever the user's name.
+	configSuffix string
 	// aliases are the image names the same app answers to after a rename.
 	aliases []string
 }
@@ -68,6 +72,10 @@ var catalogApps = map[string]appInfo{
 	"rtorrent": {config: []string{configPath}, port: rtorrentPort},
 	"sonarr":   {instances: true, library: true, config: []string{configPath}, port: arrPort},
 	"radarr":   {instances: true, library: true, config: []string{configPath}, port: arrPort},
+	// Deluge's image runs both processes with -c /config (apps/deluge/README.md, "Running
+	// it"), and a source that kept it in a user's own directory names that directory as
+	// the mount's tail (internal/migrate/deluge).
+	"deluge": {config: []string{configPath}, configSuffix: "/.config/deluge", port: delugeWebPort},
 	// Lidarr is the third Arr (PathExtensions.cs at v3.1.2.4902).
 	"lidarr": {instances: true, library: true, config: []string{configPath}, port: arrPort},
 	// Bazarr takes instances but is not an Arr: no library, no root folders, and
@@ -291,7 +299,14 @@ func (in *instance) findConfigMount() (configMount, bool) {
 	for _, dir := range in.info.config {
 		m, ok := in.container.mountAt(dir)
 		if !ok {
-			continue
+			if in.info.configSuffix == "" {
+				continue
+			}
+			m, ok = in.container.mountEndingWith(in.info.configSuffix)
+			if !ok {
+				continue
+			}
+			dir = m.Path
 		}
 		vol := in.wl.Volumes[m.Volume]
 		cm := configMount{dir: path.Clean(dir), host: vol.HostPath, mount: m, volume: vol}
@@ -668,6 +683,30 @@ func qbittorrentPort(_ string, conf appConfig, env map[string]string) (int, bool
 				return p, true, nil
 			}
 		}
+	}
+	return 0, false, nil
+}
+
+// delugeWebPort is `port` in web.conf: the port the web UI listens on, which is the one
+// a browser and an Arr's Deluge client dial (deluge/ui/web/server.py:50 at 2.2.0).
+func delugeWebPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
+	data, ok, err := conf.file("web.conf")
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	// The file is two concatenated JSON objects: the version header, then the settings.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var header json.RawMessage
+	if err := dec.Decode(&header); err != nil {
+		return 0, false, fmt.Errorf("parse web.conf: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := dec.Decode(&fields); err != nil {
+		return 0, false, fmt.Errorf("parse web.conf: %w", err)
+	}
+	var port int
+	if err := json.Unmarshal(fields["port"], &port); err == nil && port > 0 && port <= 65535 {
+		return port, true, nil
 	}
 	return 0, false, nil
 }
@@ -1117,4 +1156,15 @@ func joinInts(ports []int) string {
 		parts[i] = strconv.Itoa(p)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// mountEndingWith is the mount whose directory ends with suffix: an app that keeps its
+// config under a person's home, mounted at whatever that home is called.
+func (c Container) mountEndingWith(suffix string) (Mount, bool) {
+	for _, m := range c.Mounts {
+		if strings.HasSuffix(path.Clean(m.Path), suffix) {
+			return m, true
+		}
+	}
+	return Mount{}, false
 }

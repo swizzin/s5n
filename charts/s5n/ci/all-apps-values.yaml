@@ -35,6 +35,15 @@ apps:
     enabled: true
     torrent:
       port: 30083
+  # Both libtorrent lines render somewhere: this file takes the default, and
+  # catalog-values.yaml the 1.2 variant.
+  deluge:
+    enabled: true
+    torrent:
+      port: 30079
+    thinClient:
+      enabled: true
+      port: 30084
   sonarr:
     instances:
       - { suffix: "", category: tv, enabled: true }
