@@ -142,6 +142,10 @@ type App struct {
 	// login and strips the login's forwarding headers on them, because such a
 	// client can send neither a portal session nor a trustworthy `Remote-User`.
 	ClientPaths []string `yaml:"clientPaths"`
+	// PublicFiles are the single files the login lets through without a session:
+	// a PWA's manifest, which a browser fetches with no cookie. Each is one exact
+	// file under the app's prefix or host, holds public data only, and is never a prefix.
+	PublicFiles []string `yaml:"publicFiles"`
 	// Snapshot lists the globs, relative to the app's config directory, whose
 	// files an image upgrade can rewrite beyond going back: a migrated database
 	// and its SQLite companions. box copies what they match before an update and
@@ -291,6 +295,7 @@ type manifestApp struct {
 	Calls       []string   `yaml:"calls"`
 	Requires    [][]string `yaml:"requires"`
 	ClientPaths []string   `yaml:"clientPaths"`
+	PublicFiles []string   `yaml:"publicFiles"`
 	Snapshot    []string   `yaml:"snapshot"`
 	Ports       []Port     `yaml:"ports"`
 	Questions   []Question `yaml:"questions"`
@@ -440,6 +445,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			Calls:       entry.Calls,
 			Requires:    entry.Requires,
 			ClientPaths: entry.ClientPaths,
+			PublicFiles: entry.PublicFiles,
 			Snapshot:    entry.Snapshot,
 			Ports:       entry.Ports,
 			Questions:   entry.Questions,
@@ -556,6 +562,7 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 	problems = append(problems, validateCalls(app, chartApps)...)
 	problems = append(problems, validateRequires(app, chartApps)...)
 	problems = append(problems, validateClientPaths(app)...)
+	problems = append(problems, validatePublicFiles(app)...)
 	problems = append(problems, validateSnapshot(app)...)
 	problems = append(problems, validatePorts(app, sch, portRows)...)
 	return append(problems, validateQuestions(app, sch)...)
@@ -691,6 +698,18 @@ func (c *Catalog) ClientPaths() map[string][]string {
 	return out
 }
 
+// PublicFiles returns each app's public files by app name, in manifest order: the
+// login exempts exactly these from a session, and nothing else the app serves.
+func (c *Catalog) PublicFiles() map[string][]string {
+	out := make(map[string][]string, len(c.apps))
+	for _, a := range c.apps {
+		if len(a.PublicFiles) > 0 {
+			out[a.Name] = append([]string(nil), a.PublicFiles...)
+		}
+	}
+	return out
+}
+
 // validateClientPaths checks the prefixes a phone or reader app reaches directly.
 // Each is one literal path under the app's prefix: the login's bypass is anchored
 // to it and the route strips the login's headers on it, so a wildcard, a query or a
@@ -736,6 +755,56 @@ func validateClientPaths(app *App) []string {
 		seen[p] = i
 		if app.Login == LoginOwn {
 			problems = append(problems, fmt.Sprintf("%s: apps.%s signs its users in itself, so its whole path already bypasses the login; drop the entry", where, app.Name))
+		}
+	}
+	return problems
+}
+
+// validatePublicFiles checks the single files the login lets through without a session.
+// Each is one literal file, never a directory, a query or a wildcard; a file inside a
+// client path adds nothing, and an app with its own sign-in needs none.
+func validatePublicFiles(app *App) []string {
+	var problems []string
+	seen := map[string]int{}
+	for i, p := range app.PublicFiles {
+		where := fmt.Sprintf("apps.%s.publicFiles[%d]", app.Name, i)
+		p = strings.TrimSpace(p)
+		app.PublicFiles[i] = p
+		switch {
+		case p == "":
+			problems = append(problems, fmt.Sprintf("%s: is empty; name the one file the browser fetches without a session, or drop the entry", where))
+			continue
+		case !strings.HasPrefix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q does not start with /", where, p))
+			continue
+		case p == "/":
+			problems = append(problems, fmt.Sprintf("%s: / is the whole app; name the one file the login should let through", where))
+			continue
+		case strings.HasSuffix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q ends with /; a public file is one file, never a directory", where, p))
+			continue
+		case strings.Contains(p, "//"):
+			problems = append(problems, fmt.Sprintf("%s: %q has an empty path segment", where, p))
+			continue
+		}
+		if !clientPath(p) {
+			problems = append(problems, fmt.Sprintf("%s: %q holds a character a path has no business having (letters, digits, . _ ~ - and / only)", where, p))
+			continue
+		}
+		if j, dup := seen[p]; dup {
+			problems = append(problems, fmt.Sprintf("%s: %s is listed twice (also publicFiles[%d])", where, p, j))
+			continue
+		}
+		seen[p] = i
+		if app.Login == LoginOwn {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s signs its users in itself, so its whole path already bypasses the login; drop the entry", where, app.Name))
+		}
+		for j, prefix := range app.ClientPaths {
+			if p == prefix || strings.HasPrefix(p, prefix+"/") {
+				problems = append(problems, fmt.Sprintf("%s: %s is inside clientPaths[%d] (%s), whose whole prefix the login already exempts; drop the entry", where, p, j, prefix))
+			} else if strings.HasPrefix(prefix, p+"/") {
+				problems = append(problems, fmt.Sprintf("%s: clientPaths[%d] (%s) is under %s, and a public file is one file: name only the file, or move the path out of clientPaths", where, j, prefix, p))
+			}
 		}
 	}
 	return problems

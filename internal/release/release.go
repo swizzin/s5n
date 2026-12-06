@@ -135,6 +135,9 @@ type HostRule struct {
 	// ClientPaths are the apps' phone and reader paths: exactly these bypass the
 	// login, and the chart's route removes the login's headers on them.
 	ClientPaths map[string][]string
+	// PublicFiles are the apps' single public files: exactly these bypass the login
+	// without a session, and nothing under them does.
+	PublicFiles map[string][]string
 	Values      map[string]any
 	// Namespace is half of every OIDC client id; OIDC are the apps that sign in
 	// through the login. Both halves need init's inputs.
@@ -1183,6 +1186,7 @@ func loginRule(sb *seedbox.Seedbox, chart Chart, values map[string]any, hosts []
 		Hosted:      hosts,
 		OwnLogin:    cat.SelfAuthenticating(),
 		ClientPaths: cat.ClientPaths(),
+		PublicFiles: cat.PublicFiles(),
 		Values:      values,
 		Image:       chart.Pins.Authelia,
 		Namespace:   namespace,

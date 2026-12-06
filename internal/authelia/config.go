@@ -45,6 +45,9 @@ type Rule struct {
 // prefixes a phone or reader client reaches with its own credential: exactly those
 // bypass the login, anchored under the instance's prefix, and the chart's route
 // removes the login's forwarding headers there so a client cannot forge one.
+// publicFiles names, per app, the single files the login lets through without a
+// session -- a PWA's manifest, which a browser fetches with no cookie -- anchored to
+// that exact file under the instance's prefix or on the app's own host.
 //
 // The order is the design: Authelia takes the first matching rule, and a client
 // presenting a key must never be asked for a form.
@@ -55,7 +58,7 @@ type Rule struct {
 //
 // An app whose route is off (`apps.<app>.route`) has no page on this box, so it
 // contributes no rule: a bypass for it would exempt a route nobody serves.
-func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string, clientPaths map[string][]string) []Rule {
+func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string, clientPaths, publicFiles map[string][]string) []Rule {
 	rules := []Rule{
 		// The portal itself. Without this the redirect to /auth/ would be
 		// redirected to /auth/, forever.
@@ -91,6 +94,9 @@ func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []
 				rules = append(rules, Rule{Domain: appHost, Policy: PolicyBypass})
 				continue
 			}
+			if files := publicFiles[inst.App]; len(files) > 0 {
+				rules = append(rules, Rule{Domain: appHost, Policy: PolicyBypass, Resources: publicFileResources("", files)})
+			}
 			loginHosts = append(loginHosts, appHost)
 			continue
 		}
@@ -104,6 +110,12 @@ func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []
 				resources = append(resources, "^"+prefix+regexpQuote(p)+`([/?].*)?$`)
 			}
 			rules = append(rules, Rule{Domain: host, Policy: PolicyBypass, Resources: resources})
+		}
+		// A public file is one exact path: its query is the only tail allowed, so
+		// `/qui/manifest.webmanifestx` and anything under the file still ask for
+		// the login.
+		if files := publicFiles[inst.App]; len(files) > 0 {
+			rules = append(rules, Rule{Domain: host, Policy: PolicyBypass, Resources: publicFileResources(prefix, files)})
 		}
 		switch {
 		case inst.Arr:
@@ -164,6 +176,16 @@ func domainsOf(n yaml.Node) []string {
 		return out
 	}
 	return nil
+}
+
+// publicFileResources anchors one app's public files: each is that file and its query,
+// and nothing under it. prefix is the instance's path, empty on a host of its own.
+func publicFileResources(prefix string, files []string) []string {
+	resources := make([]string, 0, len(files))
+	for _, f := range files {
+		resources = append(resources, "^"+prefix+regexpQuote(f)+`(\?.*)?$`)
+	}
+	return resources
 }
 
 // regexpQuote escapes the characters a URL prefix may hold that a regex reads

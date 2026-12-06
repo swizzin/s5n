@@ -38,6 +38,10 @@
 # these from the box's login and strips the login's forwarding headers on them: on a
 # bypassed path the login adds none, so removing them removes only what a client sent.
 #
+# `publicFiles` are the single files the login lets through without a session, under the
+# app's own prefix (or at the app's own host): a PWA's manifest, which a browser fetches
+# with no cookie. Each is one exact file holding public data only, never a prefix.
+#
 # `ports` is the node ports an app exposes: `block` is the values key under the app
 # holding `port`, `service.type` and `service.annotations`, and `row` is the label
 # `box configure` prints for the port it decides. A node port is shared with every
@@ -326,6 +330,10 @@ apps:
     # box register the client, so a second OIDC app is one entry here and the chart's `oidc:`
     # block beside it, never a box release.
     oidc: true
+    # A browser fetches a PWA's manifest without the session cookie: VitePWA injects the
+    # link with no crossorigin (web/vite.config.ts:77 at v1.37.0, which sets no
+    # useCredentials), so the login lets this one static file through and never /qui.
+    publicFiles: [/manifest.webmanifest]
     # One qBittorrent, its own instance row, and the Arrs: qui's Arr integration resolves a
     # title to the ID it searches for, from qui's own pod. Prowlarr is where its cross-seed
     # search imports indexers from (docs/features/search.md at v1.37.0). A missing edge here is

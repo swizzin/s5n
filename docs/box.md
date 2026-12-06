@@ -540,8 +540,9 @@ Envoy Gateway lets a policy on a route override the Gateway's, so the grant deni
 any write to SecurityPolicies, and to Gateways so a user can't open a listener of their
 own. Users still create their own HTTPRoutes, so the chart is unaffected. Exemptions live
 in Authelia's own rules, which root owns: paths that check their own key (the Arrs' `/api`,
-and `/ping` for health checks), Plex and Seerr (each at a name of its own), and the
-sign-in page itself.
+and `/ping` for health checks), Plex and Seerr (each at a name of its own), a PWA's manifest
+file (a browser fetches it without the session cookie, and it holds nothing private), and
+the sign-in page itself.
 
 **The sign-in path is root's (decided).** Authelia lets everything under `/auth` through
 without a login, and Gateway API sends a request to the most specific route, so a user's

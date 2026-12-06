@@ -240,6 +240,9 @@ type Login struct {
 	// ClientPaths are the apps' phone and reader paths, which bypass the login exactly
 	// and which the chart's route strips the login's headers on.
 	ClientPaths map[string][]string
+	// PublicFiles are the apps' single public files, which the login lets through
+	// without a session.
+	PublicFiles map[string][]string
 	// Values is the document the release will render: its instance list gives the
 	// access_control rules, so login and release cannot disagree about prefixes.
 	Values map[string]any
@@ -705,6 +708,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			Hosted:      appHostNames(appHosts),
 			OwnLogin:    d.Catalog.SelfAuthenticating(),
 			ClientPaths: d.Catalog.ClientPaths(),
+			PublicFiles: d.Catalog.PublicFiles(),
 			Namespace:   namespace,
 			OIDC:        d.Catalog.OIDCApps(apps),
 		}

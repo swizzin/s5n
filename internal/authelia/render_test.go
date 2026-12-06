@@ -22,7 +22,7 @@ func testConfiguration() Configuration {
 		EncryptionKey: testKey,
 		Theme:         BaseDark,
 		AssetPath:     AssetPath,
-		Rules:         Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil),
+		Rules:         Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil, nil),
 	}
 }
 
@@ -83,7 +83,7 @@ func TestRenderConfigurationFollowsTheHost(t *testing.T) {
 	}
 	c := testConfiguration()
 	c.Host = "other.example.com"
-	c.Rules = Rules(c.Host, c.Login, nil, nil, nil, nil)
+	c.Rules = Rules(c.Host, c.Login, nil, nil, nil, nil, nil)
 	b, err := RenderConfiguration(c)
 	if err != nil {
 		t.Fatal(err)
@@ -405,7 +405,7 @@ func TestGeneratePassword(t *testing.T) {
 // file never mentions, which is the 403 the per-host step prevents.
 func TestHasRuleReadsTheRenderedConfiguration(t *testing.T) {
 	c := testConfiguration()
-	c.Rules = Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), []string{"seerr.box.example.com"}, selfLogin, nil)
+	c.Rules = Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), []string{"seerr.box.example.com"}, selfLogin, nil, nil)
 	rendered, err := RenderConfiguration(c)
 	if err != nil {
 		t.Fatalf("RenderConfiguration: %v", err)

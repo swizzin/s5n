@@ -344,7 +344,9 @@ func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 //
 // The one exemption it may have is a client path: a phone or reader client there carries
 // its own credential, and the chart removes every forwarding header on that route
-// (hack/validate-chart.sh asserts the render), so nothing a client sends is believed.
+// (hack/validate-chart.sh asserts the render), so nothing a client sends is believed. A
+// public file is not one of them: the chart writes no route to strip, so a bypassed file
+// would be reached with whatever header the client sent.
 var trustsLoginHeader = []string{"calibre-web", "navidrome"}
 
 func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
@@ -371,6 +373,12 @@ func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
 			if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "*?[]") {
 				t.Errorf("apps.%s clientPaths holds %q, which is not one literal path under the app", name, p)
 			}
+		}
+		// The chart removes the login's headers on a client path, but it writes no
+		// route for a public file: a bypassed file here would reach the app with a
+		// header the client chose.
+		if len(app.PublicFiles) > 0 {
+			t.Errorf("apps.%s publicFiles = %v: an app that trusts Remote-User may have no file exempt from the login", name, app.PublicFiles)
 		}
 	}
 }
@@ -451,6 +459,139 @@ func TestTheChartsClientAPIPaths(t *testing.T) {
 		if got.Login != LoginPortal {
 			t.Errorf("apps.%s login = %q, want the portal", app, got.Login)
 		}
+	}
+}
+
+// A public file is read from the manifest, so the login and the chart derive one
+// exemption from one field: qui's PWA manifest, which the browser fetches with no
+// session cookie.
+func TestPublicFilesAreReadAndChecked(t *testing.T) {
+	manifest := strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [/manifest.webmanifest]", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alpha, _ := cat.App("alpha")
+	if strings.Join(alpha.PublicFiles, ",") != "/manifest.webmanifest" {
+		t.Fatalf("apps.alpha publicFiles = %v, want [/manifest.webmanifest]", alpha.PublicFiles)
+	}
+	if got := cat.PublicFiles()["alpha"]; len(got) != 1 || got[0] != "/manifest.webmanifest" {
+		t.Fatalf("Catalog.PublicFiles() = %v", cat.PublicFiles())
+	}
+}
+
+// The chart's qui carries a PWA: VitePWA injects its <link rel="manifest"> with no
+// crossorigin (web/vite.config.ts:77 at v1.37.0, which sets no useCredentials), so the
+// browser asks for the manifest without the session cookie and the login must let that
+// one file through.
+func TestTheChartsQuiManifestIsPublic(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	got, ok := cat.App("qui")
+	if !ok {
+		t.Fatal("the chart's catalog has no qui")
+	}
+	if len(got.PublicFiles) != 1 || got.PublicFiles[0] != "/manifest.webmanifest" {
+		t.Errorf("apps.qui publicFiles = %v, want [/manifest.webmanifest]", got.PublicFiles)
+	}
+	if got.Login != LoginPortal {
+		t.Errorf("apps.qui login = %q, want the portal", got.Login)
+	}
+}
+
+// A public file is one exact file: a directory, a prefix, a query or a wildcard would
+// exempt more than the manifest the browser asks for, and a file inside a client path
+// adds nothing to the exemption already there.
+func TestHostilePublicFilesAreNamed(t *testing.T) {
+	cases := []struct {
+		name     string
+		manifest string
+		wants    []string
+	}{
+		{
+			name:     "public file without a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [manifest.webmanifest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "does not start with /"},
+		},
+		{
+			name:     "public file is the whole app",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [/]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "the whole app"},
+		},
+		{
+			name:     "public file trails a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [/manifest.webmanifest/]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "ends with /"},
+		},
+		{
+			name:     "public file walks up",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [/manifest/../webmanifest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "no business having"},
+		},
+		{
+			name:     "public file holds a wildcard",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [/manifest*.webmanifest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "no business having"},
+		},
+		{
+			name: "public file holds a query",
+			manifest: strings.Replace(miniManifest, "default: true", `default: true
+    publicFiles: ["/manifest.webmanifest?v=1"]`, 1),
+			wants: []string{"apps.alpha.publicFiles[0]", "no business having"},
+		},
+		{
+			name:     "public file twice",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    publicFiles: [/manifest.webmanifest, /manifest.webmanifest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[1]", "listed twice"},
+		},
+		{
+			name:     "public file inside a client path",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    publicFiles: [/rest/manifest.webmanifest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "inside clientPaths[0]"},
+		},
+		{
+			name:     "client path under a public file",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest/api]\n    publicFiles: [/rest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "clientPaths[0]"},
+		},
+		{
+			name:     "public file on an app with its own sign-in",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    login: own\n    publicFiles: [/manifest.webmanifest]", 1),
+			wants:    []string{"apps.alpha.publicFiles[0]", "signs its users in itself"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.manifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted: want a problem naming %v", tc.wants)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// An app at a host of its own has no prefix to hang a public file under, so the file is
+// on that name's root: the exemption is still one exact path of the server.
+func TestAPublicFileAtAHostOfItsOwnIsOneFile(t *testing.T) {
+	manifest := strings.Replace(miniManifest, "    default: true\n", "    default: true\n    exposure: host\n    publicFiles: [/manifest.webmanifest]\n", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alpha, _ := cat.App("alpha")
+	if alpha.Exposure != ExposureHost {
+		t.Fatalf("apps.alpha exposure = %q, want host", alpha.Exposure)
+	}
+	if len(alpha.PublicFiles) != 1 || alpha.PublicFiles[0] != "/manifest.webmanifest" {
+		t.Fatalf("apps.alpha publicFiles = %v, want [/manifest.webmanifest]", alpha.PublicFiles)
 	}
 }
 
