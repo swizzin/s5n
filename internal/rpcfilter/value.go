@@ -50,13 +50,3 @@ type call struct {
 	method string
 	params []value
 }
-
-// Field looks a member up by name.
-func (v value) field(name string) (value, bool) {
-	for _, m := range v.members {
-		if m.name == name {
-			return m.value, true
-		}
-	}
-	return value{}, false
-}

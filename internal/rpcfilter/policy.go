@@ -6,6 +6,12 @@ import "fmt"
 // toolbox's client uses to read many fields of one torrent in one request.
 const methodMulticall = "system.multicall"
 
+// The two members of a system.multicall entry, in the order rTorrent reads them.
+const (
+	memberMethodName = "methodName"
+	memberParams     = "params"
+)
+
 // maxFields is the most columns one multicall may name. The largest list a
 // client sends is pyrosimple's on-demand prefetch (torrent/engine.py:340-390 at
 // 2.14.2), about twenty-five.
@@ -167,19 +173,27 @@ func (p *profile) permitMulticall(params []value, depth int) error {
 		if entry.kind != kindStruct {
 			return newRefused(methodMulticall)
 		}
-		name, ok := entry.field("methodName")
-		if !ok || name.kind != kindString {
-			return newRefused("methodName")
+		// rTorrent reads an entry by position, never by name: the first member
+		// must be methodName and the next one, whatever it is called, is the
+		// parameters (rpc/xmlrpc_tinyxml2.cc:337-354 at v0.16.29). So the
+		// entry is exactly methodName, then optionally params, and nothing else.
+		ms := entry.members
+		if len(ms) == 0 || len(ms) > 2 || ms[0].name != memberMethodName || len(ms) == 2 && ms[1].name != memberParams {
+			return newRefused("a multicall entry that is not methodName then params")
+		}
+		name := ms[0].value
+		if name.kind != kindString {
+			return newRefused(memberMethodName)
 		}
 		if err := checkMethodName(name.text); err != nil {
 			return newRefused(name.text)
 		}
 		inner := &call{method: name.text}
-		if ps, ok := entry.field("params"); ok {
-			if ps.kind != kindArray {
-				return newRefused("params")
+		if len(ms) == 2 {
+			if ms[1].value.kind != kindArray {
+				return newRefused(memberParams)
 			}
-			inner.params = ps.items
+			inner.params = ms[1].value.items
 		}
 		if err := p.permitAt(inner, depth+1); err != nil {
 			return err

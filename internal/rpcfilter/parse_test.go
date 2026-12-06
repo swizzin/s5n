@@ -162,6 +162,26 @@ func TestParseRequestRefusesWhatItCannotCheck(t *testing.T) {
 			wantErr: "nested",
 		},
 		{
+			name:    "a namespaced element, which rTorrent's parser does not match",
+			body:    `<methodCall xmlns:a="urn:x"><a:methodName>d.name</a:methodName><methodName>execute.capture</methodName></methodCall>`,
+			wantErr: "namespace",
+		},
+		{
+			name:    "a default namespace",
+			body:    `<methodCall xmlns="urn:x"><methodName>d.name</methodName></methodCall>`,
+			wantErr: "namespace",
+		},
+		{
+			name:    "a comment, which splits a text rTorrent reads only the first part of",
+			body:    `<methodCall><methodName>d.name</methodName><params><param><value><string>a<!-- -->b</string></value></param></params></methodCall>`,
+			wantErr: "comment",
+		},
+		{
+			name:    "text in two pieces",
+			body:    `<methodCall><methodName>d.name</methodName><params><param><value><string>a<![CDATA[b]]></string></value></param></params></methodCall>`,
+			wantErr: "one piece",
+		},
+		{
 			name:    "a truncated document",
 			body:    `<methodCall><methodName>x</methodName><params><param><value><string>a</string>`,
 			wantErr: "unexpected",

@@ -299,3 +299,51 @@ func FuzzPolicy(f *testing.F) {
 		}
 	})
 }
+
+// TestAMulticallEntryIsReadAsRTorrentReadsIt keeps the filter and rTorrent on one
+// reading of a system.multicall entry. rTorrent never looks a member up by name:
+// it requires the first member to be methodName and takes the next member,
+// whatever it is called, as the parameters (rpc/xmlrpc_tinyxml2.cc:337-354 at
+// v0.16.29). An entry that hides a column behind another member name, or puts
+// anything else around the two, is refused before the policy reads it.
+func TestAMulticallEntryIsReadAsRTorrentReadsIt(t *testing.T) {
+	entry := func(members ...string) string {
+		return `<?xml version="1.0"?><methodCall><methodName>system.multicall</methodName><params><param><value><array><data><value><struct>` +
+			strings.Join(members, "") + `</struct></value></data></array></value></param></params></methodCall>`
+	}
+	member := func(name, value string) string {
+		return `<member><name>` + name + `</name><value>` + value + `</value></member>`
+	}
+	list := func(items ...string) string {
+		var b strings.Builder
+		for _, it := range items {
+			b.WriteString(`<value><string>` + it + `</string></value>`)
+		}
+		return `<array><data>` + b.String() + `</data></array>`
+	}
+	method := member("methodName", `<string>d.multicall2</string>`)
+	benign := member("params", list("", "main", "d.name="))
+	for _, tc := range []struct{ name, body string }{
+		{"a column behind another member name", entry(method, member("x", list("", "main", "execute.capture=sh,-c,id")), benign)},
+		{"the parameters before the method", entry(benign, method)},
+		{"a third member", entry(method, benign, member("params", list("", "main", "d.name=")))},
+		{"a second member not called params", entry(method, member("x", list("", "main", "d.name=")))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := parseRequest(strings.NewReader(tc.body))
+			if err != nil {
+				return
+			}
+			if err := profileFor(Toolbox).permit(c); err == nil {
+				t.Fatalf("%s was allowed", tc.name)
+			}
+		})
+	}
+	c, err := parseRequest(strings.NewReader(entry(method, benign)))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := profileFor(Toolbox).permit(c); err != nil {
+		t.Fatalf("the plain shape was refused: %v", err)
+	}
+}

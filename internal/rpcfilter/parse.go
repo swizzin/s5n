@@ -43,6 +43,17 @@ func (p *parser) next() (xml.Token, error) {
 			if p.nodes > maxElements {
 				return nil, errors.New("request has too many elements")
 			}
+			// encoding/xml drops a prefix into Name.Space and matches the rest;
+			// rTorrent's tinyxml2 matches the whole name, so <a:methodName> is
+			// a methodName here and not there. No client sends a namespace.
+			if t.Name.Space != "" {
+				return nil, fmt.Errorf("request puts <%s> in a namespace", t.Name.Local)
+			}
+			for _, a := range t.Attr {
+				if a.Name.Space == "xmlns" || a.Name.Local == "xmlns" {
+					return nil, errors.New("request declares a namespace")
+				}
+			}
 		case xml.Directive:
 			return nil, errors.New("request declares a DOCTYPE, which this filter does not accept")
 		case xml.ProcInst:
@@ -51,7 +62,9 @@ func (p *parser) next() (xml.Token, error) {
 			}
 			continue
 		case xml.Comment:
-			continue
+			// rTorrent reads a leaf's first text node only, so a comment
+			// splits what it runs from what this filter would check.
+			return nil, errors.New("request carries a comment")
 		}
 		return tok, nil
 	}
@@ -418,6 +431,7 @@ func (p *parser) memberPart(start xml.StartElement, out *member, st *memberState
 // encoding/xml's strict mode.
 func (p *parser) text(start xml.StartElement) (string, error) {
 	var b strings.Builder
+	pieces := 0
 	for {
 		tok, err := p.next()
 		if err != nil {
@@ -425,6 +439,11 @@ func (p *parser) text(start xml.StartElement) (string, error) {
 		}
 		switch t := tok.(type) {
 		case xml.CharData:
+			// A CDATA section beside plain text is a second text node, and
+			// rTorrent reads the first alone (tinyxml2 GetText).
+			if pieces++; pieces > 1 {
+				return "", fmt.Errorf("<%s> holds its text in more than one piece", start.Name.Local)
+			}
 			b.Write(t)
 		case xml.EndElement:
 			if t.Name.Local != start.Name.Local {
