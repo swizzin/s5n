@@ -162,6 +162,21 @@ func TestParseRequestRefusesWhatItCannotCheck(t *testing.T) {
 			wantErr: "nested",
 		},
 		{
+			name:    "two method names, of which rTorrent runs the first",
+			body:    `<methodCall><methodName>execute.capture</methodName><methodName>d.name</methodName></methodCall>`,
+			wantErr: "one <methodName>",
+		},
+		{
+			name:    "two params, of which rTorrent reads the first",
+			body:    `<methodCall><methodName>d.multicall2</methodName><params><param><value><string>execute.capture=id</string></value></param></params><params></params></methodCall>`,
+			wantErr: "one <params>",
+		},
+		{
+			name:    "params before the method name",
+			body:    `<methodCall><params></params><methodName>d.name</methodName></methodCall>`,
+			wantErr: "methodName",
+		},
+		{
 			name:    "a namespaced element, which rTorrent's parser does not match",
 			body:    `<methodCall xmlns:a="urn:x"><a:methodName>d.name</a:methodName><methodName>execute.capture</methodName></methodCall>`,
 			wantErr: "namespace",
