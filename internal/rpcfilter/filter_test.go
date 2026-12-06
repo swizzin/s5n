@@ -323,6 +323,36 @@ func TestOneDeniedCallDeniesTheMulticall(t *testing.T) {
 	}
 }
 
+// TestEachListenerAnswersItsOwnProfile is the contract's other half: callers are
+// told apart by the port they reached, so the same bytes are refused on one
+// listener and forwarded on the other.
+func TestEachListenerAnswersItsOwnProfile(t *testing.T) {
+	rpc := newFakeRPC(t, nil)
+	f, _ := newFilter(t, rpc.socket(), 0)
+
+	// pyrosimple calls d.start with the hash as the call's only parameter, which
+	// rTorrent reads as its target (torrent/rtorrent.py:258-260, rpc_manager.cc:31-39).
+	body := `<methodCall><methodName>d.start</methodName><params>` +
+		`<param><value><string>` + testHash + `</string></value></param>` +
+		`</params></methodCall>`
+
+	arrs := post(t, f.handler(profileFor(Arrs)), body)
+	if !strings.Contains(arrs.Body.String(), "<fault>") {
+		t.Errorf("the arrs listener forwarded d.start: %q", arrs.Body.String())
+	}
+	if count, _, _ := rpc.seen(); count != 0 {
+		t.Fatalf("the socket saw %d requests after the arrs call, want none", count)
+	}
+
+	tb := post(t, f.handler(profileFor(Toolbox)), body)
+	if strings.Contains(tb.Body.String(), "<fault>") {
+		t.Errorf("the toolbox listener refused d.start: %q", tb.Body.String())
+	}
+	if count, _, _ := rpc.seen(); count != 1 {
+		t.Fatalf("the socket saw %d requests after the toolbox call, want 1", count)
+	}
+}
+
 func TestTheHTTPLayerAnswersItsOwnPaths(t *testing.T) {
 	rpc := newFakeRPC(t, nil)
 	f, _ := newFilter(t, rpc.socket(), 0)
