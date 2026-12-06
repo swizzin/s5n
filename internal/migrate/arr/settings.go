@@ -59,7 +59,7 @@ var downloadClientsKnown = map[string]bool{
 // downloadClientsBoxRuns are the clients box runs (charts/s5n/catalog.yaml). Any
 // other implementation is left and called out: rewriting it would point at an app
 // that does not speak its protocol, and deleting it is the operator's call.
-var downloadClientsBoxRuns = map[string]bool{"qbittorrent": true, "sabnzbd": true, "rtorrent": true}
+var downloadClientsBoxRuns = map[string]bool{"qbittorrent": true, "sabnzbd": true, "rtorrent": true, "deluge": true}
 
 // notificationTargets name another machine on the source; other notifiers point
 // outside it and are left alone.
