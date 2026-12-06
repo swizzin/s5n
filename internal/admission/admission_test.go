@@ -387,8 +387,8 @@ func TestTheLoginPolicyIsInTheManifest(t *testing.T) {
 	spec, _ := found["spec"].(map[string]any)
 	constraints, _ := spec["matchConstraints"].(map[string]any)
 	rules, _ := constraints["resourceRules"].([]any)
-	if len(rules) != 2 {
-		t.Fatalf("the login policy matches %d resource rules, want securitypolicies and gateways", len(rules))
+	if len(rules) != 3 {
+		t.Fatalf("the login policy matches %d resource rules, want securitypolicies, envoyextensionpolicies and gateways", len(rules))
 	}
 	covered := map[string]bool{}
 	for _, raw := range rules {
@@ -406,9 +406,20 @@ func TestTheLoginPolicyIsInTheManifest(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"securitypolicies", "gateways"} {
+	for _, want := range []string{"securitypolicies", "envoyextensionpolicies", "gateways"} {
 		if !covered[want] {
 			t.Errorf("the login policy does not cover %s", want)
+		}
+	}
+	// The Lua filter is a v1alpha1 Envoy Gateway object: another group or version
+	// would leave the one Envoy Gateway serves writable.
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		if fmt.Sprint(rule["resources"]) != "[envoyextensionpolicies]" {
+			continue
+		}
+		if fmt.Sprint(rule["apiGroups"]) != "[gateway.envoyproxy.io]" || fmt.Sprint(rule["apiVersions"]) != "[v1alpha1]" {
+			t.Errorf("the Lua filter rule matches %v %v, want gateway.envoyproxy.io v1alpha1", rule["apiGroups"], rule["apiVersions"])
 		}
 	}
 	if _, ok := spec["paramKind"]; ok {

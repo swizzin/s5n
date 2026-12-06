@@ -63,11 +63,14 @@ type fakeCluster struct {
 	deny          string
 	denyNamespace string
 	ip            string
-	writes        [][]map[string]any
-	awaits        []Wait
-	allowed       []Access
-	applyErrs     []error
-	tr            *trace
+	// lua is the running Envoy Gateway configuration's answer; box's own install
+	// writes it, so a fixture without a release at its pin never reads it.
+	lua       bool
+	writes    [][]map[string]any
+	awaits    []Wait
+	allowed   []Access
+	applyErrs []error
+	tr        *trace
 	// certNotReady is how many Certificate reads still answer "not ready".
 	certNotReady int
 	// certReason is what a not-ready Certificate says; certReads counts the polls.
@@ -109,6 +112,8 @@ func (f *fakeCluster) Await(_ context.Context, w Wait) error {
 	f.tr.add("await:" + w.String())
 	return nil
 }
+
+func (f *fakeCluster) LuaEnabled(context.Context) (bool, error) { return f.lua, nil }
 
 func (f *fakeCluster) CertificateReady(_ context.Context, _, _ string) (bool, string, error) {
 	f.tr.add("certificate-ready")
@@ -199,7 +204,7 @@ func newFixture() *fixture {
 	f := &fixture{
 		tr:      &trace{},
 		log:     &bytes.Buffer{},
-		cl:      &fakeCluster{},
+		cl:      &fakeCluster{lua: true},
 		rel:     &fakeReleases{},
 		confirm: &fakeConfirm{answer: true},
 		probe:   &fakeProbe{reachCode: 404},
@@ -1018,6 +1023,90 @@ func TestApplyVerifiesBoxMetalLBWithoutAsking(t *testing.T) {
 	}
 	if !strings.Contains(f.log.String(), "applied IPAddressPool "+MetalLBPoolName) {
 		t.Fatalf("the pool was not applied: %q", f.log.String())
+	}
+}
+
+// The controller box installs carries the Lua extension on: the login's filter
+// needs it, and a controller without it fails every /auth request with a 500.
+func TestEnvoyGatewayInstallsWithLuaEnabled(t *testing.T) {
+	plan, err := BuildPlan(pins, allInstall, "eg", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec Release
+	for _, s := range plan.Steps {
+		if s.Kind == StepRelease && s.Release.Name == EnvoyGatewayRelease {
+			spec = s.Release
+		}
+	}
+	if spec.Name == "" {
+		t.Fatal("the plan installs no Envoy Gateway")
+	}
+	config, _ := spec.Values["config"].(map[string]any)
+	gateway, _ := config["envoyGateway"].(map[string]any)
+	apis, _ := gateway["extensionApis"].(map[string]any)
+	if on, _ := apis["enableLua"].(bool); !on {
+		t.Fatalf("Envoy Gateway values = %v, want extensionApis.enableLua true", spec.Values)
+	}
+	// The chart puts no checksum of its configuration on the controller's pod, so a
+	// flag change alone leaves the running controller on the old file until the
+	// kubelet syncs the mount. The annotation changes the pod template, Helm rolls the
+	// controller and waits for it, and the filter is written only after.
+	deployment, _ := spec.Values["deployment"].(map[string]any)
+	pod, _ := deployment["pod"].(map[string]any)
+	annotations, _ := pod["annotations"].(map[string]any)
+	if annotations[LuaAnnotation] != "on" {
+		t.Fatalf("Envoy Gateway values = %v, want the controller's pod annotated %s: on", spec.Values, LuaAnnotation)
+	}
+}
+
+// A release at its pin can still lack a value box writes today: a box installed
+// before the Lua flag existed gets the Helm call that adds it, once.
+func TestApplyRefreshesAPinnedEnvoyGatewayWithoutLua(t *testing.T) {
+	f := newFixture()
+	f.cl.lua = false
+	f.rel.versions = map[string]string{
+		"envoy-gateway-system/envoy-gateway": pins.EnvoyGateway,
+		"cert-manager/cert-manager":          pins.CertManager,
+		"metallb-system/metallb":             pins.MetalLB,
+	}
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	var envoy *Release
+	for i := range f.rel.installed {
+		if f.rel.installed[i].Name == EnvoyGatewayRelease {
+			envoy = &f.rel.installed[i]
+		}
+	}
+	if envoy == nil {
+		t.Fatalf("Helm was not called for a pinned Envoy Gateway whose configuration has Lua off: %+v", f.rel.installed)
+	}
+	config, _ := envoy.Values["config"].(map[string]any)
+	gateway, _ := config["envoyGateway"].(map[string]any)
+	apis, _ := gateway["extensionApis"].(map[string]any)
+	if on, _ := apis["enableLua"].(bool); !on {
+		t.Fatalf("the refresh values = %v, want extensionApis.enableLua true", envoy.Values)
+	}
+}
+
+// The controller's configuration is a YAML document in a ConfigMap; only its
+// extensionApis.enableLua says the Lua extension is on, and a document box cannot
+// read says no.
+func TestLuaEnabledReadsTheExtensionApis(t *testing.T) {
+	cases := map[string]bool{
+		"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis:\n  enableLua: true\n":  true,
+		"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis:\n  enableLua: false\n": false,
+		"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\n":                                     false,
+		"not: [valid\n": false,
+		"":              false,
+	}
+	for configuration, want := range cases {
+		if got := LuaEnabled(configuration); got != want {
+			t.Errorf("LuaEnabled(%q) = %v, want %v", configuration, got, want)
+		}
 	}
 }
 

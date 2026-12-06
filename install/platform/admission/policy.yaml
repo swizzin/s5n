@@ -212,7 +212,9 @@ spec:
 # namespace-admin could delete that policy or write a route-targeted one -- Envoy
 # Gateway lets a route policy override the Gateway's, so "no policy" is a working
 # bypass. Gateways are here for the same reason: one of the user's own would be a
-# listener the login was never attached to.
+# listener the login was never attached to. EnvoyExtensionPolicy is here because Lua
+# runs in the shared proxy: `/auth` is dressed by root's filter, and a user's would run
+# beside it with the proxy's own network and CPU.
 #
 # No params: the write is refused outright, whoever asks, in a bound namespace.
 apiVersion: admissionregistration.k8s.io/v1
@@ -227,6 +229,10 @@ spec:
         apiVersions: ["v1alpha1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["securitypolicies"]
+      - apiGroups: ["gateway.envoyproxy.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["envoyextensionpolicies"]
       - apiGroups: ["gateway.networking.k8s.io"]
         # Both served versions: matching one would leave the other writable.
         apiVersions: ["v1", "v1beta1"]

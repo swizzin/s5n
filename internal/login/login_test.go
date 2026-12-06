@@ -35,6 +35,8 @@ type fakeCluster struct {
 	// applied is every document applied, and every Create, in call order.
 	applied []map[string]any
 	created []map[string]any
+	// deleted is every Delete, as kind/namespace/name, in call order.
+	deleted []string
 
 	// status is the sequence of policy status documents the API server returns:
 	// the last one repeats, read by platform.PolicyAccepted.
@@ -133,6 +135,13 @@ func (f *fakeCluster) Get(_ context.Context, group, _, kind, namespace, name str
 
 func (f *fakeCluster) NamespaceExists(context.Context, string) (bool, error) {
 	return f.namespace, nil
+}
+
+// Delete drops the object so a later Get answers "not found", and records the call.
+func (f *fakeCluster) Delete(_ context.Context, group, _, kind, namespace, name string) error {
+	f.deleted = append(f.deleted, kind+"/"+namespace+"/"+name)
+	delete(f.objects, key(group, kind, namespace, name))
+	return nil
 }
 
 func (f *fakeCluster) Await(context.Context, platform.Wait) error {
@@ -1319,5 +1328,164 @@ func TestEnsureRulesSaysWhatItDidInOneRow(t *testing.T) {
 	}
 	if want := "✓ login rules    written   3 hosts\n"; written.String() != want {
 		t.Fatalf("a rule write said %q, want %q", written.String(), want)
+	}
+}
+
+// ---- the login page's Lua filter -------------------------------------------
+
+// luaConfigMap is the running controller's configuration as the API server holds
+// it: EnvoyGateway is not a CRD, so this ConfigMap is the only answer.
+func luaConfigMap(on bool) map[string]any {
+	value := "false"
+	if on {
+		value = "true"
+	}
+	return map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]any{
+			"name":      platform.EnvoyGatewayConfigMap,
+			"namespace": platform.EnvoyGatewayNamespace,
+		},
+		"data": map[string]any{
+			// The key the chart writes and the controller reads, spelled out: a
+			// constant here would agree with a wrong constant in the code.
+			"envoy-gateway.yaml": "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis:\n  enableLua: " + value + "\n",
+		},
+	}
+}
+
+// luaStatus is the acceptance Envoy Gateway writes for the route-level filter.
+func luaStatus(accepted bool, reason, message string) map[string]any {
+	cond := map[string]any{"type": "Accepted", "status": "False"}
+	if accepted {
+		cond["status"] = "True"
+	}
+	if reason != "" {
+		cond["reason"] = reason
+	}
+	if message != "" {
+		cond["message"] = message
+	}
+	return map[string]any{"ancestors": []any{map[string]any{
+		// A policy that targets a route reports against the route's parent Gateway
+		// (envoyproxy/gateway internal/gatewayapi/envoyextensionpolicy.go,
+		// getAncestorRefForPolicy), never against the route itself.
+		"ancestorRef": map[string]any{
+			"group":     "gateway.networking.k8s.io",
+			"kind":      "Gateway",
+			"name":      platform.GatewayName,
+			"namespace": platform.GatewayNamespace,
+		},
+		"conditions":     []any{cond},
+		"controllerName": bootstrap.EnvoyGatewayController,
+	}}}
+}
+
+// With the controller's Lua off, box writes no filter: a policy that reaches it
+// makes every /auth request a 500. A filter an earlier run left is removed, and
+// the page keeps its stock colours.
+func TestApplyLeavesThePageStockWhenLuaIsOff(t *testing.T) {
+	f := newFixture(t)
+	f.cluster.objects[key("", "ConfigMap", platform.EnvoyGatewayNamespace, platform.EnvoyGatewayConfigMap)] = luaConfigMap(false)
+	f.cluster.objects[key(PolicyGroup, "EnvoyExtensionPolicy", Namespace, authelia.LuaPolicyName)] = map[string]any{
+		"apiVersion": PolicyGroup + "/" + PolicyVersion,
+		"kind":       "EnvoyExtensionPolicy",
+		"metadata":   map[string]any{"name": authelia.LuaPolicyName, "namespace": Namespace},
+	}
+	var out bytes.Buffer
+	f.decision.Say = &say.Plain{W: &out, Log: &out}
+
+	if _, err := f.decision.Apply(context.Background(), testOptions()); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	for _, doc := range f.cluster.applied {
+		if doc["kind"] == "EnvoyExtensionPolicy" {
+			t.Fatal("box wrote a Lua filter into a controller whose configuration has Lua off")
+		}
+	}
+	var removed bool
+	for _, d := range f.cluster.deleted {
+		if d == "EnvoyExtensionPolicy/"+Namespace+"/"+authelia.LuaPolicyName {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatalf("the filter left by an earlier run was not removed: %v", f.cluster.deleted)
+	}
+	if !strings.Contains(out.String(), "stock colours") {
+		t.Fatalf("box did not say why the page is stock: %q", out.String())
+	}
+}
+
+// With Lua on, the filter is written and its acceptance is proved, and the
+// stylesheet is the theme's palette.
+func TestApplyWritesTheFilterAndItsStylesheet(t *testing.T) {
+	f := newFixture(t)
+	f.cluster.objects[key("", "ConfigMap", platform.EnvoyGatewayNamespace, platform.EnvoyGatewayConfigMap)] = luaConfigMap(true)
+	f.cluster.status = []map[string]any{
+		policyStatus(true, "Accepted", "Policy has been accepted."),
+		luaStatus(true, "Accepted", "Policy has been accepted."),
+	}
+
+	if _, err := f.decision.Apply(context.Background(), testOptions()); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	filter := find(t, f.cluster.applied, "EnvoyExtensionPolicy", Namespace, authelia.LuaPolicyName)
+	spec, _ := filter["spec"].(map[string]any)
+	refs, _ := spec["targetRefs"].([]any)
+	if len(refs) != 1 {
+		t.Fatalf("the filter targets %v, want the portal's HTTPRoute", spec["targetRefs"])
+	}
+	ref, _ := refs[0].(map[string]any)
+	if ref["kind"] != "HTTPRoute" || ref["name"] != authelia.RouteName {
+		t.Fatalf("the filter targets %v, want HTTPRoute %s", ref, authelia.RouteName)
+	}
+	for _, d := range f.cluster.deleted {
+		if d == "EnvoyExtensionPolicy/"+Namespace+"/"+authelia.LuaPolicyName {
+			t.Fatal("box removed a filter Envoy Gateway had accepted")
+		}
+	}
+	stylesheet := find(t, f.cluster.applied, "ConfigMap", Namespace, authelia.LuaConfigMapName)
+	data, _ := stylesheet["data"].(map[string]any)
+	script, _ := data["lua"].(string)
+	for _, want := range []string{"--primary: #3dd6b5;", `local CSS_PATH = "/auth/s5n-login.css"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the filter's ConfigMap does not carry %q", want)
+		}
+	}
+}
+
+// A controller that refuses the filter gets it deleted: Envoy Gateway fails the
+// route with a direct 500 on a Lua error, so a stock page is the only safe answer.
+func TestApplyRemovesAFilterTheControllerRefuses(t *testing.T) {
+	f := newFixture(t)
+	f.cluster.objects[key("", "ConfigMap", platform.EnvoyGatewayNamespace, platform.EnvoyGatewayConfigMap)] = luaConfigMap(true)
+	f.cluster.status = []map[string]any{
+		policyStatus(true, "Accepted", "Policy has been accepted."),
+		luaStatus(false, "Invalid", "Lua: Skipping Lua EnvoyExtensionPolicy as feature is disabled in the Gateway"),
+	}
+
+	// Every /auth request answers 500 while a refused filter is in place, so box
+	// removes it on the first refusal it reads, not when its wait runs out.
+	f.decision.PolicyTimeout = time.Hour
+	done := make(chan error, 1)
+	go func() { _, err := f.decision.Apply(context.Background(), testOptions()); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("box kept waiting on a filter Envoy Gateway had already refused")
+	}
+	var removed bool
+	for _, d := range f.cluster.deleted {
+		if d == "EnvoyExtensionPolicy/"+Namespace+"/"+authelia.LuaPolicyName {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatalf("the refused filter was left in the cluster: %v", f.cluster.deleted)
 	}
 }

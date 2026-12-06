@@ -1371,6 +1371,14 @@ func loginStep(kubeconfig string, pathsInNode bool, out say.Reporter, chart rele
 		if err != nil {
 			return err
 		}
+		// The page's look is an Envoy Gateway Lua filter. A box installed before the
+		// flag existed gets it here, on the path that already owns the controller; a
+		// controller box does not own is left alone and the page stays stock.
+		if on, err := platform.EnsureLua(ctx, kc, chart.Pins.EnvoyGateway); err != nil {
+			out.Warn("the login page: Envoy Gateway's Lua extension could not be turned on (" + err.Error() + "), so the page keeps its stock colours")
+		} else if !on {
+			out.Detail("login page: Envoy Gateway's Lua extension is off, so the page keeps its stock colours")
+		}
 		d := &login.Decision{
 			Open:    func() (login.Cluster, error) { return platform.NewCluster(kc) },
 			Storage: func() (release.StorageClient, error) { return release.NewStorage(kc, login.Namespace) },

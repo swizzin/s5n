@@ -30,6 +30,9 @@ type LoginTheme struct {
 	// Palette is the s5n variant it is drawn in: the pinned variant, or the
 	// pair's dark one.
 	Palette theme.Variant
+	// Pair is both of the theme's variants: the stylesheet carries one block per
+	// variant, so a page the browser draws light is still that pair's palette.
+	Pair theme.Theme
 }
 
 // ErrTheme says the theme cannot be resolved: an unknown name is a startup
@@ -47,11 +50,11 @@ func ResolveTheme(name string) (LoginTheme, error) {
 	}
 	switch {
 	case sel.Variant == nil:
-		return LoginTheme{Base: BaseDark, Palette: sel.Theme.Dark}, nil
+		return LoginTheme{Base: BaseDark, Palette: sel.Theme.Dark, Pair: sel.Theme}, nil
 	case sel.Variant.Name == sel.Theme.Dark.Name:
-		return LoginTheme{Base: BaseDark, Palette: *sel.Variant}, nil
+		return LoginTheme{Base: BaseDark, Palette: *sel.Variant, Pair: sel.Theme}, nil
 	case sel.Variant.Name == sel.Theme.Light.Name:
-		return LoginTheme{Base: BaseLight, Palette: *sel.Variant}, nil
+		return LoginTheme{Base: BaseLight, Palette: *sel.Variant, Pair: sel.Theme}, nil
 	}
 	return LoginTheme{}, fmt.Errorf("%w: %q pins a variant %q does not have", ErrTheme, name, sel.Theme.Name)
 }

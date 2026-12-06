@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
@@ -246,6 +247,36 @@ func (k *Kubernetes) NamespaceExists(ctx context.Context, name string) (bool, er
 	return true, nil
 }
 
+// LuaEnabled reads the controller's own configuration: EnvoyGateway is not a CRD, so
+// the ConfigMap is the only object that says whether the Lua extension is on.
+func (k *Kubernetes) LuaEnabled(ctx context.Context) (bool, error) {
+	cm, err := k.cs.CoreV1().ConfigMaps(EnvoyGatewayNamespace).Get(ctx, EnvoyGatewayConfigMap, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read ConfigMap %s/%s: %w", EnvoyGatewayNamespace, EnvoyGatewayConfigMap, err)
+	}
+	configuration, ok := cm.Data[EnvoyGatewayConfigKey]
+	if !ok {
+		return false, nil
+	}
+	return LuaEnabled(configuration), nil
+}
+
+// LuaEnabled reports whether an EnvoyGateway configuration document turns the Lua
+// extension on. A document box cannot read says false: the login keeps its stock page
+// rather than a route Envoy Gateway would fail with a 500.
+func LuaEnabled(configuration string) bool {
+	var doc map[string]any
+	if err := utilyaml.Unmarshal([]byte(configuration), &doc); err != nil {
+		return false
+	}
+	extensionApis, _ := doc["extensionApis"].(map[string]any)
+	on, _ := extensionApis["enableLua"].(bool)
+	return on
+}
+
 // PolicyTarget is the object a policy attaches to, as status.ancestors echoes it back;
 // a listener-scoped policy names the listener.
 type PolicyTarget struct {
@@ -284,10 +315,17 @@ func PolicyAccepted(status map[string]any, target PolicyTarget) (bool, string) {
 			return false, policyReason(cond)
 		}
 		// The ancestor is there, the condition is not: still transient.
-		return false, "Envoy Gateway has not accepted it yet"
+		return false, PolicyPending
 	}
-	return false, "Envoy Gateway has not accepted it yet"
+	return false, PolicyPending
 }
+
+// PolicyPending is PolicyAccepted's reason while Envoy Gateway has not judged the
+// policy yet; any other reason is the controller's own refusal.
+const PolicyPending = "Envoy Gateway has not accepted it yet"
+
+// PolicyNotWritten is Accepted's reason for a policy that is not in the cluster yet.
+const PolicyNotWritten = " has not been written yet"
 
 // sameTargetRef matches the ancestorRef field by field: a listener-scoped policy must
 // not be satisfied by an entry for the whole Gateway or another listener.
@@ -331,7 +369,7 @@ func (k *Kubernetes) Accepted(ctx context.Context, group, version, kind, namespa
 	}
 	obj, err := k.dyn.Resource(gvr.Resource).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return false, "the " + kind + " has not been written yet", nil
+		return false, "the " + kind + PolicyNotWritten, nil
 	}
 	if err != nil {
 		return false, "", fmt.Errorf("read %s %s/%s: %w", kind, namespace, name, err)

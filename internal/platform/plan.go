@@ -77,7 +77,7 @@ func componentLine(c planComponent, s Step) say.Item {
 			text += ", " + string(s.Unless)
 		}
 		return say.Item{Mark: say.Question, Text: text + " (a release box did not install is already there, and box will not upgrade it)"}
-	case AtPin(s.InstalledVersion, s.Release.Version):
+	case AtPin(s.InstalledVersion, s.Release.Version) && !s.Refresh:
 		return say.Item{Mark: say.Verify, Text: base}
 	case s.Unless != "":
 		// A conditional release is never an upgrade: resolve() drops the condition as

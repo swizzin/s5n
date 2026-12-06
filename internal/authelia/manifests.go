@@ -36,6 +36,12 @@ const (
 	// RouteName is the HTTPRoute that publishes the portal on the host's own
 	// name, in the login's namespace beside the Service it forwards to.
 	RouteName = "s5n-authelia"
+	// LuaConfigMapName holds the Envoy Lua filter the login page's stylesheet rides
+	// in, and LuaPolicyName attaches it to the portal's route. Both are the login's,
+	// in its namespace, and only written when the installed Envoy Gateway has the Lua
+	// extension on.
+	LuaConfigMapName = "s5n-login-lua"
+	LuaPolicyName    = "s5n-login-lua"
 	// ReferenceGrantName is the grant for the cross-namespace backendRef.
 	ReferenceGrantName = "s5n-authelia"
 	// ServicePort is the port Authelia listens on and the one the
@@ -95,6 +101,10 @@ type Manifests struct {
 	// ConfigHash is the sha256 of the rendered configuration, annotated on the pod
 	// template so a configuration change rolls the pod.
 	ConfigHash string
+	// Lua is the filter the login's page is drawn through, or empty when the
+	// installed Envoy Gateway has the Lua extension off: the page is stock then,
+	// never a route the controller fails with a 500.
+	Lua string
 }
 
 // ConfigHash is the annotation's value: the digest of the configuration bytes,
@@ -104,7 +114,18 @@ func ConfigHash(configuration []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-var manifestsTemplate = template.Must(template.New("manifests.yaml").Parse(string(autheliaassets.Manifests)))
+var manifestsTemplate = template.Must(template.New("manifests.yaml").Funcs(template.FuncMap{
+	// indent puts a rendered file under its block scalar key. A template cannot loop
+	// over lines, so the one filter box carries is indented here.
+	"indent": func(n int, s string) string {
+		pad := strings.Repeat(" ", n)
+		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		for i := range lines {
+			lines[i] = pad + lines[i]
+		}
+		return strings.Join(lines, "\n")
+	},
+}).Parse(string(autheliaassets.Manifests)))
 
 // ErrManifests says the manifests cannot be rendered.
 var ErrManifests = errors.New("authelia manifests")

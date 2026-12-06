@@ -550,7 +550,7 @@ func TestPendingHealsADeploymentThatStillMountsTheProvider(t *testing.T) {
 	// Beside it, the Deployment the old predicate wrote there: the same
 	// objects, rendered with the provider mounted.
 	config := lastConfig(t, f.cluster.applied)
-	manifests, err := authelia.RenderManifests(manifestsFor(off.Host, off.Image, authelia.ConfigHash([]byte(config)), true))
+	manifests, err := authelia.RenderManifests(manifestsFor(off.Host, off.Image, authelia.ConfigHash([]byte(config)), true, "", false))
 	if err != nil {
 		t.Fatalf("RenderManifests: %v", err)
 	}

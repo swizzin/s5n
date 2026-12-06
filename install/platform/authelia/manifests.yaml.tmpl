@@ -318,3 +318,42 @@ spec:
       backendRefs:
         - name: authelia
           port: 9091
+{{- if .Lua }}
+---
+# The login page's look is a stylesheet the filter serves itself under /auth, so the
+# CSP needs no change: 'self' admits a same-origin sheet, and the header passes
+# through untouched. Only a controller with extensionApis.enableLua serves it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s5n-login-lua
+  namespace: {{ .Namespace }}
+  labels:
+    app.kubernetes.io/name: authelia
+    app.kubernetes.io/part-of: s5n
+    app.kubernetes.io/managed-by: box
+data:
+  lua: |
+{{ indent 4 .Lua }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: s5n-login-lua
+  namespace: {{ .Namespace }}
+  labels:
+    app.kubernetes.io/name: authelia
+    app.kubernetes.io/part-of: s5n
+    app.kubernetes.io/managed-by: box
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: s5n-authelia
+  lua:
+    - type: ValueRef
+      valueRef:
+        group: ""
+        kind: ConfigMap
+        name: s5n-login-lua
+{{- end }}
