@@ -209,6 +209,12 @@ func TestARehearsalStopsEveryTorrent(t *testing.T) {
 	if !bytes.Equal(paused, stateRaw) {
 		t.Fatal("the state's paused attribute is not true")
 	}
+	// libtorrent writes its own paused flag into resume data, and it is read back with
+	// the flags (write_resume_data.cpp:90 at v2.1.3), so a rehearsal stops both.
+	resume := readResume(t, dir)
+	if f := resume.Lookup("paused"); f == nil || f.Kind != bencode.Int || f.Int != 1 {
+		t.Fatalf("the resume data's paused = %v, want 1", f)
+	}
 }
 
 // A path the plan does not cover stops the run before anything is written.

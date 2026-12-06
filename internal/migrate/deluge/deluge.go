@@ -330,38 +330,11 @@ func (a *analysis) resumeFile() error {
 	}
 	changed := false
 	for i := range top.Dict {
-		torrent := &top.Dict[i].Value
-		if torrent.Kind != bencode.String {
-			return fmt.Errorf("%s: the entry for %q is not the bencoded resume data this package expects", resumeRel, top.Dict[i].Key)
-		}
-		resume, err := bencode.Decode(torrent.Bytes)
+		moved, err := a.rewriteResume(&top.Dict[i])
 		if err != nil {
-			return fmt.Errorf("%s: the entry for %q: %w", resumeRel, top.Dict[i].Key, err)
+			return err
 		}
-		savePath := resume.Lookup("save_path")
-		if savePath == nil || savePath.Kind != bencode.String {
-			continue
-		}
-		stored := string(savePath.Bytes)
-		if stored == "" {
-			continue
-		}
-		out, covered := a.in.Plan.Rewrite(a.in.App, stored)
-		if !covered {
-			a.uncover = append(a.uncover, plan.Uncovered{App: a.in.App, File: resumeRel, Key: "save_path", Path: stored})
-			continue
-		}
-		if out == stored {
-			continue
-		}
-		savePath.Bytes = []byte(out)
-		encoded, err := bencode.Encode(resume)
-		if err != nil {
-			return fmt.Errorf("%s: the entry for %q: %w", resumeRel, top.Dict[i].Key, err)
-		}
-		torrent.Bytes = encoded
-		changed = true
-		a.change(resumeRel, "save_path", 1)
+		changed = changed || moved
 	}
 	if !changed {
 		return nil
@@ -372,6 +345,76 @@ func (a *analysis) resumeFile() error {
 	}
 	a.files[resumeRel] = outFile{data: encoded, mode: info.Mode().Perm()}
 	return nil
+}
+
+// rewriteResume moves one torrent's save path and, in a rehearsal, stops it: libtorrent
+// writes the paused flag into the resume data and reads it back with the rest
+// (write_resume_data.cpp:90 at v2.1.3).
+func (a *analysis) rewriteResume(entry *bencode.Field) (bool, error) {
+	torrent := &entry.Value
+	if torrent.Kind != bencode.String {
+		return false, fmt.Errorf("%s: the entry for %q is not the bencoded resume data this package expects", resumeRel, entry.Key)
+	}
+	resume, err := bencode.Decode(torrent.Bytes)
+	if err != nil {
+		return false, fmt.Errorf("%s: the entry for %q: %w", resumeRel, entry.Key, err)
+	}
+	moved := false
+	if savePath := resume.Lookup("save_path"); savePath != nil && savePath.Kind == bencode.String && len(savePath.Bytes) > 0 {
+		stored := string(savePath.Bytes)
+		out, covered := a.in.Plan.Rewrite(a.in.App, stored)
+		if !covered {
+			a.uncover = append(a.uncover, plan.Uncovered{App: a.in.App, File: resumeRel, Key: "save_path", Path: stored})
+			return false, nil
+		}
+		if out != stored {
+			savePath.Bytes = []byte(out)
+			moved = true
+			a.change(resumeRel, "save_path", 1)
+		}
+	}
+	if a.in.Rehearsal {
+		stopped, err := setInt(&resume, "paused", 1)
+		if err != nil {
+			return false, fmt.Errorf("%s: the entry for %q: %w", resumeRel, entry.Key, err)
+		}
+		moved = moved || stopped
+	}
+	if !moved {
+		return false, nil
+	}
+	encoded, err := bencode.Encode(resume)
+	if err != nil {
+		return false, fmt.Errorf("%s: the entry for %q: %w", resumeRel, entry.Key, err)
+	}
+	torrent.Bytes = encoded
+	return true, nil
+}
+
+// setInt writes one integer, inserting the key in its sorted position when absent.
+func setInt(v *bencode.Value, key string, want int64) (bool, error) {
+	if f := v.Lookup(key); f != nil {
+		if f.Kind != bencode.Int {
+			return false, fmt.Errorf("%s is not an integer", key)
+		}
+		if f.Int == want {
+			return false, nil
+		}
+		f.Int = want
+		return true, nil
+	}
+	k := []byte(key)
+	at := len(v.Dict)
+	for i := range v.Dict {
+		if bytes.Compare(v.Dict[i].Key, k) > 0 {
+			at = i
+			break
+		}
+	}
+	v.Dict = append(v.Dict, bencode.Field{})
+	copy(v.Dict[at+1:], v.Dict[at:])
+	v.Dict[at] = bencode.Field{Key: k, Value: bencode.Value{Kind: bencode.Int, Int: want}}
+	return true, nil
 }
 
 func (a *analysis) note(subject, why string) {
