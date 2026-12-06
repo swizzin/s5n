@@ -192,3 +192,29 @@ func (r *RootKey) Await(ctx context.Context) error {
 	}
 	return nil
 }
+
+// AnchorKeyOutdated names the key of a root certificate box would replace ("P-256",
+// "RSA", ...), or "" for a P-384 one and for bytes that are not a certificate. The
+// anchor is the copy of the root a seedbox may read, so `box status` asks it.
+func AnchorKeyOutdated(certPEM []byte) string {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != pemCertificate {
+		return ""
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	switch k := cert.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		if bits := k.Curve.Params().BitSize; bits != RootKeyBits {
+			return curveLabel(bits)
+		}
+		return ""
+	case *rsa.PublicKey:
+		return "RSA"
+	case ed25519.PublicKey:
+		return "Ed25519"
+	}
+	return "another algorithm"
+}

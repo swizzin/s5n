@@ -923,3 +923,16 @@ func TestStatusNeverSaysOkWithoutAnAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusRootRowNamesAnOutdatedKey(t *testing.T) {
+	if rows := statusRootRows(statusFacts{}); rows != nil {
+		t.Fatalf("a P-384 root printed %v", rows)
+	}
+	rows := statusRootRows(statusFacts{RootKey: "P-256"})
+	if len(rows) != 1 || rows[0].State != "P-256 key" || rows[0].Command != sudoBootstrap {
+		t.Fatalf("a P-256 root's row = %+v", rows)
+	}
+	if n := statusProblemCount(statusFacts{RootKey: "P-256"}); n != 0 {
+		t.Fatalf("an outdated root counted as %d problems", n)
+	}
+}

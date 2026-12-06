@@ -2233,6 +2233,9 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
     (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
     data path gives what is used because it is the one that fills; the config path gives
     what is free because it is the one that grows a database.
+  - **root CA** appears only when the box's root is on a key bootstrap replaces:
+    `! root CA  P-256 key · bootstrap replaces it with a P-384 root`, with
+    `sudo box bootstrap`. It is not a problem and does not change the exit code.
 **A problem is five things (proposed).** A failed release, an instance that is not Ready (no pod counts),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.
 Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown

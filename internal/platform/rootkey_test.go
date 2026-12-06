@@ -374,3 +374,30 @@ func TestPreflightAsksForTheRootSecretsDeletion(t *testing.T) {
 		t.Fatal("a run that replaces the root does not ask to delete its Secret")
 	}
 }
+
+func TestAnchorKeyOutdated(t *testing.T) {
+	p256, _ := testCA(t, "old root")
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384 := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	for _, c := range []struct {
+		name string
+		pem  []byte
+		want string
+	}{
+		{"a P-256 root is replaced", p256, "P-256"},
+		{"a P-384 root is box's", p384, ""},
+		{"no certificate says nothing", []byte("not a certificate"), ""},
+	} {
+		if got := AnchorKeyOutdated(c.pem); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}

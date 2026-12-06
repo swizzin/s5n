@@ -20,6 +20,7 @@ import (
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/migrate/space"
+	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -75,6 +76,9 @@ type statusFacts struct {
 	WiringReason string
 	// Storage is the grant's host paths, one entry per mount included.
 	Storage []statusStorage
+	// RootKey names the box root's key when bootstrap would replace it ("P-256");
+	// empty for a P-384 root or a box with no anchor.
+	RootKey string
 }
 
 // statusScreen writes the screen: the header, the summary, then one block per
@@ -96,6 +100,7 @@ func statusScreen(f statusFacts, out *say.Plain) {
 	out.Phase("seedbox")
 	seedbox := []say.Row{statusWiringRow(f), statusStorageRow(f)}
 	seedbox = append(seedbox, statusMountRows(f)...)
+	seedbox = append(seedbox, statusRootRows(f)...)
 	if f.Failed != nil {
 		seedbox = append([]say.Row{{
 			Mark: say.MarkFailed, Name: f.Failed.Name, Facts: f.Failed.Facts,
@@ -476,6 +481,18 @@ func statusStorageRow(f statusFacts) say.Row {
 	return row
 }
 
+// statusRootRows is the box root's row when its key is one bootstrap replaces.
+// Information, not a problem: the exit code does not count it.
+func statusRootRows(f statusFacts) []say.Row {
+	if f.RootKey == "" {
+		return nil
+	}
+	return []say.Row{{
+		Mark: say.MarkNeeds, Name: "root CA", State: f.RootKey + " key",
+		Facts: []string{"bootstrap replaces it with a P-384 root"}, Command: sudoBootstrap,
+	}}
+}
+
 // statusMountRows is one row per granted mount: its name and the host directory it
 // serves, and a problem when that directory is at the threshold.
 func statusMountRows(f statusFacts) []say.Row {
@@ -718,6 +735,7 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	facts.Installed, facts.Failed = cluster.Release.ChartVersion, cluster.Failed
 	facts.Apps, facts.AppsReason = cluster.Apps, cluster.AppsReason
 	facts.Wiring, facts.WiringReason = cluster.Wiring, cluster.WiringReason
+	facts.RootKey = cluster.RootKey
 	return facts, nil
 }
 
@@ -782,6 +800,8 @@ type clusterFacts struct {
 	// be read.
 	Wiring       wiring.Result
 	WiringReason string
+	// RootKey is the anchor's key when bootstrap would replace it.
+	RootKey string
 }
 
 // statusRead is the cluster read; a test hands it one that never answers.
@@ -820,6 +840,10 @@ func clusterReader(o *statusFlags) statusRead {
 			out.AppsReason = clientClause(err)
 		}
 		out.Wiring, out.WiringReason = readWiring(ctx, cs, namespace)
+		// A box without the anchor (Let's Encrypt) or one the read missed says nothing.
+		if cm, err := cs.CoreV1().ConfigMaps(namespace).Get(ctx, platform.HostCAName, metav1.GetOptions{}); err == nil {
+			out.RootKey = platform.AnchorKeyOutdated([]byte(cm.Data[platform.HostCAKey]))
+		}
 		return out, nil
 	}
 }
