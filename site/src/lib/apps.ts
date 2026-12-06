@@ -36,7 +36,7 @@ type Variant = { repository: string; tag?: string };
 
 const catalog = (parse(catalogRaw) as { apps: Record<string, CatalogEntry> }).apps;
 const variants = parse(variantsRaw) as Record<string, Record<string, Variant>>;
-const values = (parse(valuesRaw) as { apps: Record<string, { port?: number; rewritePath?: boolean }> })
+const values = (parse(valuesRaw) as { apps: Record<string, { port?: number; rewritePath?: boolean; urlBase?: string }> })
 	.apps;
 
 type Links = { home?: string; github?: string; docs?: string; lightIcon?: boolean };
@@ -64,6 +64,7 @@ const links = (parse(linksRaw) ?? {}) as Record<string, Links>;
 export const displayNames: Record<string, string> = {
 	qbittorrent: 'qBittorrent',
 	transmission: 'Transmission',
+	rtorrent: 'rTorrent',
 	sonarr: 'Sonarr',
 	radarr: 'Radarr',
 	lidarr: 'Lidarr',
@@ -137,7 +138,7 @@ export function app(name: string): AppFacts {
 	const host = c.exposure === 'host';
 	// An app on its own host, or one whose route strips the prefix, serves at its root;
 	// every other app keeps /<name> as its own URL base.
-	const base = host || v.rewritePath === true ? '' : `/${name}`;
+	const base = host || v.rewritePath === true ? '' : (v.urlBase ?? `/${name}`);
 	// Authelia is box's login. An `own` app signs its users in itself, and its host bypasses
 	// Authelia; an OIDC app is signed in to through Authelia's provider.
 	let signIn = 'Authelia';
@@ -150,7 +151,7 @@ export function app(name: string): AppFacts {
 		displayName: displayNames[name] ?? name,
 		description: c.description,
 		instances: c.instances,
-		address: host ? `https://${name}.<domain>` : `https://<domain>/${name}`,
+		address: host ? `https://${name}.<domain>` : `https://<domain>${base}`,
 		inCluster: `http://${name}:${v.port}${base}`,
 		signIn,
 		calls: c.calls ?? [],
