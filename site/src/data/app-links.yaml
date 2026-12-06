@@ -18,6 +18,11 @@ transmission:
   github: "https://github.com/transmission/transmission"
   docs: "https://github.com/transmission/transmission/tree/4.1.4/docs"
 
+rtorrent:
+  home: "https://rakshasa.github.io/rtorrent/"
+  github: "https://github.com/rakshasa/rtorrent"
+  docs: "https://github.com/rakshasa/rtorrent/wiki"
+
 sonarr:
   home: "https://sonarr.tv/"
   github: "https://github.com/Sonarr/Sonarr"
