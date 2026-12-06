@@ -184,6 +184,37 @@ apps:
     resources: {}
     env: {}
 
+  deluge:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 8112
+    # Its web UI builds its links and its session cookie from web.conf's base, so the
+    # route keeps the path rather than stripping it.
+    rewritePath: false
+    # The tuning preset the init container seeds into session-settings.json once, where the
+    # file is empty: light, 1g or 10g+. Empty seeds nothing.
+    preset: ""
+    # Deluge's desktop client talks to the daemon's own RPC port, which the daemon keeps on
+    # localhost until allow_remote is set. Off leaves the daemon on the pod's loopback.
+    thinClient:
+      enabled: false
+      # The daemon port on the node, as the peer port is: a NodePort is a port on the node,
+      # shared with every other box, so the grant owns it and box picks it.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    torrent:
+      # The peer port, as qBittorrent's: peers must reach the one number the grant holds.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    resources: {}
+    env: {}
+
   sonarr:
     enabled: true
     image:

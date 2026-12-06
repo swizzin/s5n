@@ -30,6 +30,7 @@ const (
 	appNzbhydra2    = "nzbhydra2"
 	appQBittorrent  = "qbittorrent"
 	appTransmission = "transmission"
+	appDeluge       = "deluge"
 	appPlex         = "plex"
 	appTautulli     = "tautulli"
 	appSeerr        = "seerr"
@@ -171,7 +172,7 @@ func EnabledIn(values map[string]any, instance string) bool {
 // would answer at the wrong path.
 func urlBase(app, instance string) (string, bool) {
 	switch app {
-	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appJackett, appNzbhydra2, appQui, appFlood, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNavidrome, appNetronome, appCalibreWeb:
+	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appJackett, appNzbhydra2, appQui, appFlood, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNavidrome, appNetronome, appCalibreWeb, appDeluge:
 		return "/" + instance, true
 	case appAutobrr:
 		return "/" + instance + "/", true
