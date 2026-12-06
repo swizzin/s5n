@@ -1,0 +1,73 @@
+---
+title: Deluge
+description: A torrent client with its own daemon and web UI.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="deluge" />
+
+Deluge is a torrent client with a daemon and a browser UI of its own, for a person who
+came from a Deluge box. It is off by default: switch it on with `apps.deluge.enabled` in
+your values file, or answer the app question in `box configure`. box's login is in front
+of the page, and the app's own web password is generated for you: the Arrs log in with
+it, and you never need to know it.
+
+## What box sets up
+
+- **Its page and JSON API under `/deluge`.** The web UI builds its links and its session
+  cookie from a base, so box writes that base and the route keeps the prefix instead of
+  stripping it.
+- **The peer port,** on the node's own address, the same number on TCP and UDP. `box
+  configure` picks it from the grant; open it in your firewall so peers reach you.
+- **Downloads on the data contract.** `download_location` is `/data/downloads`, so a
+  finished torrent is a hardlink away from the Arr that imports it. The daemon's torrent
+  file copy and every other setting stay on the config claim.
+- **A web UI that comes up connected.** A fresh Deluge is not connected to its own
+  daemon until one key names it, and the two processes would otherwise race two generated
+  passwords. box writes the daemon's account, the host entry and the web UI's login before
+  either starts.
+- **No login on the way in.** The web UI admits the release's own addresses without a
+  password, the same list qBittorrent's login skip takes: the NetworkPolicy admits the
+  Gateway and the release's own apps, and box's login is in front of the Gateway. The
+  generated web password still works, which is what the Arrs use.
+
+## The desktop client
+
+Deluge's desktop client talks to the daemon's own RPC port, which the daemon keeps on the
+pod's loopback. `apps.deluge.thinClient.enabled` opens that port on the node and gives the
+client an account named after your box login. The password is generated into the release
+Secret and shown once, on the apply that made it. The account is an administrator of the
+daemon, so treat the port like the client it is for: anyone who reaches it and knows the
+password can add and remove torrents.
+
+## Presets
+
+box seeds a tuning preset into `session-settings.json` once, when that file is empty:
+`light` for a small server or a shared connection, `1g`, or `10g+` for 10 Gbit or faster.
+The image's `SessionSettings` plugin applies it at every daemon start. Each preset is
+spelled for the libtorrent line the image was built with, and the disk queue follows
+qBittorrent's: 64 MiB, 128 MiB and 512 MiB. Later edits to the file are yours and box
+never rewrites them.
+
+## Migrating a source
+
+A migrated box keeps its torrents seeding. box rewrites `download_location` and the
+torrent-file directory in `core.conf`, each torrent's `save_path` in the resume data and
+in the torrent manager's state, so the data already in `/data/downloads` is found and
+verifies complete instead of downloading again. A rehearsal sets every torrent paused,
+which is the attribute the daemon reads when it loads one. The torrent's `.torrent` file
+travels with it.
+
+## Download clients
+
+box gives each Arr instance (Sonarr, Radarr and Lidarr, 4K ones included) a Deluge
+download client that downloads into that instance's own directory under `/data/downloads`,
+the same one qBittorrent saves into, so imports stay hardlinks. The client's category is
+empty: Deluge's category is a label the Arrs restrict to letters, digits and hyphens, and
+the download directory is what separates one instance's torrents from another's. Deluge's
+client is last in each Arr's order, so what the Arrs grab keeps going to qBittorrent until
+you change an Arr's priority.
+
+Turning Deluge off leaves the clients the Arrs have: removing one is your choice in the
+Arr's own settings.

@@ -48,6 +48,7 @@ type Config struct {
 	Sabnzbd        *SabnzbdConfig      `json:"sabnzbd,omitempty"`
 	Nzbget         *NzbgetConfig       `json:"nzbget,omitempty"`
 	Transmission   *TransmissionConfig `json:"transmission,omitempty"`
+	Deluge         *DelugeConfig       `json:"deluge,omitempty"`
 	Autobrr        *AutobrrConfig      `json:"autobrr,omitempty"`
 	Pbh            *PbhConfig          `json:"pbh,omitempty"`
 	Jellyfin       *JellyfinConfig     `json:"jellyfin,omitempty"`
@@ -226,6 +227,15 @@ type TransmissionConfig struct {
 	URLBase string `json:"urlBase"`
 }
 
+// DelugeConfig points at Deluge's web UI and the release Secret's password for it. The
+// JSON API is what every Arr's own Deluge client signs in to, and the route keeps
+// /deluge, which the init container writes as web.conf's base.
+type DelugeConfig struct {
+	URL          string `json:"url"`
+	URLBase      string `json:"urlBase"`
+	PasswordFile string `json:"passwordFile"`
+}
+
 // BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
 // Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
 // and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
@@ -347,6 +357,13 @@ func (c *Config) validate() error {
 	if c.Transmission != nil {
 		if err := requireFields("transmission", map[string]string{
 			fieldURL: c.Transmission.URL, fieldURLBase: c.Transmission.URLBase,
+		}); err != nil {
+			return err
+		}
+	}
+	if c.Deluge != nil {
+		if err := requireFields("deluge", map[string]string{
+			fieldURL: c.Deluge.URL, fieldURLBase: c.Deluge.URLBase, fieldPasswordFile: c.Deluge.PasswordFile,
 		}); err != nil {
 			return err
 		}

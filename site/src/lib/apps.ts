@@ -64,6 +64,7 @@ const links = (parse(linksRaw) ?? {}) as Record<string, Links>;
 export const displayNames: Record<string, string> = {
 	qbittorrent: 'qBittorrent',
 	transmission: 'Transmission',
+	deluge: 'Deluge',
 	sonarr: 'Sonarr',
 	radarr: 'Radarr',
 	lidarr: 'Lidarr',

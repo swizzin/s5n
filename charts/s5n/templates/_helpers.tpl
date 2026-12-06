@@ -80,6 +80,15 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
 {{- end -}}
 
+{{- /* s5n.delugeLibtorrent: the libtorrent line a preset's spelling depends on, read from the
+       tag the pod runs: the -lt1.2 builds keep a cache a preset sizes, and 2.1 removed it
+       (include/libtorrent/settings_pack.hpp at v1.2.20 and v2.1.3). */}}
+{{- define "s5n.delugeLibtorrent" -}}
+{{- $apps := .root.Files.Get "variants.yaml" | fromYaml -}}
+{{- $v := default dict (get $apps.deluge (toString (default "default" .image.variant))) -}}
+{{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
+{{- end -}}
+
 {{- /* The claims every pod mounts. The chart creates no storage: box creates them from the
        grant's host paths, and a plain `helm install` expects the operator to have. So no host
        path is in a pod spec, and Pod Security "restricted" admits every pod. */}}

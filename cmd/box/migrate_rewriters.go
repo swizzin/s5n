@@ -8,6 +8,7 @@ import (
 	_ "github.com/swizzin/s5n/internal/migrate/autobrr"
 	_ "github.com/swizzin/s5n/internal/migrate/bazarr"
 	_ "github.com/swizzin/s5n/internal/migrate/calibreweb"
+	_ "github.com/swizzin/s5n/internal/migrate/deluge"
 	_ "github.com/swizzin/s5n/internal/migrate/emby"
 	_ "github.com/swizzin/s5n/internal/migrate/filebrowser"
 	_ "github.com/swizzin/s5n/internal/migrate/flood"

@@ -86,6 +86,29 @@ apps:
         row: transmission torrent port
     questions: []
 
+  # Opt-in: a torrent client with a daemon and a web UI of its own, for a person who came
+  # from a Deluge source. Its trackers and peers are outside the release.
+  deluge:
+    description: a torrent client with its own daemon and web UI
+    instances: false
+    default: false
+    # Nothing inside the release: its trackers and peers are outside it, and its web API is
+    # what the Arrs' own Deluge client dials.
+    #
+    # Snapshot: the four config files the daemon and the web UI read, each torrent's place
+    # in the queue with the save path it was added under (torrentmanager.py:977 at 2.2.0
+    # pickles TorrentManagerState, and its TorrentState carries save_path), the resume data
+    # libtorrent writes, and the plugins' own state.
+    snapshot: [core.conf, web.conf, auth, hostlist.conf, state/*, plugins/*]
+    # Two ports on the node: the peer port, and the daemon's RPC port when the desktop
+    # client is switched on. Both are the grant's, as qBittorrent's is.
+    ports:
+      - block: torrent
+        row: deluge torrent port
+      - block: thinClient
+        row: deluge daemon port
+    questions: []
+
   sonarr:
     description: TV, from the tracker to the library
     instances: true
@@ -96,7 +119,7 @@ apps:
     # too, through its qBittorrent proxy (docs/features/reverse-proxy.md at v1.37.0). Plex and
     # Jellyfin are its Connect notifications, the library refresh after an import, which the
     # operator adds by hand.
-    calls: [qbittorrent, transmission, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
+    calls: [qbittorrent, transmission, deluge, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
     # An Arr's database and the config.xml that points at it, with the SQLite companions a
     # migration writes beside them (PathExtensions.cs at v5.0.0.2907: the DB constant,
     # GetDatabase and GetConfigPath). The log database and MediaCover are not state a migration
@@ -112,7 +135,7 @@ apps:
     default: true
     # The same as Sonarr, for the same reasons
     # (src/NzbDrone.Core/Applications/Radarr/Radarr.cs).
-    calls: [qbittorrent, transmission, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
+    calls: [qbittorrent, transmission, deluge, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
     # The same as Sonarr (PathExtensions.cs at v7.0.0.10815: radarr.db, config.xml).
     snapshot: [radarr.db, radarr.db-wal, radarr.db-shm, config.xml]
     questions: []
@@ -123,7 +146,7 @@ apps:
     default: true
     # It pushes indexers to the Arrs and tests each application it registers. The wiring gives
     # it no download client, but its search page grabs a release into one the operator adds.
-    calls: [sonarr, radarr, lidarr, qbittorrent, transmission, sabnzbd, nzbget, jackett, nzbhydra2]
+    calls: [sonarr, radarr, lidarr, qbittorrent, transmission, deluge, sabnzbd, nzbget, jackett, nzbhydra2]
     # The same again (PathExtensions.cs at v2.7.0.5723: prowlarr.db, config.xml).
     snapshot: [prowlarr.db, prowlarr.db-wal, prowlarr.db-shm, config.xml]
     questions: []
@@ -408,7 +431,7 @@ apps:
     # over Lidarr's /api/v1 (prowlarr@v3.1.0.5799:
     # src/NzbDrone.Core/Applications/Lidarr/Lidarr.cs, LidarrSettings.cs and ILidarrV1Proxy),
     # and the media servers its Connect refreshes.
-    calls: [qbittorrent, transmission, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
+    calls: [qbittorrent, transmission, deluge, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
     # Its database, the config.xml that points at it, and the SQLite companions
     # (PathExtensions.cs at v3.1.2.4902: APP_CONFIG_FILE and DB).
     snapshot: [lidarr.db, lidarr.db-wal, lidarr.db-shm, config.xml]

@@ -242,12 +242,20 @@ spec:
     {{- else }}
     []
     {{- end }}
-    {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+    {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "deluge") }}
     - ports:
         - port: bt-tcp
           protocol: TCP
         - port: bt-udp
           protocol: UDP
+    {{- if and (eq $inst.app "deluge") $inst.cfg.thinClient.enabled }}
+    {{- /* The daemon's RPC port, when the thin client is on: a desktop anywhere dials the
+           node, and its account is the credential. It is admin on the daemon, which is why
+           the switch is the grant's. */}}
+    - ports:
+        - port: daemon
+          protocol: TCP
+    {{- end }}
     {{- else if eq $inst.app "syncthing" }}
     {{- /* Every peer on the internet dials the sync port, on either protocol. The GUI has no
            rule of its own: the http port above admits only the Gateway. */}}

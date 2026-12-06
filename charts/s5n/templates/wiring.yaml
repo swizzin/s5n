@@ -99,6 +99,16 @@
       "url" (printf "http://transmission:%v" .Values.apps.transmission.port)
       "urlBase" "/transmission/") }}
 {{- end }}
+{{- if and .Values.apps.deluge .Values.apps.deluge.enabled }}
+{{- /* Deluge's JSON API keeps the login the chart generated -- the Arrs' own Deluge client
+       sends that password -- and the route keeps /deluge, which the init container writes as
+       web.conf's base. The Job adds the client to every Arr, with that instance's own
+       download directory. */}}
+{{- $_ := set $cfg "deluge" (dict
+      "url" (printf "http://deluge:%v" .Values.apps.deluge.port)
+      "urlBase" "/deluge/"
+      "passwordFile" "/etc/s5n/keys/deluge-web-password") }}
+{{- end }}
 {{- if and .Values.apps.prowlarr .Values.apps.prowlarr.enabled }}
 {{- $_ := set $cfg "prowlarr" (dict
       "url" (printf "http://prowlarr:%v" .Values.apps.prowlarr.port)

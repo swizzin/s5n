@@ -59,7 +59,7 @@ var downloadClientsKnown = map[string]bool{
 // downloadClientsBoxRuns are the clients box runs (charts/s5n/catalog.yaml). Any
 // other implementation is left and called out: rewriting it would point at an app
 // that does not speak its protocol, and deleting it is the operator's call.
-var downloadClientsBoxRuns = map[string]bool{"qbittorrent": true, "sabnzbd": true}
+var downloadClientsBoxRuns = map[string]bool{"qbittorrent": true, "sabnzbd": true, "deluge": true}
 
 // notificationTargets name another machine on the source; other notifiers point
 // outside it and are left alone.
@@ -285,8 +285,8 @@ func (a *analysis) downloadClient(p provider) error {
 	if has && !downloadClientsBoxRuns[impl] {
 		a.left = append(a.left, rewrite.Left{
 			File: a.file, Where: where + ".host", What: ad.text(),
-			Why: fmt.Sprintf("%s client: this box runs qBittorrent and SABnzbd", p.implementation),
-			Detail: fmt.Sprintf("%q is a %s client and this box runs only qBittorrent and SABnzbd, so a rewrite would point it at an app that does not speak its protocol; delete it in the Arr if you do not need it",
+			Why: fmt.Sprintf("%s client: this box runs the clients its release installs", p.implementation),
+			Detail: fmt.Sprintf("%q is a %s client and this box runs the clients its release installs, so a rewrite would point it at an app that is not there; delete it in the Arr if you do not need it",
 				p.name, p.implementation),
 		})
 		return nil

@@ -700,7 +700,7 @@ func TestClientTypeBoxDoesNotRunExistsIsLeft(t *testing.T) {
 	dir := t.TempDir()
 	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
 		`INSERT INTO DownloadClients (Id, Name, Enable, Implementation, Settings) VALUES
-			(1, 'deluge', 1, 'Deluge', '{"host":"192.0.2.77","port":8112,"useSsl":false,"downloadDirectory":"/srv/remote/downloads"}'),
+			(1, 'flood', 1, 'Flood', '{"host":"192.0.2.77","port":8112,"useSsl":false,"directorydefault":"/srv/remote/downloads"}'),
 			(2, 'rtorrent', 0, 'RTorrent', '{"host":"192.0.2.78","port":443,"useSsl":true,"tvDirectory":"/srv/remote/tv"}')`,
 	)...)
 	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")
