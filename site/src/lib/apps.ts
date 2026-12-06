@@ -65,6 +65,7 @@ export const displayNames: Record<string, string> = {
 	qbittorrent: 'qBittorrent',
 	transmission: 'Transmission',
 	rtorrent: 'rTorrent',
+	deluge: 'Deluge',
 	sonarr: 'Sonarr',
 	radarr: 'Radarr',
 	lidarr: 'Lidarr',

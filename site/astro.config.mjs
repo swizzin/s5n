@@ -45,6 +45,7 @@ export default defineConfig({
 						'apps/autobrr',
 						'apps/bazarr',
 						'apps/calibre-web',
+						'apps/deluge',
 						'apps/emby',
 						'apps/filebrowser',
 						'apps/flood',
