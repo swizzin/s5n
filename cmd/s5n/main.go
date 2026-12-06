@@ -65,6 +65,8 @@ func main() {
 		err = runTransmissionConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
+	case "rpc-filter":
+		err = runRPCFilter(os.Args[2:])
 	case "probe":
 		err = runProbe(os.Args[2:])
 	case "version":
@@ -95,6 +97,7 @@ commands:
   jackett-config   write the port, URL base, listen bind, update switch and empty dashboard password into ServerConfig.json
   nzbhydra2-config write the port, URL base, own login and update check into nzbhydra.yml
   transmission-config write the RPC prefix, peer port and download paths into settings.json
+  rpc-filter       forward rTorrent's XML-RPC requests, allowing only the methods a profile's clients send
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
