@@ -13,6 +13,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/delconf"
+	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/wiring"
 )
 
@@ -55,12 +56,18 @@ func runDelugeConfig(args []string) error {
 	if err != nil {
 		return err
 	}
+	// The web UI's login skip is qBittorrent's effective list: the chart's derived subnets
+	// when box wrote them, and the private ranges a plain install keeps when it did not.
+	bypass, err := qbtconf.LoginBypass(delugeBypassFromEnv())
+	if err != nil {
+		return err
+	}
 	s := delconf.Settings{
 		Base:            *base,
 		HostID:          delconf.HostID,
 		DaemonPassword:  daemonPassword,
 		WebPassword:     webPassword,
-		BypassSubnets:   delugeBypassFromEnv(),
+		BypassSubnets:   bypass,
 		WebPort:         *port,
 		ThinClient:      *thinClient,
 		PeerPort:        *peerPort,
