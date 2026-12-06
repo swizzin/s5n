@@ -4,21 +4,26 @@
 apps:
   qbittorrent:
     description: the download client
+    group: torrent
   sonarr:
     description: the television library
+    group: library
     # An app that signs in through the login's OIDC provider: apply has to
     # register its client, in a Secret that lives in the seedbox's namespace.
     oidc: true
   radarr:
     description: the film library, served at a name of its own
+    group: library
     exposure: host
     # It signs its own users in, so its host bypasses the login: the rule
     # write carries this list from the catalog, not from a name in box.
     login: own
   jellyfin:
     description: the media server
+    group: media
   # It keeps no accounts of its own: the app whose sign-in box reads from the receipt.
   jfa-go:
     description: invites people onto the media server
+    group: media
     requires:
       - [jellyfin]

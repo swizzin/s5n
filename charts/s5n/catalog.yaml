@@ -6,7 +6,14 @@
 #
 # Every app under `apps:` has exactly one entry here, and internal/catalog refuses a
 # manifest that disagrees, or a question whose key is not a chart value or is a grant key:
-# the grant (domain, paths, uid, app list) is box's own question.
+# the grant (domain, paths, uid, allowlist) is box's own question.
+#
+# `group` is the catalog group the app belongs to, named for the job rather than the app
+# family so a replacement lands in the group of what it replaces. A grant's `allow:` names
+# apps and groups in one list, so a group is never an app's own name and never `all`,
+# the grant's word for every app; internal/catalog refuses an entry that has no group,
+# and one whose repository another app also blesses (the admission policy narrows by
+# repository).
 #
 # A question is `key` (the values path it writes), `prompt`, `help` (one optional line),
 # `kind` (`string`, `secret`, `bool`, or `transient` -- a secret that outlives no file:
@@ -48,6 +55,7 @@
 apps:
   qbittorrent:
     description: the download client; it seeds what the Arrs grab
+    group: torrent
     instances: false
     default: true
     # The download client is called, and calls nothing inside the release: its trackers and
@@ -70,6 +78,7 @@ apps:
 
   transmission:
     description: a second torrent client, beside qBittorrent
+    group: torrent
     instances: false
     default: false
     # Its trackers and peers are outside the release. Every Arr, Prowlarr, autobrr,
@@ -130,6 +139,7 @@ apps:
 
   sonarr:
     description: TV, from the tracker to the library
+    group: library
     instances: true
     default: true
     # Its download clients, and Prowlarr: Prowlarr syncs each indexer into the Arr with its base
@@ -150,6 +160,7 @@ apps:
 
   radarr:
     description: films, from the tracker to the library
+    group: library
     instances: true
     default: true
     # The same as Sonarr, for the same reasons
@@ -161,6 +172,7 @@ apps:
 
   prowlarr:
     description: one indexer list, kept in sync with the Arrs
+    group: indexers
     instances: false
     default: true
     # It pushes indexers to the Arrs and tests each application it registers. The wiring gives
@@ -175,6 +187,7 @@ apps:
   # feed by hand, with the key the app minted, as on the source.
   jackett:
     description: an indexer proxy the Arrs read over Torznab
+    group: indexers
     instances: false
     default: false
     # It calls nothing inside the release: its indexers are sites on the internet. The
@@ -193,6 +206,7 @@ apps:
   # an Arr: a person adds each Newznab feed by hand, with the key the app minted.
   nzbhydra2:
     description: a usenet indexer proxy the Arrs read over Newznab
+    group: usenet
     instances: false
     default: false
     # It calls nothing inside the release: its indexers are sites on the internet.
@@ -209,6 +223,7 @@ apps:
 
   plex:
     description: the media server your players talk to
+    group: media
     instances: false
     default: true
     # Plex calls nothing in the release: players are outside it, and the apps that dial it are
@@ -240,6 +255,7 @@ apps:
 
   tautulli:
     description: watch history and stats for Plex
+    group: media
     instances: false
     default: true
     # Its PMS link and its history both come from Plex's own API.
@@ -258,6 +274,7 @@ apps:
 
   seerr:
     description: a request page for the people you share with
+    group: media
     # One Seerr per media server: it talks to exactly one, so a box with Plex and Jellyfin
     # runs `seerr` and `seerr-jellyfin`, each at a name of its own.
     instances: true
@@ -285,6 +302,7 @@ apps:
   # software until a GPU is a platform feature.
   jellyfin:
     description: a media server your players talk to, with its own accounts
+    group: media
     instances: false
     default: false
     # It calls nothing in the release: its players are outside it. Seerr, Maintainerr, Bazarr
@@ -316,6 +334,7 @@ apps:
   # base-URL setting. It transcodes in software until a GPU is a platform feature.
   emby:
     description: a media server your players talk to, with its own accounts
+    group: media
     instances: false
     default: false
     # It calls nothing in the release: its players are outside it, and nothing here is wired
@@ -340,6 +359,7 @@ apps:
   # defaults has no music tree, and the server reads what is already there.
   navidrome:
     description: a music server your players talk to, in a browser
+    group: media
     instances: false
     default: false
     # It calls nothing inside the release: its players are outside it, and it reads the
@@ -361,6 +381,7 @@ apps:
   # installed the defaults.
   qui:
     description: cross-seed and automation for qBittorrent, in one page
+    group: torrent
     instances: false
     default: false
     # qui speaks OIDC, so it signs in through the login's own provider rather than behind a
@@ -383,6 +404,7 @@ apps:
   # client, and it is idle until the operator configures indexers by hand.
   autobrr:
     description: grabs a release when it is announced, before the feed catches up
+    group: torrent
     instances: false
     default: false
     # autobrr speaks OIDC too, and only OIDC: at v1.90.0 it has no way to run without a login of
@@ -409,6 +431,7 @@ apps:
   # can show.
   flood:
     description: a second web UI for qBittorrent, with its own RSS rules
+    group: torrent
     instances: false
     default: false
     requires:
@@ -428,6 +451,7 @@ apps:
   # the moment it is connected.
   pbh:
     description: drops the peers that cheat, leech or misbehave
+    group: torrent
     instances: false
     default: false
     # Its whole job: read each downloader's peers and drop what its rules ban. The
@@ -448,6 +472,7 @@ apps:
   # music library and its root folder needs profiles the operator tunes.
   lidarr:
     description: music, from the tracker to the library
+    group: library
     instances: true
     default: false
     # The same as Sonarr and Radarr: its download clients, Prowlarr, which syncs each indexer
@@ -465,6 +490,7 @@ apps:
   # runs bazarr-4k beside bazarr.
   bazarr:
     description: subtitles for the TV and films the Arrs already have
+    group: library
     instances: true
     default: false
     # The two it reads, and the media servers it refreshes after a subtitle download
@@ -486,6 +512,7 @@ apps:
   # Arrs call it, which is the `calls: [sabnzbd]` they carry.
   sabnzbd:
     description: the usenet download client; it fetches what the Arrs grab
+    group: usenet
     instances: false
     default: false
     # Everything SABnzbd knows -- servers, categories, folders, switches -- is this one INI
@@ -503,6 +530,7 @@ apps:
   # and Prowlarr call it, which is the `calls: [nzbget]` they carry.
   nzbget:
     description: the other usenet download client; it fetches what the Arrs grab
+    group: usenet
     instances: false
     default: false
     login: portal
@@ -521,6 +549,7 @@ apps:
   # front, and the app's round trip reaches the same person, so a visit looks like one login.
   filebrowser:
     description: a file manager for the downloads and the library, in a browser
+    group: tools
     instances: false
     default: false
     oidc: true
@@ -539,6 +568,7 @@ apps:
   # (web/src/utils/baseUrl.ts, web/build.go at v0.17.0), so the route keeps the prefix.
   netronome:
     description: measures the line's speed and keeps the history
+    group: tools
     instances: false
     default: false
     # Its own login is off, in the way its own config file documents for a reverse proxy: a
@@ -557,6 +587,7 @@ apps:
   # Nothing here configures it; it is set up in its own UI.
   maintainerr:
     description: deletes what nobody watched, once your rules say so
+    group: media
     instances: false
     default: false
     # Everything it acts on and every place a rule is written: Plex or Jellyfin, and Tautulli,
@@ -580,6 +611,7 @@ apps:
   # to show. Its page is served under /calibre-web, and the box's login is its sign-in.
   calibre-web:
     description: reads the ebooks the box keeps, in a browser
+    group: media
     instances: false
     default: false
     # The init step turns on its reverse-proxy header and names the one the login forwards
@@ -601,6 +633,7 @@ apps:
   # invite page it hands out is public, because the person opening it has no box login.
   jfa-go:
     description: invites people onto the box's Jellyfin, with a link
+    group: media
     instances: false
     default: false
     # Jellyfin's accounts are what it makes, so it signs in to Jellyfin as the
@@ -633,6 +666,7 @@ apps:
   # Opt-in: a box with no other machine to sync with has nothing for it to do.
   syncthing:
     description: keeps a folder the same on your other devices
+    group: tools
     instances: false
     default: false
     # Its GUI writes relative asset and API URLs (gui/default/index.html's script tags and

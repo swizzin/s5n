@@ -242,16 +242,21 @@ func TestTorrentPortIsDecidedForAChartThatDoesNotDeclarePorts(t *testing.T) {
 	const legacyManifest = `apps:
   alpha:
     description: the first app
+    group: library
   beta:
     description: the second app
+    group: media
     instances: true
   gamma:
     description: the app with its own host
+    group: tools
     exposure: host
   qbittorrent:
     description: the app with the peer port
+    group: torrent
   delta:
     description: the app with a second node port
+    group: indexers
 `
 	cat, err := catalog.Parse("catalog.yaml", []byte(legacyManifest), chart.Values, chart.Schema)
 	if err != nil {

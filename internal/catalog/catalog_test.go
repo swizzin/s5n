@@ -17,6 +17,7 @@ import (
 const miniManifest = `apps:
   alpha:
     description: the first app
+    group: library
     instances: false
     default: true
     questions:
@@ -31,6 +32,7 @@ const miniManifest = `apps:
         default: false
   beta:
     description: the second app
+    group: media
     instances: true
     default: false
     questions:
@@ -45,6 +47,7 @@ const miniManifest = `apps:
 const brokenManifest = `apps:
   alpha:
     description: ""
+    group: library
     instances: true
     default: true
     questions:
@@ -64,6 +67,7 @@ const brokenManifest = `apps:
         kind: whisper
   beta:
     description: the second app
+    group: media
     instances: false
     questions:
       - key: apps.beta.greeting
@@ -80,6 +84,7 @@ const brokenManifest = `apps:
         kind: string
   gamma:
     description: not an app
+    group: tools
     instances: false
     default: false
     questions: []
@@ -787,6 +792,123 @@ func TestRealChartManifestLoads(t *testing.T) {
 		}
 		if len(app.Questions) != 0 {
 			t.Fatalf("apps.%s asks %d questions, want none", name, len(app.Questions))
+		}
+	}
+}
+
+// The grant's allowlist names apps and catalog groups in one list, so every entry
+// names a group, a group is never an app's own name and never `all`.
+func TestEveryAppNamesAGroup(t *testing.T) {
+	cases := []struct {
+		name, manifest string
+		wants          []string
+	}{
+		{
+			name:     "no group",
+			manifest: strings.Replace(miniManifest, "    group: library\n", "", 1),
+			wants:    []string{"apps.alpha.group: is missing"},
+		},
+		{
+			name:     "a group named like an app",
+			manifest: strings.Replace(miniManifest, "    group: library\n", "    group: beta\n", 1),
+			wants:    []string{"apps.alpha.group", `"beta" is an app's name`},
+		},
+		{
+			name:     "all is the grant's word",
+			manifest: strings.Replace(miniManifest, "    group: library\n", "    group: all\n", 1),
+			wants:    []string{"apps.alpha.group", "the grant's word for every app"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.manifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted:\n%s", tc.manifest)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error does not name %q: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// The chart's own groups, from the table in docs/box.md: one group per app, named
+// for the job, and `box allow <group>` is what a new app in a group inherits.
+func TestTheChartsGroups(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	want := map[string][]string{
+		"torrent":  {"autobrr", "flood", "pbh", "qbittorrent", "qui", "transmission"},
+		"usenet":   {"nzbget", "nzbhydra2", "sabnzbd"},
+		"indexers": {"jackett", "prowlarr"},
+		"library":  {"bazarr", "lidarr", "radarr", "sonarr"},
+		"media":    {"calibre-web", "emby", "jellyfin", "jfa-go", "maintainerr", "navidrome", "plex", "seerr", "tautulli"},
+		"tools":    {"filebrowser", "netronome", "syncthing"},
+	}
+	got := map[string][]string{}
+	for _, app := range cat.Apps() {
+		if app.Group == "" {
+			t.Fatalf("apps.%s names no group", app.Name)
+		}
+		got[app.Group] = append(got[app.Group], app.Name)
+	}
+	for _, apps := range got {
+		sort.Strings(apps)
+	}
+	for group, apps := range want {
+		if strings.Join(got[group], ",") != strings.Join(apps, ",") {
+			t.Fatalf("group %s = %v, want %v", group, got[group], apps)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("the catalog has %d groups, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// A blessed repository is one app's: the admission policy narrows a grant by
+// repository, so a repository two apps shared could not say which app a namespace
+// may run. Two variants of one app may share it; box's own images name no app.
+func TestABlessedRepositoryBelongsToOneApp(t *testing.T) {
+	cat, err := parseMini(t, miniManifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	shared := `alpha:
+  default:
+    repository: ghcr.io/example/shared
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+  alternate:
+    repository: ghcr.io/example/shared
+    tag: "1.0.0-alt"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
+toolbox:
+  default:
+    repository: ghcr.io/example/shared
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000003
+beta:
+  default:
+    repository: ghcr.io/example/beta
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000004
+`
+	if err := cat.CheckRepositories([]byte(shared)); err != nil {
+		t.Fatalf("two variants of alpha and a section naming no app were refused: %v", err)
+	}
+
+	two := strings.Replace(shared, "ghcr.io/example/beta", "ghcr.io/example/shared", 1)
+	if err := cat.CheckRepositories([]byte(two)); err == nil {
+		t.Fatal("alpha and beta were accepted on one repository")
+	} else {
+		for _, want := range []string{"ghcr.io/example/shared", "alpha", "beta"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error does not name %q: %v", want, err)
+			}
 		}
 	}
 }

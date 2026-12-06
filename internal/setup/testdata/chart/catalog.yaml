@@ -3,6 +3,7 @@
 apps:
   alpha:
     description: the first app
+    group: library
     instances: false
     default: true
     # It signs in through the login's provider: init writes the Gateway's
@@ -16,6 +17,7 @@ apps:
         default: hello
   beta:
     description: the second app
+    group: media
     instances: true
     default: true
     questions:
@@ -26,6 +28,7 @@ apps:
   # certifies it, and its rules are about the name rather than a path.
   gamma:
     description: the app with its own host
+    group: tools
     instances: false
     default: false
     exposure: host

@@ -19,16 +19,22 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/internal/admission"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/snapshot"
 )
 
 // FileName is the manifest inside a chart directory, next to values.yaml.
 const FileName = "catalog.yaml"
+
+// variantsFile is the chart's blessed image list, the file the repository check
+// reads beside the manifest.
+const variantsFile = "variants.yaml"
 
 // MaxManifest bounds the manifest box will read: the real one is a few KB, and
 // "read whatever this file says" needs a limit.
@@ -115,6 +121,10 @@ type App struct {
 	// Description is one line, shown beside the app when init asks which apps
 	// the box should have.
 	Description string `yaml:"description"`
+	// Group is the catalog group the app belongs to, named for the job rather
+	// than the app family so a replacement lands in the group of what it
+	// replaces. A grant's `allow` names apps and groups in one list.
+	Group string `yaml:"group"`
 	// Instances says the app takes more than one instance (the Arrs do); the
 	// instances are the grant's.
 	Instances bool `yaml:"instances"`
@@ -283,6 +293,7 @@ type manifest struct {
 
 type manifestApp struct {
 	Description string     `yaml:"description"`
+	Group       string     `yaml:"group"`
 	Instances   bool       `yaml:"instances"`
 	Default     bool       `yaml:"default"`
 	Exposure    Exposure   `yaml:"exposure"`
@@ -314,9 +325,44 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
+// CheckRepositories refuses one blessed repository under two catalog apps: the
+// admission policy narrows a grant by repository (docs/box.md), so a shared one
+// could not say which app a namespace may run.
+func (c *Catalog) CheckRepositories(variants []byte) error {
+	images, err := admission.Images(variants)
+	if err != nil {
+		return err
+	}
+	owners := map[string][]string{}
+	for _, app := range c.apps {
+		for _, image := range images[app.Name] {
+			repo := strings.TrimSpace(image.Repository)
+			if repo == "" {
+				continue
+			}
+			if n := len(owners[repo]); n == 0 || owners[repo][n-1] != app.Name {
+				owners[repo] = append(owners[repo], app.Name)
+			}
+		}
+	}
+	var problems []string
+	for repo, apps := range owners {
+		if len(apps) < 2 {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("variants.yaml: %s is the image of %s; one repository belongs to one app, because the admission policy narrows a grant by repository",
+			repo, strings.Join(apps, " and ")))
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return errors.New(strings.Join(problems, "\n"))
+}
+
 // Load reads and validates the catalog manifest in a chart directory, with the
-// values.yaml and values.schema.json it shipped with. `box configure` reads a chart
-// release instead and calls Parse with exactly those three files.
+// values.yaml, values.schema.json and variants.yaml it shipped with. `box
+// configure` reads a chart release instead and calls Parse with the first three.
 func Load(dir string) (*Catalog, error) {
 	raw, err := readCapped(filepath.Join(dir, FileName))
 	if err != nil {
@@ -333,7 +379,18 @@ func Load(dir string) (*Catalog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chart %s: values.schema.json: %w", dir, err)
 	}
-	return Parse(filepath.Join(dir, FileName), raw, values, schema)
+	variants, err := readCapped(filepath.Join(dir, variantsFile))
+	if err != nil {
+		return nil, fmt.Errorf("chart %s: %s: %w", dir, variantsFile, err)
+	}
+	cat, err := Parse(filepath.Join(dir, FileName), raw, values, schema)
+	if err != nil {
+		return nil, err
+	}
+	if err := cat.CheckRepositories(variants); err != nil {
+		return nil, fmt.Errorf("chart %s: %w", dir, err)
+	}
+	return cat, nil
 }
 
 // Parse builds a catalog from the manifest bytes and the chart's values and
@@ -432,6 +489,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 		app := App{
 			Name:        name,
 			Description: strings.TrimSpace(entry.Description),
+			Group:       strings.TrimSpace(entry.Group),
 			Instances:   entry.Instances,
 			Default:     entry.Default,
 			Exposure:    entry.Exposure,
@@ -535,12 +593,29 @@ func (c *Catalog) SelfAuthenticating() []string {
 	return out
 }
 
+// validateGroup checks an entry's catalog group: every app names one, it is never
+// an app's own name (a grant names apps and groups in one list, so one word cannot
+// mean both) and never `all`, which the grant reserves for every app.
+func validateGroup(app *App, chartApps map[string]chartApp) []string {
+	switch app.Group {
+	case "":
+		return []string{fmt.Sprintf("apps.%s.group: is missing; every app names one of the catalog's groups", app.Name)}
+	case "all":
+		return []string{fmt.Sprintf("apps.%s.group: \"all\" is the grant's word for every app; name the group %s belongs to", app.Name, app.Name)}
+	}
+	if _, ok := chartApps[app.Group]; ok {
+		return []string{fmt.Sprintf("apps.%s.group: %q is an app's name; a grant names apps and groups in one list, so a group cannot be one", app.Name, app.Group)}
+	}
+	return nil
+}
+
 // validateApp checks one manifest entry: its description (init shows it), the
 // instances flag against the shape values.yaml gives the app, the apps it says
 // it dials, and every question. The messages name the entry, because that is
 // what a contributor edits.
 func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *schema, portRows map[string]string) []string {
 	var problems []string
+	problems = append(problems, validateGroup(app, chartApps)...)
 	if app.Description == "" {
 		problems = append(problems, fmt.Sprintf("apps.%s.description: is empty; configure shows it when it asks which apps the box has", app.Name))
 	} else if strings.ContainsAny(app.Description, "\n\r") {

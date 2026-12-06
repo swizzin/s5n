@@ -3,9 +3,12 @@
 apps:
   qbittorrent:
     description: torrents
+    group: torrent
     snapshot: [qBittorrent/qBittorrent.conf]
   sonarr:
     description: TV
+    group: library
   radarr:
     description: films
+    group: library
     snapshot: [radarr.db, radarr.db-wal, radarr.db-shm, config.xml]
