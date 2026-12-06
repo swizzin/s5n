@@ -86,13 +86,14 @@ type MaintainerrOwned struct {
 }
 
 // ArrOwned is what the Job owns on one Arr instance: the qBittorrent client and,
-// when the release runs them, the SABnzbd, NZBGet and Transmission ones. None stores
-// a credential the Job can read back, so there is no fingerprint.
+// when the release runs them, the SABnzbd, NZBGet, Transmission and rTorrent ones.
+// None stores a credential the Job can read back, so there is no fingerprint.
 type ArrOwned struct {
 	DownloadClient int `json:"downloadClient,omitempty"`
 	Sabnzbd        int `json:"sabnzbd,omitempty"`
 	Nzbget         int `json:"nzbget,omitempty"`
 	Transmission   int `json:"transmission,omitempty"`
+	Rtorrent       int `json:"rtorrent,omitempty"`
 }
 
 // ProwlarrOwned is what the Job owns in Prowlarr: one application per Arr instance,
@@ -218,6 +219,23 @@ func (o *OwnedRecord) SetArrTransmissionClientID(instance string, id int) {
 	}
 	rec := o.Arr[instance]
 	rec.Transmission = id
+	o.Arr[instance] = rec
+}
+
+// ArrRtorrentClientID returns the recorded id for an Arr instance's rTorrent
+// download client, or 0 when nothing is recorded.
+func (o *OwnedRecord) ArrRtorrentClientID(instance string) int {
+	return o.Arr[instance].Rtorrent
+}
+
+// SetArrRtorrentClientID records the id of the rTorrent client the Job created or
+// adopted for an Arr instance.
+func (o *OwnedRecord) SetArrRtorrentClientID(instance string, id int) {
+	if o.Arr == nil {
+		o.Arr = map[string]ArrOwned{}
+	}
+	rec := o.Arr[instance]
+	rec.Rtorrent = id
 	o.Arr[instance] = rec
 }
 

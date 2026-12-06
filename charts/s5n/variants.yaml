@@ -90,6 +90,39 @@ transmission:
     tag: "4.1.4"
     digest: sha256:4d7179443512c84e564e2c8c5e5f17b0db069f63a48eded5f0e371f7429a7463
 
+rtorrent:
+  default:
+    # Swizzin's build of rTorrent 0.16.29 on rakshasa's libtorrent 0.16.29: headless
+    # (--without-ncurses), tini as PID 1, PHP CLI for ruTorrent's event handlers, and the
+    # SCGI socket under /run/rtorrent (README of github.com/swizzin/containers apps/rtorrent).
+    repository: ghcr.io/swizzin/rtorrent
+    tag: "0.16.29"
+    digest: sha256:1473ecd8bfd97228a8080acdc7e2fdff7168cac3456f4da0f3d6bf44bd95d199
+
+rutorrent:
+  default:
+    # The slim build: php-fpm 8.4 and mediainfo, without ffmpeg and sox, so screenshots and
+    # the spectrogram plugin stay off. The tree is copied to the pod's emptyDir by its
+    # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
+    repository: ghcr.io/swizzin/rutorrent
+    tag: "5.3.28"
+    digest: sha256:e0e65b7515177fe9a93938482c8a0ce90a2aa3c18399d05e4b9529641f87200a
+  full:
+    # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
+    # Same tree, same php-fpm; only the two programs differ.
+    repository: ghcr.io/swizzin/rutorrent
+    tag: "5.3.28-full"
+    digest: sha256:ab0f2456747a82998065c0b41bcc893d1b36359ee795150cb8111e3e89ce93d2
+
+nginx:
+  default:
+    # The unprivileged nginx the web tier runs: user 101, no privileged port, its pid and
+    # temp paths under /tmp, and /etc/nginx/conf.d read from a ConfigMap (README of
+    # github.com/swizzin/containers apps/rutorrent, "Running it").
+    repository: nginxinc/nginx-unprivileged
+    tag: "alpine-slim"
+    digest: sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7
+
 sonarr:
   default:
     repository: ghcr.io/home-operations/sonarr

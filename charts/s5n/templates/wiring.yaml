@@ -99,6 +99,13 @@
       "url" (printf "http://transmission:%v" .Values.apps.transmission.port)
       "urlBase" "/transmission/") }}
 {{- end }}
+{{- if and .Values.apps.rtorrent .Values.apps.rtorrent.enabled }}
+{{- /* The third torrent client: no credential (the daemon has no login on its socket), and
+       the Arrs dial the filter's arrs listener at its root. The Arr client's own urlBase is
+       RPC2, which the Arr appends to this plain address. */}}
+{{- $_ := set $cfg "rtorrent" (dict
+      "url" "http://rtorrent:5000") }}
+{{- end }}
 {{- if and .Values.apps.prowlarr .Values.apps.prowlarr.enabled }}
 {{- $_ := set $cfg "prowlarr" (dict
       "url" (printf "http://prowlarr:%v" .Values.apps.prowlarr.port)

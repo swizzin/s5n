@@ -14,6 +14,9 @@
 {{- $cfg := $inst.cfg }}
 {{- $ctx := dict "root" $root "inst" $inst }}
 {{- $urlBase := printf "/%s" $inst.name }}
+{{- /* ruTorrent is the page, at a name of its own: the app is rtorrent, and the tree the
+       web tier serves is /srv/rutorrent (apps/rutorrent/README.md, "The shared tree"). */}}
+{{- if eq $inst.app "rtorrent" }}{{ $urlBase = "/rutorrent" }}{{ end }}
 {{- $exposure := include "s5n.exposure" (dict "root" $root "app" $inst.app) | trim }}
 {{- /* An app that signs in through the login's OIDC provider: the catalog's `oidc: true`,
        the same flag box reads to register the client.
@@ -36,7 +39,7 @@
        default: a fixed number in the upper NodePort band is one the API server may hand to
        another Service first. box picks a free one from the lower band and records it. */}}
 {{- $torrentPort := "" }}
-{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") }}
 {{- $torrentPort = required (printf "apps.%s.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" $inst.app) (($cfg.torrent | default dict).port) }}
 {{- end }}
 {{- /* The sync port, on TCP and QUIC together: a peer is told the one number it dials, and
@@ -154,6 +157,69 @@ data:
         noauth: true
         {{- end }}
 {{- end }}
+{{- if eq $inst.app "rtorrent" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $inst.name }}-rc
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+data:
+  rtorrent.rc: |
+    {{- /* The imports run first, so a person's own line survives; the keys below are box's
+           and are the last word. try_import does not fail on a missing file, which is how a
+           box with no preset runs. */}}
+    try_import = /config/rtorrent.preset.rc
+    try_import = /config/rtorrent.rc
+    system.daemon.set = true
+    network.scgi.open_local = /run/rtorrent/rpc.sock
+    execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
+    execute.nothrow = mkdir,-p,/config/sessions
+    session.path.set = /config/sessions
+    directory.default.set = /data/downloads
+    network.listen.port.range.set = {{ $torrentPort }}-{{ $torrentPort }}
+    network.listen.port.random.set = no
+    {{- /* swizzin's own rc: PEX off, UDP trackers on, and rTorrent's default DHT ("auto"). */}}
+    protocol.pex.set = no
+    trackers.use_udp.set = yes
+    dht.mode.set = auto
+    encryption = allow_incoming,try_outgoing,enable_retry
+    pieces.hash.on_completion.set = no
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $inst.name }}-web
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+data:
+  default.conf: |
+    {{- /* The README's fixture: the tree under /srv, PHP over the pod's FPM socket, and no
+           /RPC2 location at all. The Arrs reach the daemon's RPC through the method filter's
+           own Service ports, never through this server. */}}
+    server {
+        listen {{ $cfg.port }};
+        server_name _;
+        root /srv;
+        index index.html;
+
+        location /rutorrent/ {
+            try_files $uri $uri/ =404;
+        }
+        location ~ ^/rutorrent/(conf|share|tests)/ {
+            deny all;
+        }
+        location ~ ^/rutorrent/.*\.php$ {
+            include /etc/nginx/fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+            fastcgi_param REMOTE_USER "{{ $root.Values.login }}";
+            fastcgi_pass unix:/run/php/fpm.sock;
+        }
+    }
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -188,7 +254,7 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") (eq $inst.app "rtorrent") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
       {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
              the first app.db, and hands the app the box's login as its sign-in. */}}
@@ -259,6 +325,48 @@ spec:
             - name: config
               mountPath: /config
               subPath: {{ $inst.name }}
+        {{- end }}
+        {{- if eq $inst.app "rtorrent" }}
+        {{- /* The tree the web tier and rTorrent's event handlers share: the image's copy on
+               the pod's emptyDir, with the person's plugins-extra and themes-extra overlaid
+               (apps/rutorrent/README.md, "The shared tree"). */}}
+        - name: rutorrent-tree
+          image: {{ include "s5n.image" (dict "root" $root "app" "rutorrent" "path" "apps.rtorrent.rutorrent.image" "image" (($cfg.rutorrent | default dict).image | default dict)) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/rutorrent-tree"]
+          args: ["/srv/rutorrent"]
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: srv
+              mountPath: /srv/rutorrent
+            - name: tmp
+              mountPath: /tmp
+        {{- /* The rc files, the session directory, config.local.php's owned keys and the
+               person's first plugins.ini: every one seeds only what is absent, except the
+               config.local.php, which the chart owns on every start. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - rtorrent-config
+            - --config-dir=/config
+            - --srv=/srv/rutorrent
+            - --login={{ $root.Values.login }}
+            {{- with $cfg.preset }}
+            - --preset={{ . }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: srv
+              mountPath: /srv/rutorrent
         {{- end }}
         {{- if eq $inst.app "sabnzbd" }}
         {{- /* SABnzbd's image copies /defaults/sabnzbd.ini into /config and rewrites api_key,
@@ -1095,6 +1203,185 @@ spec:
         {{- end }}
       {{- end }}
       containers:
+        {{- if eq $inst.app "rtorrent" }}
+        {{- /* Four processes, one uid:gid: the daemon, php-fpm serving ruTorrent's tree,
+               the web server in front of it, and the method filter that is the only door to
+               the daemon's XML-RPC. rTorrent's own XML-RPC is reachable only through that
+               filter, which is why the web tier has no /RPC2 location. */}}
+        - name: rtorrent
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          {{- /* The image's entrypoint passes these to rtorrent: no -D, which 0.16.18+
+                 aborts on, and the chart's rc as the only import (apps/rtorrent/README.md). */}}
+          args:
+            - -n
+            - -o
+            - import=/etc/rtorrent/rtorrent.rc
+          env:
+            - name: TZ
+              value: {{ $root.Values.global.tz | quote }}
+          {{- range $k, $v := $cfg.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+          {{- end }}
+          ports:
+            - name: bt-tcp
+              containerPort: {{ $torrentPort }}
+              protocol: TCP
+            - name: bt-udp
+              containerPort: {{ $torrentPort }}
+              protocol: UDP
+          {{- /* A probe has no shell to ask: the daemon has no HTTP server, and its own
+                 health is an XML-RPC call over the socket (apps/rtorrent/README.md, "health").
+                 The filter's /healthz makes that call's connection, and this TCP connect is
+                 the daemon's own listen port. */}}
+          startupProbe:
+            tcpSocket:
+              port: bt-tcp
+            periodSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            tcpSocket:
+              port: bt-tcp
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: bt-tcp
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          {{- with $cfg.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
+              mountPropagation: HostToContainer
+            {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
+            - name: srv
+              mountPath: /srv/rutorrent
+              readOnly: true
+            - name: run-rtorrent
+              mountPath: /run/rtorrent
+            - name: rc
+              mountPath: /etc/rtorrent
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        - name: rutorrent
+          image: {{ include "s5n.image" (dict "root" $root "app" "rutorrent" "path" "apps.rtorrent.rutorrent.image" "image" (($cfg.rutorrent | default dict).image | default dict)) }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TZ
+              value: {{ $root.Values.global.tz | quote }}
+            {{- /* The feeds plugin's public URL, for a proxy that keeps the prefix. */}}
+            {{- with $root.Values.gateway.host }}
+            - name: RU_PUBLIC_URL
+              value: {{ printf "https://%s%s/" . $urlBase | quote }}
+            {{- end }}
+            {{- range $k, $v := $cfg.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
+              mountPropagation: HostToContainer
+            {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
+            - name: srv
+              mountPath: /srv/rutorrent
+              readOnly: true
+            - name: run-rtorrent
+              mountPath: /run/rtorrent
+              readOnly: true
+            - name: run-php
+              mountPath: /run/php
+            - name: tmp
+              mountPath: /tmp
+        - name: web
+          image: {{ include "s5n.image" (dict "root" $root "app" "nginx" "path" "apps.rtorrent.web.image" "image" (($cfg.web | default dict).image | default dict)) }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ $cfg.port }}
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            httpGet:
+              path: /rutorrent/
+              port: http
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            {{- /* The same path PHP-FPM sees: nginx serves /rutorrent/ from root /srv, and
+                   SCRIPT_FILENAME is that path, so both must find the tree there. */}}
+            - name: srv
+              mountPath: /srv/rutorrent
+              readOnly: true
+            - name: run-php
+              mountPath: /run/php
+              readOnly: true
+            - name: web-config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        - name: rpc-filter
+          {{- /* The chart's own binary: every method a client sends is checked before it
+                 reaches the socket, and the two listeners are told apart by the port the
+                 NetworkPolicy decides (rpc-filter's contract). */}}
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - rpc-filter
+            - --socket=/run/rtorrent/rpc.sock
+            - --listen=arrs=:5000
+            - --listen=toolbox=:5001
+          ports:
+            - name: rpc
+              containerPort: 5000
+            - name: rpc-toolbox
+              containerPort: 5001
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: rpc
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: rpc
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: run-rtorrent
+              mountPath: /run/rtorrent
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        {{- else }}
         - name: {{ $inst.app }}
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
@@ -1529,6 +1816,7 @@ spec:
             - name: cache
               mountPath: /cache
             {{- end }}
+        {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -1539,6 +1827,23 @@ spec:
             claimName: {{ include "s5n.configClaim" $root }}
         - name: tmp
           emptyDir: {}
+        {{- if eq $inst.app "rtorrent" }}
+        {{- /* The tree is regenerated from the image on every start, so an image update is
+               a fresh copy plus the person's overlays. The two socket directories are the
+               only channels between the pod's four containers. */}}
+        - name: srv
+          emptyDir: {}
+        - name: run-rtorrent
+          emptyDir: {}
+        - name: run-php
+          emptyDir: {}
+        - name: rc
+          configMap:
+            name: {{ $inst.name }}-rc
+        - name: web-config
+          configMap:
+            name: {{ $inst.name }}-web
+        {{- end }}
         {{- if eq $inst.app "filebrowser" }}
         {{- /* The index of a large library and 1 GiB of previews fit here, and the app's own archive
                limit is 20 GB: a resumable download larger than the free space fails, while a plain
@@ -1679,7 +1984,17 @@ spec:
     - name: http
       port: {{ $cfg.port }}
       targetPort: http
-{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+    {{- if eq $inst.app "rtorrent" }}
+    {{- /* The only two doors to the daemon's XML-RPC, both the method filter: 5000 for the
+           Arrs and the other grabbing apps, 5001 for the toolbox pod. */}}
+    - name: rpc
+      port: 5000
+      targetPort: rpc
+    - name: rpc-toolbox
+      port: 5001
+      targetPort: rpc-toolbox
+    {{- end }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") }}
 ---
 apiVersion: v1
 kind: Service

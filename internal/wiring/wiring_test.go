@@ -1,9 +1,11 @@
 package wiring
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -322,6 +324,19 @@ func (f *fakeStack) serveArrClients(w http.ResponseWriter, r *http.Request, inst
 					map[string]any{"name": arrDirectoryField(instance)},
 				},
 			},
+			{
+				"implementation": "RTorrent", "configContract": "RTorrentSettings",
+				"fields": []any{
+					map[string]any{"name": "host"},
+					map[string]any{"name": "port"},
+					map[string]any{"name": "useSsl"},
+					map[string]any{"name": "urlBase"},
+					map[string]any{"name": "username"},
+					map[string]any{"name": "password", "privacy": "password"},
+					map[string]any{"name": arrCategoryField(instance)},
+					map[string]any{"name": arrDirectoryField(instance)},
+				},
+			},
 		})
 	case p == api+"/downloadclient" && r.Method == http.MethodGet:
 		out := []apps.Item{}
@@ -499,6 +514,36 @@ func (f *fakeStack) transmissionHandler(fault bool) http.HandlerFunc {
 			return
 		}
 		_, _ = w.Write([]byte(`{"result":"success","arguments":{"version":"4.1.4"}}`))
+	}
+}
+
+// rtorrentHandler answers the filter's arrs listener: a POST to /RPC2 carrying
+// system.client_version gets the daemon's version, and any other method is the fault a
+// denied request would get (rpc-filter's contract).
+func (f *fakeStack) rtorrentHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/RPC2" {
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		method := ""
+		if start := bytes.Index(body, []byte("<methodName>")); start >= 0 {
+			if end := bytes.Index(body[start:], []byte("</methodName>")); end > 0 {
+				method = string(body[start+len("<methodName>") : start+end])
+			}
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		if method != "system.client_version" {
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><methodResponse><fault><value><struct>` +
+				`<member><name>faultCode</name><value><int>1</int></value></member>` +
+				`<member><name>faultString</name><value><string>method not allowed</string></value></member>` +
+				`</struct></value></fault></methodResponse>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0"?><methodResponse><params><param><value><string>0.16.29</string></value></param></params></methodResponse>`))
 	}
 }
 

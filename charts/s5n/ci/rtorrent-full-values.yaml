@@ -1,0 +1,23 @@
+# rTorrent's other ruTorrent variant: the full image adds ffmpeg and sox for the
+# screenshot and spectrogram plugins. The render is the slim one's shape with another
+# image, so a variant that cannot render is caught here.
+auth:
+  edge: true
+
+storage:
+  data:
+    existingClaim: box-rtorrent-full-data
+  config:
+    existingClaim: box-rtorrent-full-config
+
+apps:
+  qbittorrent:
+    torrent:
+      port: 30080
+  rtorrent:
+    enabled: true
+    rutorrent:
+      image:
+        variant: full
+    torrent:
+      port: 30083

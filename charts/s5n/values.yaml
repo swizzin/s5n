@@ -181,6 +181,36 @@ apps:
     resources: {}
     env: {}
 
+  rtorrent:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml: the daemon only, rTorrent 0.16.29.
+      variant: default
+    # The web tier is two images beside the daemon: php-fpm serving ruTorrent's tree, and
+    # the unprivileged nginx in front of it. `default` is the slim ruTorrent build;
+    # `full` adds ffmpeg and sox for the screenshot and spectrogram plugins.
+    rutorrent:
+      image:
+        variant: default
+    web:
+      image:
+        variant: default
+    # nginx listens here; the route keeps /rtorrent because ruTorrent builds its links
+    # from the page's own location (apps/rutorrent/README.md, "Under a path prefix").
+    port: 8080
+    rewritePath: false
+    # The tuning preset the init container seeds into rtorrent.preset.rc once: light, 1g
+    # or 10g+. Empty seeds nothing.
+    preset: ""
+    torrent:
+      # The peer port, as qBittorrent's and Transmission's: the grant owns it.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    resources: {}
+    env: {}
+
   sonarr:
     enabled: true
     image:

@@ -48,6 +48,7 @@ type Config struct {
 	Sabnzbd        *SabnzbdConfig      `json:"sabnzbd,omitempty"`
 	Nzbget         *NzbgetConfig       `json:"nzbget,omitempty"`
 	Transmission   *TransmissionConfig `json:"transmission,omitempty"`
+	Rtorrent       *RtorrentConfig     `json:"rtorrent,omitempty"`
 	Autobrr        *AutobrrConfig      `json:"autobrr,omitempty"`
 	Pbh            *PbhConfig          `json:"pbh,omitempty"`
 	Jellyfin       *JellyfinConfig     `json:"jellyfin,omitempty"`
@@ -226,6 +227,13 @@ type TransmissionConfig struct {
 	URLBase string `json:"urlBase"`
 }
 
+// RtorrentConfig points at the filter's arrs listener for rTorrent. It carries no
+// credential: the daemon's XML-RPC has none, and the filter is what bounds the methods
+// the Arrs may call.
+type RtorrentConfig struct {
+	URL string `json:"url"`
+}
+
 // BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
 // Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
 // and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
@@ -350,6 +358,9 @@ func (c *Config) validate() error {
 		}); err != nil {
 			return err
 		}
+	}
+	if c.Rtorrent != nil && c.Rtorrent.URL == "" {
+		return fmt.Errorf("rtorrent: url is empty")
 	}
 	if c.Prowlarr != nil {
 		if err := requireFields("prowlarr", map[string]string{

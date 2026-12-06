@@ -98,8 +98,14 @@ func TestTargetsCoverEveryCatalogApp(t *testing.T) {
 		if ep.Host != instance {
 			t.Errorf("%s: endpoint host %q, want the instance's Service name", instance, ep.Host)
 		}
-		if ep.Port != portOf[name] {
-			t.Errorf("%s: endpoint port %d, values.yaml says %d", instance, ep.Port, portOf[name])
+		// rTorrent's Service also carries the method filter's listeners, and every app
+		// that dials it dials the arrs listener at 5000, not the web tier.
+		want := portOf[name]
+		if name == "rtorrent" {
+			want = 5000
+		}
+		if ep.Port != want {
+			t.Errorf("%s: endpoint port %d, want %d", instance, ep.Port, want)
 		}
 	}
 }
