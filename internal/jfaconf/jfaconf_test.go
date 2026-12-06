@@ -60,6 +60,7 @@ func TestSealWritesOnlyTheKeysTheChartOwns(t *testing.T) {
 		{"jellyfin", "username", "s5n"},
 		{"jellyfin", "password", "boxpassword1"},
 		{"jellyfin", "type", "jellyfin"},
+		{"jellyfin", "client", "jfa-go"},
 		{"ui", "jellyfin_login", "true"},
 		{"ui", "admin_only", "true"},
 	} {

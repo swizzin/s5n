@@ -2004,6 +2004,27 @@ assert_jfa_go() {
   [ "$code" = 401 ] ||
     { echo "jfa-go's admin API answered a portal session with no token of the app (${code}): it trusts the edge's cookie"; fail=1; }
 
+  # The admin page itself: the app answers its base without the slash and redirects the
+  # slash back, so the box's route must not redirect as well (a loop with no way in).
+  : >"$hdrs"
+  code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' -b "$jar" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/" \
+    2>"$WORK/jfa-go.err" || true)
+  location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+  echo "  jfa-go: GET /jfa-go/ with the portal session: ${code} -> ${location}"
+  case "$code:$location" in
+    301:/jfa-go) : ;;
+    *) echo "the admin page's trailing slash did not redirect to /jfa-go (${code} ${location}): the route and the app disagree"; fail=1 ;;
+  esac
+  code=$(curl -sS -o "$WORK/jfa-go-admin.html" -w '%{http_code}' -b "$jar" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  jfa-go: GET /jfa-go with the portal session: ${code}"
+  [ "$code" = 200 ] ||
+    { echo "jfa-go's admin page did not serve a signed-in browser (${code})"; fail=1; }
+  grep -qi 'jfa-go' "$WORK/jfa-go-admin.html" ||
+    { echo "the 200 at /jfa-go is not jfa-go's page"; fail=1; }
+
   # An invite, made the way the admin page makes one.
   code=$(curl -sS -o "$WORK/jfa-go-create.json" -w '%{http_code}' -b "$jar" \
     -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \

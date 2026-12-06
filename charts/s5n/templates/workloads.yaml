@@ -1839,11 +1839,16 @@ spec:
   {{- end }}
   {{- end }}
   rules:
-    {{- if eq $exposure "path" }}
+    {{- if and (eq $exposure "path") (ne $inst.app "jfa-go") }}
     {{- /* The prefix without its slash redirects to the prefix with it: an app that mounts under
            its base URL as a string (autobrr's `r.Mount(routeBaseURL, ...)`) answers nothing at
            "/autobrr", so a link that dropped the slash would be a dead end. Exact outranks the
-           PathPrefix rule below. */}}
+           PathPrefix rule below.
+
+           jfa-go is the exception: its admin page is its base without the slash, and it answers
+           "/jfa-go/" with a 301 back to "/jfa-go" (gin's trailing-slash redirect), so this rule
+           would be a loop. The PathPrefix rule below serves "/jfa-go" and the app redirects the
+           slash itself. */}}
     - matches:
         - path:
             type: Exact

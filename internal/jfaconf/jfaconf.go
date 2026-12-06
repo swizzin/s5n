@@ -106,6 +106,11 @@ func Seal(existing []byte, s Settings) (out []byte, changes []Change) {
 		{sectionUI, "admin_only", "true"},
 		{sectionJellyfin, "server", s.JellyfinServer},
 		{sectionJellyfin, "type", "jellyfin"},
+		// Jellyfin refuses a sign-in whose client header is empty (a 400, not a wrong
+		// password: UserController.cs authenticates from the header at v12.4), and
+		// jfa-go sends the name the file carries: a config.ini it did not write has no
+		// default to fall back on.
+		{sectionJellyfin, "client", "jfa-go"},
 	}
 	// A plain install may name no host (`gateway.host` empty matches any), and a
 	// URL of "https:///jfa-go" is worse than none: jfa-go then keeps whatever the

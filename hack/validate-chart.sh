@@ -124,7 +124,17 @@ for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
       { echo "${pair#*:} does not remove ${header}"; exit 1; }
   done
 done
-echo "== client paths: the route removes every header the login forwards"
+# jfa-go's admin page is its base without the slash, and the app answers "/jfa-go/" by
+# redirecting back to "/jfa-go": an Exact redirect on the route would be a loop.
+jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '
+  /^---$/ { kind = ""; name = "" }
+  /^kind: / { kind = $2 }
+  /^  name: / && kind == "HTTPRoute" { name = $2 }
+  name == "jfa-go" && /type: Exact/ { print }
+')
+[ -z "$jfa_exact" ] ||
+  { echo "jfa-go's route has an Exact redirect, and the app redirects the slash back: a loop"; exit 1; }
+echo "== client paths: the route removes every header the login forwards, and jfa-go's admin page has no redirect loop"
 
 # The default qBittorrent is the project's own build, and the image it named is still a
 # variant a box can choose by name: a box already running it keeps that builder, and the
