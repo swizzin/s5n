@@ -479,11 +479,11 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		if err := dl.WaitReady(ctx, timeout); err != nil {
 			return r.ensure(res, "deluge/ready", apps.Unchanged, err)
 		}
-		version, err := dl.Version(ctx)
+		version, err := dl.LibtorrentVersion(ctx)
 		if err != nil {
 			return r.ensure(res, "deluge/ready", apps.Unchanged, err)
 		}
-		r.okStep(res, "deluge/ready", version)
+		r.okStep(res, "deluge/ready", "libtorrent "+version)
 	}
 
 	// Every Arr gets the same qBittorrent, its own category, its root folder and

@@ -89,12 +89,15 @@ func TestDelugeConfigSeedsAPresetOnlyWhenThereIsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string]int
+	var got map[string]any
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["max_queued_disk_bytes"] != 512*1024*1024 {
-		t.Fatalf("max_queued_disk_bytes = %d", got["max_queued_disk_bytes"])
+	if got["max_queued_disk_bytes"] != float64(512*1024*1024) {
+		t.Fatalf("max_queued_disk_bytes = %v", got["max_queued_disk_bytes"])
+	}
+	if got["piece_extent_affinity"] != true {
+		t.Fatalf("piece_extent_affinity = %#v, want true", got["piece_extent_affinity"])
 	}
 
 	// A person's later edit wins: a second run leaves the file alone.
