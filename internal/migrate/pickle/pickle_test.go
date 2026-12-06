@@ -47,51 +47,51 @@ func move(path string) (string, bool) {
 func TestRewriteMovesTheSavePathInEveryProtocol(t *testing.T) {
 	for _, name := range fixtures {
 		t.Run(name, func(t *testing.T) {
-			in := readFixture(t, name)
-			before, err := Strings(in)
-			if err != nil {
-				t.Fatalf("strings: %v", err)
-			}
-			if count(before, source) != 1 {
-				t.Fatalf("the fixture holds %d copies of %s: %q", count(before, source), source, before)
-			}
-			out, err := Rewrite(in, move)
-			if err != nil {
-				t.Fatalf("rewrite: %v", err)
-			}
-			if bytes.Equal(out, in) {
-				t.Fatal("the rewrite changed nothing")
-			}
-			after, err := Strings(out)
-			if err != nil {
-				t.Fatalf("strings of the rewrite: %v", err)
-			}
-			if count(after, target) != 1 || count(after, source) != 0 {
-				t.Fatalf("the rewrite holds %q", after)
-			}
-			// Everything that is not the one literal is the same, in the same order.
-			want := append([]string(nil), before...)
-			for i := range want {
-				if want[i] == source {
-					want[i] = target
-				}
-			}
-			if strings.Join(after, "\x00") != strings.Join(want, "\x00") {
-				t.Fatalf("the rewrite changed another string:\n before %q\n after  %q", before, after)
-			}
-			if len(out) == len(in) && string(out) == string(in) {
-				t.Fatal("the same bytes came back")
-			}
-
-			// A rewrite that moves nothing is the input, byte for byte.
-			same, err := Rewrite(in, func(path string) (string, bool) { return path, false })
-			if err != nil {
-				t.Fatalf("no-op rewrite: %v", err)
-			}
-			if !bytes.Equal(same, in) {
-				t.Fatal("a rewrite with nothing to do changed the file")
-			}
+			checkMovedPath(t, readFixture(t, name))
 		})
+	}
+}
+
+// checkMovedPath rewrites one fixture and pins that only the one literal moved, and that
+// a rewrite with nothing to do is the input byte for byte.
+func checkMovedPath(t *testing.T, in []byte) {
+	t.Helper()
+	before, err := Strings(in)
+	if err != nil {
+		t.Fatalf("strings: %v", err)
+	}
+	if count(before, source) != 1 {
+		t.Fatalf("the fixture holds %d copies of %s: %q", count(before, source), source, before)
+	}
+	out, err := Rewrite(in, move)
+	if err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	if bytes.Equal(out, in) {
+		t.Fatal("the rewrite changed nothing")
+	}
+	after, err := Strings(out)
+	if err != nil {
+		t.Fatalf("strings of the rewrite: %v", err)
+	}
+	if count(after, target) != 1 || count(after, source) != 0 {
+		t.Fatalf("the rewrite holds %q", after)
+	}
+	want := append([]string(nil), before...)
+	for i := range want {
+		if want[i] == source {
+			want[i] = target
+		}
+	}
+	if strings.Join(after, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("the rewrite changed another string:\n before %q\n after  %q", before, after)
+	}
+	same, err := Rewrite(in, func(path string) (string, bool) { return path, false })
+	if err != nil {
+		t.Fatalf("no-op rewrite: %v", err)
+	}
+	if !bytes.Equal(same, in) {
+		t.Fatal("a rewrite with nothing to do changed the file")
 	}
 }
 

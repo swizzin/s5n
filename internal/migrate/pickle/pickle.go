@@ -113,11 +113,7 @@ func (l *literal) encode(value string) ([]byte, error) {
 	case opUnicode:
 		return append([]byte{opUnicode}, append(rawUnicodeEscape(value), '\n')...), nil
 	case opString:
-		quoted, err := quoteBytes(value, l.quote)
-		if err != nil {
-			return nil, err
-		}
-		return append([]byte{opString}, append(quoted, '\n')...), nil
+		return append([]byte{opString}, append(quoteBytes(value, l.quote), '\n')...), nil
 	case opBinString, opShortBinString:
 		raw := []byte(value)
 		size := 4
@@ -213,14 +209,12 @@ func (d *decode) opcode(op byte) ([]byte, *literal, error) {
 func (d *decode) argument(op byte) error {
 	switch op {
 	case opInt, opLong, opFloat, opPersID, opPut, opGet:
-		_, err := d.line()
-		return err
+		return d.line()
 	case opGlobal, opInst:
-		if _, err := d.line(); err != nil {
+		if err := d.line(); err != nil {
 			return err
 		}
-		_, err := d.line()
-		return err
+		return d.line()
 	case opBinInt, opLongBinGet, opLongBinPut, opExt4:
 		return d.fixed(4)
 	case opExt2:
@@ -236,8 +230,7 @@ func (d *decode) argument(op byte) error {
 	case opBinUnicode8, opBinBytes8, opByteArray8:
 		return d.blob(8)
 	case opString, opUnicode:
-		_, err := d.line()
-		return err
+		return d.line()
 	case opMark, opStop, opPop, opPopMark, opDup, opNone, opBinPersID, opReduce,
 		opAppend, opBuild, opDict, opEmptyDict, opAppends, opList, opEmptyList,
 		opObj, opSetItem, opTuple, opEmptyTuple, opSetItems, opNewObj,
@@ -249,15 +242,14 @@ func (d *decode) argument(op byte) error {
 	return fmt.Errorf("opcode 0x%02x is not one this package knows, at byte %d", op, d.pos-1)
 }
 
-// line consumes one newline-terminated argument and answers it without the newline.
-func (d *decode) line() ([]byte, error) {
+// line consumes one newline-terminated argument.
+func (d *decode) line() error {
 	i := bytes.IndexByte(d.in[d.pos:], '\n')
 	if i < 0 {
-		return nil, fmt.Errorf("a text argument at byte %d has no newline", d.pos)
+		return fmt.Errorf("a text argument at byte %d has no newline", d.pos)
 	}
-	line := d.in[d.pos : d.pos+i]
 	d.pos += i + 1
-	return line, nil
+	return nil
 }
 
 // fixed consumes size bytes of argument, which carry no length of their own.
@@ -422,7 +414,7 @@ func unquoteBytes(line []byte) (string, byte, error) {
 }
 
 // quoteBytes writes a Python 2 repr of value in the file's own quote character.
-func quoteBytes(value string, quote byte) ([]byte, error) {
+func quoteBytes(value string, quote byte) []byte {
 	if quote == 0 {
 		quote = '\''
 	}
@@ -444,7 +436,7 @@ func quoteBytes(value string, quote byte) ([]byte, error) {
 			out = append(out, c)
 		}
 	}
-	return append(out, quote), nil
+	return append(out, quote)
 }
 
 // rawUnicodeUnescape reads a Python 3 UNICODE literal: raw-unicode-escape, where
@@ -630,41 +622,52 @@ func SetBoolAfter(in []byte, key string, value bool) ([]byte, int, error) {
 			continue
 		}
 		if armed {
-			switch op {
-			case opNewFalse, opNewTrue:
-				want := byte(opNewFalse)
-				if value {
-					want = opNewTrue
-				}
-				if op != want {
-					changed++
-				}
-				raw = []byte{want}
+			done := false
+			raw, done, changed, err = boolValue(raw, key, value, changed)
+			if err != nil {
+				return nil, 0, err
+			}
+			if done {
 				armed = false
-			case opInt:
-				// Protocol 0 writes a boolean as INT + "00" or "01".
-				digits := strings.TrimSuffix(string(raw[1:]), "\n")
-				if digits != "00" && digits != "0" && digits != "01" && digits != "1" {
-					return nil, 0, fmt.Errorf("the value under %q is %q, not a boolean", key, digits)
-				}
-				want := "00"
-				if value {
-					want = "01"
-				}
-				if len(digits) == 1 {
-					want = want[1:]
-				}
-				if digits != want {
-					changed++
-				}
-				raw = []byte(string(opInt) + want + "\n")
-				armed = false
-			case opMemoize, opPut, opBinPut, opLongBinPut, opGet, opBinGet, opLongBinGet:
-				// The key is memoized between its opcode and its value.
-			default:
-				return nil, 0, fmt.Errorf("the value under %q is opcode 0x%02x, not a boolean", key, op)
 			}
 		}
 		out.Write(raw)
 	}
+}
+
+// boolValue rewrites one boolean value, and answers done=false for the memo opcode that
+// may sit between a key and its value.
+func boolValue(raw []byte, key string, value bool, changed int) ([]byte, bool, int, error) {
+	op := raw[0]
+	switch op {
+	case opNewFalse, opNewTrue:
+		want := byte(opNewFalse)
+		if value {
+			want = opNewTrue
+		}
+		if op != want {
+			changed++
+		}
+		return []byte{want}, true, changed, nil
+	case opInt:
+		// Protocol 0 writes a boolean as INT + "00" or "01".
+		digits := strings.TrimSuffix(string(raw[1:]), "\n")
+		if digits != "00" && digits != "0" && digits != "01" && digits != "1" {
+			return nil, false, changed, fmt.Errorf("the value under %q is %q, not a boolean", key, digits)
+		}
+		want := "00"
+		if value {
+			want = "01"
+		}
+		if len(digits) == 1 {
+			want = want[1:]
+		}
+		if digits != want {
+			changed++
+		}
+		return []byte(string(opInt) + want + "\n"), true, changed, nil
+	case opMemoize, opPut, opBinPut, opLongBinPut, opGet, opBinGet, opLongBinGet:
+		return raw, false, changed, nil
+	}
+	return nil, false, changed, fmt.Errorf("the value under %q is opcode 0x%02x, not a boolean", key, op)
 }

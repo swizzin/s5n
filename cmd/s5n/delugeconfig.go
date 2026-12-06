@@ -81,47 +81,9 @@ func runDelugeConfig(args []string) error {
 		s.ThinUser = *thinUser
 	}
 
-	// Every file is read and sealed in memory before the first write: a file this run
-	// cannot read is refused instead of replaced.
-	files := []struct {
-		name string
-		seal func([]byte) ([]byte, bool, error)
-	}{
-		{"auth", func(raw []byte) ([]byte, bool, error) { return delconf.SealAuth(raw, s) }},
-		{"hostlist.conf", func(raw []byte) ([]byte, bool, error) { return delconf.SealHostlist(raw, s) }},
-		{"web.conf", func(raw []byte) ([]byte, bool, error) { return delconf.SealWeb(raw, s) }},
-		{"core.conf", func(raw []byte) ([]byte, bool, error) { return delconf.SealCore(raw, s) }},
-	}
-	var writes []delugeWrite
-	for _, f := range files {
-		path := filepath.Join(*dir, f.name)
-		existing, err := os.ReadFile(path)
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-		out, changed, err := f.seal(existing)
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		if changed {
-			writes = append(writes, delugeWrite{f.name, out})
-		}
-	}
-	// The preset is seeded only into a file with no settings at all: once it exists it
-	// is the person's, and a later preset would mix two tunings.
-	if *preset != "" {
-		path := filepath.Join(*dir, "session-settings.json")
-		existing, err := os.ReadFile(path)
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-		out, changed, err := delconf.SeedPreset(existing, *preset, *libtorrent)
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		if changed {
-			writes = append(writes, delugeWrite{"session-settings.json", out})
-		}
+	writes, err := sealDelugeFiles(*dir, s, *preset, *libtorrent)
+	if err != nil {
+		return err
 	}
 	if len(writes) == 0 {
 		fmt.Printf("deluge-config: %s already holds the chart's settings\n", *dir)
@@ -138,6 +100,45 @@ func runDelugeConfig(args []string) error {
 	fmt.Printf("deluge-config: sealed %s in %s (base %s, peer port %d, downloads under %s)\n",
 		strings.Join(names(writes), ", "), *dir, *base, *peerPort, *downloadDir)
 	return nil
+}
+
+// sealDelugeFiles reads and seals every file in memory before the first write: a file
+// this run cannot read is refused instead of replaced. The preset is seeded only into a
+// file with no settings at all, because once one exists it is the person's.
+func sealDelugeFiles(dir string, s delconf.Settings, preset, libtorrent string) ([]delugeWrite, error) {
+	files := []struct {
+		name string
+		seal func([]byte) ([]byte, bool, error)
+	}{
+		{"auth", func(raw []byte) ([]byte, bool, error) { return delconf.SealAuth(raw, s) }},
+		{"hostlist.conf", func(raw []byte) ([]byte, bool, error) { return delconf.SealHostlist(raw, s) }},
+		{"web.conf", func(raw []byte) ([]byte, bool, error) { return delconf.SealWeb(raw, s) }},
+		{"core.conf", func(raw []byte) ([]byte, bool, error) { return delconf.SealCore(raw, s) }},
+	}
+	if preset != "" {
+		files = append(files, struct {
+			name string
+			seal func([]byte) ([]byte, bool, error)
+		}{"session-settings.json", func(raw []byte) ([]byte, bool, error) {
+			return delconf.SeedPreset(raw, preset, libtorrent)
+		}})
+	}
+	var writes []delugeWrite
+	for _, f := range files {
+		path := filepath.Join(dir, f.name)
+		existing, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		out, changed, err := f.seal(existing)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if changed {
+			writes = append(writes, delugeWrite{f.name, out})
+		}
+	}
+	return writes, nil
 }
 
 // delugeWrite is one file this run replaces.
