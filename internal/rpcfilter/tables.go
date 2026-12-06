@@ -1,5 +1,9 @@
 package rpcfilter
 
+// directoryBaseSet is the base-directory setter autobrr, pyrosimple and the
+// toolbox each name; it appears in three tables.
+const directoryBaseSet = "d.directory_base.set"
+
 // getter is one command a multicall column may name: args is how many literal
 // arguments the command takes (rTorrent spells a no-argument call `d.name=`,
 // which parses to one empty argument), and multicall marks the names whose own
@@ -42,8 +46,8 @@ var arrsLoads = map[string]getter{
 	"d.directory.set": {args: 1},
 	// autobrr, internal/action/run_rtorrent.go:44-90 at v1.92.0 over go-rtorrent
 	// v1.13.0 (Field.Cmd and Command name the command, rtorrent.go:198-216).
-	"d.directory_base.set": {args: 1},
-	"view.set_visible":     {args: 1},
+	directoryBaseSet:   {args: 1},
+	"view.set_visible": {args: 1},
 }
 
 // toolboxFields is arrsFields plus every getter pyrosimple 2.14.2 names, which
@@ -122,7 +126,7 @@ var toolboxFields = mergeGetters(arrsFields, map[string]getter{
 
 var toolboxLoads = mergeGetters(arrsLoads, map[string]getter{
 	// RtorrentItem.move_to_host, torrent/rtorrent.py:500-509.
-	"d.directory_base.set": {args: 1},
+	directoryBaseSet: {args: 1},
 })
 
 // arrsMethods is every method an Arr, autobrr or the chart's probe calls, and
@@ -166,7 +170,7 @@ var toolboxMethods = func() map[string]rule {
 		"session.path":           {},
 		"startup_time":           {},
 		// HasMethod and the metric jobs, torrent/rtorrent.py:716-721.
-		"system.multicall": {},
+		methodMulticall: {},
 		// -Q 1/2 sends a prefilter expression (torrent/rtorrent.py:841-872); the
 		// default FAST_QUERY is 0 (util/config.py:40), which sends none.
 		"d.multicall.filtered": {lead: []role{roleValue, roleEmpty}, rest: roleField, limit: maxFields},
@@ -185,17 +189,16 @@ var toolboxMethods = func() map[string]rule {
 		"d.priority.set":        {lead: []role{roleValue}},
 		"d.throttle_name.set":   {lead: []role{roleValue}},
 		"d.custom.set":          {lead: []role{roleValue, roleValue}},
-		"d.custom1.set":         {lead: []role{roleValue}},
 		"d.custom2.set":         {lead: []role{roleValue}},
 		"d.custom3.set":         {lead: []role{roleValue}},
 		"d.custom4.set":         {lead: []role{roleValue}},
 		"d.custom5.set":         {lead: []role{roleValue}},
 		// --move, --move-and-set and --move-to-host, torrent/rtorrent.py:428-533
 		// and rtcontrol.py:540-575.
-		"d.directory.set":      {lead: []role{roleValue}},
-		"d.directory_base.set": {lead: []role{roleValue}},
-		"load.verbose":         {lead: []role{roleValue}, rest: roleLoad, limit: 8},
-		"load.raw_verbose":     {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"d.directory.set":  {lead: []role{roleValue}},
+		directoryBaseSet:   {lead: []role{roleValue}},
+		"load.verbose":     {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.raw_verbose": {lead: []role{roleValue}, rest: roleLoad, limit: 8},
 		// RtorrentEngine.show, torrent/rtorrent.py:900-936.
 		"view.add":             {lead: []role{roleValue}},
 		"view.size":            {lead: []role{roleValue}},
