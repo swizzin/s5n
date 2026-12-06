@@ -1805,7 +1805,7 @@ spec:
     - name: http
       port: {{ $cfg.port }}
       targetPort: http
-{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "deluge") }}
 ---
 apiVersion: v1
 kind: Service
