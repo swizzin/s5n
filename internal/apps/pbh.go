@@ -203,7 +203,7 @@ func pbhDesired(live Item, spec PbhDownloaderSpec) (Item, []FieldChange) {
 		return overlayOwned(live, []ownedField{
 			{pbhFieldEndpoint, spec.Endpoint, false},
 			{pbhFieldRPCURL, spec.RPCURL, false},
-			{"type", PbhTransmission, false},
+			{fieldType, PbhTransmission, false},
 			{fieldUsername, spec.Username, false},
 			{fieldPassword, spec.Password, true},
 		})
@@ -228,7 +228,7 @@ func pbhCreateConfig(spec PbhDownloaderSpec) Item {
 		// Transmission.Config's fields as Gson reads them, not the YAML keys
 		// (Transmission.java:367-378 at v9.5.4).
 		return Item{
-			"type":           PbhTransmission,
+			fieldType:        PbhTransmission,
 			fieldName:        spec.Name,
 			pbhFieldEndpoint: spec.Endpoint,
 			fieldUsername:    spec.Username,
@@ -240,7 +240,7 @@ func pbhCreateConfig(spec PbhDownloaderSpec) Item {
 		}
 	}
 	return Item{
-		"type":           PbhQbittorrent,
+		fieldType:        PbhQbittorrent,
 		fieldName:        spec.Name,
 		pbhFieldEndpoint: spec.Endpoint,
 		fieldUsername:    spec.Username,
