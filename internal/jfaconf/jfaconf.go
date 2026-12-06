@@ -45,7 +45,7 @@ type Settings struct {
 	// Port is ui.port, the port the chart's Service and probes use.
 	Port int
 	// PublicURL is ui.jfa_url: jfa-go builds every invite link from it
-	// (config.go:171-199 at v0.6.0), so a link that lacks the box's host is one
+	// (config.go:186 at v0.6.0), so a link that lacks the box's host is one
 	// nobody can open.
 	PublicURL string
 	// JellyfinServer is jellyfin.server, the in-cluster Service.
