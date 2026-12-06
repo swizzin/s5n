@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net"
@@ -172,6 +173,50 @@ func post(t *testing.T, h http.Handler, body string) *httptest.ResponseRecorder 
 	return rec
 }
 
+// faultBody decodes the answer a client gets for a refused call, so a test
+// proves it is an XML-RPC fault rather than a string that looks like one.
+type faultBody struct {
+	Fault struct {
+		Value struct {
+			Members []struct {
+				Name  string `xml:"name"`
+				Value struct {
+					Int    *int    `xml:"int"`
+					String *string `xml:"string"`
+				} `xml:"value"`
+			} `xml:"struct>member"`
+		} `xml:"value"`
+	} `xml:"fault"`
+}
+
+func decodeFault(t *testing.T, body string) (int, string) {
+	t.Helper()
+	var f faultBody
+	if err := xml.Unmarshal([]byte(body), &f); err != nil {
+		t.Fatalf("the answer is not XML: %v (%q)", err, body)
+	}
+	var code int
+	var message string
+	for _, m := range f.Fault.Value.Members {
+		switch m.Name {
+		case "faultCode":
+			if m.Value.Int == nil {
+				t.Fatalf("faultCode is not an int: %q", body)
+			}
+			code = *m.Value.Int
+		case "faultString":
+			if m.Value.String == nil {
+				t.Fatalf("faultString is not a string: %q", body)
+			}
+			message = *m.Value.String
+		}
+	}
+	if code == 0 || message == "" {
+		t.Fatalf("the answer carries no fault: %q", body)
+	}
+	return code, message
+}
+
 const versionCall = `<?xml version="1.0"?><methodCall><methodName>system.client_version</methodName><params></params></methodCall>`
 
 // TestAnAllowedRequestReachesTheSocketAndItsAnswerComesBack is the whole path:
@@ -231,11 +276,12 @@ func TestADeniedRequestNeverReachesTheSocket(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "<fault>") || !strings.Contains(rec.Body.String(), "method not allowed: execute.throw") {
-		t.Errorf("body = %q, want a fault naming the method", rec.Body.String())
+	code, message := decodeFault(t, rec.Body.String())
+	if code != faultRefused {
+		t.Errorf("fault code = %d, want %d", code, faultRefused)
 	}
-	if !strings.Contains(rec.Body.String(), "<int>"+strconv.Itoa(faultRefused)+"</int>") {
-		t.Errorf("body = %q, want fault code %d", rec.Body.String(), faultRefused)
+	if !strings.Contains(message, "execute.throw") {
+		t.Errorf("fault string = %q, want it to name the method", message)
 	}
 	if count, _, _ := rpc.seen(); count != 0 {
 		t.Fatalf("the socket saw %d requests, want none", count)
@@ -371,6 +417,27 @@ func TestAnUnreadableRequestIsAFaultAndNeverABodyInTheLog(t *testing.T) {
 	}
 	if strings.Contains(log.String(), secret) || strings.Contains(rec.Body.String(), secret) {
 		t.Errorf("the refused body reached the log or the answer: log %q body %q", log.String(), rec.Body.String())
+	}
+	if count, _, _ := rpc.seen(); count != 0 {
+		t.Fatalf("the socket saw %d requests, want none", count)
+	}
+}
+
+// TestATruncatedBodyIsAFault covers a body cut short by the caller: the filter
+// cannot parse it, so it forwards nothing and says so in the shape a client
+// already handles.
+func TestATruncatedBodyIsAFault(t *testing.T) {
+	rpc := newFakeRPC(t, nil)
+	f, _ := newFilter(t, rpc.socket(), 0)
+
+	cut := versionCall[:len(versionCall)-12]
+	req := httptest.NewRequest(http.MethodPost, "/RPC2", io.NopCloser(strings.NewReader(cut)))
+	req.ContentLength = int64(len(versionCall))
+	rec := httptest.NewRecorder()
+	f.handler(profileFor(Arrs)).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<fault>") {
+		t.Errorf("status = %d, body = %q, want 200 and a fault", rec.Code, rec.Body.String())
 	}
 	if count, _, _ := rpc.seen(); count != 0 {
 		t.Fatalf("the socket saw %d requests, want none", count)

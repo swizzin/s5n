@@ -217,6 +217,55 @@ func TestWhatAPeerWouldTryIsRefused(t *testing.T) {
 	}
 }
 
+// TestTheTwoProfilesDiffer is what makes the split worth having: the toolbox may
+// change a torrent's state and the Arrs may not, and neither may run a shell.
+func TestTheTwoProfilesDiffer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call call
+		arrs bool
+		tb   bool
+	}{
+		{"start", call{"d.start", []value{str(testHash)}}, false, true},
+		{"erase", call{"d.erase", []value{str(testHash)}}, true, true},
+		{"a multicall", call{"system.multicall", []value{arr(mc("d.name", str(testHash)))}}, false, true},
+		{"execute", call{"execute.throw", []value{str(""), str("sh")}}, false, false},
+		{"method.insert", call{"method.insert", []value{str("")}}, false, false},
+		{"a field list", call{"d.multicall2", []value{str(""), str("main"), str("d.name=")}}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, p := range []struct {
+				profile *profile
+				want    bool
+			}{{profileFor(Arrs), tc.arrs}, {profileFor(Toolbox), tc.tb}} {
+				err := p.profile.permit(&tc.call)
+				if got := err == nil; got != p.want {
+					t.Errorf("%s: allowed = %v, want %v (%v)", p.profile.name, got, p.want, err)
+				}
+			}
+		})
+	}
+}
+
+// TestAMulticallColumnHoldsOneLevel is the nesting rule: a tracker multicall is
+// a column pyrosimple sends, a multicall inside that one is not.
+func TestAMulticallColumnHoldsOneLevel(t *testing.T) {
+	if err := profileFor(Toolbox).permit(&call{"d.multicall2", []value{
+		str(""), str("main"), str("t.multicall=,t.url="),
+	}}); err != nil {
+		t.Fatalf("a tracker column was refused: %v", err)
+	}
+	err := profileFor(Toolbox).permit(&call{"d.multicall2", []value{
+		str(""), str("main"), str("t.multicall=,f.multicall=,f.path="),
+	}})
+	if err == nil {
+		t.Fatal("a multicall inside a multicall column was allowed")
+	}
+	if !strings.Contains(err.Error(), "f.multicall") {
+		t.Errorf("error = %q, want it to name the nested multicall", err)
+	}
+}
+
 // TestAFieldListIsBounded keeps one request from becoming a workload: rTorrent
 // answers every column for every torrent, and the filter forwards one body.
 func TestAFieldListIsBounded(t *testing.T) {
