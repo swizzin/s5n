@@ -374,6 +374,26 @@ var (
 		docs: "/apps/qbittorrent/#presets",
 	}
 
+	shellHelp = helpPage{
+		summary: "Run a command in a throwaway toolbox pod on the box, or open a shell in one.",
+		usage: []string{
+			"sudo box shell [flags]",
+			"sudo box shell [flags] -- <cmd> [args...]",
+		},
+		args: []helpRow{
+			{"<cmd> [args...]", "the command to run; without one, box opens a shell"},
+		},
+		groups: []helpGroup{
+			{"Advanced", []string{"grant", "kubeconfig", "chart-repo"}},
+		},
+		examples: []helpRow{
+			{"sudo box shell", "open a shell on /data, running as the seedbox's own user"},
+			{"sudo box shell -- mkbrr version", "run one command, and exit with the code it answered"},
+			{"sudo box shell -- ncdu /data/downloads", "look at what a directory of downloads takes"},
+		},
+		docs: "/reference/data-layout/",
+	}
+
 	migrateDiscoverHelp = helpPage{
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
@@ -442,6 +462,7 @@ Day to day:
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
   preset      set qBittorrent to a preset, replacing the values it has
+  shell       run a command on the box in a throwaway toolbox pod, or open a shell
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

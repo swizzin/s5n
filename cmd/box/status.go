@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -74,6 +75,9 @@ type statusFacts struct {
 	// Granted is the apps the grant switches on, including one box holds off the
 	// release: the files keep what the person asked for.
 	Granted []string
+	// Shells are the toolbox pods a `box shell` holds open: one line each, so a shell
+	// someone left running is not a mystery.
+	Shells []shellRunning
 	// Wiring is the last run's receipt; WiringReason is the block's clause when
 	// the receipt could not be read.
 	Wiring       wiring.Result
@@ -93,7 +97,8 @@ func statusScreen(f statusFacts, out *say.Plain) {
 	out.Line(statusSummary(f))
 	out.Line("")
 	out.Phase("apps")
-	switch rows := statusAppRows(f); {
+	rows := append(statusAppRows(f), statusShellRows(f)...)
+	switch {
 	case f.AppsReason != "":
 		out.Rows([]say.Row{{Facts: []string{statusUnreadable(f.AppsReason)}}})
 	case len(rows) == 0:
@@ -356,6 +361,45 @@ func statusWaitingApps(f statusFacts) []statusWaitingApp {
 			out = append(out, statusWaitingApp{App: app, Step: step, Detail: detail})
 		}
 	}
+	return out
+}
+
+// shellRunning is one toolbox pod `box shell` holds open: its name, and when box created
+// it.
+type shellRunning struct {
+	Name  string
+	Since time.Time
+}
+
+// statusShellRows is one line per open shell, under the apps it sits beside: a shell
+// someone left running is a row, not a mystery.
+func statusShellRows(f statusFacts) []say.Row {
+	rows := make([]say.Row, 0, len(f.Shells))
+	for _, shell := range f.Shells {
+		rows = append(rows, say.Row{
+			Mark:  say.MarkNote,
+			Name:  shell.Name,
+			Facts: []string{"shell pod, up " + say.Duration(f.Now.Sub(shell.Since))},
+		})
+	}
+	return rows
+}
+
+// readShells is the open shells in one namespace: a pod that has ended is not one.
+func readShells(ctx context.Context, cs kubernetes.Interface, namespace string) []shellRunning {
+	list, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: shellRoleLabel + "=" + shellRole})
+	if err != nil {
+		return nil
+	}
+	out := make([]shellRunning, 0, len(list.Items))
+	for _, pod := range list.Items {
+		switch pod.Status.Phase {
+		case corev1.PodSucceeded, corev1.PodFailed:
+			continue
+		}
+		out = append(out, shellRunning{Name: pod.Name, Since: shellCreatedAt(pod)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
@@ -857,6 +901,8 @@ type clusterFacts struct {
 	// could not be read.
 	Apps       []update.Instance
 	AppsReason string
+	// Shells are the toolbox pods a `box shell` holds open.
+	Shells []shellRunning
 	// Wiring is the receipt; WiringReason is the block's clause when it could not
 	// be read.
 	Wiring       wiring.Result
@@ -900,6 +946,7 @@ func clusterReader(o *statusFlags) statusRead {
 		if err != nil {
 			out.AppsReason = clientClause(err)
 		}
+		out.Shells = readShells(ctx, cs, namespace)
 		out.Wiring, out.WiringReason = readWiring(ctx, cs, namespace)
 		// A box without the anchor (Let's Encrypt) or one the read missed says nothing.
 		if cm, err := cs.CoreV1().ConfigMaps(namespace).Get(ctx, platform.HostCAName, metav1.GetOptions{}); err == nil {

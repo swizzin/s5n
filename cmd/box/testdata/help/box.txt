@@ -16,6 +16,7 @@ Day to day:
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
   preset      set qBittorrent to a preset, replacing the values it has
+  shell       run a command on the box in a throwaway toolbox pod, or open a shell
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

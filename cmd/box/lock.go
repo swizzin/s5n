@@ -56,6 +56,8 @@ var commandLocks = map[string]boxlock.Mode{
 	presetCommand: boxlock.ModeExclusive,
 	statusCmd:     boxlock.ModeNone,
 	logsCmd:       boxlock.ModeNone,
+	// A shell writes no host file: it creates a pod in the release and deletes it.
+	shellCommand: boxlock.ModeNone,
 	// The timer runs host-guard, which writes the host's packet filter and no
 	// seedbox file: there is no config root to lock.
 	hostGuardCmd: boxlock.ModeNone,

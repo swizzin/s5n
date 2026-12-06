@@ -146,6 +146,8 @@ func main() {
 		runUnpin(ctx, args)
 	case presetCommand:
 		runPreset(ctx, args)
+	case shellCommand:
+		runShell(ctx, args)
 	case migrateCmd:
 		runMigrate(ctx, args)
 	case "host-guard":
