@@ -882,6 +882,79 @@ if [ -n "$calls_problems" ]; then
 fi
 echo "== all-apps render: every instance admits exactly the apps whose calls name it"
 
+# `box shell` creates its pod at the time, so no catalog entry names it and no pod template
+# carries its labels: the toolbox policy and the clients' ingress peers are the whole of what
+# admits it. A shell whose policy is missing reaches the internet and no client's API.
+shell_render=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set gateway.host=box.example.com >"$shell_render"
+shell_problems=$(python3 - "$shell_render" <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+policies = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "NetworkPolicy"}
+problems = []
+toolbox = policies.get("t-toolbox")
+shell = {"app.kubernetes.io/instance": "t", "s5n.io/role": "shell"}
+if toolbox is None:
+    problems.append("the render has no t-toolbox policy")
+else:
+    if (toolbox["spec"].get("podSelector") or {}).get("matchLabels") != shell:
+        problems.append(f"t-toolbox selects {(toolbox['spec'].get('podSelector') or {}).get('matchLabels')}, want {shell}")
+    types = set(toolbox["spec"].get("policyTypes") or [])
+    if types != {"Ingress", "Egress"}:
+        problems.append(f"t-toolbox has policyTypes {sorted(types)}")
+    if toolbox["spec"].get("ingress"):
+        problems.append("t-toolbox admits ingress rules: nothing may dial a shell")
+    egress = toolbox["spec"].get("egress") or []
+    if not any(peer.get("ipBlock", {}).get("cidr") == "0.0.0.0/0"
+               for rule in egress for peer in (rule.get("to") or [])):
+        problems.append("t-toolbox has no route to the internet: rclone and aria2 reach nothing")
+    client_ports = {p.get("port") for rule in egress for p in (rule.get("ports") or [])}
+    if "http" not in client_ports:
+        problems.append(f"t-toolbox reaches no client's API port ({sorted(str(p) for p in client_ports)})")
+for app in ("qbittorrent", "transmission"):
+    policy = policies.get(f"{app}-ingress")
+    if policy is None:
+        problems.append(f"the render has no {app}-ingress policy")
+        continue
+    peers = [peer for rule in policy["spec"].get("ingress", []) for peer in (rule.get("from") or [])]
+    if not any((peer.get("podSelector") or {}).get("matchLabels") == shell for peer in peers):
+        problems.append(f"{app}-ingress does not admit the shell pod")
+print("; ".join(problems))
+PY
+)
+rm -f "$shell_render"
+if [ -n "$shell_problems" ]; then
+  echo "the shell pod's policies: $shell_problems"
+  exit 1
+fi
+# A rehearsal keeps the lock: the policy is there, and its internet rule is gone.
+rehearsal_render=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/rehearsal-values.yaml \
+  --set 'networkPolicy.apiServerCIDRs[0]=10.0.0.1/32' >"$rehearsal_render"
+rehearsal_problems=$(python3 - "$rehearsal_render" <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+toolbox = next((d for d in docs if d.get("kind") == "NetworkPolicy"
+                and d["metadata"]["name"] == "t-toolbox"), None)
+problems = []
+if toolbox is None:
+    problems.append("a rehearsal render has no t-toolbox policy")
+elif any(peer.get("ipBlock", {}).get("cidr") in ("0.0.0.0/0", "::/0")
+         for rule in toolbox["spec"].get("egress") or [] for peer in (rule.get("to") or [])):
+    problems.append("a rehearsal's shell reaches the internet")
+print("; ".join(problems))
+PY
+)
+rm -f "$rehearsal_render"
+if [ -n "$rehearsal_problems" ]; then
+  echo "the rehearsal shell pod: $rehearsal_problems"
+  exit 1
+fi
+echo "== box shell: no ingress, DNS and the internet, the clients' API ports; a rehearsal keeps only DNS"
+
 # The link-local range is a VPS provider's metadata service (169.254.169.254), so the public
 # rule excepts it -- and NodeLocal DNS answers on a link-local address of its own
 # (169.254.20.10, 169.254.25.10), which a DNS rule naming only the kube-dns pods would

@@ -236,6 +236,15 @@ spec:
               app.kubernetes.io/instance: {{ $root.Release.Name }}
               s5n.io/role: wiring
         {{- end }}
+        {{- /* A `box shell` reaches the torrent clients' APIs: pyrosimple's rtcontrol on the
+               RPC, and qBittorrent's WebUI, which skips its login for the pod network. The
+               shell pod is box's own, so it is no catalog entry and names no `calls`. */}}
+        {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+              s5n.io/role: shell
+        {{- end }}
       ports:
         - port: http
           protocol: TCP
@@ -258,4 +267,57 @@ spec:
           protocol: UDP
     {{- end }}
 {{- end }}
+---
+{{- /* The toolbox a person's `box shell` runs: a throwaway pod box creates at the
+       time (cmd/box/shell.go), so it is no app, has no Service, and appears in no
+       other template.
+
+       Nothing dials it: the terminal arrives through the API server and the kubelet,
+       which no NetworkPolicy sees. Its egress is the release's anyway -- the pod
+       carries the instance label, so the release-wide egress rule above already
+       admits DNS, the internet and every pod of this release -- and the rules here
+       state what a shell is for rather than narrowing that: the clients' APIs, which
+       is pyrosimple's RPC and qBittorrent's WebUI. A rehearsal keeps the lock. */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "s5n.fullname" . }}-toolbox
+  labels:
+    {{- include "s5n.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      s5n.io/role: shell
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        {{- /* NodeLocal DNS answers on a link-local address: see the release's rule. */}}
+        - ipBlock:
+            cidr: 169.254.0.0/16
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    {{- if not .Values.rehearsal }}
+    - to:
+        {{- /* A shell fetches tools and files (rclone, aria2, curl); link-local is a
+               provider's metadata service. */}}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: ["fc00::/7", "fe80::/10"]
+    {{- end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - { port: http, protocol: TCP }
 {{- end }}

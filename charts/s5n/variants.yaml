@@ -309,6 +309,16 @@ syncthing:
     tag: "2.1.7"
     digest: sha256:2b71da7c0d0a91a6ae5285ad079226fecc0a365d08b27720e1f7037b018f7546
 
+# The shell image `box shell` runs: the command-line tools a person wants on a box, with
+# no port and no service, so it is no catalog app and no workload. Built in
+# swizzin/containers (apps/toolbox); box reads it from the installed release's chart, so a
+# shell always runs the toolbox the deployed chart pins.
+toolbox:
+  default:
+    repository: ghcr.io/swizzin/toolbox
+    tag: "1.0.0"
+    digest: sha256:204ba3d2ee85f92c5a35e0d9b866b7fc2bc60ccb7f5f583b7f5ed8fe7a417e48
+
 # The s5n image itself: the wiring Job and the credential init containers. An empty tag
 # means the chart's appVersion, the tag this repo publishes the image under.
 s5n:
