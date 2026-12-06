@@ -275,6 +275,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "webuiUsername": {
               "type": "string",
               "minLength": 1
@@ -372,6 +375,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "torrent": {
               "type": "object",
               "additionalProperties": false,
@@ -452,6 +458,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -484,6 +493,9 @@
             },
             "port": {
               "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
             },
             "envPrefix": {
               "type": "string",
@@ -520,6 +532,9 @@
             },
             "port": {
               "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
             },
             "rewritePath": {
               "type": "boolean"
@@ -566,6 +581,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -597,6 +615,9 @@
             },
             "port": {
               "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
             },
             "rewritePath": {
               "type": "boolean"
@@ -639,6 +660,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -670,6 +694,9 @@
             },
             "port": {
               "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
             },
             "rewritePath": {
               "type": "boolean"
@@ -727,6 +754,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -773,6 +803,9 @@
             },
             "port": {
               "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
             },
             "rewritePath": {
               "type": "boolean"
@@ -873,6 +906,11 @@
       "minimum": 1,
       "maximum": 65535
     },
+    "route": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the app's web route is published on the box's Gateway. False keeps its workload and Service, and the apps inside the release still reach it, but nothing on the box opens its page: a phone or desktop client that reaches the app through the box stops working."
+    },
     "simpleApp": {
       "type": "object",
       "additionalProperties": false,
@@ -890,6 +928,9 @@
         },
         "port": {
           "$ref": "#/definitions/port"
+        },
+        "route": {
+          "$ref": "#/definitions/route"
         },
         "rewritePath": {
           "type": "boolean"
@@ -952,6 +993,9 @@
         },
         "port": {
           "$ref": "#/definitions/port"
+        },
+        "route": {
+          "$ref": "#/definitions/route"
         },
         "envPrefix": {
           "type": "string",

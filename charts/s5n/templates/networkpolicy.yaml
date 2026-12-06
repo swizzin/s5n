@@ -138,6 +138,7 @@ spec:
 {{- end }}
 {{- range $inst := include "s5n.instances" . | fromJsonArray }}
 {{- $ctx := dict "root" $root "inst" $inst }}
+{{- $published := eq (include "s5n.appRoute" (dict "root" $root "app" $inst.app) | trim) "true" }}
 {{- /* An app that signs in through the login's OIDC provider (catalog.yaml's `oidc: true`)
        dials the issuer over the box's name, a hostAliases entry pointing at the Gateway's
        proxy in another namespace -- which the release's egress policy denies along with every
@@ -187,6 +188,20 @@ spec:
         - { port: 443, protocol: TCP }
     {{- end }}
 {{- end }}
+{{- /* Who may call this app: every enabled app whose catalog entry lists it. Inverting the
+       catalog's list is the point: an ingress list is the only thing that can refuse a call,
+       and one written by hand that forgot a caller dropped its requests silently.
+
+       Admitting a caller is not authorization -- the app's own credentials are -- and only
+       enabled apps are read, so a switched-off app admits nothing and is admitted by nothing.
+
+       An unpublished app admits no Gateway proxy: no route forwards to it, so only the
+       release's own pods remain, and a rule with no source at all admits everyone. */}}
+{{- $callers := list }}
+{{- range $caller, $on := $enabledApps }}
+{{- $entry := get $catalogApps $caller | default dict }}
+{{- if has $inst.app ($entry.calls | default list) }}{{ $callers = append $callers $caller }}{{ end }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -200,25 +215,19 @@ spec:
       {{- include "s5n.selector" $ctx | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    {{- if or $published $callers $root.Values.wiring.enabled }}
     - from:
+        {{- if $published }}
         {{- toYaml $root.Values.networkPolicy.gatewayFrom | nindent 8 }}
         {{- with $root.Values.networkPolicy.extraHttpFrom }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        {{- /* Who may call this app: every enabled app whose catalog entry lists it. Inverting the
-               catalog's list is the point: an ingress list is the only thing that can refuse a call,
-               and one written by hand that forgot a caller dropped its requests silently.
-
-               Admitting a caller is not authorization -- the app's own credentials are -- and only
-               enabled apps are read, so a switched-off app admits nothing and is admitted by nothing. */}}
-        {{- range $caller, $on := $enabledApps }}
-        {{- $entry := get $catalogApps $caller | default dict }}
-        {{- if has $inst.app ($entry.calls | default list) }}
+        {{- end }}
+        {{- range $caller := $callers }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ $root.Release.Name }}
               s5n.io/app: {{ $caller }}
-        {{- end }}
         {{- end }}
         {{- /* The wiring Job must reach every app's API to configure it. */}}
         {{- if $root.Values.wiring.enabled }}
@@ -230,6 +239,9 @@ spec:
       ports:
         - port: http
           protocol: TCP
+    {{- else }}
+    []
+    {{- end }}
     {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") }}
     - ports:
         - port: bt-tcp

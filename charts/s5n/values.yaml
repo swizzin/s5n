@@ -122,6 +122,9 @@ secrets:
   plexClaimToken: ""
 
 apps:
+  # `route` (every app, on unless false) takes the app's web route off the Gateway: its
+  # pods, Service and login stay and apps inside the release still call it, but nothing on
+  # the box opens its page, phone and desktop clients included. Instances share it.
   qbittorrent:
     enabled: true
     image:

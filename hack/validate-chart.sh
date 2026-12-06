@@ -951,3 +951,77 @@ if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | 
   exit 1
 fi
 echo "== netronome render: one init container writes the config claim's file, its own prefix, its own login off, the public readiness route; nothing when off"
+
+# apps.<app>.route takes one app's web route off the Gateway: its workload, Service and
+# callers inside the release stay, and nothing on the box opens its page. An absent key is
+# on, and an app with instances takes the key once, for every instance it has.
+route_objects() { # route_objects <values file> [helm args...]: kind/name of every object
+  local values=$1
+  shift
+  helm template t charts/s5n -n seedbox -f "$values" "$@" |
+    awk '/^kind: /{kind=$2} /^  name: /{print kind "/" $2}'
+}
+has_object() { # has_object <kind/name> <objects>
+  printf '%s\n' "$2" | grep -qxF -- "$1"
+}
+routed=$(route_objects charts/s5n/ci/4k-values.yaml)
+has_object HTTPRoute/qbittorrent "$routed" ||
+  { echo "an app with no route key has no HTTPRoute: absent must mean on"; exit 1; }
+has_object HTTPRoute/qbittorrent "$(route_objects charts/s5n/ci/4k-values.yaml --set apps.qbittorrent.route=true)" ||
+  { echo "apps.qbittorrent.route=true rendered no HTTPRoute"; exit 1; }
+unrouted=$(route_objects charts/s5n/ci/4k-values.yaml --set apps.qbittorrent.route=false)
+has_object HTTPRoute/qbittorrent "$unrouted" &&
+  { echo "apps.qbittorrent.route=false still renders its HTTPRoute"; exit 1; }
+has_object StatefulSet/qbittorrent "$unrouted" ||
+  { echo "apps.qbittorrent.route=false removed its workload: only the web route comes off"; exit 1; }
+# An app with instances: one key, every instance. The workloads stay, every route goes.
+instances=$(route_objects charts/s5n/ci/4k-values.yaml --set apps.sonarr.route=false)
+for want in HTTPRoute/sonarr HTTPRoute/sonarr-4k; do
+  has_object "$want" "$instances" &&
+    { echo "apps.sonarr.route=false still renders ${want#*/}"; exit 1; }
+done
+for want in StatefulSet/sonarr StatefulSet/sonarr-4k; do
+  has_object "$want" "$instances" ||
+    { echo "apps.sonarr.route=false removed ${want#*/}: every instance keeps its workload"; exit 1; }
+done
+# A host of its own is a route's plumbing: unpublished, the name is claimed nowhere.
+hosted=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set apps.jellyfin.route=false)
+case "$(route_objects charts/s5n/ci/catalog-values.yaml --set apps.jellyfin.route=false)" in
+  *HTTPRoute/jellyfin*) echo "apps.jellyfin.route=false still renders its HTTPRoute"; exit 1 ;;
+esac
+grep -q 'jellyfin.box.example.com' <<<"$hosted" &&
+  { echo "apps.jellyfin.route=false still names jellyfin.box.example.com: an unpublished app claims no host"; exit 1; }
+# The Gateway is no longer admitted to that app's pod; its callers and the wiring Job are.
+route_policy=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/4k-values.yaml \
+  --set apps.qbittorrent.route=false >"$route_policy"
+policy_problems=$(python3 - "$route_policy" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy"
+               and d["metadata"]["name"] == "qbittorrent-ingress"), None)
+if policy is None:
+    sys.exit("the unpublished qBittorrent render has no ingress policy")
+peers = [peer for rule in policy["spec"].get("ingress", []) for peer in (rule.get("from") or [])]
+problems = []
+if any(peer.get("namespaceSelector") for peer in peers):
+    problems.append("the Gateway's proxy is still admitted to a pod with no route")
+if not any(((peer.get("podSelector") or {}).get("matchLabels") or {}).get("s5n.io/role") == "wiring"
+           for peer in peers):
+    problems.append("the wiring Job is no longer admitted: nothing could configure the app")
+print("; ".join(problems))
+PY
+)
+rm -f "$route_policy"
+if [ -n "$policy_problems" ]; then
+  echo "an unpublished app's NetworkPolicy is wrong: $policy_problems"
+  exit 1
+fi
+# Nothing left to admit is an empty list: a `from` with no source, or a null, admits everyone.
+lonely=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.netronome.enabled=true --set apps.netronome.route=false --set wiring.enabled=false \
+  -s templates/networkpolicy.yaml | awk '/name: netronome-ingress/,/^---/')
+grep -qE '^  ingress:$' <<<"$lonely" && grep -qxE '^    \[\]$' <<<"$lonely" ||
+  { echo "an unpublished app with no caller renders no empty ingress list: its policy would admit everyone"; exit 1; }
+echo "== apps.<app>.route: absent and true publish, false takes the route, the host and the Gateway's admission; workloads stay"

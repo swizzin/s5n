@@ -337,6 +337,14 @@ s5n
 {{- default "path" $entry.exposure -}}
 {{- end -}}
 
+{{- /* s5n.appRoute: whether one app's web route is published (apps.<app>.route, absent
+       meaning on). "true" or "" -- callers compare the string, because include hands back
+       a string. Off, only the release's own pods reach the app, by its Service. */}}
+{{- define "s5n.appRoute" -}}
+{{- $cfg := get (.root.Values.apps | default dict) .app | default dict -}}
+{{- if hasKey $cfg "route" -}}{{- if $cfg.route -}}true{{- end -}}{{- else -}}true{{- end -}}
+{{- end -}}
+
 {{- /* s5n.oidc: whether the catalog marks one app as a client of the login's own OIDC
        provider (`oidc: true` in catalog.yaml), which is the whole decision. "true" or "" --
        callers compare the string, because include hands back a string. */}}
@@ -398,10 +406,11 @@ s5n
 
 {{- /* s5n.checkHosts: every hosted instance's name, refused when two of them are one name.
        A name two instances share is two Certificates, two listeners and one login rule: the
-       first host served would answer for both. */}}
+       first host served would answer for both. An unpublished app claims no name at all. */}}
 {{- define "s5n.checkHosts" -}}
 {{- $seen := dict -}}
 {{- range $inst := include "s5n.instances" . | fromJsonArray -}}
+{{- if eq (include "s5n.appRoute" (dict "root" $ "app" $inst.app) | trim) "true" -}}
 {{- if and $inst.host (ne (include "s5n.exposure" (dict "root" $ "app" $inst.app) | trim) "host") -}}
 {{- fail (printf "apps.%s.host: %s is served under a path, so it has no name of its own; drop the key, or stop serving it at a path (catalog.yaml decides)" $inst.app $inst.name) -}}
 {{- end -}}
@@ -411,6 +420,7 @@ s5n
 {{- fail (printf "apps.%s.host: %s names %q, which %s already serves; two workloads on one name is one certificate and one login rule for both" $inst.app $inst.name $name (get $seen $name)) -}}
 {{- end -}}
 {{- $_ := set $seen $name $inst.name -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
