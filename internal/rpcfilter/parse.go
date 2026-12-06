@@ -1,0 +1,454 @@
+package rpcfilter
+
+import (
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// What one request may contain. The largest body a client sends is an Arr's
+// d.multicall2 field list or a torrent file, so these are far above the shape a
+// client produces and low enough that a crafted body cannot cost the pod much.
+const (
+	maxElements   = 4096
+	maxValueDepth = 16
+	maxMethodLen  = 128
+)
+
+// parser wraps the decoder with the counting and refusals every element shares:
+// a document that declares a DTD or carries an instruction is not XML-RPC, and
+// encoding/xml's strict mode refuses an entity that no DTD declares, which is
+// the whole of the expansion trick once the DTD itself is refused.
+type parser struct {
+	d     *xml.Decoder
+	nodes int
+}
+
+func (p *parser) next() (xml.Token, error) {
+	for {
+		tok, err := p.d.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			p.nodes++
+			if p.nodes > maxElements {
+				return nil, errors.New("request has too many elements")
+			}
+		case xml.Directive:
+			return nil, errors.New("request declares a DOCTYPE, which this filter does not accept")
+		case xml.ProcInst:
+			if t.Target != "xml" {
+				return nil, fmt.Errorf("request carries a %q processing instruction", t.Target)
+			}
+			continue
+		case xml.Comment:
+			continue
+		}
+		return tok, nil
+	}
+}
+
+// parseRequest reads one XML-RPC methodCall. It keeps only what the policy has
+// to see: the method name and the parameters as typed values.
+func parseRequest(r io.Reader) (*call, error) {
+	p := &parser{d: xml.NewDecoder(r)}
+	p.d.Strict = true
+
+	tok, err := p.next()
+	if err != nil {
+		return nil, err
+	}
+	start, ok := tok.(xml.StartElement)
+	if !ok || start.Name.Local != "methodCall" {
+		return nil, errors.New("request has no <methodCall>")
+	}
+
+	c := &call{}
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "methodName":
+				if c.method, err = p.text(t); err != nil {
+					return nil, err
+				}
+			case "params":
+				if c.params, err = p.params(t); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unexpected <%s> in <methodCall>", t.Name.Local)
+			}
+		case xml.EndElement:
+			if t.Name.Local != "methodCall" {
+				return nil, fmt.Errorf("unexpected </%s>", t.Name.Local)
+			}
+			if _, err := p.next(); !errors.Is(err, io.EOF) {
+				return nil, errors.New("junk after </methodCall>")
+			}
+			if err := checkMethodName(c.method); err != nil {
+				return nil, err
+			}
+			return c, nil
+		case xml.CharData:
+			if !isSpace(t) {
+				return nil, errors.New("unexpected text in <methodCall>")
+			}
+		}
+	}
+}
+
+// checkMethodName keeps the name one rTorrent answers to: a letter, then
+// letters, digits, '.', '_' and ':' as its command tables spell them, and
+// printable ASCII only so the name a denial logs cannot carry a second line.
+func checkMethodName(name string) error {
+	if name == "" {
+		return errors.New("methodName is empty")
+	}
+	if len(name) > maxMethodLen {
+		return fmt.Errorf("methodName is longer than %d bytes", maxMethodLen)
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == ':':
+		default:
+			return fmt.Errorf("methodName %q holds a character no rTorrent command name has", name)
+		}
+	}
+	return nil
+}
+
+func (p *parser) params(start xml.StartElement) ([]value, error) {
+	var out []value
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local != "param" {
+				return nil, fmt.Errorf("unexpected <%s> in <params>", t.Name.Local)
+			}
+			v, err := p.param(t)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		case xml.EndElement:
+			if t.Name.Local != "params" {
+				return nil, fmt.Errorf("unexpected </%s> in <params>", t.Name.Local)
+			}
+			return out, nil
+		case xml.CharData:
+			if !isSpace(t) {
+				return nil, errors.New("unexpected text in <params>")
+			}
+		}
+	}
+}
+
+func (p *parser) param(start xml.StartElement) (value, error) {
+	var out value
+	seen := false
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return value{}, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local != "value" || seen {
+				return value{}, errors.New("a <param> holds exactly one <value>")
+			}
+			out, err = p.value(t, 0)
+			if err != nil {
+				return value{}, err
+			}
+			seen = true
+		case xml.EndElement:
+			if t.Name.Local != "param" {
+				return value{}, fmt.Errorf("unexpected </%s> in <param>", t.Name.Local)
+			}
+			if !seen {
+				return value{}, errors.New("a <param> holds exactly one <value>")
+			}
+			return out, nil
+		case xml.CharData:
+			if !isSpace(t) {
+				return value{}, errors.New("unexpected text in <param>")
+			}
+		}
+	}
+}
+
+// value reads one <value>: exactly one typed element, then its end.
+func (p *parser) value(start xml.StartElement, depth int) (value, error) {
+	if depth > maxValueDepth {
+		return value{}, errors.New("values are nested too deeply")
+	}
+	tok, err := p.next()
+	if err != nil {
+		return value{}, err
+	}
+	typed, ok := tok.(xml.StartElement)
+	if !ok {
+		return value{}, errUnexpected("value", tok)
+	}
+	out, err := p.typed(typed, depth)
+	if err != nil {
+		return value{}, err
+	}
+	tok, err = p.next()
+	if err != nil {
+		return value{}, err
+	}
+	if end, ok := tok.(xml.EndElement); !ok || end.Name.Local != "value" {
+		return value{}, errors.New("a <value> holds exactly one typed value")
+	}
+	return out, nil
+}
+
+func (p *parser) typed(start xml.StartElement, depth int) (value, error) {
+	switch start.Name.Local {
+	case "string":
+		s, err := p.text(start)
+		return value{kind: kindString, text: s}, err
+	case "int", "i4", "i8":
+		s, err := p.text(start)
+		if err != nil {
+			return value{}, err
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return value{}, fmt.Errorf("<%s> does not hold an integer: %q", start.Name.Local, s)
+		}
+		return value{kind: kindInt, number: n}, nil
+	case "boolean":
+		s, err := p.text(start)
+		if err != nil {
+			return value{}, err
+		}
+		switch strings.TrimSpace(s) {
+		case "1":
+			return value{kind: kindBool, truth: true}, nil
+		case "0":
+			return value{kind: kindBool}, nil
+		}
+		return value{}, fmt.Errorf("<boolean> holds neither 0 nor 1: %q", s)
+	case "double":
+		s, err := p.text(start)
+		return value{kind: kindDouble, text: s}, err
+	case "dateTime.iso8601":
+		s, err := p.text(start)
+		return value{kind: kindDate, text: s}, err
+	case "base64":
+		s, err := p.text(start)
+		if err != nil {
+			return value{}, err
+		}
+		decoded, err := base64.StdEncoding.DecodeString(stripSpace(s))
+		if err != nil {
+			return value{}, fmt.Errorf("<base64> does not hold base64: %w", err)
+		}
+		return value{kind: kindBase64, text: string(decoded)}, nil
+	case "nil":
+		if _, err := p.text(start); err != nil {
+			return value{}, err
+		}
+		return value{kind: kindNil}, nil
+	case "array":
+		items, err := p.array(start, depth)
+		return value{kind: kindArray, items: items}, err
+	case "struct":
+		members, err := p.structure(start, depth)
+		return value{kind: kindStruct, members: members}, err
+	}
+	return value{}, fmt.Errorf("unexpected <%s> in a <value>", start.Name.Local)
+}
+
+func (p *parser) array(start xml.StartElement, depth int) ([]value, error) {
+	tok, err := p.next()
+	if err != nil {
+		return nil, err
+	}
+	data, ok := tok.(xml.StartElement)
+	if !ok || data.Name.Local != "data" {
+		return nil, errors.New("an <array> holds a <data>")
+	}
+	var out []value
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local != "value" {
+				return nil, fmt.Errorf("unexpected <%s> in <data>", t.Name.Local)
+			}
+			v, err := p.value(t, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "data":
+				if tok, err = p.next(); err != nil {
+					return nil, err
+				}
+				if end, ok := tok.(xml.EndElement); !ok || end.Name.Local != "array" {
+					return nil, errors.New("an <array> holds one <data>")
+				}
+				return out, nil
+			}
+			return nil, fmt.Errorf("unexpected </%s> in <data>", t.Name.Local)
+		case xml.CharData:
+			if !isSpace(t) {
+				return nil, errors.New("unexpected text in <data>")
+			}
+		}
+	}
+}
+
+func (p *parser) structure(start xml.StartElement, depth int) ([]member, error) {
+	var out []member
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local != "member" {
+				return nil, fmt.Errorf("unexpected <%s> in <struct>", t.Name.Local)
+			}
+			m, err := p.memberOf(t, depth)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, m)
+		case xml.EndElement:
+			if t.Name.Local != "struct" {
+				return nil, fmt.Errorf("unexpected </%s> in <struct>", t.Name.Local)
+			}
+			return out, nil
+		case xml.CharData:
+			if !isSpace(t) {
+				return nil, errors.New("unexpected text in <struct>")
+			}
+		}
+	}
+}
+
+func (p *parser) memberOf(start xml.StartElement, depth int) (member, error) {
+	var out member
+	var haveName, haveValue bool
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return member{}, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "name":
+				if haveName {
+					return member{}, errors.New("a <member> holds one <name>")
+				}
+				if out.name, err = p.text(t); err != nil {
+					return member{}, err
+				}
+				haveName = true
+			case "value":
+				if haveValue {
+					return member{}, errors.New("a <member> holds one <value>")
+				}
+				if out.value, err = p.value(t, depth+1); err != nil {
+					return member{}, err
+				}
+				haveValue = true
+			default:
+				return member{}, fmt.Errorf("unexpected <%s> in <member>", t.Name.Local)
+			}
+		case xml.EndElement:
+			if t.Name.Local != "member" {
+				return member{}, fmt.Errorf("unexpected </%s> in <member>", t.Name.Local)
+			}
+			if !haveName || !haveValue {
+				return member{}, errors.New("a <member> holds a <name> and a <value>")
+			}
+			return out, nil
+		case xml.CharData:
+			if !isSpace(t) {
+				return member{}, errors.New("unexpected text in <member>")
+			}
+		}
+	}
+}
+
+// text reads the character data of a leaf element. A DTD-declared entity is
+// refused before it can be expanded; an undeclared one is refused by
+// encoding/xml's strict mode.
+func (p *parser) text(start xml.StartElement) (string, error) {
+	var b strings.Builder
+	for {
+		tok, err := p.next()
+		if err != nil {
+			return "", err
+		}
+		switch t := tok.(type) {
+		case xml.CharData:
+			b.Write(t)
+		case xml.EndElement:
+			if t.Name.Local != start.Name.Local {
+				return "", fmt.Errorf("unexpected </%s> in <%s>", t.Name.Local, start.Name.Local)
+			}
+			return b.String(), nil
+		default:
+			return "", errUnexpected(start.Name.Local, tok)
+		}
+	}
+}
+
+func errUnexpected(in string, tok xml.Token) error {
+	switch t := tok.(type) {
+	case xml.StartElement:
+		return fmt.Errorf("unexpected <%s> in <%s>", t.Name.Local, in)
+	case xml.EndElement:
+		return fmt.Errorf("unexpected </%s> in <%s>", t.Name.Local, in)
+	}
+	return fmt.Errorf("unexpected token in <%s>", in)
+}
+
+func isSpace(b []byte) bool {
+	for _, c := range b {
+		switch c {
+		case ' ', '\t', '\r', '\n':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func stripSpace(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		}
+		return r
+	}, s)
+}
