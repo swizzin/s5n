@@ -38,6 +38,11 @@ jackett:
   github: "https://github.com/Jackett/Jackett"
   docs: "https://github.com/Jackett/Jackett/wiki"
 
+nzbhydra2:
+  home: ""
+  github: "https://github.com/theotherp/nzbhydra2"
+  docs: "https://github.com/theotherp/nzbhydra2/wiki"
+
 plex:
   home: "https://plex.tv"
   github: ""

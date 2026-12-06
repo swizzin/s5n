@@ -69,6 +69,7 @@ export const displayNames: Record<string, string> = {
 	lidarr: 'Lidarr',
 	prowlarr: 'Prowlarr',
 	jackett: 'Jackett',
+	nzbhydra2: 'NZBHydra2',
 	bazarr: 'Bazarr',
 	sabnzbd: 'SABnzbd',
 	nzbget: 'NZBGet',

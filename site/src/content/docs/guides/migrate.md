@@ -152,7 +152,7 @@ snapshot on a clean host.
   the accounts they had, so you sign in to those with the password you already used.
 
 qBittorrent, Transmission, Flood, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, NZBGet,
-Prowlarr, Jackett, Plex, Jellyfin, Emby, Navidrome, Seerr, Tautulli, autobrr, qui,
+Prowlarr, Jackett, NZBHydra2, Plex, Jellyfin, Emby, Navidrome, Seerr, Tautulli, autobrr, qui,
 PeerBanHelper, Maintainerr, FileBrowser Quantum, Syncthing, Netronome and Calibre-Web are
 all covered. Syncthing keeps its device ID, so its peers need no new pairing. Netronome
 keeps its account, its results and the schedules and saved servers it measured with.
