@@ -1,0 +1,82 @@
+---
+title: rTorrent
+description: A third torrent client, with ruTorrent's own page.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="rtorrent" />
+
+rTorrent is a torrent client with no web page of its own; ruTorrent is the page beside
+it, and box runs the two in one pod. It is off by default: switch it on with
+`apps.rtorrent.enabled` in your values file, or answer the app question in `box
+configure`. The page is at `https://<your domain>/rutorrent/`, behind box's login, and
+ruTorrent asks for no account of its own.
+
+## What box sets up
+
+- **The peer port,** on the node's own address, the same number on TCP and UDP. `box
+  configure` picks it from the grant; open it in your firewall so peers reach you.
+- **Downloads on the data contract.** The default save directory is `/data/downloads`,
+  so a finished torrent is a hardlink away from the Arr that imports it.
+- **The daemon's settings.** box imports your `/config/rtorrent.rc` first and writes the
+  handful of keys it owns after it: daemon mode, the Unix socket ruTorrent talks to, the
+  session directory on the config volume, the granted peer port, and the download
+  directory. A setting you add to your own rc survives every start.
+- **ruTorrent's paths.** Its profile, temporary files, log and data root are all under
+  `/config` or `/data`, written by the init container on every start.
+
+## The two ruTorrent builds
+
+| variant | what it adds | when to pick it |
+| --- | --- | --- |
+| `default` | ruTorrent with PHP-FPM and `mediainfo` | the default; screenshots and the spectrogram stay off |
+| `full` | adds `ffmpeg` and `sox` | you want screenshots (`ffmpeg`) or the spectrogram (`sox`) |
+
+Choose one with `apps.rtorrent.rutorrent.image.variant`.
+
+## Your plugins and themes
+
+ruTorrent ships a set of plugins and turns on the status meters, the theme picker,
+`httprpc`, GeoIP, torrent creation and `_task`. Your own toggles live in
+`/config/rutorrent/users/<your login>/plugins.ini`, seeded once from the image's defaults;
+after that the file is yours, and box never rewrites it. It is the whole file, so copy
+what you want to keep from the image's list and edit the flags.
+
+Two directories take what the image does not ship:
+
+- `/config/rutorrent/plugins-extra/<name>/` becomes a plugin directory of its own;
+- `/config/rutorrent/themes-extra/<name>/` becomes a theme in the theme picker.
+
+An entry replaces the image's directory of the same name on the next start. Neither
+directory exists until you make one.
+
+## The RPC, and who may call it
+
+The Arrs, autobrr and the box's toolbox talk XML-RPC to rTorrent, and the daemon's
+XML-RPC can run shell commands. So each caller reaches a filter that refuses every
+method it does not need: the Arrs on port 5000, the toolbox on 5001, and nothing else.
+The web page never carries `/RPC2`; ruTorrent's own browser calls go from PHP to the
+pod's socket directly.
+
+## Download clients
+
+Every Arr that takes qBittorrent also takes rTorrent: box gives each Sonarr, Radarr and
+Lidarr instance, 4K ones included, an rTorrent client at the filter's port 5000, with
+that instance's own label and its directory under `/data/downloads`. The client sits
+below qBittorrent in each Arr's order, so what the Arrs grab keeps going to qBittorrent
+until you change an Arr's priority. [autobrr](/apps/autobrr/) gets an rTorrent
+downloader beside its qBittorrent one.
+
+PeerBanHelper has no rTorrent module at the version box pins, so it is not wired to this
+client; Flood is wired to qBittorrent, and pointing it at rTorrent stays a choice in its
+own settings. Turning rTorrent off leaves the clients the Arrs have: removing one is
+your choice in the Arr's own settings.
+
+## Migrating a source
+
+box rewrites the stored paths in rTorrent's rc, in every session file (the per-torrent
+directory and the file it is tied to), and in ruTorrent's per-user settings cache, so a
+torrent finds the data already in `/data/downloads` and verifies complete instead of
+downloading again. Old rc command names are translated to the ones rTorrent 0.16 answers
+to. A rehearsal marks every torrent stopped, so a copy of a live box announces nothing.
