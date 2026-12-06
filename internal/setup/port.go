@@ -134,11 +134,11 @@ func (d *Decision) declaredPorts() []catalog.NodePort {
 	}}
 }
 
-// decidePorts settles a grant port for every enabled app's declared node port, in
-// catalog order: it keeps what the grant says and picks only for a box with none,
-// since a working port's peers learned it from the tracker. The apps are the box's,
-// not this run's -- a migrate install answers with every app off, so SwitchesOn
-// counts -- and a port picked earlier in this run is held for the next.
+// decidePorts settles a grant port for every allowed app that declares one, in
+// catalog order: a port is assigned when root allows the app, not when a user turns
+// it on. It keeps what the grant says and picks only for a box with none, since a
+// working port's peers learned it from the tracker; a port picked earlier in this
+// run is held for the next.
 func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[string]any, opts Options) (map[string]int, error) {
 	running := apps
 	if len(opts.SwitchesOn) > 0 {

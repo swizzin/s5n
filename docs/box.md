@@ -108,7 +108,7 @@ key that changed, so comments, key order, blank lines and indentation survive. `
 not wired to it yet. The per-key decision of what the grant owns lives in
 `internal/seedbox/grant.go`; the torrent port below is treated as the grant's for now.
 
-### The grant allows apps; values turns them on (decided, mechanism proposed)
+### The grant allows apps; values turns them on (decided)
 
 The grant says which apps a user may run; whether they run them is the user's (decided). Root
 can keep a user off the media servers and leave them every torrent client.
@@ -138,7 +138,7 @@ group named like an app. The groups may still be refined:
 A grant without `allow:` is an error naming the key; a missing key never means every app.
 `box configure` writes `allow: [all]` for root's own box (decided).
 
-**On and off are the user's (proposed).** `apps.<app>.enabled` is a values key. box refuses an
+**On and off are the user's (decided).** `apps.<app>.enabled` is a values key. box refuses an
 app the values turn on that the grant does not allow, naming the app, the values line and the
 grant's `allow:` line. `requires` is checked against the apps turned on; allowing an app whose
 requirement no allowed app can meet is refused at the allow.
@@ -148,14 +148,14 @@ shared with every other box, and a port assigned at allow needs nothing of root'
 path. A port is held for an app never turned on; disallowing frees it. Reservations past the
 lower band take ports from the rest of the range ("Root assigns the node ports apps declare").
 
-**Instances: root allows, the user runs (decided, mechanism proposed).** The grant's instance
+**Instances: root allows, the user runs (decided).** The grant's instance
 list (suffix, host, category) stays whole: a suffix is a host name and a certificate, a category
 a directory. The list holds no `enabled`. The user turns an instance on in values by its name;
 box folds that into the list before rendering, and the chart does not change. The key is box's,
 never read by the chart, and says so in its comment. An instance named there that the grant's
 list does not hold is refused like a disallowed app.
 
-**The cluster enforces the allowlist (proposed).** A user's admission parameters
+**The cluster enforces the allowlist (decided).** A user's admission parameters
 (`s5n-grant-<namespace>`) narrow to it: `blessedRepositories` holds the blessed repositories of
 the allowed apps plus box's own image, which the wiring Job runs, and `nodePorts` the ports of
 the allowed apps. Otherwise a user's kubeconfig runs a disallowed app's image past box. This
@@ -181,7 +181,7 @@ back on by hand. Config is deleted only by a typed `--purge` (decided). The conf
 user's, under their uid, so `remove --purge` is theirs too; turning an app off in values never
 deletes.
 
-**Migration (proposed; root's own `all` decided).** One grant migration on the first
+**Migration (decided).** One grant migration on the first
 `box apply` or `box update` that carries it: each grant `apps.<app>.enabled` and each instance's
 `enabled` move to the user's values file, spliced with comments kept. A user's grant gets
 `allow:` listing exactly the apps that were on, by name, never a group, so nothing widens.

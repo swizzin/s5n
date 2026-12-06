@@ -83,10 +83,10 @@ type Env struct {
 	deferred bool
 }
 
-// ValuesEditor turns one instance on in the seedbox's files, only when the values
-// do not already enable it. It edits apps.<app>.enabled or adds an
-// apps.<app>.instances entry -- both grant keys (internal/seedbox/grant.go) -- the
-// way `box configure` does. From the plan's entry it carries DownloadCategory, the
+// ValuesEditor turns one instance on in the seedbox's files. It writes
+// apps.<app>.enabled and the instance's name under apps.<app>.run -- the values'
+// keys (internal/seedbox) -- and adds the grant's instance entry, since what runs
+// is the user's and which instances exist is root's. From the plan's entry it carries DownloadCategory, the
 // torrents' existing category (empty when the source said nothing and the
 // instance gets its own), and MediaServer, the server a Seerr signs in to.
 type ValuesEditor interface {
