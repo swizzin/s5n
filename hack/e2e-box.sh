@@ -13615,6 +13615,13 @@ cell_box() {
   CELL_LIBRARY_ANCHOR=1
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
+  # What every seed writes beside its source tree, and the temporary directory box
+  # gets: a size that holds one chart, never a snapshot.
+  mkdir -p "$WORK/source"
+  BOX_TMP="$WORK/box-tmp"
+  rm -rf "$BOX_TMP"
+  mkdir -p "$BOX_TMP"
+  chmod 700 "$BOX_TMP"
   # A qBittorrent cell seeds the categories its own source has, not the four the
   # migrate-apps fixture names for its Arrs.
   : "${MIGRATE_DOWNLOAD_CATEGORIES:=TV Movies}"
