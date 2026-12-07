@@ -1,11 +1,21 @@
 # shellcheck shell=bash
-# filebrowser's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# filebrowser's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_filebrowser_values <file>: the values block a cell switches filebrowser on with.
+e2e_app_filebrowser_values() { # e2e_app_filebrowser_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  filebrowser:
+    enabled: true
+EOF
+}
 
 # e2e_app_filebrowser_source <src>: the config FileBrowser Quantum's installer writes,
 # which the chart writes from a ConfigMap on the box: the app makes its admin and its
 # scopes per source from it.
 e2e_app_filebrowser_source() { # e2e_app_filebrowser_source <src>
-  local src=$1
+  local src=${1:-${CELL_SRC:-}}
   cat >"$src/var/data/filebrowser/config.yaml" <<'EOF'
 http:
   port: 8080

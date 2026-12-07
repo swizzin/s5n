@@ -1,12 +1,41 @@
 # shellcheck shell=bash
-# transmission's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# transmission's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_transmission_values <file>: the values block a cell switches transmission on with.
+e2e_app_transmission_values() { # e2e_app_transmission_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  transmission:
+    enabled: true
+EOF
+}
 
 # e2e_app_transmission_source <src>: one torrent added through Transmission's own
 # RPC, from a .torrent this script makes, over the same downloads tree the Arrs import
 # from. The torrent is stopped at the end so the resume file the migration rewrites is
 # on the host before the source is cut over.
+# e2e_app_transmission_before_start: its RPC reachable from this run, its own login off,
+# downloads on the mount its torrent is added over, and the stock peer port. The chart's
+# init container writes these on the box; the source needs them to answer a seed at all.
+e2e_app_transmission_before_start() {
+  cat >"${CELL_SRC}/var/data/transmission/settings.json" <<'EOF'
+{
+    "download-dir": "/downloads",
+    "peer-port": 51413,
+    "rpc-authentication-required": false,
+    "rpc-bind-address": "0.0.0.0",
+    "rpc-enabled": true,
+    "rpc-host-whitelist-enabled": false,
+    "rpc-port": 9091,
+    "rpc-url": "/transmission/",
+    "rpc-whitelist-enabled": false
+}
+EOF
+}
+
 e2e_app_transmission_source() { # e2e_app_transmission_source <src>
-  local src=$1 rc
+  local src=${1:-${CELL_SRC:-}} rc
   local file="$src/var/data/Downloads/transmission.mkv" torrent="$src/var/data/transmission/transmission.torrent"
   printf 's5n e2e: a downloaded file Transmission checks the torrent against\n' >"$file"
   python3 hack/make-torrent.py --file "$file" --name transmission.mkv \

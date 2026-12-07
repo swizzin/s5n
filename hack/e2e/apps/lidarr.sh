@@ -1,19 +1,30 @@
 # shellcheck shell=bash
-# lidarr's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# lidarr's seed and read-back, sourced by hack/e2e-box.sh.
 
-# e2e_app_lidarr_source <src> <key out> <client id out> <password file>: the
-# third Arr's state through its own API -- a root folder on the source's mount and a
-# qBittorrent client whose music category is the one Lidarr defaults to.
+# e2e_app_lidarr_values <file>: the values block a cell switches lidarr on with.
+e2e_app_lidarr_values() { # e2e_app_lidarr_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  lidarr:
+    enabled: true
+EOF
+}
+
+# e2e_app_lidarr_source <src> <key out> <client id out>: the third Arr's state through
+# its own API -- a root folder on the source's mount and, unless the client id is empty,
+# a qBittorrent client whose music category is the one Lidarr defaults to. A cell's
+# Arr seeds the root folder alone: its download client is the groups lane's.
 e2e_app_lidarr_source() { # e2e_app_lidarr_source <src> <key out> <client id out>
-  local src=$1 keyout=$2 idout=$3 key out
+  local src=${1:-${CELL_SRC:-}} keyout=${2:-$WORK/source/lidarr.key} idout=${3:-} key out
   key=$(migrate_apps_src_read_key "$src/var/data/lidarr/config.xml") ||
     { echo "the source lidarr wrote no <ApiKey>: the app never started"; return 1; }
   migrate_forward "$MIGRATE_LEGACY_NS" svc/lidarr 8686 || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api/v1" "$key" \
-    "qbittorrent.${MIGRATE_LEGACY_NS}" "$MIGRATE_QBIT_PORT" <<'PY'
+    "qbittorrent.${MIGRATE_LEGACY_NS}" "$MIGRATE_QBIT_PORT" "$idout" <<'PY'
 import json, sys, time, urllib.error, urllib.request
 
-base, key, qbit_host, qbit_port = sys.argv[1:5]
+base, key, qbit_host, qbit_port, idout = sys.argv[1:6]
 
 def api(path, body=None, method="GET"):
     headers = {"Content-Type": "application/json", "X-Api-Key": key}
@@ -52,6 +63,10 @@ if not [f for f in api("/rootfolder") if f.get("path") == folder]:
         "isCalibreLibrary": False,
     }, "POST")
 
+if not idout:
+    print(key)
+    raise SystemExit(0)
+
 schema = api("/downloadclient/schema")
 impl = next((e for e in schema if (e.get("implementation") or "").lower() == "qbittorrent"), None)
 if impl is None:
@@ -87,16 +102,20 @@ print(key, created["id"])
 PY
   ) || { migrate_forward_stop; return 1; }
   migrate_forward_stop
-  printf '%s\n' "${out%% *}" >"$keyout"
-  printf '%s\n' "${out##* }" >"$idout"
+  read -r key id <<<"$out"
+  printf '%s\n' "$key" >"$keyout"
+  if [ -n "${id:-}" ]; then
+    printf '%s\n' "$id" >"$idout"
+  fi
 }
 
 # e2e_app_lidarr_check <key file> <client id file>
 e2e_app_lidarr_check() { # e2e_app_lidarr_check <key> <client id>
-  local key rc
-  key=$(cat "$1")
+  local keyfile=${1:-$WORK/source/lidarr.key} idfile=${2:-} key rc
+  key=$(cat "$keyfile")
   migrate_forward "$NS" svc/lidarr 8686 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/lidarr/api/v1" "$key" "$(cat "$2")" <<'PY'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/lidarr/api/v1" "$key" \
+    "$([ -n "$idfile" ] && cat "$idfile" || true)" <<'PY'
 import json, sys, urllib.request
 
 base, key, want_id = sys.argv[1:4]
@@ -110,6 +129,10 @@ def api(path):
 folders = [f.get("path") for f in api("/rootfolder")]
 if folders != ["/data/media/music"]:
     sys.exit(f"lidarr's root folders are {folders}, want ['/data/media/music']")
+if not want_id:
+    # A cell's Arr has no source download client: its root folder is the seed.
+    print("  lidarr: root folder /data/media/music")
+    raise SystemExit(0)
 # A box that also runs SABnzbd has a second client, so this is the qBittorrent one
 # the migration adopted, never a count.
 clients = [c for c in api("/downloadclient")

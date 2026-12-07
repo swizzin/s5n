@@ -1,12 +1,33 @@
 # shellcheck shell=bash
-# seerr's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# seerr's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_seerr_values <file>: the values block a cell switches seerr on with.
+e2e_app_seerr_values() { # e2e_app_seerr_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  seerr:
+    enabled: true
+EOF
+}
 
 # e2e_app_seerr_source <jellyfin key>: Seerr in Jellyfin mode, the way its setup
 # page makes it -- a Jellyfin sign-in (which creates its first admin), the two Arrs,
 # and an override rule over a root folder, the one row a fixture without metadata can
 # make that carries a path.
 e2e_app_seerr_source() { # e2e_app_seerr_source <jellyfin key>
-  local jfkey=$1 jar="$WORK/source/seerr.jar" rc
+  local jfkey=${1:-$(cat "$WORK/source/jellyfin-seerr.key" 2>/dev/null || true)}
+  local jar="$WORK/source/seerr.jar" rc
+  if [ -z "$jfkey" ]; then
+    # A cell brings Plex, Seerr's other server: its first admin is a Plex sign-in
+    # through a browser, and a claim token authenticates the server rather than an
+    # account. So the state is the settings the app wrote, edited after it stops; the
+    # Plex it names is the release's own.
+    printf 'plex\n' >"$WORK/source/seerr.status"
+    echo "  seerr: Plex mode, with no admin sign-in this fixture can make"
+    return 0
+  fi
+  printf 'jellyfin\n' >"$WORK/source/seerr.status"
   : >"$jar"
   migrate_forward "$MIGRATE_LEGACY_NS" svc/seerr 5055 || return 1
   MIGRATE_SEERR_JAR="$jar" python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$MIGRATE_APPS_JF_USER" \
@@ -79,12 +100,63 @@ PY
   echo "  seerr: set up against the source Jellyfin, both Arrs at the source's Services, one override rule"
 }
 
+# e2e_app_seerr_after_stop: a Plex-mode source has no admin to write with, so its
+# settings are edited in the file the app wrote -- the same file the rewriter edits.
+e2e_app_seerr_after_stop() {
+  [ "$(cat "$WORK/source/seerr.status" 2>/dev/null || true)" = plex ] || return 0
+  local file="${CELL_SRC}/var/data/seerr/settings.json"
+  [ -f "$file" ] || { echo "the source seerr wrote no settings.json"; return 1; }
+  python3 - "$file" <<'PY'
+import json, sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as fh:
+    doc = json.load(fh)
+main = doc.setdefault("main", {})
+main["mediaServerType"] = 1
+main["initialized"] = True
+main["apiKey"] = main.get("apiKey") or "seerr-source-key"
+doc["plex"] = {"name": "Plex", "ip": "plex", "port": 32400, "useSsl": False, "libraries": []}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+print("  seerr: Plex mode and initialized, its Plex at the release's name")
+PY
+}
+
 # e2e_app_seerr_check: the app answers, its settings name the release's Services
 # with the chart's bases, and its root folder followed the Arr it belongs to. Seerr's
 # settings API needs a Seerr admin session and the box signs people in through its
 # Jellyfin, so the state is read from the files the app itself wrote.
 e2e_app_seerr_check() { # e2e_app_seerr_check
   local rc
+  if [ "$(cat "$WORK/source/seerr.status" 2>/dev/null || true)" = plex ]; then
+    migrate_forward "$NS" svc/seerr 5055 || return 1
+    python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/seerr" <<'PYPLEX'
+import json, sys, urllib.request
+
+base, config = sys.argv[1:3]
+with urllib.request.urlopen(base + "/api/v1/status", timeout=30) as resp:
+    status = json.loads(resp.read() or b"{}")
+if not status.get("version"):
+    sys.exit("seerr does not answer its own status: %r" % (status,))
+with open(config + "/settings.json", encoding="utf-8") as fh:
+    settings = json.load(fh)
+problems = []
+if settings.get("main", {}).get("mediaServerType") != 1:
+    problems.append("mediaServerType is %r, want 1 (Plex)" % settings.get("main", {}).get("mediaServerType"))
+if settings.get("main", {}).get("initialized") is not True:
+    problems.append("the instance is not initialized: the migration dropped the settings it carried")
+plex = settings.get("plex") or {}
+if plex.get("ip") != "plex" or int(plex.get("port") or 0) != 32400:
+    problems.append("plex is %r:%r, want the release's plex:32400" % (plex.get("ip"), plex.get("port")))
+print("  seerr: Plex mode, initialized, its Plex at the release's plex:32400")
+if problems:
+    sys.exit("\n  ".join(["seerr:"] + problems))
+PYPLEX
+    rc=$?
+    migrate_forward_stop
+    return "$rc"
+  fi
   migrate_forward "$NS" svc/seerr 5055 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/seerr" <<'PY'
 import json, sqlite3, sys, urllib.request

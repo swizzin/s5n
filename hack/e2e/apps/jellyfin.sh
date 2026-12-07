@@ -1,12 +1,23 @@
 # shellcheck shell=bash
-# jellyfin's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# jellyfin's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_jellyfin_values <file>: the values block a cell switches jellyfin on with.
+e2e_app_jellyfin_values() { # e2e_app_jellyfin_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  jellyfin:
+    enabled: true
+EOF
+}
 
 # e2e_app_jellyfin_source <user> <password>: the first-run wizard through the
 # app's own API, the two libraries an operator's server has, and one API key per app
 # that dials it. GET /Startup/User is what makes the default account exist
 # (UserManager.InitializeAsync at v12.4); a POST before it answers 404.
 e2e_app_jellyfin_source() { # e2e_app_jellyfin_source <user> <password>
-  local user=$1 password=$2 out jf_seerr_key jf_maintainerr_key jf_user_id
+  local user=${1:-$MIGRATE_APPS_JF_USER} password=${2:-$MIGRATE_APPS_JF_PASSWORD}
+  local out jf_seerr_key jf_maintainerr_key jf_user_id
   migrate_forward "$MIGRATE_LEGACY_NS" svc/jellyfin 8096 || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" \
     "${MIGRATE_APPS_LIBRARY}/Movies" "${MIGRATE_APPS_LIBRARY}/TV" <<'PY'
@@ -95,7 +106,7 @@ PY
 # e2e_app_jellyfin_check <box password file>: the libraries the server adopted
 # by path (a second one is a rewrite that missed), and the account the source had.
 e2e_app_jellyfin_check() { # e2e_app_jellyfin_check <user> <password>
-  local rc
+  local user=${1:-$MIGRATE_APPS_JF_USER} password=${2:-$MIGRATE_APPS_JF_PASSWORD} rc
   # The stored paths first, from the database the rewriter edited, then the server
   # the account it kept signs in to.
   python3 - "$CONFIG_PATH/jellyfin/data/jellyfin.db" <<'PYJF'
@@ -154,7 +165,7 @@ PYJF
   rc=$?
   [ "$rc" = 0 ] || return "$rc"
   migrate_forward "$NS" svc/jellyfin 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PYJFAPI'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" <<'PYJFAPI'
 import json, sys, urllib.request
 
 base, source_user, password = sys.argv[1:4]

@@ -1,5 +1,15 @@
 # shellcheck shell=bash
-# navidrome's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# navidrome's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_navidrome_values <file>: the values block a cell switches navidrome on with.
+e2e_app_navidrome_values() { # e2e_app_navidrome_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  navidrome:
+    enabled: true
+EOF
+}
 
 # e2e_app_navidrome_source: a tagged track in the source's library, the admin its
 # own first-run route makes, a scan, a star on the track and a playlist holding it. The
@@ -7,7 +17,7 @@
 # the plan rewrites.
 e2e_app_navidrome_source() { # e2e_app_navidrome_source <src>
   # shellcheck disable=SC2034 # the flow passes every seed its source tree
-  local src=$1 pod
+  local src=${1:-${CELL_SRC:-}} pod
   pod=$($K -n "$MIGRATE_LEGACY_NS" get pod -l app=navidrome \
     -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
   [ -n "${pod:-}" ] || { echo "the source navidrome has no pod"; return 1; }

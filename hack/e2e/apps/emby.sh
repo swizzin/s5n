@@ -1,14 +1,24 @@
 # shellcheck shell=bash
-# emby's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# emby's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_emby_values <file>: the values block a cell switches emby on with.
+e2e_app_emby_values() { # e2e_app_emby_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  emby:
+    enabled: true
+EOF
+}
 
 # e2e_app_emby_source <user> <password>: the first-run wizard through Emby's own
 # API and a Movies library over the source's media path. The scan matters: the paths
 # the migration rewrites are the rows it writes, so a library nothing was scanned into
 # would prove less.
 e2e_app_emby_source() { # e2e_app_emby_source <user> <password>
-  local rc
+  local user=${1:-$MIGRATE_APPS_EMBY_USER} password=${2:-$MIGRATE_APPS_EMBY_PASSWORD} rc
   migrate_forward "$MIGRATE_LEGACY_NS" svc/emby 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" \
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" \
     "${MIGRATE_APPS_LIBRARY}/Movies" <<'PY'
 import json, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -88,7 +98,7 @@ PY
 # to -- the rewritten paths in data/library.db, then the account the source had, which
 # the box's own wizard must not have replaced.
 e2e_app_emby_check() { # e2e_app_emby_check <user> <password>
-  local rc
+  local user=${1:-$MIGRATE_APPS_EMBY_USER} password=${2:-$MIGRATE_APPS_EMBY_PASSWORD} rc
   python3 - "$CONFIG_PATH/emby/data/library.db" <<'PYEB'
 import json, sqlite3, sys
 
@@ -148,7 +158,7 @@ PYEB
     *) echo "Emby's startup-wizard did not find the source's wizard complete: ${emby_init_log:-no log}" ; return 1 ;;
   esac
   migrate_forward "$NS" svc/emby 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PYEBAPI'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" <<'PYEBAPI'
 import json, sys, urllib.error, urllib.request
 
 base, source_user, password = sys.argv[1:4]

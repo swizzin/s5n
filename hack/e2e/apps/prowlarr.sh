@@ -1,17 +1,32 @@
 # shellcheck shell=bash
-# prowlarr's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# prowlarr's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_prowlarr_values <file>: the values block a cell switches prowlarr on with.
+e2e_app_prowlarr_values() { # e2e_app_prowlarr_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  prowlarr:
+    enabled: true
+EOF
+}
 
 # e2e_app_prowlarr_source <src> <key out> <sonarr key> <radarr key> <lidarr key>:
 # the source Prowlarr's applications, one per Arr at the source's own Service, each
 # saved through Prowlarr's own validation -- which dials the Arr and syncs its
-# indexers, so the rows the migration rewrites are real ones.
+# indexers, so the rows the migration rewrites are real ones. An Arr whose key is
+# empty is not in this cell, so it is not seeded: the cross-app wiring is the groups
+# lane's.
 e2e_app_prowlarr_source() { # e2e_app_prowlarr_source <src> <key out> <sonarr> <radarr> <lidarr>
-  local src=$1 keyout=$2 key out
+  local src=${1:-${CELL_SRC:-}} keyout=${2:-$WORK/source/prowlarr.key} key out
+  local sonarr=${3:-$(cat "$WORK/source/sonarr.key" 2>/dev/null || true)}
+  local radarr=${4:-$(cat "$WORK/source/radarr.key" 2>/dev/null || true)}
+  local lidarr=${5:-$(cat "$WORK/source/lidarr.key" 2>/dev/null || true)}
   key=$(migrate_apps_src_read_key "$src/var/data/prowlarr/config.xml") ||
     { echo "the source prowlarr wrote no <ApiKey>: the app never started"; return 1; }
   migrate_forward "$MIGRATE_LEGACY_NS" svc/prowlarr 9696 || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$WORK/source" \
-    "prowlarr.${MIGRATE_LEGACY_NS}" "$3" "$4" "$5" <<'PY'
+    "prowlarr.${MIGRATE_LEGACY_NS}" "$sonarr" "$radarr" "$lidarr" <<'PY'
 import json, os, sys, time, urllib.error, urllib.request
 
 base, key, work, prowlarr_host, sonarr_key, radarr_key, lidarr_key = sys.argv[1:8]
@@ -41,6 +56,7 @@ apps = [
     ("Radarr", "radarr", 7878, radarr_key, [2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]),
     ("Lidarr", "lidarr", 8686, lidarr_key, [3000, 3010, 3020, 3030, 3040]),
 ]
+apps = [row for row in apps if row[3]]
 schema = {row["implementation"]: row for row in api("/api/v1/applications/schema")}
 for implementation, host, port, arr_key, categories in apps:
     if implementation not in schema:
@@ -81,8 +97,8 @@ PY
 
 # e2e_app_prowlarr_check <key file>
 e2e_app_prowlarr_check() { # e2e_app_prowlarr_check <key>
-  local key rc
-  key=$(cat "$1")
+  local keyfile=${1:-$WORK/source/prowlarr.key} key rc
+  key=$(cat "$keyfile")
   migrate_forward "$NS" svc/prowlarr 9696 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/prowlarr/api/v1" "$key" "$WORK/source" <<'PY'
 import json, os, sys, urllib.request
@@ -96,9 +112,12 @@ def api(path):
     return json.loads(raw) if raw.strip() else None
 
 rows = api("/applications")
+# The applications the source kept: a cell brings no Arr, so its Prowlarr has none.
 want = {"Sonarr": "http://sonarr:8989/sonarr", "Radarr": "http://radarr:7878/radarr", "Lidarr": "http://lidarr:8686/lidarr"}
+want = {name: host for name, host in want.items()
+        if os.path.exists(os.path.join(work, "prowlarr-%s.app-id" % name.lower()))}
 if len(rows) != len(want):
-    sys.exit(f"prowlarr has {len(rows)} applications ({[r.get('name') for r in rows]}), want the three it was migrated with")
+    sys.exit(f"prowlarr has {len(rows)} applications ({[r.get('name') for r in rows]}), want the {len(want)} it was migrated with")
 problems = []
 for row in rows:
     fields = {f["name"]: f.get("value") for f in row.get("fields") or []}

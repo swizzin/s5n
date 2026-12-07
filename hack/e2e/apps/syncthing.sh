@@ -1,13 +1,36 @@
 # shellcheck shell=bash
-# syncthing's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# syncthing's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_syncthing_values <file>: the values block a cell switches syncthing on with.
+e2e_app_syncthing_values() { # e2e_app_syncthing_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  syncthing:
+    enabled: true
+EOF
+}
 
 # e2e_app_syncthing_source <src> <device id out>: a running Syncthing's own
 # generated identity and four folders -- one under its config, one under the
 # library, and two in its home, one stored as ~/<name> and one absolute -- added
 # through its REST API, and its GUI login switched on. The migration must keep the
 # identity, drop that login and move the home's folders into the data root.
+# e2e_app_syncthing_before_start: the two folders the source keeps in its home, each
+# holding a file the run must carry by renaming the folder rather than copying it.
+e2e_app_syncthing_before_start() {
+  local src=${CELL_SRC:-}
+  mkdir -p "$src/var/data/syncthing/config" "$src/var/data/syncthing/home-tilde" \
+    "$src/var/data/syncthing/home-abs" "$src/var/data/library/Synced"
+  printf 's5n e2e: this config directory was the source install\n' \
+    >"$src/var/data/syncthing/config/.s5n-e2e-source"
+  printf 's5n e2e: a folder stored as ~/home-tilde\n' >"$src/var/data/syncthing/home-tilde/tilde.txt"
+  printf 's5n e2e: a folder stored under the home by its absolute path\n' \
+    >"$src/var/data/syncthing/home-abs/abs.txt"
+}
+
 e2e_app_syncthing_source() { # e2e_app_syncthing_source <src> <id out>
-  local src=$1 idout=$2 key code
+  local src=${1:-${CELL_SRC:-}} idout=${2:-$WORK/source/syncthing.id} key code
   for _ in $(seq 1 180); do
     key=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' \
       "$src/var/data/syncthing/config/config.xml" 2>/dev/null | head -1) || true
@@ -127,8 +150,9 @@ PY
 # device, both folders answer at the paths the plan rewrote, and the GUI no longer
 # asks for the source's login.
 e2e_app_syncthing_check() { # e2e_app_syncthing_check <device id> <cert>
-  local wanted cert=$2 key rc
-  wanted=$(cat "$1")
+  local wanted=${1:-$WORK/source/syncthing.id}
+  local cert=${2:-${CELL_SRC}/var/data/syncthing/config/cert.pem} key rc
+  wanted=$(cat "${1:-$WORK/source/syncthing.id}")
   key=$(sed -n 's:.*<apikey>\([^<]*\)</apikey>.*:\1:p' "$CONFIG_PATH/syncthing/config.xml" 2>/dev/null | head -1) || true
   [ -n "${key:-}" ] || { echo "the migrated syncthing's config.xml holds no <apikey>"; return 1; }
   # The identity file the source generated is the one box carries: a copy, not a

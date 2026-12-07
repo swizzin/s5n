@@ -1,5 +1,15 @@
 # shellcheck shell=bash
-# nzbhydra2's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# nzbhydra2's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_nzbhydra2_values <file>: the values block a cell switches nzbhydra2 on with.
+e2e_app_nzbhydra2_values() { # e2e_app_nzbhydra2_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  nzbhydra2:
+    enabled: true
+EOF
+}
 
 # e2e_app_nzbhydra2_source <src> <key out>: the app's own API key and one
 # configured indexer, written through its own config API, which is exactly what its
@@ -7,7 +17,7 @@
 # stores it obfuscated (SensitiveDataObfuscator at v9.4.0). Writing the config does
 # not run a caps check, so the fixture contacts no site.
 e2e_app_nzbhydra2_source() { # e2e_app_nzbhydra2_source <src> <key out>
-  local src=$1 keyout=$2
+  local src=${1:-${CELL_SRC:-}} keyout=${2:-$WORK/source/nzbhydra2.key}
   for _ in $(seq 1 180); do
     if [ -f "$src/var/data/nzbhydra2/nzbhydra.yml" ]; then break; fi
     sleep 1
@@ -121,7 +131,7 @@ PY
 # the source's key, and the indexer the source had. Its own API is read through the
 # app's URL base, which is the chart's.
 e2e_app_nzbhydra2_check() { # e2e_app_nzbhydra2_check <key file>
-  local key=$1 rc
+  local key=${1:-$WORK/source/nzbhydra2.key} rc
   migrate_forward "$NS" svc/nzbhydra2 5076 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" <<'PY'
 import json, sys, urllib.request

@@ -337,15 +337,15 @@ WORK=$(mktemp -d)
 REGISTRY=""
 
 # ---- the seedbox's volume roots --------------------------------------------
-# Every scenario but these four keeps the roots inside the node, where box cannot reach
-# them: --paths-in-node skips the stat a real host would pass. update, upgrade, migrate
-# and migrate-keep need the opposite, because they read or copy an app's config: the
+# Every scenario but these keeps the roots inside the node, where box cannot reach
+# them: --paths-in-node skips the stat a real host would pass. update, upgrade and the
+# migration scenarios need the opposite, because they read or copy an app's config: the
 # roots are host directories bind-mounted into the node at the same absolute path, so
 # the PV's hostPath, the pod's /config and box's snapshot directory all name it.
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = migrate-home ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -9106,8 +9106,10 @@ PY
 # client's id are kept, because adopting both is what the migration promises. A save
 # runs the client's own /test, so the client carries a real credential; ?forceSave=true
 # is the UI's "Save Anyway", so this pinned version's warnings cannot block the fixture.
+# An empty password file seeds the root folder alone, which is a cell's Arr: its
+# download client is the groups lane's.
 migrate_source_arr() { # migrate_source_arr <app> <port> <category> <folder> <config> <key out> <pw file>
-  local app=$1 port=$2 category=$3 folder=$4 config=$5 keyout=$6 pwfile=$7 out
+  local app=$1 port=$2 category=$3 folder=$4 config=$5 keyout=$6 pwfile=${7:-} out key id
   migrate_forward "$MIGRATE_LEGACY_NS" "svc/${app}" "$port" || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$category" "$folder" \
     "qbittorrent.${MIGRATE_LEGACY_NS}" "$MIGRATE_QBIT_PORT" "$config" "$pwfile" <<'PY'
@@ -9133,8 +9135,10 @@ for _ in range(180):
     time.sleep(1)
 if not key:
     sys.exit(f"{config} holds no <ApiKey>: the app never wrote its config")
-with open(pwfile) as fh:
-    password = fh.read().strip()
+password = ""
+if pwfile:
+    with open(pwfile) as fh:
+        password = fh.read().strip()
 
 def api(path, body=None, method="GET"):
     headers = {"Content-Type": "application/json", "X-Api-Key": key}
@@ -9159,6 +9163,10 @@ else:
 
 if not [f for f in api("/api/v3/rootfolder") if f.get("path") == folder]:
     api("/api/v3/rootfolder", {"path": folder}, "POST")
+if not pwfile:
+    # No source download client: one Arr's root folder is all a cell's seed reads.
+    print(key)
+    raise SystemExit(0)
 
 schema = api("/api/v3/downloadclient/schema")
 impl = next((e for e in schema if (e.get("implementation") or "").lower() == "qbittorrent"), None)
@@ -9197,8 +9205,11 @@ print(f"{key} {created['id']}")
 PY
   ) || { migrate_forward_stop; return 1; }
   migrate_forward_stop
-  printf '%s\n' "${out%% *}" >"$keyout"
-  printf '%s\n' "${out##* }" >"$WORK/source/${app}.client-id"
+  read -r key id <<<"$out"
+  printf '%s\n' "$key" >"$keyout"
+  if [ -n "${id:-}" ]; then
+    printf '%s\n' "$id" >"$WORK/source/${app}.client-id"
+  fi
 }
 
 # migrate_source_account <app> <name> <password file>: the one account the source's
@@ -12221,10 +12232,21 @@ migrate_apps_source_app() { # migrate_apps_source_app <file> <name> <image> <por
       mount_lines+="            - name: library${nl}              mountPath: ${MIGRATE_APPS_LIBRARY}${nl}            - name: downloads${nl}              mountPath: /downloads${nl}"
       volume_lines+="        - name: library${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/library${nl}            type: Directory${nl}        - name: downloads${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/Downloads${nl}            type: Directory${nl}"
       ;;
+    plex)
+      # The data root itself, which is how a real install mounts it: the plan's path
+      # rules come from this mount, so the library database's /data/library paths are
+      # the source's own.
+      mount_lines+="            - name: data${nl}              mountPath: /data${nl}            - name: transcode${nl}              mountPath: /transcode${nl}"
+      volume_lines+="        - name: data${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data${nl}            type: Directory${nl}        - name: transcode${nl}          emptyDir: {}${nl}"
+      ;;
   esac
   if [ "$cache" = cache ]; then
     mount_lines+="            - name: cache${nl}              mountPath: /cache${nl}"
     volume_lines+="        - name: cache${nl}          emptyDir: {}${nl}"
+  fi
+  if [ "$cache" = tmp ]; then
+    mount_lines+="            - name: tmp${nl}              mountPath: /tmp${nl}"
+    volume_lines+="        - name: tmp${nl}          emptyDir: {}${nl}"
   fi
   # Deluge's image is one entry point: the daemon is its default command and the web UI is
   # the other, over one /config. The seed drives the web API, so it gets the second
@@ -12243,6 +12265,17 @@ migrate_apps_source_app() { # migrate_apps_source_app <file> <name> <image> <por
   else
     primary_ports="          ports:${nl}            - name: http${nl}              containerPort: ${port}${nl}"
     primary_probe="          # Ready means listening: the seed that follows asks the app through its own${nl}          # API, which a container still starting answers nothing to.${nl}          readinessProbe:${nl}            tcpSocket:${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}"
+  fi
+  # Plex builds its database during its first start and refuses one it did not write:
+  # /identity answers without a server token, so it is what says that start finished.
+  if [ "$name" = plex ]; then
+    primary_probe="          readinessProbe:${nl}            httpGet:${nl}              path: /identity${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}"
+  fi
+  # PeerBanHelper's image runs a JVM on a 512Mi template: it takes 85% of whatever
+  # memory limit it finds, and without one that is the whole node.
+  local resources=""
+  if [ "$name" = pbh ]; then
+    resources="          resources:${nl}            limits:${nl}              memory: 512Mi${nl}"
   fi
   cat >>"$file" <<EOF
 ---
@@ -12272,7 +12305,7 @@ spec:
           env:
             - name: TZ
               value: UTC
-${env_lines}${primary_args}${primary_ports}${primary_probe}          volumeMounts:
+${env_lines}${primary_args}${primary_ports}${primary_probe}${resources}          volumeMounts:
 ${mount_lines}${extra_container}      volumes:
 ${volume_lines}---
 apiVersion: v1
@@ -12290,16 +12323,92 @@ spec:
 EOF
 }
 
-# migrate_apps_manifests <file> <src> <uid> <gid>: the source install, one
-# Deployment and Service per app over the host directories the plan will name.
-# Every pod runs as the seedbox's user, so discovery reads one owner and apply hands
-# the tree back to it.
-migrate_apps_manifests() { # migrate_apps_manifests <file> <src> <uid> <gid>
-  local file=$1 img
-  MIGRATE_APPS_SRC=$2
-  MIGRATE_APPS_UID=$3
-  MIGRATE_APPS_GID=$4
-  cat >"$file" <<EOF
+# migrate_apps_source_spec <app>: one app's source Deployment parameters -- image,
+# port, config mount, trees, cache and environment -- so the source install of a cell
+# and of migrate-apps cannot disagree. Sets SRC_IMAGE, SRC_PORT, SRC_CFG, SRC_TREES,
+# SRC_CACHE and SRC_ENV.
+migrate_apps_source_spec() { # migrate_apps_source_spec <app>
+  local app=$1
+  SRC_CFG=/config SRC_TREES=none SRC_CACHE=no SRC_ENV=()
+  case "$app" in
+    qbittorrent) SRC_IMAGE=$MIGRATE_QBITTORRENT_IMAGE; SRC_PORT=$MIGRATE_QBIT_PORT; SRC_TREES=downloads ;;
+    sonarr) SRC_IMAGE=$MIGRATE_SONARR_IMAGE; SRC_PORT=8989; SRC_TREES=library ;;
+    radarr) SRC_IMAGE=$MIGRATE_RADARR_IMAGE; SRC_PORT=7878; SRC_TREES=library ;;
+    # Syncthing's official image declares /var/syncthing as its volume and keeps its
+    # home one level down it, so the config volume is mounted where the image's own
+    # Dockerfile puts it, not where the chart does.
+    syncthing) SRC_IMAGE=$(chart_image syncthing); SRC_PORT=8384; SRC_CFG=/var/syncthing; SRC_TREES=library ;;
+    # Netronome's image keeps its state under the root its Dockerfile declares, HOME
+    # and both XDG roots being /data (distrib/docker/Dockerfile:88-92 at v0.17.0), so
+    # the source mounts there rather than at the chart's /config.
+    netronome) SRC_IMAGE=$(chart_image netronome); SRC_PORT=7575; SRC_CFG=/data ;;
+    # The second torrent client, over the same downloads tree qBittorrent mounts: its
+    # settings.json is the source's own, and one torrent is added through its RPC below.
+    transmission) SRC_IMAGE=$(chart_image transmission); SRC_PORT=9091; SRC_TREES=downloads ;;
+    # The third torrent client: the daemon is the image's default command and the web UI is
+    # a second container over the same /config, which is what the seed dials.
+    deluge) SRC_IMAGE=$(chart_image deluge); SRC_PORT=8112; SRC_TREES=downloads ;;
+    # The fourth torrent client has no web server: the seed and the read-back ask its
+    # XML-RPC over the socket the rc names, on a peer range of its own.
+    rtorrent) SRC_IMAGE=$(chart_image rtorrent); SRC_PORT=$MIGRATE_APPS_RTORRENT_PORT; SRC_TREES=downloads ;;
+    lidarr) SRC_IMAGE=$(chart_image lidarr); SRC_PORT=8686; SRC_TREES=library ;;
+    prowlarr) SRC_IMAGE=$MIGRATE_APPS_PROWLARR_IMAGE; SRC_PORT=9696 ;;
+    # Jackett's state is one directory under the config mount, as the chart has it.
+    jackett) SRC_IMAGE=$(chart_image jackett); SRC_PORT=9117 ;;
+    # NZBHydra2 keeps its whole configuration and the database beside it at the
+    # data folder its image starts with.
+    nzbhydra2) SRC_IMAGE=$(chart_image nzbhydra2); SRC_PORT=5076 ;;
+    # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory of
+    # its own, so its path mapping maps.
+    bazarr) SRC_IMAGE=$(chart_image bazarr); SRC_PORT=6767; SRC_TREES=both ;;
+    sabnzbd) SRC_IMAGE=$(chart_image sabnzbd); SRC_PORT=8080; SRC_TREES=downloads ;;
+    jellyfin)
+      SRC_IMAGE=$(chart_image jellyfin); SRC_PORT=8096; SRC_TREES=library; SRC_CACHE=cache
+      SRC_ENV=(JELLYFIN_DATA_DIR=/config JELLYFIN_CONFIG_DIR=/config/config JELLYFIN_CACHE_DIR=/cache)
+      ;;
+    # Emby's program data is /config, the same directory the chart mounts.
+    emby) SRC_IMAGE=$(chart_image emby); SRC_PORT=8096; SRC_TREES=library ;;
+    filebrowser) SRC_IMAGE=$(chart_image filebrowser); SRC_PORT=8080; SRC_TREES=trees; SRC_CACHE=cache
+      SRC_ENV=(FILEBROWSER_CONFIG=/config/config.yaml) ;;
+    # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
+    seerr) SRC_IMAGE=$(chart_image seerr); SRC_PORT=5055; SRC_CFG=/app/config; SRC_ENV=(PORT=5055) ;;
+    maintainerr) SRC_IMAGE=$(chart_image maintainerr); SRC_PORT=6246
+      SRC_ENV=(UI_HOSTNAME=0.0.0.0 UI_PORT=6246 DATA_DIR=/config TELEMETRY=off) ;;
+    # The chart's own shape: app.db on the config mount and the library on the data
+    # mount, which the plan renames from library to media.
+    calibre-web) SRC_IMAGE=$(chart_image calibre-web); SRC_PORT=8083; SRC_TREES=library ;;
+    # The other usenet client: its config is /config and its downloads are the same
+    # host tree, which the plan renames onto /data/downloads.
+    nzbget) SRC_IMAGE=$(chart_image nzbget); SRC_PORT=6789; SRC_TREES=downloads ;;
+    # A Flood with its own login off, as the chart runs it, over the source's
+    # downloads: the seed writes one RSS rule into the account it reads.
+    flood) SRC_IMAGE=$(chart_image flood); SRC_PORT=3000; SRC_TREES=downloads
+      SRC_ENV=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_RUNDIR=/config FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}" FLOOD_OPTION_QBUSER=admin FLOOD_OPTION_QBPASS="${MIGRATE_QBIT_PASSWORD:-}") ;;
+    # Navidrome's data folder is its config mount, as in the chart, and its music is
+    # the library's Music directory: the root folder Lidarr seeded.
+    navidrome) SRC_IMAGE=$(chart_image navidrome); SRC_PORT=4533; SRC_TREES=library
+      SRC_ENV=(ND_DATAFOLDER=/config ND_MUSICFOLDER=/library/Music) ;;
+    # Plex starts once to build its own database, and the migration reads its home:
+    # the data root is mounted as a real install mounts it, and /transcode is where
+    # its entrypoint points Preferences.xml.
+    plex) SRC_IMAGE=$MIGRATE_PLEX_IMAGE; SRC_PORT=32400; SRC_TREES=plex ;;
+    autobrr) SRC_IMAGE=$MIGRATE_AUTOBRR_IMAGE; SRC_PORT=7474; SRC_CACHE=tmp ;;
+    qui) SRC_IMAGE=$MIGRATE_QUI_IMAGE; SRC_PORT=7476; SRC_CACHE=tmp ;;
+    # Its state root is a Java system property, and its image's entrypoint is a plain
+    # java command that forwards nothing but JAVA_TOOL_OPTIONS.
+    pbh) SRC_IMAGE=$MIGRATE_PBH_IMAGE; SRC_PORT=9898; SRC_CACHE=tmp
+      SRC_ENV=(JAVA_TOOL_OPTIONS=-Dpbh.datadir=/config) ;;
+    tautulli) SRC_IMAGE=$MIGRATE_TAUTULLI_IMAGE; SRC_PORT=$MIGRATE_TAUTULLI_PORT; SRC_CACHE=tmp ;;
+    jfa-go) SRC_IMAGE=$(chart_image jfa-go); SRC_PORT=8056 ;;
+    *) echo "migrate_apps_source_spec: ${app} has no source install" >&2; return 1 ;;
+  esac
+  return 0
+}
+
+# migrate_source_namespace <file>: the namespace the source installs into, so a
+# source's own workloads are never held to a seedbox's rules.
+migrate_source_namespace() { # migrate_source_namespace <file>
+  cat >"$1" <<EOF
 # The source install: what box finds, not what box makes, thrown away with the cluster.
 apiVersion: v1
 kind: Namespace
@@ -12309,88 +12418,35 @@ metadata:
     # An install box has never seen. Nothing here is held to a seedbox's rules.
     pod-security.kubernetes.io/enforce: privileged
 EOF
+}
+
+# migrate_source_apps <file> <src> <uid> <gid> <app>...: one Deployment and Service per
+# app, from the spec every source install shares, over the host directories the plan
+# will name.
+migrate_source_apps() { # migrate_source_apps <file> <src> <uid> <gid> <app>...
+  local file=$1 app
+  MIGRATE_APPS_SRC=$2
+  MIGRATE_APPS_UID=$3
+  MIGRATE_APPS_GID=$4
+  shift 4
+  migrate_source_namespace "$file"
+  for app in "$@"; do
+    migrate_apps_source_spec "$app" || return 1
+    migrate_apps_source_app "$file" "$app" "$SRC_IMAGE" "$SRC_PORT" "$SRC_CFG" "$SRC_TREES" "$SRC_CACHE" \
+      ${SRC_ENV[@]+"${SRC_ENV[@]}"}
+  done
+}
+
+# migrate_apps_manifests <file> <src> <uid> <gid>: the source install, one
+# Deployment and Service per app over the host directories the plan will name.
+# Every pod runs as the seedbox's user, so discovery reads one owner and apply hands
+# the tree back to it.
+migrate_apps_manifests() { # migrate_apps_manifests <file> <src> <uid> <gid>
   # qBittorrent, Sonarr and Radarr are the three the migrate scenario already runs
   # and every rewriter names; the rest are this scenario's.
-  migrate_apps_source_app "$file" qbittorrent "$MIGRATE_QBITTORRENT_IMAGE" "$MIGRATE_QBIT_PORT" /config downloads no
-  migrate_apps_source_app "$file" sonarr "$MIGRATE_SONARR_IMAGE" 8989 /config library no
-  migrate_apps_source_app "$file" radarr "$MIGRATE_RADARR_IMAGE" 7878 /config library no
-  # Syncthing's official image declares /var/syncthing as its volume and keeps its
-  # home one level down it, so the config volume is mounted where the image's own
-  # Dockerfile puts it, not where the chart does.
-  local syncthing_image
-  syncthing_image=$(chart_image syncthing) ||
-    { echo "could not read the chart's syncthing pin from charts/s5n/variants.yaml"; return 1; }
-  migrate_apps_source_app "$file" syncthing "$syncthing_image" 8384 /var/syncthing library no
-  # Netronome's image keeps its state under the root its Dockerfile declares, HOME
-  # and both XDG roots being /data (distrib/docker/Dockerfile:88-92 at v0.17.0), so
-  # the source mounts there rather than at the chart's /config.
-  local netronome_image
-  netronome_image=$(chart_image netronome) ||
-    { echo "could not read the chart's netronome pin from charts/s5n/variants.yaml"; return 1; }
-  migrate_apps_source_app "$file" netronome "$netronome_image" 7575 /data none no
-  # The second torrent client, over the same downloads tree qBittorrent mounts: its
-  # settings.json is the source's own, and one torrent is added through its RPC below.
-  local transmission_image
-  transmission_image=$(chart_image transmission) ||
-    { echo "could not read the chart's transmission pin from charts/s5n/variants.yaml"; return 1; }
-  migrate_apps_source_app "$file" transmission "$transmission_image" 9091 /config downloads no
-  # The third torrent client: the daemon is the image's default command and the web UI is
-  # a second container over the same /config, which is what the seed dials.
-  local deluge_image
-  deluge_image=$(chart_image deluge) ||
-    { echo "could not read the chart's deluge pin from charts/s5n/variants.yaml"; return 1; }
-  migrate_apps_source_app "$file" deluge "$deluge_image" 8112 /config downloads no
-  # The third torrent client: no web server, so the seed and the read-back ask its
-  # XML-RPC over the socket the rc names, on a peer range of its own.
-  local rtorrent_image
-  rtorrent_image=$(chart_image rtorrent) ||
-    { echo "could not read the chart's rtorrent pin from charts/s5n/variants.yaml"; return 1; }
-  migrate_apps_source_app "$file" rtorrent "$rtorrent_image" "$MIGRATE_APPS_RTORRENT_PORT" /config downloads no
-  for app in lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
-    case "$app" in
-      lidarr) port=8686; trees=library; cache=no; env=() ;;
-      prowlarr) port=9696; trees=none; cache=no; env=() ;;
-      # Jackett's state is one directory under the config mount, as the chart has it.
-      jackett) port=9117; trees=none; cache=no; env=() ;;
-      # NZBHydra2 keeps its whole configuration and the database beside it at the
-      # data folder its image starts with.
-      nzbhydra2) port=5076; trees=none; cache=no; env=() ;;
-      # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory
-      # of its own, so its path mapping maps.
-      bazarr) port=6767; trees=both; cache=no; env=() ;;
-      sabnzbd) port=8080; trees=downloads; cache=no; env=() ;;
-      jellyfin)
-        port=8096; trees=library; cache=cache
-        env=(JELLYFIN_DATA_DIR=/config JELLYFIN_CONFIG_DIR=/config/config JELLYFIN_CACHE_DIR=/cache)
-        ;;
-      # Emby's program data is /config, the same directory the chart mounts.
-      emby) port=8096; trees=library; cache=no; env=() ;;
-      filebrowser) port=8080; trees=trees; cache=cache; env=(FILEBROWSER_CONFIG=/config/config.yaml) ;;
-      # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
-      seerr) port=5055; trees=none; cache=no; env=(PORT=5055) ;;
-      maintainerr) port=6246; trees=none; cache=no; env=(UI_HOSTNAME=0.0.0.0 UI_PORT=6246 DATA_DIR=/config TELEMETRY=off) ;;
-      # The chart's own shape: app.db on the config mount and the library on the data
-      # mount, which the plan renames from library to media.
-      calibre-web) port=8083; trees=library; cache=no; env=() ;;
-      # The other usenet client: its config is /config and its downloads are the same
-      # host tree, which the plan renames onto /data/downloads.
-      nzbget) port=6789; trees=downloads; cache=no; env=() ;;
-      # A Flood with its own login off, as the chart runs it, over the source's
-      # downloads: the seed below writes one RSS rule into the account it reads.
-      flood) port=3000; trees=downloads; cache=no; env=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_RUNDIR=/config FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}" FLOOD_OPTION_QBUSER=admin FLOOD_OPTION_QBPASS="${MIGRATE_QBIT_PASSWORD}") ;;
-      # Navidrome's data folder is its config mount, as in the chart, and its music is
-      # the library's Music directory: the root folder Lidarr seeded.
-      navidrome) port=4533; trees=library; cache=no; env=(ND_DATAFOLDER=/config ND_MUSICFOLDER=/library/Music) ;;
-    esac
-    if [ "$app" = prowlarr ]; then
-      img=$MIGRATE_APPS_PROWLARR_IMAGE
-    else
-      img=$(chart_image "$app") ||
-        { echo "could not read the chart's ${app} pin from charts/s5n/variants.yaml"; return 1; }
-    fi
-    migrate_apps_source_app "$file" "$app" "$img" "$port" \
-      "$([ "$app" = seerr ] && echo /app/config || echo /config)" "$trees" "$cache" ${env[@]+"${env[@]}"}
-  done
+  migrate_source_apps "$1" "$2" "$3" "$4" qbittorrent sonarr radarr syncthing netronome transmission \
+    deluge rtorrent lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd jellyfin emby filebrowser seerr \
+    maintainerr flood calibre-web navidrome
 }
 
 # migrate_apps_src_read_key <config.xml>: one Arr's API key, waiting for the app to
@@ -12444,6 +12500,10 @@ folders = [f.get("path") for f in api("/api/v3/rootfolder")]
 want_root = "/data/media/" + category
 if folders != [want_root]:
     sys.exit(f"{app}'s root folders are {folders}, want [{want_root}]")
+if not want_id:
+    # A cell's Arr has no source download client: its root folder is the seed.
+    print(f"  {app}: root folder {want_root}")
+    raise SystemExit(0)
 clients = [c for c in api("/api/v3/downloadclient")
            if (c.get("implementation") or "").lower() == "qbittorrent"]
 if len(clients) != 1:
@@ -13480,23 +13540,47 @@ EOF
   echo "  syncthing: folders at ${DATA_PATH}/sync, and a second apply renamed nothing"
 }
 
+# cell_hook <app> <kind>: the function a cell calls for one app, when its file defines
+# it (before_start, source, after_stop, check); a file that does not define it does
+# nothing for that step.
+cell_hook() { # cell_hook <app> <kind>
+  local fn
+  fn="e2e_app_$(printf '%s' "$1" | tr '-' '_')_$2"
+  declare -F "$fn" >/dev/null || return 0
+  "$fn"
+}
+
+# cell_values <app> <file>: the values block the app's own file says a cell switches it
+# on with. Every file defines it, so a missing one is the layout's failure, not the
+# driver's choice.
+cell_values() { # cell_values <app> <file>
+  local fn
+  fn="e2e_app_$(printf '%s' "$1" | tr '-' '_')_values"
+  declare -F "$fn" >/dev/null ||
+    { echo "cell: ${fn} is not defined, and every app file defines it"; return 1; }
+  "$fn" "$2"
+}
+
 # ---- scenario: cell ---------------------------------------------------------
 # One catalog app, alone in its release: the app the catalog names, plus exactly the
 # apps its `requires` bring. hack/e2ecells prints the rest of what this asserts -- how
 # the chart serves it, and the prefixes it answers without a session -- so a new app
 # needs no edit here.
 #
-# The platform and the release come from `box bootstrap`, one question. What the cell
-# proves is what the chart promises for that app: every pod in the cell Ready, its
-# route behind the box's login (the portal's redirect with no session, the page with
-# one) or, where the catalog says the app signs people in itself, the app's own answer;
-# each client path answering without a session; and no app in the release that this
-# cell did not bring.
+# The cell is a migration, not an install: the app's source is seeded through its own
+# API on this cluster, the way an operator's old install has it, the source stops, and
+# `box migrate cutover` takes the snapshot and installs the box beside it. What the
+# cell proves is what the chart promises for that app: every pod Ready, its route
+# behind the box's login (the portal's redirect with no session, the page with one) or,
+# where the catalog says the app signs people in itself, the app's own answer; each
+# client path answering without a session; no app in the release that this cell did not
+# bring; and the app reading back what its source seeded.
 cell_box() {
   UNIT_ARGS=(--unit-dir "$WORK/units")
   local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
+  local src="$WORK/hostfs/legacy" puid pgid snapshot a
   local host path base addr anchor code location want_running running image prefix
   local route_host route_facts candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
@@ -13509,21 +13593,115 @@ cell_box() {
     portal | own) ;;
     *) echo "cell: E2E_CELL_LOGIN='${login}' is neither portal nor own"; fail=1; return 0 ;;
   esac
+  case " ${apps} " in
+    *" ${app} "*) ;;
+    *) echo "cell: E2E_CELL_APPS='${apps}' does not name ${app}"; fail=1; return 0 ;;
+  esac
+
+  puid=$(id -u)
+  pgid=$(id -g)
+  # shellcheck disable=SC2034 # read by hack/e2e/apps/*.sh
+  CELL_SRC=$src
+  DATA_PATH="$src/var/data"
+  CONFIG_PATH="$WORK/hostfs/config"
+  # A qBittorrent cell seeds the categories its own source has, not the four the
+  # migrate-apps fixture names for its Arrs.
+  : "${MIGRATE_DOWNLOAD_CATEGORIES:=TV Movies}"
+  # The pins a source install names outside migrate-apps: the chart's own images.
+  MIGRATE_PLEX_IMAGE=$(chart_image plex) ||
+    { echo "could not read the chart's plex pin"; fail=1; return 0; }
+  MIGRATE_AUTOBRR_IMAGE=$(chart_image autobrr) ||
+    { echo "could not read the chart's autobrr pin"; fail=1; return 0; }
+  MIGRATE_QUI_IMAGE=$(chart_image qui) ||
+    { echo "could not read the chart's qui pin"; fail=1; return 0; }
+  MIGRATE_TAUTULLI_IMAGE=$(chart_image tautulli) ||
+    { echo "could not read the chart's tautulli pin"; fail=1; return 0; }
 
   log "cell ${app}: the release runs ${apps}"
-  APPS=$(printf '%s' "$apps" | tr ' ' ',')
 
-  log "box bootstrap: the platform layer, then a seedbox with ${app}"
-  if bootstrap "$WORK/bootstrap1.txt"; then
-    cat "$WORK/bootstrap1.txt"
-  else
-    cat "$WORK/bootstrap1.txt"; fail=1
+  # ---- the source install's host tree ------------------------------------
+  # The preamble's roots go: the config root starts as empty as `box configure` makes
+  # one, and the data root is the source's own, adopted in place.
+  log "the source install's host tree under ${src}"
+  docker exec "${CLUSTER}-control-plane" bash -c "
+    rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
+    mkdir -p '$CONFIG_PATH'
+    chown -R '${puid}:${pgid}' '$WORK/hostfs'" ||
+    { echo "could not clear the preamble's host roots"; fail=1; return 0; }
+  mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV"
+  for a in $apps; do
+    mkdir -p "$src/var/data/${a}"
+    printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${a}/.s5n-e2e-source"
+  done
+  # Each app's own files a container has to read before its first start.
+  for a in $apps; do
+    cell_hook "$a" before_start || { echo "could not prepare the source ${a}"; fail=1; return 0; }
+  done
+  node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
+    find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
+    find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" ||
+    { echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
+
+  log "the source install: ${apps} over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  # shellcheck disable=SC2086 # one app name per word, printed by the matrix
+  migrate_source_apps "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" $apps ||
+    { fail=1; return 0; }
+  if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
+    cat "$WORK/source-apply.txt"; fail=1; return 0
+  fi
+  for a in $apps; do
+    if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${a}" --timeout=600s; then
+      echo "${a} never became ready in the source install"
+      $K -n "$MIGRATE_LEGACY_NS" get pods
+      fail=1; return 0
+    fi
+  done
+
+  # ---- the seed, each through the app's own API ----------------------------
+  log "seeding the source: ${apps}"
+  for a in $apps; do
+    cell_hook "$a" source || { echo "could not seed the source ${a}"; fail=1; return 0; }
+  done
+  [ "$fail" = 0 ] || return 0
+  # The apps write their databases as they run, and the snapshot copies them live.
+  sleep 10
+
+  # ---- stopping the source, the way an operator cuts over ------------------
+  log "stopping the source, and installing beside it"
+  $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
+  for a in $apps; do
+    $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${a}" --timeout=180s >/dev/null 2>&1 || true
+  done
+  for a in $apps; do
+    cell_hook "$a" after_stop || { echo "could not finish the source ${a}'s seed"; fail=1; return 0; }
+  done
+  [ "$fail" = 0 ] || return 0
+  snapshot="$WORK/final.tar.gz"
+
+  # ---- the install: the snapshot, then box onto this cluster and the adoption
+  # The cell's values block is the app's own, so a cell switches on what the chart
+  # says it needs there; the migration switches on what it moved.
+  log "box migrate cutover: the snapshot, box onto this cluster, then ${app} on"
+  cell_values "$app" "$WORK/values.yaml" || { fail=1; return 0; }
+  if ! box_migrate migrate cutover --yes --out "$snapshot" --no-prior-discover \
+    --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
+    --record "$WORK/cluster.yaml" \
+    --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
+    --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$WORK/units" \
+    >"$WORK/cutover.txt" 2>&1; then
+    cat "$WORK/cutover.txt"; fail=1
     cell_diagnose
     return 0
   fi
-  has_receipt "$WORK/bootstrap1.txt" ||
+  cat "$WORK/cutover.txt"
+  has_receipt "$WORK/cutover.txt" ||
     { echo "the install printed no healthy wiring receipt"; fail=1; }
-  if ! apps_ready cell "after the install"; then
+  # An app box keeps off until a run's wiring has proved its sign-in (jfa-go) needs
+  # that proof before the cell waits for it to be Ready.
+  cell_hook "$app" after_install || { echo "${app} did not finish its install"; fail=1; }
+  if ! apps_ready cell "after the migration"; then
     cell_diagnose
     return 0
   fi
@@ -13699,6 +13877,12 @@ PY
     [ "$code" != 000 ] ||
       { echo "${prefix} did not answer at all"; fail=1; }
   done
+
+  # The app's own state, read the way its source seeded it: what the migration promised
+  # is that this app, on the chart's image, serves what its old install had.
+  log "the app's own read-back: ${app}"
+  cell_hook "$app" check ||
+    { echo "${app} did not read back what its source seeded"; fail=1; }
 }
 
 # cell_resolve <url> <location>: where a browser goes next, as its host and its path, for
@@ -13816,8 +14000,13 @@ no_dev_notice
 if [ "$fail" != 0 ]; then
   log "wiring Job logs"
   $K -n "$NS" logs job/s5n-wiring --tail=80 || true
-  log "box bootstrap"
-  cat "$WORK/bootstrap1.txt" 2>/dev/null || true
+  if [ "$SCENARIO" = cell ]; then
+    log "box migrate cutover"
+    cat "$WORK/cutover.txt" 2>/dev/null || true
+  else
+    log "box bootstrap"
+    cat "$WORK/bootstrap1.txt" 2>/dev/null || true
+  fi
 fi
 
 elapsed=$SECONDS
@@ -13826,7 +14015,7 @@ echo "wall time (${SCENARIO}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-apps ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = cell ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"

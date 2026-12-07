@@ -1,5 +1,15 @@
 # shellcheck shell=bash
-# rtorrent's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# rtorrent's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_rtorrent_values <file>: the values block a cell switches rtorrent on with.
+e2e_app_rtorrent_values() { # e2e_app_rtorrent_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  rtorrent:
+    enabled: true
+EOF
+}
 
 # E2E_APP_RTORRENT_RPC is the XML-RPC client both of rTorrent's steps run from
 # inside the pod, over the SCGI socket its rc names (src/rpc/scgi_task.cc:120-175 at
@@ -193,8 +203,28 @@ e2e_app_rtorrent_rpc() { # e2e_app_rtorrent_rpc <namespace> <target> <mode> [arg
 # (RTorrentProxy.cs:166-186 at 5.0.0.3041); d.save_full_session is what writes the
 # merged <hash>.torrent a restart loads (src/session/download_storer.cc:85-95 at
 # v0.16.29), so the session the migration carries holds the source's directory.
+# e2e_app_rtorrent_before_start: the source's own rc -- its session and download
+# directories, its peer range, and the one line the chart does not own naming a path the
+# migration has to rewrite. box's own keys come from the chart's rc.
+e2e_app_rtorrent_before_start() {
+  cat >"${CELL_SRC}/var/data/rtorrent/rtorrent.rc" <<EOF
+# The source install's rc, at the paths it keeps: /config and /downloads.
+system.daemon.set = true
+network.scgi.open_local = /run/rtorrent/rpc.sock
+execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
+execute.nothrow = mkdir,-p,/config/.sessions
+execute.nothrow = mkdir,-p,/downloads/watch
+session.path.set = /config/.sessions
+directory.default.set = /downloads
+network.listen.port.range.set = ${MIGRATE_APPS_RTORRENT_RANGE}
+network.listen.port.random.set = no
+log.open_file = "rtorrent", /proc/self/fd/1
+log.add_output = "errors", "rtorrent"
+EOF
+}
+
 e2e_app_rtorrent_source() { # e2e_app_rtorrent_source <src>
-  local src=$1 hash
+  local src=${1:-${CELL_SRC:-}} hash
   local file="$src/var/data/Downloads/rtorrent.mkv" torrent="$src/var/data/rtorrent/rtorrent.torrent"
   printf 's5n e2e: a downloaded file rTorrent checks the torrent against\n' >"$file"
   python3 hack/make-torrent.py --file "$file" --name rtorrent.mkv \

@@ -1,11 +1,46 @@
 # shellcheck shell=bash
-# netronome's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# netronome's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_netronome_values <file>: the values block a cell switches netronome on with.
+e2e_app_netronome_values() { # e2e_app_netronome_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  netronome:
+    enabled: true
+EOF
+}
 
 # e2e_app_netronome_source <out>: one account, one saved iperf server and one
 # schedule, through the app's own API and its own login. The values the check reads
 # back afterwards are written to <out>.
+# e2e_app_netronome_before_start: its own config.toml, at the path its image looks in
+# first, with its login on: the migration carries the database beside it and the chart
+# writes the file.
+e2e_app_netronome_before_start() {
+  local dir="${CELL_SRC}/var/data/netronome/.config/netronome"
+  mkdir -p "$dir"
+  cat >"$dir/config.toml" <<'EOF'
+check_for_updates = false
+
+[database]
+type = "sqlite"
+path = "netronome.db"
+
+[server]
+host = "0.0.0.0"
+port = 7575
+base_url = "/"
+
+[auth]
+whitelist = []
+trusted_proxies = []
+EOF
+  printf 's5n e2e: this config directory was the source install\n' >"$dir/.s5n-e2e-source"
+}
+
 e2e_app_netronome_source() { # e2e_app_netronome_source <out>
-  local out=$1
+  local out=${1:-$WORK/source/netronome.json}
   migrate_forward "$MIGRATE_LEGACY_NS" svc/netronome 7575 || return 1
   if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$out" <<'PY'
 import http.cookiejar, json, sys, time, urllib.error, urllib.request
@@ -72,7 +107,7 @@ PY
 e2e_app_netronome_check() { # e2e_app_netronome_check <seeded.json>
   local rc
   migrate_forward "$NS" svc/netronome 7575 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/netronome" "$1" <<'PY'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/netronome" "${1:-$WORK/source/netronome.json}" <<'PY'
 import json, os, sqlite3, sys, urllib.request
 
 base, config, seeded = sys.argv[1:4]

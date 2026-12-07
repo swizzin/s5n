@@ -1,12 +1,22 @@
 # shellcheck shell=bash
-# nzbget's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# nzbget's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_nzbget_values <file>: the values block a cell switches nzbget on with.
+e2e_app_nzbget_values() { # e2e_app_nzbget_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  nzbget:
+    enabled: true
+EOF
+}
 
 # e2e_app_nzbget_source <src>: the source's roots on its data mount, a category
 # with a directory of its own, and its own control login, all through the app's
 # JSON-RPC saveconfig (daemon/remote/XmlRpc.cpp:3227-3247 at v26.3). The category is
 # one no Arr carries, so the chart's own categories cannot be what the read-back sees.
 e2e_app_nzbget_source() { # e2e_app_nzbget_source <src>
-  local src=$1 code base
+  local src=${1:-${CELL_SRC:-}} code base
   migrate_forward "$MIGRATE_LEGACY_NS" svc/nzbget 6789 || return 1
   base="http://127.0.0.1:${MIGRATE_PF_PORT}/jsonrpc"
   nzb_rpc() { # nzb_rpc <json>

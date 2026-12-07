@@ -1,12 +1,22 @@
 # shellcheck shell=bash
-# calibre-web's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# calibre-web's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_calibre_web_values <file>: the values block a cell switches calibre-web on with.
+e2e_app_calibre_web_values() { # e2e_app_calibre_web_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  calibre-web:
+    enabled: true
+EOF
+}
 
 # e2e_app_calibre_web_source <uuid out>: the source's library and its one
 # account, written after the app made its own app.db. The library is under the
 # source's mount at /library, which the plan renames onto /data/media; the account
 # is deliberately not box's login, because a migration keeps the users it had.
 e2e_app_calibre_web_source() { # e2e_app_calibre_web_source <uuid out>
-  local uuidout=$1 uuid
+  local uuidout=${1:-$WORK/source/calibre-web.uuid} uuid
   for _ in $(seq 1 180); do
     if $K -n "$MIGRATE_LEGACY_NS" exec deployment/calibre-web -- test -f /config/app.db 2>/dev/null; then
       break
@@ -52,7 +62,7 @@ print(uid)' 2>/dev/null) || true
 # app now uses, the source's user is still there, and the box's login is an
 # administrator the chart's init made.
 e2e_app_calibre_web_check() { # e2e_app_calibre_web_check <uuid>
-  local wanted=$1 settings user lib admin
+  local wanted=${1:-$(cat "$WORK/source/calibre-web.uuid")} settings user lib admin
   settings=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
 print(sqlite3.connect("/config/app.db").execute("SELECT config_calibre_dir FROM settings").fetchone()[0])' 2>/dev/null) || true
   user=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3

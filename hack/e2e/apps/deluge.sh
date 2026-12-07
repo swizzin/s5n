@@ -1,5 +1,15 @@
 # shellcheck shell=bash
-# deluge's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# deluge's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_deluge_values <file>: the values block a cell switches deluge on with.
+e2e_app_deluge_values() { # e2e_app_deluge_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  deluge:
+    enabled: true
+EOF
+}
 
 # e2e_app_deluge_config <config dir>: the files both of the source's processes read,
 # written before either starts, because a fresh pair races two generated daemon passwords
@@ -25,8 +35,14 @@ EOF
 
 # e2e_app_deluge_source <src>: one torrent added through the web UI's JSON API, from
 # a .torrent this script makes, over the downloads tree the Arrs import from.
+# e2e_app_deluge_before_start: both of the source's processes read these files, and a
+# fresh pair races two generated daemon passwords (apps/deluge/README.md, "A first start").
+e2e_app_deluge_before_start() {
+  e2e_app_deluge_config "${CELL_SRC}/var/data/deluge"
+}
+
 e2e_app_deluge_source() { # e2e_app_deluge_source <src>
-  local src=$1 rc
+  local src=${1:-${CELL_SRC:-}} rc
   local file="$src/var/data/Downloads/deluge.mkv" torrent="$src/var/data/deluge/deluge.torrent"
   printf 's5n e2e: a downloaded file Deluge checks the torrent against\n' >"$file"
   python3 hack/make-torrent.py --file "$file" --name deluge.mkv \

@@ -1,11 +1,21 @@
 # shellcheck shell=bash
-# flood's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# flood's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_flood_values <file>: the values block a cell switches flood on with.
+e2e_app_flood_values() { # e2e_app_flood_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  flood:
+    enabled: true
+EOF
+}
 
 # e2e_app_flood_source <destination out>: one feed and one RSS rule, written
 # through Flood's own API, whose destination is under the source's downloads. The
 # destination is also written into the rule the box must read back.
 e2e_app_flood_source() { # e2e_app_flood_source <destination out>
-  local destout=$1
+  local destout=${1:-$WORK/source/flood.destination}
   migrate_forward "$MIGRATE_LEGACY_NS" svc/flood 3000 || return 1
   if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$destout" <<'PY'
 import http.cookiejar, json, sys, time, urllib.error, urllib.request
@@ -73,7 +83,7 @@ PY
 e2e_app_flood_check() { # e2e_app_flood_check <destination file>
   local rc
   migrate_forward "$NS" svc/flood 3000 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$1" <<'PY'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "${1:-$WORK/source/flood.destination}" <<'PY'
 import http.cookiejar, json, sys, urllib.request
 
 base, destfile = sys.argv[1:3]

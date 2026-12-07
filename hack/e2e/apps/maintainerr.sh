@@ -1,13 +1,31 @@
 # shellcheck shell=bash
-# maintainerr's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# maintainerr's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_maintainerr_values <file>: the values block a cell switches maintainerr on with.
+e2e_app_maintainerr_values() { # e2e_app_maintainerr_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  maintainerr:
+    enabled: true
+EOF
+}
 
 # e2e_app_maintainerr_source <jellyfin key>: the Jellyfin connection, the two
 # Arrs and the download client, through the app's own settings API, each validated by
 # it against the thing it names.
 e2e_app_maintainerr_source() { # e2e_app_maintainerr_source <jellyfin key> <jellyfin user id>
-  local jfkey=$1 rc
+  local jfkey=${1:-$(cat "$WORK/source/jellyfin-maintainerr.key" 2>/dev/null || true)}
+  local jfuser=${2:-$(cat "$WORK/source/jellyfin-user-id" 2>/dev/null || true)} rc
+  if [ -z "$jfkey" ]; then
+    # A cell brings the catalog's first media server (Plex) and no Jellyfin, so there
+    # is no connection this source can make; the cross-app wiring is the groups lane's.
+    echo "  maintainerr: no Jellyfin in this cell, so its source holds no connection"
+    printf 'none\n' >"$WORK/source/maintainerr.status"
+    return 0
+  fi
   migrate_forward "$MIGRATE_LEGACY_NS" svc/maintainerr 6246 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api" "$jfkey" "$2" "$MIGRATE_LEGACY_NS" <<'PY'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api" "$jfkey" "$jfuser" "$MIGRATE_LEGACY_NS" <<'PY'
 import json, sys, time, urllib.error, urllib.request
 
 base, jfkey, jf_user, ns = sys.argv[1:5]
@@ -61,12 +79,43 @@ PY
   rc=$?
   migrate_forward_stop
   [ "$rc" = 0 ] || return 1
+  printf 'connected\n' >"$WORK/source/maintainerr.status"
 }
 
 # e2e_app_maintainerr_check: the Arrs and the download client point at the
 # release, and the media server the rewriter does not migrate is left and named.
 e2e_app_maintainerr_check() { # e2e_app_maintainerr_check
   local rc
+  if [ "$(cat "$WORK/source/maintainerr.status" 2>/dev/null || true)" = none ]; then
+    # Its source held no connection (a cell has no Jellyfin), so what is asserted is
+    # that the migration invented none.
+    migrate_forward "$NS" svc/maintainerr 6246 || return 1
+    python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/maintainerr/api" <<'PYNONE'
+import json, sys, urllib.request
+
+base = sys.argv[1]
+
+def api(path):
+    with urllib.request.urlopen(base + path, timeout=30) as resp:
+        return json.loads(resp.read() or b"{}")
+
+settings = api("/settings")
+problems = []
+if settings.get("plex_hostname") or settings.get("media_server_type"):
+    problems.append("the app was given a media server its source did not have: %r" % {
+        k: settings.get(k) for k in ("media_server_type", "plex_hostname")})
+for name in ("radarr", "sonarr"):
+    rows = api("/settings/" + name)
+    if rows:
+        problems.append("%s: %d servers, and its source had none" % (name, len(rows)))
+print("  maintainerr: no media server and no Arr it did not have")
+if problems:
+    sys.exit("\n  ".join(["maintainerr:"] + problems))
+PYNONE
+    rc=$?
+    migrate_forward_stop
+    return "$rc"
+  fi
   migrate_forward "$NS" svc/maintainerr 6246 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/maintainerr/api" "$MIGRATE_LEGACY_NS" <<'PY'
 import json, sys, urllib.request

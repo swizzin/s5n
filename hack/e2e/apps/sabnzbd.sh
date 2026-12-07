@@ -1,11 +1,21 @@
 # shellcheck shell=bash
-# sabnzbd's migrate-apps seed and read-back, sourced by hack/e2e-box.sh.
+# sabnzbd's seed and read-back, sourced by hack/e2e-box.sh.
+
+# e2e_app_sabnzbd_values <file>: the values block a cell switches sabnzbd on with.
+e2e_app_sabnzbd_values() { # e2e_app_sabnzbd_values <file>
+  cat >>"$1" <<'EOF'
+
+apps:
+  sabnzbd:
+    enabled: true
+EOF
+}
 
 # e2e_app_sabnzbd_source <src> <key out>: SABnzbd's folders, two categories, a
 # server that is never contacted and a web login, all through its own config API,
 # the only writer of sabnzbd.ini.
 e2e_app_sabnzbd_source() { # e2e_app_sabnzbd_source <src> <key out>
-  local src=$1 keyout=$2 key base
+  local src=${1:-${CELL_SRC:-}} keyout=${2:-$WORK/source/sabnzbd.key} key base
   for _ in $(seq 1 180); do
     key=$(sed -n 's/^api_key = //p' "$src/var/data/sabnzbd/sabnzbd.ini" 2>/dev/null | head -1)
     [ -n "$key" ] && break
@@ -59,7 +69,7 @@ PY
 # categories that follow them, and the login the migration switches off.
 e2e_app_sabnzbd_check() { # e2e_app_sabnzbd_check <key>
   local key rc
-  key=$(cat "$1")
+  key=$(cat "${1:-$WORK/source/sabnzbd.key}")
   migrate_forward "$NS" svc/sabnzbd 8080 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/sabnzbd/api" "$key" <<'PY'
 import json, sys, urllib.parse, urllib.request
