@@ -353,6 +353,13 @@ func runBootstrap(ctx context.Context, args []string) {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
+	// --k0s-release-base serves k0s's assets from somewhere else: the e2e proves the
+	// hop's rollback with a fixture it can hash and box can download.
+	k0sReleaseBase, args, err := takeDevFlag(args, "k0s-release-base")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
+		os.Exit(2)
+	}
 	// init's dev switches come out too: bootstrap runs init in this process, and
 	// the DNS override lets a certificate test move a name from no record to a
 	// public one.
@@ -407,7 +414,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	}
 
 	// A dry run uses an installer that only says what it would do.
-	var install bootstrap.Installer = bootstrap.K0sInstaller{Say: out}
+	var install bootstrap.Installer = bootstrap.K0sInstaller{Say: out, ReleaseBase: k0sReleaseBase}
 	if *dryRun {
 		install = bootstrap.DryRunInstaller{Say: out}
 	}

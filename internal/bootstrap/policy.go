@@ -42,6 +42,8 @@ type k0sRelease struct {
 	Version string
 	Arch    string
 	SHA256  string
+	// Base is where the assets are served; empty is k0s's own release page.
+	Base string
 }
 
 // k0sReleaseFor is one release for one architecture, from the release in hand: the
@@ -62,7 +64,11 @@ func k0sReleaseFor(pins release.Versions, arch string) (k0sRelease, error) {
 // URL is the release asset. The tag's '+' may sit literally in a path segment, so
 // the tag goes in as published.
 func (r k0sRelease) URL() string {
-	return k0sReleaseBase + "/" + url.PathEscape(r.Version) + "/k0s-" + r.Version + "-" + r.Arch
+	base := r.Base
+	if base == "" {
+		base = k0sReleaseBase
+	}
+	return base + "/" + url.PathEscape(r.Version) + "/k0s-" + r.Version + "-" + r.Arch
 }
 
 // k0sPlan is the clean-host install plan: the pin for this architecture, the affirmative

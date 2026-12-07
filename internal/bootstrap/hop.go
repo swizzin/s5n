@@ -51,9 +51,11 @@ type K0sHop struct {
 	BinPath, StateDir, ConfPath string
 	// Backups is where k0s writes its archive; empty means K0sBackupsDir.
 	Backups string
-	Fetch   Downloader
-	Run     Runner
-	Ready   Readiness
+	// ReleaseBase is where k0s's assets are served; empty is its own release page.
+	ReleaseBase string
+	Fetch       Downloader
+	Run         Runner
+	Ready       Readiness
 	// Kubelets reads the node's kubelet version, which must be the binary's before box
 	// moves it. Nil reads it through Ready or the admin kubeconfig.
 	Kubelets Kubelet
@@ -82,6 +84,7 @@ func (h K0sHop) Hop(ctx context.Context, pins release.Versions) (K0sHopResult, e
 	if err != nil {
 		return res, err
 	}
+	rel.Base = h.ReleaseBase
 	from, err := h.version(ctx)
 	if err != nil {
 		return res, err
@@ -375,17 +378,18 @@ func (h K0sHop) start(ctx context.Context) error {
 // sequence, one set of budgets.
 func (h K0sHop) installer() K0sInstaller {
 	return K0sInstaller{
-		Say:      h.Say,
-		Fetch:    h.Fetch,
-		Run:      h.Run,
-		Ready:    h.Ready,
-		BinPath:  h.BinPath,
-		StateDir: h.StateDir,
-		ConfPath: h.ConfPath,
-		Timeout:  h.Timeout,
-		Interval: h.Interval,
-		Now:      h.Now,
-		Sleep:    h.Sleep,
+		Say:         h.Say,
+		Fetch:       h.Fetch,
+		Run:         h.Run,
+		Ready:       h.Ready,
+		BinPath:     h.BinPath,
+		StateDir:    h.StateDir,
+		ReleaseBase: h.ReleaseBase,
+		ConfPath:    h.ConfPath,
+		Timeout:     h.Timeout,
+		Interval:    h.Interval,
+		Now:         h.Now,
+		Sleep:       h.Sleep,
 	}
 }
 

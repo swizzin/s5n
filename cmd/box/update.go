@@ -28,6 +28,8 @@ type updateFlags struct {
 	record      *string
 	holdBox     *bool
 	rollbackBox *bool
+	// releaseBase is the e2e's k0s fixture server, a dev switch and not a flag.
+	releaseBase string
 }
 
 func addUpdateFlags(fs *flag.FlagSet) *updateFlags {
@@ -151,6 +153,13 @@ func runUpdate(ctx context.Context, args []string) {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
+	// --k0s-release-base is the e2e's fixture server: the k0s it serves is the one box
+	// downloads, and the chart's sum is the fixture's.
+	k0sReleaseBase, args, err := takeDevFlag(args, "k0s-release-base")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
+		os.Exit(2)
+	}
 	var resolver setup.Resolver = setup.NetResolver{}
 	if dnsFile != "" {
 		resolver = setup.FileResolver{Path: dnsFile}
@@ -164,6 +173,7 @@ func runUpdate(ctx context.Context, args []string) {
 		os.Exit(2)
 	}
 	o.pathsInNode = pathsInNode
+	o.releaseBase = k0sReleaseBase
 	if *o.valuesPath == "" {
 		// No values file is said before replacing box or opening the cluster.
 		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
@@ -268,10 +278,11 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 	// the hop's release's pins, and the guard on a box whose file has never answered.
 	// A check changes nothing, so it says below what a run would do.
 	conv := converge{
-		record:     *o.record,
-		kubeconfig: *o.kubeconfig,
-		out:        out,
-		idle:       true,
+		record:      *o.record,
+		kubeconfig:  *o.kubeconfig,
+		releaseBase: o.releaseBase,
+		out:         out,
+		idle:        true,
 		turnOn: &guardTurnOn{
 			record:     *o.record,
 			planOnly:   hostGuardPlanOnly,

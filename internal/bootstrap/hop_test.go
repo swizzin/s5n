@@ -313,3 +313,34 @@ func TestAHopKeepsTheLastTwoBackups(t *testing.T) {
 		t.Errorf("kept %q, want %q", got, want)
 	}
 }
+
+// A hop downloads from the base it was given: that is what lets the e2e serve the bytes
+// whose sum the chart pins, a release that is downloaded and will not run.
+func TestAHopDownloadsFromTheBaseItWasGiven(t *testing.T) {
+	f := newHopHost(t)
+	out := &say.Plain{W: &strings.Builder{}}
+	clock := time.Unix(0, 0)
+	hop := K0sHop{
+		BinPath:     f.bin,
+		Backups:     f.backups,
+		ReleaseBase: "http://127.0.0.1:9/fixtures",
+		Fetch:       f,
+		Run:         f,
+		Ready:       f,
+		Kubelets:    f,
+		Say:         out,
+		Timeout:     3 * time.Second,
+		Interval:    time.Second,
+		Now:         func() time.Time { return clock },
+		Sleep:       func(d time.Duration) { clock = clock.Add(d) },
+	}
+	if _, err := hop.Hop(context.Background(), release.Versions{
+		K0s:       f.newTag,
+		K0sSHA256: map[string]string{runtime.GOARCH: sumOf(f.newBody)},
+	}); err != nil {
+		t.Fatalf("hop: %v", err)
+	}
+	if len(f.fetched) != 1 || !strings.HasPrefix(f.fetched[0], "http://127.0.0.1:9/fixtures/") {
+		t.Errorf("fetched %q, want the base it was given", f.fetched)
+	}
+}

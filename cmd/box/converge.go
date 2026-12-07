@@ -60,6 +60,8 @@ type converge struct {
 	trim func(context.Context) (bootstrap.K0sTrimResult, error)
 	// hop is the k0s move; nil is this host's, which runs k0s as root.
 	hop func(context.Context, release.Versions) (bootstrap.K0sHopResult, error)
+	// releaseBase is where a hop downloads k0s from; empty is k0s's own release page.
+	releaseBase string
 }
 
 func (c converge) report() say.Reporter { return say.Or(c.out, nil) }
@@ -215,7 +217,7 @@ func (c converge) hopK0s(ctx context.Context) error {
 			return nil
 		}
 		hop = func(ctx context.Context, pins release.Versions) (bootstrap.K0sHopResult, error) {
-			return bootstrap.K0sHop{Say: c.out}.Hop(ctx, pins)
+			return bootstrap.K0sHop{Say: c.out, ReleaseBase: c.releaseBase}.Hop(ctx, pins)
 		}
 	}
 	res, err := hop(ctx, c.pins)
