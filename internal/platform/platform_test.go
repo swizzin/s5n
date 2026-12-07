@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ func (f *fakeReleases) Install(_ context.Context, spec Release) error {
 }
 
 type fakeCluster struct {
+	// mu is Denied's concurrency: the access questions go out together.
+	mu            sync.Mutex
 	deny          string
 	denyNamespace string
 	ip            string
@@ -79,7 +82,9 @@ type fakeCluster struct {
 }
 
 func (f *fakeCluster) Allowed(_ context.Context, a Access) (bool, error) {
+	f.mu.Lock()
 	f.allowed = append(f.allowed, a)
+	f.mu.Unlock()
 	if a.Resource == f.deny && (f.denyNamespace == "" || a.Namespace == f.denyNamespace) {
 		return false, nil
 	}

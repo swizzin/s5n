@@ -396,16 +396,24 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 		return res, nil
 	}
 
+	// The checks below are reads, the last before the confirm and the first write, and on
+	// a fresh kubeconfig they are ~56 questions right after the person's "yes": one line
+	// says what the run is doing however long the API takes.
+	check := r.Start(say.Op{
+		Name:  "access",
+		Label: "checking this kubeconfig may install the platform",
+		Plain: "checking this kubeconfig may install the platform",
+	})
 	cl, err := d.Open()
 	if err != nil {
+		check.Failed(err)
 		return res, err
 	}
-
-	// The checks below are reads, the last thing before the confirm: a kubeconfig that
-	// cannot create a CRD is refused before the operator is asked.
 	if err := preflight(ctx, cl, preflightAccess(plan)); err != nil {
+		check.Failed(err)
 		return res, err
 	}
+	check.Done("")
 
 	// The guard's question comes before the layer's own: it is about the host the
 	// layer is reached through, and its answer is root's to keep.
