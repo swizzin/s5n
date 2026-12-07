@@ -116,7 +116,9 @@ func (ExecRunner) Run(ctx context.Context, path string, args ...string) ([]byte,
 //
 // /readyz alone is not the answer: it turns true a moment before the node object
 // exists, and the next decision refuses a cluster listing no nodes. So it waits for
-// both: readyz, and one node whose Ready condition is true.
+// both: readyz, and one node whose Ready condition is true. readyz is the apiserver's
+// own bar (pkg/server/config.go:203, :936 at v0.37.2) and says nothing of a resource's
+// watch cache, which refuses a LIST until it fills (pkg/storage/cacher/cacher.go:768).
 type APIReadiness struct {
 	// ConfigPath is the admin kubeconfig. Empty means K0sAdminConfig.
 	ConfigPath string

@@ -14,6 +14,7 @@ import (
 
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/swizzin/s5n/internal/fetch"
 	"github.com/swizzin/s5n/internal/kube"
 )
 
@@ -41,6 +42,11 @@ type HTTPProber struct {
 	// localAddrs is this machine's addresses, a field so a test stands in a fake
 	// host; nil means net.InterfaceAddrs.
 	localAddrs func() ([]net.IP, error)
+	// Retry is the policy for a server that is up but still starting: a LIST refused
+	// 429 "storage is (re)initializing" is a watch cache filling (pkg/storage/cacher/
+	// cacher.go:768 at v0.37.2), which /readyz never answers, so probe asks again. Zero
+	// is box's policy; a test replaces Sleep.
+	Retry fetch.Policy
 }
 
 // NewHTTPProber builds a prober for a kubeconfig's current context. With localOnly,
@@ -146,39 +152,79 @@ func (p *HTTPProber) post(ctx context.Context, path string, body, out any) error
 	return p.do(ctx, http.MethodPost, path, body, out)
 }
 
+// do runs one request, asking again for as long as the server is up but not finished
+// starting (Retry). The one POST here is a SelfSubjectAccessReview, a read, so asking
+// it twice changes nothing.
 func (p *HTTPProber) do(ctx context.Context, method, path string, body, out any) error {
-	var rdr io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		rdr = strings.NewReader(string(b))
+		payload = b
+	}
+	var last error
+	err := p.Retry.Do(ctx, method+" "+path, func() fetch.Attempt {
+		status, header, data, err := p.once(ctx, method, path, payload)
+		if err != nil {
+			last = err
+			return fetch.Attempt{Err: err}
+		}
+		if status >= 200 && status <= 299 {
+			last = nil
+			if out != nil {
+				last = json.Unmarshal(data, out)
+				return fetch.Attempt{Err: last}
+			}
+			return fetch.Attempt{}
+		}
+		last = &apiError{Status: status, Body: string(data)}
+		return fetch.Attempt{
+			Err:        last,
+			Retry:      fetch.Retryable(status),
+			RetryAfter: fetch.RetryAfter(header, time.Now()),
+		}
+	})
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if last == nil {
+		return err
+	}
+	// The API's own answer is the sentence a person acts on; the policy's
+	// "fetching ... after 4 attempts" is the downloader's, and this is not one.
+	return last
+}
+
+// once is one attempt: the request and the raw answer, headers included, because a
+// 429's Retry-After is the server asking to be asked again.
+func (p *HTTPProber) once(ctx context.Context, method, path string, payload []byte) (int, http.Header, []byte, error) {
+	var rdr io.Reader
+	if payload != nil {
+		rdr = strings.NewReader(string(payload))
 	}
 	req, err := http.NewRequestWithContext(ctx, method, p.baseURL+path, rdr)
 	if err != nil {
-		return err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, path, err)
+		return 0, nil, nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return err
+		return 0, nil, nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &apiError{Status: resp.StatusCode, Body: string(data)}
-	}
-	if out != nil {
-		return json.Unmarshal(data, out)
-	}
-	return nil
+	return resp.StatusCode, resp.Header, data, nil
 }
 
 type apiError struct {
