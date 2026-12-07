@@ -4957,6 +4957,7 @@ PYSONARR
   nobody_code=0
   probe_target=$(qbittorrent_target) || { echo "could not read qbittorrent's address after unload"; fail=1; }
   for i in $(seq 1 5); do
+    nobody_code=0
     box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-off.txt" 2>&1 || nobody_code=$?
     [ "$nobody_code" = 0 ] && break
     sleep 1
