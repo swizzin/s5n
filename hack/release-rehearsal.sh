@@ -662,6 +662,7 @@ expect_ok "previous-image: a published chart's tag" "tag=${chart_version}" \
   "$release" previous-image "$unpacked/s5n"
 expect_ok "previous-image: a published chart's digest" "digest=${digest}" \
   "$release" previous-image "$unpacked/s5n"
+# shellcheck disable=SC2016 # a literal to find in the workflow, not an expansion
 has "release.yaml reads the previous image where helm pull --untar leaves the chart" \
   .github/workflows/release.yaml 'hack/release.sh previous-image "$dir/s5n"'
 
@@ -678,10 +679,12 @@ expect_ok "notes: a reused image names the release it is unchanged since" \
 # checked here: a release that lost one of these names the wrong image in its chart.
 has "release.yaml labels the image with its inputs" \
   .github/workflows/release.yaml "org.swizzin.s5n.inputs="
+# shellcheck disable=SC2016 # a literal to find in the workflow, not an expansion
 has "release.yaml gives the plan the previous release's tag, digest and inputs" \
   .github/workflows/release.yaml 'PREV_INPUTS: ${{ steps.previous.outputs.inputs }}'
 has "release.yaml stamps the chart with the tag the plan named" \
   .github/workflows/release.yaml "          TAG: \${{ needs.s5n-image.outputs.tag }}"
+# shellcheck disable=SC2016 # a literal to find in the workflow, not an expansion
 has "release.yaml gives the release body the image it names" \
   .github/workflows/release.yaml 'IMAGE_TAG: ${{ needs.s5n-image.outputs.tag }}'
 

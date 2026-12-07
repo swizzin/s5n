@@ -250,8 +250,10 @@ echo "== rehearsal render: no internet egress, DNS and in-namespace only, polici
 # internet. A lock with no gate address does not render at all.
 apps=$(grep -c '^kind: StatefulSet' <<<"$locked")
 gates=$(grep -c -- '- name: rehearsal-gate' <<<"$locked")
-[ "$apps" -gt 0 ] && [ "$gates" = "$apps" ] ||
-  { echo "the rehearsal render has ${gates} rehearsal gates for ${apps} app pods"; exit 1; }
+if [ "$apps" -le 0 ] || [ "$gates" != "$apps" ]; then
+  echo "the rehearsal render has ${gates} rehearsal gates for ${apps} app pods"
+  exit 1
+fi
 first=$(awk '/^      initContainers:/ {want=1; next} want && /^        - name:/ {print $3; want=0}' <<<"$locked" | grep -c '^rehearsal-gate$')
 [ "$first" = "$apps" ] ||
   { echo "the rehearsal gate is not the first init container of every app pod (${first} of ${apps})"; exit 1; }
@@ -1017,7 +1019,7 @@ grep -q '<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresse
   { echo "the wizard's server is not bound to loopback: a pod-network peer could reach the open wizard"; exit 1; }
 jf_inits=$(awk '/^      initContainers:/{f=1; next} /^      containers:/{f=0} f && /^        - name: /{print $3}' <<<"$jf")
 [ "$jf_inits" = "$(printf 'startup-wizard\nnetwork-config')" ] ||
-  { echo "jellyfin's init containers are '$(echo $jf_inits)': the wizard runs first and network-config, which owns the bind address, runs last"; exit 1; }
+  { echo "jellyfin's init containers are '$(tr '\n' ' ' <<<"$jf_inits")': the wizard runs first and network-config, which owns the bind address, runs last"; exit 1; }
 if grep -q 'value: /Startup' <<<"$jf_render" || grep -q 'value: /Library/VirtualFolders' <<<"$jf_render"; then
   echo "an HTTPRoute rule names a Jellyfin first-run prefix: the window is closed in the pod, not at the edge"
   exit 1
@@ -1135,8 +1137,10 @@ fi
 lonely=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
   --set apps.netronome.enabled=true --set apps.netronome.route=false --set wiring.enabled=false \
   -s templates/networkpolicy.yaml | awk '/name: netronome-ingress/,/^---/')
-grep -qE '^  ingress:$' <<<"$lonely" && grep -qxE '^    \[\]$' <<<"$lonely" ||
-  { echo "an unpublished app with no caller renders no empty ingress list: its policy would admit everyone"; exit 1; }
+if ! grep -qE '^  ingress:$' <<<"$lonely" || ! grep -qxE '^    \[\]$' <<<"$lonely"; then
+  echo "an unpublished app with no caller renders no empty ingress list: its policy would admit everyone"
+  exit 1
+fi
 echo "== apps.<app>.route: absent and true publish, false takes the route, the host and the Gateway's admission; workloads stay"
 # Deluge is two processes from one image: the daemon holds the peer port and the web UI
 # serves the Service, so the probes and the http port are on the web container. The daemon's
@@ -1275,8 +1279,11 @@ done
 # the Service must not move the port the client listens on.
 closed_qbt=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
   --set apps.qbittorrent.torrent.enabled=false)
-grep -qF 'name: QBT_TORRENTING_PORT' <<<"$closed_qbt" && grep -qF 'value: "30080"' <<<"$closed_qbt" ||
-  { echo "apps.qbittorrent.torrent.enabled=false moved the peer port the app listens on"; exit 1; }
+if ! grep -qF 'name: QBT_TORRENTING_PORT' <<<"$closed_qbt" ||
+  ! grep -qF 'value: "30080"' <<<"$closed_qbt"; then
+  echo "apps.qbittorrent.torrent.enabled=false moved the peer port the app listens on"
+  exit 1
+fi
 # A closed port is closed to the cluster too: the rule that admits every source on the
 # granted port exists while its node Service does, and a pod on another box is no less a
 # stranger. Each template branch that writes such a rule is checked.

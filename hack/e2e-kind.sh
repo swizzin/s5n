@@ -139,7 +139,6 @@ take_slot() {
     for i in $(seq 1 "$E2E_SLOTS"); do
       exec {fd}>"$SLOT_DIR/slot-${i}.lock"
       if flock -n "$fd"; then
-        SLOT_FD=$fd
         [ -z "$waited" ] || SECONDS=$started
         return 0
       fi
@@ -422,7 +421,7 @@ sed 's/name: unblessed/name: user-unblessed/; s/app: unblessed/app: user-unbless
 if $K --as="$SA" -n "$NS" create -f "$WORK/user-unblessed.yaml" >"$WORK/allow-image.txt" 2>&1; then
   echo "user created an unblessed Deployment"; cat "$WORK/allow-image.txt"; fail=1
 else
-  echo "$(cat "$WORK/allow-image.txt")"
+  cat "$WORK/allow-image.txt"
   grep -q "not blessed by the chart" "$WORK/allow-image.txt" || fail=1
 fi
 
@@ -436,7 +435,7 @@ sed -e 's/name: unblessed/name: blessed-qbittorrent/' -e 's/app: unblessed/app: 
 if $K --as="$SA" -n "$NS" create --dry-run=server -f "$WORK/blessed-qbittorrent.yaml" >"$WORK/allow-qbittorrent.txt" 2>&1; then
   echo "the lt1.2 qBittorrent image is admitted"
 else
-  echo "$(cat "$WORK/allow-qbittorrent.txt")"; fail=1
+  cat "$WORK/allow-qbittorrent.txt"; fail=1
 fi
 
 log "admission: the user can only use the granted nodePort"
@@ -457,7 +456,7 @@ EOF
 if $K --as="$SA" -n "$NS" create -f "$WORK/unblessed-svc.yaml" >"$WORK/allow-svc.txt" 2>&1; then
   echo "user created a Service on a nodePort the grant did not assign"; fail=1
 else
-  echo "$(cat "$WORK/allow-svc.txt")"
+  cat "$WORK/allow-svc.txt"
   grep -q "nodePort may only be one the grant assigns" "$WORK/allow-svc.txt" || fail=1
 fi
 
@@ -482,7 +481,7 @@ EOF
 if $K --as="$SA" -n "$NS" create -f "$WORK/external-ips-svc.yaml" >"$WORK/deny-external-ips.txt" 2>&1; then
   echo "user created a ClusterIP Service with externalIPs"; fail=1
 else
-  echo "$(cat "$WORK/deny-external-ips.txt")"
+  cat "$WORK/deny-external-ips.txt"
   grep -q "may not set externalIPs" "$WORK/deny-external-ips.txt" || fail=1
 fi
 
@@ -504,7 +503,7 @@ EOF
 if $K --as="$SA" -n "$NS" create -f "$WORK/plain-svc.yaml" >"$WORK/allow-plain-svc.txt" 2>&1; then
   echo "plain ClusterIP Service admitted"
 else
-  echo "$(cat "$WORK/allow-plain-svc.txt")"; fail=1
+  cat "$WORK/allow-plain-svc.txt"; fail=1
 fi
 $K -n "$NS" delete svc clusterip-probe --ignore-not-found >/dev/null
 
@@ -517,7 +516,7 @@ if $K --as="$SA" -n s5n-system patch cm "s5n-grant-${NS}" --type merge \
   -p '{"data":{"blessedRepositories":"docker.io/library/evil"}}' >"$WORK/patch.txt" 2>&1; then
   echo "user patched the params"; fail=1
 else
-  echo "$(cat "$WORK/patch.txt")"
+  cat "$WORK/patch.txt"
   grep -q "Forbidden" "$WORK/patch.txt" || fail=1
 fi
 for res in validatingadmissionpolicies validatingadmissionpolicybindings; do
@@ -542,7 +541,7 @@ echo "pod admitted before the binding: ${phase}"
 if $K -n "$NS" rollout restart deploy/unblessed >"$WORK/restart.txt" 2>&1; then
   echo "rollout restart of an unblessed Deployment was admitted"; fail=1
 else
-  echo "$(cat "$WORK/restart.txt")"
+  cat "$WORK/restart.txt"
   grep -q "not blessed by the chart" "$WORK/restart.txt" || fail=1
 fi
 # A terminating pod still counts, and the ReplicaSet's replacement attempt is what must fail.
@@ -559,8 +558,9 @@ $K -n "$NS" delete deploy unblessed --ignore-not-found >/dev/null
 # Before the claims exist, a render that can see the cluster must refuse the release by
 # name rather than install pods that wait for storage forever.
 log "asserting a release without its claims is refused at render"
-noclaim=$($HELM install s5n charts/s5n -n "$NS" -f hack/e2e-values.yaml --set gateway.host="$DOMAIN" --set wiring.image.tag="$IMAGE_TAG" --dry-run=server 2>&1) && {
-  echo "a release whose claims do not exist rendered"; fail=1; } || true
+if noclaim=$($HELM install s5n charts/s5n -n "$NS" -f hack/e2e-values.yaml --set gateway.host="$DOMAIN" --set wiring.image.tag="$IMAGE_TAG" --dry-run=server 2>&1); then
+  echo "a release whose claims do not exist rendered"; fail=1
+fi
 if grep -qF 'storage.data.existingClaim: PersistentVolumeClaim "s5n-data" does not exist in namespace "seedbox"' <<<"$noclaim"; then
   echo "  refused: missing claim s5n-data"
 else
@@ -797,7 +797,7 @@ esac
 # every container. sonarr-0 is, and a pod admitted before the binding could not be
 # debugged at all. Strategic merge appends by name, so a --keep re-run is a no-op.
 log "admission: the user cannot add an unblessed image as an ephemeral container"
-pod=sonarr-0
+pod="sonarr-0"
 echo "ephemeral container target: ${pod} ($($K -n "$NS" get pod "$pod" -o jsonpath='{.status.phase}'))"
 cat >"$WORK/ephemeral-unblessed.json" <<EOF
 {"spec":{"ephemeralContainers":[{"name":"debugger-deny","image":"${BUSYBOX_IMAGE}","command":["sleep","3600"],"securityContext":{"allowPrivilegeEscalation":false,"runAsNonRoot":true,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}}}]}}
@@ -806,7 +806,7 @@ if $K --as="$SA" -n "$NS" patch pod "$pod" --subresource=ephemeralcontainers --t
   -p "$(cat "$WORK/ephemeral-unblessed.json")" >"$WORK/deny-ephemeral.txt" 2>&1; then
   echo "user added an unblessed ephemeral container"; fail=1
 else
-  echo "$(cat "$WORK/deny-ephemeral.txt")"
+  cat "$WORK/deny-ephemeral.txt"
   grep -q "not blessed by the chart" "$WORK/deny-ephemeral.txt" || fail=1
   # The denial must name the ephemeral image, which proves this path was evaluated.
   grep -qF "${BUSYBOX_IMAGE%%@*}" "$WORK/deny-ephemeral.txt" || fail=1
@@ -825,7 +825,7 @@ if $K --as="$SA" -n "$NS" patch pod "$pod" --subresource=ephemeralcontainers --t
   echo "ephemeral image admitted: ${got}"
   [ "$got" = "debugger-allow=${IMAGE}" ] || fail=1
 else
-  echo "$(cat "$WORK/allow-ephemeral.txt")"; fail=1
+  cat "$WORK/allow-ephemeral.txt"; fail=1
 fi
 
 for r in $($K -n "$NS" get httproute -o name); do
@@ -1711,8 +1711,9 @@ done
 $K -n "$NS" wait --for=condition=Ready pod/jellyfin-0 --timeout=300s >/dev/null ||
   { echo "jellyfin-0 did not come back Ready after the seeded loopback: the app is bound where nothing can reach it"; fail=1; }
 jf_after=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{.metadata.uid}')
-[ -n "$jf_after" ] && [ "$jf_after" != "$jf_before" ] ||
-  { echo "jellyfin-0 was not replaced: the restart this check needs did not happen"; fail=1; }
+if [ -z "$jf_after" ] || [ "$jf_after" = "$jf_before" ]; then
+  echo "jellyfin-0 was not replaced: the restart this check needs did not happen"; fail=1
+fi
 jf_wiz_again=$($K -n "$NS" logs jellyfin-0 -c startup-wizard 2>/dev/null || true)
 printf '%s\n' "$jf_wiz_again" | grep -q 'startup wizard: already complete' ||
   { echo "the restarted pod did not skip a complete wizard"; fail=1; }
@@ -1896,11 +1897,13 @@ fi
 # peer matching depends on, so a seed that flipped it on would be the chart's fault. One
 # session over a port-forward, the image having no curl.
 port_forward qbittorrent-0 8080 || { echo "could not reach qBittorrent"; fail=1; }
-multi=$(curl -s -c "$WORK/qbittorrent-multi-jar" -o /dev/null -X POST \
+multi=""
+if curl -s -c "$WORK/qbittorrent-multi-jar" -o /dev/null -X POST \
   --data-urlencode 'username=admin' --data-urlencode "password=${qbit_pw}" \
-  "http://127.0.0.1:${PF_PORT}/api/v2/auth/login" &&
-  curl -s -b "$WORK/qbittorrent-multi-jar" "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
-  python3 -c 'import json,sys; print(json.load(sys.stdin).get("enable_multi_connections_from_same_ip"))' 2>/dev/null || true)
+  "http://127.0.0.1:${PF_PORT}/api/v2/auth/login"; then
+  multi=$(curl -s -b "$WORK/qbittorrent-multi-jar" "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get("enable_multi_connections_from_same_ip"))' 2>/dev/null || true)
+fi
 port_forward_stop
 echo "qBittorrent enable_multi_connections_from_same_ip = ${multi} (PBH turns it off)"
 [ "$multi" = False ] || { echo "qBittorrent still accepts several connections from one IP: PBH cannot tell peers from its own connections"; fail=1; }
@@ -2081,12 +2084,14 @@ grep -qi '<!doctype html' "$WORK/jackett-dashboard.html" ||
 jackett_config=$($K -n "$NS" exec jackett-0 -- jq -r '[.Port, .BasePathOverride, (.AdminPassword // ""), .AllowExternal, .UpdateDisabled] | map(tostring) | join("|")' /config/Jackett/ServerConfig.json || true)
 IFS='|' read -r jackett_port jackett_base jackett_password jackett_external jackett_updates <<<"$jackett_config"
 echo "  ServerConfig.json: port=${jackett_port} base=${jackett_base} password='${jackett_password}' external=${jackett_external} updatesDisabled=${jackett_updates}"
-[ "$jackett_port" = 9117 ] && [ "$jackett_base" = /jackett ] ||
-  { echo "Jackett did not keep the port and base path the init container wrote"; fail=1; }
+if [ "$jackett_port" != 9117 ] || [ "$jackett_base" != /jackett ]; then
+  echo "Jackett did not keep the port and base path the init container wrote"; fail=1
+fi
 [ -z "$jackett_password" ] ||
   { echo "Jackett's settings file holds a dashboard password: its page would ask for one behind the edge's"; fail=1; }
-[ "$jackett_external" = true ] && [ "$jackett_updates" = true ] ||
-  { echo "Jackett is not on every interface, or checks for updates the image cannot take"; fail=1; }
+if [ "$jackett_external" != true ] || [ "$jackett_updates" != true ]; then
+  echo "Jackett is not on every interface, or checks for updates the image cannot take"; fail=1
+fi
 if $K -n "$NS" exec jackett-0 -- test -e /data/Jackett; then
   echo "Jackett wrote its state on the data claim"; fail=1
 fi
@@ -2095,8 +2100,9 @@ fi
 # carries the app's own key, which is the credential, and the callee's ingress admits
 # the Arrs. The key is read from the file the app minted it in.
 jackett_key=$($K -n "$NS" exec jackett-0 -- jq -r .APIKey /config/Jackett/ServerConfig.json || true)
-[ -n "$jackett_key" ] && [ "$jackett_key" != null ] ||
-  { echo "Jackett's settings file holds no API key"; fail=1; }
+if [ -z "$jackett_key" ] || [ "$jackett_key" = null ]; then
+  echo "Jackett's settings file holds no API key"; fail=1
+fi
 torznab="http://jackett:9117/jackett/api/v2.0/indexers/all/results/torznab/api"
 # Torznab answers a refusal as HTTP 200 with <error code="100" .../> in the body, so the
 # body decides, not the status.
@@ -2157,8 +2163,9 @@ nzb_base=$(nzb_value main urlBase)
 nzb_auth=$(nzb_value auth authType)
 nzb_update=$(nzb_value main updateCheckEnabled)
 echo "  nzbhydra.yml: port=${nzb_port} base=${nzb_base} auth=${nzb_auth} updates=${nzb_update}"
-[ "$nzb_port" = 5076 ] && [ "$nzb_base" = /nzbhydra2 ] ||
-  { echo "NZBHydra2 did not keep the port and URL base the init container wrote"; fail=1; }
+if [ "$nzb_port" != 5076 ] || [ "$nzb_base" != /nzbhydra2 ]; then
+  echo "NZBHydra2 did not keep the port and URL base the init container wrote"; fail=1
+fi
 [ "$nzb_auth" = NONE ] ||
   { echo "NZBHydra2's settings file holds a login type: its page would ask for one behind the edge's"; fail=1; }
 [ "$nzb_update" = false ] ||
@@ -2447,6 +2454,7 @@ else
 fi
 
 # Hardlink invariant: downloads/ and media/ are one filesystem, as an Arr pod sees them.
+# shellcheck disable=SC2016 # the script runs in the pod, so its $f and $l expand there
 $K -n "$NS" exec sonarr-0 -- sh -c '
   set -e
   f=/data/downloads/tv/.s5n-linkcheck; l=/data/media/tv/.s5n-linkcheck
@@ -2532,16 +2540,16 @@ fi
 # only its own namespace; that puts it behind Pod Security restricted and the image
 # policy, so its image is the release's blessed Sonarr image (which has curl). It carries
 # the caller's labels and nothing else: the callee's ingress decides.
-enabled_apps=$($K -n "$NS" get pods -l 's5n.io/app' \
-  -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null | sort -u | tr '\n' ' ' || true)
-[ -n "${enabled_apps// /}" ] || { echo "no app pods found: the release's edges cannot be derived"; fail=1; }
+mapfile -t enabled_apps < <($K -n "$NS" get pods -l 's5n.io/app' \
+  -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null | sort -u || true)
+[ "${#enabled_apps[@]}" -gt 0 ] || { echo "no app pods found: the release's edges cannot be derived"; fail=1; }
 PROBE_IMAGE=$($K -n "$NS" get statefulset sonarr -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
 [ -n "$PROBE_IMAGE" ] || { echo "no Sonarr image to run the probes with"; fail=1; }
-pairs=$(go run ./hack/appcalls charts/s5n $enabled_apps 2>"$WORK/appcalls.err" || true)
+pairs=$(go run ./hack/appcalls charts/s5n "${enabled_apps[@]}" 2>"$WORK/appcalls.err" || true)
 [ -n "$pairs" ] || { echo "appcalls printed no edges: $(sed 's/^/    /' "$WORK/appcalls.err")"; fail=1; }
-echo "apps with pods: ${enabled_apps}"
+echo "apps with pods: ${enabled_apps[*]}"
 echo "declared edges ($(grep -c . <<<"$pairs")):"
-sed 's/^/  /' <<<"$pairs"
+printf '%s\n' "$pairs" | sed 's/^/  /'
 
 # probe_pod <name> <caller> <callee>...: one pod per caller, dialling each callee and
 # printing "<callee> <http code>"; 000 is the timeout the policy produces.
@@ -2591,14 +2599,14 @@ EOF
 }
 
 probe_wait_read() { # probe_wait_read <name> <log file>
-  local name=$1 out=$2 phase=""
+  local name=$1 logfile=$2 phase=""
   for _ in $(seq 1 90); do
     phase=$($K -n "$NS" get pod "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
     case "$phase" in Succeeded|Failed) break ;; esac
     sleep 1
   done
-  $K -n "$NS" logs "$name" >"$out" 2>/dev/null || true
-  [ -s "$out" ] || { echo "${name}: printed nothing (phase ${phase:-unknown})"; fail=1; }
+  $K -n "$NS" logs "$name" >"$logfile" 2>/dev/null || true
+  [ -s "$logfile" ] || { echo "${name}: printed nothing (phase ${phase:-unknown})"; fail=1; }
 }
 
 # One pod per caller, all at once: a caller with six callees costs the same wall time.
@@ -2610,6 +2618,7 @@ while read -r caller callee; do
   callees[$caller]="${callees[$caller]:-} ${callee}"
 done <<<"$pairs"
 for caller in $order; do
+  # shellcheck disable=SC2086 # one argument per callee the caller declares
   probe_pod "np-${caller}" "$caller" ${callees[$caller]}
 done
 for caller in $order; do

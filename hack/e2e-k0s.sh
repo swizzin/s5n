@@ -64,7 +64,7 @@ boxlog() {
   ls -t /var/log/box/"$1"*.log 2>/dev/null | head -1 || true
 }
 
-# shellcheck disable=SC2329 # called from the EXIT trap, which shellcheck cannot see
+# shellcheck disable=SC2317,SC2329 # called from the EXIT trap, which shellcheck cannot see
 dump() {
   echo "==> failure: box status"
   if [ -x "$BOX" ]; then "$BOX" status 2>&1 || true; fi
@@ -81,7 +81,7 @@ dump() {
   fi
 }
 
-# shellcheck disable=SC2329 # called from the EXIT trap, which shellcheck cannot see
+# shellcheck disable=SC2317,SC2329 # called from the EXIT trap, which shellcheck cannot see
 cleanup() {
   code=$?
   if [ "$code" -ne 0 ]; then dump; fi
@@ -319,7 +319,7 @@ bootstrap_args=(bootstrap --yes
   --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$INSTALL_CHART"
   --domain "$DOMAIN" --namespace "$NS"
   --data-path "$DATA_PATH" --config-path "$CONFIG_PATH"
-  --apps qbittorrent,sonarr,filebrowser
+  --apps "qbittorrent,sonarr,filebrowser"
   --puid 1000 --pgid 1000
   --login "$LOGIN" --password-file "$WORK/password")
 
@@ -541,8 +541,9 @@ if [ "$HOP" = 1 ]; then
   echo "  ${backups:-0} k0s backup(s) under /var/lib/s5n/k0s-backups"
   nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
     { echo "the host guard's table is gone after the hop"; fail=1; }
-  grep -qF "k0s" "$hop_out" && grep -qF "${START_K0S} → ${CUR_K0S}" "$hop_out" ||
-    { echo "the update has no row for the k0s move"; fail=1; }
+  if ! grep -qF "k0s" "$hop_out" || ! grep -qF "${START_K0S} → ${CUR_K0S}" "$hop_out"; then
+    echo "the update has no row for the k0s move"; fail=1
+  fi
   grep -qF "✓ ${INSTALL_CHART} → ${CHART_VERSION}" "$hop_out" ||
     { echo "the update did not move the release to ${CHART_VERSION}"; fail=1; }
 else

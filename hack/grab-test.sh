@@ -45,12 +45,11 @@ arr_key() { $K -n "$NS" get secret "${RELEASE}-keys" -o jsonpath="{.data.$1-apik
 # release Secret's password and carry the cookie; cookies are not port-scoped, so the jar
 # survives one tunnel per call.
 qbit_tunnel() {
-  local i
   PF_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
   $K -n "$NS" port-forward pod/qbittorrent-0 "${PF_PORT}:8080" >"$WORK/pf-qbittorrent.log" 2>&1 &
   PF_PID=$!
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     if curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:${PF_PORT}/" 2>/dev/null; then
       return 0
     fi

@@ -352,7 +352,10 @@ check_port() {
   case "$2" in
     ''|*[!0-9]*) echo "dev-box: $1 '$2' is not a number" >&2; exit 2 ;;
   esac
-  [ "$2" -ge 1 ] && [ "$2" -le 65535 ] || { echo "dev-box: $1 $2 is not a port" >&2; exit 2; }
+  if [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
+    echo "dev-box: $1 $2 is not a port" >&2
+    exit 2
+  fi
   [ "$2" -ne 5000 ] || { echo "dev-box: 5000 is the e2e's registry; pass $1 with another one" >&2; exit 2; }
 }
 
@@ -413,10 +416,11 @@ cmd_serve() {
   [ -f "$tgz" ] || { echo "dev-box: ${tgz} is missing: run 'hack/dev-box.sh build' again" >&2; exit 1; }
 
   local sign="$dir/signing" served="$dir/served"
-  [ -x "$sign/sign" ] && [ -f "$sign/box-signing.key" ] && [ -f "$sign/internal/selfupdate/signing.pub" ] || {
+  if [ ! -x "$sign/sign" ] || [ ! -f "$sign/box-signing.key" ] ||
+    [ ! -f "$sign/internal/selfupdate/signing.pub" ]; then
     echo "dev-box: ${sign} has no signing key and signer: run 'hack/dev-box.sh build' again" >&2
     exit 1
-  }
+  fi
 
   # The registry image is the e2e's pin, the one place Renovate watches.
   local image
