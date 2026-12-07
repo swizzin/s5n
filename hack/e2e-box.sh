@@ -13497,8 +13497,8 @@ cell_box() {
   local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
-  local host path addr anchor code location want_running running image prefix
-  local signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
+  local host path base addr anchor code location want_running running image prefix
+  local route_host candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
   [ -n "$app" ] || { echo "cell: E2E_CELL_APP names no app"; fail=1; return 0; }
   case "$exposure" in
@@ -13544,7 +13544,27 @@ cell_box() {
     { echo "${app} has no Ready pod (${image:-no image reported})"; fail=1; }
   echo "  ${app}: Ready on ${image:-an unreported image}"
 
-  if [ "$exposure" = host ]; then host="${app}.${DOMAIN}"; path="/"; else host="$DOMAIN"; path="/${app}/"; fi
+  # The route the chart rendered, not the app's name: rTorrent's page is /rutorrent, and
+  # a hosted app answers at its own hostname. Both are the HTTPRoute's own fields.
+  if [ "$exposure" = host ]; then
+    host="${app}.${DOMAIN}"
+    route_host=$($K -n "$NS" get httproute "$app" -o jsonpath='{.spec.hostnames[0]}' 2>/dev/null) || true
+    [ -z "$route_host" ] || host=$route_host
+    base=""
+    path="/"
+  else
+    host="$DOMAIN"
+    base=""
+    for candidate in $($K -n "$NS" get httproute "$app" \
+      -o jsonpath='{range .spec.rules[*].matches[*].path.value}{" "}{end}' 2>/dev/null); do
+      candidate=${candidate%/}
+      [ -n "$candidate" ] || continue
+      if [ -z "$base" ] || [ "${#candidate}" -lt "${#base}" ]; then base=$candidate; fi
+    done
+    [ -n "$base" ] ||
+      { echo "the release rendered no HTTPRoute for ${app}"; fail=1; return 0; }
+    path="${base}/"
+  fi
   log "the route: https://${host}${path} behind the ${login} login"
   anchor=$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null) || true
   [ -n "$anchor" ] ||
@@ -13598,15 +13618,18 @@ cell_box() {
         # The app's own redirect is followed when it stays inside the app: Tautulli
         # answers its index with one, and a redirect out of the prefix is the bug.
         page=$(location_path "$location")
-        case "$exposure:$page" in
-          host:/?*) : ;;
-          path:/"${app}"/*) : ;;
-          *)
-            echo "${signed_in} sent the signed-in browser to ${location:-nowhere}, outside ${app}"
-            fail=1
-            break
-            ;;
-        esac
+        inside=1
+        if [ -n "$base" ]; then
+          inside=0
+          [ "$page" = "$base" ] && inside=1
+          [ "$page" = "${base}/" ] && inside=1
+          case "$page" in "${base}"/*) inside=1 ;; esac
+        fi
+        if [ "$inside" = 0 ]; then
+          echo "${signed_in} sent the signed-in browser to ${location:-nowhere}, outside ${app}"
+          fail=1
+          break
+        fi
         [ -n "$page" ] || { echo "${signed_in} answered ${code} with no Location"; fail=1; break; }
         signed_in=$page
       done
