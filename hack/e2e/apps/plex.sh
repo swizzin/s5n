@@ -38,7 +38,7 @@ e2e_app_plex_after_stop() {
 # e2e_app_plex_check: the runner Job's own record, the library database it rewrote
 # under /data/media, and the server reading it.
 e2e_app_plex_check() {
-  local dir="$CONFIG_PATH/plex" rows expected i left
+  local dir="$CONFIG_PATH/plex" rows expected left
   migrate_check_runner plex || return 1
   $K -n "$NS" scale statefulset plex --replicas=0 >/dev/null ||
     { echo "could not stop Plex to read the database it was migrated with"; return 1; }

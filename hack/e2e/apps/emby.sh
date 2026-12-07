@@ -99,10 +99,15 @@ PY
 # the box's own wizard must not have replaced.
 e2e_app_emby_check() { # e2e_app_emby_check <user> <password>
   local user=${1:-$MIGRATE_APPS_EMBY_USER} password=${2:-$MIGRATE_APPS_EMBY_PASSWORD} rc
-  python3 - "$CONFIG_PATH/emby/data/library.db" <<'PYEB'
+  # The category a library directory is renamed onto comes from the Arr that names
+  # it: a cell brings none, so its library stays under the name it had.
+  local movie=/data/media/movies
+  if ! $K -n "$NS" get svc radarr >/dev/null 2>&1; then movie=/data/media/Movies; fi
+  python3 - "$CONFIG_PATH/emby/data/library.db" "$movie" <<'PYEB'
 import json, sqlite3, sys
 
 db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+movie = sys.argv[2]
 problems = []
 
 def paths_in(value):
@@ -140,7 +145,7 @@ for name, value in db.execute(
     roots = sorted(p.get("Path") or "" for p in (json.loads(value).get("PathInfos") or []))
     # The library's own row under /config is the app's state, not media.
     libraries[name] = [p for p in roots if not p.startswith("/config")]
-want = {"Movies": ["/data/media/movies"]}
+want = {"Movies": [movie]}
 for name, roots in want.items():
     if libraries.get(name) != roots:
         problems.append(f"the {name} library's options are at {libraries.get(name)}, want {roots}")
@@ -158,10 +163,10 @@ PYEB
     *) echo "Emby's startup-wizard did not find the source's wizard complete: ${emby_init_log:-no log}" ; return 1 ;;
   esac
   migrate_forward "$NS" svc/emby 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" <<'PYEBAPI'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" "$movie" <<'PYEBAPI'
 import json, sys, urllib.error, urllib.request
 
-base, source_user, password = sys.argv[1:4]
+base, source_user, password, movie = sys.argv[1:5]
 AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e-emby", Version="1.0.0"'
 
 def call(path, body=None, token=None, method="GET"):
@@ -184,7 +189,7 @@ problems = []
 # reset would have taken the password this signed in with, too.
 if users != [source_user]:
     problems.append(f"the accounts are {users}, want only the source's {source_user!r}")
-for name, want in (("Movies", ["/data/media/movies"]),):
+for name, want in (("Movies", [movie]),):
     if libraries.get(name) != want:
         problems.append(f"the server serves {name} at {libraries.get(name)}, want {want}")
 if problems:

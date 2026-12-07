@@ -12331,7 +12331,14 @@ migrate_apps_source_spec() { # migrate_apps_source_spec <app>
   local app=$1
   SRC_CFG=/config SRC_TREES=none SRC_CACHE=no SRC_ENV=()
   case "$app" in
-    qbittorrent) SRC_IMAGE=$MIGRATE_QBITTORRENT_IMAGE; SRC_PORT=$MIGRATE_QBIT_PORT; SRC_TREES=downloads ;;
+    qbittorrent)
+      SRC_IMAGE=$MIGRATE_QBITTORRENT_IMAGE; SRC_PORT=$MIGRATE_QBIT_PORT; SRC_TREES=downloads
+      # A cell's source is qBittorrent alone with no Arr and often no app that mounts
+      # the library, and discovery finds the data root's media directory as the one
+      # beside the downloads: the mount is what a real install has.
+      [ -z "${CELL_LIBRARY_ANCHOR:-}" ] || SRC_TREES=both
+      ;;
+
     sonarr) SRC_IMAGE=$MIGRATE_SONARR_IMAGE; SRC_PORT=8989; SRC_TREES=library ;;
     radarr) SRC_IMAGE=$MIGRATE_RADARR_IMAGE; SRC_PORT=7878; SRC_TREES=library ;;
     # Syncthing's official image declares /var/syncthing as its volume and keeps its
@@ -13580,7 +13587,7 @@ cell_box() {
   local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
-  local src="$WORK/hostfs/legacy" puid pgid snapshot a
+  local src="$WORK/hostfs/legacy" puid pgid snapshot a source_apps
   local host path base addr anchor code location want_running running image prefix
   local route_host route_facts candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
@@ -13600,8 +13607,10 @@ cell_box() {
 
   puid=$(id -u)
   pgid=$(id -g)
-  # shellcheck disable=SC2034 # read by hack/e2e/apps/*.sh
+  # shellcheck disable=SC2034 # read by hack/e2e/apps/*.sh and the source spec
   CELL_SRC=$src
+  # shellcheck disable=SC2034 # read by migrate_apps_source_spec
+  CELL_LIBRARY_ANCHOR=1
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
   # A qBittorrent cell seeds the categories its own source has, not the four the
@@ -13617,7 +13626,15 @@ cell_box() {
   MIGRATE_TAUTULLI_IMAGE=$(chart_image tautulli) ||
     { echo "could not read the chart's tautulli pin"; fail=1; return 0; }
 
-  log "cell ${app}: the release runs ${apps}"
+  # The migration finds the data root from a torrent client's save path, so every
+  # cell's source runs qBittorrent beside its app: it is what puts the downloads and
+  # the library under one root, and the release then runs it too.
+  source_apps=$apps
+  case " ${source_apps} " in
+    *" qbittorrent "*) ;;
+    *) source_apps="qbittorrent ${source_apps}" ;;
+  esac
+  log "cell ${app}: the release runs ${source_apps}"
 
   # ---- the source install's host tree ------------------------------------
   # The preamble's roots go: the config root starts as empty as `box configure` makes
@@ -13629,12 +13646,12 @@ cell_box() {
     chown -R '${puid}:${pgid}' '$WORK/hostfs'" ||
     { echo "could not clear the preamble's host roots"; fail=1; return 0; }
   mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV"
-  for a in $apps; do
+  for a in $source_apps; do
     mkdir -p "$src/var/data/${a}"
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${a}/.s5n-e2e-source"
   done
   # Each app's own files a container has to read before its first start.
-  for a in $apps; do
+  for a in $source_apps; do
     cell_hook "$a" before_start || { echo "could not prepare the source ${a}"; fail=1; return 0; }
   done
   node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
@@ -13642,14 +13659,17 @@ cell_box() {
     find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" ||
     { echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
 
-  log "the source install: ${apps} over host directories, in namespace ${MIGRATE_LEGACY_NS}"
-  # shellcheck disable=SC2086 # one app name per word, printed by the matrix
-  migrate_source_apps "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" $apps ||
+  log "the source install: ${source_apps} over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  # shellcheck disable=SC2086 # one app name per word, from the matrix
+  migrate_source_apps "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" $source_apps ||
     { fail=1; return 0; }
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for a in $apps; do
+  for a in $source_apps; do
+    # jfa-go exits until the Jellyfin account its seed makes exists: its own source
+    # waits for it, after Jellyfin's.
+    [ "$a" = jfa-go ] && continue
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${a}" --timeout=600s; then
       echo "${a} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -13658,8 +13678,8 @@ cell_box() {
   done
 
   # ---- the seed, each through the app's own API ----------------------------
-  log "seeding the source: ${apps}"
-  for a in $apps; do
+  log "seeding the source: ${source_apps}"
+  for a in $source_apps; do
     cell_hook "$a" source || { echo "could not seed the source ${a}"; fail=1; return 0; }
   done
   [ "$fail" = 0 ] || return 0
@@ -13669,10 +13689,10 @@ cell_box() {
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and installing beside it"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for a in $apps; do
+  for a in $source_apps; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${a}" --timeout=180s >/dev/null 2>&1 || true
   done
-  for a in $apps; do
+  for a in $source_apps; do
     cell_hook "$a" after_stop || { echo "could not finish the source ${a}'s seed"; fail=1; return 0; }
   done
   [ "$fail" = 0 ] || return 0
@@ -13706,8 +13726,8 @@ cell_box() {
     return 0
   fi
 
-  # The cell is this app: no pod names an app the catalog's requirements did not bring.
-  want_running=$(printf '%s' "$apps" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+  # The cell is this app: no pod names an app this cell did not bring.
+  want_running=$(printf '%s' "$source_apps" | tr ' ' '\n' | sort -u | tr '\n' ' ')
   running=$($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' \
     -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null |
     sort -u | tr '\n' ' ') || true

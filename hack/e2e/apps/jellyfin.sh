@@ -107,12 +107,19 @@ PY
 # by path (a second one is a rewrite that missed), and the account the source had.
 e2e_app_jellyfin_check() { # e2e_app_jellyfin_check <user> <password>
   local user=${1:-$MIGRATE_APPS_JF_USER} password=${2:-$MIGRATE_APPS_JF_PASSWORD} rc
+  # The category a library directory is renamed onto comes from the Arr that names
+  # it: a cell brings none, so its libraries stay under the names they had.
+  local movies=/data/media/movies tv=/data/media/tv
+  if ! $K -n "$NS" get svc sonarr >/dev/null 2>&1 && ! $K -n "$NS" get svc radarr >/dev/null 2>&1; then
+    movies=/data/media/Movies tv=/data/media/TV
+  fi
   # The stored paths first, from the database the rewriter edited, then the server
   # the account it kept signs in to.
-  python3 - "$CONFIG_PATH/jellyfin/data/jellyfin.db" <<'PYJF'
+  python3 - "$CONFIG_PATH/jellyfin/data/jellyfin.db" "$movies" "$tv" <<'PYJF'
 import json, sqlite3, sys
 
 db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+movies, tv = sys.argv[2:4]
 problems = []
 
 def paths_in(value):
@@ -153,7 +160,7 @@ for kind, name, path, data in rows:
         media = [p for p in locations if not p.startswith("/config")]
         if media:
             libraries[name] = sorted(media)
-want = {"Movies": ["/data/media/movies"], "TV": ["/data/media/tv"]}
+want = {"Movies": [movies], "TV": [tv]}
 for name, locations in want.items():
     got = libraries.get(name)
     if got != locations:
@@ -165,10 +172,10 @@ PYJF
   rc=$?
   [ "$rc" = 0 ] || return "$rc"
   migrate_forward "$NS" svc/jellyfin 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" <<'PYJFAPI'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" "$movies" "$tv" <<'PYJFAPI'
 import json, sys, urllib.request
 
-base, source_user, password = sys.argv[1:4]
+base, source_user, password, movies, tv = sys.argv[1:6]
 AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
 
 def call(path, body=None, token=None, method="GET"):
@@ -189,7 +196,7 @@ print(f"  jellyfin: the server serves {libraries} to {users}")
 problems = []
 if source_user not in users:
     problems.append(f"the source's account {source_user!r} is gone: the server has {users}")
-for name, want in (("Movies", ["/data/media/movies"]), ("TV", ["/data/media/tv"])):
+for name, want in (("Movies", [movies]), ("TV", [tv])):
     if libraries.get(name) != want:
         problems.append(f"the server serves {name} at {libraries.get(name)}, want {want}")
 if problems:

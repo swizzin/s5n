@@ -103,13 +103,16 @@ PYNAVSEED
 # music folder. The track's own path is read from the database: the Subsonic API
 # answers a made-up path unless the player asks for the real one.
 e2e_app_navidrome_check() { # e2e_app_navidrome_check
-  local rc
+  local rc music=/data/media/music
+  # The category a library directory is renamed onto comes from the Arr that names
+  # it: a cell brings none, so its music stays under the name it had.
+  if ! $K -n "$NS" get svc lidarr >/dev/null 2>&1; then music=/data/media/Music; fi
   migrate_forward "$NS" svc/navidrome 4533 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/navidrome" "$CONFIG_PATH/navidrome" \
-    "$MIGRATE_APPS_NAV_USER" "$MIGRATE_APPS_NAV_PASSWORD" <<'PYNAVCHECK'
+    "$MIGRATE_APPS_NAV_USER" "$MIGRATE_APPS_NAV_PASSWORD" "$music" <<'PYNAVCHECK'
 import json, os, sqlite3, sys, urllib.parse, urllib.request
 
-base, config, user, password = sys.argv[1:5]
+base, config, user, password, music = sys.argv[1:6]
 
 def subsonic(endpoint, **params):
     params.update({"u": user, "p": password, "v": "1.16.1", "c": "s5n-e2e", "f": "json"})
@@ -141,8 +144,8 @@ else:
 
 db = sqlite3.connect("file:%s?mode=ro" % os.path.join(config, "navidrome.db"), uri=True)
 libraries = [row[0] for row in db.execute("SELECT path FROM library ORDER BY id")]
-if libraries != ["/data/media/music"]:
-    problems.append("the libraries are at %r, want the box's music folder" % libraries)
+if libraries != [music]:
+    problems.append("the libraries are at %r, want the box's music folder %r" % (libraries, music))
 tracks = [row[0] for row in db.execute("SELECT path FROM media_file ORDER BY path")]
 # A track is stored relative to its library, which 0.65.0 keeps equal to the root the
 # row above names: the box's folder is the root, and the track keeps its own path.
@@ -150,7 +153,7 @@ want = ["Source Artist/Source Album/01 Source Track.mp3"]
 if tracks != want:
     problems.append("tracks are stored as %r, want %r under the box's music folder" % (tracks, want))
 else:
-    print("  navidrome: the library is /data/media/music and its track is under it")
+    print("  navidrome: the library is %s and its track is under it" % music)
 users = [row[0] for row in db.execute("SELECT user_name FROM user ORDER BY user_name")]
 if user not in users:
     problems.append("the accounts are %r, and the source's %r is not among them" % (users, user))
