@@ -1,0 +1,120 @@
+// Command e2ecells prints the e2e's app cells as a GitHub Actions matrix: one cell per
+// catalog app, with the apps that app needs beside it, as JSON.
+//
+// It exists so a new catalog app gets a cell with no edit to the workflow, and so the
+// apps a cell brings are the catalog's `requires` and nothing a script remembered. The
+// catalog is read through internal/catalog, so this prints what a validated manifest
+// says.
+//
+// Usage:
+//
+//	go run ./hack/e2ecells [chart dir]
+//
+// The chart dir defaults to charts/s5n. The output is `{"include": [...]}`, the shape
+// `strategy.matrix` takes from `fromJSON`.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/swizzin/s5n/internal/catalog"
+)
+
+// defaultDir is the chart, relative to the repository root, which is where the e2e
+// scripts run this from.
+const defaultDir = "charts/s5n"
+
+// cellTimeout is the job's timeout in whole minutes. A cell is one kind cluster, the
+// platform layer and one app -- the design's 6-8 minute estimate -- and this is twice
+// the slowest rounded up; the first full run's per-cell durations replace it.
+const cellTimeout = 30
+
+// Cell is one matrix entry: the app the cell proves, and the apps the cell's release
+// runs, the app's requirements before it, in that order.
+type Cell struct {
+	App  string `json:"app"`
+	Apps string `json:"apps"`
+	// Timeout is the job's timeout in minutes.
+	Timeout int `json:"timeout"`
+}
+
+// Matrix is what `strategy.matrix: ${{ fromJSON(...) }}` reads.
+type Matrix struct {
+	Include []Cell `json:"include"`
+}
+
+func main() {
+	dir := defaultDir
+	switch len(os.Args) {
+	case 1:
+	case 2:
+		dir = os.Args[1]
+	default:
+		fmt.Fprintln(os.Stderr, "usage: e2ecells [chart dir]")
+		os.Exit(2)
+	}
+	cat, err := catalog.Load(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2ecells: %v\n", err)
+		os.Exit(1)
+	}
+	out := json.NewEncoder(os.Stdout)
+	out.SetIndent("", "  ")
+	if err := out.Encode(Matrix{Include: Cells(cat)}); err != nil {
+		fmt.Fprintf(os.Stderr, "e2ecells: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// Cells returns one cell per catalog app, in the manifest's order.
+func Cells(cat *catalog.Catalog) []Cell {
+	apps := cat.Apps()
+	out := make([]Cell, 0, len(apps))
+	for _, app := range apps {
+		out = append(out, Cell{
+			App:     app.Name,
+			Apps:    strings.Join(Closure(cat, app.Name), " "),
+			Timeout: cellTimeout,
+		})
+	}
+	return out
+}
+
+// Closure is the apps one cell runs: the app itself and, before it, the apps it needs.
+// Each `requires` entry is a set with one member present, so the first member is the
+// one a bare cell brings -- jfa-go brings Jellyfin, Tautulli Plex -- and a requirement
+// that has requirements of its own is followed. An app the catalog does not hold
+// yields itself alone, so a cell names its app even when the entry is gone.
+func Closure(cat *catalog.Catalog, name string) []string {
+	byName := make(map[string]catalog.App, len(cat.Apps()))
+	for _, app := range cat.Apps() {
+		byName[app.Name] = app
+	}
+	return closure(byName, name)
+}
+
+// closure is Closure over entries by name, for the test with a chain no catalog holds.
+func closure(byName map[string]catalog.App, name string) []string {
+	var out []string
+	seen := map[string]bool{}
+	var add func(string)
+	add = func(app string) {
+		if seen[app] {
+			return
+		}
+		seen[app] = true
+		if entry, ok := byName[app]; ok {
+			for _, group := range entry.Requires {
+				if len(group) > 0 {
+					add(group[0])
+				}
+			}
+		}
+		out = append(out, app)
+	}
+	add(name)
+	return out
+}
