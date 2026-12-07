@@ -108,6 +108,34 @@ func TestConfigRefusesAnEmptyPath(t *testing.T) {
 	}
 }
 
+// box is not a controller: it makes one install's burst of reads and then idles for
+// minutes, so client-go's 5 QPS controller default is a wait with nothing behind it.
+// The numbers are kubectl's discovery ones (k8s.io/kubectl v0.37.2, pkg/cmd/cmd.go:92).
+func TestConfigSetsKubectlRateLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  func() (*rest.Config, error)
+	}{
+		{name: "a kubeconfig path", cfg: func() (*rest.Config, error) { return Config(writeKubeconfig(t)) }},
+		{name: "Helm's getter", cfg: func() (*rest.Config, error) {
+			return Flags(writeKubeconfig(t), "s5n").ToRESTConfig()
+		}},
+		{name: "Helm's getter with a request timeout", cfg: func() (*rest.Config, error) {
+			return WithRequestTimeout(Flags(writeKubeconfig(t), "s5n"), time.Second).ToRESTConfig()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := tc.cfg()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.QPS != 50 || cfg.Burst != 300 {
+				t.Fatalf("QPS/Burst = %v/%d, want 50/300: a preflight of 56 reviews would otherwise be throttled", cfg.QPS, cfg.Burst)
+			}
+		})
+	}
+}
+
 // TestConfigExplicitPathMustExist keeps a typo an error rather than a fallback.
 func TestConfigExplicitPathMustExist(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone")
