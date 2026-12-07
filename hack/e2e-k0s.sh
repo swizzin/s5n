@@ -189,7 +189,7 @@ print(tags[-1] if tags else "")') || return 1
 
 # app_pods: one line per app pod, the three things a k0s restart would change.
 app_pods() {
-  $K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' -o json |
+  k -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' -o json |
     python3 -c 'import json,sys
 rows = []
 for p in json.load(sys.stdin)["items"]:
@@ -202,7 +202,7 @@ print("\n".join(sorted(rows)))'
 
 # kubelet_version: what the node reports, which is the Kubernetes a hop moved.
 kubelet_version() {
-  $K get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true
+  k get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true
 }
 
 START_K0S=""
@@ -620,47 +620,46 @@ release_secrets_after=$(k -n "$NS" get secret -l owner=helm,name=s5n -o name | s
 # exits 1, the chart pins its sum, and box downloads it from a server of its own
 # (--k0s-release-base, a dev switch). What a person gets is the version they had: the
 # archive, the row with the log, the chart where it was, and the apps still serving.
-if [ "$HOP" = 1 ]; then
-  log "the failure hop: a k0s that downloads, verifies and never starts"
-  BROKEN_K0S=$(python3 - "$CUR_K0S" <<'PY'
+log "the failure hop: a k0s that downloads, verifies and never starts"
+BROKEN_K0S=$(python3 - "$CUR_K0S" <<'PY'
 import sys
 base, _, _ = sys.argv[1].partition("+")
 nums = base.lstrip("v").split(".")
 nums[2] = str(int(nums[2]) + 1)
 print("v" + ".".join(nums) + "+k0s.0")
 PY
-  )
-  BROKEN_CHART=$(python3 - "$CHART_VERSION" <<'PY'
+)
+BROKEN_CHART=$(python3 - "$CHART_VERSION" <<'PY'
 import sys
 parts = sys.argv[1].split(".")
 parts[2] = str(int(parts[2]) + 1)
 print(".".join(parts))
 PY
-  )
-  fixture_arch=$(uname -m)
-  case "$fixture_arch" in
-    x86_64 | amd64) fixture_arch=amd64 ;;
-    aarch64 | arm64) fixture_arch=arm64 ;;
-  esac
-  mkdir -p "$WORK/fixture/${BROKEN_K0S}"
-  fixture="$WORK/fixture/${BROKEN_K0S}/k0s-${BROKEN_K0S}-${fixture_arch}"
-  printf '#!/bin/sh\necho "k0s: a test fixture, and it never starts" >&2\nexit 1\n' >"$fixture"
-  chmod 755 "$fixture"
-  broken_sum=$(sha256sum "$fixture" | awk '{ print $1 }')
+)
+fixture_arch=$(uname -m)
+case "$fixture_arch" in
+  x86_64 | amd64) fixture_arch=amd64 ;;
+  aarch64 | arm64) fixture_arch=arm64 ;;
+esac
+mkdir -p "$WORK/fixture/${BROKEN_K0S}"
+fixture="$WORK/fixture/${BROKEN_K0S}/k0s-${BROKEN_K0S}-${fixture_arch}"
+printf '#!/bin/sh\necho "k0s: a test fixture, and it never starts" >&2\nexit 1\n' >"$fixture"
+chmod 755 "$fixture"
+broken_sum=$(sha256sum "$fixture" | awk '{ print $1 }')
 
-  FIXTURE_PORT=$(python3 -c 'import socket
+FIXTURE_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-  python3 -m http.server "$FIXTURE_PORT" --bind 127.0.0.1 --directory "$WORK/fixture" >"$WORK/fixture.log" 2>&1 &
-  FIXTURE_PID=$!
-  for i in $(seq 1 100); do
-    if curl -fsS -o /dev/null "http://127.0.0.1:${FIXTURE_PORT}/" 2>/dev/null; then break; fi
-    [ "$i" = 100 ] && fatal "the fixture server never answered on 127.0.0.1:${FIXTURE_PORT}"
-    sleep 0.1
-  done
+python3 -m http.server "$FIXTURE_PORT" --bind 127.0.0.1 --directory "$WORK/fixture" >"$WORK/fixture.log" 2>&1 &
+FIXTURE_PID=$!
+for i in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:${FIXTURE_PORT}/" 2>/dev/null; then break; fi
+  [ "$i" = 100 ] && fatal "the fixture server never answered on 127.0.0.1:${FIXTURE_PORT}"
+  sleep 0.1
+done
 
-  cp -a charts/s5n "$WORK/broken"
-  sed -i "s/^version: .*/version: ${BROKEN_CHART}/" "$WORK/broken/Chart.yaml"
-  python3 - "$WORK/broken/platform.yaml" "$BROKEN_K0S" "$broken_sum" <<'PY'
+cp -a charts/s5n "$WORK/broken"
+sed -i "s/^version: .*/version: ${BROKEN_CHART}/" "$WORK/broken/Chart.yaml"
+python3 - "$WORK/broken/platform.yaml" "$BROKEN_K0S" "$broken_sum" <<'PY'
 import re, sys
 path, version, sum = sys.argv[1:4]
 text = open(path).read()
@@ -669,53 +668,54 @@ text = re.sub(r"(?m)^k0sSHA256amd64: .*$", 'k0sSHA256amd64: "%s"' % sum, text)
 text = re.sub(r"(?m)^k0sSHA256arm64: .*$", 'k0sSHA256arm64: "%s"' % sum, text)
 open(path, "w").write(text)
 PY
-  helm package "$WORK/broken" --destination "$WORK/charts" >/dev/null ||
-    fatal "could not package the failure-hop chart"
-  helm push "$WORK/charts/s5n-${BROKEN_CHART}.tgz" \
-    "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null ||
-    fatal "could not push the failure-hop chart"
-  broken_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${BROKEN_CHART}" 2>/dev/null |
-    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
-  [ -n "$broken_digest" ] || fatal "the registry serves no manifest digest for s5n ${BROKEN_CHART}"
-  mkdir -p "$RELEASES/releases/download/s5n-v${BROKEN_CHART}"
-  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-    "$SIGN_DIR/sign" sign-chart "$BROKEN_CHART" "$broken_digest" "$RELEASES/releases/download/s5n-v${BROKEN_CHART}" >/dev/null) ||
-    fatal "could not sign s5n ${BROKEN_CHART} (${broken_digest})"
+helm package "$WORK/broken" --destination "$WORK/charts" >/dev/null ||
+  fatal "could not package the failure-hop chart"
+helm push "$WORK/charts/s5n-${BROKEN_CHART}.tgz" \
+  "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null ||
+  fatal "could not push the failure-hop chart"
+broken_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${BROKEN_CHART}" 2>/dev/null |
+  tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
+[ -n "$broken_digest" ] || fatal "the registry serves no manifest digest for s5n ${BROKEN_CHART}"
+mkdir -p "$RELEASES/releases/download/s5n-v${BROKEN_CHART}"
+(cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
+  "$SIGN_DIR/sign" sign-chart "$BROKEN_CHART" "$broken_digest" "$RELEASES/releases/download/s5n-v${BROKEN_CHART}" >/dev/null) ||
+  fatal "could not sign s5n ${BROKEN_CHART} (${broken_digest})"
 
-  broken_pods=$(app_pods)
-  broken_code=0
-  "$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
-    --k0s-release-base "http://127.0.0.1:${FIXTURE_PORT}" >"$WORK/update-broken.txt" 2>&1 || broken_code=$?
-  cat "$WORK/update-broken.txt"
-  [ "$broken_code" != 0 ] ||
-    { echo "the update reported success over a k0s that never started"; fail=1; }
-  grep -qF "back on ${CUR_K0S}" "$WORK/update-broken.txt" ||
-    { echo "the failed hop does not name the version it is back on"; fail=1; }
-  grep -qF "the log is " "$WORK/update-broken.txt" ||
-    { echo "the failed hop does not name the log a person reads"; fail=1; }
-  grep -qF "s5n is on ${CHART_VERSION}" "$WORK/update-broken.txt" ||
-    { echo "the release moved over a k0s that never started"; fail=1; }
-  broken_version=$(/usr/local/bin/k0s version 2>/dev/null | head -1 || true)
-  [ "$broken_version" = "$CUR_K0S" ] ||
-    { echo "the host runs k0s '${broken_version}' after a failed hop, want ${CUR_K0S}"; fail=1; }
-  [ "$(kubelet_version)" = "$after_kubelet" ] ||
-    { echo "the node's kubelet moved on a hop that failed"; fail=1; }
-  if [ "$(app_pods)" = "$broken_pods" ]; then
-    echo "  the apps kept running through the failed hop"
-  else
-    echo "a container restarted on a hop that failed:"
-    diff <(printf '%s\n' "$broken_pods") <(printf '%s\n' "$(app_pods)") | sed 's/^/    /' || true
-    fail=1
-  fi
-  nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
-    { echo "the host guard's table is gone after a failed hop"; fail=1; }
-  backups=$(find /etc/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
-  [ "${backups:-0}" -ge 1 ] ||
-    { echo "a hop that failed left no archive to restore"; fail=1; }
-  kill "$FIXTURE_PID" >/dev/null 2>&1 || true
-  FIXTURE_PID=""
+broken_pods=$(app_pods) || fatal "could not read the app pods before the failure hop"
+broken_kubelet=$(kubelet_version)
+broken_code=0
+"$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+  --k0s-release-base "http://127.0.0.1:${FIXTURE_PORT}" >"$WORK/update-broken.txt" 2>&1 || broken_code=$?
+cat "$WORK/update-broken.txt"
+[ "$broken_code" != 0 ] ||
+  { echo "the update reported success over a k0s that never started"; fail=1; }
+grep -qF "back on ${CUR_K0S}" "$WORK/update-broken.txt" ||
+  { echo "the failed hop does not name the version it is back on"; fail=1; }
+grep -qF "the log is " "$WORK/update-broken.txt" ||
+  { echo "the failed hop does not name the log a person reads"; fail=1; }
+grep -qF "s5n is on ${CHART_VERSION}" "$WORK/update-broken.txt" ||
+  { echo "the release moved over a k0s that never started"; fail=1; }
+broken_version=$(/usr/local/bin/k0s version 2>/dev/null | head -1 || true)
+[ "$broken_version" = "$CUR_K0S" ] ||
+  { echo "the host runs k0s '${broken_version}' after a failed hop, want ${CUR_K0S}"; fail=1; }
+[ "$(kubelet_version)" = "$broken_kubelet" ] ||
+  { echo "the node's kubelet moved on a hop that failed"; fail=1; }
+broken_after=$(app_pods) || fatal "could not read the app pods after the failure hop"
+if [ "$broken_after" = "$broken_pods" ]; then
+  echo "  the apps kept running through the failed hop"
+else
+  echo "a container restarted on a hop that failed:"
+  diff <(printf '%s\n' "$broken_pods") <(printf '%s\n' "$broken_after") | sed 's/^/    /' || true
+  fail=1
 fi
+nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
+  { echo "the host guard's table is gone after a failed hop"; fail=1; }
+backups=$(find /etc/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
+[ "${backups:-0}" -ge 1 ] ||
+  { echo "a hop that failed left no archive to restore"; fail=1; }
+kill "$FIXTURE_PID" >/dev/null 2>&1 || true
+FIXTURE_PID=""
 
 if [ "$fail" = 0 ]; then log "PASS (k0s, $(uname -m))"; else log "FAIL (k0s, $(uname -m))"; fi
 echo "wall time (k0s, $(uname -m)): ${SECONDS}s"
