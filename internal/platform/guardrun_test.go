@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/hostguard"
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // runGuardFixture is the guard's step with no platform plan: the seams an update
@@ -100,6 +102,26 @@ func TestRunGuardIsAWarningWhereTheStepWouldFail(t *testing.T) {
 				t.Errorf("warning = %q, want %q", res.Warning, tc.want)
 			}
 		})
+	}
+}
+
+// The update's turn-on says what a failed proof saw, too: the log is the only place
+// the address, the table and conntrack's line are written.
+func TestRunGuardPrintsWhatAFailedProofSaw(t *testing.T) {
+	d, host, _ := runGuardFixture(t, GuardState{On: true, Installed: true})
+	var buf bytes.Buffer
+	d.Say = &say.Plain{W: &buf, Log: &buf}
+	host.proof = Proof{
+		RootConnected:         true,
+		UnprivilegedConnected: true,
+		Evidence:              []string{"uid 65534 connected to 10.244.0.7:10000"},
+	}
+	res := d.RunGuard(context.Background())
+	if res.On {
+		t.Fatalf("RunGuard = %+v, want the guard not on", res)
+	}
+	if !strings.Contains(buf.String(), "uid 65534 connected to 10.244.0.7:10000") {
+		t.Errorf("the log has no address:\n%s", buf.String())
 	}
 }
 

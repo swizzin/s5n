@@ -53,6 +53,9 @@ func (d *Decision) RunGuard(ctx context.Context) GuardResult {
 		proof = Proof{Warning: err.Error()}
 	}
 	if warning := proofVerdict(proof); warning != "" {
+		for _, line := range proof.Evidence {
+			d.report().Detail(line)
+		}
 		return GuardResult{Warning: warning}
 	}
 	d.report().Detail("the host guard answers: root reaches " + strings.Join(targets, " and ") + ", uid 65534 is refused")

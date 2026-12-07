@@ -247,6 +247,29 @@ func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
 	}
 }
 
+// A table that let an unprivileged process through says what the host saw: the
+// address, where the dial came from, the table as the kernel held it. A failure
+// nobody can read is a failure nobody can fix.
+func TestAFailedProofPrintsWhatTheHostSaw(t *testing.T) {
+	f, host, _ := guardFixture(t, GuardState{On: true, Installed: true})
+	host.proof = Proof{
+		RootConnected:         true,
+		UnprivilegedConnected: true,
+		Evidence: []string{
+			"uid 65534 connected to 10.244.0.7:10000",
+			"set cluster4 ipv4_addr interval=true elements=2",
+		},
+	}
+	if _, err := f.d.Apply(context.Background(), allInstall); err == nil {
+		t.Fatal("Apply = nil, want the failed proof")
+	}
+	for _, want := range host.proof.Evidence {
+		if !strings.Contains(f.log.String(), want) {
+			t.Errorf("the log has no %q:\n%s", want, f.log.String())
+		}
+	}
+}
+
 // A host whose kernel cannot filter packets is not a failed install: the step
 // says it once, records when, leaves no boot unit, and never touches root's
 // answer.

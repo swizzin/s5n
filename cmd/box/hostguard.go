@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,10 @@ import (
 // process box runs is.
 const guardProbeUID = 65534
 
+// guardCredential is the uid and gid the unprivileged dial runs as: nobody, which no
+// host process box runs is. A variable because a test cannot drop privileges.
+var guardCredential = &syscall.Credential{Uid: guardProbeUID, Gid: guardProbeUID}
+
 // guardProberFlag is the e2e's switch, taken out of argv before parsing so it is
 // never in --help.
 const guardProberFlag = "host-guard-plan-only"
@@ -40,6 +45,10 @@ type hostGuard struct {
 	record string
 	// planOnly refuses before the record is written and before a socket exists.
 	planOnly bool
+	// live and conntrack are what a proof that saw a connection records; nil
+	// reads this host.
+	live      func(ctx context.Context) (string, error)
+	conntrack func(proto string, src, dst netip.AddrPort) string
 }
 
 // Write keeps the inputs where the boot unit reads them, then replaces the
@@ -101,10 +110,11 @@ func (h hostGuard) Prove(ctx context.Context, targets []string) (platform.Proof,
 	}
 	if proof.RootConnected {
 		for _, target := range targets {
-			code, detail := runGuardProbe(ctx, runningExe, target, &syscall.Credential{Uid: guardProbeUID, Gid: guardProbeUID})
+			code, detail := runGuardProbe(ctx, runningExe, target, guardCredential)
 			switch code {
 			case 0:
 				proof.UnprivilegedConnected = true
+				proof.Evidence = append(proof.Evidence, h.reached(ctx, target, detail)...)
 			case 3:
 			default:
 				untested = append(untested, detail)
@@ -115,6 +125,56 @@ func (h hostGuard) Prove(ctx context.Context, targets []string) (platform.Proof,
 		proof.Warning = strings.Join(untested, "; ")
 	}
 	return proof, nil
+}
+
+// reached is what a proof that saw an unprivileged connection records: the address
+// it reached, where the dial came from, conntrack's entry for that tuple, and the
+// table this host was running. One of them is the cause, and the screen never says
+// a rule held when the run log cannot say why it did not.
+func (h hostGuard) reached(ctx context.Context, target, local string) []string {
+	out := []string{fmt.Sprintf("uid %d connected to %s", guardProbeUID, target)}
+	if local != "" {
+		out = append(out, "the dial came from "+local)
+	}
+	if src, dst, ok := guardTuple(local, target); ok {
+		if line := h.conntrackEntry(src, dst); line != "" {
+			out = append(out, "conntrack: "+line)
+		}
+	}
+	text, err := h.liveTable(ctx)
+	if err != nil {
+		out = append(out, "the table can't be read: "+err.Error())
+		return out
+	}
+	return append(out, strings.Split(text, "\n")...)
+}
+
+func (h hostGuard) conntrackEntry(src, dst netip.AddrPort) string {
+	if h.conntrack != nil {
+		return h.conntrack("tcp", src, dst)
+	}
+	return hostguard.ConntrackEntry("tcp", src, dst)
+}
+
+func (h hostGuard) liveTable(ctx context.Context) (string, error) {
+	if h.live != nil {
+		return h.live(ctx)
+	}
+	return nft.Writer{}.LiveText(ctx)
+}
+
+// guardTuple is the dial's own two ends: where the child says it connected from, and
+// the address it was told to dial.
+func guardTuple(local, target string) (src, dst netip.AddrPort, ok bool) {
+	src, err := netip.ParseAddrPort(local)
+	if err != nil {
+		return src, dst, false
+	}
+	dst, err = netip.ParseAddrPort(target)
+	if err != nil {
+		return src, dst, false
+	}
+	return src, dst, true
 }
 
 // runningExe is the binary that is running: a child box is started from it, not
@@ -142,7 +202,8 @@ func runGuardProbe(ctx context.Context, self, target string, cred *syscall.Crede
 	if err != nil {
 		return 4, err.Error()
 	}
-	return 0, ""
+	// A connected probe prints where it dialled from, which the failure needs.
+	return 0, strings.TrimSpace(string(out))
 }
 
 // guardRun is what bootstrap hands the platform's guard step, and what it does
@@ -396,7 +457,8 @@ func loadGuard(ctx context.Context, record string) error {
 
 // probeGuard dials one address and says which answer it got: 0 connected, 3
 // refused, 4 could not test. A refused connection is the guard working, so it is
-// not an error to box.
+// not an error to box. A connection prints where it came from, which is what a
+// failed proof needs to name the tuple conntrack kept.
 func probeGuard(address string, timeout time.Duration) int {
 	if address == "" {
 		fmt.Fprintln(os.Stderr, "box: host-guard probe needs --address")
@@ -404,6 +466,7 @@ func probeGuard(address string, timeout time.Duration) int {
 	}
 	conn, err := net.DialTimeout("tcp", address, timeout)
 	if err == nil {
+		fmt.Fprintln(os.Stdout, conn.LocalAddr())
 		_ = conn.Close()
 		return 0
 	}

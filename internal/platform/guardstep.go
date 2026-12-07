@@ -88,6 +88,10 @@ type Proof struct {
 	RootConnected bool
 	// UnprivilegedConnected says an unprivileged uid still reached a target.
 	UnprivilegedConnected bool
+	// Evidence is what the host seam saw when an unprivileged uid reached one: the
+	// address, the table the host ran, conntrack's entry for the tuple. Printed
+	// with the failure, because the cause is in one of them.
+	Evidence []string
 	// Warning says why the proof could not run at all (no target, no way to
 	// change uid); it is never a pass.
 	Warning string
@@ -302,6 +306,9 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 func (d *Decision) guardProof(proof Proof, targets []string) error {
 	r := d.report()
 	if msg := proofVerdict(proof); msg != "" {
+		for _, line := range proof.Evidence {
+			r.Detail(line)
+		}
 		// Only a rule that let an unprivileged process through fails a cluster
 		// box installed; a proof that could not run is a warning there too.
 		if d.Guard.Installed && proof.Warning == "" && proof.RootConnected {
