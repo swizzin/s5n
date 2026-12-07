@@ -375,14 +375,17 @@ jobs:
   # The host as users get it, on a runner that is thrown away: `box bootstrap` installs the
   # pinned, checksummed k0s itself, the platform and three apps, so this is the one job that
   # exercises the host guard's write, its proof, its boot unit and `box update` on a real
-  # k0s, where every other e2e passes --host-guard-plan-only. The runner is why writing the
-  # packet filter and systemd is the point and not a hazard: hack/e2e-k0s.sh refuses to run
-  # unless GITHUB_ACTIONS=true. arm64 runs beside amd64 because the platform and every image
-  # a box installs must have an arm64 manifest, which only a run there proves.
+  # k0s, where every other e2e passes --host-guard-plan-only. It also hops k0s on that host:
+  # it installs a release built from this tree with the k0s pin moved back, updates to the
+  # tree and asserts every app container kept running, then points a hop at bytes that
+  # verify and never start. The runner is why writing the packet filter and systemd is the
+  # point and not a hazard: hack/e2e-k0s.sh refuses to run unless GITHUB_ACTIONS=true. arm64
+  # runs beside amd64 because the platform and every image a box installs must have an arm64
+  # manifest, which only a run there proves.
   #
   # Each timeout is twice the first green run's job time, rounded up to five minutes, and
-  # covers the checkout, the tool installs and the cold k0s boot: amd64 5.6 min -> 15,
-  # arm64 4.7 -> 10.
+  # covers the checkout, the tool installs, the cold k0s boot and the two hop legs: 30 is
+  # the place they start, re-read off the first green run's log and set to 2x that.
   e2e-k0s:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -393,10 +396,10 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            timeout: 15
+            timeout: 30
           - arch: arm64
             runner: ubuntu-24.04-arm
-            timeout: 10
+            timeout: 30
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
