@@ -1429,3 +1429,48 @@ func TestThePodNetworkIsWrittenForAnAppThisRunSwitchesOff(t *testing.T) {
 		}
 	}
 }
+
+// The two path questions offer the tree docs/box.md names, as an editable default:
+// a person on a fresh host should not have to know /srv/s5n from memory, and the
+// answer is still theirs to change.
+func TestThePathQuestionsOfferTheDefaultTree(t *testing.T) {
+	h := newHarness(t)
+	// The domain is answered; the two paths take the offered default (a bare enter).
+	h.prompt.inputs = []string{"box.example.com"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	want := map[string]bool{
+		"storage.data.path=/srv/s5n/data":     true,
+		"storage.config.path=/srv/s5n/config": true,
+	}
+	for _, asked := range h.prompt.asked {
+		delete(want, asked)
+	}
+	if len(want) != 0 {
+		t.Fatalf("the questions offered %v, want the default tree; asked: %v", want, h.prompt.asked)
+	}
+	grant := h.read(h.grantPath)
+	for _, path := range []string{"/srv/s5n/data", "/srv/s5n/config"} {
+		if !strings.Contains(grant, "path: "+path) {
+			t.Fatalf("the grant does not hold %s:\n%s", path, grant)
+		}
+	}
+}
+
+// --yes is answered by the flags, never by a suggestion: a default only a person can
+// change is not an answer, and the refusal names the flag.
+func TestAnUnattendedRunStillNeedsItsPaths(t *testing.T) {
+	h := newHarness(t)
+	opts := h.options()
+	opts.Unattended = true
+	opts.Domain = "box.example.com"
+	opts.Apps = []string{"alpha"}
+
+	_, err := h.run(opts)
+	if err == nil || !strings.Contains(err.Error(), "storage.data.path is needed: pass --data-path") {
+		t.Fatalf("init = %v, want a refusal naming --data-path", err)
+	}
+}
