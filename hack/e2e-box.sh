@@ -8031,18 +8031,28 @@ node_chart_serving() {
   docker run -d --rm --name "$NODE_REGISTRY" --network "container:${node}" "$REGISTRY_IMAGE" >/dev/null ||
     { echo "could not start the registry inside the node"; return 1; }
   for i in $(seq 1 50); do
-    docker run --rm --network "container:${node}" --entrypoint /bin/wget "$REGISTRY_IMAGE" \
-      -q -O /dev/null http://127.0.0.1:5000/v2/ 2>/dev/null && break
-    [ "$i" = 50 ] && { echo "the registry inside the node never answered"; return 1; }
+    [ "$(docker inspect -f '{{.State.Running}}' "$NODE_REGISTRY" 2>/dev/null || true)" = true ] && break
+    [ "$i" = 50 ] &&
+      { docker logs "$NODE_REGISTRY" 2>&1 | tail -5; echo "the registry inside the node is not running"; return 1; }
     sleep 0.2
   done
   # This host's helm, in the node's namespace: 127.0.0.1 there is the registry.
   # The tarball is mounted by a fixed path, since its own may have no parent in
-  # the image.
-  docker run --rm --network "container:${node}" -e HOME=/tmp \
-    -v "$(readlink -f "$(command -v helm)"):/helm:ro" -v "${chart_tgz}:/chart.tgz:ro" \
-    --entrypoint /helm "$REGISTRY_IMAGE" push /chart.tgz "oci://127.0.0.1:5000/charts" --plain-http >/dev/null ||
-    { echo "could not push the chart into the node's registry"; return 1; }
+  # the image, and the push is the readiness test (the image has no shell tool to
+  # ask with).
+  local pushed=0
+  for i in $(seq 1 60); do
+    if docker run --rm --network "container:${node}" -e HOME=/tmp \
+      -v "$(readlink -f "$(command -v helm)"):/helm:ro" -v "${chart_tgz}:/chart.tgz:ro" \
+      --entrypoint /helm "$REGISTRY_IMAGE" push /chart.tgz "oci://127.0.0.1:5000/charts" --plain-http \
+      >"$WORK/node-push.err" 2>&1; then
+      pushed=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ "$pushed" = 1 ] ||
+    { cat "$WORK/node-push.err"; docker logs "$NODE_REGISTRY" 2>&1 | tail -5; echo "could not push the chart into the node's registry"; return 1; }
   NODE_RELEASES_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()')
   python3 -m http.server "$NODE_RELEASES_PORT" --bind "$gateway" --directory "$RELEASES" >"$WORK/node-releases.log" 2>&1 &
