@@ -1,7 +1,7 @@
-# The test jobs: Go, lint, chart, the release rehearsal, and the two e2e suites (the
-# chart's own install, and box's), for one ref. ci.yaml calls this for every PR and
-# push, and again for develop after a release's back-merge. A push to develop or a
-# pull request into develop whose whole change is documentation runs the first four
+# The test jobs: Go, lint, chart, the release rehearsal, and the three e2e suites (the
+# chart's own install, box's, and a real box on k0s), for one ref. ci.yaml calls this for
+# every PR and push, and again for develop after a release's back-merge. A push to develop
+# or a pull request into develop whose whole change is documentation runs the first four
 # and skips the e2e. It is its own file because GitHub resolves called workflows
 # before evaluating any `if:`, so a workflow that called itself would recurse to the
 # depth limit.
@@ -371,6 +371,60 @@ jobs:
           fi
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-kind.sh
+
+  # The host as users get it, on a runner that is thrown away: `box bootstrap` installs the
+  # pinned, checksummed k0s itself, the platform and three apps, so this is the one job that
+  # exercises the host guard's write, its proof, its boot unit and `box update` on a real
+  # k0s, where every other e2e passes --host-guard-plan-only. The runner is why writing the
+  # packet filter and systemd is the point and not a hazard: hack/e2e-k0s.sh refuses to run
+  # unless GITHUB_ACTIONS=true. arm64 runs beside amd64 because the platform and every image
+  # a box installs must have an arm64 manifest, which only a run there proves.
+  #
+  # Both timeouts are twice the first green run's measured time, rounded up (the script
+  # prints its wall time), and cover the checkout, the tool installs and the cold k0s boot.
+  e2e-k0s:
+    needs: [changes]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-k0s (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            timeout: 30
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            timeout: 30
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false # the step below
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The arch is in the key: an arm64 job restores nothing from an amd64 build,
+          # and this job's box is built for the runner it runs on.
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ matrix.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ matrix.arch }}-${{ steps.go.outputs.go-version }}-
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: nft is on the runner
+        run: command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+      - name: merge the pull request's release files into this ref
+        if: inputs.overlay-ref != ''
+        run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # box runs as root and builds itself first; the caches are the runner user's, so root
+      # is given them instead of compiling client-go and the Helm SDK from zero.
+      - run: sudo env GITHUB_ACTIONS=true PATH="$PATH" GOCACHE="$HOME/.cache/go-build" GOMODCACHE="$HOME/go/pkg/mod" hack/e2e-k0s.sh
 
   # The other half of the acceptance test: the same install done through
   # `box bootstrap` instead of Helm, on four kind clusters -- fresh (box
