@@ -53,7 +53,7 @@ func logsArgs(fs *flag.FlagSet, o *logsFlags, args []string) (string, error) {
 		return "", err
 	}
 	if fs.NArg() == 0 {
-		return "", errors.New("box logs takes the app: box logs <app>")
+		return "", errors.New("logs takes the app: box logs <app>")
 	}
 	app := fs.Arg(0)
 	if err := fs.Parse(fs.Args()[1:]); err != nil {
@@ -61,7 +61,7 @@ func logsArgs(fs *flag.FlagSet, o *logsFlags, args []string) (string, error) {
 	}
 	switch {
 	case fs.NArg() != 0:
-		return "", fmt.Errorf("box logs takes one app: %q is not a flag", strings.Join(fs.Args(), " "))
+		return "", fmt.Errorf("logs takes one app: %q is not a flag", strings.Join(fs.Args(), " "))
 	case *o.lines < 0:
 		return "", errors.New("--lines takes 0 or more")
 	case *o.follow && *o.previous:

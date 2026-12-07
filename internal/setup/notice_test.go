@@ -211,3 +211,40 @@ func TestAFilesTypoStopsInitBeforeTheFirstQuestion(t *testing.T) {
 		t.Fatalf("init rewrote root's file:\n%s", got)
 	}
 }
+
+// The notice question's own label is not the question again: the masthead carries
+// the question, the field is what the person is being asked about, and the hint
+// names what a URL means here (an ntfy topic, a chat webhook) with one example.
+func TestTheNoticeQuestionNamesTheFieldAndGivesAnExample(t *testing.T) {
+	h := newHarness(t)
+	path := noticeFile(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha"}}
+	h.prompt.secrets = []string{"", ""}
+
+	opts := h.options()
+	opts.NoticePath = path
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	var asked Secret
+	for _, s := range h.prompt.secretsAsked {
+		if s.Key == "notices.url" {
+			asked = s
+		}
+	}
+	if asked.Key == "" {
+		t.Fatal("the notice question was not asked")
+	}
+	if asked.Prompt != "notice URL" {
+		t.Fatalf("the field's label is %q, want the one thing it asks for", asked.Prompt)
+	}
+	for _, want := range []string{"ntfy", "webhook", "https://", "empty: none"} {
+		if !strings.Contains(asked.Help, want) {
+			t.Fatalf("the hint %q does not say %q", asked.Help, want)
+		}
+	}
+	if asked.Empty != "none" {
+		t.Fatalf("an empty answer records %q, want none", asked.Empty)
+	}
+}

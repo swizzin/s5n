@@ -71,6 +71,10 @@ type Secret struct {
 	Prompt   string
 	Help     string
 	Optional bool
+	// Empty is what a prompter's record line says when an optional answer was left
+	// blank, in place of the hidden value: "none", "box makes one". The line
+	// prompt prints no record and ignores it.
+	Empty string
 }
 
 // Confirm is one yes/no question. Default is what an empty line takes, and the

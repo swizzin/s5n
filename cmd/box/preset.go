@@ -54,7 +54,7 @@ func presetArgs(fs *flag.FlagSet, args []string) (app, name string, err error) {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return "", "", errors.New("box preset takes the app: box preset qbittorrent <preset>")
+		return "", "", errors.New("preset takes the app: box preset qbittorrent <preset>")
 	}
 	app = rest[0]
 	if err := fs.Parse(rest[1:]); err != nil {
@@ -69,7 +69,7 @@ func presetArgs(fs *flag.FlagSet, args []string) (app, name string, err error) {
 		return "", "", err
 	}
 	if fs.NArg() != 0 {
-		return "", "", fmt.Errorf("box preset takes one preset: %q is not one", strings.Join(fs.Args(), " "))
+		return "", "", fmt.Errorf("preset takes one preset: %q is not one", strings.Join(fs.Args(), " "))
 	}
 	return app, name, nil
 }

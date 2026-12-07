@@ -66,6 +66,17 @@ type Decision struct {
 
 	// steps is how many steps this run shows: advice for a UI, never an input.
 	steps int
+	// command is the command this flow runs as, for the refusal that names what to
+	// run again: "bootstrap" or "configure".
+	command string
+}
+
+// commandName is the command a refusal tells the person to run again.
+func (d *Decision) commandName() string {
+	if strings.TrimSpace(d.command) != "" {
+		return d.command
+	}
+	return "configure"
 }
 
 // step tells a prompter with progress where the next answer belongs.
@@ -134,6 +145,10 @@ type Options struct {
 	// NoticePath is root's config: with an empty address there, init asks for the one
 	// answer that belongs to the host. Empty means this run does not ask.
 	NoticePath string
+	// Command is the command this run is: "bootstrap" or "configure". It names what
+	// to run again in the one refusal about a path that is not there yet. Empty is
+	// configure.
+	Command string
 	// BeforeWrite asks about the platform and the seedbox together: it runs after
 	// init's last question and before its first write, with every answer settled, so
 	// the plan it shows has all of them, and a refusal leaves both files and both
@@ -308,6 +323,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err := d.check(); err != nil {
 		return res, err
 	}
+	d.command = opts.Command
 	// Root's config is read strictly first: a file init cannot parse stops the run
 	// before its first question.
 	if _, _, err := readNotice(opts.NoticePath); err != nil {
@@ -1511,7 +1527,7 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 			continue
 		}
 		if unattended {
-			return missingPathRefusal(paths[i].flag, paths[i].path)
+			return missingPathRefusal(d.commandName(), paths[i].flag, paths[i].path)
 		}
 		if err := d.creationRefusal(paths[i].path, paths[i].report.Anchor, uid, gid); err != nil {
 			return err

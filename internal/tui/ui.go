@@ -250,8 +250,14 @@ func (u *UI) record(label, value string) {
 const hidden = "•••• (hidden)"
 
 // recordSecret is a secret's record line. The value is not an argument, so no
-// caller can pass it by mistake: a secret never reaches the scrollback.
-func (u *UI) recordSecret(label string) {
+// caller can pass it by mistake: a secret never reaches the scrollback. An optional
+// field left blank says its Empty word instead, since "hidden" would claim a value
+// that is not there.
+func (u *UI) recordSecret(label, empty string, set bool) {
+	if !set && strings.TrimSpace(empty) != "" {
+		u.record(label, empty)
+		return
+	}
 	u.record(label, hidden)
 }
 
@@ -349,7 +355,7 @@ func (u *UI) Secret(f setup.Secret) (string, error) {
 		})
 	}
 	if err := u.run(field, func() {
-		u.recordSecret(label(f.Prompt, f.Key))
+		u.recordSecret(label(f.Prompt, f.Key), f.Empty, strings.TrimSpace(value) != "")
 	}); err != nil {
 		return "", err
 	}

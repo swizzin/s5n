@@ -112,6 +112,11 @@ func loadDoc(path string, required bool) (*Doc, error) {
 			}
 			return &Doc{Path: path, data: map[string]any{}, mode: 0o600}, nil
 		}
+		if errors.Is(err, fs.ErrPermission) {
+			// The grant is root's, so a run without sudo hears what to do rather
+			// than the kernel's word for it.
+			return nil, fmt.Errorf("%s is root's file: read it with sudo (%w)", path, err)
+		}
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	d, err := parseDoc(path, src)

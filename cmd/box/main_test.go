@@ -533,3 +533,35 @@ func TestEveryVersionSpellingPrintsTheVersion(t *testing.T) {
 		}
 	}
 }
+
+// The one file bootstrap writes before the questions is named where a person can
+// find it, and the row says what it holds: "updates and notices" alone leaves a
+// stranger guessing which file was made.
+func TestTheConfigRowNamesTheFile(t *testing.T) {
+	row := boxConfigRow("/etc/s5n/box.yaml")
+	if row.Name != "config" || row.State != "new" {
+		t.Fatalf("row = %+v, want the config row", row)
+	}
+	if len(row.Facts) < 2 || row.Facts[0] != "/etc/s5n/box.yaml" {
+		t.Fatalf("the row does not name the file: %+v", row.Facts)
+	}
+	if facts := strings.Join(row.Facts, " "); !strings.Contains(facts, "update timer") || !strings.Contains(facts, "notice") {
+		t.Fatalf("the row does not say what the file holds: %q", facts)
+	}
+}
+
+// A dry run that stops after the cluster says so: the platform and the seedbox are
+// planned against a cluster, and a run that ended without a word looked like it had
+// done the whole install.
+func TestADryRunSaysWhereItStops(t *testing.T) {
+	row := dryRunRow()
+	if row.Mark != say.MarkNote || row.Name != "dry run" {
+		t.Fatalf("row = %+v, want the dry-run note", row)
+	}
+	facts := strings.Join(row.Facts, " ")
+	for _, want := range []string{"the cluster", "platform", "seedbox", "stops"} {
+		if !strings.Contains(facts, want) {
+			t.Fatalf("the note %q does not say %q", facts, want)
+		}
+	}
+}

@@ -109,7 +109,7 @@ func TestARecordLineWrapsAndNeverDrawsOneGlyphPerLine(t *testing.T) {
 		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
 			var out bytes.Buffer
 			u := New(Options{Out: &out, Width: width})
-			u.recordSecret("Where should box post notices? A URL, or Enter to skip")
+			u.recordSecret("Where should box post notices? A URL, or Enter to skip", "", true)
 			u.record("login name", "example")
 			text := stripANSI(out.String())
 
@@ -143,13 +143,36 @@ func TestARecordLineWrapsAndNeverDrawsOneGlyphPerLine(t *testing.T) {
 func TestAnsweredRecordNeverShowsASecret(t *testing.T) {
 	var out bytes.Buffer
 	u := New(Options{Out: &out})
-	u.recordSecret("claim token")
+	u.recordSecret("claim token", "", true)
 	text := stripANSI(out.String())
 	if !strings.Contains(text, "✓ claim token  •••• (hidden)") {
 		t.Fatalf("the secret's record is missing the mask:\n%s", text)
 	}
 	if strings.Contains(text, "claim-") {
 		t.Fatalf("a secret value reached the record:\n%s", text)
+	}
+}
+
+// An optional secret answered with nothing is no secret at all: the record says the
+// word the question offered ("none"), never a hidden value the person did not give.
+func TestAnEmptyOptionalSecretRecordsItsWord(t *testing.T) {
+	var out bytes.Buffer
+	u := New(Options{Out: &out})
+	u.in = strings.NewReader("\n")
+	u.accessible = true
+	answer, err := u.Secret(setup.Secret{Key: "notices.url", Prompt: "notice URL", Optional: true, Empty: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "" {
+		t.Fatalf("answer = %q, want none", answer)
+	}
+	text := stripANSI(out.String())
+	if !strings.Contains(text, "✓ notice URL  none") {
+		t.Fatalf("a blank optional answer does not read as none:\n%s", text)
+	}
+	if strings.Contains(text, hidden) {
+		t.Fatalf("a blank optional answer is recorded as hidden:\n%s", text)
 	}
 }
 

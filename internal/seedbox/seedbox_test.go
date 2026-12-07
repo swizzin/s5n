@@ -110,6 +110,23 @@ func TestLoad(t *testing.T) {
 		}
 	})
 
+	t.Run("a file only root can read says sudo", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a file whatever its mode says")
+		}
+		path := writeTemp(t, "grant.yaml", "namespace: alice\n")
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadForTest(t, path, "")
+		if err == nil {
+			t.Fatal("Load read a file its mode forbids")
+		}
+		if !strings.Contains(err.Error(), "sudo") || strings.Contains(err.Error(), "permission denied:") {
+			t.Errorf("error = %q, want what to do instead of the kernel's word", err)
+		}
+	})
+
 	t.Run("unparsable values names the file", func(t *testing.T) {
 		path := writeTemp(t, "values.yaml", "global:\n  tz: [\n")
 		_, err := loadForTest(t, fixture(t, "grant.yaml"), path)

@@ -289,7 +289,7 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 		if wantRef {
 			more = " <ref>"
 		}
-		return nil, fmt.Errorf("box %s takes an app: box %s <app>%s", command, command, more)
+		return nil, fmt.Errorf("%s takes an app: box %s <app>%s", command, command, more)
 	}
 	positional := []string{rest[0]}
 	if err := fs.Parse(rest[1:]); err != nil {
@@ -297,7 +297,7 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 	}
 	if wantRef {
 		if fs.NArg() < 1 {
-			return nil, errors.New("box pin takes a ref: box pin <app> <version|tag|digest|tag@digest>")
+			return nil, errors.New("pin takes a ref: box pin <app> <version|tag|digest|tag@digest>")
 		}
 		positional = append(positional, fs.Arg(0))
 		if err := fs.Parse(fs.Args()[1:]); err != nil {
@@ -305,7 +305,7 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 		}
 	}
 	if fs.NArg() != 0 {
-		return nil, fmt.Errorf("box %s takes no more arguments: %s", command, strings.Join(fs.Args(), " "))
+		return nil, fmt.Errorf("%s takes no more arguments: %s", command, strings.Join(fs.Args(), " "))
 	}
 	return positional, nil
 }

@@ -25,7 +25,7 @@ func Preflight(host PathHost, opts Options, out say.Reporter) error {
 	}
 	// Nobody is here to answer a question: the ids come from the flags and files.
 	opts.Unattended = true
-	d := &Decision{Host: host, Say: out}
+	d := &Decision{Host: host, Say: out, command: "bootstrap"}
 	// The answer is resolved here too: bootstrap's check and the install that follows
 	// must measure and use one path.
 	path, _, err := d.resolveAnswer(dataPathFlag, path)
@@ -45,7 +45,7 @@ func (d *Decision) preflightPath(path string, uid, gid int) error {
 	info, err := d.Host.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return missingPathRefusal("--data-path", path)
+		return missingPathRefusal(d.commandName(), "--data-path", path)
 	case err != nil:
 		return fmt.Errorf("read %s: %w", path, err)
 	case !info.IsDir:

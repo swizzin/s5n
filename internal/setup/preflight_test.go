@@ -214,7 +214,7 @@ func TestGuidedOnAnInstalledBoxKeepsTheNote(t *testing.T) {
 func TestPreflightRefusesAMissingDataPath(t *testing.T) {
 	h := newFakeHost()
 	err := Preflight(h, Options{DataPath: "/srv/data", GrantPath: "/etc/s5n/grant.yaml", PUID: 1000, PGID: 1000}, nil)
-	want := "--data-path /srv/data does not exist: create it (or mount its disk), then run configure again"
+	want := "--data-path /srv/data does not exist: create it (or mount its disk), then run box bootstrap again"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}

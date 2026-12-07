@@ -305,11 +305,12 @@ func (d *Decision) writeLoginSecret(ctx context.Context, cl Cluster, found bool,
 		return fmt.Errorf("create Secret %s/%s: %w", Namespace, authelia.SecretName, err)
 	}
 	// The one fact a person has to act on: the key exists nowhere else and never
-	// changes.
+	// changes, and losing it means setting every account up again.
 	d.report().Rows([]say.Row{{
-		Mark:  say.MarkNeeds,
-		Name:  "login key",
-		Facts: []string{"back it up with the claim, in " + Namespace + "/" + authelia.SecretName},
+		Mark:    say.MarkNeeds,
+		Name:    "login key",
+		Facts:   []string{"it encrypts the login's saved accounts: without it, every account has to be set up again"},
+		Command: "sudo kubectl -n " + Namespace + " get secret " + authelia.SecretName + " -o yaml > " + authelia.SecretName + ".yaml",
 	}})
 	return nil
 }

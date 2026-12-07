@@ -1026,9 +1026,14 @@ func (h *liveHandle) Failed(err error) {
 func (h *liveHandle) finishRow(mark string, row say.Row) {
 	r := h.r
 	r.mu.Lock()
+	// A step that finishes after the next one started still ends on its own line:
+	// the live line is cleared (and put back below) rather than run into.
+	other := r.active != nil && r.active != h.l
 	if r.active == h.l {
 		r.clearLocked()
 		r.active = nil
+	} else if other {
+		r.clearLocked()
 	}
 	select {
 	case <-h.l.done:
@@ -1040,6 +1045,9 @@ func (h *liveHandle) finishRow(mark string, row say.Row) {
 	_, _ = io.WriteString(r.out, text)
 	r.logged(text)
 	r.space.wrote(text)
+	if other {
+		r.drawLocked()
+	}
 	r.mu.Unlock()
 }
 
@@ -1052,9 +1060,12 @@ func (h *liveHandle) detail() string {
 func (h *liveHandle) finish(mark, text, detail string) {
 	r := h.r
 	r.mu.Lock()
+	other := r.active != nil && r.active != h.l
 	if r.active == h.l {
 		r.clearLocked()
 		r.active = nil
+	} else if other {
+		r.clearLocked()
 	}
 	select {
 	case <-h.l.done:
@@ -1082,6 +1093,9 @@ func (h *liveHandle) finish(mark, text, detail string) {
 	_, _ = io.WriteString(r.out, b.String())
 	r.logged(b.String())
 	r.space.wrote(b.String())
+	if other {
+		r.drawLocked()
+	}
 	r.mu.Unlock()
 }
 

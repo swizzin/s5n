@@ -188,7 +188,7 @@ func TestTheHostsWithNoRecordAreOneRow(t *testing.T) {
 		t.Fatalf("hosts = %+v, want both self-signed with no record", res.Hosts)
 	}
 	out := h.out.String()
-	if got, want := strings.Count(out, "· certificates   self-signed for 2 hosts · does not resolve\n"), 1; got != want {
+	if got, want := strings.Count(out, "· certificates   self-signed for 2 hosts · has no DNS record yet: browsers warn until one points here\n"), 1; got != want {
 		t.Fatalf("the two names are %d rows, want one:\n%s", got, out)
 	}
 	for _, name := range []string{"box.example.com", "gamma.box.example.com"} {

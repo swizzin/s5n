@@ -210,6 +210,9 @@ type fakePrompt struct {
 	events []string
 	asked  []string // "key=default" for every Input, in order
 	notes  []string
+	// secretsAsked is every Secret field, in order, for the questions whose label
+	// and hint are part of what a person reads.
+	secretsAsked []Secret
 	// confirmDefaults is the starting answer of every Confirm, in order.
 	confirmDefaults []bool
 }
@@ -243,6 +246,7 @@ func (p *fakePrompt) Input(f Input) (string, error) {
 
 func (p *fakePrompt) Secret(f Secret) (string, error) {
 	p.events = append(p.events, "secret:"+f.Key)
+	p.secretsAsked = append(p.secretsAsked, f)
 	if p.cancelAt == "secret" {
 		return "", ErrCancelled
 	}
@@ -1381,7 +1385,7 @@ func TestAnUnattendedMissingPathIsOneRefusal(t *testing.T) {
 	h := newHarness(t)
 	delete(h.host.dirs, "/srv/s5n/data")
 	_, err := h.run(h.unattended())
-	want := "--data-path /srv/s5n/data does not exist: create it (or mount its disk), then run configure again"
+	want := "--data-path /srv/s5n/data does not exist: create it (or mount its disk), then run box configure again"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}

@@ -43,9 +43,10 @@ func (d *Decision) askNoticeURL(ask bool) (string, error) {
 	d.step(d.steps, "where should box post notices?")
 	answer, err := d.Prompt.Secret(Secret{
 		Key:      "notices.url",
-		Prompt:   "Where should box post notices?",
-		Help:     "a URL · empty: none",
+		Prompt:   "notice URL",
+		Help:     "an ntfy topic or a chat webhook, e.g. https://ntfy.sh/box · empty: none",
 		Optional: true,
+		Empty:    "none",
 	})
 	if err != nil {
 		return "", err

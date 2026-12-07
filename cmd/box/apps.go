@@ -59,14 +59,14 @@ func appArgs(fs *flag.FlagSet, command string, args []string) (string, error) {
 	}
 	rest := fs.Args()
 	if len(rest) < 1 || strings.TrimSpace(rest[0]) == "" {
-		return "", fmt.Errorf("box %s takes an app: box %s <app>", command, command)
+		return "", fmt.Errorf("%s takes an app: box %s <app>", command, command)
 	}
 	app := rest[0]
 	if err := fs.Parse(rest[1:]); err != nil {
 		return "", err
 	}
 	if fs.NArg() != 0 {
-		return "", fmt.Errorf("box %s takes no more arguments: %s", command, strings.Join(fs.Args(), " "))
+		return "", fmt.Errorf("%s takes no more arguments: %s", command, strings.Join(fs.Args(), " "))
 	}
 	return app, nil
 }
@@ -209,7 +209,7 @@ func (f appFiles) setRun(app string, names []string) error {
 // startsWithCheck refuses a user's run of a root-only command.
 func requireRoot(command string) error {
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("box %s changes the grant, which is root's: run it as root", command)
+		return fmt.Errorf("%s changes the grant, which is root's: run it as root", command)
 	}
 	return nil
 }

@@ -570,3 +570,32 @@ func TestAConfirmDoesNotRepeatItsSectionHeader(t *testing.T) {
 		t.Fatalf("the confirm is missing:\n%s", text)
 	}
 }
+
+// A step that finishes while another one is drawing ends on its own line: its row
+// is written under the live line, never run into the spinner's counter.
+func TestAStepFinishingUnderAnotherGetsItsOwnLine(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Sample: time.Hour})
+	first := r.Start(say.Op{Name: "first", Label: "the first step"})
+	second := r.Start(say.Op{Name: "second", Label: "the second step"})
+	// The first handle is finished after the second started: a slow step whose row
+	// lands while the next is already counting.
+	first.Done("late")
+	second.Done("")
+	r.Close()
+
+	lines := strip(buf.String())
+	found := false
+	for _, line := range lines {
+		if !strings.Contains(line, "first") {
+			continue
+		}
+		found = true
+		if strings.Contains(line, "second") {
+			t.Fatalf("the finished row runs into the live line: %q\n%s", line, strings.Join(lines, "\n"))
+		}
+	}
+	if !found {
+		t.Fatalf("the first step left no row:\n%s", strings.Join(lines, "\n"))
+	}
+}

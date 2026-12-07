@@ -408,6 +408,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	initFlags.takeDev(dev)
 	// Hand init the record path, so root's config beside it is read and asked.
 	initFlags.recordPath = *recordPath
+	initFlags.command = "bootstrap"
 
 	palette := startupTheme(*initFlags.valuesPath)
 	term := terminalSet(*plain)
@@ -476,6 +477,7 @@ func runBootstrap(ctx context.Context, args []string) {
 		PGID:      *initFlags.pgid,
 		PUIDSet:   initFlags.given("puid"),
 		PGIDSet:   initFlags.given("pgid"),
+		Command:   "bootstrap",
 	}, out)
 	res, err := preflightThenBootstrap(preflight, func() (bootstrap.Result, error) {
 		return d.Bootstrap(ctx, bootstrap.Options{
@@ -498,6 +500,9 @@ func runBootstrap(ctx context.Context, args []string) {
 		// A fresh k0s host now has a cluster: fall through to platform and init.
 	}
 	if *dryRun {
+		// The platform's plan is read from the cluster, so a dry run says what it
+		// decided and where it stops rather than ending in silence.
+		out.Rows([]say.Row{dryRunRow()})
 		return
 	}
 
@@ -589,8 +594,8 @@ func runBootstrap(ctx context.Context, args []string) {
 		}
 	}
 	if wroteBoxConf {
-		// A row for the file, its path in the log (rule 5).
-		out.Rows([]say.Row{{Mark: say.MarkNote, Name: "config", State: "new", Facts: []string{"updates and notices"}}})
+		// The file, and what a person would otherwise have to guess it holds.
+		out.Rows([]say.Row{boxConfigRow(hostconf.Path(*recordPath))})
 		out.Detail("wrote " + hostconf.Path(*recordPath))
 	}
 
@@ -752,6 +757,20 @@ func (c classChooser) ChooseGatewayClass(classes []bootstrap.GatewayClass) (stri
 }
 
 // newPrompt is huh on a form-capable terminal, the line prompt otherwise.
+// dryRunRow says where a dry run stops: both plans it cannot make are read from the
+// cluster, which a dry run does not write.
+func dryRunRow() say.Row {
+	return say.Row{Mark: say.MarkNote, Name: "dry run",
+		Facts: []string{"the cluster is decided: the platform and the seedbox are planned against one, so this run stops here"}}
+}
+
+// boxConfigRow is the one row for root's file when this run made it: where it is,
+// and what a person would otherwise have to guess it holds.
+func boxConfigRow(path string) say.Row {
+	return say.Row{Mark: say.MarkNote, Name: "config", State: "new",
+		Facts: []string{path, "the update timer and the notice address"}}
+}
+
 // newPrompt is the questions' UI: the reporter's own when it drew this run's
 // sections, so the gap before a masthead is counted once and a confirm does not
 // repeat its section. A caller with no reporter asks on a UI of its own.
@@ -949,6 +968,7 @@ func runConfigure(ctx context.Context, args []string) {
 	}
 	initFlags.takeDev(dev)
 	initFlags.recordPath = bootstrap.RecordPath
+	initFlags.command = configureCmd
 	out := newOutput(terminalSet(*plain), *yes, startupTheme(*initFlags.valuesPath))
 	defer out.Close()
 	if err := initFlags.run(ctx, *kubeconfig, *yes, *plain, out); err != nil {
@@ -1053,6 +1073,9 @@ type initFlags struct {
 	// recordPath is bootstrap's record; init has no --record flag, so each
 	// caller sets it. Root's config sits beside it.
 	recordPath string
+	// command is what this flow runs as, for a refusal that names what to run
+	// again: bootstrap sets "bootstrap", configure sets its own name.
+	command string
 	// followUps are what the run leaves a person, each with its command.
 	followUps []say.Row
 	// charts is bootstrap's already-loaded release, so init asks for no second.
@@ -1270,6 +1293,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		SourcePorts:  o.sourcePorts,
 		PathsInNode:  o.pathsInNode,
 		NoticePath:   hostconf.Path(o.recordPath),
+		Command:      o.command,
 		BeforeWrite:  o.beforeWrite,
 	})
 	if err != nil {
