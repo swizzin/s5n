@@ -13498,7 +13498,7 @@ cell_box() {
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
   local host path base addr anchor code location want_running running image prefix
-  local route_host candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
+  local route_host route_facts candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
   [ -n "$app" ] || { echo "cell: E2E_CELL_APP names no app"; fail=1; return 0; }
   case "$exposure" in
@@ -13546,24 +13546,44 @@ cell_box() {
 
   # The route the chart rendered, not the app's name: rTorrent's page is /rutorrent, and
   # a hosted app answers at its own hostname. Both are the HTTPRoute's own fields.
+  $K -n "$NS" get httproute -o json >"$WORK/cell-routes.json" 2>/dev/null || true
+  route_facts=$(python3 - "$WORK/cell-routes.json" "$app" <<'PY'
+import json, sys
+
+path, app = sys.argv[1:3]
+try:
+    doc = json.load(open(path, encoding="utf-8"))
+except (OSError, ValueError):
+    doc = {}
+hosts, bases = [], []
+for route in doc.get("items") or []:
+    spec = route.get("spec") or {}
+    rules = spec.get("rules") or []
+    backends = {b.get("name") for rule in rules for b in (rule.get("backendRefs") or [])}
+    if route["metadata"]["name"] != app and app not in backends:
+        continue
+    hosts.extend(spec.get("hostnames") or [])
+    for rule in rules:
+        for match in rule.get("matches") or []:
+            value = ((match.get("path") or {}).get("value") or "").rstrip("/")
+            if value:
+                bases.append(value)
+print((hosts[0] if hosts else "-"), (min(bases, key=len) if bases else "-"))
+PY
+)
+  route_host=${route_facts%% *}
+  base=${route_facts##* }
+  [ "$route_host" = - ] && route_host=""
+  [ "$base" = - ] && base=""
   if [ "$exposure" = host ]; then
-    host="${app}.${DOMAIN}"
-    route_host=$($K -n "$NS" get httproute "$app" -o jsonpath='{.spec.hostnames[0]}' 2>/dev/null) || true
-    [ -z "$route_host" ] || host=$route_host
+    host=${route_host:-${app}.${DOMAIN}}
     base=""
     path="/"
   else
     host="$DOMAIN"
-    base=""
-    for candidate in $($K -n "$NS" get httproute "$app" \
-      -o jsonpath='{range .spec.rules[*].matches[*].path.value}{" "}{end}' 2>/dev/null); do
-      candidate=${candidate%/}
-      [ -n "$candidate" ] || continue
-      if [ -z "$base" ] || [ "${#candidate}" -lt "${#base}" ]; then base=$candidate; fi
-    done
+    path="${base}/"
     [ -n "$base" ] ||
       { echo "the release rendered no HTTPRoute for ${app}"; fail=1; return 0; }
-    path="${base}/"
   fi
   log "the route: https://${host}${path} behind the ${login} login"
   anchor=$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null) || true

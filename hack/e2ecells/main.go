@@ -29,10 +29,11 @@ import (
 // scripts run this from.
 const defaultDir = "charts/s5n"
 
-// cellTimeout is the job's timeout in whole minutes. A cell is one kind cluster, the
-// platform layer and one app -- the design's 6-8 minute estimate -- and this is twice
-// the slowest rounded up; the first full run's per-cell durations replace it.
-const cellTimeout = 30
+// cellTimeout is the job's timeout in whole minutes: a cell is one kind cluster, the
+// platform layer and one app, and this is twice the slowest measured cell (7-8 minutes
+// with a cold image cache) rounded up. The cells' own durations are printed as
+// `wall time (cell)` in each job's log.
+const cellTimeout = 15
 
 // Cell is one matrix entry: the app the cell proves, and everything the scenario needs
 // to assert it without reading the catalog again.
