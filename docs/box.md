@@ -2403,7 +2403,11 @@ images. Their pins ship in the chart:
    names the component and what has to change first ("s5n 0.5.0 needs Gateway API v1.3
    CRDs; this cluster serves v1.2"). A hop whose release pins what is already deployed
    changes nothing. A version that passes the probes but differs from the pin is a
-   warning in status and doctor (planned): it works, but it's not what CI tested.
+   warning in status and doctor (planned): it works, but it's not what CI tested. Only a
+   run that read this host's cluster record (`--record`, root's `/etc/s5n/cluster.yaml`)
+   touches the platform: a user's `update` has namespaced credentials and no record, so
+   it never moves the platform and ignores the pins, and a seedbox still on an older
+   release runs on the newer platform until it moves.
 
 Every version box installs lives in one file, `charts/s5n/platform.yaml`: k0s and each
 platform component, with the chart or release it comes from. box reads it from the

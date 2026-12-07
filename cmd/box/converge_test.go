@@ -103,8 +103,10 @@ type convergeCase struct {
 	rel     *fakeConvergeReleases
 	cluster *fakeConvergeCluster
 	probe   *fakeConvergeProbe
-	// decision is what the recorded cluster answers; nil is a stop.
+	// decision is what the recorded cluster answers, and decided counts the times it
+	// was asked at all.
 	decision bootstrap.Result
+	decided  int
 	trimmed  int
 	trimmed2 bootstrap.K0sTrimResult
 }
@@ -149,6 +151,7 @@ func (c *convergeCase) converge(pins release.Versions) converge {
 		out:    out,
 		idle:   true,
 		cluster: func(context.Context) (bootstrap.Result, error) {
+			c.decided++
 			return c.decision, nil
 		},
 		trim: func(context.Context) (bootstrap.K0sTrimResult, error) {
@@ -241,25 +244,20 @@ func TestAHopProbesTheComponentItDoesNotOwn(t *testing.T) {
 	}
 }
 
-// A host with no record has no platform decision to apply: one line, and nothing
-// read, trimmed or written.
-func TestAConvergeWithoutARecordSaysOneLineAndStops(t *testing.T) {
+// A host with no record has no platform to apply and says nothing: a user's update has
+// namespaced credentials, no record of its own, and never touches the platform.
+func TestAConvergeWithoutARecordPlansNothing(t *testing.T) {
 	c := newConvergeCase(t)
 	c.record = filepath.Join(t.TempDir(), "absent.yaml")
 	if err := c.converge(convergePins).run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if c.trimmed != 0 || len(c.rel.installed) != 0 {
-		t.Errorf("a host with no record was converged: trim %d, installs %+v", c.trimmed, c.rel.installed)
+	if c.decided != 0 || c.trimmed != 0 || len(c.rel.installed) != 0 || c.cluster.writes != 0 {
+		t.Errorf("a host with no record was converged: decision %d, trim %d, installs %+v, writes %d",
+			c.decided, c.trimmed, c.rel.installed, c.cluster.writes)
 	}
-	lines := 0
-	for _, line := range strings.Split(strings.TrimSpace(c.out.String()), "\n") {
-		if strings.Contains(line, "no cluster record") {
-			lines++
-		}
-	}
-	if lines != 1 {
-		t.Fatalf("the skip is %d lines, want one:\n%s", lines, c.out.String())
+	if out := c.out.String(); out != "" {
+		t.Errorf("a host with no record said %q, want nothing", out)
 	}
 }
 

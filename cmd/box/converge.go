@@ -105,19 +105,17 @@ func (c converge) run(ctx context.Context) error {
 	return nil
 }
 
-// recorded is whether this run has a cluster record to converge, or the one line that
-// says why it has none: a host box did not install, or a user who cannot read root's.
+// recorded is whether this run read the cluster record, which is what makes the
+// platform box's to converge. A host with no record -- a user's update, which has
+// namespaced credentials and no record of its own -- plans nothing and says nothing; a
+// record that is there and cannot be read is one line in the log, never a screen row.
 func (c converge) recorded() bool {
 	rec, err := bootstrap.FilesystemRecords{Path: c.record}.Load()
-	switch {
-	case err != nil:
+	if err != nil {
 		c.report().Detail("the platform is not converged: " + c.record + ": " + err.Error())
 		return false
-	case rec == nil:
-		c.report().Detail("the platform is not converged: there is no cluster record at " + c.record)
-		return false
 	}
-	return true
+	return rec != nil
 }
 
 // clusterFor is the platform decision: the caller's, already made, or the record's
