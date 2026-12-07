@@ -290,8 +290,10 @@ type chartFlags struct {
 // configure and migrate apply, so one flag set serves all of them and a second
 // copy cannot drift.
 const (
-	// chartVersionInstalls is bootstrap's and update's.
+	// chartVersionInstalls is update's: it is the command that moves a release.
 	chartVersionInstalls = "the chart release to install (default: the newest this box supports)"
+	// chartVersionBootstraps is bootstrap's: a re-run keeps the installed release.
+	chartVersionBootstraps = "the chart release to install (default: the installed one, else the newest this box supports)"
 	// chartVersionApplies is apply's, configure's and migrate apply's: the
 	// release is the box's to choose.
 	chartVersionApplies = "the chart release to apply (default: the installed one, else the newest this box supports)"
@@ -348,6 +350,17 @@ func (c *chartRelease) pins(ctx context.Context) (release.Versions, error) {
 	return chart.Pins, nil
 }
 
+// bootstrapCharts is bootstrap's one release: the installed one when this host
+// has a box, else the newest. Reading it before the chart is loaded is what
+// keeps a re-run at the release `box update` left, for the k0s pin, the platform
+// and the inner configure.
+func bootstrapCharts(ctx context.Context, flags *chartFlags, read releaseReader, out say.Reporter) (*chartRelease, error) {
+	if err := keepInstalled(ctx, bootstrapCmd, flags, read); err != nil {
+		return nil, err
+	}
+	return &chartRelease{flags: flags, out: out}, nil
+}
+
 func runBootstrap(ctx context.Context, args []string) {
 	// --acme-server is a dev switch: taking it out before parsing is what keeps
 	// it off --help, which lists every registered flag.
@@ -386,7 +399,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use")
-	initFlags := addInitFlags(fs, chartVersionInstalls)
+	initFlags := addInitFlags(fs, chartVersionBootstraps)
 	if err := parseNoArgs(fs, "bootstrap", args); err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
@@ -407,8 +420,18 @@ func runBootstrap(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	// One release for k0s, the platform and root's seedbox.
-	charts := &chartRelease{flags: initFlags.chart, out: out}
+	// One release for k0s, the platform and root's seedbox: the installed one on a
+	// re-run, so bootstrap never moves what only `box update` may move.
+	read, err := thisBoxRelease(*kubeconfig, *recordPath, *initFlags.grantPath, *initFlags.valuesPath)
+	if err != nil {
+		out.Error(err)
+		os.Exit(1)
+	}
+	charts, err := bootstrapCharts(ctx, initFlags.chart, read, out)
+	if err != nil {
+		out.Error(err)
+		os.Exit(1)
+	}
 	initFlags.charts = charts
 
 	var records bootstrap.RecordStore = bootstrap.FilesystemRecords{Path: *recordPath}
