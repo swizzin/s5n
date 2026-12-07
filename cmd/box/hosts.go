@@ -177,8 +177,9 @@ func (a applyHosts) rules(cl login.Cluster, plan release.HostPlan) setup.RuleFun
 			names = append(names, h.Host)
 		}
 		d := &login.Decision{
-			Open: func() (login.Cluster, error) { return cl, nil },
-			Say:  a.out,
+			Open:    func() (login.Cluster, error) { return cl, nil },
+			Say:     a.out,
+			Kubectl: kubectlFor(a.kubeconfig),
 		}
 		_, err := d.EnsureRules(ctx, login.RulesOptions{
 			Host:        plan.Domain,
@@ -243,8 +244,9 @@ func (a applyHosts) loginStep(ctx context.Context, plan release.HostPlan) (*logi
 		return nil, false, nil
 	}
 	return &login.Decision{
-		Open: func() (login.Cluster, error) { return cl, nil },
-		Say:  a.out,
+		Open:    func() (login.Cluster, error) { return cl, nil },
+		Say:     a.out,
+		Kubectl: kubectlFor(a.kubeconfig),
 	}, true, nil
 }
 

@@ -183,6 +183,10 @@ type Decision struct {
 	Storage func() (release.StorageClient, error)
 	Host    Host
 	Say     say.Reporter
+	// Kubectl is how this cluster's kubectl is spelled in a command box prints for a
+	// person to run, e.g. "sudo k0s kubectl" on a box whose k0s box installed. Empty
+	// is "sudo kubectl".
+	Kubectl string
 
 	// DeployTimeout, PolicyTimeout and Poll override the defaults.
 	DeployTimeout time.Duration
@@ -209,6 +213,13 @@ type Result struct {
 }
 
 func (d *Decision) report() say.Reporter { return say.Or(d.Say, nil) }
+
+func (d *Decision) kubectl() string {
+	if d.Kubectl != "" {
+		return d.Kubectl
+	}
+	return "sudo kubectl"
+}
 
 func (d *Decision) poll() time.Duration {
 	if d.Poll > 0 {

@@ -1457,6 +1457,7 @@ func loginStep(kubeconfig string, pathsInNode bool, out say.Reporter, chart rele
 			Storage: func() (release.StorageClient, error) { return release.NewStorage(kc, login.Namespace) },
 			Host:    login.LinuxHost{},
 			Say:     out,
+			Kubectl: kubectlFor(kc),
 		}
 		_, err = d.Apply(ctx, loginOptions(chart, l, pathsInNode))
 		return err

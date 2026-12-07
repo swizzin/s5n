@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/swizzin/s5n/internal/authelia"
+	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/login"
 	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
@@ -37,9 +38,19 @@ func (a hostCAStep) decision(plan release.AnchorPlan) *platform.HostCADecision {
 // login writes OIDC client Secrets in the seedbox's namespace.
 func (a hostCAStep) login() *login.Decision {
 	return &login.Decision{
-		Open: func() (login.Cluster, error) { return platform.NewCluster(a.kubeconfig) },
-		Say:  a.out,
+		Open:    func() (login.Cluster, error) { return platform.NewCluster(a.kubeconfig) },
+		Say:     a.out,
+		Kubectl: kubectlFor(a.kubeconfig),
 	}
+}
+
+// kubectlFor is how a person runs kubectl against this kubeconfig: a box whose k0s
+// box installed has only k0s's own.
+func kubectlFor(kubeconfig string) string {
+	if kubeconfig == bootstrap.K0sAdminConfig {
+		return "sudo k0s kubectl"
+	}
+	return "sudo kubectl"
 }
 
 // Plan reads the anchor and OIDC client Secrets; both live in the namespace.

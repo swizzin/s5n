@@ -963,10 +963,26 @@ func TestTheLoginKeyRowSaysWhatItIsAndHowToCopyIt(t *testing.T) {
 		"! login key",
 		"encrypts",
 		"every account",
-		"$ sudo kubectl -n s5n-system get secret s5n-authelia -o yaml > s5n-authelia.yaml",
+		"$ (umask 077; sudo kubectl -n s5n-system get secret s5n-authelia -o yaml > s5n-authelia.yaml)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the key's row is missing %q:\n%s", want, text)
 		}
+	}
+}
+
+// A box whose k0s box installed has no kubectl of its own: the copy command is spelled
+// the way that cluster's kubectl is.
+func TestTheLoginKeyCommandUsesTheClustersKubectl(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	f.decision.Say = &say.Plain{W: &out}
+	f.decision.Kubectl = "sudo k0s kubectl"
+	data := map[string]string{authelia.EncryptionKeySecretKey: "k" + strings.Repeat("0", 31)}
+	if err := f.decision.writeLoginSecret(context.Background(), f.cluster, false, data); err != nil {
+		t.Fatalf("writeLoginSecret: %v", err)
+	}
+	if want := "$ (umask 077; sudo k0s kubectl -n s5n-system get secret"; !strings.Contains(out.String(), want) {
+		t.Fatalf("the key's row is missing %q:\n%s", want, out.String())
 	}
 }
