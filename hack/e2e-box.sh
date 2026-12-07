@@ -4895,18 +4895,23 @@ PYSONARR
     case "$guard_table" in *"set cluster6"*) ;; *) echo "the guard's table has no cluster6 set on a dual-stack cluster"; fail=1 ;; esac
   fi
 
-  # The dial the rule decides: root reaches an app pod, uid 65534 is refused.
-  probe_addr=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.status.podIP}')
-  probe_port=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.spec.containers[0].ports[0].containerPort}')
-  [ -n "$probe_addr" ] && [ -n "$probe_port" ] ||
+  # The dial the rule decides: root reaches an app pod, uid 65534 is refused. The
+  # target is read before each probe: an apply above may have restarted the pod.
+  qbittorrent_target() {
+    local ip port
+    ip=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.status.podIP}') || return 1
+    port=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.spec.containers[0].ports[0].containerPort}') || return 1
+    [ -n "$ip" ] && [ -n "$port" ] || return 1
+    printf '%s:%s' "$ip" "$port"
+  }
+  probe_target=$(qbittorrent_target) ||
     { echo "could not read qbittorrent's pod address and port to dial"; fail=1; }
-  probe_target="${probe_addr}:${probe_port}"
   echo "  the guard's proof addresses the cluster: ${probe_target}"
   root_code=0
-  box_node_root "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || root_code=$?
+  box_node_root "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-root.txt" 2>&1 || root_code=$?
   nobody_code=0
-  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || nobody_code=$?
-  echo "  box host-guard probe ${probe_target}: root ${root_code}, uid 65534 ${nobody_code}"
+  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-nobody.txt" 2>&1 || nobody_code=$?
+  echo "  box host-guard probe ${probe_target}: root ${root_code}, uid 65534 ${nobody_code}: $(head -1 "$WORK/probe-nobody.txt")"
   [ "$root_code" = 0 ] || { echo "root did not reach the app through the guard (${root_code})"; fail=1; }
   [ "$nobody_code" = 3 ] || { echo "uid 65534 was not refused by the guard (${nobody_code}, want 3)"; fail=1; }
 
@@ -4950,8 +4955,13 @@ PYSONARR
   echo "  tables named s5n-host after unload: ${tables}"
   [ "$tables" = 0 ] || { echo "unload left ${tables} s5n-host tables"; fail=1; }
   nobody_code=0
-  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || nobody_code=$?
-  echo "  box host-guard probe ${probe_target} with the guard off: uid 65534 ${nobody_code}"
+  probe_target=$(qbittorrent_target) || { echo "could not read qbittorrent's address after unload"; fail=1; }
+  for i in $(seq 1 5); do
+    box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-off.txt" 2>&1 || nobody_code=$?
+    [ "$nobody_code" = 0 ] && break
+    sleep 1
+  done
+  echo "  box host-guard probe ${probe_target} with the guard off: uid 65534 ${nobody_code}: $(head -1 "$WORK/probe-off.txt")"
   [ "$nobody_code" = 0 ] || { echo "uid 65534 was still refused with the guard off (${nobody_code})"; fail=1; }
   load_code=0
   box_node_root "$guard_node" host-guard load --record "$WORK/cluster.yaml" >"$WORK/guard-load.txt" 2>&1 || load_code=$?
