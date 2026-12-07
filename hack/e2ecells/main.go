@@ -1,10 +1,12 @@
 // Command e2ecells prints the e2e's app cells as a GitHub Actions matrix: one cell per
-// catalog app, with the apps that app needs beside it, as JSON.
+// catalog app, with the apps that app needs beside it and how the chart serves it, as
+// JSON.
 //
 // It exists so a new catalog app gets a cell with no edit to the workflow, and so the
 // apps a cell brings are the catalog's `requires` and nothing a script remembered. The
 // catalog is read through internal/catalog, so this prints what a validated manifest
-// says.
+// says; a cell's route, login and client paths are the app's own entries with the
+// catalog's defaults applied here, once.
 //
 // Usage:
 //
@@ -32,11 +34,20 @@ const defaultDir = "charts/s5n"
 // the slowest rounded up; the first full run's per-cell durations replace it.
 const cellTimeout = 30
 
-// Cell is one matrix entry: the app the cell proves, and the apps the cell's release
-// runs, the app's requirements before it, in that order.
+// Cell is one matrix entry: the app the cell proves, and everything the scenario needs
+// to assert it without reading the catalog again.
 type Cell struct {
-	App  string `json:"app"`
+	// App is the catalog app under test.
+	App string `json:"app"`
+	// Apps are the apps the cell's release runs: App's requirements before it, then
+	// App, space-separated.
 	Apps string `json:"apps"`
+	// Exposure is how the chart serves App: `path` or `host`.
+	Exposure string `json:"exposure"`
+	// Login is who signs a person in to App: `portal` or `own`.
+	Login string `json:"login"`
+	// ClientPaths are the prefixes App answers without a session, space-separated.
+	ClientPaths string `json:"clientPaths,omitempty"`
 	// Timeout is the job's timeout in minutes.
 	Timeout int `json:"timeout"`
 }
@@ -75,12 +86,31 @@ func Cells(cat *catalog.Catalog) []Cell {
 	out := make([]Cell, 0, len(apps))
 	for _, app := range apps {
 		out = append(out, Cell{
-			App:     app.Name,
-			Apps:    strings.Join(Closure(cat, app.Name), " "),
-			Timeout: cellTimeout,
+			App:         app.Name,
+			Apps:        strings.Join(Closure(cat, app.Name), " "),
+			Exposure:    exposure(app),
+			Login:       login(app),
+			ClientPaths: strings.Join(app.ClientPaths, " "),
+			Timeout:     cellTimeout,
 		})
 	}
 	return out
+}
+
+// exposure is the app's exposure with the catalog's default spelled out.
+func exposure(app catalog.App) string {
+	if app.Exposure == "" {
+		return string(catalog.ExposurePath)
+	}
+	return string(app.Exposure)
+}
+
+// login is the app's login with the catalog's default spelled out.
+func login(app catalog.App) string {
+	if app.Login == "" {
+		return string(catalog.LoginPortal)
+	}
+	return string(app.Login)
 }
 
 // Closure is the apps one cell runs: the app itself and, before it, the apps it needs.

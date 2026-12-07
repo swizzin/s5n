@@ -48,6 +48,9 @@
 #   migrate-home  a Syncthing whose folders live in its home on another filesystem:
 #                 apply refuses, the operator's printed mv moves them, and the run
 #                 after it finishes.
+#   cell          one catalog app alone in its release, chosen by E2E_CELL_*: every
+#                 pod Ready, the route behind the login (or the app's own), its client
+#                 paths answering without one. hack/e2ecells prints the matrix.
 #
 # The login is part of every install: one Authelia in s5n-system, one SecurityPolicy
 # on the Gateway, and an account root's configure creates; the app paths redirect to the
@@ -59,7 +62,11 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-apps|migrate-home|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-apps|migrate-home|cell|all]   (default: all)
+#
+# `cell` is one catalog app alone in its release, named by the environment
+# (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
+# paths it leaves out of the login): hack/e2ecells prints those for the job's matrix.
 #
 # Every `==> ` line ends with the seconds since the script started (`==> PASS
 # (fresh)  [+412s]`), so a grep for `^==> PASS` still matches; both come from bash's
@@ -115,13 +122,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | migrate-home | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | migrate-home | cell | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps, migrate-home or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps, migrate-home, cell or all)" >&2
       exit 2
       ;;
   esac
@@ -287,6 +294,19 @@ case "$SCENARIO" in
   migrate-keep) CLUSTER=s5n-box-migrate-keep; DOMAIN=box.keep.example.test ;;
   migrate-apps) CLUSTER=s5n-box-apps; DOMAIN=box.apps.example.test ;;
   migrate-home) CLUSTER=s5n-box-home; DOMAIN=box.home.example.test ;;
+  cell)
+    # The app's own name is in the cluster's, so two cells never share a node: the
+    # names are drawn from the catalog's, which are lowercase and hyphenated.
+    case "${E2E_CELL_APP:-}" in
+      [a-z0-9] | [a-z0-9][a-z0-9-]*) ;;
+      *)
+        echo "cell: E2E_CELL_APP='${E2E_CELL_APP:-}' is not a catalog app name; hack/e2ecells prints the matrix" >&2
+        exit 2
+        ;;
+    esac
+    CLUSTER="s5n-cell-${E2E_CELL_APP}"
+    DOMAIN="cell-${E2E_CELL_APP}.example.test"
+    ;;
 esac
 # The id last, so a kind cluster still reads scenario first in `kind get clusters`.
 CLUSTER="${CLUSTER}-${E2E_ID}"
@@ -13460,6 +13480,169 @@ EOF
   echo "  syncthing: folders at ${DATA_PATH}/sync, and a second apply renamed nothing"
 }
 
+# ---- scenario: cell ---------------------------------------------------------
+# One catalog app, alone in its release: the app the catalog names, plus exactly the
+# apps its `requires` bring. hack/e2ecells prints the rest of what this asserts -- how
+# the chart serves it, and the prefixes it answers without a session -- so a new app
+# needs no edit here.
+#
+# The platform and the release come from `box bootstrap`, one question. What the cell
+# proves is what the chart promises for that app: every pod in the cell Ready, its
+# route behind the box's login (the portal's redirect with no session, the page with
+# one) or, where the catalog says the app signs people in itself, the app's own answer;
+# each client path answering without a session; and no app in the release that this
+# cell did not bring.
+cell_box() {
+  UNIT_ARGS=(--unit-dir "$WORK/units")
+  local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
+  local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
+  local client_paths=${E2E_CELL_CLIENT_PATHS:-}
+  local host path addr anchor code location want_running running image prefix
+  local jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
+
+  [ -n "$app" ] || { echo "cell: E2E_CELL_APP names no app"; fail=1; return 0; }
+  case "$exposure" in
+    path | host) ;;
+    *) echo "cell: E2E_CELL_EXPOSURE='${exposure}' is neither path nor host"; fail=1; return 0 ;;
+  esac
+  case "$login" in
+    portal | own) ;;
+    *) echo "cell: E2E_CELL_LOGIN='${login}' is neither portal nor own"; fail=1; return 0 ;;
+  esac
+
+  log "cell ${app}: the release runs ${apps}"
+  APPS=$(printf '%s' "$apps" | tr ' ' ',')
+
+  log "box bootstrap: the platform layer, then a seedbox with ${app}"
+  if bootstrap "$WORK/bootstrap1.txt"; then
+    cat "$WORK/bootstrap1.txt"
+  else
+    cat "$WORK/bootstrap1.txt"; fail=1; return 0
+  fi
+  has_receipt "$WORK/bootstrap1.txt" ||
+    { echo "the install printed no healthy wiring receipt"; fail=1; }
+  if ! apps_ready cell "after the install"; then
+    cell_pull_failure
+    return 0
+  fi
+
+  # The cell is this app: no pod names an app the catalog's requirements did not bring.
+  want_running=$(printf '%s' "$apps" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+  running=$($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' \
+    -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null |
+    sort -u | tr '\n' ' ') || true
+  echo "  apps running: ${running:-none}"
+  [ "$running" = "$want_running" ] ||
+    { echo "the cell runs ${running:-nothing}, want ${want_running}"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # The app's own pod, the chart's image, and the probe that made it Ready.
+  image=$($K -n "$NS" get pods -l "s5n.io/app=${app}" -o jsonpath='{.items[0].spec.containers[0].image}' 2>/dev/null) || true
+  $K -n "$NS" wait --for=condition=Ready pod -l "s5n.io/app=${app}" --timeout=120s >/dev/null ||
+    { echo "${app} has no Ready pod (${image:-no image reported})"; fail=1; }
+  echo "  ${app}: Ready on ${image:-an unreported image}"
+
+  if [ "$exposure" = host ]; then host="${app}.${DOMAIN}"; path="/"; else host="$DOMAIN"; path="/${app}/"; fi
+  log "the route: https://${host}${path} behind the ${login} login"
+  anchor=$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null) || true
+  [ -n "$anchor" ] ||
+    { echo "the box wrote no s5n-host-ca anchor in ${NS}"; fail=1; return 0; }
+  printf '%s' "$anchor" >"$WORK/anchor.pem"
+  addr=$($K -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null) || true
+  [ -n "$addr" ] ||
+    { echo "the Gateway has no address to ask ${app} at"; fail=1; return 0; }
+
+  # The certificate and the route take a moment after the install; an answer that is a
+  # connection's own failure is asked again, and the first real one is what is checked.
+  for _ in $(seq 1 180); do
+    : >"$hdrs"
+    code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' \
+      -H 'Accept: text/html,application/xhtml+xml' \
+      --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+      "https://${host}${path}" 2>"$WORK/cell.err" || true)
+    case "$code" in
+      '' | 000 | 404 | 503) sleep 1 ;;
+      *) break ;;
+    esac
+  done
+  location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+  echo "  no session: ${code} -> ${location:-none}"
+  case "$login" in
+    portal)
+      [ "$code" = 302 ] ||
+        { echo "${path} answered ${code} with no session, want the portal's redirect"; fail=1; }
+      case "$location" in
+        "https://${DOMAIN}/auth/"*) : ;;
+        *) echo "${path} sent the browser to ${location:-nowhere}, not the portal"; fail=1 ;;
+      esac
+      rm -f "$jar"
+      portal_login "$jar" "$LOGIN" "$AUTHELIA_PASSWORD" "https://${host}${path}" "$addr" "$WORK/anchor.pem"
+      echo "  portal: POST /auth/api/firstfactor: ${PORTAL_CODE}"
+      [ "$PORTAL_CODE" = 200 ] ||
+        { echo "the portal refused the box's own account (${PORTAL_CODE})"; fail=1; }
+      code=$(curl -sS -o "$WORK/cell-page.html" -L --max-redirs 5 -b "$jar" -c "$jar" -w '%{http_code}' \
+        --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+        "https://${host}${path}" 2>"$WORK/cell.err" || true)
+      echo "  signed in: ${code}"
+      [ "$code" = 200 ] ||
+        { echo "${path} answered ${code} to a signed-in browser, want the app's page"; fail=1; }
+      grep -qi '<html' "$WORK/cell-page.html" ||
+        { echo "${path} answered ${code} without an HTML document"; fail=1; }
+      ;;
+    own)
+      # The app signs people in itself: no session of the box's is what it expects.
+      case "$code:$location" in
+        302:*"/auth/"*)
+          echo "${path} sent the browser to the portal, and the catalog says ${app} signs people in itself"
+          fail=1
+          ;;
+      esac
+      case "$code" in
+        200 | 301 | 302 | 303 | 307 | 308) : ;;
+        *) echo "${path} answered ${code} with no session, want ${app}'s own page"; fail=1 ;;
+      esac
+      ;;
+  esac
+
+  # A phone or reader app sends its own credential where the box's login cannot go: each
+  # path answers without a session, and never by sending the client to the portal.
+  for prefix in $client_paths; do
+    : >"$hdrs"
+    code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' -H 'Accept: */*' \
+      --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+      "https://${host}${path%/}${prefix}" 2>"$WORK/cell.err" || true)
+    location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+    echo "  ${prefix} with no session: ${code} -> ${location:-none}"
+    case "$code:$location" in
+      302:*"/auth/"*)
+        echo "${prefix} sent the client to the portal, and the catalog exempts it"
+        fail=1
+        ;;
+    esac
+    [ "$code" != 000 ] ||
+      { echo "${prefix} did not answer at all"; fail=1; }
+  done
+}
+
+# cell_pull_failure: which image a pod that never started is waiting on, so a registry
+# hiccup is a rerun and not a hunt through an app's log. Called only after a failure.
+cell_pull_failure() {
+  $K -n "$NS" get pods -o json >"$WORK/cell-pods.json" 2>/dev/null || return 0
+  python3 - "$WORK/cell-pods.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+found = False
+for pod in doc.get("items") or []:
+    for status in ((pod.get("status") or {}).get("containerStatuses") or []):
+        waiting = ((status.get("state") or {}).get("waiting") or {})
+        if waiting.get("reason") in ("ImagePullBackOff", "ErrImagePull", "InvalidImageName"):
+            found = True
+            print("  %s: %s, pulling %s" % (pod["metadata"]["name"], waiting["reason"], status.get("image")))
+if found:
+    print("  the cell could not pull the image above: a registry failure, not this app -- rerun the job")
+PY
+}
+
 no_klog() {
   # Every transcript this run wrote: a new command names its file, and a
   # hand-written list once hid a klog line.
@@ -13515,6 +13698,8 @@ elif [ "$SCENARIO" = migrate-apps ]; then
   migrate_apps_box
 elif [ "$SCENARIO" = migrate-home ]; then
   migrate_home_box
+elif [ "$SCENARIO" = cell ]; then
+  cell_box
 else
   foreign_gateway
 fi

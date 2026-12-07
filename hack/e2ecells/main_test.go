@@ -117,6 +117,50 @@ func TestAClosureFollowsAChain(t *testing.T) {
 	}
 }
 
+// TestCellCarriesHowTheChartServesIt: the catalog's exposure, login and client paths,
+// defaults spelled out, so the scenario asserts a route without reading the chart.
+func TestCellCarriesHowTheChartServesIt(t *testing.T) {
+	cat := load(t)
+	cells := map[string]Cell{}
+	for _, cell := range Cells(cat) {
+		cells[cell.App] = cell
+	}
+	want := map[string]Cell{
+		// A path route behind the box's login is the catalog's default.
+		"sonarr":   {Exposure: "path", Login: "portal"},
+		"plex":     {Exposure: "host", Login: "own"},
+		"seerr":    {Exposure: "host", Login: "own"},
+		"jellyfin": {Exposure: "host", Login: "own"},
+		"pbh":      {Exposure: "host", Login: "portal"},
+		// The prefixes a phone or reader app reaches with its own credential.
+		"navidrome":   {Exposure: "path", Login: "portal", ClientPaths: "/rest"},
+		"calibre-web": {Exposure: "path", Login: "portal", ClientPaths: "/opds"},
+		"jfa-go":      {Exposure: "path", Login: "portal", ClientPaths: "/invite /user/invite /lang/form /css /fonts"},
+		"qbittorrent": {Exposure: "path", Login: "portal"},
+	}
+	for app, spec := range want {
+		got := cells[app]
+		if got.Exposure != spec.Exposure {
+			t.Errorf("%s: exposure %q, want %q", app, got.Exposure, spec.Exposure)
+		}
+		if got.Login != spec.Login {
+			t.Errorf("%s: login %q, want %q", app, got.Login, spec.Login)
+		}
+		if got.ClientPaths != spec.ClientPaths {
+			t.Errorf("%s: client paths %q, want %q", app, got.ClientPaths, spec.ClientPaths)
+		}
+	}
+	// No entry leaves the scenario to guess a default.
+	for _, cell := range Cells(cat) {
+		if cell.Exposure != "path" && cell.Exposure != "host" {
+			t.Errorf("%s: exposure %q is neither path nor host", cell.App, cell.Exposure)
+		}
+		if cell.Login != "portal" && cell.Login != "own" {
+			t.Errorf("%s: login %q is neither portal nor own", cell.App, cell.Login)
+		}
+	}
+}
+
 // TestMatrixIsJSONForWorkflow: the output is the object `fromJSON` hands to
 // strategy.matrix, with every entry naming its app and the apps it runs.
 func TestMatrixIsJSONForWorkflow(t *testing.T) {
@@ -127,9 +171,12 @@ func TestMatrixIsJSONForWorkflow(t *testing.T) {
 	}
 	var read struct {
 		Include []struct {
-			App     string `json:"app"`
-			Apps    string `json:"apps"`
-			Timeout int    `json:"timeout"`
+			App         string `json:"app"`
+			Apps        string `json:"apps"`
+			Exposure    string `json:"exposure"`
+			Login       string `json:"login"`
+			ClientPaths string `json:"clientPaths"`
+			Timeout     int    `json:"timeout"`
 		} `json:"include"`
 	}
 	if err := json.Unmarshal(raw, &read); err != nil {
@@ -139,8 +186,9 @@ func TestMatrixIsJSONForWorkflow(t *testing.T) {
 		t.Fatalf("parsed %d entries, want %d", len(read.Include), len(cat.Apps()))
 	}
 	for _, entry := range read.Include {
-		if entry.App == "" || entry.Apps == "" || entry.Timeout <= 0 {
-			t.Errorf("entry %+v does not name its app, its apps and a timeout", entry)
+		if entry.App == "" || entry.Apps == "" || entry.Timeout <= 0 ||
+			entry.Exposure == "" || entry.Login == "" {
+			t.Errorf("entry %+v does not name its app, its apps, how it is served and a timeout", entry)
 		}
 	}
 }
