@@ -8040,7 +8040,7 @@ node_chart_serving() {
   # The tarball is mounted by a fixed path, since its own may have no parent in
   # the image.
   docker run --rm --network "container:${node}" -e HOME=/tmp \
-    -v "$(command -v helm):/helm:ro" -v "${chart_tgz}:/chart.tgz:ro" \
+    -v "$(readlink -f "$(command -v helm)"):/helm:ro" -v "${chart_tgz}:/chart.tgz:ro" \
     --entrypoint /helm "$REGISTRY_IMAGE" push /chart.tgz "oci://127.0.0.1:5000/charts" --plain-http >/dev/null ||
     { echo "could not push the chart into the node's registry"; return 1; }
   NODE_RELEASES_PORT=$(python3 -c 'import socket
