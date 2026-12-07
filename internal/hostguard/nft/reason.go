@@ -1,8 +1,8 @@
 package nft
 
 // What a failed netlink write means: box lacking root is the operator's to fix,
-// but a kernel with no nf_tables and root without CAP_NET_ADMIN are the same
-// answer, and the one box retries forever if it cannot tell them apart.
+// while a kernel with no nf_tables and root without CAP_NET_ADMIN are the host's
+// and never change. A retry of that second answer cannot help, so box says it once.
 
 import (
 	"errors"
