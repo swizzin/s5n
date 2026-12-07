@@ -70,7 +70,7 @@ export default defineConfig({
 				},
 				{
 					label: 'Reference',
-					items: ['reference/data-layout', 'reference/values'],
+					items: ['reference/data-layout', 'reference/values', 'reference/commands'],
 				},
 				{
 					label: 'Project',
