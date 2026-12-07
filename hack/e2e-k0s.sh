@@ -65,16 +65,18 @@ boxlog() {
 # shellcheck disable=SC2329 # called from the EXIT trap, which shellcheck cannot see
 dump() {
   echo "==> failure: box status"
-  "$BOX" status 2>&1 || true
+  if [ -x "$BOX" ]; then "$BOX" status 2>&1 || true; fi
   echo "==> failure: the newest box run log"
   newest=$(boxlog "")
   [ -z "$newest" ] || tail -n 200 "$newest"
   echo "==> failure: k0scontroller journal"
   journalctl -u k0scontroller --no-pager -n 300 2>&1 || true
-  echo "==> failure: pods"
-  k get pods -A -o wide 2>&1 || true
-  echo "==> failure: recent events"
-  k get events -A --sort-by=.lastTimestamp 2>&1 | tail -n 40 || true
+  if command -v k0s >/dev/null 2>&1 && [ -r "$K0S_KUBECONFIG" ]; then
+    echo "==> failure: pods"
+    k get pods -A -o wide 2>&1 || true
+    echo "==> failure: recent events"
+    k get events -A --sort-by=.lastTimestamp 2>&1 | tail -n 40 || true
+  fi
 }
 
 # shellcheck disable=SC2329 # called from the EXIT trap, which shellcheck cannot see
@@ -165,6 +167,13 @@ printf 'tls:\n  issuer: selfsigned\n' >/root/.config/box/values.yaml
 
 openssl rand -hex 16 >"$WORK/password"
 chmod 600 "$WORK/password"
+
+# The roots an operator makes after mounting the disk: an unattended run refuses a
+# missing data path, because an unmounted disk leaves an empty directory on /. The
+# categories under them stay the wiring Job's.
+log "the data and config roots, owned by the box's user"
+mkdir -p "$DATA_PATH" "$CONFIG_PATH"
+chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
 
 # ---- the install -------------------------------------------------------------
 # A fresh host: box installs k0s, the platform (Envoy Gateway, MetalLB, cert-manager,
