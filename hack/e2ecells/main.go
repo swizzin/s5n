@@ -30,11 +30,10 @@ import (
 const defaultDir = "charts/s5n"
 
 // cellTimeout is the job's timeout in whole minutes: a cell is one kind cluster, a
-// seeded source, the migration and the box it installs. The slowest cell before the
-// migration was 5m24s (filebrowser); the round trip roughly doubles it, so this is
-// twice that until the first full run with the round trip is measured. Each job
-// prints its own `wall time (cell)`.
-const cellTimeout = 24
+// seeded source, the migration and the box it installs. The slowest measured cell is
+// 7m6s (seerr), so this is twice that, rounded up to a whole minute; each job prints
+// its own `wall time (cell)`.
+const cellTimeout = 15
 
 // Cell is one matrix entry: the app the cell proves, and everything the scenario needs
 // to assert it without reading the catalog again.
