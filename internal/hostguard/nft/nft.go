@@ -67,12 +67,12 @@ func (w Writer) Load(_ context.Context, spec hostguard.Spec) error {
 	}
 	conn, err := w.dial()
 	if err != nil {
-		return fmt.Errorf("host guard: open netlink: %w", err)
+		return netlinkErr(fmt.Errorf("host guard: open netlink: %w", err))
 	}
 
 	tables, err := w.list(conn)
 	if err != nil {
-		return fmt.Errorf("host guard: read tables: %w", err)
+		return netlinkErr(fmt.Errorf("host guard: read tables: %w", err))
 	}
 	for _, t := range tables {
 		if t.Name == hostguard.TableName {
@@ -86,7 +86,7 @@ func (w Writer) Load(_ context.Context, spec hostguard.Spec) error {
 		return err
 	}
 	if err := conn.Flush(); err != nil {
-		return fmt.Errorf("host guard: %w", err)
+		return netlinkErr(fmt.Errorf("host guard: %w", err))
 	}
 	return nil
 }
@@ -99,17 +99,17 @@ func (w Writer) Remove(_ context.Context) error {
 	}
 	conn, err := w.dial()
 	if err != nil {
-		return fmt.Errorf("host guard: open netlink: %w", err)
+		return netlinkErr(fmt.Errorf("host guard: open netlink: %w", err))
 	}
 	tables, err := w.list(conn)
 	if err != nil {
-		return fmt.Errorf("host guard: read tables: %w", err)
+		return netlinkErr(fmt.Errorf("host guard: read tables: %w", err))
 	}
 	for _, t := range tables {
 		if t.Name == hostguard.TableName {
 			conn.DelTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: hostguard.TableName})
 			if err := conn.Flush(); err != nil {
-				return fmt.Errorf("host guard: %w", err)
+				return netlinkErr(fmt.Errorf("host guard: %w", err))
 			}
 			return nil
 		}
@@ -125,11 +125,11 @@ func (w Writer) Present(_ context.Context) (bool, error) {
 	}
 	conn, err := w.dial()
 	if err != nil {
-		return false, fmt.Errorf("host guard: open netlink: %w", err)
+		return false, netlinkErr(fmt.Errorf("host guard: open netlink: %w", err))
 	}
 	tables, err := w.list(conn)
 	if err != nil {
-		return false, fmt.Errorf("host guard: read tables: %w", err)
+		return false, netlinkErr(fmt.Errorf("host guard: read tables: %w", err))
 	}
 	for _, t := range tables {
 		if t.Name == hostguard.TableName {

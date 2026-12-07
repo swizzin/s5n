@@ -8,7 +8,10 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"strings"
+
+	"github.com/swizzin/s5n/internal/hostguard"
 )
 
 // GuardResult is what a run outside the plan found: On says the table is written
@@ -33,6 +36,9 @@ func (d *Decision) RunGuard(ctx context.Context) GuardResult {
 	d.Guard.Spec = spec
 	d.report().Detail("writing the host guard: " + spec.String())
 	if err := d.HostGuard.Write(ctx, spec); err != nil {
+		if errors.Is(err, hostguard.ErrNoPacketFilter) {
+			return GuardResult{Warning: hostguard.ErrNoPacketFilter.Error()}
+		}
 		return GuardResult{Warning: err.Error()}
 	}
 	targets := d.guardTargets(ctx)

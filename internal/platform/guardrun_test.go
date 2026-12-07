@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -78,6 +79,7 @@ func TestRunGuardIsAWarningWhereTheStepWouldFail(t *testing.T) {
 		want  string
 	}{
 		{"root is not root", &fakeGuardHost{writeErr: errors.New("operation not permitted")}, true, Proof{}, "operation not permitted"},
+		{"the kernel cannot filter", &fakeGuardHost{writeErr: fmt.Errorf("%w: function not implemented", hostguard.ErrNoPacketFilter)}, true, Proof{}, hostguard.ErrNoPacketFilter.Error()},
 		{"root refused too", &fakeGuardHost{proof: Proof{RootConnected: false}}, true, Proof{RootConnected: false}, "root could not reach"},
 		{"unprivileged still connects", &fakeGuardHost{proof: Proof{RootConnected: true, UnprivilegedConnected: true}}, true, Proof{RootConnected: true, UnprivilegedConnected: true}, "an unprivileged process still reached"},
 		{"nothing to prove with", &fakeGuardHost{proof: Proof{Warning: "no app address to dial"}}, true, Proof{Warning: "no app address to dial"}, "not proven"},

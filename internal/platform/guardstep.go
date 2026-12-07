@@ -269,6 +269,18 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 	}
 	r.Detail("writing the host guard: " + g.Spec.String())
 	if err := d.HostGuard.Write(ctx, g.Spec); err != nil {
+		if errors.Is(err, hostguard.ErrNoPacketFilter) {
+			// No table, no boot unit, and the file now says off: status and the
+			// next run read the host this run found.
+			if g.Save != nil {
+				if saveErr := g.Save(false); saveErr != nil {
+					r.Detail("the host guard's answer is not recorded: " + saveErr.Error())
+				}
+			}
+			d.Guard.On = false
+			r.Warn(hostguard.ErrNoPacketFilter.Error())
+			return nil
+		}
 		if g.Installed {
 			return fmt.Errorf("the host guard: %w", err)
 		}
@@ -317,6 +329,9 @@ func proofVerdict(proof Proof) string {
 // guardAdvice is what box says about a guard it could not write: the fact and
 // the one command that fixes it.
 func guardAdvice(err error) string {
+	if errors.Is(err, hostguard.ErrNoPacketFilter) {
+		return hostguard.ErrNoPacketFilter.Error()
+	}
 	msg := err.Error()
 	if strings.Contains(msg, "permission denied") || strings.Contains(msg, "operation not permitted") {
 		return "box is not root, or the host refused the write: run `sudo box bootstrap`"

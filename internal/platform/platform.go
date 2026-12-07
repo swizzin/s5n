@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
+	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
@@ -500,6 +501,12 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 				return res, errors.New("the plan removes the host guard and this run has no way to change the host's packet filter")
 			}
 			if err := d.HostGuard.Remove(ctx); err != nil {
+				if errors.Is(err, hostguard.ErrNoPacketFilter) {
+					r.Warn(hostguard.ErrNoPacketFilter.Error())
+					off := false
+					res.Guard = &off
+					break
+				}
 				if d.Guard.Installed {
 					run.fail(err)
 					return res, err

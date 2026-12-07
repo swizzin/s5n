@@ -56,7 +56,12 @@ func (h hostGuard) Write(ctx context.Context, spec hostguard.Spec) error {
 	if err := atomicfile.Write(path, hostguard.Render(spec), 0o600); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	return nft.Writer{}.Load(ctx, spec)
+	err := nft.Writer{}.Load(ctx, spec)
+	if errors.Is(err, hostguard.ErrNoPacketFilter) {
+		// No table, so the record would only replay a write this host refuses.
+		_ = os.Remove(path) //nolint:forbidigo // box's own file: /etc/s5n is root's 0755, or root's --record
+	}
+	return err
 }
 
 // Remove takes the table and the record away: off is a state, not a failure.

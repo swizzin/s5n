@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -41,7 +42,9 @@ type fakeGuardHost struct {
 	proof   Proof
 	// writeErr refuses the write as a host without root would.
 	writeErr error
-	proved   int
+	// removeErr refuses the removal the same way.
+	removeErr error
+	proved    int
 }
 
 func (f *fakeGuardHost) Write(_ context.Context, spec hostguard.Spec) error {
@@ -54,7 +57,7 @@ func (f *fakeGuardHost) Write(_ context.Context, spec hostguard.Spec) error {
 
 func (f *fakeGuardHost) Remove(context.Context) error {
 	f.removed++
-	return nil
+	return f.removeErr
 }
 
 func (f *fakeGuardHost) Prove(context.Context, []string) (Proof, error) {
@@ -235,6 +238,54 @@ func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
 				t.Fatalf("Apply = %v, want error %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// A host whose kernel cannot filter packets is not a failed install: the step
+// says so once, records that the guard is off, and leaves no boot unit behind.
+func TestGuardOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{On: true, Installed: true})
+	host.writeErr = fmt.Errorf("%w: operation not supported", hostguard.ErrNoPacketFilter)
+	var saved []bool
+	f.d.Guard.Save = func(on bool) error {
+		saved = append(saved, on)
+		return nil
+	}
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatalf("Apply = %v, want the run to carry on", err)
+	}
+	if res.Guard == nil || *res.Guard {
+		t.Fatalf("Result.Guard = %v, want off, so no boot unit is installed", res.Guard)
+	}
+	if len(saved) != 1 || saved[0] {
+		t.Fatalf("saved answers = %v, want one off", saved)
+	}
+	if got := strings.Count(f.log.String(), hostguard.ErrNoPacketFilter.Error()); got != 1 {
+		t.Errorf("the screen says %q %d times, want once:\n%s", hostguard.ErrNoPacketFilter.Error(), got, f.log.String())
+	}
+	if strings.Contains(f.log.String(), "sudo box bootstrap") {
+		t.Errorf("a host that cannot filter packets is told to retry as root:\n%s", f.log.String())
+	}
+	if host.proved != 0 {
+		t.Errorf("the proof ran %d times on a rule that was not written", host.proved)
+	}
+}
+
+// Removal on such a host is the same answer: nothing to delete, and the run goes
+// on rather than failing the box the table is not on.
+func TestGuardRemovalOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
+	f, host, _ := guardFixture(GuardState{Off: true, Installed: true})
+	host.removeErr = fmt.Errorf("%w: function not implemented", hostguard.ErrNoPacketFilter)
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatalf("Apply = %v, want the removal to warn and carry on", err)
+	}
+	if res.Guard == nil || *res.Guard {
+		t.Errorf("Result.Guard = %v, want off", res.Guard)
+	}
+	if !strings.Contains(f.log.String(), hostguard.ErrNoPacketFilter.Error()) {
+		t.Errorf("the screen does not name the host that cannot filter packets:\n%s", f.log.String())
 	}
 }
 
