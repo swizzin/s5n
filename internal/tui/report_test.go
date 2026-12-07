@@ -518,3 +518,55 @@ func TestReporterToFinishIsOneBlock(t *testing.T) {
 		}
 	}
 }
+
+// The questions a command asks after its sections are the same run: they draw on the
+// reporter's UI, so the masthead's blank line is counted against the rows already
+// printed instead of opening the transcript with one.
+func TestThePrompterIsTheReportersOwnUI(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true})
+	r.Chart("s5n", "0.5.0", "oci://example.com/charts/s5n:0.5.0")
+	ui := r.Prompter()
+	ui.accessible = true
+	ui.in = strings.NewReader("box.example.com\n")
+	ui.Step(1, 4, "what domain will this box answer on?")
+	if _, err := ui.Input(setup.Input{Key: "gateway.host", Prompt: "domain"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+
+	lines := strip(buf.String())
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "box · s5n · seedbox setup") {
+			continue
+		}
+		if i == 0 || lines[i-1] != "" {
+			t.Fatalf("the question's masthead has no empty line above it:\n%s", strings.Join(lines, "\n"))
+		}
+		return
+	}
+	t.Fatalf("the question drew no masthead:\n%s", strings.Join(lines, "\n"))
+}
+
+// A confirm belongs to the section it follows: the header is on screen already, so
+// the question is drawn without printing "box · s5n · apply" a second time.
+func TestAConfirmDoesNotRepeatItsSectionHeader(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true})
+	r.Phase("apply")
+	r.Diff([]say.Item{{Mark: say.Change, Text: "wiring.timeoutSeconds: 300 -> 600"}})
+	r.ui.accessible = true
+	r.ui.in = strings.NewReader("y\n")
+	if _, err := r.Confirm("apply s5n in s5n-alice?", true); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+
+	text := stripANSI(buf.String())
+	if got := strings.Count(text, "box · s5n · apply"); got != 1 {
+		t.Fatalf("the section header is printed %d times, want once:\n%s", got, text)
+	}
+	if !strings.Contains(text, "apply s5n in s5n-alice?") {
+		t.Fatalf("the confirm is missing:\n%s", text)
+	}
+}

@@ -443,7 +443,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	// the decision names the setting.
 	var chooser bootstrap.ClassChooser
 	if !*dryRun && !*yes && isTerminal(os.Stdin) {
-		chooser = classChooser{prompt: newPrompt(term, palette)}
+		chooser = classChooser{prompt: newPrompt(out, term, palette)}
 	}
 
 	// A dry run uses an installer that only says what it would do.
@@ -752,9 +752,15 @@ func (c classChooser) ChooseGatewayClass(classes []bootstrap.GatewayClass) (stri
 }
 
 // newPrompt is huh on a form-capable terminal, the line prompt otherwise.
-func newPrompt(t tui.Terminal, palette string) setup.Prompter {
+// newPrompt is the questions' UI: the reporter's own when it drew this run's
+// sections, so the gap before a masthead is counted once and a confirm does not
+// repeat its section. A caller with no reporter asks on a UI of its own.
+func newPrompt(out say.Reporter, t tui.Terminal, palette string) setup.Prompter {
 	plan := tui.Decide(t)
 	if plan.Mode == tui.ModeHuh {
+		if tr, ok := live(out); ok {
+			return tr.Prompter()
+		}
 		return tui.New(tui.Options{In: os.Stdin, Out: os.Stdout, NoColor: plan.NoColor, Width: terminalWidth(os.Stdout), Theme: palette})
 	}
 	line := &setup.LinePrompt{In: os.Stdin, Out: os.Stdout}
@@ -1145,7 +1151,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	// accessible mode: it returns an empty secret without a terminal, which
 	// would install a box with an empty claim token.
 	unattended := yes || !isTerminal(os.Stdin)
-	prompt := newPrompt(terminalSet(plain), startupTheme(*o.valuesPath))
+	prompt := newPrompt(out, terminalSet(plain), startupTheme(*o.valuesPath))
 
 	set := map[string]bool{}
 	o.fs.Visit(func(f *flag.Flag) { set[f.Name] = true })

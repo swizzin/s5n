@@ -146,6 +146,7 @@ func cancel(err error) error {
 // Step is setup.Stepper: the flow tells the masthead where it is.
 func (u *UI) Step(n, total int, question string) {
 	u.chrome.step, u.chrome.total, u.chrome.question = n, total, question
+	u.chrome.opened = false
 }
 
 // begin prints the chrome above a field and leaves one blank line, so the form is

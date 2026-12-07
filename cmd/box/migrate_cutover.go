@@ -89,12 +89,12 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	// --yes answers for the defaults too; otherwise a terminal is asked and a
 	// pipe takes them all, saying so.
 	o.Plain = *o.apply.plain
-	if !*o.apply.yes && isTerminal(os.Stdin) {
-		o.Prompt = newPrompt(terminalSet(o.Plain), startupTheme(*o.apply.valuesPath))
-	}
 
 	out := newOutput(terminalSet(*o.apply.plain), *o.apply.yes, startupTheme(*o.apply.valuesPath))
 	defer out.Close()
+	if !*o.apply.yes && isTerminal(os.Stdin) {
+		o.Prompt = newPrompt(out, terminalSet(o.Plain), startupTheme(*o.apply.valuesPath))
+	}
 	if err := migrateCutover(ctx, o, out); err != nil {
 		if errors.Is(err, errCutoverStillRunning) {
 			// The refusal already printed the commands; an error line would bury

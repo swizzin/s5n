@@ -207,6 +207,7 @@ func (r *Reporter) SetYes(v bool) { r.yes = v }
 func (r *Reporter) SetPhase(name string) {
 	r.chrome.phase = name
 	r.ui.chrome.phase = name
+	r.ui.chrome.opened = false
 }
 
 // Phase draws the masthead for a section: init's step frame, the section name
@@ -214,9 +215,15 @@ func (r *Reporter) SetPhase(name string) {
 func (r *Reporter) Phase(name string) {
 	r.chrome.phase = name
 	r.ui.chrome.phase = name
+	r.ui.chrome.opened = true
 	r.stopActive()
 	r.emit(r.space.outset() + r.chrome.phaseHead(name) + "\n\n")
 }
+
+// Prompter is the questions' UI over this reporter's terminal and gap: a command
+// that draws its sections and then asks is one run, so the blank line before a
+// masthead is counted once and a confirm does not repeat the section's header.
+func (r *Reporter) Prompter() *UI { return r.ui }
 
 // Fact is one key and its value: a muted column and an ink value, wrapped so a
 // long kubeconfig path never runs off the edge.

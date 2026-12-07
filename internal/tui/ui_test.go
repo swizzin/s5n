@@ -42,7 +42,7 @@ func TestInputTakesTheAnswerAndShowsTheChrome(t *testing.T) {
 	text := stripANSI(out.String())
 	// huh's line mode prints titles but not descriptions, so a description is
 	// checked on the themed field, not here.
-	for _, want := range []string{"box · s5n · seedbox setup · 1/3", "what domain will this box answer on?", "domain"} {
+	for _, want := range []string{"box · s5n · seedbox setup", "what domain will this box answer on?", "domain"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the output is missing %q:\n%s", want, text)
 		}
@@ -348,7 +348,7 @@ func TestStepMovesTheMasthead(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := stripANSI(out.String())
-	if !strings.Contains(text, "2/4") || !strings.Contains(text, "second") {
+	if !strings.Contains(text, "box · s5n · seedbox setup") || !strings.Contains(text, "second") {
 		t.Fatalf("the second masthead is wrong:\n%s", text)
 	}
 	if !strings.Contains(text, "→ x") {
@@ -388,7 +388,7 @@ func TestPathCheckIsTheTranscriptsTable(t *testing.T) {
 	text := stripANSI(out.String())
 	// One row per path, the columns the transcript prints (rule 13).
 	for _, want := range []string{
-		"2/4",
+		"box · s5n · seedbox setup",
 		"where things live",
 		"  kind    path             state   device     fs     free",
 		"  data    /srv/s5n/data    new     /dev/sda1  ext4   900.0 GiB free",

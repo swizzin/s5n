@@ -177,13 +177,13 @@ func runMigrateDiscover(ctx context.Context, args []string) {
 	}
 	o.Rehearsal = *rehearsal
 	o.Plain = *plain
+	out := newOutput(terminalSet(o.Plain), false, "")
+	defer out.Close()
 	if isTerminal(os.Stdin) {
 		// With a terminal, ask about the defaults; without one, take them and
 		// say so.
-		o.Prompt = newPrompt(terminalSet(o.Plain), startupTheme(""))
+		o.Prompt = newPrompt(out, terminalSet(o.Plain), startupTheme(""))
 	}
-	out := newOutput(terminalSet(o.Plain), false, "")
-	defer out.Close()
 	text, err := migrateDiscover(ctx, o, out)
 	if err != nil {
 		if text != "" {
