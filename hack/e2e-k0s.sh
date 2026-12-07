@@ -370,7 +370,7 @@ done
 kubelet=$(k get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true)
 echo "  node kubelet ${kubelet}"
 case "$kubelet" in
-  *"+k0s."*) : ;;
+  *"+k0s"*) : ;;
   *)
     echo "the node is not a k0s node"
     fail=1
