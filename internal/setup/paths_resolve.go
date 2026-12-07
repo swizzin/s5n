@@ -1,10 +1,9 @@
 package setup
 
-// paths_resolve.go is the one rule for a name that passes through a link: when an
-// answer is the path, box follows the links in the part that is there and re-appends
-// the part that is not, so what it stores, measures, mounts and creates is the
-// directory the kernel would reach. The safe-file layer stays strict: it never
-// follows a link it was not handed the resolution of.
+// paths_resolve.go is the one rule for a name that passes through a link: box follows
+// the links in the part of an answer that is there and re-appends the part that is not,
+// so what it stores, measures and creates is the directory the kernel would reach. The
+// safe-file layer stays strict: it never follows a link it was not handed.
 
 import (
 	"errors"
@@ -104,6 +103,6 @@ func names(path string) []string {
 }
 
 // slice copies a name list, so appending to it never writes into its caller's array.
-func slice(names []string) []string {
-	return append([]string(nil), names...)
+func slice(list []string) []string {
+	return append([]string(nil), list...)
 }
