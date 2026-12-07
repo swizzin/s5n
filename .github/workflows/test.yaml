@@ -47,6 +47,10 @@ env:
   # (kindest/node is 1.37).
   KUBECTL_VERSION: v1.37.2
   KUBECTL_SHA256: c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4 # kubectl-linux-amd64
+  # shellcheck runs from its release image: a tag and a digest are one pin, and the only
+  # form Renovate moves whole (its docker datasource writes both in one pull request). A
+  # tarball's sha256 it cannot write, which is what hack/k0s-sums exists for.
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb # renovate: datasource=docker
 
 jobs:
   # ---- the compiler cache: one key per family, and why -----------------------
@@ -145,6 +149,27 @@ jobs:
           # nothing on a push; --new-from-merge-base is the linter's own filter
           # and works on both.
           args: --new-from-merge-base=origin/develop
+
+  # Every script this tree ships, at the pinned shellcheck: a finding that changes what a
+  # script does is silent otherwise. The listing is hack/shell-files, so a new script is
+  # linted without anyone adding it to a list here.
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: shellcheck every script
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(hack/shell-files)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "hack/shell-files named no script: the listing is broken"
+            exit 1
+          fi
+          docker run --rm "$SHELLCHECK_IMAGE" --version
+          docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE" "${files[@]}"
 
   chart:
     runs-on: ubuntu-latest

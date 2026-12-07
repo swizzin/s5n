@@ -35,6 +35,15 @@
       "matchStrings": [
         "(?<depName>[a-z0-9][a-z0-9._/-]*):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[a-f0-9]{64})[^\\n]*# renovate: datasource=docker"
       ]
+    },
+    {
+      "customType": "regex",
+      "datasourceTemplate": "docker",
+      "description": "The shellcheck image the test workflow's lint job runs, pinned by tag and digest in its env. No manager reads a workflow's env, and a tag and its digest are one pin: the bump is one line, and CI then lints with exactly the release the pin names.",
+      "managerFilePatterns": ["/^\\.github/workflows/test\\.yaml$/"],
+      "matchStrings": [
+        "(?<depName>[a-z0-9][a-z0-9._/-]*):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[a-f0-9]{64})[^\\n]*# renovate: datasource=docker"
+      ]
     }
   ],
   "packageRules": [
