@@ -107,6 +107,23 @@ func missingPathRefusal(flag, path string) error {
 	return fmt.Errorf("%s %s does not exist: create it (or mount its disk), then run configure again", flag, path)
 }
 
+// creationRefusal is the one refusal of a root box cannot make, asked at the
+// question: the nearest directory it would be made under is on a read-only
+// filesystem, or it is one box cannot anchor a write on (safefs.OpenOwned's rule).
+// Unknown is never a refusal, as everywhere else.
+func (d *Decision) creationRefusal(path, anchor string, uid, gid int) error {
+	if anchor == "" || anchor == path {
+		return nil
+	}
+	if access := d.Host.CanWrite(anchor, "", uid, gid); access == AccessReadOnly {
+		return fmt.Errorf("box cannot make %s: %s is on a read-only filesystem, and the box's user (%d:%d) cannot write there", path, anchor, uid, gid)
+	}
+	if err := d.Host.Owned(anchor, uid); err != nil {
+		return fmt.Errorf("box cannot make %s: %w", path, err)
+	}
+	return nil
+}
+
 // dataWriteNote is the report's note for the data path: the "cannot write" claim
 // only when the check says so. An unknown check keeps the owner-only text.
 func dataWriteNote(infoUID, infoGID, uid, gid int, access Access) string {

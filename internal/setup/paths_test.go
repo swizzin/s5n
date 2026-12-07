@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -132,5 +133,49 @@ func TestInspectMarksTheRootDevice(t *testing.T) {
 	got := (PathCheck{Reports: []PathReport{other}}).Text()
 	if strings.Contains(got, "shares") || strings.Contains(got, "root filesystem") {
 		t.Fatalf("the plain report grew a warning it did not have before:\n%s", got)
+	}
+}
+
+// A missing path is refused at the question, not after the platform and the release
+// exist: a filesystem mounted read-only has no directory box can make, and no chown
+// fixes it.
+func TestAMissingPathOnAReadOnlyFilesystemIsRefusedAtTheQuestion(t *testing.T) {
+	h := newHarness(t)
+	// A fresh host: /srv/s5n is there, read-only, and nothing below it exists.
+	delete(h.host.dirs, "/srv/s5n/data")
+	delete(h.host.dirs, "/srv/s5n/config")
+	h.host.access["/srv/s5n"] = AccessReadOnly
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	_, err := h.run(h.options())
+	if err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("init = %v, want a refusal saying the filesystem is read-only", err)
+	}
+	if len(h.host.mkdirs) != 0 {
+		t.Fatalf("box made %v before refusing", h.host.mkdirs)
+	}
+	if events := strings.Join(h.prompt.events, ","); strings.Contains(events, "confirm:create") {
+		t.Fatalf("the create question was asked for a path that cannot be made:\n%s", events)
+	}
+}
+
+// The other refusal the create question needs: a missing path under a directory
+// safefs.OpenOwned would not open, here one another user owns. The error is the
+// safe-file rule's own, so the question and the write give one reason.
+func TestAMissingPathUnderADirectoryBoxCannotAnchorOnIsRefusedAtTheQuestion(t *testing.T) {
+	h := newHarness(t)
+	delete(h.host.dirs, "/srv/s5n/data")
+	delete(h.host.dirs, "/srv/s5n/config")
+	h.host.unowned["/srv/s5n"] = errors.New("/srv/s5n is owned by uid 4310, and box works only in a root it can trust: one the seedbox's user 1000 or root owns")
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	_, err := h.run(h.options())
+	if err == nil || !strings.Contains(err.Error(), "box cannot make /srv/s5n/data") || !strings.Contains(err.Error(), "owned by uid 4310") {
+		t.Fatalf("init = %v, want a refusal naming the path and the directory box cannot use", err)
+	}
+	if len(h.host.mkdirs) != 0 {
+		t.Fatalf("box made %v before refusing", h.host.mkdirs)
 	}
 }

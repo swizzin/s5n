@@ -137,6 +137,10 @@ type PathHost interface {
 	// the nearest directory that exists is opened once and every level below it is
 	// made inside that handle, and the root itself is given to uid:gid.
 	MakeRoot(path string, uid, gid int) (bool, error)
+	// Owned is whether box could anchor its writes on dir: the rule safefs.OpenOwned
+	// applies, so a question refuses what the write after it would refuse, before a
+	// person has answered the rest.
+	Owned(dir string, uid int) error
 	// Resolve is the path a name really has: the links in the part of it that is there
 	// followed and the part that is not re-appended. A name that is or passes through a
 	// link is answered once, so nothing below it works in a path the kernel would take

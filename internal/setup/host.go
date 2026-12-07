@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/swizzin/s5n/internal/safefs"
 	"github.com/swizzin/s5n/internal/settingsdirs"
 	"golang.org/x/sys/unix"
 )
@@ -94,6 +95,10 @@ func (LinuxPathHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 func (LinuxPathHost) MakeRoot(path string, uid, gid int) (bool, error) {
 	return settingsdirs.MakeRoot(path, uid, gid)
 }
+
+// Owned checks the directory a missing root would be made under, without keeping it
+// open: the write happens after the last question, so the rule is asked here.
+func (LinuxPathHost) Owned(dir string, uid int) error { return safefs.CheckOwned(dir, uid) }
 
 // Readlink is the target of one link, as the host wrote it.
 func (LinuxPathHost) Readlink(path string) (string, error) { return os.Readlink(path) }

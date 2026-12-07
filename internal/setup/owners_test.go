@@ -260,7 +260,7 @@ func TestGuidedInitShowsTheLoginAndTheFileOwner(t *testing.T) {
 func TestTheHostSeamCannotCreateAnOSUser(t *testing.T) {
 	want := map[string]bool{
 		"Stat": true, "Lstat": true, "StatFS": true, "MountInfo": true, "Resolve": true,
-		"ReadDir": true, "MakeRoot": true, "Own": true, "CanWrite": true,
+		"ReadDir": true, "MakeRoot": true, "Own": true, "CanWrite": true, "Owned": true,
 	}
 	typ := reflect.TypeOf((*PathHost)(nil)).Elem()
 	for i := 0; i < typ.NumMethod(); i++ {

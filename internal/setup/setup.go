@@ -1513,6 +1513,9 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 		if unattended {
 			return missingPathRefusal(paths[i].flag, paths[i].path)
 		}
+		if err := d.creationRefusal(paths[i].path, paths[i].report.Anchor, uid, gid); err != nil {
+			return err
+		}
 		ok, err := d.Prompt.Confirm(Confirm{
 			Prompt: "create " + paths[i].path + " on that filesystem?",
 			// Yes is the default: init cannot finish on a missing path.

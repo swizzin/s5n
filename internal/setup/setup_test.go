@@ -36,6 +36,9 @@ type fakeHost struct {
 	// access overrides what CanWrite says; a path it does not name is writable when
 	// uid:gid owns it and denied otherwise.
 	access map[string]Access
+	// unowned is what Owned says for a directory the test marks: everything else is
+	// a directory box could anchor its writes on.
+	unowned map[string]error
 
 	mkdirs []string
 	chowns []string
@@ -64,6 +67,7 @@ func newFakeHost() *fakeHost {
 		listing: map[string][]DirEntry{},
 		links:   map[string]string{},
 		access:  map[string]Access{},
+		unowned: map[string]error{},
 		mounts:  []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}},
 		free:    1600 * 1024 * 1024 * 1024,
 	}
@@ -144,6 +148,10 @@ func (h *fakeHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 	}
 	return entries, more, nil
 }
+
+// Owned is the fake host's rule for the directory a root would be made under: the
+// test marks the ones box must refuse, and everything else passes.
+func (h *fakeHost) Owned(dir string, uid int) error { return h.unowned[dir] }
 
 // MakeRoot is the fake host's rule for a root that is not there: a link or a file at
 // the path is refused by name, a directory already there is left alone, and anything

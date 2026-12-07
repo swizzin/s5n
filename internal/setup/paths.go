@@ -38,6 +38,9 @@ type PathReport struct {
 	// OnRoot says the path (or the ancestor a missing one lands under) is on the root
 	// filesystem: the unmounted-disk case.
 	OnRoot bool
+	// Anchor is the nearest directory that is there: the path itself, or the one a
+	// missing path would be made under, which is what must allow the write.
+	Anchor string
 	// SameDevice says the path is on the root filesystem's device without being on
 	// its mount point: a separate partition of the system disk, whose filling takes
 	// the host down just the same. Only the live renderer warns about it; the line
@@ -222,6 +225,7 @@ func (d *Decision) inspect(kind, path string, uid, gid int) (PathReport, error) 
 	default:
 		return rep, fmt.Errorf("read %s: %w", path, err)
 	}
+	rep.Anchor = anchor
 
 	mounts, err := d.Host.MountInfo()
 	if err != nil {
