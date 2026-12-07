@@ -6183,10 +6183,12 @@ helm_chart_version() {
     python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["chart"].split("-",1)[1] if r else "")'
 }
 
-# platform_pins <when> <slug>: every platform release box manages, at this tree's pin
-# from charts/s5n/platform.yaml. A Helm release's chart version is what box moved; the
-# Gateway, its ClusterIssuers and the admission policy are manifests box writes, so
-# they carry no version of their own.
+# platform_pins <when> <slug>: every component box manages runs this tree's pin:
+# Envoy Gateway, MetalLB and cert-manager as their Helm release's chart version, and the
+# login as the image its Deployment runs. The Gateway, its ClusterIssuers and the
+# admission policy are manifests box writes, so they carry no version of their own; the
+# login's pin moves with the release apply, and is asserted here because it is the
+# security-relevant one.
 platform_pins() {
   local when="$1" slug="$2"
   if ! $HELM list -A -o json >"$WORK/platform-releases-${slug}.json" 2>"$WORK/platform-releases-${slug}.err"; then
@@ -6216,6 +6218,14 @@ if bad:
     sys.exit(f"the platform is not this tree's pin {when}:\n  " + "\n  ".join(bad))
 print("  platform " + when + ": " + ", ".join(f"{name} {want[name]}" for name in sorted(want)))
 PY
+  local login_image
+  login_image=$($K -n s5n-system get deploy authelia -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  if [ "$login_image" != "$AUTHELIA_IMAGE" ]; then
+    echo "the login runs '${login_image}', want this tree's pin ${AUTHELIA_IMAGE} ${when}"
+    fail=1
+  else
+    echo "  login ${when}: ${AUTHELIA_IMAGE}"
+  fi
 }
 
 # holds_assert <config root> <app> held|gone <tag> <digest>: the box's hold file, read as box reads it.
@@ -7618,9 +7628,9 @@ EOF
   [ "$release_chart" = "$tree_release" ] ||
     { echo "the release is on ${release_chart}, want the tree's ${tree_release}"; fail=1; }
 
-  # The platform is this tree's: every component box manages runs the pin the tree's
-  # charts/s5n/platform.yaml names, so an update that froze the platform on the
-  # published release's versions fails here.
+  # The platform is this tree's: every component box manages, the login included, runs
+  # the pin the tree's charts/s5n/platform.yaml names, so an update that froze the
+  # platform on the published release's versions fails here.
   log "the platform: every component box manages runs this tree's pin"
   platform_pins "after the update" updated
 
