@@ -5,8 +5,8 @@
 # and three apps; this script then proves what a person gets on such a host: the host
 # guard's table in the runner's own netns and its boot unit, a restart that puts the
 # table back, a k0s hop to the tree's pin with every app container left running, the
-# login and an app route over the box's address, a clean `box status`, and `box update`
-# against the same tree as a no-op.
+# release's own s5n image running its wiring Job, the login and an app route over the
+# box's address, a clean `box status`, and `box update` against the same tree as a no-op.
 #
 # It refuses to run anywhere but CI, because the packet filter and the systemd units it
 # writes and asserts are the runner's own. Usage: sudo GITHUB_ACTIONS=true hack/e2e-k0s.sh
@@ -41,11 +41,18 @@ CHART_VERSION=$(awk '$1 == "version:" { print $2; exit }' charts/s5n/Chart.yaml)
   echo "e2e-k0s: charts/s5n/Chart.yaml declares no version" >&2
   exit 1
 }
+# The release runs s5n itself -- the wiring Job, the credential init containers and the
+# network-policy proof pods -- so it runs this tree's build, named by the values file below
+# the way every other e2e names its own. The tag is one no registry serves, so a pod that
+# starts before the import cannot pull a published image in its place.
+IMAGE_TAG="e2e-${CHART_VERSION}"
+WIRING_IMAGE="ghcr.io/swizzin/s5n:${IMAGE_TAG}"
 
 WORK=$(mktemp -d)
 REGISTRY="s5n-e2e-k0s-$$"
 RELEASES_PID=""
 FIXTURE_PID=""
+IMAGE_IMPORT_PID=""
 fail=0
 
 log() { printf '\n==> %s  [+%ss]\n' "$*" "$SECONDS"; }
@@ -87,6 +94,7 @@ cleanup() {
   if [ "$code" -ne 0 ]; then dump; fi
   if [ -n "$RELEASES_PID" ]; then kill "$RELEASES_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$FIXTURE_PID" ]; then kill "$FIXTURE_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "$IMAGE_IMPORT_PID" ]; then kill "$IMAGE_IMPORT_PID" >/dev/null 2>&1 || true; fi
   docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
   printf '\nE2E EXIT: %s\n' "$code"
 }
@@ -135,6 +143,16 @@ chart_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json
 (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
   "$SIGN_DIR/sign" sign-chart "$CHART_VERSION" "$chart_digest" "$RELEASES/releases/download/s5n-v${CHART_VERSION}" >/dev/null) ||
   fatal "could not sign s5n ${CHART_VERSION} (${chart_digest})"
+
+# ---- the s5n image this run installs ----------------------------------------
+# The Dockerfile's VERSION is the binary's, the same build flag a release passes, so the
+# image's `s5n version` names this tag. `docker save` then holds the one artifact k0s's
+# containerd is given; nothing publishes it.
+log "the s5n image: docker build ${WIRING_IMAGE}, then save it for the node's containerd"
+docker build -q --build-arg "VERSION=${IMAGE_TAG}" -t "$WIRING_IMAGE" . >/dev/null ||
+  fatal "could not build ${WIRING_IMAGE}"
+docker save "$WIRING_IMAGE" -o "$WORK/s5n-image.tar"
+chmod 0644 "$WORK/s5n-image.tar"
 
 # ---- the k0s a hop starts from ----------------------------------------------
 # A hop is only proven from a release that runs another k0s, so this run installs a release
@@ -298,7 +316,10 @@ fi
 getent hosts "$DOMAIN" >/dev/null || fatal "${DOMAIN} does not resolve after the /etc/hosts entry"
 echo "  $(getent hosts "$DOMAIN" | head -1)"
 mkdir -p /root/.config/box
-printf 'tls:\n  issuer: selfsigned\n' >/root/.config/box/values.yaml
+# The operator's own values file: the issuer, and the image this run built. Every s5n pod
+# in the release reads the second key -- the wiring Job, the init containers and the
+# network-policy proof -- so one line names the tree's build for all of them.
+printf 'tls:\n  issuer: selfsigned\nwiring:\n  image:\n    tag: %s\n' "$IMAGE_TAG" >/root/.config/box/values.yaml
 
 openssl rand -hex 16 >"$WORK/password"
 chmod 600 "$WORK/password"
@@ -309,6 +330,15 @@ chmod 600 "$WORK/password"
 log "the data and config roots, owned by the box's user"
 mkdir -p "$DATA_PATH" "$CONFIG_PATH"
 chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
+
+# There is no containerd until box's k0s install has started it, and box applies the
+# release straight after the node is Ready. So the import retries until k0s's containerd
+# answers, and it lands long before the platform layer is done. A pod that starts first
+# waits in ImagePullBackOff: the tag is one no registry serves, so nothing else can be
+# pulled in its place.
+log "importing ${WIRING_IMAGE} into k0s's containerd as soon as k0s starts it"
+( until /usr/local/bin/k0s ctr -n k8s.io images import "$WORK/s5n-image.tar" >/dev/null 2>&1; do sleep 5; done ) &
+IMAGE_IMPORT_PID=$!
 
 # ---- the install -------------------------------------------------------------
 # A fresh host: box installs k0s, the platform (Envoy Gateway, MetalLB, cert-manager,
@@ -374,6 +404,35 @@ if [ "$HOP" = 1 ]; then
     fatal "the host runs k0s '${bootstrapped_k0s}', want the pre-hop ${START_K0S}"
   echo "  the box is on chart ${INSTALL_CHART}, k0s ${bootstrapped_k0s}"
 fi
+
+# ---- the tree's own s5n image -----------------------------------------------
+# The wiring Job is the release's only s5n container, so its pod is where the image shows.
+# The values file named this run's tag, the import put that build in the node's containerd,
+# and the pod ran it: the tag names no registry, so nothing else could have been pulled.
+log "the wiring Job runs this tree's s5n image"
+images=$(/usr/local/bin/k0s ctr -n k8s.io images ls 2>/dev/null || true)
+printf '%s\n' "$images" | awk -v ref="$WIRING_IMAGE" '$1 == ref { found = 1 } END { exit !found }' ||
+  fatal "k0s's containerd has no ${WIRING_IMAGE}: the import did not land"
+imported=$(printf '%s\n' "$images" | awk -v ref="$WIRING_IMAGE" '$1 == ref { print $3; exit }')
+wire_pod=$(k -n "$NS" get pods -l s5n.io/role=wiring \
+  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+[ -n "$wire_pod" ] || fatal "the wiring Job left no pod to read the image from"
+wire_image=$(k -n "$NS" get pod "$wire_pod" -o jsonpath='{.spec.containers[0].image}')
+wire_image_id=$(k -n "$NS" get pod "$wire_pod" \
+  -o jsonpath='{.status.containerStatuses[0].imageID}' 2>/dev/null || true)
+echo "  ${wire_pod} ran ${wire_image} (${wire_image_id}); containerd lists ${imported:-no digest} for it"
+[ "$wire_image" = "$WIRING_IMAGE" ] || {
+  echo "the wiring Job does not name this run's image: the values file's tag did not reach the release"
+  fail=1
+}
+# A pod the kubelet could not resolve waits in ImagePullBackOff, so the pod's own end is
+# the proof it ran the tag: three tools name one imported archive under three digests
+# (containerd's, the container's imageID and the node's), so no comparison of them holds.
+wire_phase=$(k -n "$NS" get pod "$wire_pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+[ "$wire_phase" = "Succeeded" ] || {
+  echo "the wiring pod ended ${wire_phase:-unknown}, not Succeeded: the image was not in the node"
+  fail=1
+}
 
 # ---- the guard in this runner's netns ---------------------------------------
 log "the host guard: the proof box ran, and the table it wrote"

@@ -404,14 +404,16 @@ jobs:
   # k0s, where every other e2e passes --host-guard-plan-only. It also hops k0s on that host:
   # it installs a release built from this tree with the k0s pin moved back, updates to the
   # tree and asserts every app container kept running, then points a hop at bytes that
-  # verify and never start. The runner is why writing the packet filter and systemd is the
-  # point and not a hazard: hack/e2e-k0s.sh refuses to run unless GITHUB_ACTIONS=true. arm64
-  # runs beside amd64 because the platform and every image a box installs must have an arm64
-  # manifest, which only a run there proves.
+  # verify and never start. The release runs the tree's own s5n image, built here and
+  # imported into k0s's containerd, so a wiring change is proven before the image publishes.
+  # The runner is why writing the packet filter and systemd is the point and not a hazard:
+  # hack/e2e-k0s.sh refuses to run unless GITHUB_ACTIONS=true. arm64 runs beside amd64
+  # because the platform and every image a box installs must have an arm64 manifest, which
+  # only a run there proves.
   #
   # Each timeout is twice the slowest green job time with both hop legs, rounded up to five
-  # minutes, and covers the checkout, the tool installs, the cold k0s boot and the hops:
-  # amd64 4.6 min -> 10, arm64 4.2 -> 10.
+  # minutes, and covers the checkout, the tool installs, the cold k0s boot, the s5n image
+  # build and the hops: amd64 4.6 min + 2 for the image -> 15, arm64 4.2 + 2 -> 15.
   e2e-k0s:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -422,10 +424,10 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            timeout: 10
+            timeout: 15
           - arch: arm64
             runner: ubuntu-24.04-arm
-            timeout: 10
+            timeout: 15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
