@@ -462,7 +462,7 @@ func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
 	if p.Data == nil || env.Rehearsal {
 		return nil, nil
 	}
-	if path.Clean(env.DataRoot) != path.Clean(p.Data.Root) {
+	if !sameRoot(env.DataRoot, p.Data.Root) {
 		return nil, fmt.Errorf("data.root is %s and this seedbox's storage.data.path is %s: a migration adopts the data where it is, so the plan's root has to be the grant's path", p.Data.Root, env.DataRoot)
 	}
 	data, err := openRoot(env.DataRoot, env)
@@ -470,6 +470,21 @@ func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
 		return nil, fmt.Errorf("storage.data.path %s is not a directory migrate can rename in: %w", env.DataRoot, err)
 	}
 	return data, nil
+}
+
+// sameRoot reports whether two names are one directory: the install answers a host path
+// through a link with the directory it really names, and a plan carries the source's
+// name for the same data.
+func sameRoot(a, b string) bool {
+	if path.Clean(a) == path.Clean(b) {
+		return true
+	}
+	at, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	other, err := filepath.EvalSymlinks(b)
+	return err == nil && at == other
 }
 
 // preflightData checks the two directories a rename moves, and the library's own,

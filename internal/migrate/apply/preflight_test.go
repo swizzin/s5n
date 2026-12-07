@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
@@ -146,6 +147,28 @@ func TestPreflightAcceptsTheBoxsOwnRenameTarget(t *testing.T) {
 	p, raw := f.plan()
 	if err := Preflight(p, raw, f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))); err != nil {
 		t.Fatalf("preflight refused the box's own empty category directories: %v", err)
+	}
+}
+
+// The install answers a host path through a link with the directory it really names, so
+// a plan that still carries the link's name is the same data root: adopting it is not a
+// mismatch.
+func TestPreflightAcceptsTheDataRootThroughALink(t *testing.T) {
+	f := newFixture(t)
+	link := filepath.Join(f.root, "data-link")
+	if err := os.Symlink(f.dataRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	// The plan carries the name discovery read on the source; the grant the install
+	// wrote carries where that name really is.
+	raw := []byte(strings.ReplaceAll(f.doc, f.dataRoot, link))
+	p, err := plan.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse the plan: %v", err)
+	}
+	env := f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))
+	if err := Preflight(p, raw, env); err != nil {
+		t.Fatalf("preflight refused a plan whose data root is the grant's through a link: %v", err)
 	}
 }
 
