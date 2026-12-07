@@ -11,6 +11,13 @@ apps:
 EOF
 }
 
+# e2e_app_filebrowser_before_start: the image has no config of its own to start on, so
+# a cell writes it before the container does; migrate-apps calls the source below
+# before its manifests, which is the same moment.
+e2e_app_filebrowser_before_start() {
+  e2e_app_filebrowser_source "${CELL_SRC}"
+}
+
 # e2e_app_filebrowser_source <src>: the config FileBrowser Quantum's installer writes,
 # which the chart writes from a ConfigMap on the box: the app makes its admin and its
 # scopes per source from it.

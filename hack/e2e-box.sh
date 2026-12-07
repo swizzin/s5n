@@ -12398,7 +12398,7 @@ migrate_apps_source_spec() { # migrate_apps_source_spec <app>
     # Navidrome's data folder is its config mount, as in the chart, and its music is
     # the library's Music directory: the root folder Lidarr seeded.
     navidrome) SRC_IMAGE=$(chart_image navidrome); SRC_PORT=4533; SRC_TREES=library
-      SRC_ENV=(ND_DATAFOLDER=/config ND_MUSICFOLDER=/library/Music) ;;
+      SRC_ENV=(ND_DATAFOLDER=/config ND_MUSICFOLDER="${CELL_NAV_MUSIC:-/library/Music}") ;;
     # Plex starts once to build its own database, and the migration reads its home:
     # the data root is mounted as a real install mounts it, and /transcode is where
     # its entrypoint points Preferences.xml.
@@ -12458,8 +12458,8 @@ migrate_apps_manifests() { # migrate_apps_manifests <file> <src> <uid> <gid>
   # qBittorrent, Sonarr and Radarr are the three the migrate scenario already runs
   # and every rewriter names; the rest are this scenario's.
   migrate_source_apps "$1" "$2" "$3" "$4" qbittorrent sonarr radarr syncthing netronome transmission \
-    deluge rtorrent lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd jellyfin emby filebrowser seerr \
-    maintainerr flood calibre-web navidrome
+    deluge rtorrent lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser \
+    seerr maintainerr flood calibre-web navidrome
 }
 
 # migrate_apps_src_read_key <config.xml>: one Arr's API key, waiting for the app to
@@ -13647,6 +13647,12 @@ cell_box() {
     *" qbittorrent "*) ;;
     *) source_apps="qbittorrent ${source_apps}" ;;
   esac
+  # Navidrome reads one music folder, and the box's is the chart's category: without
+  # an Arr's root folder to rename, the source's is that name already.
+  CELL_NAV_MUSIC=/library/music
+  case " ${source_apps} " in
+    *" lidarr "*) CELL_NAV_MUSIC=/library/Music ;;
+  esac
   log "cell ${app}: the release runs ${source_apps}"
 
   # ---- the source install's host tree ------------------------------------
@@ -13658,7 +13664,13 @@ cell_box() {
     mkdir -p '$CONFIG_PATH'
     chown -R '${puid}:${pgid}' '$WORK/hostfs'" ||
     { echo "could not clear the preamble's host roots"; fail=1; return 0; }
-  mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV"
+  # The two trees a box's data contract names, and one file in each library directory
+  # so a media server's first scan has something to find, as an operator's has.
+  mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV" \
+    "$src/var/data/library/Music"
+  for tree in Movies TV; do
+    printf 's5n e2e: a file in the source library\n' >"$src/var/data/library/${tree}/s5n-e2e.mkv"
+  done
   for a in $source_apps; do
     mkdir -p "$src/var/data/${a}"
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${a}/.s5n-e2e-source"
@@ -13834,7 +13846,7 @@ PY
       [ "$PORTAL_CODE" = 200 ] ||
         { echo "the portal refused the box's own account (${PORTAL_CODE})"; fail=1; }
       signed_in=$path
-      for _ in 1 2 3 4 5 6; do
+      for _ in $(seq 1 60); do
         : >"$hdrs"
         code=$(curl -sS -o "$WORK/cell-page.html" -D "$hdrs" -w '%{http_code}' -b "$jar" -c "$jar" \
           --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
@@ -13846,6 +13858,9 @@ PY
         if [ "$code" = 303 ] && [ "$app" = tautulli ]; then break; fi
         case "$code" in
           200) break ;;
+          # The Gateway's route and the app behind it take a moment after the release
+          # moves: an answer of the gateway's own is asked again, as the first one was.
+          000 | 404 | 503) sleep 1; continue ;;
           301 | 302 | 303 | 307 | 308) ;;
           *) echo "${signed_in} answered ${code} to a signed-in browser, want the app's page"; fail=1; break ;;
         esac

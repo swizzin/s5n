@@ -88,7 +88,15 @@ PY
 # path mappings the rewrite collapses -- on the box both apps read one /data.
 e2e_app_bazarr_check() { # e2e_app_bazarr_check <key>
   local key rc sides=()
-  key=$(cat "${1:-$WORK/source/bazarr.key}")
+  if [ -n "${1:-}" ]; then
+    key=$(cat "$1")
+  else
+    # The chart seals the release Secret's key into the app's config, so the box
+    # answers that one, not the source's: a cell passes no key file.
+    key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' 2>/dev/null |
+      base64 -d || true)
+    [ -n "$key" ] || { echo "the release Secret holds no bazarr-apikey"; return 1; }
+  fi
   # Only the Arrs this release runs: a cell brings one of Bazarr's two.
   for side in sonarr radarr; do
     $K -n "$NS" get svc "$side" >/dev/null 2>&1 && sides+=("$side")

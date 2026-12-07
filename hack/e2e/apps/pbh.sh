@@ -33,7 +33,7 @@ e2e_app_pbh_source() {
 # e2e_app_pbh_check: the box's file is past the migration that writes the privacy block
 # back, its analytics switch is off, and the app answers its own token.
 e2e_app_pbh_check() {
-  local conf version token rows
+  local conf version token qbit
   conf=$(config_read "$CLUSTER" "$CONFIG_PATH/pbh/config/config.yml") || {
     echo "could not read the migrated PeerBanHelper config"; return 1; }
   grep -qx '  analytics: false' <<<"$conf" ||
@@ -48,9 +48,22 @@ e2e_app_pbh_check() {
   curl -sS --max-time 20 -H "Authorization: Bearer ${token}" \
     "http://127.0.0.1:${MIGRATE_PF_PORT}/api/downloaders" >"$WORK/pbh-cell.json" 2>/dev/null || true
   migrate_forward_stop
-  rows=$(python3 -c 'import json, sys
-print(len((json.load(open(sys.argv[1])).get("data") or [])))' "$WORK/pbh-cell.json" 2>/dev/null) || rows="?"
-  [ "$rows" = 0 ] ||
-    { echo "PeerBanHelper holds ${rows} downloaders, and its source had none"; return 1; }
-  echo "  pbh: its own token answers, and it holds the source's no downloaders"
+  # Its source had no downloader; the Job adds the release's qBittorrent, one row.
+  qbit=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null |
+    python3 -c 'import json, sys
+print(json.load(sys.stdin)["qbittorrent"]["url"])' 2>/dev/null || true) || true
+  [ -n "$qbit" ] || { echo "the wiring config names no qBittorrent"; return 1; }
+  python3 - "$WORK/pbh-cell.json" "${qbit%/}/api/v2" <<'PY' || return 1
+import json, sys
+
+path, want = sys.argv[1:3]
+rows = (json.load(open(path)).get("data") or [])
+print("  pbh holds: %s" % [(r.get("name"), r.get("endpoint")) for r in rows])
+if len(rows) != 1:
+    sys.exit("PeerBanHelper holds %d downloaders, want the one the Job made for the release's qBittorrent"
+             % len(rows))
+if (rows[0].get("endpoint") or "").rstrip("/") != want:
+    sys.exit("it dials %r, want the release's %r" % (rows[0].get("endpoint"), want))
+print("  pbh: its own token answers, and its one downloader is the release's qBittorrent")
+PY
 }

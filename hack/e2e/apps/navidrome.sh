@@ -15,24 +15,27 @@ EOF
 # own first-run route makes, a scan, a star on the track and a playlist holding it. The
 # users, stars and playlists are state a migration keeps; the track's path is the one
 # the plan rewrites.
-e2e_app_navidrome_source() { # e2e_app_navidrome_source <src>
+e2e_app_navidrome_source() { # e2e_app_navidrome_source <src> <music dir>
   # shellcheck disable=SC2034 # the flow passes every seed its source tree
   local src=${1:-${CELL_SRC:-}} pod
+  # The directory the app's music folder is: the one its source Deployment scans, which
+  # a cell sets to the box's own category (no Arr renames it there).
+  local music=${2:-${CELL_NAV_MUSIC:-/library/Music}}
   pod=$($K -n "$MIGRATE_LEGACY_NS" get pod -l app=navidrome \
     -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
   [ -n "${pod:-}" ] || { echo "the source navidrome has no pod"; return 1; }
   # The app's own ffmpeg writes the file, tagged, because the scanner probes what it
   # reads and skips what it cannot: a file the seed wrote unprobeable would prove
   # nothing.
-  # shellcheck disable=SC2016 # the pod's shell expands its own $dir and $pod
+  # shellcheck disable=SC2016 # the pod's shell expands its own $dir and $1
   if ! $K -n "$MIGRATE_LEGACY_NS" exec "$pod" -- sh -c '
       set -eu
-      dir="/library/Music/Source Artist/Source Album"
+      dir="$1/Source Artist/Source Album"
       mkdir -p "$dir"
       ffmpeg -nostdin -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 2 \
         -metadata title="Source Track" -metadata artist="Source Artist" \
         -metadata album="Source Album" -codec:a libmp3lame -q:a 9 "$dir/01 Source Track.mp3"
-      test -s "$dir/01 Source Track.mp3"'; then
+      test -s "$dir/01 Source Track.mp3"' sh "$music"; then
     echo "the source navidrome's pod could not write a track into its library"; return 1
   fi
   migrate_forward "$MIGRATE_LEGACY_NS" svc/navidrome 4533 || return 1
@@ -104,9 +107,6 @@ PYNAVSEED
 # answers a made-up path unless the player asks for the real one.
 e2e_app_navidrome_check() { # e2e_app_navidrome_check
   local rc music=/data/media/music
-  # The category a library directory is renamed onto comes from the Arr that names
-  # it: a cell brings none, so its music stays under the name it had.
-  if ! $K -n "$NS" get svc lidarr >/dev/null 2>&1; then music=/data/media/Music; fi
   migrate_forward "$NS" svc/navidrome 4533 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/navidrome" "$CONFIG_PATH/navidrome" \
     "$MIGRATE_APPS_NAV_USER" "$MIGRATE_APPS_NAV_PASSWORD" "$music" <<'PYNAVCHECK'

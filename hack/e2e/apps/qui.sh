@@ -25,7 +25,7 @@ e2e_app_qui_source() {
 # e2e_app_qui_check: box's own account signs in with the release Secret's password, and
 # the app holds no instance the source did not have.
 e2e_app_qui_check() {
-  local base json
+  local base qbit
   QUI_USER=s5n
   QUI_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qui-password}' 2>/dev/null |
     base64 -d || true)
@@ -42,9 +42,23 @@ print((json.load(sys.stdin).get("qui") or {}).get("urlBase") or "/qui")' 2>/dev/
   echo "  qui: POST ${base}/api/auth/login as ${QUI_USER}: ${QUI_LOGIN_CODE}"
   [ "$QUI_LOGIN_CODE" = 200 ] ||
     { echo "qui refused the account box owns (${QUI_LOGIN_CODE}): ${QUI_LOGIN_BODY:-}"; return 1; }
-  json=$(python3 -c 'import json, sys
-print(len(json.load(open(sys.argv[1]))))' "$WORK/qui-cell.json" 2>/dev/null) || json="?"
-  [ "$json" = 0 ] ||
-    { echo "qui holds ${json} instances, and its source had none"; return 1; }
-  echo "  qui: its own account is box's, and it holds the source's no instances"
+  # Its source had no instance; the Job adds the release's qBittorrent, one row.
+  qbit=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null |
+    python3 -c 'import json, sys
+print(json.load(sys.stdin)["qbittorrent"]["url"])' 2>/dev/null || true) || true
+  [ -n "$qbit" ] || { echo "the wiring config names no qBittorrent"; return 1; }
+  python3 - "$WORK/qui-cell.json" "${qbit%/}" <<'PY' || return 1
+import json, sys
+
+path, want = sys.argv[1:3]
+rows = json.load(open(path))
+print("  qui holds: %s" % [(r.get("name"), r.get("host")) for r in rows])
+if len(rows) != 1:
+    sys.exit("qui holds %d instances, want the one the Job made for the release's qBittorrent"
+             % len(rows))
+row = rows[0]
+if (row.get("host") or "").rstrip("/") != want:
+    sys.exit("it dials %r, want the release's %r" % (row.get("host"), want))
+print("  qui: its own account is box's, and its one instance is the release's qBittorrent")
+PY
 }

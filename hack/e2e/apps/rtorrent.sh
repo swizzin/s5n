@@ -261,7 +261,7 @@ e2e_app_rtorrent_source() { # e2e_app_rtorrent_source <src>
 # daemon answers on the peer port the source announced, the rc keeps box's lines, and the
 # session tree is the chart's alone.
 e2e_app_rtorrent_check() {
-  local hash port range
+  local hash port range kept
   hash=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["infohash"])' \
     "$WORK/source/rtorrent-torrent.json") || { echo "could not read the seeded torrent's hash"; return 1; }
   port=$(python3 - "$WORK/grant.yaml" <<'PY'
@@ -279,9 +279,17 @@ PY
     echo "the grant's rtorrent torrent port ${port} is not the ${MIGRATE_APPS_RTORRENT_PORT} the source announced"
     return 1
   fi
-  grep -qE "^· rtorrent torrent port +kept +${MIGRATE_APPS_RTORRENT_PORT} from the source$" "$WORK/apply-migrate.txt" ||
-    { echo "the install did not keep the source's rtorrent torrent port ${MIGRATE_APPS_RTORRENT_PORT}:";
-      grep -i 'rtorrent torrent port' "$WORK/apply-migrate.txt" || true; return 1; }
+  # The install says it kept the source's number. A cell runs cutover, not the migrate
+  # scenario's apply transcript, so there the Service's node port is the same answer.
+  if [ -s "$WORK/apply-migrate.txt" ]; then
+    grep -qE "^· rtorrent torrent port +kept +${MIGRATE_APPS_RTORRENT_PORT} from the source$" "$WORK/apply-migrate.txt" ||
+      { echo "the install did not keep the source's rtorrent torrent port ${MIGRATE_APPS_RTORRENT_PORT}:";
+        grep -i 'rtorrent torrent port' "$WORK/apply-migrate.txt" || true; return 1; }
+  else
+    kept=$($K -n "$NS" get svc rtorrent -o jsonpath='{.spec.ports[?(@.name=="bt-tcp")].nodePort}' 2>/dev/null) || true
+    [ "$kept" = "$MIGRATE_APPS_RTORRENT_PORT" ] ||
+      { echo "the install did not keep the source's rtorrent torrent port ${MIGRATE_APPS_RTORRENT_PORT}: its Service is on ${kept:-none}"; return 1; }
+  fi
   range="${port}-${port}"
   e2e_app_rtorrent_rpc "$NS" pod/rtorrent-0 check "$hash" /data/downloads "$range" "$port" ||
     {
