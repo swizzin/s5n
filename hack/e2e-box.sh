@@ -14494,7 +14494,8 @@ migrate_apps_source_rtorrent() { # migrate_apps_source_rtorrent <src>
 
 # migrate_apps_check_rtorrent: the torrent the source added is still there, its
 # directory is the box's, a full hash check passes against the files at that path, the
-# daemon answers on the peer port the source announced, and the rc keeps box's lines.
+# daemon answers on the peer port the source announced, the rc keeps box's lines, and the
+# session tree is the chart's alone.
 migrate_apps_check_rtorrent() {
   local hash port range
   hash=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["infohash"])' \
@@ -14548,6 +14549,8 @@ PY
   fi
   [ -s "$CONFIG_PATH/rtorrent/sessions/${hash^^}.torrent" ] ||
     { echo "${CONFIG_PATH}/rtorrent/sessions/${hash^^}.torrent is not there: the session was not moved to the chart's directory"; return 1; }
+  [ ! -e "$CONFIG_PATH/rtorrent/.sessions" ] ||
+    { echo "${CONFIG_PATH}/rtorrent/.sessions is still there: the source's session tree is a copy the daemon never reads"; return 1; }
   echo "  rtorrent: the daemon listens on ${port}, and the rc keeps the person's line with the box's path"
 }
 

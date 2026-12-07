@@ -217,6 +217,9 @@ type analysis struct {
 	rcPath   string
 	sessions map[string]outFile
 	settings map[string]outFile
+	// fromDotSessions says the session files came from a source's ~/.sessions, which the
+	// staged copy drops once they are in sessions/.
+	fromDotSessions bool
 	// stopped is the torrents a rehearsal wrote stopped, by hash: a session's three
 	// files are one torrent.
 	stopped map[string]bool
@@ -392,6 +395,7 @@ func (a *analysis) sessionFiles() error {
 	if dir == "" {
 		return nil
 	}
+	a.fromDotSessions = rel == dotSessionsRel
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", filepath.Join(a.in.Dir, rel), err)
@@ -607,6 +611,13 @@ func (a *analysis) apply() error {
 	for name, f := range a.sessions {
 		if err := atomicfile.Write(filepath.Join(a.in.Dir, sessionsRel, name), f.data, f.mode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	// The chart reads sessions/, so the source's ~/.sessions is a second copy of what
+	// this run just wrote, and one the daemon never opens.
+	if a.fromDotSessions {
+		if err := os.RemoveAll(filepath.Join(a.in.Dir, dotSessionsRel)); err != nil { //nolint:forbidigo // the staged copy this run writes, never the source
+			return fmt.Errorf("remove %s: %w", dotSessionsRel, err)
 		}
 	}
 	for rel, f := range a.settings {

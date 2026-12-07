@@ -2,7 +2,9 @@ package rtorrent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -322,6 +324,27 @@ func TestRehearsalCountsATorrentOnce(t *testing.T) {
 	}
 	if got := read(t, dir, filepath.Join(sessionsRel, "abc.torrent")); got != "d4:infod4:name4:Showee" {
 		t.Fatalf("the metainfo came back as %q, want its own bytes", got)
+	}
+}
+
+// TestDotSessionsIsRemovedFromTheStagedCopy: a source's ~/.sessions holds the same
+// torrents the chart's sessions/ now carries, so the staged copy keeps one of them.
+func TestDotSessionsIsRemovedFromTheStagedCopy(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\nsession.path.set = /home/u/.sessions\n")
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrentIn(t, dot, "abc.torrent.rtorrent", 1)
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := os.Stat(dot); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s is still beside the chart's %s: %v", dotSessionsRel, sessionsRel, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); err != nil {
+		t.Fatalf("the session file is not under %s: %v", sessionsRel, err)
 	}
 }
 
