@@ -11826,6 +11826,11 @@ MIGRATE_APPS_NAV_PASSWORD=navidrome-source-password
 # The source Deluge's web login, written into web.conf before either process starts: the
 # seed adds its one torrent over the JSON API, as a client does.
 MIGRATE_APPS_DELUGE_PASSWORD=deluge-source-password
+# The source rTorrent's peer range, on its own numbers: outside the band box picks a
+# node port from (internal/setup/port.go:50), so the port the migrated daemon listens
+# on is the grant's and not the one it came from.
+MIGRATE_APPS_RTORRENT_PORT=51420
+MIGRATE_APPS_RTORRENT_RANGE=51420-51429
 # The source's library mount, as an operator's install names it, and Bazarr's own
 # view of the same tree: a directory the Arr does not have, which is what makes its
 # path mapping a mapping rather than a no-op.
@@ -11872,7 +11877,15 @@ migrate_apps_source_app() { # migrate_apps_source_app <file> <name> <image> <por
   # Deluge's image is one entry point: the daemon is its default command and the web UI is
   # the other, over one /config. The seed drives the web API, so it gets the second
   # container and the only listening process carries the readiness probe.
-  local primary_ports="" primary_probe="" extra_container=""
+  local primary_ports="" primary_probe="" extra_container="" primary_args=""
+  # rTorrent has no HTTP side at all: the seed and the read-back ask its XML-RPC over
+  # the SCGI socket (apps/rtorrent/README.md, "health"), so the pod gets a writable
+  # directory for it and the source's own rc instead of the image's example.
+  if [ "$name" = rtorrent ]; then
+    primary_args="          args:${nl}            - -n${nl}            - -o${nl}            - import=/config/rtorrent.rc${nl}"
+    mount_lines+="            - name: run${nl}              mountPath: /run/rtorrent${nl}"
+    volume_lines+="        - name: run${nl}          emptyDir: {}${nl}"
+  fi
   if [ "$name" = deluge ]; then
     extra_container="        - name: web${nl}          image: ${image}${nl}          command: [\"/usr/local/bin/deluge-web\"]${nl}          args: [\"-d\", \"-c\", \"/config\"]${nl}          ports:${nl}            - name: http${nl}              containerPort: ${port}${nl}          readinessProbe:${nl}            tcpSocket:${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}          volumeMounts:${nl}${mount_lines}"
   else
@@ -11907,7 +11920,7 @@ spec:
           env:
             - name: TZ
               value: UTC
-${env_lines}${primary_ports}${primary_probe}          volumeMounts:
+${env_lines}${primary_args}${primary_ports}${primary_probe}          volumeMounts:
 ${mount_lines}${extra_container}      volumes:
 ${volume_lines}---
 apiVersion: v1
@@ -11975,6 +11988,12 @@ EOF
   deluge_image=$(chart_image deluge) ||
     { echo "could not read the chart's deluge pin from charts/s5n/variants.yaml"; return 1; }
   migrate_apps_source_app "$file" deluge "$deluge_image" 8112 /config downloads no
+  # The third torrent client: no web server, so the seed and the read-back ask its
+  # XML-RPC over the socket the rc names, on a peer range of its own.
+  local rtorrent_image
+  rtorrent_image=$(chart_image rtorrent) ||
+    { echo "could not read the chart's rtorrent pin from charts/s5n/variants.yaml"; return 1; }
+  migrate_apps_source_app "$file" rtorrent "$rtorrent_image" "$MIGRATE_APPS_RTORRENT_PORT" /config downloads no
   for app in lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome; do
     case "$app" in
       lidarr) port=8686; trees=library; cache=no; env=() ;;
@@ -14250,6 +14269,285 @@ print("  deluge: the torrent saves into /data/downloads and is seeding")
   return "$rc"
 }
 
+# MIGRATE_APPS_RTORRENT_RPC is the XML-RPC client both of rTorrent's steps run from
+# inside the pod, over the SCGI socket its rc names (src/rpc/scgi_task.cc:120-175 at
+# v0.16.29): the daemon has no HTTP server of its own, and the filter in front of its
+# socket answers only the methods a client sends, so d.hashing and the peer range are
+# asked at the socket, as the image's PHP does for ruTorrent's plugins.
+MIGRATE_APPS_RTORRENT_RPC=$(cat <<'PHP'
+$socket = "/run/rtorrent/rpc.sock";
+
+function rpc_call($method, $params = array()) {
+    global $socket;
+    $body = '<?xml version="1.0"?><methodCall><methodName>' . $method . '</methodName><params>';
+    foreach ($params as $param) {
+        $body .= '<param><value><string>' . htmlspecialchars($param, ENT_XML1) . '</string></value></param>';
+    }
+    $body .= '</params></methodCall>';
+    $head = "CONTENT_LENGTH\0" . strlen($body) . "\0"
+        . "SCGI\0" . "1\0"
+        . "REQUEST_METHOD\0" . "POST\0"
+        . "REQUEST_URI\0" . "/RPC2\0"
+        . "CONTENT_TYPE\0" . "text/xml\0";
+    $handle = @stream_socket_client("unix://" . $socket, $errno, $errstr, 5);
+    if ($handle === false) {
+        return null;
+    }
+    fwrite($handle, strlen($head) . ":" . $head . "," . $body);
+    stream_set_timeout($handle, 60);
+    $raw = "";
+    while (!feof($handle)) {
+        $chunk = fread($handle, 8192);
+        if ($chunk === false || $chunk === "") {
+            break;
+        }
+        $raw .= $chunk;
+    }
+    fclose($handle);
+    $at = strpos($raw, "\r\n\r\n");
+    $reply = $at === false ? $raw : substr($raw, $at + 4);
+    if (preg_match('#<fault>(.*?)</fault>#s', $reply, $match)) {
+        return "fault: " . trim(preg_replace('#\s+#', " ", strip_tags($match[1])));
+    }
+    if (!preg_match('#<param>\s*<value>(.*?)</value>\s*</param>#s', $reply, $match)) {
+        return "unreadable: " . trim(preg_replace('#\s+#', " ", strip_tags($reply)));
+    }
+    return html_entity_decode(trim(strip_tags($match[1])), ENT_QUOTES | ENT_XML1);
+}
+
+function answered() {
+    $last = null;
+    for ($i = 0; $i < 120; $i++) {
+        $last = rpc_call("system.client_version");
+        if ($last !== null && strpos($last, "fault:") !== 0 && strpos($last, "unreadable:") !== 0) {
+            return $last;
+        }
+        sleep(2);
+    }
+    fwrite(STDERR, "rTorrent never answered its XML-RPC socket: " . var_export($last, true) . "\n");
+    exit(1);
+}
+
+$mode = isset($argv[1]) ? $argv[1] : "";
+$version = answered();
+
+if ($mode === "seed") {
+    $hash = strtoupper($argv[2]);
+    $torrent = $argv[3];
+    $directory = $argv[4];
+    $loaded = rpc_call("load.start", array("", $torrent, "d.directory.set=" . $directory));
+    if ($loaded === null || strpos($loaded, "fault:") === 0) {
+        fwrite(STDERR, "load.start " . $torrent . ": " . var_export($loaded, true) . "\n");
+        exit(1);
+    }
+    $state = array();
+    for ($i = 0; $i < 180; $i++) {
+        $state["directory"] = rpc_call("d.directory", array($hash));
+        $state["complete"] = rpc_call("d.complete", array($hash));
+        $state["hashing"] = rpc_call("d.hashing", array($hash));
+        $state["bytes_done"] = rpc_call("d.bytes_done", array($hash));
+        $state["size_bytes"] = rpc_call("d.size_bytes", array($hash));
+        if ($state["complete"] === "1" && $state["hashing"] === "0") {
+            break;
+        }
+        sleep(1);
+    }
+    if (rpc_call("d.hash", array($hash)) !== $hash) {
+        fwrite(STDERR, "the source holds no torrent " . $hash . "\n");
+        exit(1);
+    }
+    if (rtrim((string) $state["directory"], "/") !== rtrim($directory, "/")) {
+        fwrite(STDERR, "the source torrent loads from " . var_export($state["directory"], true) . ", want " . $directory . "\n");
+        exit(1);
+    }
+    if ($state["complete"] !== "1" || $state["hashing"] !== "0") {
+        fwrite(STDERR, "the source torrent never completed: " . json_encode($state) . "\n");
+        exit(1);
+    }
+    if ($state["bytes_done"] !== $state["size_bytes"]) {
+        fwrite(STDERR, "the source torrent is " . $state["bytes_done"] . " of " . $state["size_bytes"] . " bytes\n");
+        exit(1);
+    }
+    $saved = rpc_call("d.save_full_session", array($hash));
+    if ($saved === null || strpos($saved, "fault:") === 0) {
+        fwrite(STDERR, "d.save_full_session: " . var_export($saved, true) . "\n");
+        exit(1);
+    }
+    fwrite(STDERR, "  rtorrent: added " . $hash . " at " . $directory . ", complete and seeding, its session saved\n");
+    exit(0);
+}
+
+if ($mode === "check") {
+    $hash = strtoupper($argv[2]);
+    $directory = $argv[3];
+    $range = $argv[4];
+    $port = $argv[5];
+    // The pod is Ready when the daemon's peer port is listening, which the rc sets
+    // before it loads its session: the torrent appears a moment later.
+    $present = null;
+    for ($i = 0; $i < 120; $i++) {
+        $present = rpc_call("d.hash", array($hash));
+        if ($present === $hash) {
+            break;
+        }
+        sleep(1);
+    }
+    if ($present !== $hash) {
+        fwrite(STDERR, "the migrated daemon holds no torrent " . $hash . ": " . var_export($present, true) . "\n");
+        exit(1);
+    }
+    $now = rpc_call("d.directory", array($hash));
+    if (rtrim((string) $now, "/") !== rtrim($directory, "/")) {
+        fwrite(STDERR, "the migrated torrent loads from " . var_export($now, true) . ", want " . $directory . "\n");
+        exit(1);
+    }
+    // The resume a migration carries can claim completion from the source's numbers:
+    // a full hash check is what proves the files are where the rewritten path says.
+    $checked = rpc_call("d.check_hash", array($hash));
+    if ($checked === null || strpos($checked, "fault:") === 0) {
+        fwrite(STDERR, "d.check_hash: " . var_export($checked, true) . "\n");
+        exit(1);
+    }
+    $state = array();
+    for ($i = 0; $i < 180; $i++) {
+        $state["complete"] = rpc_call("d.complete", array($hash));
+        $state["hashing"] = rpc_call("d.hashing", array($hash));
+        $state["bytes_done"] = rpc_call("d.bytes_done", array($hash));
+        $state["size_bytes"] = rpc_call("d.size_bytes", array($hash));
+        $state["left_bytes"] = rpc_call("d.left_bytes", array($hash));
+        if ($state["complete"] === "1" && $state["hashing"] === "0") {
+            break;
+        }
+        sleep(1);
+    }
+    if ($state["complete"] !== "1" || $state["hashing"] !== "0") {
+        fwrite(STDERR, "the migrated torrent does not verify complete: " . json_encode($state) . "\n");
+        exit(1);
+    }
+    if ($state["bytes_done"] !== $state["size_bytes"] || $state["left_bytes"] !== "0") {
+        fwrite(STDERR, "the migrated torrent is " . $state["bytes_done"] . " of " . $state["size_bytes"] . " bytes, " . $state["left_bytes"] . " left\n");
+        exit(1);
+    }
+    $listening = rpc_call("network.listen.port.range");
+    if ($listening !== $range) {
+        fwrite(STDERR, "the migrated daemon listens on " . var_export($listening, true) . ", want the grant range " . $range . "\n");
+        exit(1);
+    }
+    $bound = rpc_call("network.listen.port");
+    if ($bound !== $port) {
+        fwrite(STDERR, "the migrated daemon bound port " . var_export($bound, true) . ", want the grant's " . $port . "\n");
+        exit(1);
+    }
+    fwrite(STDERR, "  rtorrent: " . $hash . " loads from " . $directory . ", verifies complete, listens on " . $bound . "\n");
+    exit(0);
+}
+
+fwrite(STDERR, "unknown mode " . $mode . "\n");
+exit(2);
+PHP
+)
+
+# migrate_apps_rtorrent_rpc <namespace> <target> <mode> [args...]: one of the two
+# conversations above, from inside the pod whose files it reads.
+migrate_apps_rtorrent_rpc() { # migrate_apps_rtorrent_rpc <namespace> <target> <mode> [args...]
+  local ns=$1 target=$2
+  shift 2
+  $K -n "$ns" exec "$target" -c rtorrent -- php -r "$MIGRATE_APPS_RTORRENT_RPC" "$@"
+}
+
+# migrate_apps_source_rtorrent <src>: one torrent added to the source daemon over its
+# own XML-RPC, from a .torrent this script makes over a file under the source's
+# downloads. load.start with d.directory.set is the call the Arrs send
+# (RTorrentProxy.cs:166-186 at 5.0.0.3041); d.save_full_session is what writes the
+# merged <hash>.torrent a restart loads (src/session/download_storer.cc:85-95 at
+# v0.16.29), so the session the migration carries holds the source's directory.
+migrate_apps_source_rtorrent() { # migrate_apps_source_rtorrent <src>
+  local src=$1 file="$src/var/data/Downloads/rtorrent.mkv" torrent="$src/var/data/rtorrent/rtorrent.torrent" hash
+  printf 's5n e2e: a downloaded file rTorrent checks the torrent against\n' >"$file"
+  python3 hack/make-torrent.py --file "$file" --name rtorrent.mkv \
+    --announce http://tracker.example.test/announce --out "$torrent" \
+    --meta "$WORK/source/rtorrent-torrent.json" >/dev/null ||
+    { echo "could not make the source rTorrent's torrent"; return 1; }
+  hash=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["infohash"])' \
+    "$WORK/source/rtorrent-torrent.json") ||
+    { echo "could not read the source rTorrent's torrent hash"; return 1; }
+  migrate_apps_rtorrent_rpc "$MIGRATE_LEGACY_NS" deployment/rtorrent seed \
+    "$hash" /config/rtorrent.torrent /downloads ||
+    {
+      echo "  the source rTorrent's view of /downloads:"
+      $K -n "$MIGRATE_LEGACY_NS" exec deployment/rtorrent -- sh -c \
+        'id; ls -lan /downloads; wc -c /downloads/rtorrent.mkv' 2>&1 | sed 's/^/    /' || true
+      echo "  the source rTorrent's log:"
+      $K -n "$MIGRATE_LEGACY_NS" logs deployment/rtorrent --tail=60 2>&1 | sed 's/^/    /' || true
+      return 1
+    }
+  # A full save runs on the session thread: the file appearing under the source's
+  # session directory is the flush, not the daemon's exit.
+  for i in $(seq 1 60); do
+    [ -s "$src/var/data/rtorrent/.sessions/${hash^^}.torrent" ] && break
+    sleep 1
+  done
+  [ -s "$src/var/data/rtorrent/.sessions/${hash^^}.torrent" ] ||
+    { echo "the source rTorrent wrote no .sessions/${hash^^}.torrent, so the migration has no stored directory to rewrite"; return 1; }
+  echo "  rtorrent: one torrent, its session under the source's own .sessions: $(ls "$src/var/data/rtorrent/.sessions" | tr '\n' ' ')"
+}
+
+# migrate_apps_check_rtorrent: the torrent the source added is still there, its
+# directory is the box's, a full hash check passes against the files at that path, and
+# the peer range is the grant's.
+migrate_apps_check_rtorrent() {
+  local hash port range
+  hash=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["infohash"])' \
+    "$WORK/source/rtorrent-torrent.json") || { echo "could not read the seeded torrent's hash"; return 1; }
+  port=$(python3 - "$WORK/grant.yaml" <<'PY'
+import sys, yaml
+grant = yaml.safe_load(open(sys.argv[1])) or {}
+print(((grant.get("apps") or {}).get("rtorrent") or {}).get("torrent", {}).get("port", ""))
+PY
+  ) || true
+  case "$port" in
+    ''|*[!0-9]*) echo "the grant records no rtorrent torrent port"; return 1 ;;
+  esac
+  # A node port is box's own answer; the source's range is not one, so a daemon on this
+  # number came from the grant rather than from the rc it migrated.
+  if [ "$port" -lt 30000 ] || [ "$port" -gt 32767 ]; then
+    echo "the grant's rtorrent torrent port ${port} is outside the NodePort range, so it is not the port box assigned"
+    return 1
+  fi
+  range="${port}-${port}"
+  migrate_apps_rtorrent_rpc "$NS" pod/rtorrent-0 check "$hash" /data/downloads "$range" "$port" ||
+    {
+      echo "  the migration's rows for rtorrent:"
+      grep -E "^  rtorrent " "$WORK/apply-report-rows.txt" 2>/dev/null | sed 's/^/    /' || true
+      echo "  the snapshot's rtorrent entries:"
+      tar -tzf "$snapshot" 2>/dev/null | grep -E '^config/rtorrent/' | sed 's/^/    /' || true
+      echo "  the migrated rtorrent config on the host:"
+      ls -lanR "$CONFIG_PATH/rtorrent" 2>&1 | sed 's/^/    /' | head -60 || true
+      echo "  the box's view of the torrent and its sessions:"
+      $K -n "$NS" exec rtorrent-0 -c rtorrent -- sh -c \
+        'id; ls -lan /data/downloads; ls -lan /config/sessions; ls -lan /config/.sessions' 2>&1 | sed 's/^/    /' || true
+      echo "  the migrated rTorrent's log:"
+      $K -n "$NS" logs rtorrent-0 -c rtorrent --tail=60 2>&1 | sed 's/^/    /' || true
+      return 1
+    }
+  # The rc the migration left: box's own lines are gone, the source's paths are gone,
+  # and a line the person kept names the box's tree.
+  [ -f "$CONFIG_PATH/rtorrent/rtorrent.rc" ] ||
+    { echo "${CONFIG_PATH}/rtorrent/rtorrent.rc is not there"; return 1; }
+  grep -qF 'execute.nothrow = mkdir,-p,/data/downloads/watch' "$CONFIG_PATH/rtorrent/rtorrent.rc" ||
+    { echo "the migrated rtorrent.rc does not rewrite the person's /downloads/watch line:";
+      sed 's/^/    /' "$CONFIG_PATH/rtorrent/rtorrent.rc"; return 1; }
+  if grep -qF "$MIGRATE_APPS_RTORRENT_PORT" "$CONFIG_PATH/rtorrent/rtorrent.rc" ||
+    grep -qF '/config/.sessions' "$CONFIG_PATH/rtorrent/rtorrent.rc"; then
+    echo "the migrated rtorrent.rc still names the source's peer port or session directory:"
+    sed 's/^/    /' "$CONFIG_PATH/rtorrent/rtorrent.rc"
+    return 1
+  fi
+  [ -s "$CONFIG_PATH/rtorrent/sessions/${hash^^}.torrent" ] ||
+    { echo "${CONFIG_PATH}/rtorrent/sessions/${hash^^}.torrent is not there: the session was not moved to the chart's directory"; return 1; }
+  echo "  rtorrent: the daemon listens on ${port}, and the rc keeps the person's line with the box's path"
+}
+
 # migrate_apps_source_nzbget <src>: the source's roots on its data mount, a category
 # with a directory of its own, and its own control login, all through the app's
 # JSON-RPC saveconfig (daemon/remote/XmlRpc.cpp:3227-3247 at v26.3). The category is
@@ -14648,7 +14946,7 @@ migrate_apps_box() {
     "$src/var/data/syncthing/config" "$src/var/data/library/Synced" \
     "$src/var/data/syncthing/home-tilde" "$src/var/data/syncthing/home-abs" \
     "$src/var/data/netronome/.config/netronome" \
-    "$src/var/data/transmission" "$src/var/data/deluge"
+    "$src/var/data/transmission" "$src/var/data/deluge" "$src/var/data/rtorrent"
   # Neither tree is box's layout: the downloads keep their capital, the library is
   # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
   for instance in sonarr radarr lidarr; do
@@ -14661,7 +14959,7 @@ migrate_apps_box() {
       "$src/var/data/library/${folder}/${instance}.mkv"
   done
   # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission deluge; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood calibre-web navidrome transmission deluge rtorrent; do
     printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
   done
   # The source Transmission's session: its RPC reachable from this run and its own
@@ -14684,6 +14982,24 @@ EOF
   # The source Deluge: neither file may be missing when both processes start, and its
   # web login is this run's own, so the seed can sign in.
   migrate_apps_deluge_config "$src/var/data/deluge"
+  # The source rTorrent's own rc: the session and download directories are the
+  # source's, its peer range is the source's, and the one line the chart does not own
+  # names a path the migration has to rewrite. box's own keys come from the chart's
+  # rc, so the migration drops the rest rather than leave dead settings behind.
+  cat >"$src/var/data/rtorrent/rtorrent.rc" <<EOF
+# The source install's rc, at the paths it keeps: /config and /downloads.
+system.daemon.set = true
+network.scgi.open_local = /run/rtorrent/rpc.sock
+execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
+execute.nothrow = mkdir,-p,/config/.sessions
+execute.nothrow = mkdir,-p,/downloads/watch
+session.path.set = /config/.sessions
+directory.default.set = /downloads
+network.listen.port.range.set = ${MIGRATE_APPS_RTORRENT_RANGE}
+network.listen.port.random.set = no
+log.open_file = "rtorrent", /proc/self/fd/1
+log.add_output = "errors", "rtorrent"
+EOF
 printf 's5n e2e: this config directory was the source install\n' \
     >"$src/var/data/syncthing/config/.s5n-e2e-source"
   # A file per folder in the source's home, which the run must carry by renaming
@@ -14762,7 +15078,7 @@ EOF
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge rtorrent; do
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
       echo "${app} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
@@ -14843,6 +15159,9 @@ EOF
   if ! migrate_apps_source_deluge "$src"; then
     echo "could not seed the source deluge"; fail=1; return 0
   fi
+  if ! migrate_apps_source_rtorrent "$src"; then
+    echo "could not seed the source rtorrent"; fail=1; return 0
+  fi
   if ! migrate_apps_source_nzbget "$src"; then
     echo "could not seed the source nzbget"; fail=1; return 0
   fi
@@ -14859,7 +15178,7 @@ EOF
   # ---- stopping the source, the way an operator cuts over ------------------
   log "stopping the source, and taking the plan and the final snapshot"
   $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge rtorrent; do
     $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
   done
   # Deluge writes each torrent's resume data when the daemon stops, and the migration
@@ -14890,7 +15209,7 @@ EOF
     { echo "the snapshot holds no report.txt"; fail=1; return 0; }
   report="$WORK/report.txt"
   rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge rtorrent; do
     grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
       { echo "the report does not name ${app}, and the source runs it:";
         grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
@@ -14991,7 +15310,7 @@ EOF
     { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge ||
+  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge rtorrent ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
   # The timer, which a real migrated box needs: bootstrap's own bytes.
@@ -15005,7 +15324,7 @@ EOF
 
   # ---- each app, on the chart's own image, answers what its rewriter promised
   log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge; do
+  for instance in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome calibre-web navidrome transmission deluge rtorrent; do
     # One instance per app here, and an app's own name may hold a hyphen.
     app=$instance
     expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
@@ -15057,6 +15376,7 @@ EOF
   migrate_apps_check_nzbget || fail=1
   migrate_apps_check_transmission || fail=1
   migrate_apps_check_deluge || fail=1
+  migrate_apps_check_rtorrent || fail=1
   migrate_apps_check_flood "$WORK/source/flood.destination" || fail=1
   migrate_apps_check_navidrome || fail=1
   [ "$fail" = 0 ] || return 0
@@ -15237,7 +15557,7 @@ PYLOGIN
     [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
       { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
   done
-  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission deluge; do
+  for app in qbittorrent sonarr radarr lidarr prowlarr jackett nzbhydra2 bazarr sabnzbd nzbget jellyfin emby filebrowser seerr maintainerr flood syncthing netronome navidrome transmission deluge rtorrent; do
     [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
       { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
   done
