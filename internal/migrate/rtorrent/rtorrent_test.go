@@ -144,6 +144,32 @@ func TestDotSessionsAreWrittenUnderTheChartsName(t *testing.T) {
 	}
 }
 
+// TestEverySessionFileIsCarried: the chart reads sessions/, and rTorrent keeps a
+// torrent's metainfo and its two resume files apart, so a file whose bytes this package
+// does not move is written there too: without the metainfo the box has no torrent at all.
+func TestEverySessionFileIsCarried(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\n")
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dot, "abc.torrent", "d4:infod4:name4:Showee")
+	sessionTorrentIn(t, dot, "abc.torrent.libtorrent_resume", 1)
+	sessionTorrentIn(t, dot, "abc.torrent.rtorrent", 1)
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	for _, name := range []string{"abc.torrent", "abc.torrent.libtorrent_resume", "abc.torrent.rtorrent"} {
+		if _, err := os.Stat(filepath.Join(dir, sessionsRel, name)); err != nil {
+			t.Fatalf("%s is not in %s: %v", name, sessionsRel, err)
+		}
+	}
+	if got := read(t, dir, filepath.Join(sessionsRel, "abc.torrent")); got != "d4:infod4:name4:Showee" {
+		t.Fatalf("the metainfo came back as %q, want its own bytes", got)
+	}
+}
+
 func sessionTorrent(t *testing.T, dir, name string, state int64) {
 	t.Helper()
 	sessionTorrentIn(t, filepath.Join(dir, sessionsRel), name, state)

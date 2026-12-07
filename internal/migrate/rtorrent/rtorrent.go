@@ -3,11 +3,12 @@
 // that kept the source's paths finds none of its files and rechecks from zero, with the
 // copies right there.
 //
-// The session format is 0.16's: <hash>.torrent (the full metainfo with the rtorrent and
-// libtorrent_resume keys), <hash>.torrent.rtorrent (only the rtorrent keys, where
-// d.directory.set stores "directory" and d.tied_to_file its file, command_download.cc
-// and core/download.cc:158-161 at v0.16.29) and <hash>.torrent.libtorrent_resume. Every
-// key this package does not name comes back byte for byte.
+// A 0.16 session is three files per torrent: <hash>.torrent (the metainfo),
+// <hash>.torrent.rtorrent (the rtorrent keys, where d.directory.set stores "directory",
+// src/core/download.cc:145 at v0.16.29) and <hash>.torrent.libtorrent_resume, which the
+// loader reads beside the metainfo (src/core/download_factory.cc:192-205;
+// src/session/download_storer.cc:209-236 writes the three). The chart reads its own
+// sessions/, so all three are written there, and only the keys this package names change.
 package rtorrent
 
 import (
@@ -380,7 +381,9 @@ func isSessionFile(name string) bool {
 }
 
 // sessionFile rewrites one session file and marks a rehearsal's torrent stopped in
-// both copies a torrent has: the full .torrent and its .rtorrent.
+// every copy a torrent has. Every file is written into the chart's sessions/, rewritten
+// or not: only what is written there reaches the box, and a torrent needs its metainfo
+// and both resume files beside it.
 func (a *analysis) sessionFile(dir, rel string, e fs.DirEntry) error {
 	name := e.Name()
 	info, err := e.Info()
@@ -402,14 +405,14 @@ func (a *analysis) sessionFile(dir, rel string, e fs.DirEntry) error {
 			a.stopped++
 		}
 	}
-	if !changed {
-		return nil
+	if changed {
+		data, err := bencode.Encode(v)
+		if err != nil {
+			return fmt.Errorf("%s/%s: %w", rel, name, err)
+		}
+		raw = data
 	}
-	data, err := bencode.Encode(v)
-	if err != nil {
-		return fmt.Errorf("%s/%s: %w", rel, name, err)
-	}
-	a.sessions[name] = outFile{data: data, mode: info.Mode().Perm()}
+	a.sessions[name] = outFile{data: raw, mode: info.Mode().Perm()}
 	return nil
 }
 
