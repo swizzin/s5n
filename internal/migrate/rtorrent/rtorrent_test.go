@@ -70,6 +70,31 @@ dht = auto
 encryption = allow_incoming,try_outgoing,enable_retry
 `
 
+// TestPeerPortReadsTheRcRange: the source's peers dial the first number of the range its
+// rc set, under either the 0.16 name or the one an older rc holds.
+func TestPeerPortReadsTheRcRange(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, body string
+		want             int
+		wantOK           bool
+	}{
+		{name: "0.16's canonical name", file: rcRel, body: "network.listen.port.range.set = 30042-30051\n", want: 30042, wantOK: true},
+		{name: "swizzin's old name", file: rcRel, body: "network.port_range.set = 50000-51500\n", want: 50000, wantOK: true},
+		{name: "a dotfile", file: rcDotRel, body: "# mine\nport_range.set = 51000-51100\n", want: 51000, wantOK: true},
+		{name: "commented out", file: rcRel, body: "# network.listen.port.range.set = 30042-30051\n", wantOK: false},
+		{name: "none", file: rcRel, body: "throttle.max_peers.normal.set = 100\n", wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, tc.file, tc.body)
+			got, ok := PeerPort(dir)
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("PeerPort = %d, %v; want %d, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
 // TestRCTranslation: the person's settings survive with 0.16's names, the paths move,
 // and the keys the chart's rc owns are gone rather than left as dead settings.
 func TestRCTranslation(t *testing.T) {

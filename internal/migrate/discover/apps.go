@@ -18,6 +18,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/jackconf"
 	"github.com/swizzin/s5n/internal/migrate/carry"
+	"github.com/swizzin/s5n/internal/migrate/rtorrent"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 	"github.com/swizzin/s5n/internal/nzbconf"
 	"github.com/swizzin/s5n/internal/nzhconf"
@@ -735,9 +736,8 @@ func transmissionPort(_ string, conf appConfig, _ map[string]string) (int, bool,
 	return 0, false, nil
 }
 
-// rtorrentPort is the peer port the source's rc announces. The canonical 0.16 name is
-// network.listen.port.range (src/command_network.cc:319-324 at v0.16.29); the older
-// spellings are what a pre-0.16 or swizzin rc holds, and a rewrite translates them.
+// rtorrentPort is the peer port the source's rc announces, read by the rewriter's own
+// parser so a migration keeps the number discover proposed.
 func rtorrentPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
 	for _, name := range []string{"rtorrent.rc", ".rtorrent.rc"} {
 		data, ok, err := conf.file(name)
@@ -747,34 +747,12 @@ func rtorrentPort(_ string, conf appConfig, _ map[string]string) (int, bool, err
 		if !ok {
 			continue
 		}
-		if port := rtorrentRCPort(data); port > 0 {
+		if port := rtorrent.PortRange(data); port > 0 {
 			return port, true, nil
 		}
 		return 0, false, nil
 	}
 	return 0, false, nil
-}
-
-// rtorrentRCPort reads the first number of the range the rc sets.
-func rtorrentRCPort(data []byte) int {
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(key) {
-		case "network.listen.port.range.set", "network.port_range.set", "port_range.set":
-			first, _, _ := strings.Cut(strings.TrimSpace(value), "-")
-			if p, err := strconv.Atoi(strings.TrimSpace(first)); err == nil && p > 0 && p <= 65535 {
-				return p
-			}
-		}
-	}
-	return 0
 }
 
 // tautulliPort is matched without case: Tautulli and PlexPy wrote it differently.

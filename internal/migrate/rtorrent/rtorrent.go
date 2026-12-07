@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
@@ -131,6 +132,48 @@ var stateKeys = map[string]bool{
 	"directory_base": true,
 	"tied_to_file":   true,
 	"path":           true,
+}
+
+// PeerPort reads the first port of the range the source's rc announced, or says it
+// named none. Only that port is kept: the chart's rc listens on one port
+// (charts/s5n/templates/workloads.yaml:186), so the rest of a range has no line to
+// survive on.
+func PeerPort(dir string) (int, bool) {
+	for _, name := range []string{rcRel, rcDotRel} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		if port := PortRange(raw); port > 0 {
+			return port, true
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
+// PortRange is the first number of the range an rc line sets, under the canonical 0.16
+// name (src/command_network.cc:319-324 at v0.16.29) or the older spelling a pre-0.16 or
+// swizzin rc holds; 0 when it names none.
+func PortRange(data []byte) int {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case cmdPortRangeSet, "network.port_range.set", "port_range.set":
+			first, _, _ := strings.Cut(strings.TrimSpace(value), "-")
+			if p, err := strconv.Atoi(strings.TrimSpace(first)); err == nil && p > 0 && p <= 65535 {
+				return p
+			}
+		}
+	}
+	return 0
 }
 
 type rewriter struct{}

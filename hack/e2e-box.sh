@@ -11826,11 +11826,11 @@ MIGRATE_APPS_NAV_PASSWORD=navidrome-source-password
 # The source Deluge's web login, written into web.conf before either process starts: the
 # seed adds its one torrent over the JSON API, as a client does.
 MIGRATE_APPS_DELUGE_PASSWORD=deluge-source-password
-# The source rTorrent's peer range, on its own numbers: outside the band box picks a
-# node port from (internal/setup/port.go:50), so the port the migrated daemon listens
-# on is the grant's and not the one it came from.
-MIGRATE_APPS_RTORRENT_PORT=51420
-MIGRATE_APPS_RTORRENT_RANGE=51420-51429
+# The source rTorrent's first peer port, in the band box picks a node port from
+# (internal/setup/port.go:50): the number its peers learned is one this cluster can hold,
+# so the migration keeps it, and the daemon must answer on it.
+MIGRATE_APPS_RTORRENT_PORT=30042
+MIGRATE_APPS_RTORRENT_RANGE=30042-30051
 # The source's library mount, as an operator's install names it, and Bazarr's own
 # view of the same tree: a directory the Arr does not have, which is what makes its
 # path mapping a mapping rather than a no-op.
@@ -14493,8 +14493,8 @@ migrate_apps_source_rtorrent() { # migrate_apps_source_rtorrent <src>
 }
 
 # migrate_apps_check_rtorrent: the torrent the source added is still there, its
-# directory is the box's, a full hash check passes against the files at that path, and
-# the peer range is the grant's.
+# directory is the box's, a full hash check passes against the files at that path, the
+# daemon answers on the peer port the source announced, and the rc keeps box's lines.
 migrate_apps_check_rtorrent() {
   local hash port range
   hash=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["infohash"])' \
@@ -14508,12 +14508,15 @@ PY
   case "$port" in
     ''|*[!0-9]*) echo "the grant records no rtorrent torrent port"; return 1 ;;
   esac
-  # A node port is box's own answer; the source's range is not one, so a daemon on this
-  # number came from the grant rather than from the rc it migrated.
-  if [ "$port" -lt 30000 ] || [ "$port" -gt 32767 ]; then
-    echo "the grant's rtorrent torrent port ${port} is outside the NodePort range, so it is not the port box assigned"
+  # The source's number, kept rather than picked: the grant, the install's own row
+  # and the daemon all have to say so.
+  if [ "$port" != "$MIGRATE_APPS_RTORRENT_PORT" ]; then
+    echo "the grant's rtorrent torrent port ${port} is not the ${MIGRATE_APPS_RTORRENT_PORT} the source announced"
     return 1
   fi
+  grep -qE "^· rtorrent torrent port +kept +${MIGRATE_APPS_RTORRENT_PORT} from the source$" "$WORK/apply-migrate.txt" ||
+    { echo "the install did not keep the source's rtorrent torrent port ${MIGRATE_APPS_RTORRENT_PORT}:";
+      grep -i 'rtorrent torrent port' "$WORK/apply-migrate.txt" || true; return 1; }
   range="${port}-${port}"
   migrate_apps_rtorrent_rpc "$NS" pod/rtorrent-0 check "$hash" /data/downloads "$range" "$port" ||
     {

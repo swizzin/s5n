@@ -469,6 +469,29 @@ func TestSourcePortsReadsTheSnapshotsPeerPorts(t *testing.T) {
 	}
 }
 
+// rTorrent's peers learn the first port of the range its rc announced, so a migration
+// keeps that number and configure picks one only for an rc that named none.
+func TestSourcePortsReadsTheRtorrentRange(t *testing.T) {
+	dir := t.TempDir()
+	opened := &bundle.Opened{Dir: dir, Configs: map[string]string{}}
+	at := filepath.Join(dir, archive.ConfigPrefix, "rtorrent")
+	opened.Configs["rtorrent"] = at
+	if err := os.MkdirAll(at, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(at, "rtorrent.rc"), []byte("network.listen.port.range.set = 30042-30051\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := planWithData()
+	p.Apps["rtorrent"] = plan.App{Kind: "kubernetes", Source: "rtorrent", Config: "/srv/apps/rtorrent"}
+
+	got := sourcePorts(p, opened, chartCatalog(t))
+	want := map[string]int{"apps.rtorrent.torrent.port": 30042}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("source ports = %v, want %v", got, want)
+	}
+}
+
 // A listen address of "default" is Syncthing's own 22000, and the first address
 // with a port is the one peers dial.
 func TestSyncthingSyncPort(t *testing.T) {

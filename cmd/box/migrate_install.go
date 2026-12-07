@@ -28,6 +28,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/deluge"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/qbit"
+	"github.com/swizzin/s5n/internal/migrate/rtorrent"
 	"github.com/swizzin/s5n/internal/migrate/transmission"
 	"github.com/swizzin/s5n/internal/migrate/work"
 	"github.com/swizzin/s5n/internal/platform"
@@ -196,6 +197,8 @@ func sourcePorts(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog) map[
 			port, read = transmission.PeerPort(dir)
 		case "deluge":
 			port, read = deluge.PeerPort(dir)
+		case "rtorrent":
+			port, read = rtorrent.PeerPort(dir)
 		case "syncthing":
 			port, read = syncthingSyncPort(dir)
 		default:
