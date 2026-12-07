@@ -6183,6 +6183,41 @@ helm_chart_version() {
     python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["chart"].split("-",1)[1] if r else "")'
 }
 
+# platform_pins <when> <slug>: every platform release box manages, at this tree's pin
+# from charts/s5n/platform.yaml. A Helm release's chart version is what box moved; the
+# Gateway, its ClusterIssuers and the admission policy are manifests box writes, so
+# they carry no version of their own.
+platform_pins() {
+  local when="$1" slug="$2"
+  if ! $HELM list -A -o json >"$WORK/platform-releases-${slug}.json" 2>"$WORK/platform-releases-${slug}.err"; then
+    echo "could not list the platform's releases ${when}:"
+    sed 's/^/    /' "$WORK/platform-releases-${slug}.err"
+    fail=1
+    return 1
+  fi
+  python3 - "$WORK/platform-releases-${slug}.json" "$ENVOY_GATEWAY_VERSION" "$METALLB_CHART_VERSION" "$CERT_MANAGER_VERSION" "$when" <<'PY' || fail=1
+import json, sys
+path, envoy, metallb, certmanager, when = sys.argv[1:6]
+want = {"gateway-helm": envoy, "metallb": metallb, "cert-manager": certmanager}
+releases = json.load(open(path))
+got = {}
+for release in releases:
+    chart = release.get("chart", "")
+    for name in want:
+        if chart.startswith(name + "-"):
+            got[name] = chart[len(name) + 1:]
+bad = []
+for name, pin in want.items():
+    if name not in got:
+        bad.append(f"{name}: no release, want {pin}")
+    elif got[name] != pin:
+        bad.append(f"{name}: {got[name]}, want {pin}")
+if bad:
+    sys.exit(f"the platform is not this tree's pin {when}:\n  " + "\n  ".join(bad))
+print("  platform " + when + ": " + ", ".join(f"{name} {want[name]}" for name in sorted(want)))
+PY
+}
+
 # holds_assert <config root> <app> held|gone <tag> <digest>: the box's hold file, read as box reads it.
 holds_assert() {
   python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
@@ -7528,6 +7563,22 @@ print(".".join(str(p) for p in tree))' "$CHART_VERSION"); then
   upgrade_login "before the update" "$gw_addr"
   [ "$fail" = 0 ] || return 0
 
+  # The platform the published release pins, for the report: where it differs from this
+  # tree's, the update's platform half is what moves it, and platform_pins below is what
+  # fails when it did not.
+  if tar -xzOf "$WORK/published-charts/s5n-${UPGRADE_FROM}.tgz" s5n/platform.yaml >"$WORK/published-platform.yaml" 2>/dev/null; then
+    if published_pins=$(go run ./hack/versions "$WORK/published-platform.yaml" 2>&1); then
+      if [ "$published_pins" = "$pins" ]; then
+        echo "  the published release pins the same platform as this tree"
+      else
+        echo "  the published release pins another platform (this tree's first):"
+        diff <(printf '%s\n' "$pins") <(printf '%s\n' "$published_pins") | sed 's/^/    /' || true
+      fi
+    else
+      echo "  could not read ${UPGRADE_FROM}'s platform pins: ${published_pins}"
+    fi
+  fi
+
   # ---- the update ----------------------------------------------------------
   log "box update: ${UPGRADE_FROM} -> ${tree_release}, the tree's box over the published install"
   update_started=$(date -u +%Y-%m-%dT%H:%M:%SZ) || true
@@ -7566,6 +7617,12 @@ EOF
   release_chart=$(helm_chart_version) || true
   [ "$release_chart" = "$tree_release" ] ||
     { echo "the release is on ${release_chart}, want the tree's ${tree_release}"; fail=1; }
+
+  # The platform is this tree's: every component box manages runs the pin the tree's
+  # charts/s5n/platform.yaml names, so an update that froze the platform on the
+  # published release's versions fails here.
+  log "the platform: every component box manages runs this tree's pin"
+  platform_pins "after the update" updated
 
   # Every app healthy, and the wiring that ran is this step's, not the install's.
   apps_ready updated "after the update"

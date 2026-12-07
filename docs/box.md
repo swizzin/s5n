@@ -2395,17 +2395,15 @@ images. Their pins ship in the chart:
    it is green, and the push cuts a chart patch release like any image bump. A major waits
    for the maintainer, and so do k0s (no CI job boots it, and its minor is a Kubernetes
    minor) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break).
-3. Root's `update` takes the pins from the release it is moving to and upgrades the
-   components box manages before it moves any seedbox, with doctor (planned) run before
-   and after. A component box doesn't manage (`external`, or `auto` that found the admin's
-   own) is never upgraded; it's probed against the release being moved to before that
-   release is taken (`architecture.md`, the probes). A failed probe is an error: the release is
-   shown, not taken, and box names the component and what has to change first ("s5n
-   0.5.0 needs Gateway API v1.3 CRDs; this cluster serves v1.2"). A version that passes
-   the probes but differs from the pin is a warning in status and doctor (planned): it works, but
-   it's not what CI tested. A user's `update` never touches the platform and
-   ignores the pins; a seedbox still on an older release runs on the newer platform
-   until it moves.
+3. `box update` takes the pins from each release it moves through and brings the
+   components box manages to them before that release's seedbox moves, with doctor
+   (planned) run before and after. A component box doesn't manage (`external`, or a
+   capability the probe found behind someone else's release) is never upgraded; it is
+   probed, and a failed probe stops the hop: the release is shown, not taken, and box
+   names the component and what has to change first ("s5n 0.5.0 needs Gateway API v1.3
+   CRDs; this cluster serves v1.2"). A hop whose release pins what is already deployed
+   changes nothing. A version that passes the probes but differs from the pin is a
+   warning in status and doctor (planned): it works, but it's not what CI tested.
 
 Every version box installs lives in one file, `charts/s5n/platform.yaml`: k0s and each
 platform component, with the chart or release it comes from. box reads it from the
@@ -2424,7 +2422,8 @@ Renovate too.
 The cluster has the same modes as the platform components in `architecture.md`:
 
 - **managed:** box upgrades k0s on the same timer, pinned and tested like everything
-  else, with doctor (planned) run before and after. A k0s box installed starts here.
+  else (planned; `box update` moves the platform today), with doctor (planned) run
+  before and after. A k0s box installed starts here.
 - **external:** box never touches the cluster's lifecycle; it only checks it. A cluster
   migrate finds starts here.
 
