@@ -331,9 +331,12 @@ grep -m1 -i 'k0s v' "$WORK/bootstrap.txt" || true
 installed=$("$BOX" version)
 [ "$installed" = "$CHART_VERSION" ] || fatal "${BOX} reports '${installed}', want ${CHART_VERSION}"
 if [ "$HOP" = 1 ]; then
-  # The release this run installs, and the k0s it pinned: the hop's starting line.
-  grep -qF "chart: s5n ${INSTALL_CHART}" "$WORK/bootstrap.txt" ||
-    fatal "bootstrap did not install ${INSTALL_CHART}"
+  # The release this run installs and the k0s it pinned, from the run log's own statement
+  # of the chart it pulled: the screen pads a column, the log is the record.
+  boot_log=$(boxlog bootstrap)
+  [ -n "$boot_log" ] || fatal "box wrote no bootstrap run log under /var/log/box"
+  grep -qF "chart s5n ${INSTALL_CHART} (" "$boot_log" ||
+    fatal "bootstrap did not install ${INSTALL_CHART}: ${boot_log} has no chart line for it"
   bootstrapped_k0s=$(/usr/local/bin/k0s version 2>/dev/null | head -1 || true)
   [ "$bootstrapped_k0s" = "$START_K0S" ] ||
     fatal "the host runs k0s '${bootstrapped_k0s}', want the pre-hop ${START_K0S}"
@@ -479,7 +482,7 @@ if [ "$HOP" = 1 ]; then
     { echo "the host guard's table is gone after the hop"; fail=1; }
   grep -qF "k0s" "$hop_out" && grep -qF "${START_K0S} → ${CUR_K0S}" "$hop_out" ||
     { echo "the update has no row for the k0s move"; fail=1; }
-  grep -qF "→ ${CHART_VERSION}" "$hop_out" ||
+  grep -qF "✓ ${INSTALL_CHART} → ${CHART_VERSION}" "$hop_out" ||
     { echo "the update did not move the release to ${CHART_VERSION}"; fail=1; }
 else
   log "the k0s hop: skipped, this tree has no earlier k0s release to hop from"
@@ -694,8 +697,15 @@ grep -qF "back on ${CUR_K0S}" "$WORK/update-broken.txt" ||
   { echo "the failed hop does not name the version it is back on"; fail=1; }
 grep -qF "the log is " "$WORK/update-broken.txt" ||
   { echo "the failed hop does not name the log a person reads"; fail=1; }
-grep -qF "s5n is on ${CHART_VERSION}" "$WORK/update-broken.txt" ||
-  { echo "the release moved over a k0s that never started"; fail=1; }
+# What the box is on, from status's own line: the failure note wraps, and the
+# release is data.
+"$BOX" status >"$WORK/status-after-broken.txt" 2>&1 || true
+grep -qF "s5n ${CHART_VERSION}" "$WORK/status-after-broken.txt" ||
+  {
+    echo "the release moved over a k0s that never started:"
+    head -3 "$WORK/status-after-broken.txt"
+    fail=1
+  }
 broken_version=$(/usr/local/bin/k0s version 2>/dev/null | head -1 || true)
 [ "$broken_version" = "$CUR_K0S" ] ||
   { echo "the host runs k0s '${broken_version}' after a failed hop, want ${CUR_K0S}"; fail=1; }
