@@ -36,7 +36,9 @@ e2e_app_nzbget_source() { # e2e_app_nzbget_source <src>
   # saveconfig replaces the whole option set with what it is sent: the image's four
   # categories are dropped, so Manual is Category1. At any other number it would sit past
   # a gap, where the app's own scan never reads it (daemon/main/Options.cpp at v26.3).
-  code=$(nzb_rpc '{"method":"saveconfig","params":["","MainDir","","/downloads","","DestDir","","/downloads/complete","","InterDir","","/downloads/incomplete","","Category1.Name","","Manual","","Category1.DestDir","","/downloads/complete/Manual","","ControlUsername","","source","","ControlPassword","","source-password"],"id":2}')
+  # WebDir too: saveconfig replaces the whole option set, and a config with no UI
+  # directory is one whose web server answers 503 while its JSON-RPC keeps working.
+  code=$(nzb_rpc '{"method":"saveconfig","params":["","MainDir","","/downloads","","DestDir","","/downloads/complete","","InterDir","","/downloads/incomplete","","WebDir","","/app/webui","","Category1.Name","","Manual","","Category1.DestDir","","/downloads/complete/Manual","","ControlUsername","","source","","ControlPassword","","source-password"],"id":2}')
   if [ "$code" != 200 ]; then
     echo "the source nzbget refused the settings (${code:-nothing})"
     migrate_forward_stop
@@ -49,7 +51,7 @@ e2e_app_nzbget_source() { # e2e_app_nzbget_source <src>
 import sys
 raw = open(sys.argv[1]).read()
 want = ["MainDir=/downloads", "DestDir=/downloads/complete", "InterDir=/downloads/incomplete",
-        "Category1.Name=Manual", "Category1.DestDir=/downloads/complete/Manual",
+        "WebDir=/app/webui", "Category1.Name=Manual", "Category1.DestDir=/downloads/complete/Manual",
         "ControlUsername=source"]
 missing = [line for line in want if line not in raw]
 if missing:

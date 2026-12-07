@@ -91,7 +91,7 @@ PY
   rc=$?
   migrate_forward_stop
   [ "$rc" = 0 ] || return "$rc"
-  echo "  emby: the wizard is complete, ${1} is its one account, Movies is a library over ${MIGRATE_APPS_LIBRARY}/Movies"
+  echo "  emby: the wizard is complete, ${user} is its one account, Movies is a library over ${MIGRATE_APPS_LIBRARY}/Movies"
 }
 
 # e2e_app_emby_check: the library the database holds, and the server it belongs

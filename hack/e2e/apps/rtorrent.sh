@@ -286,7 +286,7 @@ PY
       { echo "the install did not keep the source's rtorrent torrent port ${MIGRATE_APPS_RTORRENT_PORT}:";
         grep -i 'rtorrent torrent port' "$WORK/apply-migrate.txt" || true; return 1; }
   else
-    kept=$($K -n "$NS" get svc rtorrent -o jsonpath='{.spec.ports[?(@.name=="bt-tcp")].nodePort}' 2>/dev/null) || true
+    kept=$($K -n "$NS" get svc rtorrent-peers -o jsonpath='{.spec.ports[?(@.name=="bt-tcp")].nodePort}' 2>/dev/null) || true
     [ "$kept" = "$MIGRATE_APPS_RTORRENT_PORT" ] ||
       { echo "the install did not keep the source's rtorrent torrent port ${MIGRATE_APPS_RTORRENT_PORT}: its Service is on ${kept:-none}"; return 1; }
   fi

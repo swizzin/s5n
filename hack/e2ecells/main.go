@@ -30,10 +30,9 @@ import (
 const defaultDir = "charts/s5n"
 
 // cellTimeout is the job's timeout in whole minutes: a cell is one kind cluster, a
-// seeded source, the migration and the box it installs. The slowest measured cell is
-// 7m6s (seerr), so this is twice that, rounded up to a whole minute; each job prints
-// its own `wall time (cell)`.
-const cellTimeout = 15
+// seeded source, the migration and the box it installs. The slowest measured job is
+// six minutes (nzbget), so this is twice that; a job prints its own `wall time (cell)`.
+const cellTimeout = 12
 
 // Cell is one matrix entry: the app the cell proves, and everything the scenario needs
 // to assert it without reading the catalog again.
