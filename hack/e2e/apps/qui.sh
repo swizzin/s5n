@@ -23,7 +23,7 @@ e2e_app_qui_source() {
 }
 
 # e2e_app_qui_check: box's own account signs in with the release Secret's password, and
-# the app holds no instance the source did not have.
+# the one instance it holds is the release's qBittorrent.
 e2e_app_qui_check() {
   local base qbit
   QUI_USER=s5n

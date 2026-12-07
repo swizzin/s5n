@@ -31,7 +31,8 @@ e2e_app_pbh_source() {
 }
 
 # e2e_app_pbh_check: the box's file is past the migration that writes the privacy block
-# back, its analytics switch is off, and the app answers its own token.
+# back, its analytics switch is off, the app answers its own token, and the one
+# downloader it holds is the release's qBittorrent.
 e2e_app_pbh_check() {
   local conf version token qbit
   conf=$(config_read "$CLUSTER" "$CONFIG_PATH/pbh/config/config.yml") || {

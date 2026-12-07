@@ -23,7 +23,7 @@ e2e_app_autobrr_source() {
 }
 
 # e2e_app_autobrr_check: box's own account signs in with the release Secret's
-# password, and the app holds no downloader the source did not have.
+# password, and the one downloader it holds is the release's qBittorrent.
 e2e_app_autobrr_check() {
   local base user jar="$WORK/autobrr-cell.jar" qbit
   read -r base user <<<"$(
