@@ -236,8 +236,13 @@ func TestTheNoticeQuestionNamesTheFieldAndGivesAnExample(t *testing.T) {
 	if asked.Key == "" {
 		t.Fatal("the notice question was not asked")
 	}
-	if asked.Prompt != "notice URL" {
-		t.Fatalf("the field's label is %q, want the one thing it asks for", asked.Prompt)
+	if asked.Prompt != "Where should box post notices?" {
+		t.Fatalf("the field's label is %q, want the question a transcript must still ask", asked.Prompt)
+	}
+	for _, question := range h.prompt.stepsAsked {
+		if strings.EqualFold(question, asked.Prompt) {
+			t.Fatalf("the masthead and the field ask the same question twice: %q", question)
+		}
 	}
 	for _, want := range []string{"ntfy", "webhook", "https://", "empty: none"} {
 		if !strings.Contains(asked.Help, want) {

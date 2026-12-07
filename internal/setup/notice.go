@@ -40,10 +40,12 @@ func (d *Decision) askNoticeURL(ask bool) (string, error) {
 	if !ask {
 		return "", nil
 	}
-	d.step(d.steps, "where should box post notices?")
+	// The field's own label is the question: a masthead asking it too reads as the
+	// same sentence twice (docs/output.md rule 10).
+	d.step(d.steps, "")
 	answer, err := d.Prompt.Secret(Secret{
 		Key:      "notices.url",
-		Prompt:   "notice URL",
+		Prompt:   "Where should box post notices?",
 		Help:     "an ntfy topic or a chat webhook, e.g. https://ntfy.sh/box · empty: none",
 		Optional: true,
 		Empty:    "none",

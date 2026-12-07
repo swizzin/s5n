@@ -67,13 +67,13 @@ func TestChooseIssuerResolves(t *testing.T) {
 			name:   "NXDOMAIN is self-signed",
 			err:    errors.New("lookup box.internal.example: no such host"),
 			issuer: IssuerSelfSigned,
-			says:   []string{"has no DNS record yet", "browsers warn"},
+			says:   []string{"does not resolve", "browsers warn"},
 		},
 		{
 			name:   "a resolver timeout is self-signed",
 			err:    context.DeadlineExceeded,
 			issuer: IssuerSelfSigned,
-			says:   []string{"has no DNS record yet", "browsers warn"},
+			says:   []string{"does not resolve", "browsers warn"},
 		},
 	}
 	for _, tc := range cases {
@@ -136,7 +136,7 @@ func TestFileResolverReadsTheAnswerEveryTime(t *testing.T) {
 	if err := os.WriteFile(path, []byte("198.51.100.4 box.example.test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if issuer, line := ChooseIssuer(context.Background(), r, "seerr.box.example.test", ""); issuer != IssuerSelfSigned || !strings.Contains(line, "has no DNS record yet") {
+	if issuer, line := ChooseIssuer(context.Background(), r, "seerr.box.example.test", ""); issuer != IssuerSelfSigned || !strings.Contains(line, "does not resolve") {
 		t.Fatalf("a removed record still resolved: %q (%s)", issuer, line)
 	}
 }

@@ -213,6 +213,9 @@ type fakePrompt struct {
 	// secretsAsked is every Secret field, in order, for the questions whose label
 	// and hint are part of what a person reads.
 	secretsAsked []Secret
+	// stepsAsked is each step's question line, so a test can say the masthead does
+	// not repeat a field's own label.
+	stepsAsked []string
 	// confirmDefaults is the starting answer of every Confirm, in order.
 	confirmDefaults []bool
 }
@@ -290,6 +293,12 @@ func (p *fakePrompt) MultiSelect(f MultiSelect) ([]string, error) {
 		return v, nil
 	}
 	return f.Selected, nil
+}
+
+// Step is the chrome's question line: recorded, since a field's label and its
+// step's question are what a person reads.
+func (p *fakePrompt) Step(n, total int, question string) {
+	p.stepsAsked = append(p.stepsAsked, question)
 }
 
 func (p *fakePrompt) Note(text string) error {

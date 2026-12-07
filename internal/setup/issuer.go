@@ -168,7 +168,7 @@ func issuerFor(host string, ans hostAnswer, forced string) (issuer, line string)
 		// The resolver's own words go to the log (hostAnswer.detail); the screen says
 		// what a missing record means for the person, which lets four names be one row
 		// (rules 2 and 4). The fix is the run's final block.
-		return IssuerSelfSigned, fmt.Sprintf("%s has no DNS record yet: browsers warn until one points here", host)
+		return IssuerSelfSigned, fmt.Sprintf("%s does not resolve: browsers warn until a record points here", host)
 	}
 	issuer, why := classifyAddresses(ans.addrs)
 	if issuer == IssuerLetsEncrypt {
