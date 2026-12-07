@@ -365,6 +365,10 @@ cleanup() {
   if [ -n "${RELEASES_PID:-}" ]; then
     kill "$RELEASES_PID" >/dev/null 2>&1 || true
   fi
+  # The chart serving a box inside the node starts, when it got that far.
+  if [ -n "${NODE_REGISTRY:-}${NODE_RELEASES_PID:-}" ]; then
+    box_node_stop
+  fi
   # One scenario's source home lives on the host's tmpfs, outside $WORK.
   if [ -n "${MIGRATE_HOME_TMP:-}" ]; then
     rm -rf "$MIGRATE_HOME_TMP"
@@ -4837,6 +4841,156 @@ PYSONARR
   [ "${fb_restarts_after:-unset}" = 0 ] ||
     { echo "FileBrowser restarted ${fb_restarts_after:-once} on the way back: the wait did not hold it"; fail=1; }
 
+  # ---- the host guard, written for real in the node ---------------------------
+  # box_root runs in this host's network namespace, so every other call here is
+  # plan-only: a real write would filter the machine running the test. This is the
+  # one real write, inside the kind node's namespaces, where the table belongs to
+  # the cluster's own "host" and goes away with the cluster.
+  log "the host guard: written in the node, proved, unloaded, loaded, and refused"
+  if ! node_chart_serving; then
+    echo "could not serve the chart to a box inside the node"; fail=1; return 0
+  fi
+  # The record names this file. The node's own address answers from the node and
+  # from this host, so one kubeconfig serves both.
+  node_addr=$($K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  $KIND get kubeconfig --name "$CLUSTER" --internal >"$WORK/kubeconfig" ||
+    { echo "could not write the kubeconfig the node reaches"; fail=1; return 0; }
+  echo "  box reaches the API at https://${node_addr}:6443, from this host and from the node"
+  guard_node="${CLUSTER}-control-plane"
+
+  # The two answers a person checks after touching the packet filter: unchanged.
+  login_before=$(https_get "$gw_addr" /auth/ "$WORK/pebble-root.pem")
+  app_before=$(https_get "$gw_addr" /sonarr/ping "$WORK/pebble-root.pem")
+  [ "$login_before" = 200 ] && [ "$app_before" = 200 ] ||
+    { echo "the Gateway answered the login ${login_before} and an app ${app_before} before the guard"; fail=1; }
+
+  guard_code=0
+  node_bootstrap "$guard_node" box_node_root "$WORK/guard-live.txt" || guard_code=$?
+  cat "$WORK/guard-live.txt"
+  [ "$guard_code" = 0 ] || { echo "box bootstrap with the host guard live exited ${guard_code}"; fail=1; }
+  # The proof is a detail line, which is the run log's (say.Plain.Detail).
+  guard_log=$(box_log bootstrap)
+  [ -n "$guard_log" ] || { echo "the guard run wrote no log under ${BOX_LOG_DIR}"; fail=1; }
+  if [ -n "$guard_log" ]; then
+    grep -qE 'the host guard answers: root reaches .+, uid 65534 is refused' "$guard_log" ||
+      { echo "the guard's proof did not hold: $(grep -i 'host guard' "$guard_log" | tail -2)"; fail=1; }
+  fi
+  if grep -qE "^! .*(host guard|kernel can.t filter)" "$WORK/guard-live.txt"; then
+    echo "the guard wrote a warning on a host that can filter: $(grep -E '^! ' "$WORK/guard-live.txt")"; fail=1
+  fi
+
+  # The table itself: the address sets, the trusted uids, and the output chain that
+  # is the rule (s5n-host is hostguard.TableName, spelled here because a shell
+  # script imports no Go).
+  guard_table=$(docker exec "$guard_node" nft list table inet s5n-host 2>&1) || true
+  echo "  the node's table: $(printf '%s' "$guard_table" | tr '\n' ' ' | cut -c1-200)"
+  case "$guard_table" in *"set cluster4"*) ;; *) echo "the guard's table has no cluster4 set"; fail=1 ;; esac
+  case "$guard_table" in *"set trusted"*) ;; *) echo "the guard's table has no trusted set"; fail=1 ;; esac
+  case "$guard_table" in *"chain output"*) ;; *) echo "the guard's table has no output chain"; fail=1 ;; esac
+  if [ "$($K get node -o jsonpath='{.items[0].spec.podCIDRs[*]}' | wc -w)" -gt 1 ]; then
+    case "$guard_table" in *"set cluster6"*) ;; *) echo "the guard's table has no cluster6 set on a dual-stack cluster"; fail=1 ;; esac
+  fi
+
+  # The dial the rule decides: root reaches an app pod, uid 65534 is refused.
+  probe_addr=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.status.podIP}')
+  probe_port=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.spec.containers[0].ports[0].containerPort}')
+  [ -n "$probe_addr" ] && [ -n "$probe_port" ] ||
+    { echo "could not read qbittorrent's pod address and port to dial"; fail=1; }
+  probe_target="${probe_addr}:${probe_port}"
+  echo "  the guard's proof addresses the cluster: ${probe_target}"
+  root_code=0
+  box_node_root "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || root_code=$?
+  nobody_code=0
+  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || nobody_code=$?
+  echo "  box host-guard probe ${probe_target}: root ${root_code}, uid 65534 ${nobody_code}"
+  [ "$root_code" = 0 ] || { echo "root did not reach the app through the guard (${root_code})"; fail=1; }
+  [ "$nobody_code" = 3 ] || { echo "uid 65534 was not refused by the guard (${nobody_code}, want 3)"; fail=1; }
+
+  # The cluster survives a rule on its own host. A guard that stops kubelet or the
+  # control plane shows up over minutes, not at once, so the cluster runs its own
+  # traffic for two minutes before every pod is read again.
+  sleep 120
+  if ! $K -n "$NS" wait --for=condition=Ready pod -l 'app.kubernetes.io/instance=s5n,s5n.io/app' --timeout=120s >/dev/null 2>&1; then
+    echo "an app pod is not Ready two minutes after the guard was written:"; $K -n "$NS" get pods; fail=1
+  fi
+  if ! $K -n kube-system wait --for=condition=Ready pod --all --timeout=120s >/dev/null 2>&1; then
+    echo "a kube-system pod is not Ready two minutes after the guard was written:"; $K -n kube-system get pods; fail=1
+  fi
+  # A pod kubelet itself starts and probes under the guard.
+  $K -n "$NS" rollout restart statefulset/filebrowser >/dev/null || fail=1
+  $K -n "$NS" rollout status statefulset/filebrowser --timeout=300s >/dev/null 2>&1 ||
+    { echo "FileBrowser did not come back with the host guard on: kubelet's probes are being refused"; fail=1; }
+  login_after=$(https_get "$gw_addr" /auth/ "$WORK/pebble-root.pem")
+  app_after=$(https_get "$gw_addr" /sonarr/ping "$WORK/pebble-root.pem")
+  echo "  through the Gateway with the guard on: /auth/ ${login_after}, /sonarr/ping ${app_after}"
+  [ "$login_after" = "$login_before" ] ||
+    { echo "the login page answered ${login_after} with the guard, ${login_before} before it"; fail=1; }
+  [ "$app_after" = "$app_before" ] ||
+    { echo "an app route answered ${app_after} with the guard, ${app_before} before it"; fail=1; }
+
+  # A second write replaces the table, never adds a second one.
+  guard2_code=0
+  node_bootstrap "$guard_node" box_node_root "$WORK/guard-live2.txt" || guard2_code=$?
+  cat "$WORK/guard-live2.txt"
+  [ "$guard2_code" = 0 ] || { echo "the guard's second write exited ${guard2_code}"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host after the second write: ${tables}"
+  [ "$tables" = 1 ] || { echo "the second write left ${tables} s5n-host tables, want one"; fail=1; }
+
+  # Off is the table gone and the uid free again; load is the boot unit's command.
+  unload_code=0
+  box_node_root "$guard_node" host-guard unload --record "$WORK/cluster.yaml" >"$WORK/guard-unload.txt" 2>&1 || unload_code=$?
+  cat "$WORK/guard-unload.txt"
+  [ "$unload_code" = 0 ] || { echo "box host-guard unload exited ${unload_code}"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host after unload: ${tables}"
+  [ "$tables" = 0 ] || { echo "unload left ${tables} s5n-host tables"; fail=1; }
+  nobody_code=0
+  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || nobody_code=$?
+  echo "  box host-guard probe ${probe_target} with the guard off: uid 65534 ${nobody_code}"
+  [ "$nobody_code" = 0 ] || { echo "uid 65534 was still refused with the guard off (${nobody_code})"; fail=1; }
+  load_code=0
+  box_node_root "$guard_node" host-guard load --record "$WORK/cluster.yaml" >"$WORK/guard-load.txt" 2>&1 || load_code=$?
+  cat "$WORK/guard-load.txt"
+  [ "$load_code" = 0 ] || { echo "box host-guard load exited ${load_code}"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host after load: ${tables}"
+  [ "$tables" = 1 ] || { echo "load put back ${tables} s5n-host tables, want one"; fail=1; }
+  nobody_code=0
+  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || nobody_code=$?
+  [ "$nobody_code" = 3 ] || { echo "the loaded guard did not refuse uid 65534 (${nobody_code})"; fail=1; }
+
+  # Off again: the rest of this scenario starts from no table, as it did before.
+  box_node_root "$guard_node" host-guard unload --record "$WORK/cluster.yaml" >/dev/null 2>&1 || fail=1
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  [ "$tables" = 0 ] || { echo "the guard's last unload left ${tables} s5n-host tables"; fail=1; }
+
+  # ---- a host that cannot filter packets -------------------------------------
+  # The same bootstrap as root with no NET_ADMIN, which is what a container VPS
+  # gives box: it says so once, leaves no table, and status reads the answer.
+  log "the host guard: root without NET_ADMIN says so and the run carries on"
+  nocap_code=0
+  node_bootstrap "$guard_node" box_node_root_nocap "$WORK/guard-nocap.txt" || nocap_code=$?
+  cat "$WORK/guard-nocap.txt"
+  [ "$nocap_code" = 0 ] ||
+    { echo "box bootstrap without NET_ADMIN exited ${nocap_code}, want the run to carry on"; fail=1; }
+  grep -qF "this host's kernel can't filter packets (a container VPS?); the host guard is off" "$WORK/guard-nocap.txt" ||
+    { echo "the screen does not say the host cannot filter packets"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host with no NET_ADMIN: ${tables}"
+  [ "$tables" = 0 ] || { echo "a run without NET_ADMIN left ${tables} s5n-host tables"; fail=1; }
+  guard_status=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || true
+  echo "  box status: $(printf '%s\n' "$guard_status" | sed -n 2p)"
+  case "$(printf '%s\n' "$guard_status" | sed -n 2p)" in
+    *"guard off"*) ;;
+    *) echo "box status does not report the host guard off: $(printf '%s\n' "$guard_status" | sed -n 2p)"; fail=1 ;;
+  esac
+
+  # A last unload: nothing of this block may filter anything after it.
+  box_node_root "$guard_node" host-guard unload --record "$WORK/cluster.yaml" >/dev/null 2>&1 || fail=1
+  box_node_stop
+
   # ---- a box with no apps at all --------------------------------------------
   # An empty box is a state box installs and reports: what `box configure --apps none`
   # writes and what migrate apply adopts into. The release must still be deployed
@@ -7807,7 +7961,123 @@ box_root() { # box_root <node> <box arguments...>
     "$BOX_ROOT_IMAGE" /box "$@"
 }
 
-# box_migrate <box arguments...>: box as this script's user, with $TMPDIR pointed at
+# box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>: box in the node's
+# own network and pid namespaces, so a real guard write lands on the cluster's
+# "host" and TrustedUIDs reads the node's process table. box_root runs in this
+# host's namespaces instead: a real write there would filter the machine running
+# the e2e, which is why every other call passes --host-guard-plan-only.
+box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
+  local uid=$1 net_admin=$2 node=$3
+  shift 3
+  # The netns is the only thing between box and this machine: it may only be the
+  # node of the scenario that asked, and only while that node is up.
+  [ "$node" = "${CLUSTER}-control-plane" ] ||
+    { echo "box_node_run: ${node} is not this scenario's node (${CLUSTER}-control-plane)"; return 1; }
+  [ "$(docker inspect -f '{{.State.Running}}' "$node" 2>/dev/null || true)" = true ] ||
+    { echo "box_node_run: ${node} is not running"; return 1; }
+  # As box_root: the host's CA bundle, the one tmpfs for Helm, and the log dir.
+  local bundle="" candidate
+  for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [ -e "$candidate" ]; then bundle=$(readlink -f "$candidate"); break; fi
+  done
+  [ -n "$bundle" ] || { echo "box_node_run: this host has no CA bundle to give box"; return 1; }
+  local log_args=()
+  [ -z "${BOX_LOG_DIR:-}" ] || log_args=(-e "BOX_LOG_DIR=${BOX_LOG_DIR}")
+  # A loopback name that answers where the node can reach this host: box allows
+  # plain HTTP to a loopback registry only (internal/release/oci.go, plainHTTPFor).
+  local host_args=()
+  [ -z "${NODE_SERVING_HOST:-}" ] || host_args=(--add-host "localhost:${NODE_SERVING_HOST}")
+  local caps=()
+  [ "$net_admin" = 1 ] && caps=(--cap-add NET_ADMIN)
+  # $WORK is this run's user's, 0700: a probe as another uid needs none of it, and
+  # docker cannot even enter it as that uid.
+  local work_args=(-w /tmp)
+  [ "$uid" = 0 ] && work_args=(-w "$WORK" -v "${WORK}:${WORK}")
+  local code=0
+  docker run --rm -u "$uid" --network "container:${node}" --pid "container:${node}" \
+    ${caps[@]+"${caps[@]}"} ${host_args[@]+"${host_args[@]}"} \
+    ${work_args[@]+"${work_args[@]}"} \
+    --tmpfs /tmp:rw,size=1g --tmpfs /tmp/box-tmp:rw,size="${BOX_ROOT_TMPFS:-1g}" \
+    -v "${bundle}:/etc/ssl/certs/ca-certificates.crt:ro" \
+    ${log_args[@]+"${log_args[@]}"} \
+    -e HOME=/tmp -e DOCKER_CONFIG=/tmp/.docker -e TMPDIR=/tmp/box-tmp \
+    "$BOX_ROOT_IMAGE" /box "$@" || code=$?
+  # box as root wrote inside $WORK: hand every file back to this run's user, or the
+  # scenario's next write is another user's file.
+  docker run --rm -u 0 --network none -v "${WORK}:${WORK}" --entrypoint /bin/chown \
+    "$REGISTRY_IMAGE" -R "$(id -u):$(id -g)" "$WORK" >/dev/null ||
+    { echo "box_node_run: could not hand ${WORK} back to $(id -u):$(id -g)"; return 1; }
+  return "$code"
+}
+
+# box_node_root is box as root in the node's namespaces with NET_ADMIN: the one
+# way to write the guard for real without filtering this machine.
+box_node_root() { box_node_run 0 1 "$@"; }
+# box_node_root_nocap is the same without CAP_NET_ADMIN: a container's root.
+box_node_root_nocap() { box_node_run 0 0 "$@"; }
+# box_node_nobody is the uid the guard keeps out, inside the same namespaces.
+box_node_nobody() { box_node_run 65534 0 "$@"; }
+
+# node_chart_serving: this run's chart and release page where a box inside the
+# node reaches them. The host's 127.0.0.1 is the node's own there, so a second
+# registry and page are served on the kind bridge address the node dials, and
+# box is given the loopback name that resolves to it.
+node_chart_serving() {
+  local gateway want got
+  gateway=$(docker network inspect kind -f '{{(index .IPAM.Config 0).Gateway}}') || return 1
+  [ -n "$gateway" ] || { echo "the kind network reports no gateway address"; return 1; }
+  NODE_SERVING_HOST=$gateway
+  NODE_REGISTRY=s5n-e2e-registry-node-${SCENARIO}-${E2E_ID}
+  docker rm -fv "$NODE_REGISTRY" >/dev/null 2>&1 || true
+  docker run -d --rm --name "$NODE_REGISTRY" -p "${gateway}:0:5000" "$REGISTRY_IMAGE" >/dev/null ||
+    { echo "could not start the registry the node reaches"; return 1; }
+  NODE_REGISTRY_PORT=$(docker port "$NODE_REGISTRY" 5000/tcp | head -1 | sed 's/.*://')
+  [ -n "$NODE_REGISTRY_PORT" ] || { echo "the node's registry published no port"; return 1; }
+  helm push "$chart_tgz" "oci://${gateway}:${NODE_REGISTRY_PORT}/charts" --plain-http >/dev/null ||
+    { echo "could not push the chart to the node's registry"; return 1; }
+  # Same tarball, same manifest digest: the signature the run already published
+  # is the one box verifies, from the page served beside the registry.
+  want=$(chart_digest "$CHART_VERSION") || return 1
+  got=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+    "http://${gateway}:${NODE_REGISTRY_PORT}/v2/charts/s5n/manifests/${CHART_VERSION}" 2>/dev/null |
+    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
+  [ "$got" = "$want" ] ||
+    { echo "the node's registry serves ${got:-no digest}, not the signed ${want}"; return 1; }
+  NODE_RELEASES_PORT=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()')
+  python3 -m http.server "$NODE_RELEASES_PORT" --bind "$gateway" --directory "$RELEASES" >"$WORK/node-releases.log" 2>&1 &
+  NODE_RELEASES_PID=$!
+  local i
+  for i in $(seq 1 50); do
+    curl -fsS -o /dev/null "http://${gateway}:${NODE_RELEASES_PORT}/" 2>/dev/null && break
+    [ "$i" = 50 ] && { echo "the release page the node reaches never answered"; return 1; }
+    sleep 0.1
+  done
+  NODE_CHART_REPO="oci://localhost:${NODE_REGISTRY_PORT}/charts/s5n"
+  NODE_CHART_RELEASES="http://localhost:${NODE_RELEASES_PORT}"
+}
+
+# node_bootstrap <node> <runner> <transcript>: the scenario's bootstrap arguments
+# minus the plan-only switch, pointed at the chart serving a box in the node reaches.
+node_bootstrap() { # node_bootstrap <node> <runner> <transcript>
+  local node=$1 runner=$2 transcript=$3 arg
+  box_bootstrap_args --chart-repo "$NODE_CHART_REPO" --chart-releases "$NODE_CHART_RELEASES"
+  local args=()
+  for arg in "${BOX_ARGS[@]}"; do
+    [ "$arg" = "--host-guard-plan-only" ] || args+=("$arg")
+  done
+  "$runner" "$node" bootstrap --yes "${args[@]}" >"$transcript" 2>&1
+}
+
+# box_node_stop: the two servers node_chart_serving started, gone.
+box_node_stop() {
+  if [ -n "${NODE_REGISTRY:-}" ]; then docker rm -fv "$NODE_REGISTRY" >/dev/null 2>&1 || true; fi
+  if [ -n "${NODE_RELEASES_PID:-}" ]; then kill "$NODE_RELEASES_PID" >/dev/null 2>&1 || true; fi
+  NODE_REGISTRY=""
+  NODE_RELEASES_PID=""
+}
+
+
 # a directory of this scenario's own, empty again afterwards. box-no-tmp is that
 # directory without a write bit: a run that refuses before it reads a chart must
 # still work, because nothing it does belongs in a temporary directory.
