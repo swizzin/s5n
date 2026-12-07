@@ -121,7 +121,36 @@ func TestDotRCIsWrittenAsRtorrentRC(t *testing.T) {
 	}
 }
 
+// TestDotSessionsAreWrittenUnderTheChartsName: a source that kept its session files in
+// ~/.sessions has no sessions/ directory, which the chart creates only when the daemon
+// starts, so the rewrite makes it rather than stopping the migration on a missing one.
+func TestDotSessionsAreWrittenUnderTheChartsName(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\nsession.path.set = /home/u/.sessions\n")
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrentIn(t, dot, "abc.torrent", 1)
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel)); err == nil {
+		t.Fatalf("%s is there before the rewrite: not the shape a ~/.sessions source has", sessionsRel)
+	}
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	v := decodeSession(t, dir, "abc.torrent")
+	if got := benchString(v, "directory"); got != "/data/downloads/Show" {
+		t.Fatalf("directory = %q, want the box's download path", got)
+	}
+}
+
 func sessionTorrent(t *testing.T, dir, name string, state int64) {
+	t.Helper()
+	sessionTorrentIn(t, filepath.Join(dir, sessionsRel), name, state)
+}
+
+// sessionTorrentIn writes one session file into the directory a source kept it in.
+func sessionTorrentIn(t *testing.T, where, name string, state int64) {
 	t.Helper()
 	v := bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
 		{Key: []byte("info"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
@@ -138,7 +167,7 @@ func sessionTorrent(t *testing.T, dir, name string, state int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, sessionsRel, name), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(where, name), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

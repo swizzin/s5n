@@ -538,6 +538,15 @@ func (a *analysis) apply() error {
 			return fmt.Errorf("write %s: %w", rcRel, err)
 		}
 	}
+	if len(a.sessions) > 0 {
+		// A source that kept its session in ~/.sessions has no sessions/ for the
+		// chart's rc to read, and the chart makes that directory when the daemon
+		// starts, after this. The copy this run writes makes it here.
+		dir := filepath.Join(a.in.Dir, sessionsRel)
+		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:forbidigo // box's own .box staging copy, not the seedbox's tree
+			return fmt.Errorf("make %s: %w", sessionsRel, err)
+		}
+	}
 	for name, f := range a.sessions {
 		if err := atomicfile.Write(filepath.Join(a.in.Dir, sessionsRel, name), f.data, f.mode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
