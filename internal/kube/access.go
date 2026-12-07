@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,21 +101,56 @@ func Allowed(ctx context.Context, r Reviewer, a Access) (bool, error) {
 	return true, nil
 }
 
+// denialWorkers is how many access questions Denied has in flight at once: enough
+// that a slow API costs a few round trips rather than one per object, small enough
+// that box's read burst stays a burst.
+const denialWorkers = 8
+
 // Denied asks every access and returns one "verb what" phrase per missing
 // permission, in the order asked. It is the one check loop; callers write their
 // own refusal, because a probe's sentence and a write's address different
 // readers.
+//
+// The questions go together, bounded by denialWorkers, and the answers are read back
+// by index: 56 of them one at a time is a still screen after a person said yes, and
+// an access's two verbs stay in order.
 func Denied(ctx context.Context, r Reviewer, access []Access) ([]string, error) {
+	var checks []Access
+	groups := make([][]Access, len(access))
+	starts := make([]int, len(access))
+	for i, a := range access {
+		starts[i] = len(checks)
+		groups[i] = a.Checks()
+		checks = append(checks, groups[i]...)
+	}
+	allowed := make([]bool, len(checks))
+	failed := make([]error, len(checks))
+	queue := make(chan int)
+	var wg sync.WaitGroup
+	for i := 0; i < min(denialWorkers, len(access)); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := range queue {
+				for j, c := range groups[n] {
+					allowed[starts[n]+j], failed[starts[n]+j] = r.Allowed(ctx, c)
+				}
+			}
+		}()
+	}
+	for n := range groups {
+		queue <- n
+	}
+	close(queue)
+	wg.Wait()
+
 	var denied []string
-	for _, a := range access {
-		for _, c := range a.Checks() {
-			ok, err := r.Allowed(ctx, c)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				denied = append(denied, c.Verb+" "+c.What)
-			}
+	for i, c := range checks {
+		if failed[i] != nil {
+			return nil, failed[i]
+		}
+		if !allowed[i] {
+			denied = append(denied, c.Verb+" "+c.What)
 		}
 	}
 	return denied, nil
