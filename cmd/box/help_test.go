@@ -44,28 +44,31 @@ func runHelp(t *testing.T, args string) (string, string, int) {
 	return stdout.String(), stderr.String(), code
 }
 
+// helpPages is every command's page, by the words that show it: the list the
+// command table and the outputs are checked against.
+var helpPages = map[string]helpPage{
+	"bootstrap":        bootstrapHelp,
+	"configure":        configureHelp,
+	"apply":            applyHelp,
+	"update":           updateHelp,
+	"status":           statusHelp,
+	"logs":             logsHelp,
+	"rollback":         rollbackHelp,
+	"pin":              pinHelp,
+	"unpin":            unpinHelp,
+	"preset":           presetHelp,
+	"shell":            shellHelp,
+	"install":          installHelp,
+	"remove":           removeHelp,
+	"allow":            allowHelp,
+	"disallow":         disallowHelp,
+	"migrate discover": migrateDiscoverHelp,
+	"migrate cutover":  migrateCutoverHelp,
+	"migrate apply":    migrateApplyHelp,
+}
+
 func TestHelp(t *testing.T) {
-	pages := map[string]helpPage{
-		"bootstrap":        bootstrapHelp,
-		"configure":        configureHelp,
-		"apply":            applyHelp,
-		"update":           updateHelp,
-		"status":           statusHelp,
-		"logs":             logsHelp,
-		"rollback":         rollbackHelp,
-		"pin":              pinHelp,
-		"unpin":            unpinHelp,
-		"preset":           presetHelp,
-		"shell":            shellHelp,
-		"install":          installHelp,
-		"remove":           removeHelp,
-		"allow":            allowHelp,
-		"disallow":         disallowHelp,
-		"migrate discover": migrateDiscoverHelp,
-		"migrate cutover":  migrateCutoverHelp,
-		"migrate apply":    migrateApplyHelp,
-	}
-	for command, page := range pages {
+	for command, page := range helpPages {
 		t.Run(command, func(t *testing.T) {
 			out, errOut, code := runHelp(t, command+" -h")
 			if code != 0 {

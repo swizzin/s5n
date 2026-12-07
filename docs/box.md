@@ -711,6 +711,7 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box rollback <app>` | root, user | puts an app back on the image it ran before the last update: held, or pinned in values with `--pin` | D | built |
 | `box pin <app> <ref>` | root, user | follows one app's tag, or freezes it at a digest (`5.3`, `5.3-lt2.1`, `sha256:…`, `tag@digest`), then applies | D | built |
 | `box unpin <app>` | root, user | lets one app follow the chart's pins again, then applies | D | built |
+| `box preset qbittorrent <preset\|--undo>` | root | sets qBittorrent to a preset (`light`, `1g`, `10g+`), stopping it to write the settings; `--undo` puts the newest backup back | D | built |
 | `box status` | root, user | the one-screen answer to "is my box okay?" | D | built |
 | `box doctor` | root, user | the slow probes behind status | D | planned |
 | `box logs <app>` | root, user | the app's last 100 lines; `--follow`, `--lines`, and `--previous` for the run before a restart | D | built |
