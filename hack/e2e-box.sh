@@ -4851,10 +4851,14 @@ PYSONARR
     echo "could not serve the chart to a box inside the node"; fail=1; return 0
   fi
   # The record names this file. The node's own address answers from the node and
-  # from this host, so one kubeconfig serves both.
+  # from this host; the node's hostname answers only inside the node.
   node_addr=$($K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
-  $KIND get kubeconfig --name "$CLUSTER" --internal >"$WORK/kubeconfig" ||
+  [ -n "$node_addr" ] || { echo "the node reports no address to reach the API on"; fail=1; return 0; }
+  $KIND get kubeconfig --name "$CLUSTER" >"$WORK/kubeconfig" ||
     { echo "could not write the kubeconfig the node reaches"; fail=1; return 0; }
+  sed -i "s#https://127\.0\.0\.1:[0-9]\+#https://${node_addr}:6443#" "$WORK/kubeconfig"
+  grep -qF "server: https://${node_addr}:6443" "$WORK/kubeconfig" ||
+    { echo "the kubeconfig does not name the node's own address"; fail=1; return 0; }
   echo "  box reaches the API at https://${node_addr}:6443, from this host and from the node"
   guard_node="${CLUSTER}-control-plane"
 
@@ -7961,6 +7965,18 @@ box_root() { # box_root <node> <box arguments...>
     "$BOX_ROOT_IMAGE" /box "$@"
 }
 
+# box_root_image: the image box runs in as root, built from this run's box. The
+# migrate scenarios build it for their own applies; a scenario that only writes
+# the guard builds it here.
+box_root_image() {
+  docker image inspect "$BOX_ROOT_IMAGE" >/dev/null 2>&1 && return 0
+  local dir="$WORK/boxroot"
+  mkdir -p "$dir" || return 1
+  cp "$WORK/box" "$dir/box" || return 1
+  printf 'FROM scratch\nCOPY box /box\n' >"$dir/Dockerfile"
+  docker build -q -t "$BOX_ROOT_IMAGE" "$dir" >/dev/null
+}
+
 # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>: box in the node's
 # own network and pid namespaces, so a real guard write lands on the cluster's
 # "host" and TrustedUIDs reads the node's process table. box_root runs in this
@@ -7975,6 +7991,7 @@ box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
     { echo "box_node_run: ${node} is not this scenario's node (${CLUSTER}-control-plane)"; return 1; }
   [ "$(docker inspect -f '{{.State.Running}}' "$node" 2>/dev/null || true)" = true ] ||
     { echo "box_node_run: ${node} is not running"; return 1; }
+  box_root_image || { echo "box_node_run: could not build the image box runs in as root"; return 1; }
   # As box_root: the host's CA bundle, the one tmpfs for Helm, and the log dir.
   local bundle="" candidate
   for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
