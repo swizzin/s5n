@@ -12409,6 +12409,8 @@ migrate_apps_source_spec() { # migrate_apps_source_spec <app>
     jfa-go) SRC_IMAGE=$(chart_image jfa-go); SRC_PORT=8056 ;;
     *) echo "migrate_apps_source_spec: ${app} has no source install" >&2; return 1 ;;
   esac
+  [ -n "$SRC_IMAGE" ] || { echo "migrate_apps_source_spec: ${app} has no image pin" >&2; return 1; }
+  [ -n "$SRC_PORT" ] || { echo "migrate_apps_source_spec: ${app} has no source port" >&2; return 1; }
   return 0
 }
 

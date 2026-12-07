@@ -41,6 +41,9 @@ EOF
 # e2e_app_jfa_go_source: the app has no state of its own to seed beyond the file above;
 # it comes up once Jellyfin's account, which its seed makes, exists.
 e2e_app_jfa_go_source() {
+  # It exited on the refusal until now; a fresh pod is the next start on the account
+  # Jellyfin's seed just made, rather than waiting out a CrashLoopBackOff.
+  $K -n "$MIGRATE_LEGACY_NS" delete pod -l app=jfa-go --ignore-not-found >/dev/null 2>&1 || true
   $K -n "$MIGRATE_LEGACY_NS" rollout status deployment/jfa-go --timeout=300s
 }
 

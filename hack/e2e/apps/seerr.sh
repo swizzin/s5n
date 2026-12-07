@@ -105,6 +105,10 @@ PY
 e2e_app_seerr_after_stop() {
   [ "$(cat "$WORK/source/seerr.status" 2>/dev/null || true)" = plex ] || return 0
   local file="${CELL_SRC}/var/data/seerr/settings.json"
+  for _ in $(seq 1 60); do
+    [ -s "$file" ] && break
+    sleep 1
+  done
   [ -f "$file" ] || { echo "the source seerr wrote no settings.json"; return 1; }
   python3 - "$file" <<'PY'
 import json, sys
