@@ -315,15 +315,47 @@ chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
 # the login, the admission policy) and the guard, then hands over to configure, which
 # writes the grant and values and applies the three apps. No plan-only switch: the table
 # and the boot unit are this job's subject.
+bootstrap_args=(bootstrap --yes
+  --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$INSTALL_CHART"
+  --domain "$DOMAIN" --namespace "$NS"
+  --data-path "$DATA_PATH" --config-path "$CONFIG_PATH"
+  --apps qbittorrent,sonarr,filebrowser
+  --puid 1000 --pgid 1000
+  --login "$LOGIN" --password-file "$WORK/password")
+
+# Another tool's network config on the runner is what a fresh install refuses: CNI
+# takes the first file by name, so the first pods would join that network. The move box
+# asks an operator for is this script's, after the refusal is asserted.
+foreign_cni=""
+for candidate in /etc/cni/net.d/*; do
+  [ -f "$candidate" ] || continue
+  case "${candidate##*/}" in
+    10-kuberouter.conflist) : ;;
+    *) foreign_cni="$candidate" ;;
+  esac
+done
+if [ -n "$foreign_cni" ]; then
+  log "box bootstrap refuses ${foreign_cni}: another network config"
+  refusal_code=0
+  "$WORK/box" "${bootstrap_args[@]}" >"$WORK/cni-refusal.txt" 2>&1 || refusal_code=$?
+  [ "$refusal_code" != 0 ] || {
+    echo "box bootstrap installed k0s beside ${foreign_cni}"
+    fail=1
+  }
+  grep -qF "${foreign_cni}: another network config; move it aside, then run box bootstrap again" "$WORK/cni-refusal.txt" || {
+    echo "the refusal does not name ${foreign_cni} and the move:"
+    tail -n 5 "$WORK/cni-refusal.txt" | sed 's/^/    /'
+    fail=1
+  }
+  mkdir -p "$WORK/cni-aside"
+  mv "$foreign_cni" "$WORK/cni-aside/" || {
+    echo "could not move ${foreign_cni} aside"
+    fail=1
+  }
+fi
+
 log "box bootstrap --yes: k0s, the platform, and qbittorrent, sonarr, filebrowser"
-if ! "$WORK/box" bootstrap --yes \
-  --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$INSTALL_CHART" \
-  --domain "$DOMAIN" --namespace "$NS" \
-  --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" \
-  --apps qbittorrent,sonarr,filebrowser \
-  --puid 1000 --pgid 1000 \
-  --login "$LOGIN" --password-file "$WORK/password" \
-  2>&1 | tee "$WORK/bootstrap.txt"; then
+if ! "$WORK/box" "${bootstrap_args[@]}" 2>&1 | tee "$WORK/bootstrap.txt"; then
   fatal "box bootstrap failed"
 fi
 grep -m1 -i 'k0s v' "$WORK/bootstrap.txt" || true
@@ -380,6 +412,35 @@ else
   echo "nft has no inet ${GUARD_TABLE} table"
   fail=1
 fi
+
+# Every live pod's address is inside the networks the table was written for: a set
+# that misses one address refuses nothing for it. hostNetwork pods are the host.
+guard_networks=$(sed -n 's/.*elements = { \(.*\) }/\1/p' "$WORK/nft.txt" 2>/dev/null | grep / | head -1 | tr ',' ' ')
+read -r -a networks <<<"$guard_networks"
+pod_addresses=0
+outside_pods=0
+while read -r pod ip; do
+  [ -n "$ip" ] || continue
+  pod_addresses=$((pod_addresses + 1))
+  if ! python3 -c 'import ipaddress, sys
+ip = ipaddress.ip_address(sys.argv[1])
+nets = [ipaddress.ip_network(n) for n in sys.argv[2:]]
+sys.exit(0 if any(ip in n for n in nets) else 1)' "$ip" "${networks[@]}"; then
+    echo "  ${pod} is at ${ip}, outside ${guard_networks}"
+    outside_pods=$((outside_pods + 1))
+  fi
+done <<<"$(k get pods -A -o 'custom-columns=NS:.metadata.namespace,P:.metadata.name,HOSTNET:.spec.hostNetwork,IP:.status.podIP,PHASE:.status.phase' --no-headers 2>/dev/null |
+  awk '$3 != "true" && $4 != "<none>" && $5 == "Running" { print $1 "/" $2 " " $4 }' || true)"
+[ "$pod_addresses" != 0 ] || {
+  echo "no live pod reports an address, so the table's coverage is not proven"
+  fail=1
+}
+[ "$outside_pods" = 0 ] || {
+  echo "${outside_pods} live pod address(es) are outside the table"
+  fail=1
+}
+[ "$outside_pods" -gt 0 ] || [ "$pod_addresses" = 0 ] ||
+  echo "  all ${pod_addresses} live pod addresses are inside ${guard_networks}"
 
 log "the boot unit and a restart, the stand-in for a reboot"
 if ! systemctl is-enabled "$GUARD_UNIT" >/dev/null 2>&1; then
