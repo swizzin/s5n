@@ -380,8 +380,9 @@ jobs:
   # unless GITHUB_ACTIONS=true. arm64 runs beside amd64 because the platform and every image
   # a box installs must have an arm64 manifest, which only a run there proves.
   #
-  # Both timeouts are twice the first green run's measured time, rounded up (the script
-  # prints its wall time), and cover the checkout, the tool installs and the cold k0s boot.
+  # Each timeout is twice the first green run's job time, rounded up to five minutes, and
+  # covers the checkout, the tool installs and the cold k0s boot: amd64 5.6 min -> 15,
+  # arm64 4.7 -> 10.
   e2e-k0s:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -392,10 +393,10 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            timeout: 30
+            timeout: 15
           - arch: arm64
             runner: ubuntu-24.04-arm
-            timeout: 30
+            timeout: 10
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
