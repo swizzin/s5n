@@ -13698,6 +13698,10 @@ cell_box() {
     if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${a}" --timeout=600s; then
       echo "${a} never became ready in the source install"
       $K -n "$MIGRATE_LEGACY_NS" get pods
+      # The image and why it is waiting: a registry hiccup is an obvious rerun, and
+      # not this app.
+      $K -n "$MIGRATE_LEGACY_NS" get pods -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.name}: {.image} {.state.waiting.reason}{"\n"}{end}{end}' 2>/dev/null |
+        sed 's/^/    /' || true
       fail=1; return 0
     fi
   done
