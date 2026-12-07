@@ -206,6 +206,29 @@ func TestAPathInsideANodeIsStoredAsGiven(t *testing.T) {
 	}
 }
 
+// The overlap check runs on the resolved paths: a granted directory that is a link into
+// the data root is inside it, whatever its own name says.
+func TestAMountThatResolvesIntoTheDataRootIsRefused(t *testing.T) {
+	h := newFakeHost()
+	h.dirs["/srv"] = true
+	h.dirs["/srv/data"] = true
+	h.dirs["/srv/data/inside"] = true
+	h.dirs["/srv/config"] = true
+	h.links["/srv/library"] = "/srv/data/inside"
+	d := &Decision{Host: h}
+	opts := Options{Mounts: map[string]string{"library": "/srv/library"}, MountsSet: true}
+
+	_, _, err := d.decideMounts(opts, nil, "/srv/data", "/srv/config", 1000, 1000, false)
+	if err == nil {
+		t.Fatal("a mount that is a link into the data root was accepted")
+	}
+	for _, want := range []string{"overlaps", "/srv/data/inside"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
 // ---- the rule itself --------------------------------------------------------
 
 // Resolve follows the links in the part of a path that is there and re-appends the
