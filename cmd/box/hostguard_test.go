@@ -125,7 +125,7 @@ func TestTheRunSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 	if err := os.WriteFile(path, []byte("guard:\n  host: on\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rows, ok := guardSummary(path)
+	rows, ok := guardSummary(path, filepath.Join(dir, "guard-state"))
 	if !ok {
 		t.Fatalf("a box with the guard on says nothing about it")
 	}
@@ -161,10 +161,27 @@ func TestTheRunSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if rows, ok := guardSummary(p); ok {
+			if rows, ok := guardSummary(p, filepath.Join(t.TempDir(), "guard-state")); ok {
 				t.Errorf("a guard that is not on still says %+v", rows)
 			}
 		})
+	}
+}
+
+// A host box recorded as unable to filter is not one that ends with the guard on:
+// root's file says on, and the run does not claim a rule that is not there.
+func TestTheRunSaysNothingAboutAGuardItsKernelCannotFilter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "box.yaml")
+	if err := os.WriteFile(path, []byte("guard:\n  host: on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(dir, "guard-state")
+	if err := hostguard.WriteCannotFilter(statePath, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rows, ok := guardSummary(path, statePath); ok {
+		t.Errorf("a host that cannot filter still says %+v", rows)
 	}
 }
 

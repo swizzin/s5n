@@ -19,6 +19,10 @@ import (
 type GuardResult struct {
 	On      bool
 	Warning string
+	// CannotFilter says the host's kernel cannot filter packets. The run that
+	// first found it already said the one line; the ones after left a log line,
+	// so a caller says nothing more on screen.
+	CannotFilter bool
 }
 
 // RunGuard writes the host guard and proves it, with every failure a warning.
@@ -37,10 +41,12 @@ func (d *Decision) RunGuard(ctx context.Context) GuardResult {
 	d.report().Detail("writing the host guard: " + spec.String())
 	if err := d.HostGuard.Write(ctx, spec); err != nil {
 		if errors.Is(err, hostguard.ErrNoPacketFilter) {
-			return GuardResult{Warning: hostguard.ErrNoPacketFilter.Error()}
+			d.guardCannotFilter()
+			return GuardResult{Warning: hostguard.GuardOff, CannotFilter: true}
 		}
 		return GuardResult{Warning: err.Error()}
 	}
+	d.guardFilterWorks()
 	targets := d.guardTargets(ctx)
 	proof, err := d.HostGuard.Prove(ctx, targets)
 	if err != nil {

@@ -70,6 +70,10 @@ var chartReleases string
 // so a call that would reach bootstrap cannot fail on it.
 var hostGuardPlanOnly bool
 
+// guardStateFile is --guard-state: where a host that cannot filter packets is
+// recorded on another host. A dev switch, taken out of argv for every command.
+var guardStateFile string
+
 func main() {
 	// A signal cancels the step in flight, instead of killing box between a
 	// volume and its claim.
@@ -101,6 +105,12 @@ func main() {
 		os.Exit(2)
 	}
 	chartReleases = page
+	state, args, err := takeDevFlag(args, "guard-state")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
+		os.Exit(2)
+	}
+	guardStateFile = state
 	planOnly, args, err := takeGuardPlanOnly(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "box: %v\n", err)
@@ -589,7 +599,7 @@ func runBootstrap(ctx context.Context, args []string) {
 // block (one name column), and the things a person still has to do, each with the
 // command that clears it.
 func finalRows(ctx context.Context, host timerHost, record, grant, values string, followUps []say.Row, out say.Reporter) (block, finish []say.Row) {
-	if rows, ok := guardSummary(hostconf.Path(record)); ok {
+	if rows, ok := guardSummary(hostconf.Path(record), guardStatePath()); ok {
 		block = append(block, rows...)
 	}
 	timer, missed := host.schedule(ctx, record, grant, values, out)

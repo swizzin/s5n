@@ -502,7 +502,9 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 			}
 			if err := d.HostGuard.Remove(ctx); err != nil {
 				if errors.Is(err, hostguard.ErrNoPacketFilter) {
-					r.Warn(hostguard.ErrNoPacketFilter.Error())
+					// Nothing to remove, and the same fact a write records: said
+					// once, then one log line.
+					d.guardCannotFilter()
 					off := false
 					res.Guard = &off
 					break

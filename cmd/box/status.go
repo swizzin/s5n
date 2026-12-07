@@ -20,6 +20,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
+	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/platform"
@@ -65,9 +66,11 @@ type statusFacts struct {
 	Now time.Time
 	// Booted is when this host last booted; zero when it could not be read.
 	Booted time.Time
-	// Guard is root's answer about the host guard.
-	Guard    bool
-	GuardSet bool
+	// Guard is root's answer about the host guard; GuardCannot is box's own
+	// record that this host's kernel cannot filter packets.
+	Guard       bool
+	GuardSet    bool
+	GuardCannot bool
 	// Apps is every instance the release runs, ready ones included; AppsReason
 	// is the block's one clause when it could not be read.
 	Apps       []update.Instance
@@ -266,13 +269,16 @@ func statusNextCheck(f statusFacts) string {
 }
 
 // statusGuard is the guard's line: on, off, or the question box has not asked
-// yet.
+// yet. A host box recorded as unable to filter packets is never "on", whatever
+// root's file says: the table is not there.
 func statusGuard(f statusFacts) string {
 	switch {
 	case !f.GuardSet:
 		return "guard not set (box bootstrap sets it)"
 	case !f.Guard:
 		return "guard off"
+	case f.GuardCannot:
+		return "guard off · kernel can't filter"
 	default:
 		return "guard on"
 	}
@@ -784,6 +790,11 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	}
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
 	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
+	// A record that does not parse is still the fact; one box cannot open at all
+	// is not evidence either way, so it is left alone.
+	if _, found, _ := hostguard.ReadCannotFilter(guardStatePath()); found {
+		facts.GuardCannot = true
+	}
 	facts.Pins = valuePins(sb)
 	facts.Granted = switchedOnApps(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {

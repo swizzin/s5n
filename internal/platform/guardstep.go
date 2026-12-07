@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/swizzin/s5n/internal/hostguard"
 )
@@ -59,6 +60,11 @@ type GuardState struct {
 	Installed bool
 	// PlanOnly shows the plan and writes nothing: the e2e's switch.
 	PlanOnly bool
+	// StatePath is where a host that cannot filter packets is recorded; empty
+	// is hostguard.StatePath.
+	StatePath string
+	// Now stamps that record; nil is time.Now.
+	Now func() time.Time
 }
 
 // HostGuard is the host's half: the table, its record, and the connection proof.
@@ -270,15 +276,9 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 	r.Detail("writing the host guard: " + g.Spec.String())
 	if err := d.HostGuard.Write(ctx, g.Spec); err != nil {
 		if errors.Is(err, hostguard.ErrNoPacketFilter) {
-			// No table, no boot unit, and the file now says off: status and the
-			// next run read the host this run found.
-			if g.Save != nil {
-				if saveErr := g.Save(false); saveErr != nil {
-					r.Detail("the host guard's answer is not recorded: " + saveErr.Error())
-				}
-			}
+			// No table and no boot unit; root's answer is left exactly as it was.
+			d.guardCannotFilter()
 			d.Guard.On = false
-			r.Warn(hostguard.ErrNoPacketFilter.Error())
 			return nil
 		}
 		if g.Installed {
@@ -287,6 +287,8 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 		r.Warn("host guard not written: " + guardAdvice(err))
 		return nil
 	}
+	d.guardFilterWorks()
+	d.Guard.On = true
 	targets := d.guardTargets(ctx)
 	proof, err := d.HostGuard.Prove(ctx, targets)
 	if err != nil {
@@ -329,12 +331,52 @@ func proofVerdict(proof Proof) string {
 // guardAdvice is what box says about a guard it could not write: the fact and
 // the one command that fixes it.
 func guardAdvice(err error) string {
-	if errors.Is(err, hostguard.ErrNoPacketFilter) {
-		return hostguard.ErrNoPacketFilter.Error()
-	}
 	msg := err.Error()
 	if strings.Contains(msg, "permission denied") || strings.Contains(msg, "operation not permitted") {
 		return "box is not root, or the host refused the write: run `sudo box bootstrap`"
 	}
 	return msg + ": the host is unchanged; run `sudo box bootstrap` to try again"
+}
+
+// guardCannotFilter is a write the host refused because it cannot filter packets:
+// a fact, not a failure, so the run carries on and root's answer is untouched. The
+// first run says the one line and records when; the ones after leave a log line.
+func (d *Decision) guardCannotFilter() {
+	r := d.report()
+	path := d.Guard.StatePath
+	if path == "" {
+		path = hostguard.StatePath
+	}
+	now := time.Now()
+	if d.Guard.Now != nil {
+		now = d.Guard.Now()
+	}
+	state, found, err := hostguard.ReadCannotFilter(path)
+	if err != nil {
+		r.Detail("the host guard's state cannot be read: " + err.Error())
+	}
+	if found {
+		when := "at an unknown time"
+		if !state.At.IsZero() {
+			when = "on " + state.At.Local().Format("Jan 2 15:04")
+		}
+		r.Detail(hostguard.GuardOff + " (found " + when + ")")
+		return
+	}
+	if err := hostguard.WriteCannotFilter(path, now); err != nil {
+		r.Detail("the host guard's state is not recorded: " + err.Error())
+	}
+	r.Warn(hostguard.GuardOff)
+}
+
+// guardFilterWorks is a table written: a host that could not filter before can
+// now, so the record of that goes.
+func (d *Decision) guardFilterWorks() {
+	path := d.Guard.StatePath
+	if path == "" {
+		path = hostguard.StatePath
+	}
+	if err := hostguard.ClearCannotFilter(path); err != nil {
+		d.report().Detail("the host guard's cannot-filter record is still there: " + err.Error())
+	}
 }

@@ -3,9 +3,13 @@ package platform
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/say"
 )
@@ -66,7 +70,7 @@ func (f *fakeGuardHost) Prove(context.Context, []string) (Proof, error) {
 }
 
 // guardFixture is a platform run with the guard's seam wired to records.
-func guardFixture(state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster) {
+func guardFixture(t *testing.T, state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster) {
 	f := newFixture()
 	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
 	reads := &fakeGuardCluster{
@@ -76,6 +80,8 @@ func guardFixture(state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster
 		tr:      f.tr,
 	}
 	host := &fakeGuardHost{proof: Proof{RootConnected: true}}
+	state.StatePath = filepath.Join(t.TempDir(), "guard-state")
+	state.Now = func() time.Time { return time.Date(2026, 12, 7, 3, 14, 0, 0, time.UTC) }
 	f.d.Guard = state
 	f.d.GuardReads = func() (GuardCluster, error) { return reads, nil }
 	f.d.HostGuard = host
@@ -83,7 +89,7 @@ func guardFixture(state GuardState) (*fixture, *fakeGuardHost, *fakeGuardCluster
 }
 
 func TestGuardPlanNamesTheNetworksAndWritesOneRule(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{On: true, Trusted: []int{972, 973}})
+	f, host, _ := guardFixture(t, GuardState{On: true, Trusted: []int{972, 973}})
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +142,7 @@ func TestGuardPlanNamesTheNetworksAndWritesOneRule(t *testing.T) {
 }
 
 func TestGuardOffRemovesTheTable(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{Off: true})
+	f, host, _ := guardFixture(t, GuardState{Off: true})
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +159,7 @@ func TestGuardOffRemovesTheTable(t *testing.T) {
 }
 
 func TestGuardQuestionComesBeforeTheLayerAndItsAnswerIsKept(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{Ask: true})
+	f, host, _ := guardFixture(t, GuardState{Ask: true})
 	confirm := &scriptedConfirm{answers: map[string]bool{
 		"keep host processes out of the pod network?": true,
 		"install the platform layer?":                 true,
@@ -179,7 +185,7 @@ func TestGuardQuestionComesBeforeTheLayerAndItsAnswerIsKept(t *testing.T) {
 }
 
 func TestGuardQuestionNoWritesNothing(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{Ask: true})
+	f, host, _ := guardFixture(t, GuardState{Ask: true})
 	confirm := &scriptedConfirm{answers: map[string]bool{
 		"keep host processes out of the pod network?": false,
 		"install the platform layer?":                 true,
@@ -199,7 +205,7 @@ func TestGuardQuestionNoWritesNothing(t *testing.T) {
 }
 
 func TestGuardDetectionOutsideAnAddressMeansNoRule(t *testing.T) {
-	f, host, reads := guardFixture(GuardState{On: true})
+	f, host, reads := guardFixture(t, GuardState{On: true})
 	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
@@ -231,7 +237,7 @@ func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
 		{"no target", false, Proof{Warning: "no address to dial"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, host, _ := guardFixture(GuardState{On: true, Installed: tc.installed})
+			f, host, _ := guardFixture(t, GuardState{On: true, Installed: tc.installed})
 			host.proof = tc.proof
 			_, err := f.d.Apply(context.Background(), allInstall)
 			if tc.wantErr != (err != nil) {
@@ -242,14 +248,24 @@ func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
 }
 
 // A host whose kernel cannot filter packets is not a failed install: the step
-// says so once, records that the guard is off, and leaves no boot unit behind.
+// says it once, records when, leaves no boot unit, and never touches root's
+// answer.
 func TestGuardOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{On: true, Installed: true})
+	f, host, _ := guardFixture(t, GuardState{On: true, Installed: true})
 	host.writeErr = fmt.Errorf("%w: operation not supported", hostguard.ErrNoPacketFilter)
-	var saved []bool
+	// The real Save rewrites root's answer from the file it holds; this one does
+	// exactly that, so a call would show in the bytes.
+	conf := filepath.Join(t.TempDir(), "box.yaml")
+	raw := []byte("update:\n  timer: on\n")
+	if err := os.WriteFile(conf, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	f.d.Guard.Save = func(on bool) error {
-		saved = append(saved, on)
-		return nil
+		out, err := hostconf.SetGuard(raw, on)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(conf, out, 0o600)
 	}
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
@@ -258,11 +274,18 @@ func TestGuardOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
 	if res.Guard == nil || *res.Guard {
 		t.Fatalf("Result.Guard = %v, want off, so no boot unit is installed", res.Guard)
 	}
-	if len(saved) != 1 || saved[0] {
-		t.Fatalf("saved answers = %v, want one off", saved)
+	if got, err := os.ReadFile(conf); err != nil || string(got) != string(raw) {
+		t.Errorf("box.yaml is not byte for byte what it was (%v):\n%s", err, got)
 	}
-	if got := strings.Count(f.log.String(), hostguard.ErrNoPacketFilter.Error()); got != 1 {
-		t.Errorf("the screen says %q %d times, want once:\n%s", hostguard.ErrNoPacketFilter.Error(), got, f.log.String())
+	state, found, err := hostguard.ReadCannotFilter(f.d.Guard.StatePath)
+	if err != nil || !found {
+		t.Fatalf("the cannot-filter record is not there: %v", err)
+	}
+	if state.At.IsZero() || !state.At.Equal(time.Date(2026, 12, 7, 3, 14, 0, 0, time.UTC)) {
+		t.Errorf("recorded found = %v, want the run's clock", state.At)
+	}
+	if got := strings.Count(f.log.String(), "! "+hostguard.GuardOff); got != 1 {
+		t.Errorf("the screen says %q %d times, want once:\n%s", hostguard.GuardOff, got, f.log.String())
 	}
 	if strings.Contains(f.log.String(), "sudo box bootstrap") {
 		t.Errorf("a host that cannot filter packets is told to retry as root:\n%s", f.log.String())
@@ -272,10 +295,56 @@ func TestGuardOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
 	}
 }
 
+// The run after it is quiet: one line in the log, nothing on screen, so a timer's
+// wake does not repeat a row a person has already read.
+func TestASecondGuardRunOnAHostThatCannotFilterIsQuiet(t *testing.T) {
+	f, host, _ := guardFixture(t, GuardState{On: true, Installed: true})
+	host.writeErr = fmt.Errorf("%w: operation not supported", hostguard.ErrNoPacketFilter)
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	f.log.Reset()
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	out := f.log.String()
+	if strings.Contains(out, "! "+hostguard.GuardOff) {
+		t.Errorf("the second run warned again:\n%s", out)
+	}
+	if got := strings.Count(out, hostguard.GuardOff); got != 1 {
+		t.Errorf("the log carries %q %d times, want one line:\n%s", hostguard.GuardOff, got, out)
+	}
+}
+
+// A host that can filter again was one that could not before, so the table
+// written clears the record.
+func TestATableWrittenClearsTheCannotFilterRecord(t *testing.T) {
+	f, host, _ := guardFixture(t, GuardState{On: true, Installed: true})
+	host.writeErr = fmt.Errorf("%w: operation not supported", hostguard.ErrNoPacketFilter)
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := hostguard.ReadCannotFilter(f.d.Guard.StatePath); !found {
+		t.Fatal("the first run recorded nothing")
+	}
+	host.writeErr = nil
+	f.log.Reset()
+	res, err := f.d.Apply(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Guard == nil || !*res.Guard {
+		t.Fatalf("Result.Guard = %v, want on", res.Guard)
+	}
+	if _, found, err := hostguard.ReadCannotFilter(f.d.Guard.StatePath); found || err != nil {
+		t.Errorf("the record is still there after a table was written: found %v, %v", found, err)
+	}
+}
+
 // Removal on such a host is the same answer: nothing to delete, and the run goes
 // on rather than failing the box the table is not on.
 func TestGuardRemovalOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{Off: true, Installed: true})
+	f, host, _ := guardFixture(t, GuardState{Off: true, Installed: true})
 	host.removeErr = fmt.Errorf("%w: function not implemented", hostguard.ErrNoPacketFilter)
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
@@ -284,13 +353,13 @@ func TestGuardRemovalOnAHostThatCannotFilterPacketsCarriesOn(t *testing.T) {
 	if res.Guard == nil || *res.Guard {
 		t.Errorf("Result.Guard = %v, want off", res.Guard)
 	}
-	if !strings.Contains(f.log.String(), hostguard.ErrNoPacketFilter.Error()) {
-		t.Errorf("the screen does not name the host that cannot filter packets:\n%s", f.log.String())
+	if !strings.Contains(f.log.String(), "! "+hostguard.GuardOff) {
+		t.Errorf("the screen does not say the guard is off because the kernel cannot filter:\n%s", f.log.String())
 	}
 }
 
 func TestGuardPlanOnlyWritesAndProvesNothing(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{On: true, PlanOnly: true})
+	f, host, _ := guardFixture(t, GuardState{On: true, PlanOnly: true})
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +389,7 @@ func (s *scriptedConfirm) Ask(question string, _ bool) (bool, error) {
 // A guided fresh install's plan is Apply's plan: the guard's detected step and its
 // question are in it, so the flow shows what the run will do before it asks.
 func TestAGuidedPlanIsThePlansApplyMakes(t *testing.T) {
-	f, _, _ := guardFixture(GuardState{Ask: true})
+	f, _, _ := guardFixture(t, GuardState{Ask: true})
 	plan, err := f.d.PlanFor(context.Background(), allInstall)
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +427,7 @@ func TestAGuidedPlanIsThePlansApplyMakes(t *testing.T) {
 // The guard's question is asked once, through the flow's confirmer, and ApplyPlan
 // asks nothing again.
 func TestTheGuardQuestionIsAskedOnceAndTheApplyAsksNothing(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{Ask: true})
+	f, host, _ := guardFixture(t, GuardState{Ask: true})
 	f.d.CallerConfirms = true
 	saved := []bool{}
 	f.d.Guard.Save = func(on bool) error {
@@ -400,7 +469,7 @@ func TestTheGuardQuestionIsAskedOnceAndTheApplyAsksNothing(t *testing.T) {
 
 // A no drops the step before the apply, and nothing guard-related is written.
 func TestAGuidedAnswerOfNoLeavesTheGuardAlone(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{Ask: true})
+	f, host, _ := guardFixture(t, GuardState{Ask: true})
 	f.d.CallerConfirms = true
 	f.confirm.answer = false
 	saved := []bool{}
@@ -438,7 +507,7 @@ func TestAGuidedAnswerOfNoLeavesTheGuardAlone(t *testing.T) {
 // Detection that cannot answer is the plan's warning, and no question: the same
 // sentence the layer's own path prints.
 func TestAGuidedPlanWithoutDetectionAsksNothing(t *testing.T) {
-	f, _, reads := guardFixture(GuardState{Ask: true})
+	f, _, reads := guardFixture(t, GuardState{Ask: true})
 	f.d.CallerConfirms = true
 	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
 	plan, err := f.d.PlanFor(context.Background(), allInstall)
@@ -464,7 +533,7 @@ func TestAGuidedPlanWithoutDetectionAsksNothing(t *testing.T) {
 // A guard this run decided itself is planned as a fact, not a question, and the
 // answer is written with no question put to anyone.
 func TestAFreshInstallsGuardIsPlannedAsAFactAndKept(t *testing.T) {
-	f, host, _ := guardFixture(GuardState{On: true, SaveNow: true})
+	f, host, _ := guardFixture(t, GuardState{On: true, SaveNow: true})
 	f.d.CallerConfirms = true
 	saved := []bool{}
 	f.d.Guard.Save = func(on bool) error {
@@ -521,7 +590,7 @@ func TestAFreshInstallsGuardIsPlannedAsAFactAndKept(t *testing.T) {
 // A plan-only run decides nothing and writes nothing, the guard's answer included:
 // the e2e must not touch root's file.
 func TestAPlanOnlyRunKeepsNoGuardAnswer(t *testing.T) {
-	f, _, _ := guardFixture(GuardState{On: true, SaveNow: true, PlanOnly: true})
+	f, _, _ := guardFixture(t, GuardState{On: true, SaveNow: true, PlanOnly: true})
 	saved := []bool{}
 	f.d.Guard.Save = func(on bool) error {
 		saved = append(saved, on)
@@ -542,7 +611,7 @@ func TestAPlanOnlyRunKeepsNoGuardAnswer(t *testing.T) {
 // A guard that cannot be planned takes its answer with it: there is nothing to
 // record, and a file saying on over no rule would be a lie.
 func TestAGuardThatCannotBePlannedRecordsNoAnswer(t *testing.T) {
-	f, _, reads := guardFixture(GuardState{On: true, SaveNow: true})
+	f, _, reads := guardFixture(t, GuardState{On: true, SaveNow: true})
 	f.d.CallerConfirms = true
 	reads.err = context.DeadlineExceeded
 	saved := []bool{}

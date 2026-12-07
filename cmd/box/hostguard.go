@@ -169,10 +169,19 @@ func boxOwnsCluster(action bootstrap.Action) bool {
 	return action == bootstrap.ActionInstall || action == bootstrap.ActionUseManaged
 }
 
+// guardStatePath is where a host that cannot filter packets is recorded: this
+// host's state tree, or --guard-state for another host.
+func guardStatePath() string {
+	if guardStateFile != "" {
+		return guardStateFile
+	}
+	return hostguard.StatePath
+}
+
 // guardState is what this run knows before the platform plans: root's answer or
 // the question, the trusted uids, and whether box installed the cluster.
 func guardState(record string, yes, planOnly bool, action bootstrap.Action) platform.GuardState {
-	state := platform.GuardState{Installed: boxOwnsCluster(action), PlanOnly: planOnly}
+	state := platform.GuardState{Installed: boxOwnsCluster(action), PlanOnly: planOnly, StatePath: guardStatePath()}
 	conf, _, err := hostconf.Load(hostconf.Path(record))
 	switch {
 	case err != nil:
@@ -307,10 +316,15 @@ const sudoBootstrap = "sudo box bootstrap"
 
 // guardSummary is what a run that ends with the guard on says about it: the fact,
 // and the one edit that turns it off, in the words root's file and an update's
-// turn-on already use. The command is a command, not a backticked phrase.
-func guardSummary(confPath string) ([]say.Row, bool) {
+// turn-on already use. The command is a command, not a backticked phrase. A host
+// box recorded as unable to filter is not one that ends with the guard on,
+// whatever root's file says.
+func guardSummary(confPath, statePath string) ([]say.Row, bool) {
 	conf, _, err := hostconf.Load(confPath)
 	if err != nil || !conf.GuardSet || !conf.Guard {
+		return nil, false
+	}
+	if _, found, _ := hostguard.ReadCannotFilter(statePath); found {
 		return nil, false
 	}
 	return []say.Row{

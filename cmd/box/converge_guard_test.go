@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,6 +83,10 @@ type convergeGuardFixture struct {
 func newConvergeGuardFixture(t *testing.T, source bootstrap.Source) *convergeGuardFixture {
 	t.Helper()
 	f := &convergeGuardFixture{dir: t.TempDir()}
+	// The guard's cannot-filter record is a host path: a test points it at its
+	// own directory, never /var/lib/s5n.
+	guardStateFile = filepath.Join(f.dir, "guard-state")
+	t.Cleanup(func() { guardStateFile = "" })
 	f.record = filepath.Join(f.dir, "cluster.yaml")
 	f.unitDir = filepath.Join(f.dir, "units")
 	rec := &bootstrap.Record{
@@ -129,6 +134,29 @@ func (f *convergeGuardFixture) conf(t *testing.T) (hostconf.Config, bool) {
 		t.Fatal(err)
 	}
 	return cfg, exists
+}
+
+// An update on a host whose kernel cannot filter packets says the platform's one
+// line once, then nothing: no warning and no notice on every wake. Root's answer
+// is not written either.
+func TestAnUpdateOnAHostThatCannotFilterPacketsIsQuietAfterTheFirstRun(t *testing.T) {
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
+	f.host.writeErr = fmt.Errorf("%w: operation not supported", hostguard.ErrNoPacketFilter)
+	f.run(t, hostconf.Defaults())
+	if got := strings.Count(f.out.String(), "! "+hostguard.GuardOff); got != 1 {
+		t.Fatalf("the first run said %q %d times, want once:\n%s", hostguard.GuardOff, got, f.out.String())
+	}
+	if len(f.posted) != 0 {
+		t.Errorf("posted %d notices for a host that cannot filter, want none", len(f.posted))
+	}
+	f.out.Reset()
+	f.run(t, hostconf.Defaults())
+	if strings.Contains(f.out.String(), "! "+hostguard.GuardOff) {
+		t.Errorf("the second run warned again:\n%s", f.out.String())
+	}
+	if _, err := os.Stat(hostconf.Path(f.record)); !os.IsNotExist(err) {
+		t.Errorf("a host that cannot filter got root's answer written: %v", err)
+	}
 }
 
 // A box box installed, with no answer in its file: the rule, the unit and the

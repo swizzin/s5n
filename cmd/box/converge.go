@@ -409,13 +409,13 @@ func (g guardTurnOn) run(ctx context.Context) {
 	}
 	d := &platform.Decision{
 		Say:        g.out,
-		Guard:      platform.GuardState{On: true, Installed: true, Trusted: uids},
+		Guard:      platform.GuardState{On: true, Installed: true, Trusted: uids, StatePath: guardStatePath()},
 		GuardReads: reads,
 		HostGuard:  g.Host,
 	}
 	res := d.RunGuard(ctx)
 	if !res.On {
-		g.notOn(res.Warning)
+		g.guardNotOn(res)
 		return
 	}
 	installGuard(ctx, true, g.unitDir, g.record, g.planOnly, unitInLog{g.out})
@@ -450,6 +450,16 @@ func (g guardTurnOn) saveAnswer() error {
 		return err
 	}
 	return hostconf.Write(path, out)
+}
+
+// guardNotOn is what an update says about a guard the platform could not turn
+// on. A host that cannot filter packets was already said by the platform, once:
+// nothing more on screen, and no notice repeated on every wake.
+func (g guardTurnOn) guardNotOn(res platform.GuardResult) {
+	if res.CannotFilter {
+		return
+	}
+	g.notOn(res.Warning)
 }
 
 // notOn is the one warning, and the one notice, a guard that is not on leaves.

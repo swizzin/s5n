@@ -887,6 +887,9 @@ func TestStatusGuardIsOnOffOrTheQuestion(t *testing.T) {
 			"guard not set (box bootstrap sets it)"},
 		{"off", func(f *statusFacts) { f.GuardSet, f.Guard = true, false }, "guard off"},
 		{"on", func(f *statusFacts) { f.GuardSet, f.Guard = true, true }, "guard on"},
+		{"on, kernel cannot filter", func(f *statusFacts) { f.GuardSet, f.Guard, f.GuardCannot = true, true, true },
+			"guard off · kernel can't filter"},
+		{"off beats the record", func(f *statusFacts) { f.GuardSet, f.Guard, f.GuardCannot = true, false, true }, "guard off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := statusTest()

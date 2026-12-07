@@ -677,9 +677,12 @@ page_args() {
 box_bootstrap_args() { # box_bootstrap_args [extra...]
   local ns_args=()
   # The plan-only switch is this tree's; a published box (the upgrade scenario's
-  # first install) does not know it, and an unknown flag is a usage error.
+  # first install) does not know it, and an unknown flag is a usage error. The
+  # guard's cannot-filter record is a host path the dev switch moves here.
   local guard_args=()
-  if [ "$BOX_BIN" = "$WORK/box" ]; then guard_args=(--host-guard-plan-only); fi
+  if [ "$BOX_BIN" = "$WORK/box" ]; then
+    guard_args=(--host-guard-plan-only --guard-state "$WORK/guard-state")
+  fi
   [ "$SCENARIO" = fresh ] || ns_args=(--namespace "$NS")
   # A scenario installing a published release names it; the rest take the default path.
   local version_args=()
@@ -4985,24 +4988,32 @@ PYSONARR
 
   # ---- a host that cannot filter packets -------------------------------------
   # The same bootstrap as root with no NET_ADMIN, which is what a container VPS
-  # gives box: it says so once, leaves no table, and status reads the answer.
+  # gives box: it says so once, leaves no table, records the fact in box's own
+  # state, and touches neither root's answer nor status's truth.
   log "the host guard: root without NET_ADMIN says so and the run carries on"
+  guard_conf_before=$(sha256sum "$WORK/box.yaml" | cut -d' ' -f1)
   nocap_code=0
   node_bootstrap "$guard_node" box_node_root_nocap "$WORK/guard-nocap.txt" || nocap_code=$?
   cat "$WORK/guard-nocap.txt"
   [ "$nocap_code" = 0 ] ||
     { echo "box bootstrap without NET_ADMIN exited ${nocap_code}, want the run to carry on"; fail=1; }
-  grep -qF "this host's kernel can't filter packets (a container VPS?); the host guard is off" "$WORK/guard-nocap.txt" ||
-    { echo "the screen does not say the host cannot filter packets"; fail=1; }
+  grep -qF "host guard off: this kernel can't filter packets" "$WORK/guard-nocap.txt" ||
+    { echo "the screen does not say the guard is off because the kernel cannot filter"; fail=1; }
+  guard_conf_after=$(sha256sum "$WORK/box.yaml" | cut -d' ' -f1)
+  echo "  box.yaml with no NET_ADMIN: ${guard_conf_after}"
+  [ "$guard_conf_after" = "$guard_conf_before" ] ||
+    { echo "a host that cannot filter packets rewrote root's answer"; fail=1; }
+  [ -f "$WORK/guard-state" ] ||
+    { echo "the run did not record the host that cannot filter packets"; fail=1; }
   tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
   echo "  tables named s5n-host with no NET_ADMIN: ${tables}"
   [ "$tables" = 0 ] || { echo "a run without NET_ADMIN left ${tables} s5n-host tables"; fail=1; }
   guard_status=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
-    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || true
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --guard-state "$WORK/guard-state" 2>&1) || true
   echo "  box status: $(printf '%s\n' "$guard_status" | sed -n 2p)"
   case "$(printf '%s\n' "$guard_status" | sed -n 2p)" in
-    *"guard off"*) ;;
-    *) echo "box status does not report the host guard off: $(printf '%s\n' "$guard_status" | sed -n 2p)"; fail=1 ;;
+    *"guard off · kernel can't filter"*) ;;
+    *) echo "box status does not lead with a guard that cannot filter: $(printf '%s\n' "$guard_status" | sed -n 2p)"; fail=1 ;;
   esac
 
   # A last unload: nothing of this block may filter anything after it.
