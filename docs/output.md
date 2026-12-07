@@ -341,8 +341,9 @@ with another owner, which it gave to the box's ids:
 
 ```
 where things live
-  data    /srv/s5n/data    exists  254:0  xfs  1.8 TiB free
-  config  /srv/s5n/config  new     254:0  xfs  1.8 TiB free
+  kind    path             state   device    fs   free
+  data    /srv/s5n/data    exists  /dev/vda  xfs  1.8 TiB free
+  config  /srv/s5n/config  new     /dev/vda  xfs  1.8 TiB free
 · box.example.com  Let's Encrypt · resolves to 203.0.113.7
 · torrent port   picked    30013
 ✓ grant          20 keys
@@ -571,8 +572,9 @@ says writing to it can sink the host.
 
 ```
 where things live
-  data    /srv/s5n/data    new     254:0  xfs  1.8 TiB free
-  config  /srv/s5n/config  exists  254:0  xfs  1.8 TiB free
+  kind    path             state   device    fs   free
+  data    /srv/s5n/data    new     /dev/vda  xfs  1.8 TiB free
+  config  /srv/s5n/config  exists  /dev/vda  xfs  1.8 TiB free
 ```
 
 A value a migration leaves as it is says `kept` in the state column and gives
