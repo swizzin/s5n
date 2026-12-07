@@ -789,6 +789,11 @@ uplink, not a tunnel) and whatever a cloud gives.
   file, and it carries what box cannot leave to k0s: the API address, the cluster's pod
   and service networks (the host's firewall rule reads those back out of it rather than
   holding a second copy), and the two metrics listeners closed.
+- **Another tool's network configuration in `/etc/cni/net.d` stops the install,** naming
+  each file: CNI hands a new pod the first config by name, and k0s writes its own only
+  when it is absent, so the first pods would join that network instead of kube-router's
+  and land outside the podCIDR the host guard covers. Moving it aside is the operator's,
+  because another workload on the host may use it.
 - **Once the API answers, the Node's address is checked against the pin;** a mismatch
   fails like any other step after the binary is in place, naming both addresses.
 - **On a cluster box didn't install,** a node address on a tunnel this host holds is one

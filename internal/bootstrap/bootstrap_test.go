@@ -167,6 +167,8 @@ func newDecision(src *fakeSource, prober *fakeProber, host *fakeHost, recs *fake
 		Pins:    releasePins(pins),
 		// A fixed uplink, so no test reads the machine it runs on.
 		Net: testNet{uplink: Uplink{Interface: "eth0", Address: testNodeIP, MTU: 1500}},
+		// A directory that is not there, so no test reads this machine's CNI configs.
+		CNIDir: "/nonexistent/cni/net.d",
 	}
 	if prober != nil {
 		d.NewProber = newFakeProber(prober)
