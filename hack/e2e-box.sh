@@ -7983,10 +7983,6 @@ box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
   [ -n "$bundle" ] || { echo "box_node_run: this host has no CA bundle to give box"; return 1; }
   local log_args=()
   [ -z "${BOX_LOG_DIR:-}" ] || log_args=(-e "BOX_LOG_DIR=${BOX_LOG_DIR}")
-  # A loopback name that answers where the node can reach this host: box allows
-  # plain HTTP to a loopback registry only (internal/release/oci.go, plainHTTPFor).
-  local host_args=()
-  [ -z "${NODE_SERVING_HOST:-}" ] || host_args=(--add-host "localhost:${NODE_SERVING_HOST}")
   local caps=()
   [ "$net_admin" = 1 ] && caps=(--cap-add NET_ADMIN)
   # $WORK is this run's user's, 0700: a probe as another uid needs none of it, and
@@ -7995,7 +7991,7 @@ box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
   [ "$uid" = 0 ] && work_args=(-w "$WORK" -v "${WORK}:${WORK}")
   local code=0
   docker run --rm -u "$uid" --network "container:${node}" --pid "container:${node}" \
-    ${caps[@]+"${caps[@]}"} ${host_args[@]+"${host_args[@]}"} \
+    ${caps[@]+"${caps[@]}"} \
     ${work_args[@]+"${work_args[@]}"} \
     --tmpfs /tmp:rw,size=1g --tmpfs /tmp/box-tmp:rw,size="${BOX_ROOT_TMPFS:-1g}" \
     -v "${bundle}:/etc/ssl/certs/ca-certificates.crt:ro" \
@@ -8019,45 +8015,45 @@ box_node_root_nocap() { box_node_run 0 0 "$@"; }
 box_node_nobody() { box_node_run 65534 0 "$@"; }
 
 # node_chart_serving: this run's chart and release page where a box inside the
-# node reaches them. The host's 127.0.0.1 is the node's own there, so a second
-# registry and page are served on the kind bridge address the node dials, and
-# box is given the loopback name that resolves to it.
+# node reaches them. box speaks plain HTTP only to a loopback registry
+# (internal/release/oci.go, plainHTTPFor), so the registry runs in the node's own
+# namespace on 127.0.0.1 and this host's helm pushes into it from a container that
+# shares it. The chart's page is plain HTTP anywhere, so it stays on this host.
 node_chart_serving() {
-  local gateway want got
+  local gateway node="${CLUSTER}-control-plane" i
   # The kind network may be dual-stack: take its IPv4 gateway, which the node and
   # this host both route.
   gateway=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' |
     tr ' ' '\n' | grep -v ':' | head -1) || true
   [ -n "$gateway" ] || { echo "the kind network reports no IPv4 gateway address"; return 1; }
-  NODE_SERVING_HOST=$gateway
   NODE_REGISTRY=s5n-e2e-registry-node-${SCENARIO}-${E2E_ID}
   docker rm -fv "$NODE_REGISTRY" >/dev/null 2>&1 || true
-  docker run -d --rm --name "$NODE_REGISTRY" -p "${gateway}:0:5000" "$REGISTRY_IMAGE" >/dev/null ||
-    { echo "could not start the registry the node reaches"; return 1; }
-  NODE_REGISTRY_PORT=$(docker port "$NODE_REGISTRY" 5000/tcp | head -1 | sed 's/.*://')
-  [ -n "$NODE_REGISTRY_PORT" ] || { echo "the node's registry published no port"; return 1; }
-  helm push "$chart_tgz" "oci://${gateway}:${NODE_REGISTRY_PORT}/charts" --plain-http >/dev/null ||
-    { echo "could not push the chart to the node's registry"; return 1; }
-  # Same tarball, same manifest digest: the signature the run already published
-  # is the one box verifies, from the page served beside the registry.
-  want=$(chart_digest "$CHART_VERSION") || return 1
-  got=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "http://${gateway}:${NODE_REGISTRY_PORT}/v2/charts/s5n/manifests/${CHART_VERSION}" 2>/dev/null |
-    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
-  [ "$got" = "$want" ] ||
-    { echo "the node's registry serves ${got:-no digest}, not the signed ${want}"; return 1; }
+  docker run -d --rm --name "$NODE_REGISTRY" --network "container:${node}" "$REGISTRY_IMAGE" >/dev/null ||
+    { echo "could not start the registry inside the node"; return 1; }
+  for i in $(seq 1 50); do
+    docker run --rm --network "container:${node}" --entrypoint /bin/wget "$REGISTRY_IMAGE" \
+      -q -O /dev/null http://127.0.0.1:5000/v2/ 2>/dev/null && break
+    [ "$i" = 50 ] && { echo "the registry inside the node never answered"; return 1; }
+    sleep 0.2
+  done
+  # This host's helm, in the node's namespace: 127.0.0.1 there is the registry.
+  # The tarball is mounted by a fixed path, since its own may have no parent in
+  # the image.
+  docker run --rm --network "container:${node}" -e HOME=/tmp \
+    -v "$(command -v helm):/helm:ro" -v "${chart_tgz}:/chart.tgz:ro" \
+    --entrypoint /helm "$REGISTRY_IMAGE" push /chart.tgz "oci://127.0.0.1:5000/charts" --plain-http >/dev/null ||
+    { echo "could not push the chart into the node's registry"; return 1; }
   NODE_RELEASES_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()')
   python3 -m http.server "$NODE_RELEASES_PORT" --bind "$gateway" --directory "$RELEASES" >"$WORK/node-releases.log" 2>&1 &
   NODE_RELEASES_PID=$!
-  local i
   for i in $(seq 1 50); do
     curl -fsS -o /dev/null "http://${gateway}:${NODE_RELEASES_PORT}/" 2>/dev/null && break
     [ "$i" = 50 ] && { echo "the release page the node reaches never answered"; return 1; }
     sleep 0.1
   done
-  NODE_CHART_REPO="oci://localhost:${NODE_REGISTRY_PORT}/charts/s5n"
-  NODE_CHART_RELEASES="http://localhost:${NODE_RELEASES_PORT}"
+  NODE_CHART_REPO="oci://127.0.0.1:5000/charts/s5n"
+  NODE_CHART_RELEASES="http://${gateway}:${NODE_RELEASES_PORT}"
 }
 
 # node_bootstrap <node> <runner> <transcript>: the scenario's bootstrap arguments
