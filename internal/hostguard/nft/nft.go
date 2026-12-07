@@ -72,7 +72,7 @@ func (w Writer) Load(_ context.Context, spec hostguard.Spec) error {
 
 	tables, err := w.list(conn)
 	if err != nil {
-		return netlinkErr(fmt.Errorf("host guard: read tables: %w", err))
+		return listErr(fmt.Errorf("host guard: read tables: %w", err))
 	}
 	for _, t := range tables {
 		if t.Name == hostguard.TableName {
@@ -103,7 +103,7 @@ func (w Writer) Remove(_ context.Context) error {
 	}
 	tables, err := w.list(conn)
 	if err != nil {
-		return netlinkErr(fmt.Errorf("host guard: read tables: %w", err))
+		return listErr(fmt.Errorf("host guard: read tables: %w", err))
 	}
 	for _, t := range tables {
 		if t.Name == hostguard.TableName {
@@ -129,7 +129,7 @@ func (w Writer) Present(_ context.Context) (bool, error) {
 	}
 	tables, err := w.list(conn)
 	if err != nil {
-		return false, netlinkErr(fmt.Errorf("host guard: read tables: %w", err))
+		return false, listErr(fmt.Errorf("host guard: read tables: %w", err))
 	}
 	for _, t := range tables {
 		if t.Name == hostguard.TableName {

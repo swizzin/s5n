@@ -54,6 +54,17 @@ func netlinkErr(err error) error {
 	return err
 }
 
+// listErr is netlinkErr for the first read: a dump request for a subsystem the
+// kernel has not registered answers EINVAL (net/netfilter/nfnetlink.c:250 at
+// v6.12), while a batch answers EOPNOTSUPP. EINVAL from a write is not that, so
+// only this read reads it that way.
+func listErr(err error) error {
+	if err != nil && errors.Is(err, syscall.EINVAL) {
+		return fmt.Errorf("%w: %w", hostguard.ErrNoPacketFilter, err)
+	}
+	return netlinkErr(err)
+}
+
 // noPacketFilter is whether err is the host refusing the packet filter outright,
 // rather than box lacking the privilege to ask: nfnetlink answers EPERM to a
 // namespace root without CAP_NET_ADMIN (net/netfilter/nfnetlink.c:659 at v6.12),

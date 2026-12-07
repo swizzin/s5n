@@ -238,6 +238,7 @@ func TestNetlinkErrorsNameAHostThatCannotFilterPackets(t *testing.T) {
 		want   bool
 	}{
 		{"no nf_tables subsystem", syscall.EOPNOTSUPP, func() (int, bool) { return 0, true }, true},
+		{"no subsystem registered", syscall.EINVAL, func() (int, bool) { return 0, true }, true},
 		{"no inet family", syscall.EAFNOSUPPORT, func() (int, bool) { return 0, true }, true},
 		{"no netfilter netlink protocol", syscall.EPROTONOSUPPORT, func() (int, bool) { return 0, true }, true},
 		{"no subsystem to load", syscall.ENOENT, func() (int, bool) { return 0, true }, true},
@@ -276,6 +277,26 @@ func TestADialThatCannotOpenNetlinkIsAHostThatCannotFilter(t *testing.T) {
 	}
 	if err := w.Remove(context.Background()); !errors.Is(err, hostguard.ErrNoPacketFilter) {
 		t.Errorf("Remove = %v, want ErrNoPacketFilter", err)
+	}
+}
+
+// EINVAL on a write is a malformed rule, not a host that cannot filter: only
+// the first read reads it as the kernel's missing subsystem.
+func TestAnInvalidWriteIsNotAHostThatCannotFilter(t *testing.T) {
+	w := Writer{
+		Dial: func() (*nftables.Conn, error) {
+			return nftables.New(nftables.WithTestDial(func([]netlink.Message) ([]netlink.Message, error) {
+				return nil, syscall.EINVAL
+			}))
+		},
+		List: func(*nftables.Conn) ([]*nftables.Table, error) { return nil, nil },
+	}
+	err := w.Load(context.Background(), testSpec(t))
+	if err == nil {
+		t.Fatal("Load succeeded with a rule the kernel refused")
+	}
+	if errors.Is(err, hostguard.ErrNoPacketFilter) {
+		t.Errorf("Load = %v, want a plain failure, not ErrNoPacketFilter", err)
 	}
 }
 
