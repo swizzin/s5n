@@ -229,6 +229,11 @@ type Updater struct {
 	PinStore PinStore
 	// BoxVersion is compared with every release's min-box; "dev" skips it.
 	BoxVersion string
+	// K0sRunning is the version this host's k0s binary reports, or "" for a box whose
+	// cluster is not box's. Nil plans no k0s hop, and the one-minor rule never applies.
+	K0sRunning func(ctx context.Context) (string, error)
+	// K0sPin reads one published release's k0s pin, for the one-minor rule.
+	K0sPin func(ctx context.Context, version string) (string, error)
 	// Say is every line update writes.
 	Say say.Reporter
 
@@ -338,6 +343,25 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("%s is on %s, but the pins could not be written: %w", res.Name, res.Target, err)
 	}
 	return res, nil
+}
+
+// k0sPath is what the one-minor rule reads: the version this host runs, when its cluster
+// is box's to move, and a published release's pin.
+func (u *Updater) k0sPath(ctx context.Context) (K0sPath, error) {
+	if u.K0sRunning == nil {
+		return K0sPath{}, nil
+	}
+	if u.K0sPin == nil {
+		return K0sPath{}, errors.New("update reads the k0s pin of every release it steps through, so it needs one")
+	}
+	running, err := u.K0sRunning(ctx)
+	if err != nil {
+		return K0sPath{}, fmt.Errorf("read the k0s this host runs: %w", err)
+	}
+	return K0sPath{
+		Running: strings.TrimSpace(running),
+		Pin:     func(version string) (string, error) { return u.K0sPin(ctx, version) },
+	}, nil
 }
 
 // settlePins writes this run's resolutions after the steps succeeded.
@@ -464,7 +488,11 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 
 	var steps []Step
 	if cmp < 0 {
-		if steps, err = planSteps(installed.ChartVersion, target, u.BoxVersion, releases); err != nil {
+		k0s, err := u.k0sPath(ctx)
+		if err != nil {
+			return res, err
+		}
+		if steps, err = planSteps(installed.ChartVersion, target, u.BoxVersion, releases, k0s); err != nil {
 			return res, err
 		}
 	}

@@ -19,13 +19,26 @@ type Step struct {
 	To   string
 }
 
+// K0sPath is what an update path knows about k0s: the version this host runs, and how to
+// read a published release's pin. Running empty is a box whose cluster is not box's, and
+// nobody's path is clamped.
+type K0sPath struct {
+	Running string
+	Pin     func(version string) (string, error)
+}
+
 // planSteps is the update path: the releases to install, in order, so no
 // migration is skipped. A release's box.s5n/upgrade-from is the oldest it can be
 // installed over; when the target's floor is above installed, step to the
 // newest release between that the current one meets and this box's min-box
 // allows. Every step is published -- an invented version is a migration nobody
 // ran -- and a malformed annotation is an error, never a skipped migration.
-func planSteps(installed, target, boxVersion string, releases []release.Published) ([]Step, error) {
+//
+// Kubernetes moves one minor at a time, so a hop may not move k0s more than one minor
+// either: when the target's pin is further ahead, the hop is the newest published release
+// whose pin is within one minor, and the path reads that release's pin for the hop after
+// it.
+func planSteps(installed, target, boxVersion string, releases []release.Published, k0s K0sPath) ([]Step, error) {
 	cur, err := semver.NewVersion(installed)
 	if err != nil {
 		return nil, fmt.Errorf("installed release %q is not a version: %v", installed, err)
@@ -52,7 +65,7 @@ func planSteps(installed, target, boxVersion string, releases []release.Publishe
 	var steps []Step
 	for cur.LessThan(want) {
 		from := cur
-		next, version, err := nextStep(from, want, boxVersion, releases, byVersion)
+		next, version, pin, err := nextStep(from, want, boxVersion, releases, byVersion, k0s)
 		if err != nil {
 			return nil, err
 		}
@@ -67,55 +80,107 @@ func planSteps(installed, target, boxVersion string, releases []release.Publishe
 		}
 		steps = append(steps, Step{From: from.Original(), To: next.Version})
 		cur = version
+		if pin != "" {
+			// This hop moves k0s to the release's pin, so the next hop starts there.
+			k0s.Running = pin
+		}
 	}
 	return steps, nil
 }
 
 // nextStep is one hop: the target when its floor allows it, else the newest
-// release between that does and that this box meets min-box for.
-func nextStep(from, target *semver.Version, boxVersion string, releases []release.Published, byVersion map[string]release.Published) (*release.Published, *semver.Version, error) {
+// release between that does and that this box meets min-box for. Either way the release's
+// k0s pin must be within one minor of what runs.
+func nextStep(from, target *semver.Version, boxVersion string, releases []release.Published, byVersion map[string]release.Published, k0s K0sPath) (*release.Published, *semver.Version, string, error) {
 	targetRelease, ok := byVersion[target.String()]
 	if !ok {
-		return nil, nil, fmt.Errorf("release %s is not in the published list", target.Original())
+		return nil, nil, "", fmt.Errorf("release %s is not in the published list", target.Original())
 	}
 	floor, err := upgradeFrom(targetRelease)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	if floor == nil || !from.LessThan(floor) {
-		return &targetRelease, target, nil
+	pin, fits, err := k0sFits(k0s, targetRelease)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if fits && (floor == nil || !from.LessThan(floor)) {
+		return &targetRelease, target, pin, nil
 	}
 
-	var best *release.Published
-	var bestVersion *semver.Version
+	type candidate struct {
+		rel     *release.Published
+		version *semver.Version
+	}
+	var candidates []candidate
 	for i := range releases {
-		candidate := releases[i]
-		v, err := semver.NewVersion(candidate.Version)
+		r := releases[i]
+		v, err := semver.NewVersion(r.Version)
 		if err != nil || v.Prerelease() != "" {
 			continue
 		}
 		if !v.GreaterThan(from) || !v.LessThan(target) {
 			continue
 		}
-		candidateFloor, err := upgradeFrom(candidate)
+		candidateFloor, err := upgradeFrom(r)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		if candidateFloor != nil && from.LessThan(candidateFloor) {
 			continue
 		}
-		meets, err := meetsMinBox(candidate, boxVersion)
+		meets, err := meetsMinBox(r, boxVersion)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		if !meets {
 			continue
 		}
-		if bestVersion == nil || v.GreaterThan(bestVersion) {
-			best, bestVersion = &releases[i], v
-		}
+		candidates = append(candidates, candidate{rel: &releases[i], version: v})
 	}
-	return best, bestVersion, nil
+	// Newest first: the first that keeps k0s within a minor is this hop, and no candidate
+	// older than it is read.
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].version.GreaterThan(candidates[j].version) })
+	for _, c := range candidates {
+		pin, fits, err := k0sFits(k0s, *c.rel)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if !fits {
+			continue
+		}
+		return c.rel, c.version, pin, nil
+	}
+	if k0s.Running != "" && (!fits || len(candidates) > 0) {
+		return nil, nil, "", fmt.Errorf("cannot update to %s: no published release between %s and %s pins a k0s within one minor of %s, and Kubernetes moves one minor at a time",
+			target.Original(), from.Original(), target.Original(), k0s.Running)
+	}
+	return nil, nil, "", nil
+}
+
+// k0sFits reports whether one release's k0s pin is at most one minor ahead of what the
+// host runs, and returns that pin. A box whose cluster is not box's fits everything.
+func k0sFits(k0s K0sPath, r release.Published) (pin string, fits bool, err error) {
+	if k0s.Running == "" || k0s.Pin == nil {
+		return "", true, nil
+	}
+	pin, err = k0s.Pin(r.Version)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(pin) == "" {
+		// The target named with --chart-version may be a chart that pins no k0s.
+		return "", true, nil
+	}
+	running, err := release.ParseK0sVersion(k0s.Running)
+	if err != nil {
+		return "", false, fmt.Errorf("the k0s this host runs: %w", err)
+	}
+	want, err := release.ParseK0sVersion(pin)
+	if err != nil {
+		return "", false, fmt.Errorf("release %s pins k0s %q: %w", r.Version, pin, err)
+	}
+	return pin, want.Minor() <= running.Minor()+1, nil
 }
 
 // upgradeFrom is one release's floor, nil when it declares none.

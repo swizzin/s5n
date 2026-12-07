@@ -1,6 +1,7 @@
 package update
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -20,8 +21,13 @@ func TestPlanSteps(t *testing.T) {
 		target    string
 		box       string
 		releases  []release.Published
-		want      []Step
-		wantErr   string
+		// running and pins are the k0s path: what the host runs and each release's
+		// pin. Empty running is a box whose cluster is not box's, which is never
+		// clamped.
+		running string
+		pins    map[string]string
+		want    []Step
+		wantErr string
 	}{
 		{
 			name:      "one step when the target may follow the installed release",
@@ -113,10 +119,57 @@ func TestPlanSteps(t *testing.T) {
 			// silent step over an rc.
 			wantErr: "no published release can be upgraded from 0.4.0",
 		},
+		{
+			name:      "a target two minors ahead of what runs stops at the next minor",
+			installed: "0.4.0",
+			target:    "0.7.0",
+			box:       "0.4.0",
+			releases: []release.Published{
+				rel("0.4.0", "0.4.0", "0.4.0"),
+				rel("0.5.0", "0.4.0", "0.4.0"),
+				rel("0.6.0", "0.4.0", "0.4.0"),
+				rel("0.7.0", "0.4.0", "0.6.0"),
+			},
+			running: "v1.37.2+k0s.1",
+			pins: map[string]string{
+				"0.4.0": "v1.37.2+k0s.1",
+				"0.5.0": "v1.37.3+k0s.0",
+				"0.6.0": "v1.38.0+k0s.0",
+				"0.7.0": "v1.39.0+k0s.0",
+			},
+			// Not 0.7.0: its k0s is two minors ahead, and a hop moves one. 0.6.0 is the
+			// newest release whose pin is within one minor of 1.37.
+			want: []Step{{From: "0.4.0", To: "0.6.0"}, {From: "0.6.0", To: "0.7.0"}},
+		},
+		{
+			name:      "a release that pins an older k0s is still a step",
+			installed: "0.4.0",
+			target:    "0.5.0",
+			box:       "0.4.0",
+			releases:  []release.Published{rel("0.4.0", "0.4.0", "0.4.0"), rel("0.5.0", "0.4.0", "0.4.0")},
+			running:   "v1.39.1+k0s.0",
+			pins:      map[string]string{"0.4.0": "v1.39.1+k0s.0", "0.5.0": "v1.37.2+k0s.1"},
+			want:      []Step{{From: "0.4.0", To: "0.5.0"}},
+		},
+		{
+			name:      "a pin a hop cannot reach is an error naming the minor",
+			installed: "0.4.0",
+			target:    "0.5.0",
+			box:       "0.4.0",
+			releases:  []release.Published{rel("0.4.0", "0.4.0", "0.4.0"), rel("0.5.0", "0.4.0", "0.4.0")},
+			running:   "v1.37.2+k0s.1",
+			pins:      map[string]string{"0.4.0": "v1.37.2+k0s.1", "0.5.0": "v1.39.0+k0s.0"},
+			wantErr:   "no published release between 0.4.0 and 0.5.0 pins a k0s within one minor of v1.37.2+k0s.1",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := planSteps(tc.installed, tc.target, tc.box, tc.releases)
+			var k0s K0sPath
+			if tc.running != "" {
+				pins := tc.pins
+				k0s = K0sPath{Running: tc.running, Pin: func(v string) (string, error) { return pins[v], nil }}
+			}
+			got, err := planSteps(tc.installed, tc.target, tc.box, tc.releases, k0s)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("planSteps = %v, %v; want the error naming %q", got, err, tc.wantErr)
@@ -379,5 +432,60 @@ func TestMovingApps(t *testing.T) {
 				t.Fatalf("images = %+v, want %+v", images, tc.images)
 			}
 		})
+	}
+}
+
+// An update reads the k0s a host runs once, and a release's pin only where the path needs
+// it: a chart move no k0s minor stands between reads the target's pin and nothing else.
+func TestAnUpdatePathsK0sOneMinorAtATime(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.charts.publish("0.6.0", "0.4.0", "0.4.0", digestC)
+	h.charts.publish("0.7.0", "0.4.0", "0.4.0", digestD)
+	pins := map[string]string{
+		"0.4.0": "v1.37.2+k0s.1",
+		"0.5.0": "v1.37.3+k0s.0",
+		"0.6.0": "v1.38.0+k0s.0",
+		"0.7.0": "v1.39.0+k0s.0",
+	}
+	var read []string
+	h.u.K0sRunning = func(context.Context) (string, error) { return "v1.37.2+k0s.1", nil }
+	h.u.K0sPin = func(_ context.Context, version string) (string, error) {
+		read = append(read, version)
+		return pins[version], nil
+	}
+	res, err := h.run(t, true)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	want := []Step{{From: "0.4.0", To: "0.6.0"}, {From: "0.6.0", To: "0.7.0"}}
+	var got []Step
+	for _, step := range res.Steps {
+		got = append(got, step.Step)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("steps = %+v, want %+v", got, want)
+	}
+	for _, version := range read {
+		if version == "0.4.0" || version == "0.5.0" {
+			t.Errorf("the path read %s's pin, which is not on it: reads %v", version, read)
+		}
+	}
+}
+
+// A box whose cluster is not box's reads no k0s of its own, and no release's pin: there is
+// nothing to clamp.
+func TestAnUpdateOfAKindBoxReadsNoK0sPins(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.u.K0sRunning = func(context.Context) (string, error) { return "", nil }
+	h.u.K0sPin = func(context.Context, string) (string, error) {
+		t.Error("a box whose cluster is not box's read a release's k0s pin")
+		return "", nil
+	}
+	if _, err := h.run(t, true); err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
 	}
 }

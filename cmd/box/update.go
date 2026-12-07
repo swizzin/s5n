@@ -339,8 +339,24 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		// A tag pin is re-resolved on every update: a rebuilt tag is a move.
 		Pins:     release.Registry{},
 		PinStore: update.FilePins{},
-		Confirm:  confirmer(out, yes),
-		State:    update.FileState{Path: o.statePath()},
+		// The one-minor rule: what the k0s on a cluster box installed runs, and each
+		// release's pin. A box whose cluster is not box's answers "" and reads none.
+		K0sRunning: func(ctx context.Context) (string, error) {
+			rec, err := bootstrap.FilesystemRecords{Path: *o.record}.Load()
+			if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged {
+				return "", nil
+			}
+			return bootstrap.K0sRunningVersion(ctx)
+		},
+		K0sPin: func(ctx context.Context, version string) (string, error) {
+			ch, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: version})
+			if err != nil {
+				return "", err
+			}
+			return ch.Pins.K0s, nil
+		},
+		Confirm: confirmer(out, yes),
+		State:   update.FileState{Path: o.statePath()},
 		Notify: func(ctx context.Context, n update.Notice) {
 			post(noticeFrom(noticeOpts, n))
 		},
@@ -357,12 +373,15 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 	// A check changes nothing: it says what a run would turn off, turn on and move,
 	// from the record, the unit and the releases the cluster reports.
 	if *o.check {
-		trimCheck{record: *o.record, out: out}.run()
-		guardCheck(out, *o.record, conf)
 		target, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: res.Target})
 		if err != nil {
 			return err
 		}
+		// The k0s move comes first in a run, and so in a check: the binary's own
+		// version against the release's pin.
+		hopCheck{record: *o.record, pins: target.Pins, out: out}.run()
+		trimCheck{record: *o.record, out: out}.run()
+		guardCheck(out, *o.record, conf)
 		check := conv
 		check.pins = target.Pins
 		if err := convergeCheck(ctx, check); err != nil {

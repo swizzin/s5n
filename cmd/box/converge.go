@@ -58,16 +58,23 @@ type converge struct {
 	decision func(res bootstrap.Result) *platform.Decision
 	// trim is the k0s step; nil is this host's.
 	trim func(context.Context) (bootstrap.K0sTrimResult, error)
+	// hop is the k0s move; nil is this host's, which runs k0s as root.
+	hop func(context.Context, release.Versions) (bootstrap.K0sHopResult, error)
 }
 
 func (c converge) report() say.Reporter { return say.Or(c.out, nil) }
 
-// run is one converge: k0s's unused components off, the platform at the pins, then
-// the guard's boot unit. A failed platform step stops here; a failed trim is one
-// warning, because the apps are unaffected by a component box does not use.
+// run is one converge: k0s moves, k0s's unused components off, the platform at the pins,
+// then the guard's boot unit. A failed k0s move stops here, because a chart of a cluster
+// that did not come back is not one to move to; a failed platform step stops here; a
+// failed trim is one warning, because the apps are unaffected by a component box does not
+// use.
 func (c converge) run(ctx context.Context) error {
 	// The k0s hop goes first, here: it moves the cluster before anything is applied to
 	// it.
+	if err := c.hopK0s(ctx); err != nil {
+		return err
+	}
 	c.trimK0s(ctx)
 
 	if !c.recorded() {
@@ -179,6 +186,117 @@ func recordedCluster(ctx context.Context, record, kubeconfig string) (bootstrap.
 		return res, err
 	}
 	return res, nil
+}
+
+// hopK0s moves the k0s this host runs to the version this hop's release pins, and puts
+// the old version back when the new one does not come up. Only a cluster box installed is
+// box's to move. A hop that did not come back stops the hop: the old version is running
+// and the chart stays where it is, and the row names both the version and the log.
+func (c converge) hopK0s(ctx context.Context) error {
+	rec, err := bootstrap.FilesystemRecords{Path: c.record}.Load()
+	if err != nil {
+		// trimK0s says why, once, and this step has nothing else to read.
+		return nil
+	}
+	if rec == nil || rec.Source != bootstrap.SourceK0sManaged || c.pins.K0s == "" {
+		return nil
+	}
+	hop := c.hop
+	if hop == nil {
+		// k0s's binary, unit and state are root's: the timer's run is what moves it, and
+		// a run that is not root says so rather than failing the chart's move.
+		if os.Geteuid() != 0 {
+			c.report().Rows([]say.Row{{
+				Mark:    say.MarkNeeds,
+				Name:    k0sRowName,
+				Facts:   []string{c.pins.K0s + " is pinned", "box moves k0s as root"},
+				Command: sudoUpdate,
+			}})
+			return nil
+		}
+		hop = func(ctx context.Context, pins release.Versions) (bootstrap.K0sHopResult, error) {
+			return bootstrap.K0sHop{Say: c.out}.Hop(ctx, pins)
+		}
+	}
+	res, err := hop(ctx, c.pins)
+	if err != nil {
+		c.hopFailed(res, err)
+		return err
+	}
+	if !res.Changed {
+		return nil
+	}
+	c.report().Rows([]say.Row{{
+		Mark:  say.MarkDone,
+		Name:  k0sRowName,
+		Facts: []string{res.From + " → " + res.To},
+	}})
+	return nil
+}
+
+// hopFailed is the one row a failed hop leaves: the version it is on now, and the log a
+// person reads. A hop that could not put the old version back leads with that.
+func (c converge) hopFailed(res bootstrap.K0sHopResult, err error) {
+	facts := []string{"back on " + res.From}
+	if !res.Restored {
+		facts = []string{"k0s did not move, and " + res.From + " did not come back"}
+	}
+	if path := logPath(runLog); path != "" {
+		facts = append(facts, "the log is "+path)
+	}
+	c.report().Rows([]say.Row{{
+		Mark:  say.MarkFailed,
+		Name:  k0sRowName,
+		Facts: facts,
+		Why:   err.Error(),
+	}})
+}
+
+// hopCheck is what `box update --check` says about the k0s move: the row the real run
+// would print, from the binary's own version and the release's pin.
+type hopCheck struct {
+	record string
+	pins   release.Versions
+	out    say.Reporter
+	// Running reads the k0s binary's version; nil reads this host's.
+	Running func() (string, error)
+}
+
+// run prints the row a real run would print, and changes nothing.
+func (c hopCheck) run() {
+	if row, ok := c.row(); ok {
+		say.Or(c.out, nil).Rows([]say.Row{row})
+	}
+}
+
+// row is decided from the record, the binary and the pin alone: a check reads no
+// cluster. A release pinning a k0s the binary is not older than is no row.
+func (c hopCheck) row() (say.Row, bool) {
+	rec, err := bootstrap.FilesystemRecords{Path: c.record}.Load()
+	if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged || c.pins.K0s == "" {
+		return say.Row{}, false
+	}
+	running := c.Running
+	if running == nil {
+		running = func() (string, error) { return bootstrap.K0sRunningVersion(context.Background()) }
+	}
+	from, err := running()
+	if err != nil {
+		return say.Row{}, false
+	}
+	old, err := release.ParseK0sVersion(from)
+	if err != nil {
+		return say.Row{}, false
+	}
+	pinned, err := release.ParseK0sVersion(c.pins.K0s)
+	if err != nil || !pinned.Newer(old) {
+		return say.Row{}, false
+	}
+	return say.Row{
+		Mark:  string(say.Change),
+		Name:  k0sRowName,
+		Facts: []string{from + " → " + c.pins.K0s},
+	}, true
 }
 
 // trimK0s turns off the k0s components box never uses on a cluster box installed, and
