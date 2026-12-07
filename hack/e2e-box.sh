@@ -10873,10 +10873,11 @@ migrate_box() {
   fi
   # The screen names the release; the log carries the repository it came from, and
   # a run that pulled another release cannot print this version.
-  grep -qE "^✓ chart +s5n ${CHART_VERSION}$" "$WORK/apply-migrate.txt" ||
+  grep -qE "^✓ chart +s5n ${CHART_VERSION}$" "$WORK/apply-migrate.txt" || {
     # shellcheck disable=SC2086 # the logs are a list of files
     grep -qhF "chart s5n ${CHART_VERSION} (${CHART_REPO}:${CHART_VERSION})" $migrate_logs ||
-    { echo "box did not pull ${CHART_REPO}:${CHART_VERSION}"; fail=1; }
+      { echo "box did not pull ${CHART_REPO}:${CHART_VERSION}"; fail=1; }
+  }
   # The report says once what Plex's snapshot carried, and -- on the host that took
   # the cutover -- that the artwork came from the directory it left it in.
   if [ -n "$host_id" ]; then
