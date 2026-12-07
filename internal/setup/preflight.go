@@ -26,6 +26,12 @@ func Preflight(host PathHost, opts Options, out say.Reporter) error {
 	// Nobody is here to answer a question: the ids come from the flags and files.
 	opts.Unattended = true
 	d := &Decision{Host: host, Say: out}
+	// The answer is resolved here too: bootstrap's check and the install that follows
+	// must measure and use one path.
+	path, _, err := d.resolveAnswer(dataPathFlag, path)
+	if err != nil {
+		return err
+	}
 	puid, pgid, err := d.owners(opts, nil, false, path)
 	if err != nil {
 		return err

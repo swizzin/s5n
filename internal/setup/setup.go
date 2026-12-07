@@ -381,7 +381,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	fixed := d.rootsFixed(ctx, sb, res.ReRun)
 
 	d.step(2, "where should your data and settings live?")
-	dataPath, err := d.askRoot(textQuestion{
+	dataPath, answered, err := d.askRoot(textQuestion{
 		key: "storage.data.path", flag: dataPathFlag,
 		prompt: "data path", help: "downloads and media",
 		value: opts.DataPath, prefill: prefill(base, grantNow, "storage.data.path"),
@@ -390,7 +390,13 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, d.stop(err)
 	}
-	configPath, err := d.askRoot(textQuestion{
+	var dataGiven, configGiven string
+	if answered {
+		if dataPath, dataGiven, err = d.resolveAnswer(dataPathFlag, dataPath); err != nil {
+			return res, err
+		}
+	}
+	configPath, answered, err := d.askRoot(textQuestion{
 		key: "storage.config.path", flag: configPathFlag,
 		prompt: "config path", help: "the apps' settings",
 		value: opts.ConfigPath, prefill: prefill(base, grantNow, "storage.config.path"),
@@ -398,6 +404,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
+	}
+	if answered {
+		if configPath, configGiven, err = d.resolveAnswer(configPathFlag, configPath); err != nil {
+			return res, err
+		}
 	}
 	if err := checkPathPair(dataPath, configPath); err != nil {
 		return res, err
@@ -419,11 +430,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, d.stop(err)
 	}
 	paths := []pathTarget{
-		{kind: dataKind, flag: dataPathFlag, path: dataPath},
-		{kind: "config", flag: configPathFlag, path: configPath},
+		{kind: dataKind, flag: dataPathFlag, path: dataPath, given: dataGiven},
+		{kind: "config", flag: configPathFlag, path: configPath, given: configGiven},
 	}
 	for _, m := range mounts {
-		paths = append(paths, pathTarget{kind: mountKind + m.name, flag: "--mount", path: m.path})
+		paths = append(paths, pathTarget{kind: mountKind + m.name, flag: "--mount", path: m.path, given: m.given})
 	}
 	if !opts.PathsInNode {
 		d.step(2, "where should your data and settings live?")
@@ -826,21 +837,23 @@ func (d *Decision) askText(q textQuestion) (string, error) {
 
 // askRoot asks one of the two host paths, or on a box whose volumes are already in the
 // cluster, keeps the one it has: a path that backs a volume never changes in place, and
-// a flag naming another is refused before anything is written.
-func (d *Decision) askRoot(q textQuestion, fixed bool) (string, error) {
+// a flag naming another is refused before anything is written. answered says the path
+// came from this run's question, which is when its links are resolved.
+func (d *Decision) askRoot(q textQuestion, fixed bool) (path string, answered bool, err error) {
 	current := strings.TrimSpace(text(q.prefill))
 	if !fixed || current == "" {
-		return d.askText(q)
+		path, err := d.askText(q)
+		return path, err == nil, err
 	}
 	if given := strings.TrimSpace(q.value); given != "" && filepath.Clean(given) != filepath.Clean(current) {
-		return "", fmt.Errorf("%s is %s on this box, and %s names %s: moving it is manual (docs/box.md \"Storage\")",
+		return "", false, fmt.Errorf("%s is %s on this box, and %s names %s: moving it is manual (docs/box.md \"Storage\")",
 			q.prompt, current, q.flag, given)
 	}
 	if !q.unattended {
 		d.report().Muted(fmt.Sprintf("%s is fixed at %s once the box is installed: moving it is manual (docs/box.md \"Storage\")",
 			q.prompt, current))
 	}
-	return current, nil
+	return current, false, nil
 }
 
 // rootsFixed asks the cluster whether this box's release or volumes exist. A read it
@@ -1444,9 +1457,12 @@ func writeLine(changed []string) string {
 
 // pathTarget is one host path, what init found and whether it may create it.
 type pathTarget struct {
-	kind   string
-	flag   string
-	path   string
+	kind string
+	flag string
+	path string
+	// given is the name the answer used, when that name is or passes through a link:
+	// the table shows where it really is beside it.
+	given  string
 	report PathReport
 	create bool
 }
@@ -1461,6 +1477,7 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 		if err != nil {
 			return err
 		}
+		rep.Link = paths[i].given
 		paths[i].report = rep
 		check.Reports = append(check.Reports, rep)
 	}

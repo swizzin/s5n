@@ -137,6 +137,11 @@ type PathHost interface {
 	// the nearest directory that exists is opened once and every level below it is
 	// made inside that handle, and the root itself is given to uid:gid.
 	MakeRoot(path string, uid, gid int) (bool, error)
+	// Resolve is the path a name really has: the links in the part of it that is there
+	// followed and the part that is not re-appended. A name that is or passes through a
+	// link is answered once, so nothing below it works in a path the kernel would take
+	// somewhere else.
+	Resolve(path string) (string, error)
 	// Own does a settings-directory plan under root: a missing directory created, one
 	// with another owner given to uid:gid, every name resolved from a handle on root.
 	Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error)

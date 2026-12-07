@@ -30,6 +30,10 @@ type PathReport struct {
 	Mount   Mount
 	Free    int64
 	Summary string
+	// Link is the name the answer used, when Path is where that name really is: a
+	// directory given through a symbolic link shows both, so the answer stays
+	// recognisable and the filesystem is the one the files land on.
+	Link string
 	// OnRoot says the path (or the ancestor a missing one lands under) is on the root
 	// filesystem: the unmounted-disk case.
 	OnRoot bool
@@ -71,7 +75,7 @@ func (c PathCheck) Rows() []PathRow {
 	for _, r := range c.Reports {
 		rows = append(rows, PathRow{
 			Kind:   r.Kind,
-			Path:   r.Path,
+			Path:   r.name(),
 			State:  r.state(),
 			Device: r.Mount.MajorMinor(),
 			FSType: r.Mount.FSType,
@@ -80,6 +84,15 @@ func (c PathCheck) Rows() []PathRow {
 		})
 	}
 	return rows
+}
+
+// name is the path as the table shows it: the name the answer gave, an arrow, and
+// where that name really is, when the answer passed through a link.
+func (r PathReport) name() string {
+	if r.Link == "" || r.Link == r.Path {
+		return r.Path
+	}
+	return r.Link + " → " + r.Path
 }
 
 // Text renders the check as the line prompt prints it: one row per path with the

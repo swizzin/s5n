@@ -29,9 +29,9 @@ type fakeHost struct {
 	mounts  []Mount
 	free    int64
 
-	// links are paths that are a symlink of their own: Lstat reports them and never
-	// looks at what they point to.
-	links map[string]bool
+	// links are paths that are a symlink of their own, and what each names: Lstat
+	// reports the link and never looks at what it points to.
+	links map[string]string
 
 	// access overrides what CanWrite says; a path it does not name is writable when
 	// uid:gid owns it and denied otherwise.
@@ -62,7 +62,7 @@ func newFakeHost() *fakeHost {
 		files:   map[string]int64{},
 		owners:  map[string]owner{},
 		listing: map[string][]DirEntry{},
-		links:   map[string]bool{},
+		links:   map[string]string{},
 		access:  map[string]Access{},
 		mounts:  []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}},
 		free:    1600 * 1024 * 1024 * 1024,
@@ -88,11 +88,24 @@ func (h *fakeHost) Stat(path string) (FileInfo, error) {
 // Lstat is Stat with the link check: a link is reported as itself, with no
 // contents.
 func (h *fakeHost) Lstat(path string) (FileInfo, error) {
-	if h.links[path] {
+	if _, ok := h.links[path]; ok {
 		return FileInfo{Symlink: true, Mode: 0o777}, nil
 	}
 	return h.Stat(path)
 }
+
+// Readlink is the target the fixture recorded for a link.
+func (h *fakeHost) Readlink(path string) (string, error) {
+	target, ok := h.links[path]
+	if !ok {
+		return "", fs.ErrInvalid
+	}
+	return target, nil
+}
+
+// Resolve is the fixture's links followed by the one rule: what a link names, and the
+// part below it that is not there yet.
+func (h *fakeHost) Resolve(path string) (string, error) { return resolveLinks(h, path) }
 
 func (h *fakeHost) StatFS(string) (FSInfo, error) { return FSInfo{Free: h.free}, nil }
 
@@ -103,7 +116,7 @@ func (h *fakeHost) CanWrite(root, name string, uid, gid int) Access {
 	if access, ok := h.access[path]; ok {
 		return access
 	}
-	if h.links[path] || !h.dirs[path] {
+	if _, link := h.links[path]; link || !h.dirs[path] {
 		return AccessUnknown
 	}
 	o, ok := h.owners[path]
@@ -136,7 +149,7 @@ func (h *fakeHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 // the path is refused by name, a directory already there is left alone, and anything
 // else is made with the box's owner.
 func (h *fakeHost) MakeRoot(path string, uid, gid int) (bool, error) {
-	if h.links[path] {
+	if _, link := h.links[path]; link {
 		return false, fmt.Errorf("%s is a symlink: box makes a root as a plain directory and does not follow a link", path)
 	}
 	if _, ok := h.files[path]; ok {

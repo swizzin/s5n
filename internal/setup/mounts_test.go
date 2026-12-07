@@ -171,7 +171,7 @@ func TestConfigureRefusesAMountItCannotServe(t *testing.T) {
 			want:  "is not a plain directory",
 			setup: func(h *harness) {
 				h.host.dirs["/mnt/hdd"] = true
-				h.host.links["/srv/s5n/data/hdd"] = true
+				h.host.links["/srv/s5n/data/hdd"] = "/mnt/elsewhere"
 			},
 		},
 		{

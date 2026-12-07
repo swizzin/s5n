@@ -95,6 +95,12 @@ func (LinuxPathHost) MakeRoot(path string, uid, gid int) (bool, error) {
 	return settingsdirs.MakeRoot(path, uid, gid)
 }
 
+// Readlink is the target of one link, as the host wrote it.
+func (LinuxPathHost) Readlink(path string) (string, error) { return os.Readlink(path) }
+
+// Resolve is the path a name really has, links and all.
+func (LinuxPathHost) Resolve(path string) (string, error) { return resolveLinks(LinuxPathHost{}, path) }
+
 // Own is the settings directories' write half on the real host.
 func (LinuxPathHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
 	return settingsdirs.Own(root, plan, uid, gid)

@@ -27,6 +27,9 @@ const (
 type mountTarget struct {
 	name string
 	path string
+	// given is the name the --mount answer used, when that name is or passes through a
+	// link: the table shows where the directory really is beside it.
+	given string
 	// change says the grant's path for this mount is new or different.
 	change bool
 	// repath says an existing mount is asked for another directory: old is the one the
@@ -41,9 +44,14 @@ type mountTarget struct {
 
 // decideMounts settles --mount against the grant: with no flag every mount stays, and
 // a flag adds or changes one, or (with an empty directory) drops it. Every name, path
-// and overlap is checked before anything is written.
+// and overlap is checked before anything is written, and a path given through a link
+// is settled to the directory it really names before it is compared with the grant.
 func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath, configPath string, uid, gid int, installed bool) (all, edits []mountTarget, err error) {
 	current, err := grantMounts(grantNow)
+	if err != nil {
+		return nil, nil, err
+	}
+	given, opts, err := d.resolveMounts(opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -55,6 +63,9 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 		}
 	}
 	all = mountTargets(final, edits)
+	for i := range all {
+		all[i].given = given[all[i].path]
+	}
 	if len(final) == 0 {
 		return all, edits, nil
 	}
@@ -67,6 +78,35 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 		}
 	}
 	return all, edits, nil
+}
+
+// resolveMounts is --mount with each path settled at the answer: opts' paths are the
+// directories they really name, and the returned map is the name each answer used, by
+// resolved path, for the table. The grant's own mounts are not re-resolved: a volume
+// already backs the path it holds.
+func (d *Decision) resolveMounts(opts Options) (map[string]string, Options, error) {
+	given := map[string]string{}
+	if !opts.MountsSet {
+		return given, opts, nil
+	}
+	paths := make(map[string]string, len(opts.Mounts))
+	for name, raw := range opts.Mounts {
+		path := strings.TrimSpace(raw)
+		if path == "" {
+			paths[name] = ""
+			continue
+		}
+		resolved, link, err := d.resolveAnswer("--mount "+name, path)
+		if err != nil {
+			return nil, opts, err
+		}
+		paths[name] = resolved
+		if link != "" {
+			given[resolved] = link
+		}
+	}
+	opts.Mounts = paths
+	return given, opts, nil
 }
 
 // settleMounts applies --mount to the grant's mounts. With no flag the grant's set is
