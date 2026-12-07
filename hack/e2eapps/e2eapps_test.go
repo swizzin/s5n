@@ -49,7 +49,7 @@ func TestEveryCatalogAppHasAnE2EFile(t *testing.T) {
 		}
 		for _, kind := range e2eFunctions {
 			name := "e2e_app_" + fn + "_" + kind
-			if !bytes.Contains(body, []byte(name)) {
+			if !bytes.Contains(body, []byte(name+"()")) {
 				t.Errorf("hack/e2e/apps/%s.sh does not define %s", app.Name, name)
 			}
 		}

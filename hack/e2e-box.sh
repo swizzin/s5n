@@ -48,9 +48,11 @@
 #   migrate-home  a Syncthing whose folders live in its home on another filesystem:
 #                 apply refuses, the operator's printed mv moves them, and the run
 #                 after it finishes.
-#   cell          one catalog app alone in its release, chosen by E2E_CELL_*: every
-#                 pod Ready, the route behind the login (or the app's own), its client
-#                 paths answering without one. hack/e2ecells prints the matrix.
+#   cell          one catalog app alone in its release, chosen by E2E_CELL_*: its
+#                 source seeded, stopped and migrated, every pod Ready, the route
+#                 behind the login (or the app's own), its client paths answering
+#                 without one, and its own state read back. hack/e2ecells prints the
+#                 matrix.
 #
 # The login is part of every install: one Authelia in s5n-system, one SecurityPolicy
 # on the Gateway, and an account root's configure creates; the app paths redirect to the
@@ -67,6 +69,8 @@
 # `cell` is one catalog app alone in its release, named by the environment
 # (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
 # paths it leaves out of the login): hack/e2ecells prints those for the job's matrix.
+# Its source is seeded through the app's own API and migrated onto the same cluster,
+# so a cell proves the app's migration as well as the chart's install.
 #
 # Every `==> ` line ends with the seconds since the script started (`==> PASS
 # (fresh)  [+412s]`), so a grep for `^==> PASS` still matches; both come from bash's
