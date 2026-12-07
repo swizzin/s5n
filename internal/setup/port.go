@@ -165,6 +165,9 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 	out := make(map[string]int, len(ports))
 	decided := make([]NodePort, 0, len(ports))
 	var held []NodePort
+	// reserved are the source ports this run keeps: a pick must not take one, because
+	// the app whose peers learned that number comes later in catalog order.
+	var reserved []NodePort
 	read := false
 	for _, p := range ports {
 		if port, ok := intAt(grantNow, p.Key); ok && port > 0 {
@@ -180,6 +183,11 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 			held, err = d.NodePorts(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("read this cluster's Services to pick a free %s: %w", p.Row, err)
+			}
+			for _, q := range ports {
+				if port := opts.SourcePorts[q.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, held) {
+					reserved = append(reserved, NodePort{Port: port})
+				}
 			}
 			read = true
 		}
@@ -199,7 +207,7 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 		if randInt == nil {
 			randInt = pickRandom
 		}
-		port, err := pickPort(lo, hi, taken, randInt)
+		port, err := pickPort(lo, hi, append(taken, reserved...), randInt)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.Row, err)
 		}

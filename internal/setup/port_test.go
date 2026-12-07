@@ -554,6 +554,47 @@ func TestTorrentPortKeepsTheSourcesPortWhenThisClusterCanUseIt(t *testing.T) {
 	}
 }
 
+// A source port this run keeps is not free for an earlier pick: decidePorts walks the
+// catalog, so qBittorrent is decided before the app that announced the number, and a
+// draw that lands on it would move that app's peers.
+func TestALaterAppsSourcePortIsNotPickedAway(t *testing.T) {
+	h := torrentHarness(t, nil)
+	opts := migratingOptions(h, torrentApp, "transmission")
+	opts.SourcePorts = map[string]int{"apps.transmission.torrent.port": 30042}
+	// The draw would hand 30042 to qBittorrent: the 43rd free port from 30000.
+	h.decision.Rand = func(n int) int {
+		if n < 43 {
+			t.Fatalf("the draw was offered %d ports, want the band's own", n)
+		}
+		return 42
+	}
+
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("a migrating init: %v\n%s", err, h.out)
+	}
+	var kept, picked bool
+	for _, row := range strings.Split(h.out.String(), "\n") {
+		if !strings.Contains(row, "30042") {
+			continue
+		}
+		if strings.Contains(row, "sync port") && strings.Contains(row, "kept") && strings.Contains(row, "from the source") {
+			kept = true
+		}
+		if strings.Contains(row, "picked") {
+			picked = true
+		}
+	}
+	if !kept {
+		t.Fatalf("the app whose source announced 30042 did not keep it:\n%s", h.out)
+	}
+	if picked {
+		t.Fatalf("a pick took the port the source announced:\n%s", h.out)
+	}
+	if got := strings.Count(h.read(h.grantPath), "port: 30042"); got != 1 {
+		t.Fatalf("the grant records 30042 %d times, want once, for the app whose source announced it:\n%s", got, h.read(h.grantPath))
+	}
+}
+
 // The source's port is a hint, not an answer: one outside the range or already held
 // is picked fresh from the band, and init says so.
 func TestTorrentPortPicksWhenTheSourcesPortCannotBeUsed(t *testing.T) {
