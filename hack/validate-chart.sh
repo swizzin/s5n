@@ -363,11 +363,9 @@ echo "== pbh render: host route, memory limit, Secret key, wiring entry, one-log
 pair=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/bazarr-half-pair-values.yaml |
   sed -n 's/^    \({"bazarrs".*\)$/\1/p')
 [ -n "$pair" ] || { echo "the half-pair render has no bazarrs in the Job's config"; exit 1; }
-if ! printf '%s' "$pair" | python3 -; then
-  echo "the Job's bazarrs block is wrong for a half pair"; exit 1
-fi <<'PY'
-import json, sys
-d = json.loads(sys.stdin.read())
+PAIR="$pair" python3 - <<'PY' || { echo "the Job's bazarrs block is wrong for a half pair"; exit 1; }
+import json, os, sys
+d = json.loads(os.environ["PAIR"])
 by = {b["name"]: b for b in d["bazarrs"]}
 problems = []
 if sorted(by) != ["bazarr", "bazarr-4k"]:
@@ -1343,3 +1341,48 @@ fi
 grep -qF -- '--sync-port=30081' <<<"$closed_sync" ||
   { echo "apps.syncthing.sync.enabled=false took the sync port the app listens on"; exit 1; }
 echo "== apps.<app>.<block>.enabled: a closed granted port renders no node Service, keeps the app's own port and the release's ClusterIP path; peer and sync ports start open, Deluge's daemon port closed"
+
+# An app's web route is a fact the Job needs: apps.<app>.route=false means the Gateway
+# publishes no address for it, so wiring.json says so and the Job hands out none. The
+# addresses stay in the config, so turning the route back on needs no values change. A
+# release that runs none of those apps carries no key at all: a released s5n image
+# reads this config strictly, and one it did not ship would fail the Job.
+routes_json() { # routes_json <values file> [helm args...]: this render's Job config
+  local values=$1; shift
+  helm template t charts/s5n -n seedbox -f "$values" \
+    --set gateway.host=box.example.com "$@" -s templates/wiring.yaml |
+    awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+}
+routes_off=$(routes_json charts/s5n/ci/catalog-values.yaml --set apps.seerr.route=false \
+  --set apps.jellyfin.route=false --set apps.sabnzbd.route=false)
+ROUTES_OFF="$routes_off" python3 - <<'PY' || exit 1
+import json, os, sys
+cfg = json.loads(os.environ["ROUTES_OFF"])
+routes = cfg.get("routes")
+if not isinstance(routes, dict):
+    sys.exit("wiring.json carries no routes, so the Job cannot know which apps it may name an address for")
+if sorted(routes) != ["jellyfin", "sabnzbd", "seerr"]:
+    sys.exit(f"wiring.json routes names {sorted(routes)}, want the apps whose address the Job prints")
+for app in ("seerr", "jellyfin", "sabnzbd"):
+    if routes[app] is not False:
+        sys.exit(f"apps.{app}.route is off and wiring.json routes names it {routes[app]!r}")
+if not cfg["seerrs"][0].get("publicUrl"):
+    sys.exit("the unpublished render dropped Seerr's publicUrl: turning its route back on would need a values change")
+if not cfg["jellyfin"].get("url") or not cfg["sabnzbd"].get("url"):
+    sys.exit("the unpublished render dropped an app's address")
+PY
+routes_on=$(routes_json charts/s5n/ci/catalog-values.yaml)
+ROUTES_ON="$routes_on" python3 - <<'PY' || exit 1
+import json, os, sys
+routes = json.loads(os.environ["ROUTES_ON"]).get("routes") or {}
+unpublished = sorted(app for app, on in routes.items() if on is not True)
+if unpublished:
+    sys.exit(f"a render with no route off publishes {unpublished} as unpublished")
+PY
+routes_default=$(routes_json charts/s5n/ci/default-values.yaml --set apps.seerr.enabled=false)
+ROUTES_DEFAULT="$routes_default" python3 - <<'PY' || exit 1
+import json, os, sys
+if "routes" in json.loads(os.environ["ROUTES_DEFAULT"]):
+    sys.exit("a release that runs none of the apps names a routes key the shipped s5n image may not read")
+PY
+echo "== apps.<app>.route: wiring.json carries the printed apps' state, false only where the Gateway publishes none"

@@ -56,6 +56,20 @@
       "domain" .Values.gateway.host
       "timeoutSeconds" .Values.wiring.timeoutSeconds
       "instances" $instances }}
+{{- /* The route state of each app whose public address this Job can print, so it
+       gives out none for an app the Gateway does not publish (apps.<app>.route).
+       Only those apps, and only when this release runs them: a released s5n image
+       reads this config strictly, so a key it does not know would fail the Job. */}}
+{{- $routes := dict }}
+{{- range $app := list "seerr" "jellyfin" "sabnzbd" }}
+{{- $appCfg := get ($.Values.apps | default dict) $app }}
+{{- if and $appCfg $appCfg.enabled }}
+{{- $_ := set $routes $app (eq (include "s5n.appRoute" (dict "root" $ "app" $app) | trim) "true") }}
+{{- end }}
+{{- end }}
+{{- if $routes }}
+{{- $_ := set $cfg "routes" $routes }}
+{{- end }}
 {{- /* The key exists only when a Bazarr does: a release without one renders the
        config it always has, and the Job reads an absent list as none. */ -}}
 {{- if $bazarrs }}

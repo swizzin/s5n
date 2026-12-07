@@ -402,8 +402,14 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			return r.ensure(res, "sabnzbd/servers", apps.Unchanged, err)
 		}
 		if len(servers) == 0 {
+			// An unpublished SABnzbd has no public address: the row names the page's
+			// path, never a URL that answers 404.
+			domain := c.Domain
+			if !c.published(appSabnzbd) {
+				domain = ""
+			}
 			res.Steps = append(res.Steps, Step{Name: "sabnzbd/servers", Result: stepPending,
-				Detail: fmt.Sprintf("add your news server at %s", sabServerPage(c.Domain))})
+				Detail: fmt.Sprintf("add your news server at %s", sabServerPage(domain))})
 			r.stepLog("sabnzbd/servers", stepPending+" (no news server)")
 		}
 

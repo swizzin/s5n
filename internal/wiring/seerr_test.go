@@ -113,3 +113,29 @@ func TestSeerrConfigValidationRequiresThePublicAddress(t *testing.T) {
 		t.Fatalf("the refusal does not name publicUrl: %v", err)
 	}
 }
+
+// A Seerr the Gateway does not publish has no address through the box, so the row
+// names the route to turn on instead of a URL that answers 404 (#226). The Job
+// leaves Seerr's own Application URL alone either way: it is the person's setting.
+func TestWiringSeerrRowNamesNoAddressWhenUnpublished(t *testing.T) {
+	r, f := newMediaHarness(t, true)
+	r.Config.Routes = map[string]bool{appSeerr: false}
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if f.initialized {
+		t.Fatal("the harness's Seerr is initialized: this test is about a box with no admin")
+	}
+	s := step(res, "seerr/plex")
+	if s == nil || s.Result != stepPending {
+		t.Fatalf("seerr/plex = %+v, want pending", s)
+	}
+	const want = "Seerr has no admin account yet: turn its route on (apps.seerr.route) and sign in once with Plex to let the wiring Job take over"
+	if s.Detail != want {
+		t.Fatalf("seerr/plex detail = %q, want %q", s.Detail, want)
+	}
+	if strings.Contains(s.Detail, mediaSeerrPublicURL) {
+		t.Fatalf("seerr/plex detail = %q: it names an address apps.seerr.route keeps off the Gateway", s.Detail)
+	}
+}

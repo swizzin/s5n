@@ -52,10 +52,20 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 	if !public.Initialized {
 		res.Steps = append(res.Steps, Step{Name: sc.Name + "/plex", Result: stepPending,
 			Detail: "Seerr has no admin account yet: " +
-				rehearsalTail(c.Rehearsal, fmt.Sprintf("sign in once at %s with Plex to let the wiring Job take over", sc.PublicURL))})
+				rehearsalTail(c.Rehearsal, c.seerrSignIn(sc))})
 		r.stepLog(sc.Name+"/plex", "pending (needs one interactive Plex sign-in)")
 	}
 	return nil
+}
+
+// seerrSignIn is the one thing a person does on a Plex-mode Seerr. An unpublished
+// Seerr has no address through the box, so the row names the route to turn on
+// rather than an address that answers 404.
+func (c *Config) seerrSignIn(sc SeerrConfig) string {
+	if c.published(appSeerr) {
+		return fmt.Sprintf("sign in once at %s with Plex to let the wiring Job take over", sc.PublicURL)
+	}
+	return "turn its route on (apps.seerr.route) and sign in once with Plex to let the wiring Job take over"
 }
 
 // seerrJellyfin is the Jellyfin-mode setup, in the order the setup page makes it: sign
@@ -117,10 +127,18 @@ func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRec
 	if err := r.seerrLibraries(ctx, res, c, name, seerr); err != nil {
 		return err
 	}
-	if err := seerr.SetExternalHostname(ctx, sc.MediaServerURL); err != nil {
-		return r.ensure(res, name+"/media-server", apps.Unchanged, err)
+	if !c.published(appJellyfin) {
+		// The route is off, so the address the chart would name is a 404: Seerr keeps
+		// the server it recorded and builds its links from that.
+		res.Steps = append(res.Steps, Step{Name: name + "/media-server", Result: stepSkipped,
+			Detail: "apps.jellyfin.route is off, so Seerr was given no address for the server"})
+		r.stepLog(name+"/media-server", stepSkipped+" (jellyfin is not published)")
+	} else {
+		if err := seerr.SetExternalHostname(ctx, sc.MediaServerURL); err != nil {
+			return r.ensure(res, name+"/media-server", apps.Unchanged, err)
+		}
+		r.okStep(res, name+"/media-server", sc.MediaServerURL)
 	}
-	r.okStep(res, name+"/media-server", sc.MediaServerURL)
 	if err := seerr.Initialize(ctx); err != nil {
 		return r.ensure(res, name+"/initialize", apps.Unchanged, err)
 	}

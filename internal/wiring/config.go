@@ -56,9 +56,22 @@ type Config struct {
 	Navidrome      *NavidromeConfig    `json:"navidrome,omitempty"`
 	Instances      []Instance          `json:"instances"`
 	Bazarrs        []BazarrConfig      `json:"bazarrs,omitempty"`
+	// Routes is the web route state of the apps whose public address this Job can
+	// print, by catalog name: false is an app the Gateway does not publish
+	// (apps.<app>.route), so no address is given out for it. An app missing here is
+	// either published or one this Job names no address for.
+	Routes map[string]bool `json:"routes,omitempty"`
 	// Rehearsal is a box rehearsing a migration, which has no internet: a Plex claim
 	// cannot happen there, so its rows wait for the real run.
 	Rehearsal bool `json:"rehearsal,omitempty"`
+}
+
+// published reports whether people reach one app through the box. An address the
+// Job would hand out for an app whose route is off is a 404: Seerr's own links and
+// the receipt name it only when the app is published.
+func (c *Config) published(app string) bool {
+	published, ok := c.Routes[app]
+	return !ok || published
 }
 
 // JellyfinConfig carries what the Job needs to make the server usable: the
@@ -161,6 +174,13 @@ type MaintainerrConfig struct {
 const (
 	mediaServerPlex     = "plex"
 	mediaServerJellyfin = "jellyfin"
+)
+
+// The catalog names the chart keys Routes by, for the addresses this package prints.
+const (
+	appSeerr    = "seerr"
+	appJellyfin = "jellyfin"
+	appSabnzbd  = "sabnzbd"
 )
 
 // SeerrConfig is one Seerr instance and the media server it is set up against. There is

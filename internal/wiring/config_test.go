@@ -196,3 +196,37 @@ func TestConfigReadsTheRehearsalFlag(t *testing.T) {
 		t.Fatal("a render with no rehearsal key read as a rehearsal")
 	}
 }
+
+// The chart renders each app's route state, and the Job reads it strictly: an app
+// whose route is off gives the Job no public address to hand out (#226). A config
+// from a chart before the key carries none, and every app it names was published.
+func TestConfigReadsTheChartsRouteState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wiring.json")
+	write := func(extra string) *Config {
+		t.Helper()
+		cfg := `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,"instances":[]` + extra + `}`
+		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	c := write(`, "routes": {"sabnzbd": false, "seerr": true}`)
+	if c.published(appSabnzbd) {
+		t.Fatal("apps.sabnzbd.route is off in the render and the Job read it as published")
+	}
+	if !c.published(appSeerr) {
+		t.Fatal("apps.seerr.route is on in the render and the Job read it as unpublished")
+	}
+
+	c = write("")
+	for _, app := range []string{appSabnzbd, appSeerr, appJellyfin} {
+		if !c.published(app) {
+			t.Fatalf("a render with no routes key read %s as unpublished: a chart before the key published it", app)
+		}
+	}
+}

@@ -315,6 +315,28 @@ func TestWiringSeerrJellyfinSetsUpAFreshInstance(t *testing.T) {
 	}
 }
 
+// A Jellyfin the box does not publish has no address a person can open, so the Job
+// gives Seerr none: the instance is still set up, and its links use the server it
+// recorded (#226).
+func TestWiringSeerrJellyfinWritesNoAddressForAnUnpublishedServer(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	r.Config.Routes = map[string]bool{appJellyfin: false}
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if f.hostnameSet != "" {
+		t.Fatalf("external hostname = %q, want none: apps.jellyfin.route is off, so the address is a 404", f.hostnameSet)
+	}
+	if !f.initialized || f.initialize != 1 {
+		t.Fatalf("initialized = %v after %d calls, want the setup finished", f.initialized, f.initialize)
+	}
+	s := step(res, "seerr/media-server")
+	if s == nil || s.Result != stepSkipped {
+		t.Fatalf("seerr/media-server = %+v, want skipped\n%s", s, Summary(res))
+	}
+}
+
 // A Seerr that is already initialized is the person's: a migrated one brought its
 // settings and an admin, and redoing the setup would overwrite them.
 func TestWiringSeerrJellyfinLeavesAnInitializedInstanceAlone(t *testing.T) {
