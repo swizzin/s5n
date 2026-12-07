@@ -10,6 +10,8 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/swizzin/s5n/internal/release"
 )
 
 // The chart's two version floors and the files that state them (docs/box.md, "A minimum box
@@ -108,8 +110,9 @@ func cutInProgress(version string, tags []string) (bool, error) {
 	return true, nil
 }
 
-// floorsCmd checks the chart's two floors. The first is cheap and runs on every pull
-// request; the second builds the box the floor names, so it runs only at a cut.
+// floorsCmd checks the chart's three floors. The first is cheap and runs on every pull
+// request, the second is a file against the tag before it, and the third builds the box
+// the floor names, so it runs only at a cut.
 func floorsCmd() error {
 	f, err := checkUpgradeFrom(chartFile, e2eFile)
 	if err != nil {
@@ -122,7 +125,12 @@ func floorsCmd() error {
 	if err != nil {
 		return err
 	}
-	cut, err := cutInProgress(f.Version, strings.Fields(out))
+	tags := strings.Fields(out)
+	if err := checkK0sMinor(p, platformFile, tags); err != nil {
+		return err
+	}
+
+	cut, err := cutInProgress(f.Version, tags)
 	if err != nil {
 		return err
 	}
@@ -135,6 +143,89 @@ func floorsCmd() error {
 	}
 	fmt.Printf("min-box %s reads this release's catalog\n", f.MinBox)
 	return nil
+}
+
+// checkK0sMinor refuses a k0s pin that skips a minor from the previous published release:
+// box moves k0s one minor per hop, and a minor no release pinned leaves a box with no
+// published release to hop through (docs/box.md, "The cluster itself").
+func checkK0sMinor(p planner, path string, tags []string) error {
+	next, err := readPlatformK0s(path)
+	if err != nil {
+		return err
+	}
+	prev, tag, err := previousK0s(p, tags)
+	if err != nil || tag == "" {
+		// No release before this one, or one from before the platform layer: nothing to
+		// compare against, and a first release sets the floor.
+		return err
+	}
+	if err := k0sOneMinor(path, next, tag, prev); err != nil {
+		return err
+	}
+	fmt.Printf("k0s %s is within one minor of %s's %s\n", next, tag, prev)
+	return nil
+}
+
+// k0sOneMinor is the rule itself, over two pins: the working tree's and the release before
+// it.
+func k0sOneMinor(path, next, tag, prev string) error {
+	old, err := release.ParseK0sVersion(prev)
+	if err != nil {
+		return fmt.Errorf("release %s pins k0s %q: %w", tag, prev, err)
+	}
+	want, err := release.ParseK0sVersion(next)
+	if err != nil {
+		return fmt.Errorf("%s pins k0s %q: %w", path, next, err)
+	}
+	if want.Minor() > old.Minor()+1 {
+		return fmt.Errorf("%s pins k0s %s, two minors above %s's %s: box moves k0s one minor per hop, so a box on %s would have no published release to hop through",
+			path, next, tag, prev, tag)
+	}
+	return nil
+}
+
+// readPlatformK0s is the k0s pin of the working tree's platform.yaml, through the parser
+// box reads it with.
+func readPlatformK0s(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	pins, err := release.ParseVersions(b)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return pins.K0s, nil
+}
+
+// previousK0s is the highest published release's k0s pin and the tag it was read from. A
+// tag with no platform.yaml is a release from before the platform layer, and no previous
+// pin to compare with.
+func previousK0s(p planner, tags []string) (string, string, error) {
+	var newest *semver.Version
+	tag := ""
+	for _, t := range tags {
+		v, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(t), tagPrefix))
+		if err != nil {
+			continue
+		}
+		if newest == nil || v.GreaterThan(newest) {
+			newest, tag = v, strings.TrimSpace(t)
+		}
+	}
+	if tag == "" {
+		return "", "", nil
+	}
+	b, err := p.git("show", tag+":"+platformFile)
+	if err != nil {
+		// The file did not exist at that tag: no pin to skip a minor from.
+		return "", "", nil
+	}
+	pins, err := release.ParseVersions([]byte(b))
+	if err != nil {
+		return "", "", fmt.Errorf("%s at %s: %w", platformFile, tag, err)
+	}
+	return pins.K0s, tag, nil
 }
 
 // floorCheckProgram is what runs inside the box-v<min-box> tree: that tree's own catalog

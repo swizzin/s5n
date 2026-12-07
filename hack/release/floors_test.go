@@ -149,3 +149,52 @@ func TestMinBoxReadsThisCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestK0sOneMinor: a k0s pin may move a patch, a respin or one minor from the release
+// before it, and not two: box moves k0s one minor per hop, and a minor no release pinned
+// leaves a box with no published release to hop through.
+func TestK0sOneMinor(t *testing.T) {
+	tests := []struct {
+		name    string
+		next    string
+		prev    string
+		wantErr []string
+	}{
+		{name: "the same pin", next: "v1.37.2+k0s.1", prev: "v1.37.2+k0s.1"},
+		{name: "a respin", next: "v1.37.2+k0s.2", prev: "v1.37.2+k0s.1"},
+		{name: "a patch", next: "v1.37.3+k0s.0", prev: "v1.37.2+k0s.1"},
+		{name: "one minor", next: "v1.38.0+k0s.0", prev: "v1.37.3+k0s.0"},
+		{name: "a hand downgrade", next: "v1.36.2+k0s.0", prev: "v1.37.3+k0s.0"},
+		{
+			name:    "two minors",
+			next:    "v1.39.0+k0s.0",
+			prev:    "v1.37.3+k0s.0",
+			wantErr: []string{"two minors above", "v1.39.0+k0s.0", "v1.37.3+k0s.0", "one minor per hop"},
+		},
+		{
+			name:    "a pin that is not a version",
+			next:    "latest",
+			prev:    "v1.37.3+k0s.0",
+			wantErr: []string{"pins k0s \"latest\""},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := k0sOneMinor(platformFile, tt.next, "s5n-v0.7.3", tt.prev)
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("k0sOneMinor: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("k0sOneMinor accepted the gap")
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
