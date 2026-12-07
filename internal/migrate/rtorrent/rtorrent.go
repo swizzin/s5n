@@ -217,11 +217,13 @@ type analysis struct {
 	rcPath   string
 	sessions map[string]outFile
 	settings map[string]outFile
-	stopped  int
+	// stopped is the torrents a rehearsal wrote stopped, by hash: a session's three
+	// files are one torrent.
+	stopped map[string]bool
 }
 
 func analyse(in rewrite.Input) (*analysis, error) {
-	a := &analysis{in: in, changes: map[changeKey]int{}, sessions: map[string]outFile{}, settings: map[string]outFile{}}
+	a := &analysis{in: in, changes: map[changeKey]int{}, sessions: map[string]outFile{}, settings: map[string]outFile{}, stopped: map[string]bool{}}
 	if err := a.rcFile(); err != nil {
 		return nil, err
 	}
@@ -423,6 +425,17 @@ func isSessionFile(name string) bool {
 		strings.HasSuffix(name, ".torrent.libtorrent_resume")
 }
 
+// sessionHash is the torrent a session file belongs to: its hash, without the suffix
+// the kind of file carries.
+func sessionHash(name string) string {
+	for _, suffix := range []string{".torrent.rtorrent", ".torrent.libtorrent_resume", ".libtorrent_resume", ".torrent"} {
+		if hash, ok := strings.CutSuffix(name, suffix); ok {
+			return hash
+		}
+	}
+	return name
+}
+
 // sessionFile rewrites one session file and marks a rehearsal's torrent stopped in
 // every copy a torrent has. Every file is written into the chart's sessions/, rewritten
 // or not: only what is written there reaches the box, and a torrent needs its metainfo
@@ -444,9 +457,7 @@ func (a *analysis) sessionFile(dir, rel string, e fs.DirEntry) error {
 	changed := a.walkBench(rel+"/"+name, &v)
 	if a.in.Rehearsal && setStopped(&v) {
 		changed = true
-		if strings.HasSuffix(name, ".torrent") {
-			a.stopped++
-		}
+		a.stopped[sessionHash(name)] = true
 	}
 	if changed {
 		data, err := bencode.Encode(v)
@@ -560,7 +571,7 @@ func (a *analysis) rutorrentFiles() error {
 }
 
 func (a *analysis) report() rewrite.Report {
-	rep := rewrite.Report{App: a.in.App, Uncovered: a.uncovered, Stopped: a.stopped}
+	rep := rewrite.Report{App: a.in.App, Uncovered: a.uncovered, Stopped: len(a.stopped)}
 	for k, n := range a.changes {
 		rep.Changes = append(rep.Changes, rewrite.Change{File: k.file, Where: k.where, What: k.what, Count: n})
 	}

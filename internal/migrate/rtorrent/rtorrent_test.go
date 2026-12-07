@@ -297,6 +297,34 @@ func TestRehearsalStopsEveryTorrent(t *testing.T) {
 	}
 }
 
+// TestRehearsalCountsATorrentOnce: a 0.16 session is three files and only the keys file
+// carries d.state, so the count is per torrent, whatever file carries the state.
+func TestRehearsalCountsATorrentOnce(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\n")
+	sessions := filepath.Join(dir, sessionsRel)
+	if err := os.MkdirAll(sessions, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// What download_storer writes: the metainfo, the keys, libtorrent's resume.
+	write(t, sessions, "abc.torrent", "d4:infod4:name4:Showee")
+	write(t, sessions, "abc.torrent.libtorrent_resume", "d4:infod4:name4:Showee")
+	sessionTorrentIn(t, sessions, "abc.torrent.rtorrent", 1)
+	rep, err := run(t, dir, true)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if rep.Stopped != 1 {
+		t.Fatalf("Stopped = %d, want one torrent", rep.Stopped)
+	}
+	if got := decodeSession(t, dir, "abc.torrent.rtorrent").Lookup("rtorrent").Lookup("state"); got == nil || got.Int != 0 {
+		t.Fatalf("abc.torrent.rtorrent: state = %+v, want 0", got)
+	}
+	if got := read(t, dir, filepath.Join(sessionsRel, "abc.torrent")); got != "d4:infod4:name4:Showee" {
+		t.Fatalf("the metainfo came back as %q, want its own bytes", got)
+	}
+}
+
 // TestUncoveredPathBlocks: a torrent pointing at a directory no rule covers is a gap,
 // not something to guess at, and Write writes nothing.
 func TestUncoveredPathBlocks(t *testing.T) {
