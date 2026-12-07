@@ -383,9 +383,9 @@ jobs:
   # runs beside amd64 because the platform and every image a box installs must have an arm64
   # manifest, which only a run there proves.
   #
-  # Each timeout is twice the first green run's job time, rounded up to five minutes, and
-  # covers the checkout, the tool installs, the cold k0s boot and the two hop legs: 30 is
-  # the place they start, re-read off the first green run's log and set to 2x that.
+  # Each timeout is twice the slowest green job time with both hop legs, rounded up to five
+  # minutes, and covers the checkout, the tool installs, the cold k0s boot and the hops:
+  # amd64 4.6 min -> 10, arm64 4.2 -> 10.
   e2e-k0s:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -396,10 +396,10 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-latest
-            timeout: 30
+            timeout: 10
           - arch: arm64
             runner: ubuntu-24.04-arm
-            timeout: 30
+            timeout: 10
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -440,7 +440,7 @@ jobs:
   # that pins).
   # It is the only test that installs cert-manager and Authelia, and the
   # platform pins' patch automerge rests on it. It never installs k0s: kind
-  # stands in for the cluster, so k0s bumps are not automerged.
+  # stands in for the cluster, and e2e-k0s is what a k0s patch's automerge rests on.
   #
   # Beside e2e-kind, not after it: each job gets its own runner, so nothing here
   # shares a resource. On one machine the scenarios can also run beside each

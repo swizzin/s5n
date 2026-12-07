@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "main is what has been released and develop is where work lands (docs/box.md, \"Where a release lives\"). Renovate feeds the release train, and main takes nothing else: the chart's app images on main only, whose patch, digest and minor bumps merge themselves once CI is green, and the platform pins on both branches, one pull request per pin, whose patch bumps on main merge themselves once CI is green (k0s excepted: no CI job installs it). On develop only Go module and GitHub Action patch, minor and digest bumps merge themselves. What merges itself is merged by Renovate, not GitHub's auto-merge (platformAutomerge off): neither branch requires a status check, so GitHub would merge the moment a pull request is mergeable, before CI has run, where Renovate merges only once every check on the branch is green. The sums bot is listed in gitIgnoredAuthors: it commits k0s's asset checksums onto Renovate's own k0s branch, and without that listing Renovate reads the commit as another author's edit -- it stops committing to the branch, and the pull request is left alone.",
+  "description": "main is what has been released and develop is where work lands (docs/box.md, \"Where a release lives\"). Renovate feeds the release train, and main takes nothing else: the chart's app images on main only, whose patch, digest and minor bumps merge themselves once CI is green, and the platform pins on both branches, one pull request per pin, whose patch bumps on main merge themselves once CI is green (k0s's too: the e2e-k0s job installs the pin on a runner and hops a box onto it; a k0s minor waits). On develop only Go module and GitHub Action patch, minor and digest bumps merge themselves. What merges itself is merged by Renovate, not GitHub's auto-merge (platformAutomerge off): neither branch requires a status check, so GitHub would merge the moment a pull request is mergeable, before CI has run, where Renovate merges only once every check on the branch is green. The sums bot is listed in gitIgnoredAuthors: it commits k0s's asset checksums onto Renovate's own k0s branch, and without that listing Renovate reads the commit as another author's edit -- it stops committing to the branch, and the pull request is left alone.",
   "extends": ["config:recommended"],
   "baseBranchPatterns": ["main", "develop"],
   "gitIgnoredAuthors": ["355469897+s5n-sums[bot]@users.noreply.github.com"],
@@ -90,7 +90,7 @@
       "automerge": false
     },
     {
-      "description": "Platform pin patch and minor bumps on main merge themselves once CI is green: hack/e2e-box.sh runs in CI and installs the platform through box (Envoy Gateway, MetalLB, cert-manager and the login; not k0s, since kind stands in for the cluster), so a green run tests exactly the pins that ship, and the push that carries the merge cuts the chart patch release. The authelia line's digest moves with its tag, so a patch covers it. A major always waits for the maintainer, and so does a 0.x pin's minor (MetalLB), through the next rule. k0s is excluded by the rule after that. Both must stay after this one: in Renovate the later matching rule wins.",
+      "description": "Platform pin patch and minor bumps on main merge themselves once CI is green: hack/e2e-box.sh runs in CI and installs the platform through box (Envoy Gateway, MetalLB, cert-manager and the login), and the e2e-k0s job installs k0s on a runner and hops a box onto the new pin, so a green run tests exactly the pins that ship, and the push that carries the merge cuts the chart patch release. The authelia line's digest moves with its tag, so a patch covers it. A major always waits for the maintainer, and so does a 0.x pin's minor (MetalLB), through the next rule. A k0s minor waits through the k0s rules after that. All must stay after this one: in Renovate the later matching rule wins.",
       "matchFileNames": ["charts/s5n/platform.yaml"],
       "matchBaseBranches": ["main"],
       "matchUpdateTypes": ["patch", "minor"],
@@ -104,10 +104,19 @@
       "automerge": false
     },
     {
-      "description": "A k0s bump never merges itself, and this rule sits after the platform patch rule so it wins over it. No CI job installs k0s: hack/e2e-box.sh runs on kind, which stands in for the cluster, so a green run says nothing about a new k0s. .github/workflows/k0s-sums.yaml writes the asset checksums Renovate cannot (as the sums bot, whose App token push starts CI where a GITHUB_TOKEN one would not), so the pull request can go green; a maintainer still merges it. Patch bumps join the platform automerge when an e2e that boots k0s runs in CI; a k0s minor is a Kubernetes minor and always waits. k0s versions its own respins in the build metadata (v1.37.2+k0s.0, then +k0s.1), which semver ignores, so the default versioning reads a respin as the version already pinned and never offers it: the regex versioning names the respin as the build, and a higher build is an update.",
+      "description": "k0s's versioning, and its patches kept apart from its minors. k0s versions its own respins in the build metadata (v1.37.2+k0s.0, then +k0s.1), which semver ignores, so the default versioning reads a respin as the version already pinned and never offers it: the regex versioning names the respin as the build, and a higher build is an update. separateMinorPatch keeps the patch line open while a minor waits: without it Renovate offers only the newest version, so a pending 1.38 would stop every 1.37 patch. A patch or respin on main merges itself through the platform rule above once CI is green, e2e-k0s included (it boots the pin on a runner and hops a box from the patch below it onto it, both arches). .github/workflows/k0s-sums.yaml writes the asset checksums Renovate cannot (as the sums bot, whose App token push starts CI where a GITHUB_TOKEN one would not), so the pull request can go green.",
       "matchDepNames": ["k0sproject/k0s"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\+k0s\\.(?<build>\\d+)$",
-      "automerge": false
+      "separateMinorPatch": true
+    },
+    {
+      "description": "A k0s minor or major never merges itself: it is a Kubernetes minor, box update moves one per hop, and the maintainer merges it. The checklist rides in the pull request so nothing that has to move with Kubernetes is forgotten.",
+      "matchDepNames": ["k0sproject/k0s"],
+      "matchUpdateTypes": ["minor", "major"],
+      "automerge": false,
+      "prBodyNotes": [
+        "**A Kubernetes minor.** Before merging, move with it in this pull request: `hack/kind.yaml`'s `kindest/node` (the same minor), `KUBECTL_VERSION` in `.github/workflows/test.yaml`, the newest version in the chart validation matrix (`test.yaml`, `kubernetes:`) and AGENTS.md's supported range, plus a release-notes head line. The e2e-k0s jobs run the minor hop on this pull request (from the previous published release's k0s); it is the proof. `go run ./hack/release floors` refuses a pin that skips a minor."
+      ]
     },
     {
       "description": "A test-only image in hack/ changes what the e2e runs, never what box ships: it is never automerged, whatever a preset later says.",
