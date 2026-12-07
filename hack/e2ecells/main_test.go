@@ -48,9 +48,10 @@ func TestCellBringsItsRequirements(t *testing.T) {
 		"tautulli":    "plex tautulli",
 		"flood":       "qbittorrent flood",
 		"maintainerr": "plex maintainerr",
+		"seerr":       "plex seerr",
+		"bazarr":      "sonarr bazarr",
 		// Sonarr calls many apps and needs none: its cell is Sonarr alone.
 		"sonarr":  "sonarr",
-		"seerr":   "seerr",
 		"autobrr": "autobrr",
 	}
 	cells := map[string]string{}

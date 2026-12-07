@@ -542,14 +542,15 @@ done
 echo "== a Seerr set up against a server this release does not run: refused, naming the app"
 
 # Seerr with no media server at all is a request page nobody can sign in to: refused,
-# naming the two apps that would make it work.
+# naming the two apps that would make it work. The catalog's `requires` is the same rule,
+# so the refusal is the one every app's unmet requirement gets.
 err=$(mktemp)
 if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
      --set apps.plex.enabled=false --set apps.tautulli.enabled=false >/dev/null 2>"$err"; then
   echo "a release with Seerr and no media server rendered: nobody could sign in to it"
   rm -f "$err"; exit 1
 fi
-grep -qF 'apps.seerr: Seerr requests from one media server and this release runs neither' "$err" ||
+grep -qF 'apps.seerr.enabled: seerr needs plex or jellyfin: switch one on, or switch seerr off' "$err" ||
   { echo "Seerr with no media server failed without the refusal message:"; cat "$err"; rm -f "$err"; exit 1; }
 rm -f "$err"
 # A hosted instance's name is its `host` override, else <instance>.<domain>: the route, the

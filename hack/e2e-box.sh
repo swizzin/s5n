@@ -613,7 +613,7 @@ fi
 log "preparing host paths (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c "
   mkdir -p '$DATA_PATH' \\
-           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome,calibre-web,transmission,deluge,jfa-go}
+           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,navidrome,nzbget,calibre-web,syncthing,netronome,jackett,nzbhydra2,transmission,rtorrent,deluge,jfa-go}
   chown -R $SEEDBOX_PUID:$SEEDBOX_PGID '$DATA_PATH' '$CONFIG_PATH'"
 
 # The update and upgrade scenarios' extra step: group and other get the owner's rights.
@@ -13498,7 +13498,7 @@ cell_box() {
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
   local host path addr anchor code location want_running running image prefix
-  local jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
+  local signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
   [ -n "$app" ] || { echo "cell: E2E_CELL_APP names no app"; fail=1; return 0; }
   case "$exposure" in
@@ -13517,12 +13517,14 @@ cell_box() {
   if bootstrap "$WORK/bootstrap1.txt"; then
     cat "$WORK/bootstrap1.txt"
   else
-    cat "$WORK/bootstrap1.txt"; fail=1; return 0
+    cat "$WORK/bootstrap1.txt"; fail=1
+    cell_diagnose
+    return 0
   fi
   has_receipt "$WORK/bootstrap1.txt" ||
     { echo "the install printed no healthy wiring receipt"; fail=1; }
   if ! apps_ready cell "after the install"; then
-    cell_pull_failure
+    cell_diagnose
     return 0
   fi
 
@@ -13580,17 +13582,42 @@ cell_box() {
       echo "  portal: POST /auth/api/firstfactor: ${PORTAL_CODE}"
       [ "$PORTAL_CODE" = 200 ] ||
         { echo "the portal refused the box's own account (${PORTAL_CODE})"; fail=1; }
-      code=$(curl -sS -o "$WORK/cell-page.html" -L --max-redirs 5 -b "$jar" -c "$jar" -w '%{http_code}' \
-        --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
-        "https://${host}${path}" 2>"$WORK/cell.err" || true)
-      echo "  signed in: ${code}"
+      signed_in=$path
+      for _ in 1 2 3; do
+        : >"$hdrs"
+        code=$(curl -sS -o "$WORK/cell-page.html" -D "$hdrs" -w '%{http_code}' -b "$jar" -c "$jar" \
+          --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+          "https://${host}${signed_in}" 2>"$WORK/cell.err" || true)
+        location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+        echo "  signed in: ${signed_in}: ${code} -> ${location:-none}"
+        case "$code" in
+          200) break ;;
+          301 | 302 | 303 | 307 | 308) ;;
+          *) echo "${signed_in} answered ${code} to a signed-in browser, want the app's page"; fail=1; break ;;
+        esac
+        # The app's own redirect is followed when it stays inside the app: Tautulli
+        # answers its index with one, and a redirect out of the prefix is the bug.
+        page=$(location_path "$location")
+        case "$exposure:$page" in
+          host:/?*) : ;;
+          path:/"${app}"/*) : ;;
+          *)
+            echo "${signed_in} sent the signed-in browser to ${location:-nowhere}, outside ${app}"
+            fail=1
+            break
+            ;;
+        esac
+        [ -n "$page" ] || { echo "${signed_in} answered ${code} with no Location"; fail=1; break; }
+        signed_in=$page
+      done
       [ "$code" = 200 ] ||
-        { echo "${path} answered ${code} to a signed-in browser, want the app's page"; fail=1; }
+        { echo "${signed_in} never served the app's page to a signed-in browser (${code})"; fail=1; }
       grep -qi '<html' "$WORK/cell-page.html" ||
-        { echo "${path} answered ${code} without an HTML document"; fail=1; }
+        { echo "${signed_in} answered without an HTML document"; fail=1; }
       ;;
     own)
-      # The app signs people in itself: no session of the box's is what it expects.
+      # The app signs people in itself: no session of the box's is what it expects, and
+      # a credential of its own refused (401, 403) is still the app's own answer.
       case "$code:$location" in
         302:*"/auth/"*)
           echo "${path} sent the browser to the portal, and the catalog says ${app} signs people in itself"
@@ -13598,7 +13625,7 @@ cell_box() {
           ;;
       esac
       case "$code" in
-        200 | 301 | 302 | 303 | 307 | 308) : ;;
+        200 | 201 | 301 | 302 | 303 | 307 | 308 | 401 | 403) : ;;
         *) echo "${path} answered ${code} with no session, want ${app}'s own page"; fail=1 ;;
       esac
       ;;
@@ -13624,23 +13651,44 @@ cell_box() {
   done
 }
 
-# cell_pull_failure: which image a pod that never started is waiting on, so a registry
-# hiccup is a rerun and not a hunt through an app's log. Called only after a failure.
-cell_pull_failure() {
+# cell_diagnose: what the cell's pods are doing, so a red cell says why. Each pod's
+# phase, every container's ready flag, waiting reason and image, the events of a pod
+# that never started and the last lines of its app's log. Called only after a failure:
+# a pod waiting on a pull says which image and that it was a pull, so a registry
+# hiccup is an obvious rerun.
+cell_diagnose() {
+  echo "the cell's pods:"
+  $K -n "$NS" get pods -o wide 2>&1 | sed 's/^/    /' || true
   $K -n "$NS" get pods -o json >"$WORK/cell-pods.json" 2>/dev/null || return 0
   python3 - "$WORK/cell-pods.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
-found = False
+pulled = False
 for pod in doc.get("items") or []:
-    for status in ((pod.get("status") or {}).get("containerStatuses") or []):
-        waiting = ((status.get("state") or {}).get("waiting") or {})
-        if waiting.get("reason") in ("ImagePullBackOff", "ErrImagePull", "InvalidImageName"):
-            found = True
-            print("  %s: %s, pulling %s" % (pod["metadata"]["name"], waiting["reason"], status.get("image")))
-if found:
+    status = pod.get("status") or {}
+    print("  %s: %s" % (pod["metadata"]["name"], status.get("phase")))
+    for cs in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or []):
+        state = cs.get("state") or {}
+        detail = next(iter(state.values()), {}) or {}
+        if "running" in state:
+            what = "running"
+        elif "terminated" in state:
+            what = "terminated %s" % detail.get("reason")
+        else:
+            what = "waiting %s" % detail.get("reason")
+        print("    %s: ready=%s %s %s" % (cs.get("name"), cs.get("ready"), what, cs.get("image")))
+        if detail.get("reason") in ("ImagePullBackOff", "ErrImagePull", "InvalidImageName"):
+            pulled = True
+if pulled:
     print("  the cell could not pull the image above: a registry failure, not this app -- rerun the job")
 PY
+  local pod
+  for pod in $($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' -o name 2>/dev/null); do
+    echo "  ${pod}: events"
+    $K -n "$NS" describe "$pod" 2>/dev/null | sed -n '/^Events:/,$p' | tail -8 | sed 's/^/    /' || true
+    echo "  ${pod}: the app's last lines"
+    $K -n "$NS" logs "$pod" --all-containers --tail=25 2>&1 | sed 's/^/    /' || true
+  done
 }
 
 no_klog() {

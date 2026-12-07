@@ -289,6 +289,11 @@ apps:
     # Plex runs it against Jellyfin -- and Tautulli feeds its watch history
     # (server/api/jellyfin.ts and tautulli.ts at v3.5.2).
     calls: [plex, jellyfin, tautulli, sonarr, radarr]
+    # It is set up against one media server, and its first administrator is a sign-in to
+    # that server: a release with neither has no way to finish its setup (the chart
+    # refuses the same render, templates/_helpers.tpl "s5n.seerrs").
+    requires:
+      - [plex, jellyfin]
     # As Plex: Seerr's bundle loads its assets from the site root, so the path route broke the
     # page and it is served at seerr.<domain>.
     exposure: host
@@ -501,6 +506,11 @@ apps:
     # (bazarr/app/config.py at v1.6.2: the plex and jellyfin sections). Nothing inside the
     # release calls it: the Arrs do not know it exists.
     calls: [sonarr, radarr, plex, jellyfin]
+    # It reads one Sonarr and one Radarr, and a release with neither leaves it with
+    # nothing to fetch subtitles for (the chart refuses the same render,
+    # templates/_helpers.tpl "s5n.bazarrs").
+    requires:
+      - [sonarr, radarr]
     # Its settings file and its SQLite database, with the WAL companions a running instance
     # writes (bazarr/app/config.py:519 at v1.6.2: config/config.yaml relative to the config
     # directory; bazarr/app/database.py:82-97: db/bazarr.db, journal_mode=WAL).

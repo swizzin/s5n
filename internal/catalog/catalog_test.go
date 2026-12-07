@@ -1488,6 +1488,8 @@ func TestRealChartRequires(t *testing.T) {
 		"maintainerr": "plex,jellyfin",
 		"flood":       "qbittorrent",
 		"jfa-go":      "jellyfin",
+		"bazarr":      "sonarr,radarr",
+		"seerr":       "plex,jellyfin",
 	}
 	for name, requires := range want {
 		app, ok := cat.App(name)
