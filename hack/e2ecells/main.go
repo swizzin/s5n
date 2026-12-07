@@ -30,10 +30,9 @@ import (
 const defaultDir = "charts/s5n"
 
 // cellTimeout is the job's timeout in whole minutes: a cell is one kind cluster, the
-// platform layer and one app, and this is twice the slowest measured cell (7-8 minutes
-// with a cold image cache) rounded up. The cells' own durations are printed as
-// `wall time (cell)` in each job's log.
-const cellTimeout = 15
+// platform layer and one app. The slowest measured cell is 5m24s (filebrowser), so this
+// is twice that rounded up; each job prints its own `wall time (cell)`.
+const cellTimeout = 12
 
 // Cell is one matrix entry: the app the cell proves, and everything the scenario needs
 // to assert it without reading the catalog again.
