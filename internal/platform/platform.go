@@ -325,7 +325,16 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 // PlanFor is the plan Apply would make, the guard's detected step included, with
 // nothing written and no question asked: a flow that shows the plan before its own
 // confirm prints this one, asks (AskGuard), then applies it (ApplyPlan).
+//
+// The components are first made the run's own where box owns the release carrying
+// them (Manage): a box that already has Envoy Gateway, MetalLB or cert-manager gets
+// the release moved to the pin rather than the capability "used" at whatever version
+// it was installed with.
 func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.ComponentResult) (Plan, error) {
+	components, err := Manage(ctx, components, d.Releases)
+	if err != nil {
+		return Plan{}, err
+	}
 	plan, err := BuildPlan(d.Pins, components, d.GatewayClass, d.ACMEServer)
 	if err != nil {
 		return plan, err
