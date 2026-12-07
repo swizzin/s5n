@@ -16,7 +16,6 @@ In order. Nothing here is built yet.
 Commands still to come, alongside the steps above:
 
 - `box doctor`, and the slow probes behind `box status`
-- `box install` and `box remove` per app
 - `box restart`
 - `box update <app>`: one app at a time
 - Backup and restore, on the same snapshot a migration writes
