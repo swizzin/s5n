@@ -13623,7 +13623,7 @@ PY
       [ "$PORTAL_CODE" = 200 ] ||
         { echo "the portal refused the box's own account (${PORTAL_CODE})"; fail=1; }
       signed_in=$path
-      for _ in 1 2 3; do
+      for _ in 1 2 3 4 5 6; do
         : >"$hdrs"
         code=$(curl -sS -o "$WORK/cell-page.html" -D "$hdrs" -w '%{http_code}' -b "$jar" -c "$jar" \
           --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
@@ -13635,9 +13635,17 @@ PY
           301 | 302 | 303 | 307 | 308) ;;
           *) echo "${signed_in} answered ${code} to a signed-in browser, want the app's page"; fail=1; break ;;
         esac
-        # The app's own redirect is followed when it stays inside the app: Tautulli
-        # answers its index with one, and a redirect out of the prefix is the bug.
-        page=$(location_path "$location")
+        [ -n "$location" ] || { echo "${signed_in} answered ${code} with no Location"; fail=1; break; }
+        # A browser resolves the Location against the page it came from, and follows it
+        # when it stays on the app: Jackett's cookie test is a relative one.
+        resolved=$(cell_resolve "https://${host}${signed_in}" "$location")
+        next_host=${resolved%% *}
+        page=${resolved#* }
+        if [ "$next_host" != "$host" ]; then
+          echo "${signed_in} sent the signed-in browser to ${location} on ${next_host}"
+          fail=1
+          break
+        fi
         inside=1
         if [ -n "$base" ]; then
           inside=0
@@ -13646,11 +13654,10 @@ PY
           case "$page" in "${base}"/*) inside=1 ;; esac
         fi
         if [ "$inside" = 0 ]; then
-          echo "${signed_in} sent the signed-in browser to ${location:-nowhere}, outside ${app}"
+          echo "${signed_in} sent the signed-in browser to ${page}, outside ${app}"
           fail=1
           break
         fi
-        [ -n "$page" ] || { echo "${signed_in} answered ${code} with no Location"; fail=1; break; }
         signed_in=$page
       done
       [ "$code" = 200 ] ||
@@ -13692,6 +13699,15 @@ PY
     [ "$code" != 000 ] ||
       { echo "${prefix} did not answer at all"; fail=1; }
   done
+}
+
+# cell_resolve <url> <location>: where a browser goes next, as its host and its path, for
+# the Location a page answers with: an absolute URL, an absolute path or a relative one.
+cell_resolve() {
+  python3 -c 'import sys, urllib.parse
+parts = urllib.parse.urlsplit(urllib.parse.urljoin(sys.argv[1], sys.argv[2]))
+query = ("?" + parts.query) if parts.query else ""
+print("%s %s%s" % (parts.hostname or "", parts.path or "/", query))' "$1" "$2"
 }
 
 # cell_diagnose: what the cell's pods are doing, so a red cell says why. Each pod's
