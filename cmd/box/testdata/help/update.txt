@@ -1,4 +1,4 @@
-Move box, the platform layer and the seedbox to the newest release.
+Move box, k0s, the platform layer and the seedbox to the newest release.
 
 Usage:
   box update [flags]

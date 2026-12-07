@@ -2,8 +2,9 @@ package discover
 
 // distribution.go says which distribution installed the source cluster, from the
 // one place a cluster states it: the marker every distribution writes into its
-// kubelet's version. k0s appends `+k0s.0`, k3s appends `+k3s1`, and upstream
-// Kubernetes appends nothing.
+// kubelet's version. k0s appends `+k0s` to the first build of a Kubernetes version and
+// `+k0s.n` to the respins after it, k3s appends `+k3s1`, and upstream Kubernetes appends
+// nothing.
 //
 // It exists because a teardown has to name the thing that is actually there.
 // `box migrate cutover --replace-cluster` prints the reset for the operator to

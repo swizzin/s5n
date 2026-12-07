@@ -262,7 +262,7 @@ var (
 	}
 
 	updateHelp = helpPage{
-		summary: "Move box, the platform layer and the seedbox to the newest release.",
+		summary: "Move box, k0s, the platform layer and the seedbox to the newest release.",
 		usage:   []string{"box update [flags]"},
 		groups: []helpGroup{
 			{"Options", []string{"check", "yes", "hold-box", "rollback-box", "plain"}},

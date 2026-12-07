@@ -749,9 +749,9 @@ branch (it refuses when the asset and k0s's published sum disagree) and commits 
 lines as the sums bot — a GitHub App whose token, not `GITHUB_TOKEN`, pushes them, because
 a `GITHUB_TOKEN` push starts no workflow and Renovate, which has no post-upgrade hook,
 would wait on a head CI never saw. The bot's email is in `gitIgnoredAuthors`, so Renovate
-still commits to its own branch. CI checks the sums against the published assets, and a
-k0s bump still never merges itself: no CI job boots k0s (the box e2e runs on kind), so
-a green run has not tested the new release, and the maintainer merges it.
+still commits to its own branch. CI checks the sums against the published assets, and
+`hack/e2e-k0s.sh` boots the pinned release and hops from the one before it, so a patch
+merges on that green run; a k0s minor is the maintainer's.
 The download goes to a temporary file beside `/usr/local/bin/k0s` and is hashed while it
 is written; only a match is renamed into place, so an interrupted or tampered download
 never lands where the unit would exec it. Then `k0s install controller --single
@@ -793,7 +793,8 @@ uplink, not a tunnel) and whatever a cloud gives.
   fails like any other step after the binary is in place, naming both addresses.
 - **On a cluster box didn't install,** a node address on a tunnel this host holds is one
   warning line. box doesn't change that cluster.
-- **Only a real host proves it:** kind never boots k0s, so the e2e can't.
+- **Only a real host proves it:** kind never boots k0s, so `hack/e2e-k0s.sh` runs on the
+  CI runner itself.
 
 **Only a cluster box installed gets its host firewall opened (proposed).** A
 Fedora-family host runs firewalld, and its default zone ends the FORWARD chain with a
@@ -2393,11 +2394,12 @@ images. Their pins ship in the chart:
    on `main` and on `develop`.
 2. CI runs the full e2e on it. On `main`, a patch or minor bump merges itself as soon as
    it is green, and the push cuts a chart patch release like any image bump. A major waits
-   for the maintainer, and so do k0s (no CI job boots it, and its minor is a Kubernetes
-   minor) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break).
+   for the maintainer, and so do a k0s minor (a Kubernetes minor: `box update` moves one
+   per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break). A k0s patch or
+   respin merges on a green `e2e-k0s` run, which boots k0s on the runner and hops it.
 3. `box update` takes the pins from each release it moves through and brings the
-   components box manages to them before that release's seedbox moves, with doctor
-   (planned) run before and after. A component box doesn't manage (`external`, or a
+   components box manages to them before that release's seedbox moves, k0s first, with
+   doctor (planned) run before and after. A component box doesn't manage (`external`, or a
    capability the probe found behind someone else's release) is never upgraded; it is
    probed, and a failed probe stops the hop: the release is shown, not taken, and box
    names the component and what has to change first ("s5n 0.5.0 needs Gateway API v1.3
@@ -2426,8 +2428,18 @@ Renovate too.
 The cluster has the same modes as the platform components in `architecture.md`:
 
 - **managed:** box upgrades k0s on the same timer, pinned and tested like everything
-  else (planned; `box update` moves the platform today), with doctor (planned) run
-  before and after. A k0s box installed starts here.
+  else, with doctor (planned) run before and after. `box update` hops one Kubernetes
+  minor at a time. A hop reads what runs and refuses one that does not match the node's
+  kubelet, verifies the release's download against the chart's sum, writes a `k0s backup`
+  under `/etc/s5n/k0s-backups` (the last two are kept, and no archive is no hop), stops
+  k0s, keeps the old binary as `k0s.previous`, starts the new one and waits for `/readyz`,
+  the node at the new version and its address. The unit `k0s install` wrote names the
+  binary's path and not its version, so a hop never rewrites it. A hop that does not come
+  up puts the old binary back, restores the archive when it crossed a minor, and stops that
+  hop before its chart moves: one row names the version it is back on and the log, and the
+  timer posts a notice. A k0s restart does not restart the apps' containers; the e2e
+  asserts that instead of assuming it. `box update --check` prints the hop it would make
+  and changes nothing. A k0s box installed starts here.
 - **external:** box never touches the cluster's lifecycle; it only checks it. A cluster
   migrate finds starts here.
 
