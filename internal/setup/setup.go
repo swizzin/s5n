@@ -390,8 +390,10 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, d.stop(err)
 	}
+	// A path inside a test node is the node's: box cannot see it, so the host's links
+	// are not its links, and the answer is used as it is (opts.PathsInNode).
 	var dataGiven, configGiven string
-	if answered {
+	if answered && !opts.PathsInNode {
 		if dataPath, dataGiven, err = d.resolveAnswer(dataPathFlag, dataPath); err != nil {
 			return res, err
 		}
@@ -405,7 +407,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, d.stop(err)
 	}
-	if answered {
+	if answered && !opts.PathsInNode {
 		if configPath, configGiven, err = d.resolveAnswer(configPathFlag, configPath); err != nil {
 			return res, err
 		}

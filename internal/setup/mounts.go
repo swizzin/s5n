@@ -86,7 +86,7 @@ func (d *Decision) decideMounts(opts Options, grantNow map[string]any, dataPath,
 // already backs the path it holds.
 func (d *Decision) resolveMounts(opts Options) (map[string]string, Options, error) {
 	given := map[string]string{}
-	if !opts.MountsSet {
+	if !opts.MountsSet || opts.PathsInNode {
 		return given, opts, nil
 	}
 	paths := make(map[string]string, len(opts.Mounts))

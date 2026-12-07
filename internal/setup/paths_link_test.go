@@ -184,6 +184,28 @@ func TestAMountGivenThroughALinkIsResolved(t *testing.T) {
 	}
 }
 
+// A path inside a test node is not the host's: box cannot see the node's filesystem, so
+// it stores the answer as given rather than resolving it against links the node may not
+// have.
+func TestAPathInsideANodeIsStoredAsGiven(t *testing.T) {
+	h := ucoreHarness(t)
+	opts := h.unattended()
+	opts.PathsInNode = true
+	opts.DataPath = "/srv/data"
+	opts.ConfigPath = "/srv/config"
+	opts.Apps = []string{"alpha"}
+
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if got, want := lookup(grantMap(t, h), "storage.data.path"), "/srv/data"; got != want {
+		t.Fatalf("storage.data.path = %v, want the node's own name %q", got, want)
+	}
+	if len(h.host.mkdirs) != 0 {
+		t.Fatalf("box made %v inside a host it cannot see", h.host.mkdirs)
+	}
+}
+
 // ---- the rule itself --------------------------------------------------------
 
 // Resolve follows the links in the part of a path that is there and re-appends the
