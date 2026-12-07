@@ -390,8 +390,9 @@ func TestPathCheckIsTheTranscriptsTable(t *testing.T) {
 	for _, want := range []string{
 		"2/4",
 		"where things live",
-		"  data    /srv/s5n/data    new     8:1     ext4  900.0 GiB free",
-		"  config  /srv/s5n/config  exists  8:2     btrfs  400.0 GiB free",
+		"  kind    path             state   device     fs     free",
+		"  data    /srv/s5n/data    new     /dev/sda1  ext4   900.0 GiB free",
+		"  config  /srv/s5n/config  exists  /dev/sdb1  btrfs  400.0 GiB free",
 		"⚠ mount point is / — writing here grows the system disk",
 		"holds 2 entries at the top level: appdata, media",
 		"note: owned 0:0, not the box's 1000:1000; the apps cannot write there as it is",
@@ -567,6 +568,7 @@ func TestPathCheckIsTheSameTableAsTheTranscript(t *testing.T) {
 		{
 			Kind:  "data",
 			Path:  "/srv/s5n/data",
+			Link:  "/srv/data",
 			Mount: setup.Mount{Major: 8, Minor: 2, Point: "/srv", FSType: "btrfs", Source: "/dev/sdb1"},
 			Free:  900 * 1024 * 1024 * 1024,
 		},
@@ -590,7 +592,7 @@ func TestPathCheckIsTheSameTableAsTheTranscript(t *testing.T) {
 	// The masthead, its blank line, then the report.
 	var got []string
 	for _, line := range lines {
-		if strings.HasPrefix(line, "  where things live") || strings.HasPrefix(line, "  data") || strings.HasPrefix(line, "  config") || strings.HasPrefix(line, "          ") {
+		if strings.HasPrefix(line, "  where things live") || strings.HasPrefix(line, "  kind") || strings.HasPrefix(line, "  data") || strings.HasPrefix(line, "  config") || strings.HasPrefix(line, "          ") {
 			got = append(got, strings.TrimPrefix(line, "  "))
 		}
 	}

@@ -21,28 +21,32 @@ func (u *UI) ShowPathCheck(check setup.PathCheck) error {
 	title := "  " + setup.PathTitle
 	fmt.Fprintln(u.out, u.chrome.paint(title, accentStyle.Bold(true).Render(title)))
 	rows := check.Rows()
-	kindWidth, pathWidth := 0, 0
-	for _, row := range rows {
-		kindWidth = max(kindWidth, lipgloss.Width(row.Kind))
-		pathWidth = max(pathWidth, lipgloss.Width(row.Path))
-	}
+	// The headings are one row of the same table: the widths come from the transcript's
+	// own measurement, so the two never line up differently.
+	w := setup.ColumnWidths(append([]setup.PathRow{setup.PathHeading}, rows...))
+	u.pathRow(setup.PathHeading, nil, w, true)
 	for i, row := range rows {
-		u.pathRow(row, warnings(check.Reports[i]), kindWidth, pathWidth)
+		u.pathRow(row, warnings(check.Reports[i]), w, false)
 	}
 	u.end()
 	return nil
 }
 
 // pathRow is one path's line: the columns Text prints, wrapped where the terminal
-// runs out, then the notes under the kind column.
-func (u *UI) pathRow(row setup.PathRow, warns []string, kindWidth, pathWidth int) {
+// runs out, then the notes under the kind column. A heading is drawn muted and whole.
+func (u *UI) pathRow(row setup.PathRow, warns []string, w [5]int, muted bool) {
 	cols := []string{
-		fmt.Sprintf("%-*s", kindWidth, row.Kind),
-		fmt.Sprintf("%-*s", pathWidth, row.Path),
-		fmt.Sprintf("%-6s", row.State),
-		fmt.Sprintf("%-6s", row.Device),
-		fmt.Sprintf("%-4s", row.FSType),
+		fmt.Sprintf("%-*s", w[0], row.Kind),
+		fmt.Sprintf("%-*s", w[1], row.Path),
+		fmt.Sprintf("%-*s", w[2], row.State),
+		fmt.Sprintf("%-*s", w[3], row.Device),
+		fmt.Sprintf("%-*s", w[4], row.FSType),
 		row.Free,
+	}
+	if muted {
+		line := "  " + strings.Join(cols, "  ")
+		fmt.Fprintln(u.out, u.chrome.paint(line, mutedStyle.Render(line)))
+		return
 	}
 	head := "  " + cols[0] + "  " + cols[1] + "  "
 	rest := strings.Join(cols[2:], "  ")
@@ -54,7 +58,7 @@ func (u *UI) pathRow(row setup.PathRow, warns []string, kindWidth, pathWidth int
 		}
 		fmt.Fprintf(u.out, "%s%s\n", cont, u.chrome.paint(line, inkStyle.Render(line)))
 	}
-	noteIndent := "  " + strings.Repeat(" ", kindWidth) + "  "
+	noteIndent := "  " + strings.Repeat(" ", w[0]) + "  "
 	for _, clamp := range warns {
 		for i, line := range wrapText("⚠ "+clamp, u.width-lipgloss.Width(noteIndent)-2) {
 			if i == 0 {
@@ -75,26 +79,6 @@ func (u *UI) pathRow(row setup.PathRow, warns []string, kindWidth, pathWidth int
 	}
 }
 
-// deviceName is what the disk is called: the device node when the mount table has
-// one, else the numbers a container or network mount offers.
-func deviceName(r setup.PathReport) string {
-	if src := r.Mount.Source; src != "" {
-		// mountinfo names a btrfs subvolume as /dev/sda1[/@srv]: the disk matters,
-		// not the subvolume.
-		if i := strings.Index(src, "["); i > 0 {
-			src = src[:i]
-		}
-		return src
-	}
-	if r.Mount.Point != "" {
-		return fmt.Sprintf("%d:%d", r.Mount.Major, r.Mount.Minor)
-	}
-	return unknown
-}
-
-// unknown is what a row says when the host could not report the fact.
-const unknown = "unknown"
-
 // warnings are the red lines under a path's row: the two ways a path can sink the
 // host, both about the disk rather than the directory. Only a missing path is
 // warned about, since an existing one has whatever the operator gave it, and the
@@ -107,7 +91,7 @@ func warnings(r setup.PathReport) []string {
 		return []string{"mount point is / — writing here grows the system disk"}
 	}
 	if r.SameDevice {
-		return []string{"shares the root device (" + deviceName(r) + ") — filling it takes the host down"}
+		return []string{"shares the root device (" + r.Device() + ") — filling it takes the host down"}
 	}
 	return nil
 }
