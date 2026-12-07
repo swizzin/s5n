@@ -1002,7 +1002,11 @@ What `configure` does (decided):
   space and owner. A path that doesn't exist yet is the case to be careful with: a disk
   that didn't mount leaves an empty directory on `/`, and a seedbox would fill it.
   Guided `configure` asks before it creates a missing path and says which filesystem it
-  would land on. Unattended `configure` refuses a missing path. The directories s5n needs
+  would land on. Unattended `configure` refuses a missing path. A path that is, or passes
+  through, a symbolic link is resolved when it is answered: box shows it as
+  `/srv/data → /var/srv/data`, and the checks, the grant and the volume carry the
+  directory it really names. A link to nothing, or one that resolves to a place box
+  refuses anyway, stops the run there and names both. The directories s5n needs
   beneath an existing path are created without asking, and one that is already there with
   another owner is given to the seedbox's puid:pgid. Once the box is installed its two
   paths are fixed: `configure` shows them without asking, and a flag naming another one is
@@ -1035,8 +1039,9 @@ What `configure` does (decided):
   leave the apps unable to write it; `$SUDO_UID`/`$SUDO_GID`; the invoking user. Root is
   never the answer: a uid or gid of 0 stops the run, with the flags named when
   unattended and a question for the owner on a terminal. A data path that is itself a
-  symlink is not read through (above, "Homes, data paths and SSH"), so the account on
-  the other side of the link is never taken for the box's: box says so and falls back.
+  symlink is answered as the directory that link names before the owner is read, so the
+  account is the one on the files this box will use. A path frozen at install is never
+  read through a link (above, "Homes, data paths and SSH"): box says so and falls back.
 
 ### Certificates (decided)
 
