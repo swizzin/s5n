@@ -66,10 +66,10 @@ func (f *fakeUpdateGuardHost) Prove(context.Context, []string) (platform.Proof, 
 	return f.proof, nil
 }
 
-// updateGuardFixture is one update's guard run over a temp host: the record says
+// convergeGuardFixture is one update's guard run over a temp host: the record says
 // what the cluster is, root's file may exist or not, and the units land in a
 // directory instead of systemd.
-type updateGuardFixture struct {
+type convergeGuardFixture struct {
 	dir     string
 	record  string
 	unitDir string
@@ -79,9 +79,9 @@ type updateGuardFixture struct {
 	host    *fakeUpdateGuardHost
 }
 
-func newUpdateGuardFixture(t *testing.T, source bootstrap.Source) *updateGuardFixture {
+func newConvergeGuardFixture(t *testing.T, source bootstrap.Source) *convergeGuardFixture {
 	t.Helper()
-	f := &updateGuardFixture{dir: t.TempDir()}
+	f := &convergeGuardFixture{dir: t.TempDir()}
 	f.record = filepath.Join(f.dir, "cluster.yaml")
 	f.unitDir = filepath.Join(f.dir, "units")
 	rec := &bootstrap.Record{
@@ -105,10 +105,10 @@ func newUpdateGuardFixture(t *testing.T, source bootstrap.Source) *updateGuardFi
 	return f
 }
 
-func (f *updateGuardFixture) run(t *testing.T, conf hostconf.Config) {
+func (f *convergeGuardFixture) run(t *testing.T, conf hostconf.Config) {
 	t.Helper()
 	out := &say.Plain{W: &f.out, Err: &f.out}
-	guardOnUpdate{
+	guardTurnOn{
 		record:     f.record,
 		unitDir:    f.unitDir,
 		conf:       conf,
@@ -122,7 +122,7 @@ func (f *updateGuardFixture) run(t *testing.T, conf hostconf.Config) {
 	}.run(context.Background())
 }
 
-func (f *updateGuardFixture) conf(t *testing.T) (hostconf.Config, bool) {
+func (f *convergeGuardFixture) conf(t *testing.T) (hostconf.Config, bool) {
 	t.Helper()
 	cfg, exists, err := hostconf.Load(hostconf.Path(f.record))
 	if err != nil {
@@ -134,7 +134,7 @@ func (f *updateGuardFixture) conf(t *testing.T) (hostconf.Config, bool) {
 // A box box installed, with no answer in its file: the rule, the unit and the
 // answer, and one notice saying the update did it.
 func TestAnUpdateTurnsTheGuardOnWhereTheFileHasNoAnswer(t *testing.T) {
-	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
 	f.run(t, hostconf.Defaults())
 	if f.host.written == nil {
 		t.Fatal("the guard was not written")
@@ -181,7 +181,7 @@ func TestAnUpdateTurnsTheGuardOnWhereTheFileHasNoAnswer(t *testing.T) {
 // The update that turns the guard on says so, and says how to turn it off, in the
 // words root's file already carries: two rows, no more.
 func TestAnUpdateSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
-	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
 	f.run(t, hostconf.Defaults())
 	out := f.out.String()
 	if !strings.Contains(out, "✓ host guard") || !strings.Contains(out, "on · host processes cannot reach the pod network") {
@@ -204,7 +204,7 @@ func TestAnUpdateSaysTheGuardIsOnAndHowToTurnItOff(t *testing.T) {
 // A check plans the guard the real run would turn on, from the two facts that
 // decide it, and changes nothing.
 func TestACheckPlansTheGuardTheRunWouldTurnOn(t *testing.T) {
-	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
 	before, err := os.ReadFile(f.record)
 	if err != nil {
 		t.Fatal(err)
@@ -233,11 +233,11 @@ func TestACheckPlansTheGuardTheRunWouldTurnOn(t *testing.T) {
 // A check says nothing about the guard where the run would do nothing: root has
 // answered, or the cluster is not box's.
 func TestACheckIsQuietWhereTheRunWouldNotTurnItOn(t *testing.T) {
-	answered := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
-	foreign := newUpdateGuardFixture(t, bootstrap.SourceExternal)
+	answered := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
+	foreign := newConvergeGuardFixture(t, bootstrap.SourceExternal)
 	for _, tc := range []struct {
 		name string
-		f    *updateGuardFixture
+		f    *convergeGuardFixture
 		conf hostconf.Config
 	}{
 		{"off is an answer", answered, hostconf.Config{GuardSet: true}},
@@ -268,7 +268,7 @@ func TestAnUpdateLeavesTheGuardAloneWhereItIsNotItsQuestion(t *testing.T) {
 		{"someone else's cluster", bootstrap.SourceExternal, "", hostconf.Defaults()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUpdateGuardFixture(t, tc.source)
+			f := newConvergeGuardFixture(t, tc.source)
 			path := hostconf.Path(f.record)
 			if tc.file != "" {
 				if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
@@ -303,7 +303,7 @@ func TestAnUpdateLeavesTheGuardAloneWhereItIsNotItsQuestion(t *testing.T) {
 // A rule that is on but not recorded is still the truth the run should tell: the
 // warning names what is missing, and the next update writes the table again.
 func TestAGuardThatCouldNotBeRecordedStillSaysItIsOn(t *testing.T) {
-	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
 	// A directory where the file goes: readable as a path, not as a file.
 	if err := os.Mkdir(hostconf.Path(f.record), 0o755); err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ func TestAGuardThatCouldNotBeRecordedStillSaysItIsOn(t *testing.T) {
 // A guard that cannot be written is one warning and one notice; no answer is
 // written, so the next run asks itself again, and the update carries on.
 func TestAFailedGuardWarnsAndWritesNoAnswer(t *testing.T) {
-	f := newUpdateGuardFixture(t, bootstrap.SourceK0sManaged)
+	f := newConvergeGuardFixture(t, bootstrap.SourceK0sManaged)
 	f.host.writeErr = errors.New("operation not permitted")
 	f.run(t, hostconf.Defaults())
 	if _, exists := f.conf(t); exists {

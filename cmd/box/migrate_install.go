@@ -290,7 +290,17 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 		planOnly: hostGuardPlanOnly,
 	}
 	out.Phase("platform")
-	if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, "", chart.Pins, res.Firewall, answered{}, true, guard, out); err != nil {
+	conv := converge{
+		record:   *inst.record,
+		unitDir:  inst.unitDir,
+		pins:     chart.Pins,
+		out:      out,
+		confirm:  answered{},
+		holdPlan: true,
+		guard:    &guard,
+		cluster:  func(context.Context) (bootstrap.Result, error) { return res, nil },
+	}
+	if err := conv.run(ctx); err != nil {
 		return err
 	}
 	if _, err := hostconf.Ensure(hostconf.Path(*inst.record)); err != nil {

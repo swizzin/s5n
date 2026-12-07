@@ -48,14 +48,14 @@ func newTrimUpdateFixture(t *testing.T, source bootstrap.Source) *trimUpdateFixt
 func (f *trimUpdateFixture) run(t *testing.T) {
 	t.Helper()
 	out := &say.Plain{W: &f.out, Err: &f.out}
-	trimOnUpdate{
+	converge{
 		record: f.record,
 		out:    out,
-		Trim: func(context.Context) (bootstrap.K0sTrimResult, error) {
+		trim: func(context.Context) (bootstrap.K0sTrimResult, error) {
 			f.trimmed++
 			return f.result, f.err
 		},
-	}.run(context.Background())
+	}.trimK0s(context.Background())
 }
 
 func (f *trimUpdateFixture) check(t *testing.T) {

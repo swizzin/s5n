@@ -1761,3 +1761,50 @@ func TestACheckNotifiesNothing(t *testing.T) {
 		t.Fatalf("a --check posted %+v", seen.got)
 	}
 }
+
+// A hop converges the host and platform before its chart moves: the platform's rows
+// come first, at that hop's release.
+func TestAHopConvergesThePlatformBeforeItsChart(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	var converged []Step
+	h.u.Converge = func(_ context.Context, step Step) error {
+		h.log.add("converge %s", step.To)
+		converged = append(converged, step)
+		return nil
+	}
+
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if len(converged) != 1 || converged[0].To != "0.5.0" || converged[0].From != "0.4.0" {
+		t.Fatalf("converged %+v, want the one hop 0.4.0 -> 0.5.0", converged)
+	}
+	h.assertOrder(t, "converge 0.5.0", "apply 0.5.0 (no hooks)")
+}
+
+// A platform that could not converge stops the hop before the chart moves, and the
+// record says which half of the step failed.
+func TestAFailedConvergeStopsTheHopWithTheChartWhereItWas(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.u.Converge = func(context.Context, Step) error {
+		return errors.New("cert-manager refused its ClusterIssuers")
+	}
+
+	res, err := h.run(t, false)
+	if err == nil {
+		t.Fatalf("a hop whose platform failed reported success\n%s", h.out)
+	}
+	if !strings.Contains(err.Error(), "platform gate failed") || !strings.Contains(err.Error(), "cert-manager refused its ClusterIssuers") {
+		t.Fatalf("err = %v, want the platform gate and its reason", err)
+	}
+	if len(h.app.calls) != 0 {
+		t.Fatalf("the chart moved after the platform failed: %+v", h.app.calls)
+	}
+	if res.state.LastStep == nil || res.state.LastStep.Outcome != OutcomeFailed {
+		t.Fatalf("the record kept %+v, want the failed hop", res.state.LastStep)
+	}
+}

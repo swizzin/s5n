@@ -262,7 +262,7 @@ var (
 	}
 
 	updateHelp = helpPage{
-		summary: "Move box and the seedbox to the newest release.",
+		summary: "Move box, the platform layer and the seedbox to the newest release.",
 		usage:   []string{"box update [flags]"},
 		groups: []helpGroup{
 			{"Options", []string{"check", "yes", "hold-box", "rollback-box", "plain"}},
@@ -270,7 +270,7 @@ var (
 		},
 		examples: []helpRow{
 			{"box update --check", "show what an update would do"},
-			{"box update", "update, asking first"},
+			{"box update", "update the platform and the seedbox, asking first"},
 			{"sudo box update --rollback-box", "put the previous box back"},
 		},
 		docs: "/guides/updates/",

@@ -487,7 +487,7 @@ func runBootstrap(ctx context.Context, args []string) {
 		// terminal: the guard's if a host box did not install needs one, then the
 		// one that installs both halves.
 		ask := confirmer(out, false)
-		pd := platformDecision(res.Kubeconfig, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, ask, true, guard, out)
+		pd := platformDecision(res.Kubeconfig, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, ask, true, &guard, out)
 		plan, err := pd.PlanFor(ctx, res.Platform)
 		if err != nil {
 			out.Error(err)
@@ -530,7 +530,17 @@ func runBootstrap(ctx context.Context, args []string) {
 			os.Exit(1)
 		}
 		out.Phase("platform")
-		if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, confirmer(out, *yes || !isTerminal(os.Stdin)), false, guard, out); err != nil {
+		conv := converge{
+			record:  *recordPath,
+			unitDir: unitDir,
+			pins:    chart.Pins,
+			acme:    acmeServer,
+			out:     out,
+			confirm: confirmer(out, *yes || !isTerminal(os.Stdin)),
+			guard:   &guard,
+			cluster: func(context.Context) (bootstrap.Result, error) { return res, nil },
+		}
+		if err := conv.run(ctx); err != nil {
 			if errors.Is(err, platform.ErrCancelled) {
 				os.Exit(1)
 			}
@@ -580,23 +590,13 @@ func finalRows(ctx context.Context, host timerHost, record, grant, values string
 	return block, append(followUps, missed...)
 }
 
-// applyPlatform applies the platform layer. holdPlan means the caller showed the
-// plan in its own confirm -- a migration asks once for platform and apps -- so
-// this package stays quiet and the caller places the heading.
-func applyPlatform(ctx context.Context, kubeconfig string, components []bootstrap.ComponentResult, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) error {
-	p := platformDecision(kubeconfig, gatewayClass, acmeServer, pins, firewall, confirm, holdPlan, guard, out)
-	res, err := p.Apply(ctx, components)
-	if err != nil {
-		return err
-	}
-	afterPlatform(ctx, res, guard, out)
-	return nil
-}
-
-// platformDecision is one bootstrap run's platform half: a guided fresh install
-// builds it before its plan, since the guard's question is asked there.
-func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) *platform.Decision {
-	return &platform.Decision{
+// platformDecision is one run's platform half: a guided fresh install builds it
+// before its plan, since the guard's question is asked there. holdPlan means the
+// caller showed the plan in its own confirm -- a migration asks once for platform
+// and apps -- so this package stays quiet and the caller places the heading. A nil
+// guard plans no guard step: update's is its own, after the platform.
+func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard *guardRun, out say.Reporter) *platform.Decision {
+	d := &platform.Decision{
 		GatewayClass: gatewayClass,
 		ACMEServer:   acmeServer,
 		Pins:         pins,
@@ -616,12 +616,15 @@ func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.
 		Firewall:       firewall,
 		HostFirewall:   bootstrap.Firewalld{},
 		CallerConfirms: holdPlan,
-		// The guard reads the cluster it protects, and writes the host with the
-		// same record bootstrap wrote.
-		Guard:      guard.state,
-		GuardReads: func() (platform.GuardCluster, error) { return platform.NewGuardCluster(kubeconfig) },
-		HostGuard:  guard.host(),
 	}
+	if guard != nil {
+		// The guard reads the cluster it protects, and writes the host with the same
+		// record bootstrap wrote.
+		d.Guard = guard.state
+		d.GuardReads = func() (platform.GuardCluster, error) { return platform.NewGuardCluster(kubeconfig) }
+		d.HostGuard = guard.host()
+	}
+	return d
 }
 
 // afterPlatform puts the guard's boot unit where this host reads it, for the answer

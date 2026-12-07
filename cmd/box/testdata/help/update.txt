@@ -1,4 +1,4 @@
-Move box and the seedbox to the newest release.
+Move box, the platform layer and the seedbox to the newest release.
 
 Usage:
   box update [flags]
@@ -35,7 +35,7 @@ Examples:
   # show what an update would do
   box update --check
 
-  # update, asking first
+  # update the platform and the seedbox, asking first
   box update
 
   # put the previous box back

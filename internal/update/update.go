@@ -100,8 +100,10 @@ type Options struct {
 	Check bool
 }
 
-// The gates a step passes, as the record names them.
+// The gates a step passes, as the record names them. The first is the host and
+// platform, which moved before the chart.
 const (
+	gatePlatform = "platform"
 	gateApply    = "apply"
 	gateWiring   = "wiring"
 	gateHealth   = "health"
@@ -206,6 +208,10 @@ type Updater struct {
 	OpenSnapshots func(namespace string, values map[string]any) (Snapshotter, error)
 	// Apply runs one step.
 	Apply ApplyFunc
+	// Converge moves the host and the platform to this hop's release's pins, before
+	// the hop's chart: a new chart may lean on the new platform, never the other way
+	// round. A failure stops the hop and leaves the release where it is. Nil skips it.
+	Converge func(ctx context.Context, step Step) error
 	// Confirm asks the one question before the first write; each step's apply
 	// runs pre-confirmed, or a multi-step path would ask after it had moved.
 	Confirm release.Confirmer
@@ -837,6 +843,15 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		err := fmt.Errorf("update %s to %s: the release is no longer deployed", res.Name, step.To)
 		handle.Failed(err)
 		return err
+	}
+
+	// The host and platform first, at this hop's release's pins. Its own rows are
+	// the platform's; a failure stops the hop before the chart moves.
+	if u.Converge != nil {
+		if err := u.Converge(ctx, step.Step); err != nil {
+			handle.Failed(err)
+			return u.fail(ctx, rel, cluster, res, step, before.Revision, gatePlatform, err, "")
+		}
 	}
 
 	copied := step.Copied()
