@@ -2431,15 +2431,15 @@ The cluster has the same modes as the platform components in `architecture.md`:
   else, with doctor (planned) run before and after. `box update` hops one Kubernetes
   minor at a time. A hop reads what runs and refuses one that does not match the node's
   kubelet, verifies the release's download against the chart's sum, writes a `k0s backup`
-  under `/etc/s5n/k0s-backups` (the last two are kept, and no archive is no hop), stops
-  k0s, keeps the old binary as `k0s.previous`, starts the new one and waits for `/readyz`,
-  the node at the new version and its address. The unit `k0s install` wrote names the
-  binary's path and not its version, so a hop never rewrites it. A hop that does not come
-  up puts the old binary back, restores the archive when it crossed a minor, and stops that
-  hop before its chart moves: one row names the version it is back on and the log, and the
-  timer posts a notice. A k0s restart does not restart the apps' containers; the e2e
-  asserts that instead of assuming it. `box update --check` prints the hop it would make
-  and changes nothing. A k0s box installed starts here.
+  under `/var/lib/s5n/k0s-backups`, root's 0700 (the last two are kept, and no archive is
+  no hop), stops k0s, keeps the old binary as `k0s.previous`, starts the new one and waits
+  for `/readyz`, the node at the new version and its address. The unit `k0s install` wrote
+  names the binary's path and not its version, so a hop never rewrites it. A hop that does
+  not come up puts the old binary back, restores the archive when it crossed a minor, and
+  stops that hop before its chart moves: one row names the version it is back on and the
+  log, and the timer posts a notice. A k0s restart does not restart the apps' containers;
+  the e2e asserts that instead of assuming it. `box update --check` prints the hop it would
+  make and changes nothing. A k0s box installed starts here.
 - **external:** box never touches the cluster's lifecycle; it only checks it. A cluster
   migrate finds starts here.
 

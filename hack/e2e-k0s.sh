@@ -474,10 +474,10 @@ if [ "$HOP" = 1 ]; then
     fail=1
   fi
 
-  backups=$(find /etc/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
+  backups=$(find /var/lib/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
   [ "${backups:-0}" -ge 1 ] ||
-    { echo "the hop left no k0s backup under /etc/s5n/k0s-backups"; fail=1; }
-  echo "  ${backups:-0} k0s backup(s) under /etc/s5n/k0s-backups"
+    { echo "the hop left no k0s backup under /var/lib/s5n/k0s-backups"; fail=1; }
+  echo "  ${backups:-0} k0s backup(s) under /var/lib/s5n/k0s-backups"
   nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
     { echo "the host guard's table is gone after the hop"; fail=1; }
   grep -qF "k0s" "$hop_out" && grep -qF "${START_K0S} → ${CUR_K0S}" "$hop_out" ||
@@ -721,7 +721,7 @@ else
 fi
 nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
   { echo "the host guard's table is gone after a failed hop"; fail=1; }
-backups=$(find /etc/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
+backups=$(find /var/lib/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
 [ "${backups:-0}" -ge 1 ] ||
   { echo "a hop that failed left no archive to restore"; fail=1; }
 kill "$FIXTURE_PID" >/dev/null 2>&1 || true

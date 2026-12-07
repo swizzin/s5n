@@ -344,3 +344,45 @@ func TestAHopDownloadsFromTheBaseItWasGiven(t *testing.T) {
 		t.Errorf("fetched %q, want the base it was given", f.fetched)
 	}
 }
+
+// The archive is the cluster's keys and its database: box makes its directory root's 0700
+// even when something made it first, and its default is the state tree, not config.
+func TestTheArchiveDirectoryIsRootsOwn(t *testing.T) {
+	f := newHopHost(t)
+	if err := os.MkdirAll(f.backups, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.backups, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := &say.Plain{W: &strings.Builder{}}
+	clock := time.Unix(0, 0)
+	if _, err := (K0sHop{
+		BinPath:  f.bin,
+		Backups:  f.backups,
+		Fetch:    f,
+		Run:      f,
+		Ready:    f,
+		Kubelets: f,
+		Say:      out,
+		Timeout:  3 * time.Second,
+		Interval: time.Second,
+		Now:      func() time.Time { return clock },
+		Sleep:    func(d time.Duration) { clock = clock.Add(d) },
+	}).Hop(context.Background(), release.Versions{
+		K0s:       f.newTag,
+		K0sSHA256: map[string]string{runtime.GOARCH: sumOf(f.newBody)},
+	}); err != nil {
+		t.Fatalf("hop: %v", err)
+	}
+	info, err := os.Stat(f.backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Errorf("%s is %04o, want 0700: it holds the cluster's keys", f.backups, perm)
+	}
+	if K0sBackupsDir != "/var/lib/s5n/k0s-backups" {
+		t.Errorf("the archive directory is %q, want the state tree", K0sBackupsDir)
+	}
+}

@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/swizzin/s5n/internal/hostroot"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 )
 
-// K0sBackupsDir is where a hop keeps its archives, under box's own directory: k0s
-// writes one there and box restores it as root, so the tree is root's.
-const K0sBackupsDir = hostroot.Dir + "/k0s-backups"
+// K0sBackupsDir is where a hop keeps its archives, root's own 0700. Under /var/lib
+// because an archive holds the cluster's CA keys and its database, which is state and not
+// configuration (internal/authelia/manifests.go:63 keeps the login's state beside it).
+const K0sBackupsDir = "/var/lib/s5n/k0s-backups"
 
 // k0sBackupsKept is how many archives a hop leaves: the one it made and the one before
 // it, so a bad restore still has an archive to go back to.
@@ -230,8 +230,13 @@ func (h K0sHop) restore(ctx context.Context, archive string) error {
 // (internal/backup/manager_unix.go:77-102), which is every file the controller reads.
 func (h K0sHop) backup(ctx context.Context) (string, error) {
 	dir := h.backupsDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:forbidigo // box's own directory under /etc/s5n, root's 0755
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:forbidigo // box's own state directory, root's
 		return "", fmt.Errorf("create %s: %w", dir, err)
+	}
+	// 0700 even when something else made the directory first: the archive is the
+	// cluster's keys and its database.
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:forbidigo // box's own state directory, root's
+		return "", fmt.Errorf("make %s root's 0700: %w", dir, err)
 	}
 	out, err := h.runner()(ctx, h.binPath(), "backup", "--save-path", dir)
 	if err != nil {
