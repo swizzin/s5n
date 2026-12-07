@@ -873,7 +873,11 @@ filter packets says `host guard off: this kernel can't filter packets` once and 
 `box status` shows `guard off · kernel can't filter`. Every run proves it after writing:
 box as root must reach a live pod address and its Service, or the proof is "could not test"
 (a warning, never a pass), and then box re-executes itself as uid 65534, which must be
-refused quickly. A host without systemd gets the rule now and one line saying it will not
+refused quickly. It also reads the table's coverage there and not only at the top of the
+plan: every live pod address and Service ClusterIP against the sets it wrote, one line per
+address and the networks the table covers, failing the step where box installed the cluster
+and warning elsewhere, because the pods that need the check are the ones that exist after
+it. A host without systemd gets the rule now and one line saying it will not
 survive a reboot and what to run at boot.
 
 **Only a cluster that enforces NetworkPolicy gets apps (proposed).** The Arrs run

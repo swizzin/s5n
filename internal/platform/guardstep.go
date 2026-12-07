@@ -168,8 +168,8 @@ func (d *Decision) readGuard(ctx context.Context) (hostguard.Spec, error) {
 	if err != nil {
 		return hostguard.Spec{}, err
 	}
-	if outside != "" {
-		return hostguard.Spec{}, errors.New(outside + "; a rule that misses it would not cover this cluster")
+	if len(outside) > 0 {
+		return hostguard.Spec{}, errors.New(strings.Join(outside, ", ") + ": outside the cluster's pod and service networks, so a rule box writes would not cover this cluster")
 	}
 	if spec.Empty() {
 		return hostguard.Spec{}, errors.New("the cluster reports no pod or service network")
@@ -194,6 +194,40 @@ func (d *Decision) guardTargets(ctx context.Context) []string {
 		return d.Guard.Targets
 	}
 	return targets
+}
+
+// guardCoverage reads every live pod address and Service ClusterIP against the sets
+// this run wrote, read when the step runs: detection's own check runs at the top of the
+// plan, before the pods that need it exist.
+func (d *Decision) guardCoverage(ctx context.Context) ([]string, error) {
+	if d.GuardReads == nil {
+		return nil, nil
+	}
+	read, err := d.GuardReads()
+	if err != nil {
+		return nil, err
+	}
+	return read.Outside(ctx, d.Guard.Spec)
+}
+
+// coverageVerdict is a coverage as one sentence, "" when every address is inside: the
+// first address, and how many others, so the one line on screen is actionable.
+func coverageVerdict(outside []string) string {
+	if len(outside) == 0 {
+		return ""
+	}
+	msg := "the host guard is written, but the cluster has an address outside its networks: " + outside[0]
+	if more := len(outside) - 1; more > 0 {
+		msg += fmt.Sprintf(" and %d more", more)
+	}
+	return msg
+}
+
+// coverageDetail is what a failed coverage prints: one line per address, then the
+// networks the table was written for.
+func coverageDetail(outside []string, spec hostguard.Spec) []string {
+	out := append([]string{}, outside...)
+	return append(out, "the table covers "+strings.Join(spec.Networks(), ", "))
 }
 
 // guardStep is the index of the guard's write or removal, -1 for none.
@@ -293,12 +327,41 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 	}
 	d.guardFilterWorks()
 	d.Guard.On = true
+	if err := d.guardCovers(ctx); err != nil {
+		return err
+	}
 	targets := d.guardTargets(ctx)
 	proof, err := d.HostGuard.Prove(ctx, targets)
 	if err != nil {
 		proof = Proof{Warning: err.Error()}
 	}
 	return d.guardProof(proof, targets)
+}
+
+// guardCovers is the second proof: every live pod address and Service ClusterIP inside
+// the sets this run wrote. A dial proves the rule where it pointed; a set that misses
+// an address refuses nothing for it, and the check at the top of the plan ran before
+// these pods existed.
+func (d *Decision) guardCovers(ctx context.Context) error {
+	outside, err := d.guardCoverage(ctx)
+	if err != nil {
+		d.report().Warn("the host guard's coverage is not proven: " + err.Error())
+		return nil
+	}
+	msg := coverageVerdict(outside)
+	if msg == "" {
+		d.report().Detail("the host guard covers every address the cluster hands out")
+		return nil
+	}
+	r := d.report()
+	for _, line := range coverageDetail(outside, d.Guard.Spec) {
+		r.Detail(line)
+	}
+	if d.Guard.Installed {
+		return errors.New(msg)
+	}
+	r.Warn(msg)
+	return nil
 }
 
 // guardProof reads the proof: a pass, a warning, or a failure where box owns the

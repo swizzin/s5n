@@ -47,6 +47,16 @@ func (d *Decision) RunGuard(ctx context.Context) GuardResult {
 		return GuardResult{Warning: err.Error()}
 	}
 	d.guardFilterWorks()
+	outside, err := d.guardCoverage(ctx)
+	if err != nil {
+		return GuardResult{Warning: "the host guard's coverage is not proven: " + err.Error()}
+	}
+	if msg := coverageVerdict(outside); msg != "" {
+		for _, line := range coverageDetail(outside, d.Guard.Spec) {
+			d.report().Detail(line)
+		}
+		return GuardResult{Warning: msg}
+	}
 	targets := d.guardTargets(ctx)
 	proof, err := d.HostGuard.Prove(ctx, targets)
 	if err != nil {

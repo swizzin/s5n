@@ -35,8 +35,11 @@ func (f *fakeUpdateGuardReads) Exemptions(context.Context) ([]hostguard.Exempt, 
 	return []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}}, nil
 }
 
-func (f *fakeUpdateGuardReads) Outside(context.Context, hostguard.Spec) (string, error) {
-	return f.outside, nil
+func (f *fakeUpdateGuardReads) Outside(context.Context, hostguard.Spec) ([]string, error) {
+	if f.outside == "" {
+		return nil, nil
+	}
+	return []string{f.outside}, nil
 }
 
 func (f *fakeUpdateGuardReads) Targets(context.Context) ([]string, error) {

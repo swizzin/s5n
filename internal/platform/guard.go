@@ -34,9 +34,9 @@ type GuardCluster interface {
 	Networks(ctx context.Context) (hostguard.Spec, error)
 	// Exemptions is the API server's and cluster DNS's ClusterIPs and ports.
 	Exemptions(ctx context.Context) ([]hostguard.Exempt, error)
-	// Outside names the first pod address or Service ClusterIP the spec does not
-	// cover, or "" when every one is inside.
-	Outside(ctx context.Context, spec hostguard.Spec) (string, error)
+	// Outside names every pod address and Service ClusterIP the spec does not cover,
+	// one line each: a set that misses one refuses nothing for that address.
+	Outside(ctx context.Context, spec hostguard.Spec) ([]string, error)
 	// Targets is one live pod address and one Service ClusterIP the proof dials.
 	Targets(ctx context.Context) ([]string, error)
 }
@@ -222,12 +222,14 @@ func contains(list []string, s string) bool {
 }
 
 // Outside is the live check: every non-hostNetwork pod address and every Service
-// ClusterIP must fall in the sets. One that does not is named with its object,
-// because a set that misses it refuses nothing for that address.
-func (g *guardKubernetes) Outside(ctx context.Context, spec hostguard.Spec) (string, error) {
+// ClusterIP must fall in the sets. One that does not is named with its object, because
+// a set that misses it refuses nothing for that address. hostNetwork pods are the host
+// itself, which the rule is not meant to cover.
+func (g *guardKubernetes) Outside(ctx context.Context, spec hostguard.Spec) ([]string, error) {
+	var out []string
 	pods, err := g.cs.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return "", fmt.Errorf("list Pods: %w", err)
+		return nil, fmt.Errorf("list Pods: %w", err)
 	}
 	for _, pod := range pods.Items {
 		if pod.Spec.HostNetwork {
@@ -236,23 +238,23 @@ func (g *guardKubernetes) Outside(ctx context.Context, spec hostguard.Spec) (str
 		for _, ip := range podIPs(&pod) {
 			addr, err := netip.ParseAddr(ip)
 			if err != nil || !spec.In(addr) {
-				return fmt.Sprintf("Pod %s/%s has address %s, which is outside the cluster's pod and service networks", pod.Namespace, pod.Name, ip), nil
+				out = append(out, fmt.Sprintf("Pod %s/%s at %s", pod.Namespace, pod.Name, ip))
 			}
 		}
 	}
 	services, err := g.cs.CoreV1().Services(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return "", fmt.Errorf("list Services: %w", err)
+		return nil, fmt.Errorf("list Services: %w", err)
 	}
 	for _, svc := range services.Items {
 		for _, ip := range clusterIPs(&svc) {
 			addr, err := netip.ParseAddr(ip)
 			if err != nil || !spec.In(addr) {
-				return fmt.Sprintf("Service %s/%s has ClusterIP %s, which is outside the cluster's pod and service networks", svc.Namespace, svc.Name, ip), nil
+				out = append(out, fmt.Sprintf("Service %s/%s at %s", svc.Namespace, svc.Name, ip))
 			}
 		}
 	}
-	return "", nil
+	return out, nil
 }
 
 func podIPs(pod *corev1.Pod) []string {

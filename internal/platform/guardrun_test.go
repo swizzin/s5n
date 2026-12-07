@@ -62,7 +62,7 @@ func TestRunGuardWritesTheSameRuleAsTheStep(t *testing.T) {
 
 func TestRunGuardWritesNothingWhenDetectionFindsAnAddressOutside(t *testing.T) {
 	d, host, reads := runGuardFixture(t, GuardState{On: true, Installed: true})
-	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	reads.outside = []string{"Pod ns/app at 192.0.2.9"}
 	res := d.RunGuard(context.Background())
 	if res.On {
 		t.Fatal("a rule was written for an address the sets do not cover")
@@ -122,6 +122,28 @@ func TestRunGuardPrintsWhatAFailedProofSaw(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "uid 65534 connected to 10.244.0.7:10000") {
 		t.Errorf("the log has no address:\n%s", buf.String())
+	}
+}
+
+// An update is a warning, never a failure, when the cluster has an address outside the
+// sets it just wrote: the rule is on, and what it misses is named in the log.
+func TestRunGuardWarnsWhenTheClusterHasAnAddressOutside(t *testing.T) {
+	d, host, reads := runGuardFixture(t, GuardState{On: true, Installed: true})
+	var buf bytes.Buffer
+	d.Say = &say.Plain{W: &buf, Log: &buf}
+	reads.sequence = [][]string{nil, {"Pod ns/app at 10.88.0.5"}}
+	res := d.RunGuard(context.Background())
+	if res.On {
+		t.Fatalf("RunGuard = %+v, want the guard not on", res)
+	}
+	if !strings.Contains(res.Warning, "10.88.0.5") {
+		t.Errorf("warning = %q, want the address named", res.Warning)
+	}
+	if !strings.Contains(buf.String(), "the table covers ") {
+		t.Errorf("the log does not say what the table covers:\n%s", buf.String())
+	}
+	if host.proved != 0 {
+		t.Errorf("the update dialled %d times after the coverage failed", host.proved)
 	}
 }
 

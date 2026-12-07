@@ -103,8 +103,8 @@ func TestGuardOutsideNamesTheObjectThatIsNotCovered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outside != "" {
-		t.Fatalf("Outside = %q, want every address inside", outside)
+	if len(outside) != 0 {
+		t.Fatalf("Outside = %v, want every address inside", outside)
 	}
 
 	cs = fake.NewClientset(
@@ -115,8 +115,35 @@ func TestGuardOutsideNamesTheObjectThatIsNotCovered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(outside, "Service ns/outside") || !strings.Contains(outside, "10.200.0.1") {
-		t.Errorf("Outside = %q, want the Service and its address", outside)
+	if got := strings.Join(outside, "; "); !strings.Contains(got, "Service ns/outside") || !strings.Contains(got, "10.200.0.1") {
+		t.Errorf("Outside = %v, want the Service and its address", outside)
+	}
+}
+
+// The live check names every address outside the sets, one line each, and skips the
+// hostNetwork pods: they are the host, which the rule is not meant to cover.
+func TestGuardOutsideNamesEveryAddressAndSkipsHostNetwork(t *testing.T) {
+	cs := fake.NewClientset(
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "inside", Namespace: "ns"}, Status: corev1.PodStatus{PodIP: "10.244.1.5"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "ns"}, Status: corev1.PodStatus{PodIP: "10.88.0.5"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hostnet", Namespace: "ns"}, Spec: corev1.PodSpec{HostNetwork: true}, Status: corev1.PodStatus{PodIP: "192.0.2.10"}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "ns"}, Spec: corev1.ServiceSpec{ClusterIP: "10.200.0.1"}},
+	)
+	outside, err := guardCluster(cs).Outside(context.Background(), hostguard.Spec{V4: []string{"10.244.0.0/16", "10.96.0.0/12"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outside) != 2 {
+		t.Fatalf("Outside = %v, want the pod and the Service", outside)
+	}
+	got := strings.Join(outside, "; ")
+	for _, want := range []string{"Pod ns/elsewhere at 10.88.0.5", "Service ns/elsewhere at 10.200.0.1"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Outside = %v, want %q", outside, want)
+		}
+	}
+	if strings.Contains(got, "192.0.2.10") {
+		t.Errorf("Outside = %v, want the hostNetwork pod skipped", outside)
 	}
 }
 

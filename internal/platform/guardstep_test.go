@@ -15,12 +15,16 @@ import (
 )
 
 type fakeGuardCluster struct {
-	spec    hostguard.Spec
-	exempt  []hostguard.Exempt
-	outside string
-	targets []string
-	err     error
-	tr      *trace
+	spec   hostguard.Spec
+	exempt []hostguard.Exempt
+	// outside is what the live check answers; sequence is one answer per call, for the
+	// cluster that gains an address between detection and the step.
+	outside  []string
+	sequence [][]string
+	calls    int
+	targets  []string
+	err      error
+	tr       *trace
 }
 
 func (f *fakeGuardCluster) Networks(context.Context) (hostguard.Spec, error) {
@@ -31,8 +35,19 @@ func (f *fakeGuardCluster) Exemptions(context.Context) ([]hostguard.Exempt, erro
 	return f.exempt, f.err
 }
 
-func (f *fakeGuardCluster) Outside(context.Context, hostguard.Spec) (string, error) {
-	return f.outside, f.err
+func (f *fakeGuardCluster) Outside(context.Context, hostguard.Spec) ([]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if len(f.sequence) == 0 {
+		return f.outside, nil
+	}
+	i := f.calls
+	if i >= len(f.sequence) {
+		i = len(f.sequence) - 1
+	}
+	f.calls++
+	return f.sequence[i], nil
 }
 
 func (f *fakeGuardCluster) Targets(context.Context) ([]string, error) {
@@ -206,7 +221,7 @@ func TestGuardQuestionNoWritesNothing(t *testing.T) {
 
 func TestGuardDetectionOutsideAnAddressMeansNoRule(t *testing.T) {
 	f, host, reads := guardFixture(t, GuardState{On: true})
-	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	reads.outside = []string{"Pod ns/app at 192.0.2.9"}
 	res, err := f.d.Apply(context.Background(), allInstall)
 	if err != nil {
 		t.Fatal(err)
@@ -244,6 +259,52 @@ func TestGuardProofDecidesWhatFailsAndWhatWarns(t *testing.T) {
 				t.Fatalf("Apply = %v, want error %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// The step proves the table's coverage, not only its dials: a live pod outside the
+// sets fails an install box made, and the failure names the pod's address and the
+// networks the table was written for.
+func TestAStepWhoseClusterHasAnAddressOutsideFails(t *testing.T) {
+	f, host, reads := guardFixture(t, GuardState{On: true, Installed: true})
+	reads.sequence = [][]string{nil, {"Pod cert-manager/cert-manager-x at 10.88.0.5"}}
+	if _, err := f.d.Apply(context.Background(), allInstall); err == nil {
+		t.Fatal("Apply = nil, want the coverage failure")
+	} else if !strings.Contains(err.Error(), "10.88.0.5") {
+		t.Errorf("error = %v, want the address named", err)
+	}
+	for _, want := range []string{"Pod cert-manager/cert-manager-x at 10.88.0.5", "the table covers ", "10.244.0.0/16", "10.96.0.0/12"} {
+		if !strings.Contains(f.log.String(), want) {
+			t.Errorf("the log has no %q:\n%s", want, f.log.String())
+		}
+	}
+	if host.proved != 0 {
+		t.Errorf("the step dialled %d times after the coverage failed", host.proved)
+	}
+}
+
+// On a cluster box did not install, the same finding is a warning: the guard is that
+// cluster's operator to judge.
+func TestAnAddressOutsideWarnsOnAClusterBoxDidNotInstall(t *testing.T) {
+	f, _, reads := guardFixture(t, GuardState{On: true})
+	reads.sequence = [][]string{nil, {"Pod ns/app at 10.88.0.5"}}
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatalf("Apply = %v, want a warning", err)
+	}
+	if !strings.Contains(f.log.String(), "10.88.0.5") {
+		t.Errorf("the log does not name the address:\n%s", f.log.String())
+	}
+}
+
+// A step whose every address is inside says so in the log, so a later failure has the
+// coverage it was proven against.
+func TestTheStepSaysTheTableCoversEveryAddress(t *testing.T) {
+	f, _, _ := guardFixture(t, GuardState{On: true, Installed: true})
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !strings.Contains(f.log.String(), "covers every address the cluster hands out") {
+		t.Errorf("the log does not say the table covers the cluster:\n%s", f.log.String())
 	}
 }
 
@@ -532,7 +593,7 @@ func TestAGuidedAnswerOfNoLeavesTheGuardAlone(t *testing.T) {
 func TestAGuidedPlanWithoutDetectionAsksNothing(t *testing.T) {
 	f, _, reads := guardFixture(t, GuardState{Ask: true})
 	f.d.CallerConfirms = true
-	reads.outside = "Pod ns/app has address 192.0.2.9, which is outside the cluster's pod and service networks"
+	reads.outside = []string{"Pod ns/app at 192.0.2.9"}
 	plan, err := f.d.PlanFor(context.Background(), allInstall)
 	if err != nil {
 		t.Fatal(err)
