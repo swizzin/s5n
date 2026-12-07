@@ -8024,8 +8024,11 @@ box_node_nobody() { box_node_run 65534 0 "$@"; }
 # box is given the loopback name that resolves to it.
 node_chart_serving() {
   local gateway want got
-  gateway=$(docker network inspect kind -f '{{(index .IPAM.Config 0).Gateway}}') || return 1
-  [ -n "$gateway" ] || { echo "the kind network reports no gateway address"; return 1; }
+  # The kind network may be dual-stack: take its IPv4 gateway, which the node and
+  # this host both route.
+  gateway=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' |
+    tr ' ' '\n' | grep -v ':' | head -1) || true
+  [ -n "$gateway" ] || { echo "the kind network reports no IPv4 gateway address"; return 1; }
   NODE_SERVING_HOST=$gateway
   NODE_REGISTRY=s5n-e2e-registry-node-${SCENARIO}-${E2E_ID}
   docker rm -fv "$NODE_REGISTRY" >/dev/null 2>&1 || true
