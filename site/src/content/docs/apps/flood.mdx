@@ -1,26 +1,28 @@
 ---
 title: Flood
-description: A second web UI for qBittorrent, with its own RSS rules.
+description: A second web UI for one torrent client, with its own RSS rules.
 ---
 
 import AppFacts from '../../../components/AppFacts.astro';
 
 <AppFacts app="flood" />
 
-Flood is another view of the same qBittorrent: its torrent list, the RSS feeds it
+Flood is another view of one torrent client: its torrent list, the RSS feeds it
 watches, and the rules that save what they match. It is an interface over the
-download client, not a client of its own, so it shows what qBittorrent is doing.
+download client, not a client of its own, so it shows what that client is doing.
 
 ## What box sets up
 
 - **Its sign-in off.** Flood runs with its own login disabled, so box's login at the
   edge is the only one, and nothing asks for a second password.
-- **qBittorrent,** as the client Flood drives, with the account box already gives the
-  download client.
+- **One client,** named by `apps.flood.client`: `rtorrent`, `qbittorrent`,
+  `transmission` or `deluge`. The default is rTorrent when it is on, else qBittorrent.
+  Flood can reach that client and no other. rTorrent is reached through box's method
+  filter, which refuses the calls that run commands.
 
 ## What's yours
 
 - RSS feeds and the rules that take what they match, each with a destination under
   `/data/downloads` so what arrives keeps its hardlinks.
-- The torrents themselves, in qBittorrent: Flood shows them and can pause, resume or
+- The torrents themselves, in the client: Flood shows them and can pause, resume or
   remove them, and a change made in either page is the same torrent.
