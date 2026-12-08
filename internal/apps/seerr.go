@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// fieldUseSSL is Seerr's own spelling of the scheme switch, shared by every Arr route.
+const fieldUseSSL = "useSsl"
+
 // Seerr is the request front end for a media server: Plex on a box that runs Plex,
 // Jellyfin on one that does not.
 //
@@ -119,10 +122,10 @@ func (s *Seerr) testArr(ctx context.Context, spec SeerrArrSpec) (SeerrArrProbe, 
 		return SeerrArrProbe{}, err
 	}
 	body := map[string]any{
-		"hostname": spec.Host,
-		"port":     spec.Port,
-		"apiKey":   spec.APIKey,
-		"useSsl":   false,
+		"hostname":  spec.Host,
+		fieldPort:   spec.Port,
+		fieldAPIKey: spec.APIKey,
+		fieldUseSSL: false,
 	}
 	if spec.URLBase != "" {
 		body["baseUrl"] = spec.URLBase
@@ -149,11 +152,11 @@ func (s *Seerr) EnsureArr(ctx context.Context, spec SeerrArrSpec, ownedID int, r
 	}
 	profile, ok := firstSeerrProfile(probe.Profiles)
 	if !ok {
-		return EnsureResult{}, fmt.Errorf("Seerr's test of %s %s reports no quality profile", spec.Kind, spec.RootFolder)
+		return EnsureResult{}, fmt.Errorf("seerr's test of %s %s reports no quality profile", spec.Kind, spec.RootFolder)
 	}
 	folder, ok := seerrRootFolder(probe.RootFolders, spec.RootFolder)
 	if !ok {
-		return EnsureResult{}, fmt.Errorf("Seerr's test of %s does not report the root folder %s", spec.Kind, spec.RootFolder)
+		return EnsureResult{}, fmt.Errorf("seerr's test of %s does not report the root folder %s", spec.Kind, spec.RootFolder)
 	}
 
 	list, err := s.arrServers(ctx, spec.Kind)
@@ -168,7 +171,7 @@ func (s *Seerr) EnsureArr(ctx context.Context, spec SeerrArrSpec, ownedID int, r
 	fields := []ownedField{
 		{"hostname", spec.Host, false},
 		{fieldPort, spec.Port, false},
-		{"useSsl", false, false},
+		{fieldUseSSL, false, false},
 		{"baseUrl", spec.URLBase, false},
 		{fieldAPIKey, spec.APIKey, true},
 		{"activeProfileId", profile.ID, false},
@@ -250,7 +253,7 @@ func locateSeerrArr(list []Item, spec SeerrArrSpec, ownedID int, recorded bool) 
 	}
 	var same []Item
 	for _, item := range list {
-		if item.Str("hostname") == spec.Host && item.Int("port") == spec.Port {
+		if item.Str("hostname") == spec.Host && item.Int(fieldPort) == spec.Port {
 			same = append(same, item)
 		}
 	}
@@ -338,7 +341,7 @@ func (s *Seerr) LoginJellyfin(ctx context.Context, username, password, host stri
 		body["hostname"] = host
 		body[fieldPort] = port
 		body["urlBase"] = ""
-		body["useSsl"] = false
+		body[fieldUseSSL] = false
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

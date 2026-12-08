@@ -105,47 +105,56 @@ func TestWiringSeerrRegistersEveryArr(t *testing.T) {
 		t.Fatalf("Seerr connection tests = %d, want one per Arr before anything was saved", f.arrTests)
 	}
 	for _, kind := range []string{"sonarr", "radarr"} {
-		row := step(res, "seerr/"+kind)
-		if row == nil || row.Result != "ok" || row.Detail != "created" {
-			t.Fatalf("seerr/%s = %+v, want ok/created\n%s", kind, row, Summary(res))
-		}
-		rows := f.arrs[kind]
-		if len(rows) != 1 {
-			t.Fatalf("Seerr holds %d %s servers, want 1", len(rows), kind)
-		}
-		got := rows[0]
-		wantHost, wantPort, err := hostPort(instanceURL(t, r, kind))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got["hostname"] != wantHost || int(got["port"].(float64)) != wantPort {
-			t.Errorf("%s dials %v:%v, want the release's %s:%d", kind, got["hostname"], got["port"], wantHost, wantPort)
-		}
-		if got["apiKey"] != keys[kind] {
-			t.Errorf("%s key = %v, want the release Secret's", kind, got["apiKey"])
-		}
-		if got["baseUrl"] != "/"+kind {
-			t.Errorf("%s baseUrl = %v, want the chart's /%s", kind, got["baseUrl"], kind)
-		}
-		if got["activeProfileId"] != float64(6) || got["activeProfileName"] != "HD-1080p" {
-			t.Errorf("%s profile = %v/%v, want the Arr's first, 6/HD-1080p", kind, got["activeProfileId"], got["activeProfileName"])
-		}
-		wantFolder := roots[kind]
-		if got["activeDirectory"] != wantFolder {
-			t.Errorf("%s activeDirectory = %v, want %s", kind, got["activeDirectory"], wantFolder)
-		}
-		if got["isDefault"] != true {
-			t.Errorf("%s isDefault = %v, want true: a request needs a default server", kind, got["isDefault"])
-		}
+		assertSeerrArr(t, r, f, res, kind, keys[kind], roots[kind])
 	}
-	// The record is by id and fingerprint, and carries no key.
+	assertSeerrArrRecord(t, f, keys)
+}
+
+// assertSeerrArr checks the entry Seerr holds for one Arr, field by field.
+func assertSeerrArr(t *testing.T, r *Runner, f *fakeSeerr, res *Result, kind, key, root string) {
+	t.Helper()
+	row := step(res, "seerr/"+kind)
+	if row == nil || row.Result != "ok" || row.Detail != "created" {
+		t.Fatalf("seerr/%s = %+v, want ok/created\n%s", kind, row, Summary(res))
+	}
+	rows := f.arrs[kind]
+	if len(rows) != 1 {
+		t.Fatalf("Seerr holds %d %s servers, want 1", len(rows), kind)
+	}
+	got := rows[0]
+	wantHost, wantPort, err := hostPort(instanceURL(t, r, kind))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["hostname"] != wantHost || int(got["port"].(float64)) != wantPort {
+		t.Errorf("%s dials %v:%v, want the release's %s:%d", kind, got["hostname"], got["port"], wantHost, wantPort)
+	}
+	if got["apiKey"] != key {
+		t.Errorf("%s key = %v, want the release Secret's", kind, got["apiKey"])
+	}
+	if got["baseUrl"] != "/"+kind {
+		t.Errorf("%s baseUrl = %v, want the chart's /%s", kind, got["baseUrl"], kind)
+	}
+	if got["activeProfileId"] != float64(6) || got["activeProfileName"] != "HD-1080p" {
+		t.Errorf("%s profile = %v/%v, want the Arr's first, 6/HD-1080p", kind, got["activeProfileId"], got["activeProfileName"])
+	}
+	if got["activeDirectory"] != root {
+		t.Errorf("%s activeDirectory = %v, want %s", kind, got["activeDirectory"], root)
+	}
+	if got["isDefault"] != true {
+		t.Errorf("%s isDefault = %v, want true: a request needs a default server", kind, got["isDefault"])
+	}
+}
+
+// assertSeerrArrRecord checks the ownership record is by id and fingerprint and carries
+// no key. Seerr's first entry has id 0, so presence is what says it is box's.
+func assertSeerrArrRecord(t *testing.T, f *fakeSeerr, keys map[string]string) {
+	t.Helper()
 	rec, err := ParseOwnedRecord([]byte(f.cm["owned.json"]))
 	if err != nil {
 		t.Fatalf("owned.json: %v", err)
 	}
 	for _, kind := range []string{"sonarr", "radarr"} {
-		// Seerr's first entry has id 0, so presence in the record is what says it is
-		// box's, never the id alone.
 		_, fingerprint, recorded := rec.SeerrServer("seerr", kind)
 		if !recorded {
 			t.Errorf("owned.json does not record the %s server", kind)
