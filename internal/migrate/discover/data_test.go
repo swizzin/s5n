@@ -315,6 +315,29 @@ func TestDiscoverAdoptsDownloadsWithNoLibrary(t *testing.T) {
 	}
 }
 
+// A source with no download client that mounts both trees names the one the
+// contract calls downloads as the downloads, and the other is the library.
+func TestDiscoverReadsTwoTreesWithNoClient(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "filebrowser", image: "ghcr.io/home-operations/filebrowser:2.31.0", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/filebrowser"},
+			{volume: "library", path: "/library", host: "/srv/library/library"},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	f.file(t, "/srv/apps/filebrowser/config.yaml", "root: /library\n")
+	f.dataPath = "/srv/library"
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
 // A source whose app mounts the data root itself, as a plain Docker install does:
 // no directory sits beside the downloads, so the root's own children name them,
 // and each app's config directory under it is not data.

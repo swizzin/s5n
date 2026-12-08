@@ -826,18 +826,47 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	if len(out) > 0 {
 		return out, "", nil
 	}
+	hosts, note, err := d.siblingLibrary(root, downloadsHost)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(hosts) > 0 {
+		return hosts, note, nil
+	}
+	if hosts, note := d.rootLibrary(root); hosts != nil {
+		return hosts, note, nil
+	}
+	if len(placed) > 0 {
+		return nil, "", fmt.Errorf("every Arr root folder is outside %s (%s), so discovery cannot tell which directory under it is the library",
+			root, strings.Join(placedHosts(placed), ", "))
+	}
+	return nil, fmt.Sprintf("no Arr root folder names the library and no mount holds one under %s, so the plan adopts no library", root), nil
+}
+
+// siblingLibrary is the library of a source that mounts no Arr root folder under
+// the data root: the one directory beside the downloads, under the same root. The
+// directory the contract calls downloads is the downloads and never a second
+// library. Two directories left are two answers, and discovery names neither.
+func (d *discovery) siblingLibrary(root, downloadsHost string) ([]string, string, error) {
 	siblings := make(map[string]string)
 	for _, in := range d.instances {
 		for _, m := range in.container.Mounts {
+			if in.isConfigMount(m) {
+				continue
+			}
 			vol, ok := in.wl.Volumes[m.Volume]
-			if !ok || vol.HostPath == "" || path.Clean(m.Path) == in.configMount ||
-				(m.Volume == in.configVolume && covers(m.Path, in.configMount)) {
+			if !ok || vol.HostPath == "" {
 				continue
 			}
 			if path.Dir(vol.HostPath) != root || vol.HostPath == downloadsHost {
 				continue
 			}
 			siblings[path.Base(vol.HostPath)] = vol.HostPath
+		}
+	}
+	for name := range siblings {
+		if strings.EqualFold(name, plan.DownloadsDir) {
+			delete(siblings, name)
 		}
 	}
 	if len(siblings) == 1 {
@@ -855,17 +884,14 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		if len(placed) > 0 {
-			return nil, "", fmt.Errorf("every Arr root folder is outside %s (%s), so discovery cannot tell which directory under it is the library",
-				root, strings.Join(placedHosts(placed), ", "))
-		}
-		if hosts, note := d.rootLibrary(root); hosts != nil {
-			return hosts, note, nil
-		}
-		return nil, fmt.Sprintf("no Arr root folder names the library and no mount holds one under %s, so the plan adopts no library", root), nil
+		return nil, "", nil
 	}
-	return nil, "", fmt.Errorf("no Arr is in the source to name its root folders, and the directories beside %s under %s are %s, so discovery cannot tell which one is the library",
-		downloadsHost, root, strings.Join(names, ", "))
+	where := "beside the downloads"
+	if downloadsHost == "" {
+		where = "under the data root"
+	}
+	return nil, "", fmt.Errorf("no Arr is in the source to name its root folders, and the directories %s (%s) are %s, so discovery cannot tell which one is the library",
+		where, root, strings.Join(names, ", "))
 }
 
 // placedHosts is every root folder's host directory, for a refusal that names

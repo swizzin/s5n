@@ -13635,6 +13635,11 @@ cell_box() {
   # download client names the data root where the catalog brings one, and a cell
   # without one hands box the root its trees are under.
   source_apps=$apps
+  # autobrr, qui and PBH read back the one downloader box's wiring gives them, which is
+  # the release's qBittorrent: their source runs it, so their release has it.
+  case " ${source_apps} " in
+    *" autobrr "* | *" qui "* | *" pbh "*) source_apps="qbittorrent ${source_apps}" ;;
+  esac
   data_args=()
   case " ${source_apps} " in
     *" qbittorrent "* | *" transmission "* | *" rtorrent "* | *" deluge "* | *" sabnzbd "* | *" nzbget "*) ;;
