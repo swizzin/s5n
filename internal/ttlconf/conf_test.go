@@ -23,6 +23,31 @@ func TestSealWritesApiKeyAndEnablesAPIOnEmptyFile(t *testing.T) {
 	if v := doc.get("General", "http_root"); v != "/tautulli" {
 		t.Fatalf("http_root = %q, want the chart's prefix", v)
 	}
+	if v := doc.get("General", "http_proxy"); v != "1" {
+		t.Fatalf("http_proxy = %q, want 1: the Gateway's X-Forwarded-Proto is what keeps its redirects https", v)
+	}
+}
+
+// A file from a release before the proxy switch, or one whose page switched it
+// off, is repaired: with it off CherryPy builds every redirect from its own
+// http scheme, which is a downgrade behind the TLS edge.
+func TestSealTurnsOnTheProxySwitch(t *testing.T) {
+	for name, existing := range map[string][]byte{
+		"absent":     nil,
+		"older file": []byte("[General]\n api_key = key-1\n api_enabled = 1\n http_root = /tautulli\n"),
+		"switched off": []byte("[General]\n api_key = key-1\n api_enabled = 1\n" +
+			" http_root = /tautulli\n http_proxy = 0\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, changed := Seal(existing, "key-1", "/tautulli")
+			if existing == nil && !changed {
+				t.Fatal("want changed on an absent file")
+			}
+			if v := parse(out).get("General", "http_proxy"); v != "1" {
+				t.Fatalf("http_proxy = %q, want 1", v)
+			}
+		})
+	}
 }
 
 func TestSealIsNoOpWhenAlreadySeeded(t *testing.T) {
@@ -162,7 +187,7 @@ func TestSealAddsTheSwitchesToAnOlderFile(t *testing.T) {
 // file the app no longer recognises.
 func TestSealKeepsEveryOtherByte(t *testing.T) {
 	existing := []byte("# written by Tautulli\n[General]\n api_key = key-1\n api_enabled = 1\n" +
-		" http_root = /tautulli\n http_username = \"\"\n http_password = \"\"\n" +
+		" http_root = /tautulli\n http_proxy = 1\n http_username = \"\"\n http_password = \"\"\n" +
 		" http_hash_password = 0\n http_hashed_password = 0\n http_basic_auth = 0\n" +
 		" first_run_complete = 1\n  # a comment after a key\n cache_images = 1\n\n[PMS]\n pms_ip = plextower\n\n" +
 		"[Advanced]\n allow_public_no_password = 1\n")

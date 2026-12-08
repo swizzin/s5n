@@ -524,7 +524,10 @@ request the Gateway makes, because Envoy sends `X-Forwarded-For`. It is served u
 `/tautulli`, and its own URL root is sealed to
 that prefix: the redirects it builds are absolute (`/` to `/home`, a refused request
 to `auth/logout`), so an app that does not know its prefix leaves it -- and lands on
-the box's own `/auth`.
+the box's own `/auth`. Its HTTP proxy switch is sealed on for the same reason: with
+it on CherryPy reads the Gateway's `X-Forwarded-Proto` and builds those absolute
+URLs with `https` (webstart.py:191-193,229 at v2.18.2), and with it off it answers a
+`303` to `http://…` behind the TLS edge.
 
 **A plain `helm install` must say who checks the login (decided).** The chart requires an
 explicit `auth.edge: true`, with no default, and refuses to render without it. box sets

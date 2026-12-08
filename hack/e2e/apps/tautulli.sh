@@ -36,7 +36,7 @@ e2e_app_tautulli_check() {
     grep -qE "$want" <<<"$conf" ||
       { echo "the box's Tautulli config.ini has not switched its own login off: $(grep -E '^http_|^first_run|^allow_public' <<<"$conf" | tr '\n' ' ')"; return 1; }
   done
-  for want in "pms_ssl = 0" "pms_url = http://plex:32400"; do
+  for want in "pms_ssl = 0" "pms_url = http://plex:32400" "http_proxy = 1"; do
     grep -qx "$want" <<<"$conf" ||
       { echo "the box's Tautulli config.ini has no \"${want}\""; return 1; }
   done
@@ -51,7 +51,15 @@ e2e_app_tautulli_check() {
   migrate_forward "$NS" svc/tautulli "$MIGRATE_TAUTULLI_PORT" || return 1
   answer=$(curl -sS --max-time 20 \
     "http://127.0.0.1:${MIGRATE_PF_PORT}/tautulli/api/v2?apikey=${key}&cmd=status" 2>/dev/null || true)
+  # The Gateway terminates TLS and forwards plain http with X-Forwarded-Proto, so a
+  # redirect Tautulli builds from its own scheme sends the browser back to port 80.
+  # This asks the app the way the Gateway does, without needing the edge up.
+  location=$(curl -sS --max-time 20 -o /dev/null -w '%{redirect_url}' \
+    -H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: box.example.test' \
+    "http://127.0.0.1:${MIGRATE_PF_PORT}/tautulli/" 2>/dev/null || true)
   migrate_forward_stop
+  [ "$location" = "https://box.example.test/tautulli/home" ] ||
+    { echo "Tautulli's root redirect is ${location:-missing}, want https://box.example.test/tautulli/home: it builds the URL from its own http scheme"; return 1; }
   python3 -c 'import json,sys
 body = json.loads(sys.argv[1])["response"]
 raise SystemExit(0 if body.get("result") == "success" else "tautulli answered result %r" % body.get("result"))' "$answer" ||

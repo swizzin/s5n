@@ -6,7 +6,8 @@
 // http_root is set to the chart's prefix: Tautulli builds absolute redirects from
 // it (plexpy/webserve.py: index raises HTTPRedirect(HTTP_ROOT + "home"),
 // webstart.py:215-218 at v2.18.2), so without it the browser lands on the box's
-// own /home.
+// own /home. http_proxy makes it read the Gateway's X-Forwarded-Proto, so those
+// absolute URLs keep https behind the edge.
 package ttlconf
 
 import "strings"
@@ -21,6 +22,7 @@ const (
 	keyAPIKey       = "api_key"
 	keyAPIEnabled   = "api_enabled"
 	keyHTTPRoot     = "http_root"
+	keyHTTPProxy    = "http_proxy"
 	keyHTTPUser     = "http_username"
 	keyHTTPPass     = "http_password"
 	keyHTTPHashPW   = "http_hash_password"
@@ -44,6 +46,10 @@ func Seal(existing []byte, apiKey, httpRoot string) (out []byte, changed bool) {
 		{sectionGeneral, keyAPIKey, apiKey},
 		{sectionGeneral, keyAPIEnabled, "1"},
 		{sectionGeneral, keyHTTPRoot, httpRoot},
+		// Tautulli trusts the Gateway's X-Forwarded-Proto only with its proxy tool on
+		// (webstart.py:191-193,229 at v2.18.2), and without it every redirect it
+		// builds names http behind the TLS edge.
+		{sectionGeneral, keyHTTPProxy, "1"},
 		{sectionGeneral, keyHTTPUser, empty},
 		{sectionGeneral, keyHTTPPass, empty},
 		{sectionGeneral, keyHTTPHashPW, "0"},
