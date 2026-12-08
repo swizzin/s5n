@@ -166,12 +166,20 @@ if connected.get("isConnected") is not True:
 # A fresh release seeds none, and then the list only has to answer. Flood reads the
 # client's list on its own poll, so the first answer can still be empty.
 seeded = {"qbittorrent": "s5n-e2e-sample.bin", "rtorrent": "rtorrent.mkv"}.get(client, "") if want_rule is not None else ""
+def torrent_names(answer):
+    # Flood keys its list by hash (an object) and some builds answer an array; both
+    # carry the same torrent objects.
+    if isinstance(answer, dict):
+        items = answer.values()
+    elif isinstance(answer, list):
+        items = answer
+    else:
+        raise SystemExit(f"flood's torrent list is {type(answer).__name__}, want an object or a list")
+    return [t.get("name") for t in items if isinstance(t, dict)]
+
 names = []
 for _ in range(30):
-    torrents = api("/api/torrents")
-    if not isinstance(torrents, list):
-        raise SystemExit(f"flood's torrent list is {type(torrents).__name__}, want a list")
-    names = [t.get("name") for t in torrents if isinstance(t, dict)]
+    names = torrent_names(api("/api/torrents"))
     if not seeded or seeded in names:
         break
     time.sleep(2)
