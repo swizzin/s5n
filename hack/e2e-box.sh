@@ -15,8 +15,9 @@
 # generated for the run (THE KEY A CHART IS CHECKED AGAINST); `fresh` also pushes one
 # version nothing signed and proves box refuses it.
 #
-# Ten scenarios, ten clusters (`all` runs each once, with its own work directory,
-# cluster name and exit code):
+# Eleven scenarios, eleven clusters (`all` runs each once, with its own work directory,
+# cluster name and exit code). `group` is not in `all`: it needs one group named in the
+# environment, so the e2e's group job runs one per group.
 #   fresh         nothing installed: box installs MetalLB, the address answers from
 #                 the host, a second bootstrap changes nothing and the claims outlive
 #                 `helm uninstall`.
@@ -53,6 +54,12 @@
 #                 behind the login (or the app's own), its client paths answering
 #                 without one, and its own state read back. hack/e2ecells prints the
 #                 matrix.
+#   group         one wiring group from hack/e2e/groups.yaml, chosen by E2E_GROUP_*:
+#                 its apps switched on, every catalog edge inside it asserted on the
+#                 wiring Job's receipt, and each caller's own test of each callee
+#                 asked through the app that holds the reference. The cross-app group
+#                 seeds a source install and migrates it instead. hack/e2egroups prints
+#                 the matrix.
 #
 # The login is part of every install: one Authelia in s5n-system, one SecurityPolicy
 # on the Gateway, and an account root's configure creates; the app paths redirect to the
@@ -64,13 +71,17 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-apps|migrate-home|cell|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-apps|migrate-home|cell|group|all]   (default: all)
 #
 # `cell` is one catalog app alone in its release, named by the environment
 # (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
 # paths it leaves out of the login): hack/e2ecells prints those for the job's matrix.
 # Its source is seeded through the app's own API and migrated onto the same cluster,
 # so a cell proves the app's migration as well as the chart's install.
+#
+# `group` is one wiring group, named by the environment (E2E_GROUP_NAME, with its apps,
+# the wiring Job's receipt rows its edges write, and whether it is the migrated one):
+# hack/e2egroups prints those for the job's matrix.
 #
 # Every `==> ` line ends with the seconds since the script started (`==> PASS
 # (fresh)  [+412s]`), so a grep for `^==> PASS` still matches; both come from bash's
@@ -126,13 +137,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | migrate-home | cell | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | migrate-home | cell | group | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps, migrate-home, cell or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps, migrate-home, cell, group or all)" >&2
       exit 2
       ;;
   esac
@@ -310,6 +321,11 @@ case "$SCENARIO" in
     CLUSTER="s5n-cell-${E2E_CELL_APP}"
     DOMAIN="cell-${E2E_CELL_APP}.example.test"
     ;;
+  group)
+    # The group's own name is in the cluster's, so two groups never share a node.
+    CLUSTER="s5n-group-${E2E_GROUP_NAME:-}"
+    DOMAIN="group-${E2E_GROUP_NAME:-}.example.test"
+    ;;
 esac
 # The id last, so a kind cluster still reads scenario first in `kind get clusters`.
 CLUSTER="${CLUSTER}-${E2E_ID}"
@@ -348,7 +364,7 @@ REGISTRY=""
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -10280,11 +10296,6 @@ migrate_box() {
     echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
   fi
   # box as root, in a container (see box_root): a static binary, so no base image.
-  mkdir -p "$WORK/boxroot"
-  cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
-  printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
-  docker build -q -t "$BOX_ROOT_IMAGE" "$WORK/boxroot" >/dev/null || {
-    echo "could not build the image box runs in as root"; fail=1; return 0; }
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
   mkdir -p "$WORK/source"
@@ -14035,6 +14046,536 @@ PY
   done
 }
 
+# ---- scenario: group --------------------------------------------------------
+# One wiring group: the stack hack/e2e/groups.yaml draws, its apps switched on by
+# their own values blocks, and every catalog edge inside it proved twice -- on the
+# wiring Job's receipt, and by the app that holds the reference, once every pod is up.
+# hack/e2egroups prints the matrix: the apps, the receipt rows, and whether the group
+# is the one whose references are seeded in a source install and migrated.
+#
+# What a group proves that a cell cannot is the wiring between apps: the receipt row
+# each caller writes is the Job's own test of the callee through the app's API, and
+# the test below repeats it from the running app, so an ingress rule the catalog's
+# `calls` did not derive is a refusal here.
+
+# group_values <file> <app>...: one values file for the group, from each app's own
+# block (hack/e2e/apps/<app>.sh) with the group's own block on top: a stack whose shape
+# is more than "every app on" says so in groups.yaml, not in a copy of the app's file.
+group_values() { # group_values <file> <app>...
+  local file=$1 app tmp
+  shift
+  tmp="$WORK/group-values"
+  rm -rf "$tmp"
+  mkdir -p "$tmp"
+  for app in "$@"; do
+    : >"$tmp/$app.yaml"
+    cell_values "$app" "$tmp/$app.yaml" ||
+      { echo "group: ${app} carries no values block, and every app file has one"; return 1; }
+  done
+  python3 - "$file" "$tmp" "${E2E_GROUP_VALUES:-null}" "$@" <<'PY'
+import json, os, sys, yaml
+
+path, tmp, overlay = sys.argv[1:4]
+doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+apps = doc.setdefault("apps", {})
+for app in sys.argv[4:]:
+    block = yaml.safe_load(open(os.path.join(tmp, app + ".yaml"), encoding="utf-8")) or {}
+    for name, entry in (block.get("apps") or {}).items():
+        apps.setdefault(name, {}).update(entry or {})
+
+
+def merge(base, over):
+    for key, value in over.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+if overlay and overlay != "null":
+    merge(doc, json.loads(overlay))
+open(path, "w", encoding="utf-8").write(yaml.safe_dump(doc, sort_keys=False))
+PY
+}
+
+# group_receipt <row>...: the rows the group's edges write, read from the Job's own
+# receipt. A row is `a|b` when the chart decides the name, and the one the release has
+# is the row. A row is ok, or pending or skipped with the reason the Job gave: a group's
+# Plex is unclaimed and a migrated Jellyfin's accounts are its own, and both say so.
+group_receipt() { # group_receipt <row>...
+  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' >"$WORK/group-status.json" ||
+    { echo "the release published no wiring status in ${NS}"; return 1; }
+  python3 - "$WORK/group-status.json" "$@" <<'PY'
+import json, sys
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+steps = {s.get("name"): s for s in doc.get("steps") or []}
+problems = []
+if doc.get("status") != "ok":
+    problems.append("the Job's receipt is %r, and a group's runs ok" % doc.get("status"))
+for row in sys.argv[2:]:
+    found = [steps[name] for name in row.split("|") if name in steps]
+    if not found:
+        problems.append("%s: the Job wrote no such row, and the receipt holds %s"
+                        % (row, ", ".join(sorted(steps))))
+        continue
+    step = found[0]
+    detail = step.get("detail") or ""
+    print("  %-34s %-8s %s" % (step.get("name"), step.get("result"), detail))
+    if step.get("result") not in ("ok", "pending", "skipped"):
+        problems.append("%s: %s" % (step.get("name"), step.get("result")))
+    elif step.get("result") != "ok" and not detail:
+        problems.append("%s is %s with no reason" % (step.get("name"), step.get("result")))
+if problems:
+    print("the wiring receipt:", file=sys.stderr)
+    for problem in problems:
+        print("  " + problem, file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+# group_test_arr <instance>: the Arr's own download-client test, row by row: the app
+# dials each client the Job gave it with its own payload and id, from its own pod, so
+# the edge the catalog declares is a call the callee admits. An Arr the group runs with
+# no client holds none, and that is the group's answer, not a failure.
+group_test_arr() { # group_test_arr <instance>
+  local app=$1 port api key rc
+  port=$(release_port "$app") || return 1
+  case "$app" in lidarr) api=v1 ;; *) api=v3 ;; esac
+  key=$($K -n "$NS" get secret s5n-keys -o jsonpath="{.data.${app}-apikey}" 2>/dev/null | base64 -d || true)
+  [ -n "$key" ] || { echo "the release Secret holds no ${app}-apikey"; return 1; }
+  migrate_forward "$NS" "svc/${app}" "$port" || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/${app}/api/${api}" "$key" "$app" <<'PY'
+import json, sys, urllib.error, urllib.request
+
+base, key, app = sys.argv[1:4]
+
+
+def call(path, body=None, method="GET"):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", "X-Api-Key": key})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit("%s %s %s answered %d: %s" % (app, method, path, err.code,
+                                               err.read().decode("utf-8", "replace")[:400]))
+    return json.loads(raw) if raw.strip() else None
+
+
+rows = call("/downloadclient") or []
+if not rows:
+    print("  %s: holds no download client, and the group runs none for it" % app)
+for row in rows:
+    call("/downloadclient/test", row, "POST")
+    fields = {f.get("name"): f.get("value") for f in row.get("fields") or []}
+    print("  %s: %s tested, dialling %s:%s" % (app, row.get("name"), fields.get("host"), fields.get("port")))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# group_test_prowlarr: Prowlarr's own application test, one per Arr it registers: its
+# test dials the Arr and syncs its indexers, which is the whole call.
+group_test_prowlarr() {
+  local key rc
+  key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.prowlarr-apikey}' 2>/dev/null | base64 -d || true)
+  [ -n "$key" ] || { echo "the release Secret holds no prowlarr-apikey"; return 1; }
+  migrate_forward "$NS" svc/prowlarr 9696 || return 1
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/prowlarr/api/v1" "$key" <<'PY'
+import json, sys, urllib.error, urllib.request
+
+base, key = sys.argv[1:3]
+
+
+def call(path, body=None, method="GET"):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", "X-Api-Key": key})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit("prowlarr %s %s answered %d: %s" % (method, path, err.code,
+                                                    err.read().decode("utf-8", "replace")[:400]))
+    return json.loads(raw) if raw.strip() else None
+
+
+rows = call("/applications") or []
+if not rows:
+    print("  prowlarr: holds no application, and the group runs no Arr for it")
+for row in rows:
+    call("/applications/test", row, "POST")
+    fields = {f.get("name"): f.get("value") for f in row.get("fields") or []}
+    print("  prowlarr: %s tested, dialling %s" % (row.get("name"), fields.get("baseUrl")))
+PY
+  rc=$?
+  migrate_forward_stop
+  return "$rc"
+}
+
+# group_test_autobrr: autobrr's own downloader test, one per client and Arr it holds.
+group_test_autobrr() {
+  local base user password rc
+  read -r base user <<<"$(
+    $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null |
+      python3 -c 'import json, sys
+cfg = json.load(sys.stdin)
+print(cfg["autobrr"]["urlBase"], cfg["autobrr"]["username"])' 2>/dev/null || true)" || true
+  [ -n "$base" ] || { echo "the wiring config names no autobrr"; return 1; }
+  password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' 2>/dev/null |
+    base64 -d || true)
+  [ -n "$password" ] || { echo "the release Secret holds no autobrr-password"; return 1; }
+  port_forward autobrr-0 7474 || return 1
+  python3 - "http://127.0.0.1:${PF_PORT}${base}" "$user" "$password" <<'PY'
+import http.cookiejar, json, sys, urllib.error, urllib.request
+
+base, user, password = sys.argv[1:4]
+opener = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
+def call(path, body=None, method="GET"):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with opener.open(request, timeout=120) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw) if raw.strip() else None)
+    except urllib.error.HTTPError as err:
+        sys.exit("autobrr %s %s answered %d: %s" % (method, path, err.code,
+                                                    err.read().decode("utf-8", "replace")[:400]))
+
+
+status, _ = call("/api/auth/login", {"username": user, "password": password}, "POST")
+if status not in (200, 204):
+    sys.exit("autobrr refused the account box owns (%d)" % status)
+_, rows = call("/api/downloaders")
+rows = rows or []
+if not rows:
+    print("  autobrr: holds no downloader, and the group runs none for it")
+for row in rows:
+    call("/api/downloaders/test", row, "POST")
+    print("  autobrr: %s (%s) tested, dialling %s:%s" % (row.get("name"), row.get("type"),
+                                                         row.get("host"), row.get("port")))
+PY
+  rc=$?
+  port_forward_stop
+  return "$rc"
+}
+
+# group_test_qui: qui's own instance tests -- the qBittorrent one and every Arr row --
+# which answer whether qui reached the app, not just whether the row exists.
+group_test_qui() {
+  local base rc
+  QUI_USER=s5n
+  QUI_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qui-password}' 2>/dev/null |
+    base64 -d || true)
+  [ -n "$QUI_PASSWORD" ] || { echo "the release Secret holds no qui-password"; return 1; }
+  base=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null |
+    python3 -c 'import json, sys
+print((json.load(sys.stdin).get("qui") or {}).get("urlBase") or "/qui")' 2>/dev/null || true) || true
+  [ -n "$base" ] || base=/qui
+  port_forward qui-0 7476 || return 1
+  qui_session "$base"
+  [ "$QUI_LOGIN_CODE" = 200 ] ||
+    { port_forward_stop; echo "qui refused the account box owns (${QUI_LOGIN_CODE})"; return 1; }
+  python3 - "http://127.0.0.1:${PF_PORT}${base}" "$QUI_COOKIE" <<'PY'
+import json, sys, urllib.error, urllib.request
+
+base, cookie = sys.argv[1:3]
+
+
+def call(path, body=None, method="GET"):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", "Cookie": cookie})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        sys.exit("qui %s %s answered %d: %s" % (method, path, err.code,
+                                                err.read().decode("utf-8", "replace")[:400]))
+    return json.loads(raw) if raw.strip() else None
+
+
+problems = []
+for path, label in (("/api/instances/", "instance"), ("/api/arr/instances", "Arr")):
+    for row in call(path) or []:
+        answer = call("%s/%s/test" % (path.rstrip("/"), row.get("id")), None, "POST") or {}
+        # qui answers 200 either way: the body is where the verdict is.
+        ok = answer.get("connected") if label == "instance" else answer.get("success")
+        print("  qui: %s %s (%s) tested: %s" % (label, row.get("id"), row.get("name"), ok))
+        if not ok:
+            problems.append("qui's %s %s (%s) does not reach it: %s"
+                            % (label, row.get("id"), row.get("name"),
+                               answer.get("error") or answer.get("message") or "no reason given"))
+if problems:
+    sys.exit("\n  ".join(problems))
+PY
+  rc=$?
+  port_forward_stop
+  return "$rc"
+}
+
+# group_edge_tests <app>...: every caller the group runs tests its own references to
+# the callees the group runs. Each is the app's test endpoint, asked the way the app's
+# own settings page asks it, with the object the Job wrote.
+group_edge_tests() { # group_edge_tests <app>...
+  local app
+  for app in "$@"; do
+    case "$app" in
+      sonarr | radarr | lidarr) group_test_arr "$app" || fail=1 ;;
+      prowlarr) group_test_prowlarr || fail=1 ;;
+      autobrr) group_test_autobrr || fail=1 ;;
+      qui) group_test_qui || fail=1 ;;
+    esac
+  done
+}
+
+# group_migrate_box <app>...: the cross-app group, which is a migration: the source's
+# apps are seeded through their own APIs so every reference points at a source
+# address, the source stops, box cuts over with the group's values, and each reference
+# is read back through the app that holds it. The apps are the group's, so the
+# cross-references migrate-apps used to carry are read back here and nowhere else.
+group_migrate_box() { # group_migrate_box <app>...
+  local source_apps=("$@") src="$WORK/hostfs/legacy" puid pgid app instance folder snapshot bazarr_secret
+  puid=$(id -u)
+  pgid=$(id -g)
+  if [ "$puid" = 0 ] || [ "$pgid" = 0 ]; then
+    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
+  fi
+  DATA_PATH="$src/var/data"
+  CONFIG_PATH="$WORK/hostfs/config"
+  mkdir -p "$WORK/source"
+  BOX_TMP="$WORK/box-tmp"
+  rm -rf "$BOX_TMP"
+  mkdir -p "$BOX_TMP"
+  chmod 700 "$BOX_TMP"
+  # The pins a source install names outside migrate-apps: the chart's own images.
+  MIGRATE_QUI_IMAGE=$(chart_image qui) ||
+    { echo "could not read the chart's qui pin"; fail=1; return 0; }
+  MIGRATE_AUTOBRR_IMAGE=$(chart_image autobrr) ||
+    { echo "could not read the chart's autobrr pin"; fail=1; return 0; }
+
+  log "the source install's host tree under ${src}"
+  docker exec "${CLUSTER}-control-plane" bash -c "
+    rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
+    mkdir -p '$CONFIG_PATH'
+    chown -R '${puid}:${pgid}' '$WORK/hostfs'" ||
+    { echo "could not clear the preamble's host roots"; fail=1; return 0; }
+  mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV" \
+    "$src/var/data/library/Music"
+  for tree in Movies TV; do
+    printf 's5n e2e: a file in the source library\n' >"$src/var/data/library/${tree}/s5n-e2e.mkv"
+  done
+  for app in "${source_apps[@]}"; do
+    mkdir -p "$src/var/data/${app}"
+    printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
+  done
+  # One hardlinked pair per Arr: the download and the import are the same inode, which
+  # is what the data contract exists to keep.
+  for instance in sonarr radarr lidarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    folder=${ARR_FOLDER#/library/}
+    mkdir -p "$src/var/data/Downloads/${ARR_DOWNLOAD}" "$src/var/data/library/${folder}"
+    printf 's5n e2e: a downloaded file, and the import that is the same inode\n' \
+      >"$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv"
+    ln -f "$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv" \
+      "$src/var/data/library/${folder}/${instance}.mkv"
+  done
+  MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
+  printf '%s' "$MIGRATE_QBIT_PASSWORD" >"$WORK/source/qbittorrent-password"
+  chmod 600 "$WORK/source/qbittorrent-password"
+  migrate_legacy_conf "$src/var/data/qbittorrent/qBittorrent/qBittorrent.conf" "$MIGRATE_QBIT_PASSWORD" ||
+    { echo "could not write the source qBittorrent's config"; fail=1; return 0; }
+  # The categories the Arrs' grabs are in, each with no save path of its own.
+  MIGRATE_DOWNLOAD_CATEGORIES="TV Movies lidarr"
+  node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
+    find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
+    find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" ||
+    { echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
+
+  log "the source install: ${source_apps[*]} over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  migrate_source_apps "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" "${source_apps[@]}" ||
+    { fail=1; return 0; }
+  if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
+    cat "$WORK/source-apply.txt"; fail=1; return 0
+  fi
+  for app in "${source_apps[@]}"; do
+    if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
+      echo "${app} never became ready in the source install"
+      $K -n "$MIGRATE_LEGACY_NS" get pods
+      fail=1; return 0
+    fi
+  done
+
+  # ---- the seed, each through the app's own API ---------------------------
+  log "seeding the source: the clients, the Arrs and one reference per app"
+  if ! migrate_source_qbittorrent "$WORK/source/qbittorrent-password"; then
+    fail=1; return 0
+  fi
+  for instance in sonarr radarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    if ! migrate_source_arr "$instance" "$ARR_PORT" "$ARR_DOWNLOAD" "$ARR_FOLDER" \
+      "$src/var/data/${instance}/config.xml" "$WORK/source/${instance}.key" \
+      "$WORK/source/qbittorrent-password"; then
+      echo "could not seed the source ${instance}"
+      fail=1; return 0
+    fi
+    echo "  ${instance}: root folder ${ARR_FOLDER}, download category ${ARR_DOWNLOAD}, download client $(cat "$WORK/source/${instance}.client-id")"
+  done
+  if ! e2e_app_lidarr_source "$src" "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id"; then
+    echo "could not seed the source lidarr"; fail=1; return 0
+  fi
+  # The Arrs' own accounts exist before anything registers them.
+  if ! e2e_app_qui_source; then fail=1; return 0; fi
+  if ! e2e_app_autobrr_source; then fail=1; return 0; fi
+  if ! e2e_app_prowlarr_source "$src" "$WORK/source/prowlarr.key" \
+    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")" "$(cat "$WORK/source/lidarr.key")"; then
+    echo "could not seed the source prowlarr"; fail=1; return 0
+  fi
+  if ! migrate_source_qui_instance "$MIGRATE_QUI_INSTANCE" "http://qbittorrent:${MIGRATE_QBIT_PORT}"; then
+    fail=1; return 0
+  fi
+  if ! migrate_source_qui_arr_instances sonarr radarr; then
+    fail=1; return 0
+  fi
+  if ! migrate_source_autobrr_clients sonarr radarr; then
+    echo "could not seed the source autobrr's downloaders"; fail=1; return 0
+  fi
+  if ! e2e_app_bazarr_source "$src" "$WORK/source/bazarr.key" \
+    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")"; then
+    echo "could not seed the source bazarr"; fail=1; return 0
+  fi
+  if ! e2e_app_jellyfin_source "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
+    echo "could not seed the source jellyfin"; fail=1; return 0
+  fi
+  if ! e2e_app_seerr_source "$(cat "$WORK/source/jellyfin-seerr.key")"; then
+    echo "could not seed the source seerr"; fail=1; return 0
+  fi
+  [ "$fail" = 0 ] || return 0
+  # The apps write their databases as they run, and the snapshot copies them live.
+  sleep 10
+
+  # ---- stopping the source, the way an operator cuts over ------------------
+  log "stopping the source, and installing beside it"
+  $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
+  for app in "${source_apps[@]}"; do
+    $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
+  done
+  snapshot="$WORK/final.tar.gz"
+
+  log "box migrate cutover: the snapshot, then ${name} onto this cluster"
+  if ! box_migrate migrate cutover --yes --out "$snapshot" --no-prior-discover \
+    --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
+    --record "$WORK/cluster.yaml" \
+    --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
+    --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$WORK/units" \
+    >"$WORK/cutover.txt" 2>&1; then
+    cat "$WORK/cutover.txt"; fail=1
+    return 0
+  fi
+  cat "$WORK/cutover.txt"
+  has_receipt "$WORK/cutover.txt" ||
+    { echo "the install printed no healthy wiring receipt"; fail=1; }
+  if ! apps_ready "group-${name}" "after the migration"; then
+    $K -n "$NS" get pods
+    return 0
+  fi
+
+  # ---- every reference, read back through the app that holds it -----------
+  log "the migrated references, each read back through its own app"
+  for instance in sonarr radarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    migrate_apps_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
+      "$(cat "$WORK/source/${instance}.client-id")" "$WORK/source/${instance}.key" || fail=1
+  done
+  e2e_app_lidarr_check "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id" || fail=1
+  e2e_app_prowlarr_check "$WORK/source/prowlarr.key" || fail=1
+  e2e_app_qui_check || fail=1
+  e2e_app_autobrr_check || fail=1
+  bazarr_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' 2>/dev/null | base64 -d || true)
+  [ -n "$bazarr_secret" ] || { echo "the release Secret holds no bazarr-apikey"; fail=1; }
+  if [ -n "$bazarr_secret" ]; then
+    printf '%s\n' "$bazarr_secret" >"$WORK/source/bazarr.secret"
+    e2e_app_bazarr_check "$WORK/source/bazarr.secret" || fail=1
+  fi
+  e2e_app_jellyfin_check "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
+  e2e_app_seerr_check || fail=1
+  [ "$fail" = 0 ] || return 0
+}
+
+group_box() {
+  UNIT_ARGS=(--unit-dir "$WORK/units")
+  local name=${E2E_GROUP_NAME:-} apps=${E2E_GROUP_APPS:-} receipts=${E2E_GROUP_RECEIPTS:-}
+  local migrate=${E2E_GROUP_MIGRATE:-false}
+  # The final lines name the group, as a cell's name their app.
+  SCENARIO_LABEL="group ${name}"
+  case "${E2E_GROUP_NAME:-}" in
+    [a-z0-9] | [a-z0-9][a-z0-9-]*) ;;
+    *)
+      echo "group: E2E_GROUP_NAME='${E2E_GROUP_NAME:-}' is not a group name; hack/e2egroups prints the matrix" >&2
+      exit 2
+      ;;
+  esac
+  [ -n "$apps" ] || { echo "group: E2E_GROUP_APPS names no apps; hack/e2egroups prints the matrix"; fail=1; return 0; }
+  [ -n "$receipts" ] || { echo "group: E2E_GROUP_RECEIPTS names no row; hack/e2egroups prints the matrix"; fail=1; return 0; }
+  # box's --apps is the grant's allow list; the values file is the apps' own switches.
+  APPS=$(printf '%s' "$apps" | tr ' ' ',')
+  log "group ${name}: the release runs ${apps}"
+  # shellcheck disable=SC2086 # one app name per word, from the matrix
+  group_values "$WORK/values.yaml" $apps || { fail=1; return 0; }
+  if [ "$migrate" = true ]; then
+    # shellcheck disable=SC2086 # one app name per word, from the matrix
+    group_migrate_box $apps
+  else
+    # shellcheck disable=SC2086 # one app name per word, from the matrix
+    group_install_box $apps
+  fi
+  [ "$fail" = 0 ] || return 0
+  # The group's own proof, whichever way it installed.
+  # shellcheck disable=SC2086 # one row, or one app name, per word: from the matrix
+  group_receipt $receipts || fail=1
+  # shellcheck disable=SC2086 # one app name per word, from the matrix
+  group_edge_tests $apps
+}
+
+# group_install_box <app>...: the group switched on by a fresh install: the platform
+# layer, the box's release with every app in the group, and the app set and image the
+# release reports.
+group_install_box() { # group_install_box <app>...
+  local app image running want
+  log "box bootstrap: the platform layer, then the ${name} group"
+  if bootstrap "$WORK/bootstrap1.txt"; then
+    cat "$WORK/bootstrap1.txt"
+  else
+    cat "$WORK/bootstrap1.txt"; fail=1; return 0
+  fi
+  has_receipt "$WORK/bootstrap1.txt" ||
+    { echo "the install printed no wiring receipt row"; fail=1; }
+  apps_ready "group-${name}" "after the install" || return 0
+  # The app set is the group's, and each app runs the image the chart blessed for it.
+  want=$(printf '%s\n' "$@" | sort -u | tr '\n' ' ')
+  running=$($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' \
+    -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null |
+    sort -u | tr '\n' ' ') || true
+  echo "  apps running: ${running:-none}"
+  [ "$running" = "$want" ] ||
+    { echo "the group runs ${running:-nothing}, want ${want}"; fail=1; }
+  for app in "$@"; do
+    image=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
+    wait_image_ready "${app}-0" "$image" ||
+      { echo "${app}-0 is not ready on the chart's ${image} (it runs $(pod_image "${app}-0" || true))"; fail=1; }
+  done
+}
+
 no_klog() {
   # Every transcript this run wrote: a new command names its file, and a
   # hand-written list once hid a klog line.
@@ -14092,6 +14633,8 @@ elif [ "$SCENARIO" = migrate-home ]; then
   migrate_home_box
 elif [ "$SCENARIO" = cell ]; then
   cell_box
+elif [ "$SCENARIO" = group ]; then
+  group_box
 else
   foreign_gateway
 fi
@@ -14111,12 +14654,14 @@ if [ "$fail" != 0 ]; then
 fi
 
 elapsed=$SECONDS
-if [ "$fail" = 0 ]; then log "PASS (${SCENARIO})"; else log "FAIL (${SCENARIO})"; fi
-echo "wall time (${SCENARIO}): ${elapsed}s"
+# A scenario that is one of several (a cell, a group) says which in its own lines.
+LABEL=${SCENARIO_LABEL:-$SCENARIO}
+if [ "$fail" = 0 ]; then log "PASS (${LABEL})"; else log "FAIL (${LABEL})"; fi
+echo "wall time (${LABEL}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = cell ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-apps ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"

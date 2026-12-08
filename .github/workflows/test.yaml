@@ -696,3 +696,106 @@ jobs:
           fi
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-box.sh cell
+
+  # ---- one kind cluster per wiring group ------------------------------------
+  # The groups are hack/e2e/groups.yaml's, not this file's: hack/e2egroups prints one
+  # entry per group with its apps, the wiring Job's receipt rows its catalog edges
+  # write, and whether it is the one whose references are migrated. A new `calls:` edge
+  # in the catalog fails hack/e2egroups' own test until a group runs both ends, so the
+  # matrix cannot fall behind the chart.
+  #
+  # The setup job is the same one the cells use, because `strategy.matrix` cannot run a
+  # program: it prints the JSON once and the group jobs read it through fromJSON.
+  e2e-groups:
+    needs: [changes]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-groups
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.groups.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: groups
+        name: the groups, from the catalog
+        run: |
+          go run ./hack/e2egroups > groups.json
+          {
+            echo 'matrix<<EOF'
+            cat groups.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          python3 -c 'import json,sys; print(len(json.load(open("groups.json"))["include"]), "groups")'
+
+  # One cluster per group: the group's apps in one release, the wiring Job's receipt
+  # rows, and each caller's own test of each callee. fail-fast off, so one stack's
+  # wiring red does not hide the other three. Each timeout is twice the group's
+  # measured time, in hack/e2e/groups.yaml, and a group's own log ends with its
+  # `wall time (group <name>)`.
+  e2e-group:
+    needs: [changes, e2e-groups]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-group (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.e2e-groups.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      # The group's own facts, printed by hack/e2egroups: its apps, the receipt rows
+      # its edges write, and whether its references are seeded and migrated.
+      E2E_GROUP_NAME: ${{ matrix.group }}
+      E2E_GROUP_APPS: ${{ matrix.apps }}
+      E2E_GROUP_RECEIPTS: ${{ matrix.receipts }}
+      E2E_GROUP_MIGRATE: ${{ matrix.migrate }}
+      E2E_GROUP_VALUES: ${{ toJSON(matrix.values) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: install kind
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kind"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: install kubectl
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kubectl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: merge the pull request's release files into this ref
+        if: inputs.overlay-ref != ''
+        run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # The same runner's AppArmor profile e2e-box unloads: the torrent group runs the
+      # daemon, and /usr/bin/transmission-daemon's profile denies it /config.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
+      - run: hack/e2e-box.sh group
