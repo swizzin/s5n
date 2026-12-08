@@ -116,6 +116,12 @@ PYNONE
     migrate_forward_stop
     return "$rc"
   fi
+  # The plan named this app's media server as one box does not migrate, and left it
+  # where the source had it: a Jellyfin box's own server is not what the source's
+  # Maintainerr was set up against.
+  grep -qF "store media servers box does not migrate; they are left as stored" "$WORK/cutover.txt" ||
+    { echo "the plan did not name the media server it leaves as stored:";
+      grep -i "jellyfin\|media server" "$WORK/cutover.txt" | head -5; return 1; }
   migrate_forward "$NS" svc/maintainerr 6246 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/maintainerr/api" "$MIGRATE_LEGACY_NS" <<'PY'
 import json, sys, urllib.request

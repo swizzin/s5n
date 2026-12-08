@@ -12,8 +12,8 @@ EOF
 }
 
 # e2e_app_filebrowser_before_start: the image has no config of its own to start on, so
-# a cell writes it before the container does; migrate-apps calls the source below
-# before its manifests, which is the same moment.
+# a cell writes it before the container does, which is the moment the source below
+# needs it.
 e2e_app_filebrowser_before_start() {
   e2e_app_filebrowser_source "${CELL_SRC}"
 }
