@@ -226,6 +226,23 @@ func TestDiscoverFindsTheDataRootWithAUsenetClientOverTheRoot(t *testing.T) {
 	}
 }
 
+// A client's own answer wins over --data-path, and the read says the flag was not
+// the one used: the flag is for a source that has no client to ask.
+func TestDiscoverNotesADataPathTheClientOverrides(t *testing.T) {
+	f := newFixture(t).downloadsMount(t, "qbittorrent", "ghcr.io/home-operations/qbittorrent:5.3.0", 8080)
+	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n")
+	f.dataPath = "/srv/elsewhere"
+
+	p, rep := f.discover(t)
+	if p.Data == nil || p.Data.Root != "/srv/library" {
+		t.Fatalf("data = %#v, want the root the client's save path names", p.Data)
+	}
+	if !mentions(rep.Notes, "--data-path") {
+		t.Errorf("the notes do not say --data-path was not used: %#v", rep.Notes)
+	}
+}
+
 // A source with no download client at all: the person names the root, and the
 // library the Arrs keep under it is what box adopts.
 func TestDiscoverTakesTheDataRootThePersonNames(t *testing.T) {

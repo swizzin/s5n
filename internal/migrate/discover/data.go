@@ -74,6 +74,11 @@ func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
 	if client == nil {
 		return d.findDataWithoutClient(ctx)
 	}
+	if given := strings.TrimSpace(d.opt.DataPath); given != "" {
+		// The client's own answer wins, and the person is told theirs was not
+		// the one used: the flag is for a source that has no client to ask.
+		d.note("%s's save path names the data root, so --data-path (%s) is not used: it is for a source that runs no download client", name, given)
+	}
 	savePath, fallback, err := d.clientSavePath(client)
 	if err != nil {
 		return nil, err
