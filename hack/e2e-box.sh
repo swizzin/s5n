@@ -13349,28 +13349,39 @@ open(path, "w", encoding="utf-8").write(yaml.safe_dump(doc, sort_keys=False))
 PY
 }
 
-# group_receipt <row>...: the rows the group's edges write, read from the Job's own
-# receipt. A row is `a|b` when the chart decides the name, and the one the release has
-# is the row. A row is ok, or pending or skipped with the reason the Job gave: a group's
-# Plex is unclaimed and a migrated Jellyfin's accounts are its own, and both say so.
+# group_receipt <row>...: the Job's word on each row the group's edges write, from the
+# install's receipt and from the run after it. A row one run writes and another reports
+# differently (Seerr's setup is the one) is the same edge either way: the row is taken
+# from the newer receipt, then from the older. A row neither has, or one that failed, is
+# the group's failure; pending and skipped carry the Job's reason and pass.
 group_receipt() { # group_receipt <row>...
-  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' >"$WORK/group-status.json" ||
+  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' >"$WORK/group-receipt-2.json" ||
     { echo "the release published no wiring status in ${NS}"; return 1; }
-  python3 - "$WORK/group-status.json" "$@" <<'PY'
+  python3 - "$WORK/group-receipt-1.json" "$WORK/group-receipt-2.json" "$@" <<'PY'
 import json, sys
 
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-steps = {s.get("name"): s for s in doc.get("steps") or []}
+runs = []
+for path in sys.argv[1:3]:
+    try:
+        runs.append(json.load(open(path, encoding="utf-8")))
+    except (OSError, ValueError):
+        runs.append({})
+newest = runs[1]
 problems = []
-if doc.get("status") != "ok":
-    problems.append("the Job's receipt is %r, and a group's runs ok" % doc.get("status"))
-for row in sys.argv[2:]:
-    found = [steps[name] for name in row.split("|") if name in steps]
-    if not found:
-        problems.append("%s: the Job wrote no such row, and the receipt holds %s"
-                        % (row, ", ".join(sorted(steps))))
+if newest.get("status") != "ok":
+    problems.append("the Job's receipt is %r, and a group's runs ok" % newest.get("status"))
+for want in sys.argv[3:]:
+    step = None
+    for doc in (newest, runs[0]):
+        for name in want.split("|"):
+            step = next((s for s in doc.get("steps") or [] if s.get("name") == name), None)
+            if step:
+                break
+        if step:
+            break
+    if step is None:
+        problems.append("%s: neither receipt has such a row" % want)
         continue
-    step = found[0]
     detail = step.get("detail") or ""
     print("  %-34s %-8s %s" % (step.get("name"), step.get("result"), detail))
     if step.get("result") not in ("ok", "pending", "skipped"):
@@ -13606,6 +13617,10 @@ group_box() {
     group_install_box $apps
   fi
   [ "$fail" = 0 ] || return 0
+  # The install's receipt is kept: the run after it replaces rows that say something
+  # different the second time (Seerr's setup), and both are the Job's word on an edge.
+  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' >"$WORK/group-receipt-1.json" ||
+    { echo "the release published no wiring status in ${NS}"; fail=1; return 0; }
   # The group's own proof, whichever way it installed.
   # shellcheck disable=SC2086 # one row per word, from the matrix
   group_receipt $receipts || fail=1
