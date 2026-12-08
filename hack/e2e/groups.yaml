@@ -10,8 +10,7 @@
 # declares. `timeout` is the job's minutes: twice the group's measured time, written
 # the way the app cells' comment does. `migrate` marks the one group whose references
 # are seeded in a source install, cut over and read back, rather than switched on by a
-# fresh install. `values` is the group's own block, merged over the apps' own blocks,
-# for a stack whose shape is more than "every app on".
+# fresh install. Which instances exist is the grant's, so a group sets no instance.
 #
 # The drawn stacks are the design's. An app is here that the design's list does not
 # name when an edge needs it at one end, or when an app cannot run without it: Lidarr in
@@ -31,19 +30,13 @@ groups:
     apps: [sabnzbd, nzbget, nzbhydra2, jackett, sonarr, radarr, lidarr, prowlarr, autobrr]
     timeout: 30
 
-  # Two media servers and the apps that read them. Seerr is set up against the Jellyfin
-  # one: the Job finishes that setup by itself, and a Plex-mode Seerr's row waits for a
-  # person's sign-in, so the group could not assert it.
+  # Two media servers and the apps that read them. A release that runs Plex sets its
+  # Seerr up against Plex (the chart's rule, and the grant owns which instances exist),
+  # so this group's Seerr row waits for a person's sign-in; the group that runs no Plex
+  # is the one whose Seerr the Job finishes by itself.
   - name: media
     apps: [qbittorrent, transmission, sonarr, radarr, plex, tautulli, seerr, jellyfin, emby, lidarr, bazarr, maintainerr, jfa-go]
     timeout: 30
-    values:
-      apps:
-        seerr:
-          instances:
-            - suffix: ""
-              enabled: true
-              mediaServer: jellyfin
 
   # The references one app points at another: qui's and autobrr's clients and Arrs,
   # Prowlarr's applications, the Arrs' download clients, Bazarr's Arr pair and Seerr's

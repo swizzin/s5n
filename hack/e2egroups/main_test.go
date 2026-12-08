@@ -61,6 +61,56 @@ func TestEveryGroupAppIsACatalogApp(t *testing.T) {
 	}
 }
 
+// TestAnExplainedEdgeNamesAGroupAndItsApps: a per-group reason is for an edge that
+// group really runs, so a reason left behind by a moved app fails here.
+func TestAnExplainedEdgeNamesAGroupAndItsApps(t *testing.T) {
+	cat := loadCatalog(t)
+	groups := map[string]bool{}
+	for _, g := range loadGroups(t) {
+		groups[g.Name] = true
+	}
+	for key, why := range unwrittenIn {
+		if !groups[key[0]] {
+			t.Errorf("unwrittenIn names group %q, which is not a group", key[0])
+			continue
+		}
+		g := groupNamed(t, key[0])
+		app, ok := cat.App(key[1])
+		if !ok || !hasApp(g, key[1]) || !hasApp(g, key[2]) {
+			t.Errorf("group %s: the reason for %s -> %s names an app it does not run", g.Name, key[1], key[2])
+			continue
+		}
+		if !contains(app.Calls, key[2]) {
+			t.Errorf("group %s: %s -> %s is not a catalog call", g.Name, key[1], key[2])
+		}
+		if why == "" {
+			t.Errorf("group %s: %s -> %s has no reason", g.Name, key[1], key[2])
+		}
+	}
+}
+
+// groupNamed is one group by name, for a test that starts from a reason.
+func groupNamed(t *testing.T, name string) Group {
+	t.Helper()
+	for _, g := range loadGroups(t) {
+		if g.Name == name {
+			return g
+		}
+	}
+	t.Fatalf("no group named %q", name)
+	return Group{}
+}
+
+// contains reports whether a list holds a name.
+func contains(list []string, name string) bool {
+	for _, item := range list {
+		if item == name {
+			return true
+		}
+	}
+	return false
+}
+
 // TestTheGroupsAreTheDecidedFour: the four stacks the design draws, one of them the
 // migration group. A rename or a fifth group is a decision, not a refactor.
 func TestTheGroupsAreTheDecidedFour(t *testing.T) {
@@ -125,10 +175,11 @@ func TestEveryEdgeInsideAGroupIsWrittenOrExplained(t *testing.T) {
 				}
 				rows := receiptRows(g, caller.Name, callee)
 				pair := [2]string{caller.Name, callee}
+				_, inGroup := unwrittenIn[[3]string{g.Name, caller.Name, callee}]
 				switch {
-				case len(rows) > 0 && explained[pair]:
-					t.Errorf("%s -> %s is both a receipt row (%v) and one of unwritten", caller.Name, callee, rows)
-				case len(rows) == 0 && !explained[pair]:
+				case len(rows) > 0 && (explained[pair] || inGroup):
+					t.Errorf("group %s: %s -> %s is both a receipt row (%v) and one of unwritten", g.Name, caller.Name, callee, rows)
+				case len(rows) == 0 && !explained[pair] && !inGroup:
 					t.Errorf("group %s runs %s -> %s and the Job writes no row for it: give it one in receiptRows, or say why in unwritten", g.Name, caller.Name, callee)
 				}
 			}

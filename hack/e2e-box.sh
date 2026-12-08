@@ -10291,6 +10291,11 @@ migrate_box() {
     echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
   fi
   # box as root, in a container (see box_root): a static binary, so no base image.
+  mkdir -p "$WORK/boxroot"
+  cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
+  printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
+  docker build -q -t "$BOX_ROOT_IMAGE" "$WORK/boxroot" >/dev/null || {
+    echo "could not build the image box runs in as root"; fail=1; return 0; }
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
   mkdir -p "$WORK/source"
@@ -12563,7 +12568,7 @@ PYCHECK
 # written by hand: what a stopped source leaves is all discovery reads.
 migrate_home_box() {
   local src="$WORK/hostfs/legacy" puid pgid folder file command snapshot revision state
-  local sync_home before after
+  local sync_home before after home_report
   puid=$(id -u)
   pgid=$(id -g)
   DATA_PATH="$src/var/data"
@@ -12815,6 +12820,15 @@ EOF
   has_receipt "$WORK/apply-home.txt" ||
     { echo "the run after the operator's mv reported no healthy receipt"; fail=1; }
   migrate_assert_ready "$CTX" qbittorrent syncthing || { fail=1; return 0; }
+  # The run's page names the folder it renamed out of the source's home in the
+  # source's own spelling: `~` is the source image's home, not the box's.
+  home_report="${snapshot%.tar.gz}-apply-report.txt"
+  config_read "$CLUSTER" "$home_report" >"$WORK/home-report.txt" 2>/dev/null ||
+    { echo "the run wrote no report beside ${snapshot}"; fail=1; return 0; }
+  # shellcheck disable=SC2088 # the row prints the source's own ~ path, not this host's
+  grep -qF "~/Ace → /data/sync/Ace" "$WORK/home-report.txt" ||
+    { echo "the report does not name the folder it renamed out of the source's home in the source's own spelling:";
+      grep -nE "folders|home|Ace" "$WORK/home-report.txt" | head -5; fail=1; }
 
   log "the box serves the folders the operator moved, and a second apply renames nothing"
   for pair in "Ace|ace.txt" "Switch Games|switch.txt"; do
@@ -12923,7 +12937,7 @@ cell_box() {
   mkdir -p "$BOX_TMP"
   chmod 700 "$BOX_TMP"
   # A qBittorrent cell seeds the categories its own source has, not the four the
-  # the fixture's own categories for its Arrs.
+  # source fixture names for its Arrs.
   : "${MIGRATE_DOWNLOAD_CATEGORIES:=TV Movies}"
   # The pins a source install names outside `migrate`: the chart's own images.
   MIGRATE_PLEX_IMAGE=$(chart_image plex) ||
@@ -13309,8 +13323,8 @@ PY
 # an ingress rule the catalog's `calls` did not derive is a refusal here.
 
 # group_values <file> <app>...: one values file for the group, from each app's own
-# block (hack/e2e/apps/<app>.sh) with the group's own block on top: a stack whose shape
-# is more than "every app on" says so in groups.yaml, not in a copy of the app's file.
+# block (hack/e2e/apps/<app>.sh). Which instances exist and what the grant owns stay
+# the grant's: a group switches apps on and names no instance.
 group_values() { # group_values <file> <app>...
   local file=$1 app tmp
   shift
@@ -13322,29 +13336,16 @@ group_values() { # group_values <file> <app>...
     cell_values "$app" "$tmp/$app.yaml" ||
       { echo "group: ${app} carries no values block, and every app file has one"; return 1; }
   done
-  python3 - "$file" "$tmp" "${E2E_GROUP_VALUES:-null}" "$@" <<'PY'
-import json, os, sys, yaml
+  python3 - "$file" "$tmp" "$@" <<'PY'
+import os, sys, yaml
 
-path, tmp, overlay = sys.argv[1:4]
+path, tmp = sys.argv[1:3]
 doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
 apps = doc.setdefault("apps", {})
-for app in sys.argv[4:]:
+for app in sys.argv[3:]:
     block = yaml.safe_load(open(os.path.join(tmp, app + ".yaml"), encoding="utf-8")) or {}
     for name, entry in (block.get("apps") or {}).items():
         apps.setdefault(name, {}).update(entry or {})
-
-
-def merge(base, over):
-    for key, value in over.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            merge(base[key], value)
-        else:
-            base[key] = value
-    return base
-
-
-if overlay and overlay != "null":
-    merge(doc, json.loads(overlay))
 open(path, "w", encoding="utf-8").write(yaml.safe_dump(doc, sort_keys=False))
 PY
 }
@@ -13577,7 +13578,9 @@ group_migrate_box() { # group_migrate_box <app>...
   e2e_app_lidarr_check "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id" || fail=1
   e2e_app_prowlarr_check "$WORK/source/prowlarr.key" || fail=1
   e2e_app_qui_check || fail=1
-  e2e_app_autobrr_check || fail=1
+  # autobrr holds one downloader per edge the group runs: the release's qBittorrent
+  # and an Arr client each, which the migration seeded under names of its own.
+  e2e_app_autobrr_check QBITTORRENT SONARR RADARR LIDARR || fail=1
   bazarr_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' 2>/dev/null | base64 -d || true)
   [ -n "$bazarr_secret" ] || { echo "the release Secret holds no bazarr-apikey"; fail=1; }
   if [ -n "$bazarr_secret" ]; then

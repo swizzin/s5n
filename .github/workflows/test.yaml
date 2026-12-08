@@ -749,7 +749,6 @@ jobs:
       E2E_GROUP_APPS: ${{ matrix.apps }}
       E2E_GROUP_RECEIPTS: ${{ matrix.receipts }}
       E2E_GROUP_MIGRATE: ${{ matrix.migrate }}
-      E2E_GROUP_VALUES: ${{ toJSON(matrix.values) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

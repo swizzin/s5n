@@ -50,10 +50,6 @@ type Group struct {
 	// Migrate says the group's cross-references are seeded in a source install and
 	// read back after the migration, rather than switched on by a fresh install.
 	Migrate bool `yaml:"migrate"`
-	// Values is the values block the group itself adds on top of its apps' own
-	// blocks, for a stack whose shape is more than "every app on": the media group's
-	// Seerr is set up against its Jellyfin, not its Plex.
-	Values map[string]any `yaml:"values,omitempty"`
 }
 
 // manifest is the file's shape, decoded with KnownFields so a typo'd key is an error
@@ -76,8 +72,6 @@ type Row struct {
 	// Receipts are the wiring Job's receipt rows the group's edges write,
 	// space-separated; `a|b` is one row or the other, for a name the chart decides.
 	Receipts string `json:"receipts"`
-	// Values is the group's own values block, merged over its apps' blocks.
-	Values map[string]any `json:"values,omitempty"`
 }
 
 // Matrix is what `strategy.matrix: ${{ fromJSON(...) }}` reads.
@@ -156,7 +150,6 @@ func Rows(cat *catalog.Catalog, groups []Group) []Row {
 			Timeout:  g.Timeout,
 			Migrate:  g.Migrate,
 			Receipts: strings.Join(Receipts(cat, g), " "),
-			Values:   g.Values,
 		})
 	}
 	return out
@@ -246,12 +239,15 @@ func receiptRows(g Group, caller, callee string) []string {
 			return []string{"bazarr/" + callee}
 		}
 	case "seerr":
-		// A Seerr is set up against one server. A fresh install sets a Jellyfin-mode
-		// instance up and stores the address people reach the server at; a migrated one
-		// is the person's, and the row says it is already set up -- both are the Job's
-		// word on the instance rather than on the edge. The Plex-mode row waits for a
-		// person's sign-in, which no group can give it.
-		if callee == "jellyfin" && hasApp(g, "jellyfin") {
+		// The chart sets a Seerr up against Plex when the release runs it and against
+		// Jellyfin otherwise, and the grant owns which instances exist. So a group with
+		// Plex runs the Plex one, whose row waits for a person's sign-in, and only a
+		// Jellyfin-only group stores the server's address people reach it at. A
+		// migrated instance is the person's, and says it is already set up.
+		switch {
+		case callee == "plex" && hasApp(g, "plex"):
+			return []string{"seerr/plex"}
+		case callee == "jellyfin" && !hasApp(g, "plex"):
 			if g.Migrate {
 				return []string{"seerr/setup"}
 			}
@@ -273,6 +269,12 @@ func receiptRows(g Group, caller, callee string) []string {
 		}
 	}
 	return nil
+}
+
+// unwrittenIn is the edge one group runs that its own shape writes no row for: the
+// same pair is a row in the group whose release is shaped the other way.
+var unwrittenIn = map[[3]string]string{
+	{"media", "seerr", "jellyfin"}: "this group runs Plex, so its Seerr is set up against Plex: the Jellyfin address is the row of the group that runs no Plex",
 }
 
 // arrClientRows is the row an Arr writes for each download client it is given: the
@@ -342,10 +344,6 @@ var unwritten = []struct {
 	{
 		why:   "box writes nothing for Flood: its qBittorrent client is the person's own entry in its UI",
 		pairs: [][2]string{{"flood", "qbittorrent"}},
-	},
-	{
-		why:   "a Plex-mode Seerr needs one interactive sign-in before it has an admin, so its row stays pending and proves nothing",
-		pairs: [][2]string{{"seerr", "plex"}},
 	},
 	{
 		why: "Seerr's Arr and Tautulli connections are the person's; the Job sets up its server and libraries",

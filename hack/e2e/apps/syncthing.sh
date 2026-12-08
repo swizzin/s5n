@@ -161,12 +161,6 @@ e2e_app_syncthing_check() { # e2e_app_syncthing_check <device id> <cert>
     echo "the migrated syncthing's cert.pem is not the source's: every peer would see a new device"
     return 1
   fi
-  # The plan moves a folder the source kept in its home by renaming it, and says so in
-  # the source's own spelling: `~` is the source image's home, not the box's.
-  # shellcheck disable=SC2088 # the row prints the source's own ~ path, not this host's
-  grep -qF "~/home-tilde → /data/sync/home-tilde" "$WORK/cutover.txt" ||
-    { echo "the plan does not name the folder it renames out of the source's home in the source's own spelling:";
-      grep -E "folders|home-" "$WORK/cutover.txt" | head -5; return 1; }
   migrate_forward "$NS" svc/syncthing 8384 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$wanted" <<'PY'
 import json, sys, urllib.request

@@ -54,19 +54,15 @@ e2e_app_jfa_go_source() {
 e2e_app_jfa_go_after_install() {
   local pass rc want status_waiting
   # An app whose sign-in no run has proved is held off rather than started to fail, and
-  # both the plan and box status say which step is missing.
-  for want in "! jfa-go" "waiting" "jellyfin/login is pending" "jellyfin-box-password"; do
-    grep -qF "$want" "$WORK/cutover.txt" ||
-      { echo "the plan that held jfa-go off does not say so (${want}):";
-        grep -v '^$' "$WORK/cutover.txt" | tail -12; return 1; }
-  done
+  # box status is where that state is printed: the app waiting, the step that is
+  # pending, and the Secret key a person gives the account.
   if $K -n "$NS" get statefulset jfa-go >/dev/null 2>&1; then
     echo "jfa-go was started although no run had proved Jellyfin's login"
     return 1
   fi
   status_waiting=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || true
-  for want in "jellyfin/login is pending" "jellyfin-box-password"; do
+  for want in "jfa-go" "waiting" "jellyfin/login is pending" "jellyfin-box-password"; do
     grep -qF "$want" <<<"$status_waiting" ||
       { echo "box status does not say jfa-go waits for Jellyfin's login (${want}):";
         grep -v '^$' <<<"$status_waiting" | head -12; return 1; }
