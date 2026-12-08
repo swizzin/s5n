@@ -1,8 +1,12 @@
 // Package deluge rewrites what a migrated Deluge stored about paths: the daemon's
-// download and torrent-file directories, the web UI's absolute certificate paths, each
-// torrent's save path in libtorrent's resume data, and the place each torrent has in the
-// queue, which is a pickle. A torrent that kept the source's paths finds none of its
-// files and rechecks from zero, with the copies right there.
+// download and torrent-file directories, the watch folder its AutoAdd plugin kept, the
+// web UI's absolute certificate paths, each torrent's save path in libtorrent's resume
+// data, and the place each torrent has in the queue, which is a pickle. A torrent that
+// kept the source's paths finds none of its files and rechecks from zero, with the
+// copies right there. The settings that are the image's own -- where its plugins are
+// scanned from and the GeoIP database it would read -- are given the chart image's
+// values instead, so a source on another image does not leave them naming a directory
+// this one does not have.
 //
 // The config files are two concatenated JSON objects each (deluge/config.py:450-490 at
 // 2.2.0), and every key this package does not name comes back as the app stored it.
@@ -40,9 +44,38 @@ const (
 	resumeRel = "state/torrents.fastresume"
 )
 
-// corePaths are the daemon's own path settings (deluge/core/preferencesmanager.py:43,55,97
-// at 2.2.0).
-var corePaths = []string{"download_location", "torrentfiles_location", "move_completed_path"}
+// corePaths are the daemon's path settings: where a torrent is saved, where a .torrent
+// copy is kept, where a finished one moves to, and autoadd_location, the watch folder a
+// 1.x AutoAdd plugin kept and a 2.x daemon still writes back
+// (deluge/core/preferencesmanager.py:46,51,97 at 2.2.0).
+var corePaths = []string{"download_location", "torrentfiles_location", "move_completed_path", "autoadd_location"}
+
+// coreHistory are the two lists of directories the UI remembers as recently used: a
+// rule that covers one is rewritten, and one no rule covers is left as it is, because
+// it records where a torrent was once saved and nothing reads it.
+var coreHistory = []string{"download_location_paths_list", "move_completed_paths_list"}
+
+// coreImage are the image's own install paths, with the value the chart's image holds: the
+// plugin scan directory, /config/plugins under HOME=/config (preferencesmanager.py:56 at
+// 2.2.0), and the GeoIP database a distribution packages and this image does not ship
+// (apps/deluge/Dockerfile at 2.2.0 installs tini and libstdc++ only).
+var coreImage = []imagePath{
+	{"plugins_location", "/config/plugins"},
+	{"geoip_db_location", "/usr/share/GeoIP/GeoIP.dat"},
+}
+
+// autoaddRel is the AutoAdd plugin's own state: the watch folders it checks
+// (deluge_autoadd/core.py:37,84 at 2.2.0), in the same two-object form as every other
+// Deluge config file.
+const autoaddRel = "autoadd.conf"
+
+// autoaddPaths are the keys of one watch folder that hold a directory: the folder as
+// the person typed it and as it resolved, and the two places a torrent it loads is
+// saved. A watch folder that stayed the source's is one nothing drops a .torrent in.
+var autoaddPaths = []string{"path", "abspath", "download_location", "move_completed_path"}
+
+// imagePath is one setting that is the image's own, with the value it holds there.
+type imagePath struct{ key, image string }
 
 // webPaths are the web UI's certificate settings, relative to the config directory by
 // default (server.py:53-54): only an absolute one is a path this box would move.
@@ -133,10 +166,13 @@ type analysis struct {
 
 func analyse(in rewrite.Input) (*analysis, error) {
 	a := &analysis{in: in, changes: make(map[changeKey]int), files: map[string]outFile{}}
-	if err := a.configFile(coreRel, corePaths); err != nil {
+	if err := a.configFile(coreRel, corePaths, coreImage, coreHistory); err != nil {
 		return nil, err
 	}
-	if err := a.configFile(webRel, webPaths); err != nil {
+	if err := a.configFile(webRel, webPaths, nil, nil); err != nil {
+		return nil, err
+	}
+	if err := a.autoaddFile(); err != nil {
 		return nil, err
 	}
 	if err := a.stateFile(); err != nil {
@@ -186,9 +222,10 @@ func (a *analysis) apply() error {
 	return nil
 }
 
-// configFile rewrites the path strings in one of the two JSON settings files. A key
-// holding anything but a string is not a path and is left alone.
-func (a *analysis) configFile(name string, keys []string) error {
+// configFile decides one of the two-object settings files: the path strings, the image's
+// own settings and the directories a list remembers. The file is written only when one of
+// them changed.
+func (a *analysis) configFile(name string, keys []string, image []imagePath, history []string) error {
 	path := filepath.Join(a.in.Dir, name)
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -206,6 +243,27 @@ func (a *analysis) configFile(name string, keys []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
+	changed := a.pathKeys(name, keys, fields)
+	if a.imageOwned(name, image, fields) {
+		changed = true
+	}
+	if a.history(name, history, fields) {
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	settings, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	a.files[name] = outFile{data: append(append([]byte(header), '\n'), settings...), mode: info.Mode().Perm()}
+	return nil
+}
+
+// pathKeys moves every path setting through the app's table; one no rule covers is a gap.
+// A key holding anything but a string is not a path and is left alone.
+func (a *analysis) pathKeys(name string, keys []string, fields map[string]json.RawMessage) bool {
 	changed := false
 	for _, key := range keys {
 		stored, ok := stringValue(fields[key])
@@ -229,14 +287,122 @@ func (a *analysis) configFile(name string, keys []string) error {
 		changed = true
 		a.change(name, key, 1)
 	}
+	return changed
+}
+
+// imageOwned gives the settings that are the image's own the image's values: a source on
+// another image keeps its plugins and its GeoIP database elsewhere, and the box runs this
+// one.
+func (a *analysis) imageOwned(name string, image []imagePath, fields map[string]json.RawMessage) bool {
+	changed := false
+	for _, p := range image {
+		stored, ok := stringValue(fields[p.key])
+		if !ok || stored == p.image {
+			// A key the file lacks is answered by the daemon's default, which is the
+			// image's value already.
+			continue
+		}
+		fields[p.key] = marshal(p.image)
+		changed = true
+		a.change(name, p.key, 1)
+		a.notes = append(a.notes, fmt.Sprintf("%s is the image's own, and this box runs the chart's image: %s → %s", p.key, stored, p.image))
+	}
+	return changed
+}
+
+// history moves the directories a list remembers when a rule covers them, and leaves the
+// rest: the list is what happened, not what the app reads.
+func (a *analysis) history(name string, lists []string, fields map[string]json.RawMessage) bool {
+	changed := false
+	for _, key := range lists {
+		var list []string
+		if err := json.Unmarshal(fields[key], &list); err != nil || len(list) == 0 {
+			continue
+		}
+		moved := false
+		for i, stored := range list {
+			out, covered := a.in.Plan.Rewrite(a.in.App, stored)
+			if !covered || out == stored {
+				continue
+			}
+			list[i] = out
+			moved = true
+		}
+		if !moved {
+			continue
+		}
+		encoded, err := json.Marshal(list)
+		if err != nil {
+			continue
+		}
+		fields[key] = encoded
+		changed = true
+		a.change(name, key, 1)
+	}
+	return changed
+}
+
+// autoaddFile rewrites the watch folders the AutoAdd plugin keeps: each is a directory a
+// person drops a .torrent in, so it moves with the tree it lives in like any other path.
+// A plugin the source never used has no file, and one it used is rewritten whole.
+func (a *analysis) autoaddFile() error {
+	path := filepath.Join(a.in.Dir, autoaddRel)
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", autoaddRel, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", autoaddRel, err)
+	}
+	fields, header, err := parseConfig(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", autoaddRel, err)
+	}
+	held, ok := fields["watchdirs"]
+	if !ok {
+		return nil
+	}
+	var watchdirs map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(held, &watchdirs); err != nil {
+		return fmt.Errorf("%s: watchdirs is not a map of watch folders: %w", autoaddRel, err)
+	}
+	changed := false
+	for id, watch := range watchdirs {
+		for _, key := range autoaddPaths {
+			stored, ok := stringValue(watch[key])
+			if !ok || stored == "" {
+				continue
+			}
+			out, covered := a.in.Plan.Rewrite(a.in.App, stored)
+			if !covered {
+				a.uncover = append(a.uncover, plan.Uncovered{App: a.in.App, File: autoaddRel, Key: "watchdirs." + id + "." + key, Path: stored})
+				continue
+			}
+			if out == stored {
+				continue
+			}
+			watch[key] = marshal(out)
+			changed = true
+			a.change(autoaddRel, "watchdirs."+id+"."+key, 1)
+		}
+	}
 	if !changed {
 		return nil
 	}
+	encoded, err := json.Marshal(watchdirs)
+	if err != nil {
+		return fmt.Errorf("%s: %w", autoaddRel, err)
+	}
+	fields["watchdirs"] = encoded
 	settings, err := json.Marshal(fields)
 	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return fmt.Errorf("%s: %w", autoaddRel, err)
 	}
-	a.files[name] = outFile{data: append(append([]byte(header), '\n'), settings...), mode: info.Mode().Perm()}
+	a.files[autoaddRel] = outFile{data: append(append([]byte(header), '\n'), settings...), mode: info.Mode().Perm()}
 	return nil
 }
 

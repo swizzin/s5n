@@ -258,6 +258,165 @@ func TestPortsComeFromTheSource(t *testing.T) {
 	}
 }
 
+// A watch folder is where a person drops a .torrent, in core.conf for a 1.x source and
+// in the AutoAdd plugin's own file for a 2.x one, so both move with the tree they live in:
+// a migrated client watching the source's folder instead loads nothing.
+func TestTheAutoAddWatchFoldersMove(t *testing.T) {
+	dir := sourceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, coreRel), twoObjects(1, 1, `{
+		"download_location": "/home/seed/downloads",
+		"torrentfiles_location": "/home/seed/downloads",
+		"move_completed_path": "/home/seed/downloads",
+		"autoadd_location": "/home/seed/downloads/watch"
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, autoaddRel), twoObjects(1, 1, `{
+		"watchdirs": {
+			"1": {"enabled": true, "path": "/home/seed/downloads/watch",
+			      "abspath": "/home/seed/downloads/watch",
+			      "download_location": "/home/seed/downloads/tv",
+			      "move_completed_path": "/home/seed/downloads"},
+			"2": {"enabled": false, "path": "elsewhere", "abspath": "elsewhere"}
+		},
+		"next_id": 3
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Write(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if len(rep.Uncovered) != 0 {
+		t.Fatalf("uncovered = %v", rep.Uncovered)
+	}
+	core := readConfig(t, filepath.Join(dir, coreRel))
+	if got := str(t, core["autoadd_location"]); got != "/data/downloads/watch" {
+		t.Errorf("core.conf autoadd_location = %q, want /data/downloads/watch", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, autoaddRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, _, err := parseConfig(raw)
+	if err != nil {
+		t.Fatalf("the rewritten autoadd.conf does not parse: %v", err)
+	}
+	var watchdirs map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(fields["watchdirs"], &watchdirs); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"path":                "/data/downloads/watch",
+		"abspath":             "/data/downloads/watch",
+		"download_location":   "/data/downloads/tv",
+		"move_completed_path": "/data/downloads",
+	} {
+		if got := str(t, watchdirs["1"][key]); got != want {
+			t.Errorf("watchdirs.1.%s = %q, want %q", key, got, want)
+		}
+	}
+	// A watch folder that is not an absolute path is inside the config tree, which the
+	// app moves with, and the plugin's own other keys are the app's.
+	if got := str(t, watchdirs["2"]["path"]); got != "elsewhere" {
+		t.Errorf("watchdirs.2.path = %q, want the source's relative path", got)
+	}
+	if string(fields["next_id"]) != "3" {
+		t.Errorf("next_id = %s, want the source's 3", fields["next_id"])
+	}
+}
+
+// A plugin state with no watch folder is not a failure: the plugin wrote one because it
+// had been enabled, and every folder it ever had was removed from its own page.
+func TestAnEmptyAutoAddIsCarried(t *testing.T) {
+	dir := sourceDir(t)
+	body := twoObjects(1, 1, `{"next_id": 1}`)
+	if err := os.WriteFile(filepath.Join(dir, autoaddRel), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Write(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if len(rep.Uncovered) != 0 {
+		t.Fatalf("uncovered = %v", rep.Uncovered)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, autoaddRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, body) {
+		t.Fatalf("a file with no watch folder was rewritten:\n%s", after)
+	}
+}
+
+// The plugin scan directory and the GeoIP database are the image's own: a source on a
+// distribution package keeps its plugins under a path this image does not scan, and its
+// GeoIP database is one this image never installs.
+func TestTheImagesOwnSettingsAreTheChartImages(t *testing.T) {
+	dir := sourceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, coreRel), twoObjects(1, 1, `{
+		"download_location": "/home/seed/downloads",
+		"plugins_location": "/usr/lib/python3/dist-packages/deluge/plugins",
+		"geoip_db_location": "/var/lib/GeoIP/GeoIP.dat"
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Write(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	core := readConfig(t, filepath.Join(dir, coreRel))
+	for key, want := range map[string]string{
+		"plugins_location":  "/config/plugins",
+		"geoip_db_location": "/usr/share/GeoIP/GeoIP.dat",
+	} {
+		if got := str(t, core[key]); got != want {
+			t.Errorf("%s = %q, want the image's %q", key, got, want)
+		}
+	}
+	notes := strings.Join(rep.Notes, "\n")
+	for _, key := range []string{"plugins_location", "geoip_db_location"} {
+		if !strings.Contains(notes, key+" is the image's own") {
+			t.Errorf("no note says %s is the image's own:\n%s", key, notes)
+		}
+	}
+}
+
+// The two lists of directories the UI remembers are history: a rule that covers one is
+// rewritten so the list still names a directory that exists, and one no rule covers is
+// left as it is rather than refusing the migration for a record of a save.
+func TestTheDirectoryHistoryFollowsThePlanAndIsNeverAGap(t *testing.T) {
+	dir := sourceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, coreRel), twoObjects(1, 1, `{
+		"download_location": "/home/seed/downloads",
+		"download_location_paths_list": ["/home/seed/downloads", "/mnt/elsewhere/old"],
+		"move_completed_paths_list": ["/home/seed/downloads"]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Write(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if len(rep.Uncovered) != 0 {
+		t.Fatalf("uncovered = %v, want none for a list of directories the UI remembers", rep.Uncovered)
+	}
+	core := readConfig(t, filepath.Join(dir, coreRel))
+	var list []string
+	if err := json.Unmarshal(core["download_location_paths_list"], &list); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/data/downloads", "/mnt/elsewhere/old"}
+	if len(list) != len(want) || list[0] != want[0] || list[1] != want[1] {
+		t.Errorf("download_location_paths_list = %q, want %q", list, want)
+	}
+}
+
 // A file this package cannot read is refused, not replaced: it is the app's, and a
 // person's settings are the loss.
 func TestAMalformedConfigIsRefused(t *testing.T) {
