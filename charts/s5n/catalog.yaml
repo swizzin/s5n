@@ -81,7 +81,7 @@ apps:
     # it (docs/box.md, "Root assigns the node ports apps declare").
     ports:
       - block: torrent
-        row: torrent port
+        row: qbittorrent torrent port
     questions: []
 
   transmission:

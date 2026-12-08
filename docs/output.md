@@ -345,7 +345,7 @@ where things live
   data    /srv/s5n/data    exists  /dev/vda  xfs  1.8 TiB free
   config  /srv/s5n/config  new     /dev/vda  xfs  1.8 TiB free
 · box.example.com  Let's Encrypt · resolves to 203.0.113.7
-· torrent port   picked    30013
+· qbittorrent torrent port  picked    30013
 ✓ grant          20 keys
 · values         already says this
 ✓ directories    12 made

@@ -1021,7 +1021,7 @@ func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
 		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's, rTorrent's, Deluge's two and Syncthing's", len(ports))
 	}
 	want := []NodePort{
-		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "torrent port"},
+		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "qbittorrent torrent port"},
 		{App: "transmission", Block: "torrent", Key: "apps.transmission.torrent.port", Row: "transmission torrent port"},
 		{App: "rtorrent", Block: "torrent", Key: "apps.rtorrent.torrent.port", Row: "rtorrent torrent port"},
 		{App: "deluge", Block: "torrent", Key: "apps.deluge.torrent.port", Row: "deluge torrent port"},

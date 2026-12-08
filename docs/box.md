@@ -1710,7 +1710,9 @@ data. Everything it will change is written down before it changes anything.
   finished is never on a schedule, and a host that already had a box keeps the units
   its own bootstrap wrote, because that run adopts and writes none.
   The torrent port is decided for the box rather than for the app list this run writes,
-  and each port the source announced is kept when this cluster can use it.
+  and each port the source announced is kept when this cluster can use it. A port decided
+  for an app this run does not switch on is written to the grant without a line of its
+  own: the row names only the apps the person chose to run.
   The install is what the run's one answer buys, so it comes after that answer: on a
   host with no box the run decides what it would install and what it would move first,
   asks, and only then installs. An answer of no leaves the host as it was -- no k0s, no

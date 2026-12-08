@@ -198,7 +198,7 @@ func TestTorrentPortIsPickedAndRecorded(t *testing.T) {
 	if !strings.Contains(grant, "torrent:\n      port: 30001") {
 		t.Fatalf("the grant does not record the picked port:\n%s", grant)
 	}
-	if got := h.out.String(); !strings.Contains(got, "· torrent port   picked    30001\n") {
+	if got := h.out.String(); !strings.Contains(got, "· qbittorrent torrent port  picked    30001\n") {
 		t.Fatalf("init did not report the port it picked:\n%s", got)
 	}
 }
@@ -296,7 +296,7 @@ func TestTorrentPortIsPickedAboveTheBandWhenItIsFull(t *testing.T) {
 	if grant := h.read(h.grantPath); !strings.Contains(grant, fmt.Sprintf("torrent:\n      port: %d", hi+1)) {
 		t.Fatalf("the grant does not record the port above the band:\n%s", grant)
 	}
-	if got := h.out.String(); !strings.Contains(got, fmt.Sprintf("· torrent port   picked    %d\n", hi+1)) {
+	if got := h.out.String(); !strings.Contains(got, fmt.Sprintf("· qbittorrent torrent port  picked    %d\n", hi+1)) {
 		t.Fatalf("init did not report the port above the band:\n%s", got)
 	}
 }
@@ -336,7 +336,7 @@ func TestEveryEnabledAppsPortIsDecided(t *testing.T) {
 	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
 	apps := []string{"alpha", torrentApp, "transmission"}
 
-	ports, err := h.decision.decidePorts(context.Background(), apps, nil, h.options())
+	ports, err := h.decision.decidePorts(context.Background(), apps, apps, nil, h.options())
 	if err != nil {
 		t.Fatalf("decide the ports: %v\n%s", err, h.out)
 	}
@@ -351,14 +351,61 @@ func TestEveryEnabledAppsPortIsDecided(t *testing.T) {
 		t.Fatalf("the second app's port = %d, want 30002", got)
 	}
 	got := h.out.String()
-	if !strings.Contains(got, "· torrent port   picked    30001\n") {
-		t.Fatalf("init did not report qBittorrent's port:\n%s", got)
+	if !strings.Contains(got, "· qbittorrent torrent port  picked    30001\n") {
+		t.Fatalf("init did not report qBittorrent's port by name:\n%s", got)
 	}
-	if !strings.Contains(got, "· sync port      picked    30002\n") {
-		t.Fatalf("init did not report the second app's port:\n%s", got)
+	// One block: the column carrying the port is the same on every row, so a list of
+	// ports scans.
+	if col := portColumn(t, got); col < 0 {
+		t.Fatalf("the two port rows do not line up:\n%s", got)
 	}
-	if i, j := strings.Index(got, "torrent port"), strings.Index(got, "sync port"); i > j {
+	if i, j := strings.Index(got, "qbittorrent torrent port"), strings.Index(got, "sync port"); i > j {
 		t.Fatalf("the ports are not reported in catalog order:\n%s", got)
+	}
+}
+
+// portColumn is the column the word "picked" starts at, when every port row has it
+// there; -1 when the rows disagree.
+func portColumn(t *testing.T, out string) int {
+	t.Helper()
+	col := -1
+	for _, line := range strings.Split(out, "\n") {
+		at := strings.Index(line, " picked ")
+		if at < 0 {
+			continue
+		}
+		if col == -1 {
+			col = at
+			continue
+		}
+		if at != col {
+			t.Fatalf("%q puts the state at %d, want %d:\n%s", line, at, col, out)
+		}
+	}
+	if col == -1 {
+		t.Fatalf("no port row names a state:\n%s", out)
+	}
+	return col
+}
+
+// A port is decided for every app root allows, and only the apps this run chose are
+// named: a person who picked one torrent client does not read lines about three.
+func TestOnlyTheChosenAppsPortsAreNamed(t *testing.T) {
+	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
+
+	ports, err := h.decision.decidePorts(context.Background(), []string{torrentApp, "transmission"}, []string{torrentApp}, nil, h.options())
+	if err != nil {
+		t.Fatalf("decide the ports: %v\n%s", err, h.out)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("ports = %v, want both apps' ports decided for the grant", ports)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "qbittorrent torrent port") {
+		t.Fatalf("the chosen app's port was not named:\n%s", out)
+	}
+	if strings.Contains(out, "sync port") {
+		t.Fatalf("a port for an app this run did not choose was printed:\n%s", out)
 	}
 }
 
@@ -518,7 +565,7 @@ func TestTorrentPortIsDecidedForTheAppsAPlanBrings(t *testing.T) {
 	if !strings.Contains(h.read(h.valuesPath), "qbittorrent:\n    enabled: false") {
 		t.Fatalf("the box did not go in with qBittorrent off:\n%s", h.read(h.valuesPath))
 	}
-	if got := h.out.String(); !strings.Contains(got, "· torrent port   picked    30001\n") {
+	if got := h.out.String(); !strings.Contains(got, "· qbittorrent torrent port  picked    30001\n") {
 		t.Fatalf("the migrating init did not say it picked a port:\n%s", got)
 	}
 }
@@ -549,7 +596,7 @@ func TestTorrentPortKeepsTheSourcesPortWhenThisClusterCanUseIt(t *testing.T) {
 	if grant := h.read(h.grantPath); !strings.Contains(grant, "torrent:\n      port: 30047") {
 		t.Fatalf("the grant does not keep the source's port:\n%s", grant)
 	}
-	if got := h.out.String(); !strings.Contains(got, "· torrent port   kept      30047 from the source\n") {
+	if got := h.out.String(); !strings.Contains(got, "· qbittorrent torrent port  kept      30047 from the source\n") {
 		t.Fatalf("init did not say it kept the source's port:\n%s", got)
 	}
 }
@@ -629,7 +676,7 @@ func TestTorrentPortPicksWhenTheSourcesPortCannotBeUsed(t *testing.T) {
 				t.Fatalf("the grant does not record the port box picked (%d):\n%s", tc.want, grant)
 			}
 			got := h.out.String()
-			if !strings.Contains(got, fmt.Sprintf("· torrent port   picked    %d\n", tc.want)) {
+			if !strings.Contains(got, fmt.Sprintf("· qbittorrent torrent port  picked    %d\n", tc.want)) {
 				t.Fatalf("init did not say it picked %d:\n%s", tc.want, got)
 			}
 			if strings.Contains(got, "(the source's, kept)") {

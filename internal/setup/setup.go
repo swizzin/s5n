@@ -547,8 +547,10 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// is a refusal, not a half-finished dialog. Root allows every app on this box, so
 	// every app that declares a port gets one, whether it is on now or not: a port
 	// assigned at allow needs nothing of the user's path. A migrate install switches
-	// apps on after the install, and its ports are decided here too.
-	ports, err := d.decidePorts(ctx, d.Catalog.Names(), grantNow, opts)
+	// apps on after the install, and its ports are decided here too. Only the apps this
+	// run chose are named on screen.
+	chosen := append(append([]string{}, apps...), opts.SwitchesOn...)
+	ports, err := d.decidePorts(ctx, d.Catalog.Names(), chosen, grantNow, opts)
 	if err != nil {
 		return res, err
 	}

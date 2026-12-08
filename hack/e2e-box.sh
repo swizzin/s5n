@@ -10943,7 +10943,7 @@ migrate_box() {
   # even though the migrated config says 6881: the image reads
   # QBT_TORRENTING_PORT at every start.
   log "the torrent port: the install picked one for the band, and qBittorrent announces it"
-  grep -qE '^· torrent port +picked +[0-9]+$' "$WORK/apply-migrate.txt" ||
+  grep -qE '^· qbittorrent torrent port +picked +[0-9]+$' "$WORK/apply-migrate.txt" ||
     { echo "the migrate install did not say it picked a torrent port:";
       grep -i 'torrent port' "$WORK/apply-migrate.txt" || true; fail=1; }
   assert_torrent_port "the migrate install"
@@ -12040,7 +12040,7 @@ migrate_keep_box() {
   # The torrent port is the source's own, kept: it is in this cluster's NodePort
   # range, no Service held it, so peers and any forward keep working.
   log "the torrent port: the install kept the ${MIGRATE_SOURCE_TORRENT_PORT} the source announced"
-  grep -qE "^· torrent port +kept +${MIGRATE_SOURCE_TORRENT_PORT} from the source$" "$WORK/keep-cutover.txt" ||
+  grep -qE "^· qbittorrent torrent port +kept +${MIGRATE_SOURCE_TORRENT_PORT} from the source$" "$WORK/keep-cutover.txt" ||
     { echo "the keep install did not keep the source's torrent port ${MIGRATE_SOURCE_TORRENT_PORT}:";
       grep -i 'torrent port' "$WORK/keep-cutover.txt" || true; fail=1; }
   assert_torrent_port "the keep install" "$MIGRATE_SOURCE_TORRENT_PORT"

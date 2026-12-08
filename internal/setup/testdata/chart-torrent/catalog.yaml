@@ -40,7 +40,7 @@ apps:
     default: false
     ports:
       - block: torrent
-        row: torrent port
+        row: qbittorrent torrent port
     questions: []
   # A second app with a port on the node: configure decides every port in catalog
   # order, and this one is how the tests tell one decision from two.

@@ -134,15 +134,18 @@ func (d *Decision) declaredPorts() []catalog.NodePort {
 	}}
 }
 
-// decidePorts settles a grant port for every allowed app that declares one, in
+// decidePorts settles a grant port for every app root allows that declares one, in
 // catalog order: a port is assigned when root allows the app, not when a user turns
 // it on. It keeps what the grant says and picks only for a box with none, since a
 // working port's peers learned it from the tracker; a port picked earlier in this
 // run is held for the next.
-func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[string]any, opts Options) (map[string]int, error) {
-	running := apps
+//
+// A row names only the apps this run chose: the others' ports are the grant's, held
+// for the day the user switches the app on.
+func (d *Decision) decidePorts(ctx context.Context, allowed, chosen []string, grantNow map[string]any, opts Options) (map[string]int, error) {
+	running := allowed
 	if len(opts.SwitchesOn) > 0 {
-		running = append(append([]string{}, apps...), opts.SwitchesOn...)
+		running = append(append([]string{}, allowed...), opts.SwitchesOn...)
 	}
 	var ports []catalog.NodePort
 	for _, p := range d.declaredPorts() {
@@ -168,8 +171,12 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 	// reserved are the source ports this run keeps: a pick must not take one, because
 	// the app whose peers learned that number comes later in catalog order.
 	var reserved []NodePort
+	// rows are said together, after the last pick: one block, so the column that
+	// carries the port lines up down the whole list.
+	var rows []say.Row
 	read := false
 	for _, p := range ports {
+		shown := contains(chosen, p.App)
 		if port, ok := intAt(grantNow, p.Key); ok && port > 0 {
 			out[p.Key] = port
 			decided = append(decided, NodePort{Port: port})
@@ -197,7 +204,9 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 		// nothing does: the whole NodePort range is the test, not box's band, since
 		// this number was not picked here and moving it costs the connections.
 		if port := opts.SourcePorts[p.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, taken) {
-			d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: p.Row, State: "kept", Facts: []string{fmt.Sprintf("%d from the source", port)}}})
+			if shown {
+				rows = append(rows, say.Row{Mark: say.MarkNote, Name: p.Row, State: "kept", Facts: []string{fmt.Sprintf("%d from the source", port)}})
+			}
 			out[p.Key] = port
 			decided = append(decided, NodePort{Port: port})
 			continue
@@ -211,10 +220,13 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.Row, err)
 		}
-		d.report().Rows([]say.Row{{Mark: say.MarkNote, Name: p.Row, State: "picked", Facts: []string{fmt.Sprintf("%d", port)}}})
+		if shown {
+			rows = append(rows, say.Row{Mark: say.MarkNote, Name: p.Row, State: "picked", Facts: []string{fmt.Sprintf("%d", port)}})
+		}
 		out[p.Key] = port
 		decided = append(decided, NodePort{Port: port})
 	}
+	d.report().Rows(rows)
 	return out, nil
 }
 
@@ -224,7 +236,7 @@ func (d *Decision) decidePorts(ctx context.Context, apps []string, grantNow map[
 func AssignPorts(ctx context.Context, cat *catalog.Catalog, schema []byte, allowed []string, grantNow map[string]any,
 	nodePorts func(context.Context) ([]NodePort, error), rand func(int) int) (map[string]int, error) {
 	d := &Decision{Catalog: cat, Schema: schema, NodePorts: nodePorts, Rand: rand}
-	return d.decidePorts(ctx, allowed, grantNow, Options{})
+	return d.decidePorts(ctx, allowed, allowed, grantNow, Options{})
 }
 
 // portHeld reports whether a Service in the cluster, or a port this run already
