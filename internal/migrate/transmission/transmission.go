@@ -1,7 +1,10 @@
 // Package transmission rewrites what a migrated Transmission stored about paths: the
-// download and incomplete directories in settings.json, and each torrent's
+// download, incomplete and watch directories in settings.json, and each torrent's
 // destination and incomplete directory in resume/. A torrent that kept the source's
 // paths finds none of its files and rechecks from zero, with the copies right there.
+// A watch directory that stayed the source's is a folder nothing reads, and a hook's
+// script is one this box never receives, so the settings that are the image's own are
+// given the chart image's values instead.
 //
 // The resume store is bencoded (docs/Transmission-Resume-Files.md at 4.1.4) and every
 // key this package does not name comes back byte for byte: it is live state, not a
@@ -44,10 +47,20 @@ const (
 // (libtransmission/api-compat.cc:1027 at 4.1.4) and read in either; resume files are
 // tr_variant maps with the canonical snake_case key (resume.cc:1086,1090).
 var (
-	settingsDownload = []string{"download-dir", "download_dir"}
-	settingsIncomple = []string{"incomplete-dir", "incomplete_dir"}
-	resumePathKeys   = []string{"destination", "incomplete_dir", "incomplete-dir"}
+	// settingsPaths hold a directory the person's data lived in, so each goes
+	// through the plan's table: the downloads roots, and the watch directory a
+	// .torrent is dropped in (docs/Editing-Configuration-Files.md at 4.1.4).
+	settingsPaths = [][]string{
+		{"download-dir", "download_dir"},
+		{"incomplete-dir", "incomplete_dir"},
+		{"watch-dir", "watch_dir"},
+	}
+	resumePathKeys = []string{"destination", "incomplete_dir", "incomplete-dir"}
 )
+
+// scriptHooks are the three hooks, by base name: each is <base>-enabled and
+// <base>-filename, in either spelling.
+var scriptHooks = []string{"script-torrent-added", "script-torrent-done", "script-torrent-done-seeding"}
 
 // PeerPort reads the port the source announced to peers, or says it named none: a
 // number invented here would be one its peers never learned.
@@ -185,9 +198,10 @@ func (a *analysis) apply() error {
 	return nil
 }
 
-// settingsFile rewrites the two path settings the chart seeds into settings.json. A
-// key the source did not store is not invented: the init container writes the box's
-// download directory, and the incomplete directory stays the operator's.
+// settingsFile rewrites the directory settings the chart seeds into settings.json,
+// and gives the image's own settings the image's values. A key the source did not
+// store is not invented: the init container writes the box's download directory,
+// and the watch and incomplete directories stay the operator's.
 func (a *analysis) settingsFile() error {
 	name := filepath.Join(a.in.Dir, settingsRel)
 	info, err := os.Stat(name)
@@ -206,7 +220,7 @@ func (a *analysis) settingsFile() error {
 		return fmt.Errorf("%s: %w", settingsRel, err)
 	}
 	changed := false
-	for _, keys := range [][]string{settingsDownload, settingsIncomple} {
+	for _, keys := range settingsPaths {
 		for _, spelling := range keys {
 			raw, ok := fields[spelling]
 			if !ok {
@@ -233,6 +247,9 @@ func (a *analysis) settingsFile() error {
 			a.change(settingsRel, spelling, 1)
 		}
 	}
+	if a.imageOwned(fields) {
+		changed = true
+	}
 	if !changed {
 		return nil
 	}
@@ -242,6 +259,43 @@ func (a *analysis) settingsFile() error {
 	}
 	a.settings, a.settingsMode = out, info.Mode().Perm()
 	return nil
+}
+
+// imageOwned gives the image's own settings the image's values: each hook's switch off
+// with no script, and the daemon's pidfile empty (apps/transmission/defaults/
+// settings.json.j2 and daemon/daemon.cc:401-408 at home-operations/containers@2026.11.1).
+// A script a source ran is that image's, and a hook left on spawns a path that is not there.
+func (a *analysis) imageOwned(fields map[string]json.RawMessage) bool {
+	changed := false
+	set := func(name string, want json.RawMessage) {
+		if bytes.Equal(fields[name], want) {
+			return
+		}
+		fields[name] = want
+		changed = true
+		a.change(settingsRel, name, 1)
+	}
+	for _, base := range scriptHooks {
+		snake := strings.ReplaceAll(base, "-", "_")
+		for _, name := range []string{base + "-enabled", snake + "_enabled"} {
+			if _, ok := fields[name]; ok {
+				set(name, json.RawMessage("false"))
+			}
+		}
+		for _, name := range []string{base + "-filename", snake + "_filename"} {
+			cur, ok := stringValue(fields[name])
+			if !ok || cur == "" {
+				continue
+			}
+			a.notes = append(a.notes, fmt.Sprintf("%s is the image's own, and the chart's image runs its hooks with no script: %s → empty, so the hook is off", name, cur))
+			set(name, json.RawMessage(`""`))
+		}
+	}
+	if cur, ok := stringValue(fields["pidfile"]); ok && cur != "" {
+		a.notes = append(a.notes, fmt.Sprintf("pidfile is the image's own, and this box runs the app as its pod's one process: %s → empty", cur))
+		set("pidfile", json.RawMessage(`""`))
+	}
+	return changed
 }
 
 // resumeFiles rewrites each torrent's destination and incomplete directory, and in a

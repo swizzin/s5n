@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/migrate/bencode"
@@ -289,4 +290,100 @@ func mustRead(t *testing.T, name string) []byte {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// writeSettings writes one settings.json, which is all a source that stored a path this
+// package has to decide about needs.
+func writeSettings(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, settingsRel), settingsJSON(t, body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The watch directory is where a person drops a .torrent, so it is their data and
+// moves with the downloads tree: a migrated client watching the source's folder
+// instead loads nothing, and the folder is empty because nothing writes there.
+func TestTheWatchDirectoryMovesWithTheDownloads(t *testing.T) {
+	dir := writeSettings(t, `{
+		"download-dir": "/downloads",
+		"watch-dir": "/downloads/watch",
+		"watch-dir-enabled": true,
+		"trash-original-torrent-files": false
+	}`)
+	in := rewrite.Input{App: "transmission", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Write(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	fields, err := parseSettings(mustRead(t, filepath.Join(dir, settingsRel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := stringValue(fields["watch-dir"]); got != "/data/downloads/watch" {
+		t.Errorf("watch-dir = %q, want /data/downloads/watch", got)
+	}
+	if string(fields["watch-dir-enabled"]) != "true" {
+		t.Errorf("watch-dir-enabled = %s, want the source's true", fields["watch-dir-enabled"])
+	}
+	var named bool
+	for _, c := range rep.Changes {
+		if c.Where == "watch-dir" {
+			named = true
+		}
+	}
+	if !named {
+		t.Errorf("the plan does not name watch-dir: %v", rep.Changes)
+	}
+}
+
+// A hook's script is the source image's, and a pidfile is the source daemon's: the
+// chart's image runs its hooks with no script and is the pod's one process, so both
+// take the image's values and the plan says which script went.
+func TestAHookAndItsPidfileAreTheImagesOwn(t *testing.T) {
+	dir := writeSettings(t, `{
+		"download-dir": "/downloads",
+		"pidfile": "/var/run/transmission/transmission.pid",
+		"script-torrent-done-enabled": true,
+		"script-torrent-done-filename": "/usr/local/bin/transmission-postprocess.sh",
+		"script-torrent-added-enabled": false,
+		"script-torrent-added-filename": "",
+		"script_torrent_done_seeding_filename": "/home/someone/bin/seeded.sh"
+	}`)
+	in := rewrite.Input{App: "transmission", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Write(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	fields, err := parseSettings(mustRead(t, filepath.Join(dir, settingsRel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"pidfile":                              `""`,
+		"script-torrent-done-filename":         `""`,
+		"script-torrent-done-enabled":          "false",
+		"script_torrent_done_seeding_filename": `""`,
+		"script-torrent-added-filename":        `""`,
+	} {
+		if got := string(fields[key]); got != want {
+			t.Errorf("%s = %s, want %s", key, got, want)
+		}
+	}
+	notes := strings.Join(rep.Notes, "\n")
+	for _, want := range []string{"/usr/local/bin/transmission-postprocess.sh", "/home/someone/bin/seeded.sh", "/var/run/transmission/transmission.pid"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("the plan does not say %s is the source's: %v", want, rep.Notes)
+		}
+	}
+	// A second pass has nothing left to decide.
+	rep2, err := (rewriter{}).Check(t.Context(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(rep2.Changes) != 0 {
+		t.Errorf("after Write, Check still reports %v", rep2.Changes)
+	}
 }
