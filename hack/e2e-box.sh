@@ -8284,23 +8284,29 @@ migrate_forward() { # migrate_forward <namespace> <svc/name|pod/name> <port>
   log="$WORK/pf-$(printf '%s' "${ns}-${target}" | tr '/' '-').log"
   MIGRATE_PF_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-  $K -n "$ns" port-forward "$target" "${MIGRATE_PF_PORT}:${port}" >"$log" 2>&1 &
+  # kubectl port-forward exits on the first connection the pod refuses, and an app still
+  # settling behind a Ready pod refuses some: a tunnel opened once dies mid-seed and every
+  # retry after it meets a closed local port. So the tunnel is a loop that opens it again
+  # until migrate_forward_stop, which the TERM trap turns into stopping the kubectl too.
+  (
+    trap 'kill "$pf" 2>/dev/null; exit 0' TERM
+    while :; do
+      $K -n "$ns" port-forward "$target" "${MIGRATE_PF_PORT}:${port}" >>"$log" 2>&1 &
+      pf=$!
+      wait "$pf" || true
+      sleep 1
+    done
+  ) &
   MIGRATE_PF_PID=$!
   for i in $(seq 1 60); do
     if curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:${MIGRATE_PF_PORT}/" 2>/dev/null; then
       return 0
     fi
-    # kubectl port-forward exits on the first connection the pod refuses, and an app
-    # still starting behind a Ready pod kills the tunnel; polling a dead tunnel never
-    # succeeds, so open it again on the same port.
-    if ! kill -0 "$MIGRATE_PF_PID" 2>/dev/null; then
-      $K -n "$ns" port-forward "$target" "${MIGRATE_PF_PORT}:${port}" >>"$log" 2>&1 &
-      MIGRATE_PF_PID=$!
-    fi
     sleep 1
   done
   echo "port-forward to ${ns}/${target}:${port} never answered"
   sed 's/^/    /' "$log" 2>/dev/null || true
+  migrate_forward_stop
   return 1
 }
 
