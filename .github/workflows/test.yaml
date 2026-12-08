@@ -731,8 +731,9 @@ jobs:
   # One cluster per group: the group's apps in one release, the wiring Job's receipt
   # rows, and each caller's own test of each callee. fail-fast off, so one stack's
   # wiring red does not hide the other three. Each timeout is twice the group's
-  # measured time, in hack/e2e/groups.yaml, and a group's own log ends with its
-  # `wall time (group <name>)`.
+  # measured job time, in hack/e2e/groups.yaml: torrent 6m4s -> 13, usenet 5m32s -> 12,
+  # media 5m43s -> 12, cross-app 6m59s -> 14. A group's own log ends with its
+  # `wall time (group <name>)`, which is the scenario's time without the checkout.
   e2e-group:
     needs: [changes, e2e-groups]
     if: needs.changes.outputs.e2e == 'true'

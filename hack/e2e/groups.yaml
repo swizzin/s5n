@@ -7,10 +7,10 @@
 # mean anything -- a client is proved with the Arr that grabs through it.
 #
 # `apps` is the release's app list, space-free YAML list, in the order the catalog
-# declares. `timeout` is the job's minutes: twice the group's measured time, written
-# the way the app cells' comment does. `migrate` marks the one group whose references
-# are seeded in a source install, cut over and read back, rather than switched on by a
-# fresh install. Which instances exist is the grant's, so a group sets no instance.
+# declares. `timeout` is the job's minutes: twice the measured job time, each group's
+# own in its comment. `migrate` marks the one group whose references are seeded in a
+# source install, cut over and read back, rather than switched on by a fresh install.
+# Which instances exist is the grant's, so a group names no instance.
 #
 # The drawn stacks are the design's. An app is here that the design's list does not
 # name when an edge needs it at one end, or when an app cannot run without it: Lidarr in
@@ -22,13 +22,15 @@
 groups:
   - name: torrent
     apps: [qbittorrent, transmission, rtorrent, deluge, sonarr, radarr, prowlarr, qui, autobrr, flood, pbh, lidarr]
-    timeout: 30
+    # 6m4s measured, so twice that.
+    timeout: 13
 
   # The usenet clients and the indexers, with the three Arrs that grab through them and
   # the two apps that push to both protocols.
   - name: usenet
     apps: [sabnzbd, nzbget, nzbhydra2, jackett, sonarr, radarr, lidarr, prowlarr, autobrr]
-    timeout: 30
+    # 5m32s measured, so twice that.
+    timeout: 12
 
   # Two media servers and the apps that read them. A release that runs Plex sets its
   # Seerr up against Plex (the chart's rule, and the grant owns which instances exist),
@@ -36,7 +38,8 @@ groups:
   # is the one whose Seerr the Job finishes by itself.
   - name: media
     apps: [qbittorrent, transmission, sonarr, radarr, plex, tautulli, seerr, jellyfin, emby, lidarr, bazarr, maintainerr, jfa-go]
-    timeout: 30
+    # 5m43s measured, so twice that.
+    timeout: 12
 
   # The references one app points at another: qui's and autobrr's clients and Arrs,
   # Prowlarr's applications, the Arrs' download clients, Bazarr's Arr pair and Seerr's
@@ -45,4 +48,5 @@ groups:
   - name: cross-app
     apps: [qbittorrent, sonarr, radarr, prowlarr, qui, autobrr, lidarr, bazarr, seerr, jellyfin]
     migrate: true
-    timeout: 35
+    # 6m59s measured, so twice that.
+    timeout: 14
