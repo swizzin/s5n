@@ -362,6 +362,76 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	}
 }
 
+// TestAnExecuteLineRunsTheImagesPhp: a source names PHP at the path its own image keeps
+// it, and Alpine's binary carries its version. The chart's image links
+// /usr/local/bin/php for the plugin scripts, so a line left as the source wrote it runs
+// nothing at all.
+func TestAnExecuteLineRunsTheImagesPhp(t *testing.T) {
+	for _, source := range []string{"/usr/bin/php", "/usr/bin/php7.4", "/usr/bin/php8.1", "/usr/bin/php84"} {
+		t.Run(source, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, rcRel, "# mine\nexecute.nothrow = "+source+",/config/scripts/event.php\n"+
+				"execute = {"+source+",-q,/config/scripts/other.php}\n")
+			rep, err := run(t, dir, false)
+			if err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if len(rep.Uncovered) != 0 {
+				t.Fatalf("uncovered: %v", rep.Uncovered)
+			}
+			out := read(t, dir, rcRel)
+			for _, want := range []string{
+				"execute.nothrow = /usr/local/bin/php,/config/scripts/event.php",
+				"execute = {/usr/local/bin/php,-q,/config/scripts/other.php}",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the rewritten rc has no %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, source) {
+				t.Errorf("the rewritten rc still runs the source's %s:\n%s", source, out)
+			}
+		})
+	}
+}
+
+// TestAnExecuteLineTheImageCannotRunIsAGap: a line naming a program the chart's image
+// does not have is one box cannot decide -- it would run nothing, or the wrong thing --
+// so it is a gap naming the line, and Write writes nothing. A line a person's own script
+// is on, or one the plan covers, is not a program path and is carried.
+func TestAnExecuteLineTheImageCannotRunIsAGap(t *testing.T) {
+	dir := t.TempDir()
+	line := "execute = /usr/bin/screen,-dmS,rtorrent"
+	write(t, dir, rcRel, "# mine\n"+line+"\nexecute.nothrow = /home/u/bin/mine.sh,/data/downloads\n")
+	in := rewrite.Input{App: "rtorrent", Dir: dir, Plan: testPlan()}
+	rep, err := (rewriter{}).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(rep.Uncovered) != 1 || rep.Uncovered[0].Path != "/usr/bin/screen" {
+		t.Fatalf("uncovered = %v, want the program the line runs", rep.Uncovered)
+	}
+	if got := rep.Uncovered[0].String(); !strings.Contains(got, line) {
+		t.Fatalf("the gap does not name the line: %q", got)
+	}
+	if _, err := (rewriter{}).Write(context.Background(), in); err == nil {
+		t.Fatal("Write accepted an execute line the image cannot run")
+	}
+	if got := read(t, dir, rcRel); !strings.Contains(got, line) {
+		t.Fatalf("Write changed a file it refused:\n%s", got)
+	}
+	// A person's own script is not a program the image has to carry: it travels with
+	// their tree, and box has no opinion about it.
+	write(t, dir, rcRel, "# mine\nexecute.nothrow = /home/u/bin/mine.sh,/data/downloads\n")
+	rep, err = (rewriter{}).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(rep.Uncovered) != 0 {
+		t.Fatalf("uncovered = %v, want none for a person's own script", rep.Uncovered)
+	}
+}
+
 // TestRutorrentSettingsMove: the settings cache is PHP serialize(), so a rewritten path
 // must carry its new byte length or PHP reads nothing.
 func TestRutorrentSettingsMove(t *testing.T) {

@@ -302,6 +302,12 @@ func (a *analysis) rewriteRC(body string) (string, bool) {
 			key = canonical
 			lineChanged = true
 		}
+		if lead, program, rest, ok := executeCommand(key, value); ok {
+			if next, moved := a.rewriteProgram(key, lead, program, rest, value); moved {
+				value = next
+				lineChanged = true
+			}
+		}
 		next, pathChanged := a.rewriteValue(rcRel, key, value)
 		if pathChanged {
 			value = next
@@ -343,6 +349,103 @@ func dropLine(key, value string) bool {
 		return strings.Contains(rest, "session")
 	}
 	return false
+}
+
+// imagePrograms are the programs an execute line runs that the image keeps under another
+// spelling, by the name its binary starts with: Alpine's php carries its version
+// (/usr/bin/php84, or a source's /usr/bin/php7.4), and the image links /usr/local/bin/php
+// for the plugin scripts (apps/rtorrent/Dockerfile at 0.16.29).
+var imagePrograms = []struct{ name, path string }{
+	{"php", "/usr/local/bin/php"},
+}
+
+// executeCommand splits an execute line's value into the program it runs and the rest:
+// rTorrent takes the first argument as the command, and a source may spell it in braces
+// or quotes, which the line keeps (swizzin's own rc has `execute = {sh,-c,…}`).
+func executeCommand(key, value string) (lead, program, rest string, ok bool) {
+	if key != "execute" && key != "execute.nothrow" {
+		return "", "", "", false
+	}
+	cut := strings.IndexAny(value, ", \t")
+	if cut < 0 {
+		cut = len(value)
+	}
+	first := strings.TrimLeft(value[:cut], `{"'`)
+	return value[:cut-len(first)], first, value[cut:], first != ""
+}
+
+// imageProgram is the path the chart's image keeps one program at, and whether it has it
+// at all: a program is named by its base name without the version a distribution adds
+// (php84 is php, php7.4 is php).
+func imageProgram(program string) (string, bool) {
+	base := program
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	for _, p := range imagePrograms {
+		if base == p.name || isVersionSuffix(strings.TrimPrefix(base, p.name)) {
+			return p.path, true
+		}
+	}
+	return "", false
+}
+
+// isVersionSuffix reports whether s is only the digits and dots a distribution puts after
+// a program's name in its binary (php84, php7.4), and at least one of them.
+func isVersionSuffix(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if (s[i] < '0' || s[i] > '9') && s[i] != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// isProgramDir reports whether a path is one a source's install keeps its programs in:
+// an execute line running one is a hook this box has to place, not a data path it can
+// move.
+func isProgramDir(path string) bool {
+	for _, dir := range []string{"/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/", "/usr/local/sbin/", "/opt/"} {
+		if strings.HasPrefix(path, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// rewriteProgram rewrites the program an execute line runs to the path the chart's image
+// has it at, and a program the image does not have is a gap naming the line: a spawn
+// failure throws whatever the flag, execute.nothrow included (src/rpc/exec_file.cc:67,130
+// at v0.16.29), so a line the box cannot place can stop the daemon at its rc's import.
+func (a *analysis) rewriteProgram(key, lead, program, rest, value string) (string, bool) {
+	if !strings.HasPrefix(program, "/") {
+		// A bare command is looked up on the daemon's PATH, which is the image's.
+		return value, false
+	}
+	if to, ok := imageProgram(program); ok {
+		if to == program {
+			return value, false
+		}
+		a.note(rcRel, "execute", "path")
+		return lead + to + rest, true
+	}
+	if moved, covered := a.in.Plan.Rewrite(a.in.App, program); covered {
+		if moved == program {
+			return value, false
+		}
+		a.note(rcRel, "execute", "path")
+		return lead + moved + rest, true
+	}
+	if isProgramDir(program) {
+		// The key is the whole line and the path is the program it runs: the plan
+		// then settles a real path, and its row still shows the line to go and look
+		// at.
+		a.gap(rcRel, strings.TrimSpace(key+" = "+value), program)
+	}
+	return value, false
 }
 
 // rewriteValue rewrites the absolute paths a value holds that the plan covers, and
