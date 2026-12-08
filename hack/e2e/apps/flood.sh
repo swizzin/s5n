@@ -167,9 +167,11 @@ if connected.get("isConnected") is not True:
 # client's list on its own poll, so the first answer can still be empty.
 seeded = {"qbittorrent": "s5n-e2e-sample.bin", "rtorrent": "rtorrent.mkv"}.get(client, "") if want_rule is not None else ""
 def torrent_names(answer):
-    # Flood keys its list by hash (an object) and some builds answer an array; both
-    # carry the same torrent objects.
-    if isinstance(answer, dict):
+    # The route answers {id, torrents}, torrents keyed by hash; some builds answer
+    # the keyed object or an array. Every shape carries the same torrent objects.
+    if isinstance(answer, dict) and isinstance(answer.get("torrents"), dict):
+        items = answer["torrents"].values()
+    elif isinstance(answer, dict):
         items = answer.values()
     elif isinstance(answer, list):
         items = answer
