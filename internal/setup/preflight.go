@@ -26,6 +26,10 @@ func Preflight(host PathHost, opts Options, out say.Reporter) error {
 	// Nobody is here to answer a question: the ids come from the flags and files.
 	opts.Unattended = true
 	d := &Decision{Host: host, Say: out, command: "bootstrap"}
+	// What measure and owner walk can take a moment on a large tree, and nothing
+	// else is on screen yet: one line, and the transcript gets the line alone.
+	step := say.Or(out, nil).Start(say.Op{Label: "checking the data path"})
+	defer step.Done("")
 	// The answer is resolved here too: bootstrap's check and the install that follows
 	// must measure and use one path.
 	path, _, err := d.resolveAnswer(dataPathFlag, path)

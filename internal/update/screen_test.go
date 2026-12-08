@@ -29,8 +29,10 @@ func TestTheUpdateScreenIsTheReference(t *testing.T) {
 		rec.Steps = append(rec.Steps, release.Step{Name: fmt.Sprintf("check%d", i), Result: "ok"})
 	}
 	h.app.receipt = rec
-	// Clock reads in flow order: six seconds to copy, forty-one for the step.
-	reads := []time.Duration{0, 0, 6 * time.Second, 41 * time.Second}
+	// Clock reads in flow order: the plan's own line, then six seconds to copy and
+	// forty-one for the step.
+	// The plan's read takes one, then four for the step and its copy.
+	reads := []time.Duration{0, 0, 0, 6 * time.Second, 41 * time.Second}
 	read := 0
 	clock := func() time.Time {
 		at := h.now.Add(reads[read])

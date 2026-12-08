@@ -1463,3 +1463,44 @@ func TestUndoRunsAfterCancellation(t *testing.T) {
 		t.Fatalf("undo's Delete had no deadline: %v", f.store.deleteBounded)
 	}
 }
+
+// stepRecorder keeps every step a run starts: a live-only line writes nothing to
+// the transcript, so this is the seam that sees it.
+type stepRecorder struct {
+	say.Reporter
+	started []string
+}
+
+func (r *stepRecorder) Start(op say.Op) say.Handle {
+	r.started = append(r.started, op.StartLine())
+	return r.Reporter.Start(op)
+}
+
+// A bare apply pulls the release before it prints the chart's own row, and a
+// registry is not instant: the screen says it is reading while it waits.
+func TestABareApplySaysItIsReadingTheRelease(t *testing.T) {
+	f := newFakes(t)
+	src := &recordingChartSource{chart: testChart(t)}
+	f.app.Charts = src
+	rec := &stepRecorder{Reporter: f.app.Say}
+	f.app.Say = rec
+
+	if _, err := f.app.Apply(context.Background(), Options{
+		ChartRepo:   "oci://127.0.0.1:5000/charts/s5n",
+		GrantPath:   f.grantPath,
+		ValuesPath:  f.values,
+		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
+	}); err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	if len(rec.started) == 0 {
+		t.Fatal("the apply started no step")
+	}
+	if got := rec.started[0]; !strings.Contains(got, "reading the release from the registry") {
+		t.Fatalf("the first step is %q, want the chart read", got)
+	}
+	if !strings.Contains(f.out.String(), "s5n "+testChart(t).Version) {
+		t.Fatalf("the chart row is not after the read:\n%s", f.out)
+	}
+}

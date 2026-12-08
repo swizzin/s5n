@@ -884,6 +884,11 @@ func runApply(ctx context.Context, args []string) {
 // release hands it in, so it is never pulled twice.
 func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver setup.Resolver, yes bool, out say.Reporter, chart *release.Chart) (release.Result, error) {
 	var res release.Result
+	// Nothing prints until the Applier's own first step, and everything before it
+	// reads: the deployed release, the cluster-derived values, a tag pin's registry
+	// answer. On a slow API server that is a screen that says nothing, so the reads
+	// are one line, and the transcript gets the line without a row of its own.
+	reads := out.Start(say.Op{Label: "reading this box's release"})
 	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: recordPath})
 	if err != nil {
 		return res, err
@@ -944,6 +949,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	opts.Snapshots = applySnapshots(kc)
 	// No host-CA step: this run writes no Certificate and must not read
 	// cert-manager's namespace. init keeps the anchor right.
+	reads.Done("")
 	return applyThenSettle(ctx, app.Apply, opts, holds, pins)
 }
 

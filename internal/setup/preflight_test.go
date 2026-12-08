@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -278,5 +279,40 @@ func TestPreflightAcceptsWritableTreesUnderARootOwnedMount(t *testing.T) {
 	opts := Options{DataPath: "/srv/data", GrantPath: "/etc/s5n/grant.yaml", PUID: 1000, PGID: 1000}
 	if err := Preflight(h, opts, nil); err != nil {
 		t.Fatalf("writable trees under a root-owned mount were refused: %v", err)
+	}
+}
+
+// stepRecorder keeps every step a run starts: a live-only line writes nothing to
+// the transcript, so this is the seam that sees it.
+type stepRecorder struct {
+	say.Reporter
+	started []string
+}
+
+func (r *stepRecorder) Start(op say.Op) say.Handle {
+	r.started = append(r.started, op.StartLine())
+	return r.Reporter.Start(op)
+}
+
+// bootstrap's host check reads the filesystem and walks the data path's owners
+// before its first section prints: the screen says so while it runs, and the
+// transcript keeps the section as docs/output.md draws it.
+func TestBootstrapSaysWhatItsHostCheckIsReading(t *testing.T) {
+	h := newFakeHost()
+	h.dirs["/srv/data"] = true
+	h.owners["/srv/data"] = owner{1000, 1000}
+	var out bytes.Buffer
+	rec := &stepRecorder{Reporter: &say.Plain{W: &out}}
+	if err := Preflight(h, Options{DataPath: "/srv/data", GrantPath: "/etc/s5n/grant.yaml", PUID: 1000, PGID: 1000}, rec); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	if len(rec.started) == 0 {
+		t.Fatal("the check started no step")
+	}
+	if got := rec.started[0]; !strings.Contains(got, "checking the data path") {
+		t.Fatalf("the step is %q, want the host read", got)
+	}
+	if got := strings.TrimSpace(out.String()); got != "" {
+		t.Fatalf("the read wrote a transcript line: %q", got)
 	}
 }

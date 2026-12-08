@@ -340,6 +340,10 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 // the release moved to the pin rather than the capability "used" at whatever version
 // it was installed with.
 func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.ComponentResult) (Plan, error) {
+	// What this reads is the cluster and the registry, and the plan it makes is the
+	// first thing that prints: one line covers the apparent pause before it.
+	reading := d.report().Start(say.Op{Label: "reading the platform's releases"})
+	defer reading.Done("")
 	components, err := Manage(ctx, components, d.Releases)
 	if err != nil {
 		return Plan{}, err

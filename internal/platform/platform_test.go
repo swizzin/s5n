@@ -1781,3 +1781,37 @@ func TestThePlanSaysWhichObjectsAreAlreadyThere(t *testing.T) {
 		t.Fatalf("the plan says it installs policies that are there:\n%s", out)
 	}
 }
+
+// stepRecorder keeps every step a run starts: a live-only line writes nothing to
+// the transcript, so this is the seam that sees it.
+type stepRecorder struct {
+	say.Reporter
+	started []string
+}
+
+func (r *stepRecorder) Start(op say.Op) say.Handle {
+	r.started = append(r.started, op.StartLine())
+	return r.Reporter.Start(op)
+}
+
+// The plan is the first thing the platform prints, and the releases it reads are a
+// Helm round trip each: the screen says what it is reading, and the transcript keeps
+// the plan's own lines.
+func TestThePlatformSaysWhatItIsReading(t *testing.T) {
+	f := newFixture()
+	rec := &stepRecorder{Reporter: f.d.Say}
+	f.d.Say = rec
+
+	if _, err := f.d.PlanFor(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.started) == 0 {
+		t.Fatal("the plan started no step")
+	}
+	if got := rec.started[0]; !strings.Contains(got, "reading the platform's releases") {
+		t.Fatalf("the first step is %q, want the read the plan makes", got)
+	}
+	if got := strings.TrimSpace(f.log.String()); got != "" {
+		t.Fatalf("the read wrote a transcript line: %q", got)
+	}
+}

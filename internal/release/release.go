@@ -507,9 +507,19 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			return res, err
 		}
 	}
-	chart, err := a.loadChart(ctx, opts)
-	if err != nil {
-		return res, err
+	// A bare apply pulls the release here, the one network read before anything
+	// prints: a slow registry is otherwise a phase header and nothing under it.
+	var chart Chart
+	if opts.Chart != nil {
+		chart = *opts.Chart
+	} else {
+		pulling := r.Start(say.Op{Label: "reading the release from the registry"})
+		chart, err = a.loadChart(ctx, opts)
+		if err != nil {
+			pulling.Failed(err)
+			return res, err
+		}
+		pulling.Done("")
 	}
 	// A bare apply has not shown which release it installs; init prints its own.
 	if opts.Chart == nil && chart.Version != "" {

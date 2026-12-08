@@ -394,6 +394,10 @@ func (u *Updater) settlePins(res Result) error {
 // path. It writes only the check time.
 func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	res := Result{}
+	// The registry and the cluster are read before the plan prints anything: one
+	// line, so a slow release listing is not a screen that says nothing.
+	reading := u.report().Start(say.Op{Label: "reading what this box runs"})
+	defer reading.Done("")
 	if u.Charts == nil {
 		return res, errors.New("no chart source: box reads its chart from the registry")
 	}
