@@ -27,3 +27,5 @@ e2e_app_sonarr_check() { # e2e_app_sonarr_check <key>
   local key=${1:-$WORK/source/sonarr.key}
   migrate_apps_check_arr sonarr 8989 tv "" "" "$key"
 }
+
+# the cell probe: a comment only
