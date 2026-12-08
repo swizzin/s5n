@@ -81,10 +81,6 @@ on:
         description: "the ref to build: the tag the push to main created"
         required: true
         type: string
-    secrets:
-      BOX_SIGNING_KEY:
-        description: "the key box's release signatures are made with"
-        required: true
 
 permissions:
   contents: read
@@ -354,6 +350,10 @@ jobs:
     # The release is the last thing that exists: a chart push that failed must
     # not leave a GitHub release pointing at a tag nothing was published for.
     needs: [route, s5n-verify, s5n-image, s5n-chart]
+    # The signing key is the release-signing environment's secret, not the
+    # repository's: only main and the s5n-v*/box-v* tags may deploy to it, so no
+    # pull request or develop run can read it. The three signing jobs name it.
+    environment: release-signing
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -402,6 +402,10 @@ jobs:
   box-release:
     needs: route
     if: needs.route.outputs.family == 'box'
+    # The signing key is the release-signing environment's secret, not the
+    # repository's: only main and the s5n-v*/box-v* tags may deploy to it, so no
+    # pull request or develop run can read it. The three signing jobs name it.
+    environment: release-signing
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -464,6 +468,10 @@ jobs:
   # since is a different chart, and this signs what the tag names now.
   sign-published-chart:
     if: github.event_name == 'workflow_dispatch' && inputs.sign != ''
+    # The signing key is the release-signing environment's secret, not the
+    # repository's: only main and the s5n-v*/box-v* tags may deploy to it, so no
+    # pull request or develop run can read it. The three signing jobs name it.
+    environment: release-signing
     runs-on: ubuntu-latest
     permissions:
       contents: write # upload the asset onto the release that exists

@@ -166,8 +166,8 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       ref: s5n-v${{ needs.release.outputs.version }}
-    secrets:
-      BOX_SIGNING_KEY: ${{ secrets.BOX_SIGNING_KEY }}
+    # No secrets passed: release.yaml's signing jobs read the key from the
+    # release-signing environment, which only main and the release tags reach.
 
   # ---- the back-merge: main into develop --------------------------------------
   #
