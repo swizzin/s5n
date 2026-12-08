@@ -158,10 +158,11 @@ except urllib.error.HTTPError as err:
 if connected.get("isConnected") is not True:
     raise SystemExit(f"flood is not connected to the release's {client}: {connected!r}")
 
-# The cell seeds one torrent in its source client; after the migration that client
-# has it, so Flood listing it is Flood reading the chosen client. Flood reads the
+# The migration's source seeded one torrent in the client it ran, so after the
+# migration Flood listing that torrent is Flood reading the chosen client's list.
+# A fresh release seeds none, and then the list only has to answer. Flood reads the
 # client's list on its own poll, so the first answer can still be empty.
-seeded = {"qbittorrent": "s5n-e2e-sample.bin", "rtorrent": "rtorrent.mkv"}.get(client)
+seeded = {"qbittorrent": "s5n-e2e-sample.bin", "rtorrent": "rtorrent.mkv"}.get(client, "") if want_rule is not None else ""
 names = []
 for _ in range(30):
     torrents = api("/api/torrents")
