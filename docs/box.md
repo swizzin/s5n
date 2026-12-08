@@ -1416,6 +1416,17 @@ together with the image the app had.
     overwrites itself. It names the package command instead.
 - It picks the newest release this box meets `min-box` for. A newer release that needs
   a newer box is shown, not taken: "s5n 0.6.0 is out and needs a newer box".
+- **A failed release is held, and `--retry` takes it once more (decided).** A step that
+  fails records its release in `update.json` beside the cluster record, and selection
+  passes over it until a newer release is out, so an unattended box is never moved onto
+  the release that broke it every fifteen minutes. `box update --retry` names no version:
+  it takes the newest held release -- the one `box update` would take if the hold were not
+  there -- and asks and installs as any update does, with the hold lifted for that run
+  only. A step that passes clears the hold as it always has; one that fails again
+  records it again, with the same receipt. A box holding nothing is told so in one line,
+  and the run exits 0. `--retry` refuses `--chart-version` (it names the release itself),
+  `--check` and `--timer`, each in one line; `--hold-box` holds box's own replacement
+  rather than a chart release, so it is not one of them.
 - **It reads the repository from the installed release up (decided).** An update only
   ever steps forward, so the listing starts at the release the box runs: a version
   below it is never read. A repository keeps every chart ever published, and an old

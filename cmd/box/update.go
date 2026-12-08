@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
@@ -23,6 +24,7 @@ import (
 type updateFlags struct {
 	*applyFlags
 	check       *bool
+	retry       *bool
 	plain       *bool
 	timer       *bool
 	record      *string
@@ -36,6 +38,7 @@ func addUpdateFlags(fs *flag.FlagSet) *updateFlags {
 	o := &updateFlags{
 		applyFlags: addApplyFlags(fs),
 		check:      fs.Bool("check", false, "show what update would do; change nothing"),
+		retry:      fs.Bool("retry", false, "take the newest held release again, and nothing else (default: off)"),
 		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		timer:      fs.Bool("timer", false, "run as the update timer: check only when one is due, and post notices"),
 		// The record is bootstrap's; update writes its state beside it. apply and
@@ -57,7 +60,7 @@ func (o *updateFlags) statePath() string { return update.FilePath(*o.record) }
 
 // options is what the Updater runs every step's apply with.
 func (o *updateFlags) options() update.Options {
-	return update.Options{Apply: o.applyFlags.options(), Check: *o.check}
+	return update.Options{Apply: o.applyFlags.options(), Check: *o.check, Retry: *o.retry}
 }
 
 // stepOptions adds the cluster-derived values: claims, per-host TLS and holds.
@@ -74,7 +77,7 @@ func (o *updateFlags) stepOptions(kc string, out say.Reporter, resolver setup.Re
 // runOptions keeps stepOptions: plain options would install default claims, no
 // listener, and the image a rollback avoided.
 func (o *updateFlags) runOptions(step release.Options) update.Options {
-	return update.Options{Apply: step, Check: *o.check}
+	return update.Options{Apply: step, Check: *o.check, Retry: *o.retry}
 }
 
 // selfUpdateOptions is the version, release page, package and hold.
@@ -99,6 +102,24 @@ func updateHelm(kubeconfig, namespace string) (*release.Helm, error) {
 	h.Timeout = update.DefaultHealthWait
 	h.HooksOnly = true
 	return h, nil
+}
+
+// retryRefusal answers what --retry cannot be combined with: it names the release
+// itself, and it runs the update. --hold-box is not one: it holds box's own
+// replacement, and --retry takes a chart release, so each names a different thing.
+func retryRefusal(o *updateFlags) error {
+	if !*o.retry {
+		return nil
+	}
+	switch {
+	case strings.TrimSpace(*o.chart.version) != "":
+		return errors.New("--retry takes no --chart-version: it names the newest held release itself")
+	case *o.check:
+		return errors.New("--retry runs the update, so it cannot be a --check")
+	case *o.timer:
+		return errors.New("a timer run never names a release, so --retry cannot be a --timer run")
+	}
+	return nil
 }
 
 // updateChartSource is one OCIChart, so the settled release is each step's
@@ -182,6 +203,10 @@ func runUpdate(ctx context.Context, args []string) {
 	if *o.timer && *o.check {
 		// A timer run is the update; a check would never move a box.
 		fmt.Fprintln(os.Stderr, "box: --timer runs the update the timer would, so it cannot be a --check")
+		os.Exit(2)
+	}
+	if err := retryRefusal(o); err != nil {
+		fmt.Fprintf(os.Stderr, "box: %v\n", err)
 		os.Exit(2)
 	}
 

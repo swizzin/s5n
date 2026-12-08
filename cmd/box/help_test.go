@@ -174,7 +174,7 @@ func TestHelpFlagArgs(t *testing.T) {
 
 // switchFlags are the flags that take no value.
 var switchFlags = map[string]bool{
-	"yes": true, "plain": true, "dry-run": true, "check": true, "hold-box": true,
+	"yes": true, "plain": true, "dry-run": true, "check": true, "retry": true, "hold-box": true,
 	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "minimal": true,
 	"follow": true, "previous": true,
 	"undo":         true,

@@ -265,11 +265,12 @@ var (
 		summary: "Move box, k0s, the platform layer and the seedbox to the newest release.",
 		usage:   []string{"box update [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"check", "yes", "hold-box", "rollback-box", "plain"}},
+			{"Options", []string{"check", "retry", "yes", "hold-box", "rollback-box", "plain"}},
 			{"Advanced", join([]string{"timer"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
 			{"box update --check", "show what an update would do"},
+			{"box update --retry", "take the release a failed update left held, and ask first"},
 			{"box update", "update the platform and the seedbox, asking first"},
 			{"sudo box update --rollback-box", "put the previous box back"},
 		},

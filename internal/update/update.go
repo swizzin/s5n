@@ -98,6 +98,10 @@ type Options struct {
 	// Check is `box update --check`: plan and report, write nothing but
 	// lastCheck.
 	Check bool
+	// Retry is `box update --retry`: take the newest release a failed step left
+	// held, which selection otherwise skips, and no other. The hold is lifted for
+	// this run only; a step that fails again records it as any failure does.
+	Retry bool
 }
 
 // The gates a step passes, as the record names them. The first is the host and
@@ -172,6 +176,12 @@ type Result struct {
 	Skipped []string
 	// Taken is the steps this run completed, in order.
 	Taken []Step
+	// Retried is the held release this run takes; empty when the run is not a
+	// retry.
+	Retried string
+	// NothingHeld says --retry found no held release to take above the one
+	// deployed, so there was nothing to do.
+	NothingHeld bool
 
 	// state is the record this run read and keeps current.
 	state State
@@ -282,7 +292,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	u.reportPlan(res, opts.Check)
-	if opts.Check || res.Current {
+	if opts.Check || res.Current || res.NothingHeld {
 		return res, nil
 	}
 	// A box that cannot copy gives the operator no way back, so say so first.
@@ -415,6 +425,15 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.state = state
+	// A retry names the release a failed step left held. Files first, so a box that
+	// holds nothing says so before a registry round trip or a cluster read.
+	if opts.Retry {
+		res.Retried = newestHeld(state.Failed)
+		if res.Retried == "" {
+			res.NothingHeld = true
+			return res, nil
+		}
+	}
 
 	rel, err := u.Open(namespace)
 	if err != nil {
@@ -429,6 +448,14 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 			release.ReleaseName, namespace)
 	}
 	res.Installed = installed.ChartVersion
+	if opts.Retry {
+		// A held release the box already runs, or one it has moved past, is a step
+		// that ended: a passing step drops the failures at or below it.
+		if cmp, err := compareVersions(res.Retried, installed.ChartVersion); err != nil || cmp <= 0 {
+			res.NothingHeld = true
+			return res, nil
+		}
+	}
 
 	repo := opts.Apply.ChartRepo
 	// List from the installed release: an update never moves backwards, and
@@ -451,27 +478,30 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	// still read. Pins are resolved either way, below: a rebuilt tag is work.
 	noNewer := len(releases) == 0 && strings.TrimSpace(opts.Apply.ChartVersion) == ""
 	target := installed.ChartVersion
-	if !noNewer {
+	if opts.Retry {
+		// The hold is lifted for this run only: the target is named here rather
+		// than through selection, which would skip it again.
+		target = res.Retried
+	} else if !noNewer {
 		skipped, skips, err := []string(nil), []release.VersionSkip(nil), error(nil)
 		if target, skipped, skips, err = u.target(ctx, opts, releases, state); err != nil {
 			return res, err
 		}
 		res.Skipped = skipped
 		res.Skips = skips
-
-		// A named target can be a prerelease the listing leaves out; its floors are
-		// the chart's own annotations.
-		if !published(releases, target) {
-			chart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
-			if err != nil {
-				return res, err
-			}
-			releases = append(releases, release.Published{
-				Version:     target,
-				MinBox:      strings.TrimSpace(chart.Annotations[release.MinBoxAnnotation]),
-				UpgradeFrom: strings.TrimSpace(chart.Annotations[release.UpgradeFromAnnotation]),
-			})
+	}
+	if (opts.Retry || strings.TrimSpace(opts.Apply.ChartVersion) != "") && !published(releases, target) {
+		// A target the listing leaves out -- a named prerelease, or a held release
+		// below the listing's floor -- still names its floors in its annotations.
+		chart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
+		if err != nil {
+			return res, err
 		}
+		releases = append(releases, release.Published{
+			Version:     target,
+			MinBox:      strings.TrimSpace(chart.Annotations[release.MinBoxAnnotation]),
+			UpgradeFrom: strings.TrimSpace(chart.Annotations[release.UpgradeFromAnnotation]),
+		})
 	}
 	res.Target = target
 
@@ -659,11 +689,23 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 // a skipped release, and what --check did not write.
 func (u *Updater) reportPlan(res Result, check bool) {
 	r := u.report()
+	if res.NothingHeld {
+		// One line, and the run is over: there is no release for this box to take.
+		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"nothing is held"}}})
+		r.Detail("no failed release is held above the one this box runs")
+		return
+	}
 	if res.Current {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{fmt.Sprintf("%s %s is current", res.Name, res.Installed)}}})
 		r.Detail(fmt.Sprintf("%s is in %s and nothing newer is published for this box", res.Installed, res.Namespace))
 	} else {
 		r.Line(planHeading(res))
+		if res.Retried != "" {
+			// The heading names the release; this row says why it is that one and
+			// not the newest published.
+			r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{
+				fmt.Sprintf("%s %s failed to update on this box before; this run takes it", res.Name, res.Retried)}}})
+		}
 		if len(res.Steps) > 1 {
 			rows := make([]say.Row, 0, len(res.Steps))
 			for _, step := range res.Steps {
@@ -738,6 +780,24 @@ func (u *Updater) reportPlan(res Result, check bool) {
 	for _, note := range res.pinNotes {
 		r.Muted(note)
 	}
+}
+
+// newestHeld is the newest release a failed step left held, "" when none is: the
+// version `box update` would take if the hold were not there. A record entry box
+// cannot read as a version is one it cannot take.
+func newestHeld(failed []string) string {
+	newest := ""
+	var at *semver.Version
+	for _, version := range failed {
+		v, err := semver.NewVersion(strings.TrimSpace(version))
+		if err != nil {
+			continue
+		}
+		if at == nil || v.GreaterThan(at) {
+			newest, at = version, v
+		}
+	}
+	return newest
 }
 
 // anyPinMoves reports a tag pin this run moves, by pinnedMove's rule: one that
