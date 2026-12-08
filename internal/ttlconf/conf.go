@@ -147,11 +147,15 @@ func (d *document) set(sectionName, key, value string) {
 	for i, line := range s.lines {
 		k, _, ok := strings.Cut(line, "=")
 		if ok && strings.TrimSpace(k) == key {
-			s.lines[i] = " " + key + " = " + value
+			// Keep the indentation the app wrote: ConfigObj reads a leading space
+			// as a continued value, and a whole file re-indented that way is a
+			// config the app cannot read.
+			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+			s.lines[i] = indent + key + " = " + value
 			return
 		}
 	}
-	s.lines = append(s.lines, " "+key+" = "+value)
+	s.lines = append(s.lines, key+" = "+value)
 }
 
 func (d *document) render() []byte {

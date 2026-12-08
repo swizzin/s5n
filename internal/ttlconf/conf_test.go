@@ -183,6 +183,28 @@ func TestSealAddsTheSwitchesToAnOlderFile(t *testing.T) {
 	}
 }
 
+// A real config.ini is unindented (ConfigObj's own output), and ConfigObj reads a
+// leading space as a continued value: a rewrite that indents the keys is a file the
+// app cannot read, and Tautulli then regenerates its defaults over everything box
+// sealed. The new key must be added in the file's own style.
+func TestSealKeepsTheAppsUnindentedStyle(t *testing.T) {
+	existing := []byte("[General]\napi_key = key-1\napi_enabled = 1\nhttp_root = /tautulli\n" +
+		"http_username = \"\"\nhttp_password = \"\"\nhttp_hash_password = 0\nhttp_hashed_password = 0\n" +
+		"http_basic_auth = 0\nfirst_run_complete = 1\n\n[Advanced]\nallow_public_no_password = 1\n")
+	out, changed := Seal(existing, "key-1", "/tautulli")
+	if !changed {
+		t.Fatal("want changed: http_proxy is not in the file")
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == "" || strings.HasPrefix(line, "[") {
+			continue
+		}
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			t.Errorf("line %q is indented: ConfigObj reads it as a continuation", line)
+		}
+	}
+}
+
 // Tautulli writes this file itself and reads it back, so a reformat is a settings
 // file the app no longer recognises.
 func TestSealKeepsEveryOtherByte(t *testing.T) {
