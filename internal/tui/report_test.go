@@ -599,3 +599,19 @@ func TestAStepFinishingUnderAnotherGetsItsOwnLine(t *testing.T) {
 		t.Fatalf("the first step left no row:\n%s", strings.Join(lines, "\n"))
 	}
 }
+
+// A section's header is drawn once: the confirm that ends a re-run's platform plan
+// asks its question under the same header rather than printing it again.
+func TestASectionsConfirmDoesNotRepeatItsHeader(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{In: strings.NewReader("\n"), Out: &buf, Width: 100, NoColor: true})
+	r.ui.accessible = true
+	r.Phase("platform")
+	if _, err := r.Confirm("install the platform layer?", false); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	if got := strings.Count(buf.String(), "box · s5n · platform"); got != 1 {
+		t.Fatalf("the platform header is drawn %d times, want once:\n%s", got, buf.String())
+	}
+}

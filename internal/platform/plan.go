@@ -261,8 +261,12 @@ func (b *planBuilder) add(s Step) {
 }
 
 // conditionMark is a sub-step's mark and words: `?` alone under a component whose line
-// already carries the condition, elsewhere with the words.
+// already carries the condition, elsewhere with the words. A step whose objects box
+// finds as it would write them is a verify: the write repairs, it adds nothing.
 func conditionMark(s Step, g *planGroup) (say.Mark, string) {
+	if s.Unless == "" && s.Already {
+		return say.Verify, planText(s)
+	}
 	if s.Unless == "" {
 		return say.Install, planText(s)
 	}

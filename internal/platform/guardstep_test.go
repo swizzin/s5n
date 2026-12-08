@@ -717,3 +717,64 @@ func TestAGuardThatCannotBePlannedRecordsNoAnswer(t *testing.T) {
 		t.Error("an undetectable guard said nothing")
 	}
 }
+
+// A host that already loads the table box would write has the guard: the plan says
+// box re-asserts it rather than that this run turns the guard on.
+func TestAGuardTheHostAlreadyLoadsIsNotAnInstall(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "guard.conf")
+	// The record box writes: every input the platform detects below, normalized.
+	spec, err := hostguard.Normalize(hostguard.Spec{
+		V4:      []string{"10.244.0.0/16", "10.96.0.0/12"},
+		Exempt:  []hostguard.Exempt{{Addr: "10.96.0.1", Port: 443}},
+		Trusted: []int{972, 973},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, hostguard.Render(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, _, _ := guardFixture(t, GuardState{On: true, Trusted: []int{972, 973}, Record: record})
+	plan, err := f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, plan, StepGuard); got != say.Verify {
+		t.Fatalf("the guard's plan mark = %q, want a verify: the host loads the table", got)
+	}
+
+	// A cluster whose networks moved is a table this host does not have.
+	reads := &fakeGuardCluster{spec: hostguard.Spec{V4: []string{"10.200.0.0/16"}}, tr: f.tr}
+	f.d.GuardReads = func() (GuardCluster, error) { return reads, nil }
+	plan, err = f.d.PlanFor(context.Background(), allInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := markOf(t, plan, StepGuard); got != say.Install {
+		t.Fatalf("the guard's plan mark = %q, want an install for a cluster the record does not cover", got)
+	}
+}
+
+// markOf is the plan's mark for one step's kind.
+func markOf(t *testing.T, plan Plan, kind StepKind) say.Mark {
+	t.Helper()
+	for _, item := range plan.Items() {
+		if s := itemFor(plan, kind); s.Plan != "" && strings.Contains(item.Text, s.Plan) {
+			return item.Mark
+		}
+	}
+	t.Fatalf("the plan has no %s step", kind)
+	return ""
+}
+
+// itemFor is the plan's step of one kind.
+func itemFor(plan Plan, kind StepKind) Step {
+	for _, s := range plan.Steps {
+		if s.Kind == kind {
+			return s
+		}
+	}
+	return Step{}
+}

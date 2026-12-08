@@ -959,8 +959,11 @@ owns are compiled in. The plan names every release, version and namespace and as
 before the first write (`--yes`, or no terminal, is unattended). A release already at its pinned
 version is verified rather than upgraded, so a second bootstrap creates no Helm
 revision; the objects box applies are server-side applies under field manager `box`, so
-re-applying them changes nothing. cert-manager is installed the same way, with the
-issuers box owns (see "Certificates").
+re-applying them changes nothing. An object or a host rule box finds as it would write it
+is a `=` line on a re-run rather than a `+`: the plan names what this run installs, and
+the same bytes again install nothing. The step still runs, because that re-application
+is what repairs a policy or a zone an operator removed. cert-manager is installed the
+same way, with the issuers box owns (see "Certificates").
 
 **MetalLB is installed unless the Gateway gets an address without it (decided).** In
 s5n, MetalLB has one job: giving the Gateway's Service the node address (the torrent port

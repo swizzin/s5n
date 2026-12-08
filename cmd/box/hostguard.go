@@ -242,7 +242,7 @@ func guardStatePath() string {
 // guardState is what this run knows before the platform plans: root's answer or
 // the question, the trusted uids, and whether box installed the cluster.
 func guardState(record string, yes, planOnly bool, action bootstrap.Action) platform.GuardState {
-	state := platform.GuardState{Installed: boxOwnsCluster(action), PlanOnly: planOnly, StatePath: guardStatePath()}
+	state := platform.GuardState{Installed: boxOwnsCluster(action), PlanOnly: planOnly, StatePath: guardStatePath(), Record: hostguard.Path(record)}
 	conf, _, err := hostconf.Load(hostconf.Path(record))
 	switch {
 	case err != nil:

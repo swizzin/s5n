@@ -67,6 +67,12 @@ func (f *fakeConvergeCluster) PrimaryInternalIP(context.Context) (string, error)
 	return "192.0.2.10", nil
 }
 
+// Get answers absent: this fake is a cluster box installs the platform into, so the
+// plan has nothing to find already there.
+func (f *fakeConvergeCluster) Get(context.Context, string, string, string, string, string) (map[string]any, bool, error) {
+	return nil, false, nil
+}
+
 func (f *fakeConvergeCluster) Apply(context.Context, []map[string]any) error {
 	f.writes++
 	return nil

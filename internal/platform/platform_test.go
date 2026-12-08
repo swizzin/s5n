@@ -79,6 +79,15 @@ type fakeCluster struct {
 	// certReason is what a not-ready Certificate says; certReads counts the polls.
 	certReason string
 	certReads  int
+	// objects is what Get answers, by kind/namespace/name: an object the test did
+	// not put there is absent.
+	objects map[string]map[string]any
+}
+
+// Get answers from the objects the test put there.
+func (f *fakeCluster) Get(_ context.Context, _, _, kind, namespace, name string) (map[string]any, bool, error) {
+	obj, ok := f.objects[kind+"/"+namespace+"/"+name]
+	return obj, ok, nil
 }
 
 func (f *fakeCluster) Allowed(_ context.Context, a Access) (bool, error) {
@@ -209,7 +218,7 @@ func newFixture() *fixture {
 	f := &fixture{
 		tr:      &trace{},
 		log:     &bytes.Buffer{},
-		cl:      &fakeCluster{lua: true},
+		cl:      &fakeCluster{lua: true, objects: map[string]map[string]any{}},
 		rel:     &fakeReleases{},
 		confirm: &fakeConfirm{answer: true},
 		probe:   &fakeProbe{reachCode: 404},
@@ -1738,5 +1747,37 @@ func TestAReachableCheckWithNoAddressSaysNothingIsLeft(t *testing.T) {
 	want := "Gateway " + GatewayNamespace + "/" + GatewayName + " still has no address after another 1m0s (" + gatewayAddressNotAssigned + "): its Service got no LoadBalancer address and box has nothing left to install"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+// A run over a platform box already has the admission policies: the plan says box
+// re-asserts what is there, rather than that this run installs the tenancy contract
+// for the first time.
+func TestThePlanSaysWhichObjectsAreAlreadyThere(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.log.String(); !strings.Contains(out, "plan: + admission policies") {
+		t.Fatalf("a fresh cluster's plan does not install the policies:\n%s", out)
+	}
+	// What the first run applied is there now, as a cluster would have it.
+	for _, docs := range f.cl.writes {
+		for _, doc := range docs {
+			kind, namespace, name := objectMeta(doc)
+			f.cl.objects[kind+"/"+namespace+"/"+name] = doc
+		}
+	}
+	f.log.Reset()
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	out := f.log.String()
+	if !strings.Contains(out, "plan: = admission policies") {
+		t.Fatalf("a box that has the policies does not read them as already there:\n%s", out)
+	}
+	if strings.Contains(out, "plan: + admission policies") {
+		t.Fatalf("the plan says it installs policies that are there:\n%s", out)
 	}
 }

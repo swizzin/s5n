@@ -10,9 +10,11 @@ package platform
 // every branch without a socket.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -63,6 +65,9 @@ type GuardState struct {
 	// StatePath is where a host that cannot filter packets is recorded; empty
 	// is hostguard.StatePath.
 	StatePath string
+	// Record is the file the boot unit replays at boot, hostguard.Path of the cluster
+	// record; empty means box cannot tell what the host already loads.
+	Record string
 	// Now stamps that record; nil is time.Now.
 	Now func() time.Time
 }
@@ -138,8 +143,10 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 	}
 	step := Step{
 		Kind: StepGuard,
-		What: "the host guard (" + spec.String() + ")",
-		Plan: text,
+		// A host already loading this table has the guard: the step re-asserts it.
+		Already: d.guardRecorded(spec),
+		What:    "the host guard (" + spec.String() + ")",
+		Plan:    text,
 	}
 	if g.Ask {
 		step.Unless = UnlessGuard
@@ -147,6 +154,24 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 	// Last, not first: the proof dials the Gateway's own pod and Service, which
 	// this run installs, so the step that proves the rule comes after them.
 	plan.Steps = append(plan.Steps, step)
+}
+
+// guardRecorded reports whether the record the boot unit replays already holds this
+// table: a host that loads it at boot has the guard, and this run's write is the
+// re-assertion of a rule that is there. A file box did not write, or one it cannot
+// read, is not a claim the plan makes.
+func (d *Decision) guardRecorded(spec hostguard.Spec) bool {
+	if d.Guard.Record == "" {
+		return false
+	}
+	raw, err := os.ReadFile(d.Guard.Record)
+	if err != nil {
+		return false
+	}
+	if _, err := hostguard.Parse(d.Guard.Record, raw); err != nil {
+		return false
+	}
+	return bytes.Equal(raw, hostguard.Render(spec))
 }
 
 // readGuard is detection: the networks, the exemptions, and the live check that

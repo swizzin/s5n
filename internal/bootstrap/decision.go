@@ -270,6 +270,12 @@ func (d *Decision) withFirewall(ctx context.Context, res Result) Result {
 		return res
 	}
 	res.Firewall.CIDRs = []string{pod, service}
+	// The zone is read, so a re-run says the networks are already there rather than
+	// presenting them as this run's install. A query that fails leaves the plan
+	// saying install: the step's own error is the one a person should read.
+	if missing, err := d.firewall().Missing(ctx, res.Firewall.CIDRs); err == nil {
+		res.Firewall.Trusted = len(missing) == 0
+	}
 	return res
 }
 

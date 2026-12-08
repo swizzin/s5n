@@ -23,6 +23,8 @@ import (
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/wait"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // The platform releases: where each chart comes from and what box calls the result.
@@ -173,6 +175,10 @@ type Step struct {
 	Refresh bool
 	// Foreign marks a same-named release box did not install: never upgraded.
 	Foreign bool
+	// Already says the objects or the host state this step writes are there as box
+	// would write them: the plan marks it a verify, because the step re-asserts what
+	// it finds rather than adding anything.
+	Already bool
 	// CIDRs are the networks a StepFirewall trusts, from bootstrap's k0s config.
 	CIDRs []string
 }
@@ -210,6 +216,8 @@ type Cluster interface {
 	Allowed(ctx context.Context, a Access) (bool, error)
 	// PrimaryInternalIP returns the node's primary InternalIP.
 	PrimaryInternalIP(ctx context.Context) (string, error)
+	// Get reads one object; a missing one is (nil, false, nil), which is an answer.
+	Get(ctx context.Context, group, version, kind, namespace, name string) (map[string]any, bool, error)
 	// Apply server-side-applies the documents with field manager box.
 	Apply(ctx context.Context, docs []map[string]any) error
 	// Await blocks until the object is ready or the bound expires.
@@ -341,6 +349,7 @@ func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.Component
 		return plan, err
 	}
 	plan = withFirewall(plan, d.Firewall)
+	d.markManifests(ctx, &plan)
 	if err := d.resolve(ctx, &plan); err != nil {
 		return plan, err
 	}
@@ -1315,6 +1324,45 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 	return plan, nil
 }
 
+// markManifests says which manifest steps box finds already there. Every run re-applies
+// them, because that is what repairs a policy an operator removed; a plan that calls
+// objects box can read "install" reads as a first install.
+func (d *Decision) markManifests(ctx context.Context, plan *Plan) {
+	var cl Cluster
+	for i := range plan.Steps {
+		s := &plan.Steps[i]
+		if s.Kind != StepManifests || len(s.Documents) == 0 {
+			continue
+		}
+		if cl == nil {
+			opened, err := d.Open()
+			if err != nil {
+				// Nothing here is a refusal: the apply reads the cluster again.
+				return
+			}
+			cl = opened
+		}
+		s.Already = allPresent(ctx, cl, s.Documents)
+	}
+}
+
+// allPresent reports whether every document is in the cluster already. A read that
+// fails says no, so the plan claims no check it did not make.
+func allPresent(ctx context.Context, cl Cluster, docs []map[string]any) bool {
+	for _, doc := range docs {
+		obj := &unstructured.Unstructured{Object: doc}
+		gvk := obj.GroupVersionKind()
+		if gvk.Kind == "" || obj.GetName() == "" {
+			return false
+		}
+		_, ok, err := cl.Get(ctx, gvk.Group, gvk.Version, gvk.Kind, obj.GetNamespace(), obj.GetName())
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // withFirewall is the plan's line about the packet filter, its first step because
 // everything box installs is reached through the host: kube-router routes pod-to-pod
 // traffic through it, so a firewall that does not know the cluster's networks refuses
@@ -1330,10 +1378,11 @@ func withFirewall(plan Plan, fw bootstrap.FirewallState) Plan {
 		// The plan names the zone and its networks; the screen row is the zone alone.
 		line := "firewalld's trusted zone: " + strings.Join(fw.CIDRs, " and ")
 		plan.Steps = append([]Step{{
-			Kind:  StepFirewall,
-			What:  line,
-			Plan:  "firewalld's trusted zone",
-			CIDRs: append([]string(nil), fw.CIDRs...),
+			Kind:    StepFirewall,
+			Already: fw.Trusted,
+			What:    line,
+			Plan:    "firewalld's trusted zone",
+			CIDRs:   append([]string(nil), fw.CIDRs...),
 		}}, plan.Steps...)
 	}
 	if fw.Warning != "" {
