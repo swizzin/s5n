@@ -162,12 +162,18 @@ func (c *Certificates) Apply(ctx context.Context) ([]CertificateResult, error) {
 	}
 
 	r := c.report()
+	// The reads before the first write are the API's answer for cert-manager and the
+	// checks root's objects need: one live line, since the screen has none here.
+	check := r.Start(say.Op{Label: "checking this cluster's certificates"})
+	defer check.Done("")
 	cl, err := c.Open()
 	if err != nil {
+		check.Failed(err)
 		return results, err
 	}
 	serves, err := cl.Serves(ctx, "cert-manager.io", "v1", "Certificate")
 	if err != nil {
+		check.Failed(err)
 		return results, fmt.Errorf("TLS: %w", err)
 	}
 	if !serves {
@@ -178,6 +184,7 @@ func (c *Certificates) Apply(ctx context.Context) ([]CertificateResult, error) {
 	}
 	// The gate before the first write: the objects below are root's.
 	if err := preflight(ctx, cl, certificateAccess()); err != nil {
+		check.Failed(err)
 		return results, err
 	}
 
