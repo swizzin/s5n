@@ -21,23 +21,34 @@ e2e_app_jellyfin_source() { # e2e_app_jellyfin_source <user> <password>
   migrate_forward "$MIGRATE_LEGACY_NS" svc/jellyfin 8096 || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" \
     "${MIGRATE_APPS_LIBRARY}/Movies" "${MIGRATE_APPS_LIBRARY}/TV" <<'PY'
-import json, sys, time, urllib.error, urllib.request
+import http.client, json, sys, time, urllib.error, urllib.request
 
 base, user, password, movies, tv = sys.argv[1:6]
 AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
 
-def call(path, body=None, token=None, method="GET"):
+# The source's server answers a request while it is still starting and drops the
+# connection, so a call that never reached an answer is asked again for a bounded
+# minute (Jellyfin's own start). `retry` is off for a create: an answered request whose
+# reply was lost would be made twice.
+def call(path, body=None, token=None, method="GET", retry=True):
     headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode()
     request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=60) as resp:
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as err:
-        return err.code, err.read()
+    for attempt in range(31):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.read()
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, OSError) as err:
+            if not retry:
+                raise
+            if attempt == 30:
+                sys.exit("%s %s never answered: %s" % (method, path, err))
+            time.sleep(2)
 
 def as_json(raw):
     return json.loads(raw) if raw and raw.strip() else None
@@ -76,13 +87,13 @@ token = account["AccessToken"]
 
 for name, kind, path in (("Movies", "movies", movies), ("TV", "tvshows", tv)):
     code, raw = call("/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=true"
-                     % (name, kind, path), token=token, method="POST")
+                     % (name, kind, path), token=token, method="POST", retry=False)
     if code not in (200, 204):
         sys.exit("jellyfin refused the %s library (%d): %r" % (name, code, raw[:200]))
 
 # One key per app that dials it, minted the way the chart's own Job mints one.
 for app in ("seerr", "maintainerr"):
-    call("/Auth/Keys?app=%s" % app, token=token, method="POST")
+    call("/Auth/Keys?app=%s" % app, token=token, method="POST", retry=False)
 code, raw = call("/Auth/Keys", token=token)
 items = (as_json(raw) or {}).get("Items") or []
 found = {}
