@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -49,5 +50,26 @@ func TestAnOrdinaryFailureIsNotRewritten(t *testing.T) {
 	err := errors.New("read /srv/s5n/data: no such file or directory")
 	if got := present(err); got != err {
 		t.Fatalf("present(%v) = %v, want it unchanged", err, got)
+	}
+}
+
+// A command that refuses before it has a screen still says why, on stderr: a row
+// written to a reporter whose writer is unset is a row nobody reads.
+func TestARefusalWithNoScreenStillReachesStderr(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	errOut().Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"another box command is running: try again when it ends"}}})
+	os.Stderr = old
+	w.Close()
+	said, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(said), "another box command is running: try again when it ends") {
+		t.Fatalf("stderr is %q, want the refusal's row", said)
 	}
 }

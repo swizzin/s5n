@@ -21,9 +21,14 @@ import (
 // is one, and exits with code: 2 for what the command line got wrong, 1 for a run
 // that could not finish.
 func fatal(err error, code int) {
-	out := &say.Plain{Err: os.Stderr, Log: runLog, LogPath: logPath(runLog)}
-	out.Error(present(err))
+	errOut().Error(present(err))
 	os.Exit(code)
+}
+
+// errOut is a reporter over stderr alone: a command with no screen yet still writes
+// its rows where a person reads them (`Plain` drops a row whose writer is unset).
+func errOut() *say.Plain {
+	return &say.Plain{W: os.Stderr, Err: os.Stderr, Log: runLog, LogPath: logPath(runLog)}
 }
 
 // present is the row a failure is drawn as: a read of root's own file a run without
@@ -69,7 +74,7 @@ func sudoCommand(command string) string {
 // usageError is a refusal that belongs with its usage text: the row, then the page
 // it is about, then the exit. The page is what a person needs to see next.
 func usageError(err error, usage string) {
-	(&say.Plain{Err: os.Stderr}).Error(present(err))
+	errOut().Error(present(err))
 	fmt.Fprint(os.Stderr, usage)
 	os.Exit(2)
 }

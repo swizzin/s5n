@@ -126,7 +126,7 @@ func main() {
 		if code != 0 {
 			mark = say.MarkNeeds
 		}
-		(&say.Plain{Err: os.Stderr}).Rows([]say.Row{{Mark: mark, Facts: []string{busy}}})
+		errOut().Rows([]say.Row{{Mark: mark, Facts: []string{busy}}})
 		os.Exit(code)
 	}
 	heldLock = lock

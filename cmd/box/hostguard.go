@@ -459,7 +459,7 @@ func loadGuard(ctx context.Context, record string) error {
 // failed proof needs to name the tuple conntrack kept.
 func probeGuard(address string, timeout time.Duration) int {
 	if address == "" {
-		(&say.Plain{Err: os.Stderr}).Error(errors.New("host-guard probe needs --address"))
+		errOut().Error(errors.New("host-guard probe needs --address"))
 		return 4
 	}
 	conn, err := net.DialTimeout("tcp", address, timeout)
@@ -474,7 +474,7 @@ func probeGuard(address string, timeout time.Duration) int {
 			return 3
 		}
 	}
-	(&say.Plain{Err: os.Stderr}).Error(err)
+	errOut().Error(err)
 	return 4
 }
 
