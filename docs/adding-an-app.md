@@ -138,5 +138,7 @@ The checks are `go test ./...`, `hack/validate-chart.sh` and the draft pull requ
 - **`hack/e2e/groups.yaml`'s timeout**: twice the group's measured job time, raised in the
   same change that adds a slow app to it.
 
-The picker's role field — a catalog app's place in `box configure` — has not landed in this
-tree. When it does, a new app's row belongs here with the check that demands it.
+- **`catalog.yaml`'s top-level `groups:`**: the picker shows apps by group in this order,
+  in catalog order within a group. An app in an existing group needs nothing here; a new
+  group is a new entry in the list. `internal/catalog` `TestTheGroupsListIsChecked` fails on
+  a group no app has, an app whose group is unlisted, or a repeat.
