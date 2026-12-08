@@ -242,7 +242,7 @@ jobs:
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - run: hack/release-rehearsal.sh
 
-  # ---- whether an e2e is worth a runner --------------------------------------
+  # ---- whether an e2e is worth a runner, and which apps it proves -------------
   #
   # A run whose whole change is documentation skips both e2e jobs, because such a
   # change cannot alter what they assert and on develop that is the common case:
@@ -250,6 +250,17 @@ jobs:
   # a push to main may be cutting a release, a pull request into main tests main's
   # own tree, and the back-merge's call passes a ref and is a job inside main's
   # run.
+  #
+  # A change that names the apps it touches runs those apps' cells and the groups
+  # that wire them, and skips the platform scenarios unless a path outside that
+  # allowlist changed too. `apps` is the selection the two matrix jobs filter by,
+  # and `platform` is whether e2e-box and e2e-k0s run; an empty `apps` is every
+  # app. hack/changes owns the allowlist and prints its reasoning, one line per
+  # changed path, so a review reads why a run was scoped.
+  #
+  # Only a pull request is scoped. A push to develop runs everything even when it
+  # is one app's file: develop is what a release ships, and a scoping miss belongs
+  # on develop's own run rather than after the cut.
   #
   # A push diffs against develop's last green run, not github.event.before: a
   # push to develop cancels the run before it, so the commit it replaced may
@@ -273,8 +284,8 @@ jobs:
   # seconds.
   #
   # When the command cannot decide -- the base is not an object here, go run
-  # failed -- the step warns and answers e2e=true. A skipped e2e is an assertion
-  # not held; a wasted runner is minutes.
+  # failed -- the step warns and answers e2e=true with every app. A skipped e2e
+  # is an assertion not held; a wasted runner is minutes.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -283,6 +294,8 @@ jobs:
       actions: read # a push's base: develop's last green run
     outputs:
       e2e: ${{ steps.changes.outputs.e2e }}
+      apps: ${{ steps.changes.outputs.apps }}
+      platform: ${{ steps.changes.outputs.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -305,6 +318,8 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
+          # Every way of not knowing answers "every app": one KEY=VALUE line per output.
+          everything() { printf 'e2e=true\napps=\nplatform=true\n' >> "$GITHUB_OUTPUT"; }
           mode=""
           base=""
           head=""
@@ -322,7 +337,7 @@ jobs:
             if ! base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?branch=develop&event=push&status=success&per_page=1" \
                   --jq '.workflow_runs[0].head_sha // empty') || [ -z "$base" ]; then
               echo "::warning::no green run on develop to diff against; running the e2e"
-              echo "e2e=true" >> "$GITHUB_OUTPUT"
+              everything
               exit 0
             fi
             echo "base: ${base}, develop's last green run" >&2
@@ -331,7 +346,7 @@ jobs:
           fi
           if [ -z "$mode" ]; then
             echo "${reason}: everything runs" >&2
-            echo "e2e=true" >> "$GITHUB_OUTPUT"
+            everything
             exit 0
           fi
           # stdout is KEY=VALUE for $GITHUB_OUTPUT; the reason on stderr is this
@@ -339,7 +354,7 @@ jobs:
           if ! verdict=$(go run ./hack/changes "$mode" "$base" "$head" 2>"${RUNNER_TEMP}/changes.err"); then
             sed 's/^/changes: /' "${RUNNER_TEMP}/changes.err" >&2
             echo "::warning::hack/changes could not decide; running the e2e"
-            echo "e2e=true" >> "$GITHUB_OUTPUT"
+            everything
             exit 0
           fi
           sed 's/^/changes: /' "${RUNNER_TEMP}/changes.err" >&2
@@ -351,6 +366,11 @@ jobs:
   # runner idle for the 7.4 minutes go takes. They wait for `changes` alone,
   # which is seconds. A failure in either job still fails the run, so no
   # assertion is let through.
+  #
+  # e2e-kind is the all-apps smoke -- the port band, the resource pressure, the
+  # NetworkPolicy across everything -- so it runs for every change the e2e runs
+  # for, scoped or not. The platform scenarios below it do not: they prove box,
+  # and a change that names only apps cannot reach them.
   e2e-kind:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -416,7 +436,7 @@ jobs:
   # build and the hops: amd64 4.6 min + 2 for the image -> 15, arm64 4.2 + 2 -> 15.
   e2e-k0s:
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.platform == 'true'
     name: e2e-k0s (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -505,7 +525,7 @@ jobs:
   # published binary downloaded).
   e2e-box:
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.platform == 'true'
     name: e2e-box (${{ matrix.scenario }})
     strategy:
       fail-fast: false
@@ -594,6 +614,10 @@ jobs:
   # The setup job exists because `strategy.matrix` cannot run a program: it prints the
   # JSON once and the cells read it through fromJSON. It is also the one job that
   # needs the Go toolchain and nothing else, so a broken matrix fails in seconds.
+  #
+  # `-apps` is the changes job's selection, space-separated: those apps' cells and no
+  # others. An empty one prints every app's cell, which is a push to develop and a run
+  # on main.
   e2e-cells:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -612,8 +636,10 @@ jobs:
           cache: false
       - id: cells
         name: the cells, from the catalog
+        env:
+          E2E_APPS: ${{ needs.changes.outputs.apps }}
         run: |
-          go run ./hack/e2ecells > cells.json
+          go run ./hack/e2ecells -apps "$E2E_APPS" > cells.json
           {
             echo 'matrix<<EOF'
             cat cells.json
@@ -701,6 +727,11 @@ jobs:
   #
   # The setup job is the same one the cells use, because `strategy.matrix` cannot run a
   # program: it prints the JSON once and the group jobs read it through fromJSON.
+  #
+  # `-apps` is the changes job's selection: every group that runs one of those apps. A
+  # selection in no group prints the one row named `none`, whose scenario step the job
+  # skips below -- `strategy.matrix` may not be empty, and an app in no group is proved
+  # by its cell alone.
   e2e-groups:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -719,8 +750,10 @@ jobs:
           cache: false
       - id: groups
         name: the groups, from the catalog
+        env:
+          E2E_APPS: ${{ needs.changes.outputs.apps }}
         run: |
-          go run ./hack/e2egroups > groups.json
+          go run ./hack/e2egroups -apps "$E2E_APPS" > groups.json
           {
             echo 'matrix<<EOF'
             cat groups.json
@@ -734,6 +767,9 @@ jobs:
   # measured job time, in hack/e2e/groups.yaml: torrent 6m4s -> 13, usenet 5m32s -> 12,
   # media 5m43s -> 12, cross-app 6m59s -> 14. A group's own log ends with its
   # `wall time (group <name>)`, which is the scenario's time without the checkout.
+  #
+  # The row named `none` is a selection that runs no group (hack/e2egroups): it names
+  # nothing, and only the scenario step is skipped, because a matrix cannot be empty.
   e2e-group:
     needs: [changes, e2e-groups]
     if: needs.changes.outputs.e2e == 'true'
@@ -794,3 +830,4 @@ jobs:
           fi
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-box.sh group
+        if: matrix.group != 'none'

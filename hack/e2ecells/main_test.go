@@ -17,12 +17,22 @@ func load(t *testing.T) *catalog.Catalog {
 	return cat
 }
 
+// mustCells is every cell, which is what a run with no selection prints.
+func mustCells(t *testing.T, cat *catalog.Catalog) []Cell {
+	t.Helper()
+	cells, err := Cells(cat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cells
+}
+
 // TestEveryCatalogAppHasACell: the matrix is the catalog, one entry per app in its own
 // order, so an app added to the chart gets a cell with no workflow edit and an app
 // removed takes its cell with it.
 func TestEveryCatalogAppHasACell(t *testing.T) {
 	cat := load(t)
-	cells := Cells(cat)
+	cells := mustCells(t, cat)
 	apps := cat.Apps()
 	if len(cells) != len(apps) {
 		t.Fatalf("%d cells for %d catalog apps", len(cells), len(apps))
@@ -55,7 +65,7 @@ func TestCellBringsItsRequirements(t *testing.T) {
 		"autobrr": "autobrr",
 	}
 	cells := map[string]string{}
-	for _, cell := range Cells(cat) {
+	for _, cell := range mustCells(t, cat) {
 		cells[cell.App] = cell.Apps
 	}
 	for app, apps := range want {
@@ -69,7 +79,7 @@ func TestCellBringsItsRequirements(t *testing.T) {
 // holds does not run it twice.
 func TestACellRunsEachAppOnce(t *testing.T) {
 	cat := load(t)
-	for _, cell := range Cells(cat) {
+	for _, cell := range mustCells(t, cat) {
 		apps := strings.Fields(cell.Apps)
 		if len(apps) == 0 {
 			t.Fatalf("%s: the cell names no app", cell.App)
@@ -123,7 +133,7 @@ func TestAClosureFollowsAChain(t *testing.T) {
 func TestCellCarriesHowTheChartServesIt(t *testing.T) {
 	cat := load(t)
 	cells := map[string]Cell{}
-	for _, cell := range Cells(cat) {
+	for _, cell := range mustCells(t, cat) {
 		cells[cell.App] = cell
 	}
 	want := map[string]Cell{
@@ -152,7 +162,7 @@ func TestCellCarriesHowTheChartServesIt(t *testing.T) {
 		}
 	}
 	// No entry leaves the scenario to guess a default.
-	for _, cell := range Cells(cat) {
+	for _, cell := range mustCells(t, cat) {
 		if cell.Exposure != "path" && cell.Exposure != "host" {
 			t.Errorf("%s: exposure %q is neither path nor host", cell.App, cell.Exposure)
 		}
@@ -166,7 +176,7 @@ func TestCellCarriesHowTheChartServesIt(t *testing.T) {
 // strategy.matrix, with every entry naming its app and the apps it runs.
 func TestMatrixIsJSONForWorkflow(t *testing.T) {
 	cat := load(t)
-	raw, err := json.Marshal(Matrix{Include: Cells(cat)})
+	raw, err := json.Marshal(Matrix{Include: mustCells(t, cat)})
 	if err != nil {
 		t.Fatalf("marshal the matrix: %v", err)
 	}
@@ -191,5 +201,47 @@ func TestMatrixIsJSONForWorkflow(t *testing.T) {
 			entry.Exposure == "" || entry.Login == "" {
 			t.Errorf("entry %+v does not name its app, its apps, how it is served and a timeout", entry)
 		}
+	}
+}
+
+// TestASelectionPrintsItsOwnCells: a scoped run's matrix is the selected apps' cells and
+// nothing else, in the catalog's order, each still carrying what its scenario asserts.
+func TestASelectionPrintsItsOwnCells(t *testing.T) {
+	cat := load(t)
+	cells, err := Cells(cat, Selection("radarr sonarr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apps []string
+	for _, cell := range cells {
+		apps = append(apps, cell.App)
+	}
+	if got := strings.Join(apps, " "); got != "sonarr radarr" {
+		t.Fatalf("a selection of radarr and sonarr printed %q", got)
+	}
+	for _, cell := range cells {
+		if cell.Apps == "" || cell.Timeout <= 0 || cell.Exposure == "" || cell.Login == "" {
+			t.Errorf("cell %+v lost what the catalog gives it", cell)
+		}
+	}
+}
+
+// TestNoSelectionIsEveryApp: an empty -apps is a push to develop's full run, not no cells.
+func TestNoSelectionIsEveryApp(t *testing.T) {
+	cat := load(t)
+	cells, err := Cells(cat, Selection(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cells) != len(cat.Apps()) {
+		t.Fatalf("no selection printed %d cells, want all %d", len(cells), len(cat.Apps()))
+	}
+}
+
+// TestAnUnknownAppIsAnError: hack/changes selects names from this same catalog, so a name
+// it does not have is a bug, and an empty matrix would hide it.
+func TestAnUnknownAppIsAnError(t *testing.T) {
+	if _, err := Cells(load(t), Selection("sonarr nosuchapp")); err == nil {
+		t.Fatal("a name the catalog does not have printed a matrix")
 	}
 }

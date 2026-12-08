@@ -23,6 +23,8 @@ import (
 
 // migrateDirs maps internal/migrate's directories that are not named for the app they
 // serve. A directory named for a catalog app needs no entry.
+//
+//nolint:goconst // the app names are the catalog's own words: a constant per name would only rename the manifest.
 var migrateDirs = map[string][]string{
 	// arr rewrites the stored paths and addresses of all four of the Arrs.
 	"arr":           {"sonarr", "radarr", "lidarr", "prowlarr"},

@@ -10,14 +10,17 @@
 //
 // Usage:
 //
-//	go run ./hack/e2ecells [chart dir]
+//	go run ./hack/e2ecells [-apps "sonarr radarr"] [chart dir]
 //
-// The chart dir defaults to charts/s5n. The output is `{"include": [...]}`, the shape
+// The chart dir defaults to charts/s5n, and -apps is the selection hack/changes made: the
+// apps whose change this run proves. An empty -apps is every app, which is what a push to
+// develop and the release run. The output is `{"include": [...]}`, the shape
 // `strategy.matrix` takes from `fromJSON`.
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -58,33 +61,66 @@ type Matrix struct {
 }
 
 func main() {
+	fs := flag.NewFlagSet("e2ecells", flag.ExitOnError)
+	apps := fs.String("apps", "", "the apps to print a cell for, space-separated; empty is every app")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: e2ecells [-apps \"app ...\"] [chart dir]")
+	}
+	_ = fs.Parse(os.Args[1:])
 	dir := defaultDir
-	switch len(os.Args) {
+	switch args := fs.Args(); len(args) {
+	case 0:
 	case 1:
-	case 2:
-		dir = os.Args[1]
+		dir = args[0]
 	default:
-		fmt.Fprintln(os.Stderr, "usage: e2ecells [chart dir]")
+		fs.Usage()
 		os.Exit(2)
 	}
+	keep := Selection(*apps)
 	cat, err := catalog.Load(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "e2ecells: %v\n", err)
+		os.Exit(1)
+	}
+	cells, err := Cells(cat, keep)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2ecells: %v\n", err)
 		os.Exit(1)
 	}
 	out := json.NewEncoder(os.Stdout)
 	out.SetIndent("", "  ")
-	if err := out.Encode(Matrix{Include: Cells(cat)}); err != nil {
+	if err := out.Encode(Matrix{Include: cells}); err != nil {
 		fmt.Fprintf(os.Stderr, "e2ecells: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// Cells returns one cell per catalog app, in the manifest's order.
-func Cells(cat *catalog.Catalog) []Cell {
+// Selection is the app list a matrix is scoped to: the space-separated argument as names,
+// empty for every app. The caller validates the names against the catalog: hack/changes
+// selects app names from the chart's own catalog, so a disagreement is a bug in one of
+// the two, and an error quits the job rather than printing an empty matrix.
+func Selection(arg string) []string {
+	return strings.Fields(arg)
+}
+
+// Cells returns one cell per catalog app, in the manifest's order, or only the selected
+// apps' cells when keep is not empty.
+func Cells(cat *catalog.Catalog, keep []string) ([]Cell, error) {
+	want := map[string]bool{}
+	for _, name := range keep {
+		want[name] = true
+	}
+	for name := range want {
+		if _, ok := cat.App(name); !ok {
+			return nil, fmt.Errorf("no catalog app named %q", name)
+		}
+	}
 	apps := cat.Apps()
 	out := make([]Cell, 0, len(apps))
 	for _, app := range apps {
+		if len(want) > 0 && !want[app.Name] {
+			continue
+		}
 		out = append(out, Cell{
 			App:         app.Name,
 			Apps:        strings.Join(Closure(cat, app.Name), " "),
@@ -94,7 +130,7 @@ func Cells(cat *catalog.Catalog) []Cell {
 			Timeout:     cellTimeout,
 		})
 	}
-	return out
+	return out, nil
 }
 
 // exposure is the app's exposure with the catalog's default spelled out.

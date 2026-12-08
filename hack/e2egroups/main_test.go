@@ -255,3 +255,59 @@ func TestMatrixIsJSONForWorkflow(t *testing.T) {
 		}
 	}
 }
+
+// TestASelectionRunsTheGroupsThatHoldItsApps: a change to one app proves every stack that
+// wires it and no other, in the file's order; the receipt rows stay the group's own.
+func TestASelectionRunsTheGroupsThatHoldItsApps(t *testing.T) {
+	cat := loadCatalog(t)
+	groups := loadGroups(t)
+	for _, tc := range []struct {
+		apps string
+		want string
+	}{
+		// Every group runs sonarr: a client, the usenet indexers and the media servers
+		// each prove an edge to it.
+		{"sonarr", "torrent usenet media cross-app"},
+		{"plex", "media"},
+		{"sabnzbd", "usenet"},
+		// Navidrome is in no group: its cell is the whole of what proves it, and the
+		// matrix still holds the one row that names none.
+		{"navidrome", "none"},
+	} {
+		out := Selection(cat, groups, strings.Fields(tc.apps))
+		var got []string
+		for _, row := range out.Include {
+			got = append(got, row.Group)
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("a selection of %s printed groups %q, want %q", tc.apps, strings.Join(got, " "), tc.want)
+		}
+	}
+}
+
+// TestNoSelectionIsEveryGroup: an empty -apps is a push to develop, which runs everything.
+func TestNoSelectionIsEveryGroup(t *testing.T) {
+	cat := loadCatalog(t)
+	groups := loadGroups(t)
+	out := Selection(cat, groups, nil)
+	if len(out.Include) != len(groups) {
+		t.Fatalf("no selection printed %d rows, want all %d groups", len(out.Include), len(groups))
+	}
+	for _, row := range out.Include {
+		if row.Receipts == "" || row.Apps == "" || row.Timeout <= 0 {
+			t.Errorf("row %+v lost what the catalog gives it", row)
+		}
+	}
+}
+
+// TestNoGroupIsANamedRow: `strategy.matrix` may not be empty, so a selection in no group
+// prints the one row the workflow's scenario step skips by name.
+func TestNoGroupIsANamedRow(t *testing.T) {
+	out := Selection(loadCatalog(t), loadGroups(t), []string{"navidrome"})
+	if len(out.Include) != 1 || out.Include[0].Group != noGroup {
+		t.Fatalf("a selection in no group printed %+v, want the %q row", out.Include, noGroup)
+	}
+	if out.Include[0].Timeout <= 0 {
+		t.Errorf("the %q row has no timeout", noGroup)
+	}
+}

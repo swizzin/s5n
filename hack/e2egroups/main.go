@@ -9,17 +9,19 @@
 //
 // Usage:
 //
-//	go run ./hack/e2egroups [groups file] [chart dir]
+//	go run ./hack/e2egroups [-apps "sonarr radarr"] [groups file] [chart dir]
 //
-// The groups file defaults to hack/e2e/groups.yaml and the chart dir to charts/s5n.
-// The output is `{"include": [...]}`, the shape `strategy.matrix` takes from
-// `fromJSON`.
+// The groups file defaults to hack/e2e/groups.yaml and the chart dir to charts/s5n, and
+// -apps is the selection hack/changes made: every group that runs one of those apps. An
+// empty -apps is every group, which is what a push to develop and the release run. The
+// output is `{"include": [...]}`, the shape `strategy.matrix` takes from `fromJSON`.
 package main
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -36,6 +38,10 @@ const (
 	chartsDir = "charts/s5n"
 	// groupsPath is the groups file, relative to the repository root.
 	groupsPath = "hack/e2e/groups.yaml"
+	// noGroup is the row a selection that names no group prints. `strategy.matrix` may
+	// not be empty, so the job runs with this one entry and the workflow skips its
+	// scenario step by name: an app in no group still proves itself in its own cell.
+	noGroup = "none"
 )
 
 // Group is one entry of the groups file: a stack the e2e runs in one cluster.
@@ -80,17 +86,23 @@ type Matrix struct {
 }
 
 func main() {
+	fs := flag.NewFlagSet("e2egroups", flag.ExitOnError)
+	apps := fs.String("apps", "", "the apps to print a group for, space-separated; empty is every group")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: e2egroups [-apps \"app ...\"] [groups file] [chart dir]")
+	}
+	_ = fs.Parse(os.Args[1:])
 	groups := groupsPath
 	dir := chartsDir
-	switch len(os.Args) {
+	switch args := fs.Args(); len(args) {
+	case 0:
 	case 1:
+		groups = args[0]
 	case 2:
-		groups = os.Args[1]
-	case 3:
-		groups = os.Args[1]
-		dir = os.Args[2]
+		groups = args[0]
+		dir = args[1]
 	default:
-		fmt.Fprintln(os.Stderr, "usage: e2egroups [groups file] [chart dir]")
+		fs.Usage()
 		os.Exit(2)
 	}
 	list, err := LoadGroups(groups)
@@ -105,10 +117,42 @@ func main() {
 	}
 	out := json.NewEncoder(os.Stdout)
 	out.SetIndent("", "  ")
-	if err := out.Encode(Matrix{Include: Rows(cat, list)}); err != nil {
+	if err := out.Encode(Selection(cat, list, strings.Fields(*apps))); err != nil {
 		fmt.Fprintf(os.Stderr, "e2egroups: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// Selection is the matrix one run prints: the groups a selection runs, or the one row that
+// names no group when it runs none.
+func Selection(cat *catalog.Catalog, groups []Group, apps []string) Matrix {
+	kept := Filter(groups, apps)
+	if len(kept) == 0 {
+		return Matrix{Include: []Row{{Group: noGroup, Timeout: 1}}}
+	}
+	return Matrix{Include: Rows(cat, kept)}
+}
+
+// Filter is the groups a selection runs: every group that runs one of its apps. An empty
+// selection is every group.
+func Filter(groups []Group, apps []string) []Group {
+	if len(apps) == 0 {
+		return groups
+	}
+	want := make(map[string]bool, len(apps))
+	for _, app := range apps {
+		want[app] = true
+	}
+	out := make([]Group, 0, len(groups))
+	for _, g := range groups {
+		for _, app := range g.Apps {
+			if want[app] {
+				out = append(out, g)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // LoadGroups reads the groups file: the one list the matrix and the test share.
