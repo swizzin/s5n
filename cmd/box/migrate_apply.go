@@ -85,6 +85,8 @@ func runMigrateApply(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("migrate apply", flag.ExitOnError)
 	usageFor(fs, migrateApplyHelp)
 	o := addMigrateApplyFlags(fs)
+	fs.BoolVar(&o.trustNetworkPolicy, "trust-network-policy", false,
+		"install even when the cluster cannot be proved to enforce NetworkPolicy")
 	o.install.pathsInNode = pathsInNode
 	o.install.unitDir = unitDir
 	// The handed-over apply reads the same switch: a kind host cannot stat them.
@@ -903,7 +905,7 @@ func migrateRelease(ctx context.Context, o *migrateApplyFlags, chart release.Cha
 	// A migration installs apps into a seedbox like any apply, so the cluster's
 	// policy enforcement is proved for it too: a rehearsal's egress lock says
 	// nothing about a final apply on a cluster box never proved.
-	opts.NetworkProof = networkPolicyProof(kc, *o.install.record, out)
+	opts.NetworkProof = networkPolicyProof(kc, *o.install.record, o.trustNetworkPolicy, "box migrate apply", out)
 	// The same steps a bare apply runs, per-host TLS included.
 	opts.Hosts = applyHosts{kubeconfig: kc, out: out, resolver: setup.NetResolver{}}
 	holds := newBoxHolds(out)

@@ -796,6 +796,9 @@ type applyFlags struct {
 	// pathsInNode is the dev switch, taken out before parsing.
 	pathsInNode bool
 	yes         *bool
+	// trustNetworkPolicy is --trust-network-policy: registered on apply and migrate
+	// apply, and false on every other flow that reaches the same apply.
+	trustNetworkPolicy bool
 }
 
 func addApplyFlags(fs *flag.FlagSet) *applyFlags {
@@ -844,6 +847,8 @@ func runApply(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
 	usageFor(fs, applyHelp)
 	o := addApplyFlags(fs)
+	fs.BoolVar(&o.trustNetworkPolicy, "trust-network-policy", false,
+		"install even when the cluster cannot be proved to enforce NetworkPolicy")
 	// bootstrap's record, so an apply reads the cluster decision it wrote and keeps
 	// what it learns about the cluster there. The non-root e2e is why it is a flag.
 	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
@@ -926,7 +931,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	opts.BoxValues = boxValues(kc)
 	// A cluster box did not install is proved to enforce NetworkPolicy once, here:
 	// no app is installed behind a policy the CNI ignores.
-	opts.NetworkProof = networkPolicyProof(kc, recordPath, out)
+	opts.NetworkProof = networkPolicyProof(kc, recordPath, o.trustNetworkPolicy, "box apply", out)
 	// Per-host TLS writes a listener before the release moves, so no apply
 	// leaves an app host unreachable (docs/box.md).
 	opts.Hosts = applyHosts{kubeconfig: kc, out: out, resolver: resolver}
@@ -1234,7 +1239,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				BoxValues:     boxValues(kc),
 				// init's apply proves the cluster too: `box bootstrap` on a cluster
 				// box did not install reaches no other apply.
-				NetworkProof: networkPolicyProof(kc, o.recordPath, out),
+				NetworkProof: networkPolicyProof(kc, o.recordPath, false, "box apply", out),
 				// Without the hold, a re-run would move a rolled-back app onto
 				// the image it avoided.
 				Holds:  holds.values,

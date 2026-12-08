@@ -57,28 +57,80 @@ func managedRecord() *bootstrap.Record {
 	return rec
 }
 
-// TestAnOlderChartsImageWarnsAndProvesNothing: the chart's image has no `probe
-// listen`, so nothing was proved and nothing is written: the next chart's image
-// proves the cluster, and this apply goes on.
-func TestAnOlderChartsImageWarnsAndProvesNothing(t *testing.T) {
+// noProbe is what an older chart's image answers: nothing about the cluster was
+// learned, so the run must not install behind an unproved policy.
+func noProbe() error {
+	return fmt.Errorf("%w: `s5n probe listen` printed its usage and exited 4", netproof.ErrNoProbe)
+}
+
+// TestAnOlderChartsImageIsRefused: the chart's image has no `probe listen`, so
+// nothing was proved. A cluster box did not install may ignore NetworkPolicy, and
+// the apps behind the login answer any pod that reaches them, so the run stops
+// with one row naming the flag that takes the operator's word.
+func TestAnOlderChartsImageIsRefused(t *testing.T) {
 	rec := &fakeRecord{rec: externalRecord()}
 	var screen bytes.Buffer
 	ran := 0
-	err := proveOnceNetworkPolicy(rec, &say.Plain{W: &screen}, func() error {
+	err := proveOnceNetworkPolicy(rec, &say.Plain{W: &screen}, false, "box apply", func() error {
 		ran++
-		return fmt.Errorf("%w: `s5n probe listen` printed its usage and exited 4", netproof.ErrNoProbe)
+		return noProbe()
+	})
+	if err == nil {
+		t.Fatal("an older chart's image installed on an unproved cluster")
+	}
+	if ran != 1 {
+		t.Errorf("the proof ran %d times, want the one attempt", ran)
+	}
+	subject, ok := say.SubjectOf(err)
+	if !ok {
+		t.Fatalf("refusal = %v, want one ✗ row", err)
+	}
+	if subject.Name != "network policy: not proved" {
+		t.Errorf("row name = %q, want the thing that was not proved", subject.Name)
+	}
+	joined := subject.Name + " " + strings.Join(subject.Facts, " ") + " " + subject.Why
+	for _, want := range []string{"predates the network policy proof", "any pod", "NetworkPolicy"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("row = %q, want it to say %q", joined, want)
+		}
+	}
+	if subject.Command != "box apply --trust-network-policy" {
+		t.Errorf("row command = %q, want the flag that clears it", subject.Command)
+	}
+	if len(rec.saved) != 0 || rec.rec.NetworkPolicyProved {
+		t.Errorf("saved %+v, want nothing: no cluster was proved", rec.saved)
+	}
+	if strings.Contains(screen.String(), "✓") {
+		t.Errorf("transcript = %q, want no pass row for a proof that did not run", screen.String())
+	}
+}
+
+// TestTrustingAnOlderChartInstallsAndProvesNothing: --trust-network-policy is the
+// operator's word, so the run goes on with one ! row, and nothing is recorded: a
+// record saying proved would be a proof box never made.
+func TestTrustingAnOlderChartInstallsAndProvesNothing(t *testing.T) {
+	rec := &fakeRecord{rec: externalRecord()}
+	var screen bytes.Buffer
+	ran := 0
+	err := proveOnceNetworkPolicy(rec, &say.Plain{W: &screen}, true, "box apply", func() error {
+		ran++
+		return noProbe()
 	})
 	if err != nil {
-		t.Fatalf("proveOnceNetworkPolicy: %v", err)
+		t.Fatalf("proveOnceNetworkPolicy with the override: %v", err)
 	}
 	if ran != 1 {
 		t.Errorf("the proof ran %d times, want the one attempt", ran)
 	}
 	if len(rec.saved) != 0 || rec.rec.NetworkPolicyProved {
-		t.Errorf("saved %+v, want nothing: no cluster was proved", rec.saved)
+		t.Errorf("saved %+v, want nothing: a trusted run proved nothing", rec.saved)
 	}
-	if !strings.Contains(screen.String(), "predates the network policy proof") {
-		t.Errorf("transcript = %q, want one line saying the chart's image is older than the proof", screen.String())
+	if !strings.HasPrefix(screen.String(), "! ") {
+		t.Errorf("transcript = %q, want one ! row", screen.String())
+	}
+	if !strings.Contains(screen.String(), "predates the network policy proof") ||
+		!strings.Contains(screen.String(), "--trust-network-policy") {
+		t.Errorf("transcript = %q, want it to say what was not proved and what was trusted", screen.String())
 	}
 }
 
@@ -87,7 +139,7 @@ func TestAnOlderChartsImageWarnsAndProvesNothing(t *testing.T) {
 func TestTheProofRunsOnAClusterBoxDidNotInstall(t *testing.T) {
 	rec := &fakeRecord{rec: externalRecord()}
 	ran := 0
-	if err := proveOnceNetworkPolicy(rec, unheard(), func() error { ran++; return nil }); err != nil {
+	if err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { ran++; return nil }); err != nil {
 		t.Fatalf("proveOnceNetworkPolicy: %v", err)
 	}
 	if ran != 1 {
@@ -101,7 +153,7 @@ func TestTheProofRunsOnAClusterBoxDidNotInstall(t *testing.T) {
 	}
 
 	// The next apply reads the record and proves nothing.
-	if err := proveOnceNetworkPolicy(rec, unheard(), func() error { ran++; return nil }); err != nil {
+	if err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { ran++; return nil }); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
 	if ran != 1 {
@@ -114,7 +166,7 @@ func TestTheProofRunsOnAClusterBoxDidNotInstall(t *testing.T) {
 func TestTheProofSkipsTheK0sClusterBoxInstalled(t *testing.T) {
 	rec := &fakeRecord{rec: managedRecord()}
 	ran := false
-	if err := proveOnceNetworkPolicy(rec, unheard(), func() error { ran = true; return nil }); err != nil {
+	if err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { ran = true; return nil }); err != nil {
 		t.Fatalf("proveOnceNetworkPolicy: %v", err)
 	}
 	if ran {
@@ -131,7 +183,7 @@ func TestTheProofSkipsTheK0sClusterBoxInstalled(t *testing.T) {
 func TestTheProofRunsWithNoRecordAndWritesNone(t *testing.T) {
 	rec := &fakeRecord{}
 	ran := false
-	if err := proveOnceNetworkPolicy(rec, unheard(), func() error { ran = true; return nil }); err != nil {
+	if err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { ran = true; return nil }); err != nil {
 		t.Fatalf("proveOnceNetworkPolicy: %v", err)
 	}
 	if !ran {
@@ -146,7 +198,7 @@ func TestTheProofRunsWithNoRecordAndWritesNone(t *testing.T) {
 // ignored policy must not be recorded as one that enforced it.
 func TestAFailedProofWritesNoRecord(t *testing.T) {
 	rec := &fakeRecord{rec: externalRecord()}
-	err := proveOnceNetworkPolicy(rec, unheard(), func() error { return errors.New("does not enforce NetworkPolicy") })
+	err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { return errors.New("does not enforce NetworkPolicy") })
 	if err == nil || err.Error() != "does not enforce NetworkPolicy" {
 		t.Fatalf("err = %v, want the proof's own", err)
 	}
@@ -160,7 +212,7 @@ func TestAFailedProofWritesNoRecord(t *testing.T) {
 func TestTheProofStopsOnARecordItCannotRead(t *testing.T) {
 	rec := &fakeRecord{loadErr: errors.New("cluster.yaml: unknown key \"bogus\"")}
 	ran := false
-	err := proveOnceNetworkPolicy(rec, unheard(), func() error { ran = true; return nil })
+	err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { ran = true; return nil })
 	if err == nil || !strings.Contains(err.Error(), "unknown key") {
 		t.Fatalf("err = %v, want the read failure", err)
 	}
@@ -173,7 +225,7 @@ func TestTheProofStopsOnARecordItCannotRead(t *testing.T) {
 // every apply proves the same cluster again in silence.
 func TestAFailedSaveIsAnError(t *testing.T) {
 	rec := &fakeRecord{rec: externalRecord(), saveErr: errors.New("read-only file system")}
-	if err := proveOnceNetworkPolicy(rec, unheard(), func() error { return nil }); err == nil {
+	if err := proveOnceNetworkPolicy(rec, unheard(), false, "box apply", func() error { return nil }); err == nil {
 		t.Fatal("proveOnceNetworkPolicy swallowed a failed save")
 	}
 }

@@ -252,11 +252,12 @@ var (
 		summary: "Apply the grant and values file to the seedbox, on the release it runs.",
 		usage:   []string{"box apply [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"yes"}},
+			{"Options", []string{"yes", "trust-network-policy"}},
 			{"Advanced", join(fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
 			{"box apply", "show the changes, ask, and apply them"},
+			{"sudo box apply --trust-network-policy", "install on a cluster box could not prove enforces NetworkPolicy"},
 		},
 		docs: "/guides/configure/",
 	}
@@ -496,7 +497,7 @@ var (
 		args:    []helpRow{{"<snapshot>", "the snapshot to apply (default: the newest in " + bundle.Dir + "/)"}},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"details", "yes", "plain"}},
+			{"Options", []string{"details", "yes", "plain", "trust-network-policy"}},
 			{"Advanced", join([]string{"yolo"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
