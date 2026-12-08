@@ -12335,13 +12335,7 @@ migrate_apps_source_spec() { # migrate_apps_source_spec <app>
   local app=$1
   SRC_CFG=/config SRC_TREES=none SRC_CACHE=no SRC_ENV=()
   case "$app" in
-    qbittorrent)
-      SRC_IMAGE=$MIGRATE_QBITTORRENT_IMAGE; SRC_PORT=$MIGRATE_QBIT_PORT; SRC_TREES=downloads
-      # A cell's source is qBittorrent alone with no Arr and often no app that mounts
-      # the library, and discovery finds the data root's media directory as the one
-      # beside the downloads: the mount is what a real install has.
-      [ -z "${CELL_LIBRARY_ANCHOR:-}" ] || SRC_TREES=both
-      ;;
+    qbittorrent) SRC_IMAGE=$MIGRATE_QBITTORRENT_IMAGE; SRC_PORT=$MIGRATE_QBIT_PORT; SRC_TREES=downloads ;;
 
     sonarr) SRC_IMAGE=$MIGRATE_SONARR_IMAGE; SRC_PORT=8989; SRC_TREES=library ;;
     radarr) SRC_IMAGE=$MIGRATE_RADARR_IMAGE; SRC_PORT=7878; SRC_TREES=library ;;
@@ -13593,7 +13587,7 @@ cell_box() {
   local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
   local client_paths=${E2E_CELL_CLIENT_PATHS:-}
-  local src="$WORK/hostfs/legacy" puid pgid snapshot a source_apps
+  local src="$WORK/hostfs/legacy" puid pgid snapshot a source_apps data_args
   local host path base addr anchor code location want_running running image prefix
   local route_host route_facts candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
 
@@ -13615,8 +13609,6 @@ cell_box() {
   pgid=$(id -g)
   # shellcheck disable=SC2034 # read by hack/e2e/apps/*.sh and the source spec
   CELL_SRC=$src
-  # shellcheck disable=SC2034 # read by migrate_apps_source_spec
-  CELL_LIBRARY_ANCHOR=1
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
   # What every seed writes beside its source tree, and the temporary directory box
@@ -13639,13 +13631,14 @@ cell_box() {
   MIGRATE_TAUTULLI_IMAGE=$(chart_image tautulli) ||
     { echo "could not read the chart's tautulli pin"; fail=1; return 0; }
 
-  # The migration finds the data root from a torrent client's save path, so every
-  # cell's source runs qBittorrent beside its app: it is what puts the downloads and
-  # the library under one root, and the release then runs it too.
+  # The source is the app and what its catalog `requires` bring, and nothing else: a
+  # download client names the data root where the catalog brings one, and a cell
+  # without one hands box the root its trees are under.
   source_apps=$apps
+  data_args=()
   case " ${source_apps} " in
-    *" qbittorrent "*) ;;
-    *) source_apps="qbittorrent ${source_apps}" ;;
+    *" qbittorrent "* | *" transmission "* | *" rtorrent "* | *" deluge "* | *" sabnzbd "* | *" nzbget "*) ;;
+    *) data_args=(--data-path "$DATA_PATH") ;;
   esac
   # Navidrome reads one music folder, and the box's is the chart's category: without
   # an Arr's root folder to rename, the source's is that name already.
@@ -13734,6 +13727,7 @@ cell_box() {
   cell_values "$app" "$WORK/values.yaml" || { fail=1; return 0; }
   if ! box_migrate migrate cutover --yes --out "$snapshot" --no-prior-discover \
     --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
+    ${data_args[@]+"${data_args[@]}"} \
     --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
     --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
     --record "$WORK/cluster.yaml" \

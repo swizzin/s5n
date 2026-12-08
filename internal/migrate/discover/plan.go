@@ -249,7 +249,9 @@ func covers(dir, target string) bool {
 	return target == dir || strings.HasPrefix(target, dir+"/")
 }
 
-// mountRules turns one mount into its rules. A mount of the data root names both
+// mountRules turns one mount into its rules. A mount of the data root names each of
+// its directories the source had; a mount of the library maps onto /data/media and
+// carries the folder rules with it.
 func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 	if rel == "" {
 		var out []plan.PathRule

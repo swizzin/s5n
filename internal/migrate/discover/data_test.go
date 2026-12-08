@@ -204,6 +204,28 @@ func TestDiscoverFindsTheDataRootFromNZBGet(t *testing.T) {
 	}
 }
 
+// A usenet client that mounts the data root itself completes into a directory
+// under it: the mount is the root, not the downloads tree, and the save path names
+// the tree.
+func TestDiscoverFindsTheDataRootWithAUsenetClientOverTheRoot(t *testing.T) {
+	f := libraryInstall(t)
+	f.app(t, appSpec{
+		name: "sabnzbd", image: "ghcr.io/home-operations/sabnzbd:5.1.3", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/sabnzbd"},
+			{volume: "data", path: "/data", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/apps/sabnzbd/sabnzbd.ini",
+		"[misc]\ncomplete_dir = /data/Downloads\ndownload_dir = /data/Downloads/incomplete\n")
+
+	p, _ := f.discover(t)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
 // A source with no download client at all: the person names the root, and the
 // library the Arrs keep under it is what box adopts.
 func TestDiscoverTakesTheDataRootThePersonNames(t *testing.T) {
@@ -273,6 +295,39 @@ func TestDiscoverAdoptsDownloadsWithNoLibrary(t *testing.T) {
 	}
 	if !mentions(rep.Notes, "no library") {
 		t.Errorf("the notes do not say the source mounts no library: %#v", rep.Notes)
+	}
+}
+
+// A source whose app mounts the data root itself, as a plain Docker install does:
+// no directory sits beside the downloads, so the root's own children name them,
+// and each app's config directory under it is not data.
+func TestDiscoverReadsTheDataRootsOwnChildren(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "plex", image: "linuxserver/plex:1.41.5", port: 32400,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/library/plex"},
+			{volume: "data", path: "/data", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/library/plex/Preferences.xml", "<Preferences/>")
+	f.file(t, "/srv/library/Downloads/example.mkv", "a download")
+	f.file(t, "/srv/library/library/Movies/example.mkv", "a film")
+	f.dataPath = "/srv/library"
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	// The root's mount maps to the box's two directories, so what Plex stored is
+	// rewritten with no gap.
+	if got, ok := p.Rewrite("plex", "/data/library/Movies/example.mkv"); !ok || got != "/data/media/Movies/example.mkv" {
+		t.Errorf("plex: /data/library/Movies/example.mkv rewrites to %q (%v)", got, ok)
+	}
+	if got, ok := p.Rewrite("plex", "/data/Downloads/example.mkv"); !ok || got != "/data/downloads/example.mkv" {
+		t.Errorf("plex: /data/Downloads rewrites to %q (%v)", got, ok)
 	}
 }
 

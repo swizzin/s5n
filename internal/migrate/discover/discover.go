@@ -318,6 +318,9 @@ type discovery struct {
 	variantsRead bool
 
 	instances []*instance
+	// children is a data root's own directories, by root: a source whose app
+	// mounts the root itself names what it keeps there no other way.
+	children map[string][]string
 }
 
 // Discover reads a source and returns the plan that migrates it, with what it
@@ -325,7 +328,7 @@ type discovery struct {
 // discovery cannot map onto the chart's data contract is refused here rather
 // make by hand (docs/box.md, "Data is adopted by renaming, never by moving").
 func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report, error) {
-	d := &discovery{opt: opt}
+	d := &discovery{opt: opt, children: map[string][]string{}}
 	if src == nil {
 		return nil, d.rep, errors.New("discover: no source to read")
 	}

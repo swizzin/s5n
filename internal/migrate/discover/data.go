@@ -162,17 +162,23 @@ func (d *discovery) downloadsTree(in *instance, name, savePath string, placed []
 			}
 			continue
 		}
-		hosts, n, merr := d.mediaDirs(r, c, placed)
-		if merr != nil {
+		hosts, n, err := d.mediaDirs(r, c, placed)
+		if err != nil {
 			if firstErr == nil {
-				firstErr = merr
+				firstErr = err
 			}
 			continue
 		}
 		if first == "" {
 			first, firstNote = c, n
 		}
-		if len(hosts) > 0 {
+		if len(hosts) == 0 {
+			continue
+		}
+		// A candidate whose own name is the library's is the root itself rather
+		// than the downloads tree: the mount of /data a usenet client completed
+		// into. The other candidate may still be the tree.
+		if media, err := mediaName(r, hosts); err == nil && media != path.Base(c) {
 			return c, r, n, nil
 		}
 	}
@@ -293,9 +299,37 @@ func (d *discovery) mountsUnder(root string) bool {
 	return false
 }
 
+// rootLibrary is the library a source that mounts the data root itself leaves
+// there: the one directory under it that is not the downloads, with the line that
+// says so. Nothing for a source that mounts no root, or one whose root holds more
+// than that one directory, where discovery names no library rather than pick.
+func (d *discovery) rootLibrary(root string) ([]string, string) {
+	if !d.rootMounted(root) {
+		return nil, ""
+	}
+	children, err := d.rootChildren(root)
+	if err != nil {
+		d.note("%v", err)
+		return nil, ""
+	}
+	var rest []string
+	for _, name := range children {
+		if !strings.EqualFold(name, plan.DownloadsDir) {
+			rest = append(rest, name)
+		}
+	}
+	if len(rest) != 1 {
+		return nil, ""
+	}
+	host := path.Join(root, rest[0])
+	return []string{host}, fmt.Sprintf("the source mounts its data root itself, so the library is the one directory under it that is not the downloads: %s", host)
+}
+
 // downloadsUnder is the one directory directly under the root a mount names as
 // the downloads, for a source whose client cannot say: a host mount that is not
-// the library. Two of them are two directories, and box names neither.
+// the library. Two of them are two directories, and box names neither. A source
+// whose app mounts the root itself names both children: the one the contract
+// calls downloads is the downloads.
 func (d *discovery) downloadsUnder(root, media string) (string, string) {
 	found, host := "", ""
 	several := false
@@ -323,7 +357,85 @@ func (d *discovery) downloadsUnder(root, media string) (string, string) {
 		d.note("the source mounts more than one directory under %s that is not its library, so the plan names no downloads directory", root)
 		return "", ""
 	}
-	return found, host
+	if found != "" {
+		return found, host
+	}
+	if name := d.rootChild(root, plan.DownloadsDir); name != "" {
+		return name, path.Join(root, name)
+	}
+	return "", ""
+}
+
+// rootChildren is the directories directly under the data root, read through the
+// handle discovery reads every config through: a source whose app mounts the root
+// itself has no directory beside the downloads, so the root's own children are
+// what its apps see. Each app's config directory is not data.
+func (d *discovery) rootChildren(root string) ([]string, error) {
+	if names, ok := d.children[root]; ok {
+		return names, nil
+	}
+	tree, err := d.opt.Config.Open(root)
+	if err != nil {
+		return nil, fmt.Errorf("read the data root %s: %w", root, err)
+	}
+	defer tree.Close()
+	entries, err := tree.ReadDir(".")
+	if err != nil {
+		return nil, fmt.Errorf("read the data root %s: %w", root, err)
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || d.isConfigDir(path.Join(root, e.Name())) {
+			continue
+		}
+		out = append(out, e.Name())
+	}
+	sort.Strings(out)
+	d.children[root] = out
+	return out, nil
+}
+
+// rootChild is the one directory under the root with a name, ignoring case, for
+// the shape whose children are the only thing that names them.
+func (d *discovery) rootChild(root, name string) string {
+	children, err := d.rootChildren(root)
+	if err != nil {
+		return ""
+	}
+	for _, child := range children {
+		if strings.EqualFold(child, name) {
+			return child
+		}
+	}
+	return ""
+}
+
+// isConfigDir says a host directory is an app's config claim, which is never data.
+func (d *discovery) isConfigDir(host string) bool {
+	for _, in := range d.instances {
+		if in.configDir != "" && path.Clean(in.configDir) == path.Clean(host) {
+			return true
+		}
+	}
+	return false
+}
+
+// rootMounted says an app mounts the data root itself, which is how a plain
+// Docker install mounts it: the root's children are then the only directories
+// that name what the source kept there.
+func (d *discovery) rootMounted(root string) bool {
+	for _, in := range d.instances {
+		for _, m := range in.container.Mounts {
+			if in.isConfigMount(m) {
+				continue
+			}
+			vol, ok := in.wl.Volumes[m.Volume]
+			if ok && vol.HostPath != "" && path.Clean(vol.HostPath) == path.Clean(root) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // placed is one root folder as the app saw it and as it is on this host.
@@ -741,6 +853,9 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 		if len(placed) > 0 {
 			return nil, "", fmt.Errorf("every Arr root folder is outside %s (%s), so discovery cannot tell which directory under it is the library",
 				root, strings.Join(placedHosts(placed), ", "))
+		}
+		if hosts, note := d.rootLibrary(root); hosts != nil {
+			return hosts, note, nil
 		}
 		return nil, fmt.Sprintf("no Arr root folder names the library and no mount holds one under %s, so the plan adopts no library", root), nil
 	}

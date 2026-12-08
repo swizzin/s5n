@@ -29,6 +29,10 @@ every supported app it found, the paths and addresses they use, and what it woul
 can only guess (an address that was a pod's, a library directory two apps saw differently) it proposes
 a value, says why, and asks how to resolve.
 
+Where a source runs no download client, nothing in it names the data root, so box asks for the
+directory its downloads and its library are under and offers the parent its library mounts share;
+`--data-path` answers the same question unattended.
+
 Nothing is stopped at this stage, and only the snapshot is written.
 
 ## 2. Prepare for the cut over
