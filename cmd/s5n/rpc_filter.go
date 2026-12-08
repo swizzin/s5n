@@ -40,7 +40,9 @@ func rpcFilterOptions(args []string) (rpcfilter.Options, error) {
 	socket := fs.String("socket", "", "the rTorrent SCGI socket allowed requests are forwarded to")
 	maxBody := fs.String("max-body", "64MiB", "the largest request body to forward, at most 64MiB")
 	var listens stringList
-	fs.Var(&listens, "listen", "a profile and the address it answers on, <profile>=<address> (repeatable; profiles: "+strings.Join(rpcfilter.Profiles(), ", ")+")")
+	fs.Var(&listens, "listen", "a profile and the HTTP address it answers /RPC2 on, <profile>=<address> (repeatable; profiles: "+strings.Join(rpcfilter.Profiles(), ", ")+")")
+	var scgiListens stringList
+	fs.Var(&scgiListens, "listen-scgi", "a profile and the address it answers SCGI on, <profile>=<address> (repeatable; for a client that speaks the daemon's own framing)")
 	if err := fs.Parse(args); err != nil {
 		return rpcfilter.Options{}, err
 	}
@@ -51,16 +53,22 @@ func rpcFilterOptions(args []string) (rpcfilter.Options, error) {
 	if err != nil {
 		return rpcfilter.Options{}, fmt.Errorf("--max-body %q: %w", *maxBody, err)
 	}
-	if len(listens) == 0 {
-		return rpcfilter.Options{}, errors.New("--listen is required: give at least one <profile>=<address>")
+	if len(listens) == 0 && len(scgiListens) == 0 {
+		return rpcfilter.Options{}, errors.New("--listen or --listen-scgi is required: give at least one <profile>=<address>")
 	}
 	var ls []rpcfilter.Listener
-	for _, l := range listens {
-		name, addr, ok := strings.Cut(l, "=")
-		if !ok || name == "" || addr == "" {
-			return rpcfilter.Options{}, fmt.Errorf("--listen %q: write <profile>=<address>", l)
+	for _, group := range []struct {
+		flag string
+		list []string
+		scgi bool
+	}{{"--listen", listens, false}, {"--listen-scgi", scgiListens, true}} {
+		for _, l := range group.list {
+			name, addr, ok := strings.Cut(l, "=")
+			if !ok || name == "" || addr == "" {
+				return rpcfilter.Options{}, fmt.Errorf("%s %q: write <profile>=<address>", group.flag, l)
+			}
+			ls = append(ls, rpcfilter.Listener{Profile: rpcfilter.Profile(name), Addr: addr, SCGI: group.scgi})
 		}
-		ls = append(ls, rpcfilter.Listener{Profile: rpcfilter.Profile(name), Addr: addr})
 	}
 	return rpcfilter.Options{Socket: *socket, MaxBody: size, Listeners: ls}, nil
 }

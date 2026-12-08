@@ -123,6 +123,174 @@ var toolboxFields = mergeGetters(arrsFields, map[string]getter{
 // same d.directory_base.set autobrr sends (torrent/rtorrent.py:500-509 at 2.14.2).
 var toolboxLoads = arrsLoads
 
+// floodFields is every column Flood's torrent list, contents, peer and tracker
+// multicalls name, read at v4.16.4: torrentList.ts:6-184, torrentContent.ts:5-21,
+// torrentPeer.ts:5-32, torrentTracker.ts:5-13. The cat="$t.multicall=..." columns
+// are not here: system.listMethods does not advertise `cat`, so Flood sends the
+// `false=` column instead (clientGatewayService.ts:125). The list is still read
+// whole, and the tracker and scrape numbers those columns carry are what Flood
+// shows less of -- no torrent, file, peer or tracker is missing.
+var floodFields = map[string]getter{
+	"d.hash":                  {},
+	"d.name":                  {},
+	"d.message":               {},
+	"d.state":                 {},
+	"d.custom2":               {},
+	"d.is_active":             {},
+	"d.complete":              {},
+	"d.is_private":            {},
+	"d.connection_seed":       {},
+	"d.down.sequential":       {},
+	"d.is_open":               {},
+	"d.hashing":               {},
+	"d.priority":              {},
+	"d.up.rate":               {},
+	"d.up.total":              {},
+	"d.down.rate":             {},
+	"d.down.total":            {},
+	"d.ratio":                 {},
+	"d.bytes_done":            {},
+	"d.size_bytes":            {},
+	"d.directory":             {},
+	"d.custom":                {args: 1},
+	"d.creation_date":         {},
+	"d.timestamp.finished":    {},
+	"d.timestamp.last_active": {},
+	"d.custom1":               {},
+	"d.peers_complete":        {},
+	"d.peers_accounted":       {},
+	"false":                   {},
+	"f.path":                  {},
+	"f.priority":              {},
+	"f.size_bytes":            {},
+	"f.size_chunks":           {},
+	"f.completed_chunks":      {},
+	"p.address":               {},
+	"p.client_version":        {},
+	"p.completed_percent":     {},
+	"p.down_rate":             {},
+	"p.up_rate":               {},
+	"p.is_encrypted":          {},
+	"p.is_incoming":           {},
+	"t.url":                   {},
+	"t.type":                  {},
+	"t.is_enabled":            {},
+	"t.disable":               {},
+}
+
+// floodLoads is every command Flood puts after a torrent's bytes or URL
+// (torrentPropertiesUtil.ts:95-110 and clientGatewayService.ts:200-205 at v4.16.4).
+// rTorrent runs each against the new torrent, so this is the whole of what a load
+// may do beyond adding it.
+var floodLoads = map[string]getter{
+	"d.tied_to_file.set":    {args: 1},
+	"d.custom.set":          {args: 2},
+	"d.directory.set":       {args: 1},
+	"d.directory_base.set":  {args: 1},
+	"d.custom1.set":         {args: 1},
+	"d.custom2.set":         {args: 1},
+	"d.down.sequential.set": {args: 1},
+	"d.connection_seed.set": {args: 1},
+}
+
+// floodSettingGetters is every setting Flood's client-settings page reads
+// (clientSetting.ts:5-116) and the summary it draws (transferSummary.ts:5-17).
+// Each is called with an empty target, and its setter is <name>.set with one value
+// (clientGatewayService.ts:960-1010); dht.mode.set is the one setter whose getter
+// has another name.
+var floodSettingGetters = []string{
+	"dht.statistics",
+	"dht.port",
+	"directory.default",
+	"network.http.max_open",
+	"network.http.max_total_connections",
+	"network.local_address",
+	"network.max_open_files",
+	"network.port_open",
+	"network.port_random",
+	"network.port_range",
+	"network.listen.port.range",
+	"pieces.hash.on_completion",
+	"pieces.memory.max",
+	"protocol.pex",
+	"throttle.global_down.max_rate",
+	"throttle.global_up.max_rate",
+	"throttle.max_peers.normal",
+	"throttle.max_peers.seed",
+	"throttle.max_downloads",
+	"throttle.max_downloads.global",
+	"throttle.max_uploads",
+	"throttle.max_uploads.global",
+	"throttle.min_peers.normal",
+	"throttle.min_peers.seed",
+	"trackers.numwant",
+	"throttle.global_up.rate",
+	"throttle.global_up.total",
+	"throttle.global_down.rate",
+	"throttle.global_down.total",
+}
+
+// floodMulticall is the shape f/p/t.multicall share with d.multicall2: the target,
+// an empty view, then columns (clientGatewayService.ts:365,426,447).
+var floodMulticall = rule{lead: []role{roleValue}, rest: roleField, limit: maxFields}
+
+// floodMethods is every method Flood v4.16.4's rTorrent client sends, with the
+// shape its parameters take. It is read-only where Flood only reads and it never
+// carries execute*, method.*, schedule* or import: those families are how this
+// filter is a filter, not a proxy.
+var floodMethods = func() map[string]rule {
+	m := map[string]rule{
+		// The discovery Flood filters its column lists with
+		// (clientGatewayService.ts:106-125); it is a list, not a command.
+		"system.listMethods": {},
+		// Every write Flood makes is one multicall of the methods below.
+		methodMulticall: {},
+		// The torrent list and the four multicalls it and the detail pages read.
+		"d.multicall2": floodMulticall,
+		"d.multicall":  floodMulticall,
+		"f.multicall":  floodMulticall,
+		"p.multicall":  floodMulticall,
+		"t.multicall":  floodMulticall,
+		// Adding a torrent: the file, the URL, and the same with start.
+		"load.raw":       {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.raw_start": {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.start":     {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.normal":    {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		// The selected-size cache Flood writes on a torrent (clientGatewayService.ts:415).
+		"d.custom.set": {lead: []role{roleValue, roleValue}},
+		// Starting, stopping, checking, erasing, priority, labels and moving.
+		"d.open":                {},
+		"d.start":               {},
+		"d.stop":                {},
+		"d.close":               {},
+		"d.check_hash":          {},
+		"d.erase":               {},
+		"d.save_full_session":   {},
+		"d.update_priorities":   {},
+		"d.is_multi_file":       {},
+		"d.tracker_announce":    {},
+		"d.priority.set":        {lead: []role{roleValue}},
+		"d.custom1.set":         {lead: []role{roleValue}},
+		"d.custom2.set":         {lead: []role{roleValue}},
+		"d.tied_to_file.set":    {lead: []role{roleValue}},
+		"d.directory.set":       {lead: []role{roleValue}},
+		"d.directory_base.set":  {lead: []role{roleValue}},
+		"d.down.sequential.set": {lead: []role{roleValue}},
+		"d.connection_seed.set": {lead: []role{roleValue}},
+		"d.tracker.insert":      {lead: []role{roleValue, roleValue}},
+		"f.priority.set":        {lead: []role{roleValue}},
+		// The session directory a tracker change is written beside
+		// (clientGatewayService.ts:937).
+		"session.path": {},
+	}
+	for _, name := range floodSettingGetters {
+		m[name] = rule{}
+		m[name+".set"] = rule{lead: []role{roleValue}}
+	}
+	m["dht.mode.set"] = rule{lead: []role{roleValue}}
+	return m
+}()
+
 // arrsMethods is every method an Arr, autobrr or the chart's probe calls, and
 // the shape its parameters take.
 var arrsMethods = map[string]rule{
@@ -222,6 +390,7 @@ var toolboxMethods = func() map[string]rule {
 var profiles = map[Profile]*profile{
 	Arrs:    {name: string(Arrs), methods: arrsMethods, fields: arrsFields, loads: arrsLoads},
 	Toolbox: {name: string(Toolbox), methods: toolboxMethods, fields: toolboxFields, loads: toolboxLoads},
+	Flood:   {name: string(Flood), methods: floodMethods, fields: floodFields, loads: floodLoads},
 }
 
 func mergeGetters(base, extra map[string]getter) map[string]getter {

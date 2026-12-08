@@ -1,6 +1,7 @@
 package rpcfilter
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/xml"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -27,11 +29,15 @@ const (
 // maxHeaderBytes bounds one HTTP request's header block.
 const maxHeaderBytes = 16 << 10
 
-// Listener is one --listen value: the profile a port answers for, and the
-// address it answers on.
+// Listener is one --listen value: the profile a port answers for, the address it
+// answers on, and whether it speaks HTTP (/RPC2) or SCGI, which is the daemon's
+// own framing and what Flood's rTorrent client writes.
 type Listener struct {
 	Profile Profile
 	Addr    string
+	// SCGI serves the same policy over the daemon's netstring protocol instead of
+	// HTTP: SCGI in, one parsed and permitted request out to the socket.
+	SCGI bool
 }
 
 // Options is what the command line hands the filter.
@@ -114,11 +120,15 @@ func (f *Filter) Serve(ctx context.Context) error {
 		return errors.New("rpc-filter: nothing to listen on: give at least one --listen <profile>=<address>")
 	}
 	var servers []*http.Server
+	var conns []net.Listener
 	stop := func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		for _, srv := range servers {
 			_ = srv.Shutdown(shutdownCtx)
+		}
+		for _, ln := range conns {
+			_ = ln.Close()
 		}
 	}
 
@@ -129,8 +139,18 @@ func (f *Filter) Serve(ctx context.Context) error {
 			stop()
 			return fmt.Errorf("rpc-filter: listen on %s: %w", l.Addr, err)
 		}
+		p := profileFor(l.Profile)
+		f.mu.Lock()
+		f.addrs[l.Profile] = ln.Addr().String()
+		f.mu.Unlock()
+		if l.SCGI {
+			conns = append(conns, ln)
+			f.logf("%s listening on %s (SCGI), forwarding to %s", l.Profile, ln.Addr(), f.opts.Socket)
+			go func() { errs <- f.serveSCGI(ln, p) }()
+			continue
+		}
 		srv := &http.Server{
-			Handler:           f.handler(profileFor(l.Profile)),
+			Handler:           f.handler(p),
 			ReadHeaderTimeout: 10 * time.Second,
 			// A round trip carries its own deadline, so a slow d.multicall2 on a
 			// large library is not cut off by a write deadline.
@@ -139,10 +159,7 @@ func (f *Filter) Serve(ctx context.Context) error {
 			MaxHeaderBytes: maxHeaderBytes,
 		}
 		servers = append(servers, srv)
-		f.mu.Lock()
-		f.addrs[l.Profile] = ln.Addr().String()
-		f.mu.Unlock()
-		f.logf("%s listening on %s, forwarding to %s", string(l.Profile), ln.Addr(), f.opts.Socket)
+		f.logf("%s listening on %s, forwarding to %s", l.Profile, ln.Addr(), f.opts.Socket)
 		go func() { errs <- srv.Serve(ln) }()
 	}
 
@@ -152,11 +169,147 @@ func (f *Filter) Serve(ctx context.Context) error {
 		return nil
 	case err := <-errs:
 		stop()
-		if errors.Is(err, http.ErrServerClosed) {
+		if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 			return nil
 		}
 		return err
 	}
+}
+
+// serveSCGI answers one profile over the daemon's own protocol. It is a listener of
+// its own because rTorrent's SCGI framing is not HTTP: Flood writes a netstring and
+// reads the answer as the daemon writes it, and the policy between them is this
+// filter's, not the caller's.
+func (f *Filter) serveSCGI(ln net.Listener, p *profile) error {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		go f.handleSCGI(conn, p)
+	}
+}
+
+// handleSCGI reads one SCGI request, permits it as the listener's profile, and
+// answers in the same framing. A refusal is an XML-RPC fault, as the daemon's own
+// refusal of a command is, so a client parses one shape from both.
+func (f *Filter) handleSCGI(conn net.Conn, p *profile) {
+	defer conn.Close()
+	remote := conn.RemoteAddr().String()
+	_ = conn.SetDeadline(time.Now().Add(f.opts.Timeout))
+	body, err := readSCGIRequest(bufio.NewReader(conn), f.opts.MaxBody)
+	if err != nil {
+		// The reason is not logged: it can quote the request back.
+		f.logf("%s %s denied: a request the filter cannot read", p.name, remote)
+		_ = writeSCGIReply(conn, faultParse, "malformed SCGI request")
+		return
+	}
+	c, err := parseRequest(bytes.NewReader(body))
+	if err != nil {
+		f.logf("%s %s denied: a request the filter cannot read", p.name, remote)
+		_ = writeSCGIReply(conn, faultParse, "malformed XML-RPC request")
+		return
+	}
+	if err := p.permit(c); err != nil {
+		f.logf("%s %s denied: %v", p.name, remote, err)
+		_ = writeSCGIReply(conn, faultRefused, "method not allowed: "+faultName(err))
+		return
+	}
+	rep, err := f.roundTrip(context.Background(), body)
+	if err != nil {
+		f.logf("%s %s: %v", p.name, remote, err)
+		_ = writeSCGIStatus(conn, http.StatusBadGateway, "text/plain", []byte("the rTorrent socket did not answer\n"))
+		return
+	}
+	_ = writeSCGIStatus(conn, rep.status, rep.contentType, rep.body)
+}
+
+// maxSCGIHeader bounds the name/value block one SCGI request may carry. The
+// callers' own headers are a few dozen bytes; this is the same cap the HTTP
+// listener puts on its headers.
+const maxSCGIHeader = maxHeaderBytes
+
+// readSCGIRequest reads one SCGI request: a netstring length, the NUL-terminated
+// header block, a comma, then CONTENT_LENGTH bytes of body
+// (src/rpc/scgi_task.cc:139-156 at v0.16.29). Everything a caller could make the
+// filter read is capped before it is read.
+func readSCGIRequest(r *bufio.Reader, maxBody int64) ([]byte, error) {
+	var size int64
+	digits := 0
+	for {
+		b, err := r.ReadByte()
+		if err != nil {
+			return nil, fmt.Errorf("read the netstring length: %w", err)
+		}
+		if b == ':' {
+			break
+		}
+		if b < '0' || b > '9' {
+			return nil, fmt.Errorf("the netstring length holds %q", b)
+		}
+		size = size*10 + int64(b-'0')
+		if digits++; digits > 6 || size > maxSCGIHeader {
+			return nil, errors.New("the SCGI header is larger than this filter reads")
+		}
+	}
+	if size == 0 {
+		return nil, errors.New("the SCGI header is empty")
+	}
+	header := make([]byte, size)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return nil, fmt.Errorf("read the SCGI header: %w", err)
+	}
+	if b, err := r.ReadByte(); err != nil || b != ',' {
+		return nil, errors.New("the SCGI header is not a netstring: it does not end in ','")
+	}
+
+	length := int64(-1)
+	fields := strings.Split(string(header), "\x00")
+	// A header is name, value, name, value, ... and ends in a NUL.
+	if (len(fields)-1)%2 != 0 {
+		return nil, errors.New("the SCGI header is not name/value pairs")
+	}
+	for i := 0; i+1 < len(fields); i += 2 {
+		if strings.EqualFold(fields[i], "CONTENT_LENGTH") {
+			n, err := strconv.ParseInt(strings.TrimSpace(fields[i+1]), 10, 64)
+			if err != nil || n < 0 {
+				return nil, errors.New("the SCGI CONTENT_LENGTH is not a length")
+			}
+			length = n
+		}
+	}
+	if length < 0 {
+		return nil, errors.New("the SCGI header has no CONTENT_LENGTH")
+	}
+	if length > maxBody {
+		return nil, fmt.Errorf("the request body is larger than this filter forwards (%d bytes)", maxBody)
+	}
+	body := make([]byte, length)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return nil, fmt.Errorf("read the request body: %w", err)
+	}
+	return body, nil
+}
+
+// writeSCGIReply answers with one of the filter's own faults.
+func writeSCGIReply(w io.Writer, code int, message string) error {
+	return writeSCGIStatus(w, http.StatusOK, "text/xml", faultResponse(code, message))
+}
+
+// writeSCGIStatus writes the header block rTorrent writes (src/rpc/scgi_task.h:47-49
+// at v0.16.29) and then the body. Flood's client reads it as text and parses the
+// methodResponse out of it, as it does with the daemon's own answers.
+func writeSCGIStatus(w io.Writer, status int, contentType string, body []byte) error {
+	if contentType == "" {
+		contentType = "text/xml"
+	}
+	header := fmt.Sprintf("Status: %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n",
+		status, http.StatusText(status), contentType, len(body))
+	_, err := w.Write(append([]byte(header), body...))
+	return err
 }
 
 // handler is one profile's HTTP surface. The profile is fixed by the listener,
@@ -253,6 +406,15 @@ func faultName(err error) string {
 // v0.16.29), so a client parses one shape whether the daemon or the filter
 // refused it.
 func writeFault(w http.ResponseWriter, code int, message string) {
+	b := faultResponse(code, message)
+	w.Header().Set("Content-Type", "text/xml")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+// faultBody is the methodResponse a refusal carries.
+func faultResponse(code int, message string) []byte {
 	var b bytes.Buffer
 	b.WriteString(`<?xml version="1.0"?>` + "\n<methodResponse><fault><value><struct>")
 	b.WriteString("<member><name>faultCode</name><value><int>" + strconv.Itoa(code) + "</int></value></member>")
@@ -260,10 +422,7 @@ func writeFault(w http.ResponseWriter, code int, message string) {
 	_ = xml.EscapeText(&b, []byte(message))
 	b.WriteString("</string></value></member>")
 	b.WriteString("</struct></value></fault></methodResponse>")
-	w.Header().Set("Content-Type", "text/xml")
-	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(b.Bytes())
+	return b.Bytes()
 }
 
 // sizeString names a byte count the way a person wrote it.

@@ -30,6 +30,18 @@ func TestRPCFilterFlags(t *testing.T) {
 			maxBody: 1 << 20,
 		},
 		{
+			name: "an SCGI listener beside the HTTP ones",
+			args: []string{"--socket", "/run/rtorrent/rpc.sock", "--listen", "arrs=:5000",
+				"--listen-scgi", "flood=:5002"},
+			want:    []string{"arrs=:5000", "flood=:5002"},
+			maxBody: 64 << 20,
+		},
+		{
+			name:    "an SCGI listener without an address",
+			args:    []string{"--socket", "/run/rtorrent/rpc.sock", "--listen", "arrs=:5000", "--listen-scgi", "flood"},
+			wantErr: "--listen-scgi",
+		},
+		{
 			name:    "no socket",
 			args:    []string{"--listen", "arrs=:5000"},
 			wantErr: "--socket",

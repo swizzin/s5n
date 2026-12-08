@@ -117,6 +117,117 @@ func TestEveryClientCallArrives(t *testing.T) {
 		{Toolbox, "--move-to-host, the load (torrent/rtorrent.py:509)", call{"load.raw_verbose", []value{
 			str(""), b64(), str(`d.directory_base.set="/data/downloads/tv"`),
 		}}},
+
+		// --- Flood v4.16.4, server/services/rTorrent/. The cat="$t.multicall=..."
+		// columns are absent here: system.listMethods does not advertise cat, so
+		// Flood asks for false= instead (clientGatewayService.ts:125) and these
+		// are the bytes it sends.
+		{Flood, "system.listMethods (clientGatewayService.ts:106-115)", call{"system.listMethods", nil}},
+		{Flood, "the torrent list (clientGatewayService.ts:168, torrentList.ts:6-184)", call{"d.multicall2", []value{
+			str(""), str("main"),
+			str("d.hash="), str("d.name="), str("d.message="), str("d.state="), str("d.custom2="),
+			str("d.is_active="), str("d.complete="), str("d.is_private="), str("d.connection_seed="),
+			str("d.down.sequential="), str("d.is_open="), str("d.hashing="), str("d.priority="),
+			str("d.up.rate="), str("d.up.total="), str("d.down.rate="), str("d.down.total="),
+			str("d.ratio="), str("d.bytes_done="), str("d.size_bytes="), str("d.directory="),
+			str("d.custom=addtime"), str("d.custom=flood.selected_size"),
+			str("d.creation_date="), str("d.timestamp.finished="), str("d.timestamp.last_active="),
+			str("d.custom1="), str("false="), str("false="), str("false="),
+			str("d.peers_complete="), str("d.peers_accounted="),
+		}}},
+		{Flood, "files (clientGatewayService.ts:365, torrentContent.ts:5-21)", call{"f.multicall", []value{
+			str(testHash), str(""), str("f.path="), str("f.priority="), str("f.size_bytes="),
+			str("f.size_chunks="), str("f.completed_chunks="),
+		}}},
+		{Flood, "peers (clientGatewayService.ts:426, torrentPeer.ts:5-32)", call{"p.multicall", []value{
+			str(testHash), str(""), str("p.address="), str("p.client_version="), str("p.completed_percent="),
+			str("p.down_rate="), str("p.up_rate="), str("p.is_encrypted="), str("p.is_incoming="),
+		}}},
+		{Flood, "trackers (clientGatewayService.ts:447, torrentTracker.ts:5-13)", call{"t.multicall", []value{
+			str(testHash), str(""), str("t.url="), str("t.type="), str("t.is_enabled="),
+		}}},
+		{Flood, "add a torrent file (clientGatewayService.ts:265)", call{"load.raw", []value{
+			str(""), b64(), str(`d.tied_to_file.set=""`), str("d.custom.set=addtime,1700000000"),
+			str(`d.directory.set="/data/downloads/tv"`), str(`d.custom1.set="tv"`),
+			str("d.down.sequential.set=1"), str("d.connection_seed.set=initial_seed"),
+			str(`d.custom2.set="VRS24mrkerhello"`),
+		}}},
+		{Flood, "add a torrent file, started (clientGatewayService.ts:265)", call{"load.raw_start", []value{
+			str(""), b64(), str(`d.directory_base.set="/data/downloads/tv"`),
+		}}},
+		{Flood, "add a URL (clientGatewayService.ts:309-315)", call{"system.multicall", []value{
+			arr(mc("load.start", str(""), str(testURL), str(`d.directory.set="/data/downloads/tv"`))),
+		}}},
+		{Flood, "start (clientGatewayService.ts:802-815)", call{"system.multicall", []value{
+			arr(mc("d.open", str(testHash)), mc("d.start", str(testHash))),
+		}}},
+		{Flood, "stop (clientGatewayService.ts:825-838)", call{"system.multicall", []value{
+			arr(mc("d.stop", str(testHash)), mc("d.close", str(testHash))),
+		}}},
+		{Flood, "recheck (clientGatewayService.ts:348-356)", call{"system.multicall", []value{
+			arr(mc("d.check_hash", str(testHash))),
+		}}},
+		{Flood, "erase (clientGatewayService.ts:626-628)", call{"system.multicall", []value{
+			arr(mc("d.erase", str(testHash))),
+		}}},
+		{Flood, "priority (clientGatewayService.ts:670-675)", call{"system.multicall", []value{
+			arr(mc("d.priority.set", str(testHash), str("1")), mc("d.update_priorities", str(testHash))),
+		}}},
+		{Flood, "sequential (clientGatewayService.ts:693-698)", call{"system.multicall", []value{
+			arr(mc("d.down.sequential.set", str(testHash), str("1"))),
+		}}},
+		{Flood, "tags (clientGatewayService.ts:713)", call{"system.multicall", []value{
+			arr(mc("d.custom1.set", str(testHash), str("tv"))),
+		}}},
+		{Flood, "trackers (clientGatewayService.ts:732-746)", call{"system.multicall", []value{
+			arr(
+				mc("t.multicall", str(testHash), str(""), str("t.disable=")),
+				mc("d.tracker.insert", str(testHash), str("0"), str("https://tracker.example.com/announce")),
+				mc("d.save_full_session", str(testHash)),
+			),
+		}}},
+		{Flood, "a file's priority (clientGatewayService.ts:778-786)", call{"system.multicall", []value{
+			arr(mc("f.priority.set", str(testHash+":f0"), str("1")), mc("d.update_priorities", str(testHash))),
+		}}},
+		{Flood, "the selected-size cache (clientGatewayService.ts:415)", call{"d.custom.set", []value{
+			str(testHash), str("flood.selected_size"), str(`{"last_update_at":1,"selected_size":2}`),
+		}}},
+		{Flood, "moving (clientGatewayService.ts:473-476,544)", call{"system.multicall", []value{
+			arr(mc("d.is_multi_file", str(testHash)), mc("d.directory.set", str(testHash), str("/data/downloads/x"))),
+		}}},
+		{Flood, "a tracker change's session file (clientGatewayService.ts:937)", call{"session.path", []value{str("")}}},
+		{Flood, "the client settings (clientGatewayService.ts:956, clientSetting.ts:5-116)", call{"system.multicall", []value{
+			arr(
+				mc("dht.statistics", str("")),
+				mc("dht.port", str("")),
+				mc("directory.default", str("")),
+				mc("network.http.max_open", str("")),
+				mc("network.listen.port.range", str("")),
+				mc("pieces.hash.on_completion", str("")),
+				mc("pieces.memory.max", str("")),
+				mc("protocol.pex", str("")),
+				mc("throttle.global_down.max_rate", str("")),
+				mc("throttle.max_peers.normal", str("")),
+				mc("trackers.numwant", str("")),
+			),
+		}}},
+		{Flood, "the transfer summary (transferSummary.ts:5-17)", call{"system.multicall", []value{
+			arr(
+				mc("throttle.global_up.rate", str("")),
+				mc("throttle.global_up.total", str("")),
+				mc("throttle.global_down.rate", str("")),
+				mc("throttle.global_down.total", str("")),
+			),
+		}}},
+		{Flood, "saving client settings (clientGatewayService.ts:977-1015)", call{"system.multicall", []value{
+			arr(
+				mc("dht.mode.set", str(""), str("auto")),
+				mc("network.http.max_open.set", str(""), str("32")),
+				mc("pieces.memory.max.set", str(""), str("536870912")),
+				mc("throttle.global_down.max_rate.set", str(""), str("0")),
+				mc("directory.default.set", str(""), str("/data/downloads")),
+			),
+		}}},
 	} {
 		t.Run(string(tc.profile)+"/"+tc.name, func(t *testing.T) {
 			if err := profileFor(tc.profile).permit(&tc.call); err != nil {
@@ -136,6 +247,16 @@ func TestWhatAPeerWouldTryIsRefused(t *testing.T) {
 		want    string
 	}{
 		{Arrs, "execute", call{"execute.throw", []value{str(""), str("sh"), str("-c"), str("id")}}, "execute.throw"},
+		{Flood, "execute", call{"execute.throw", []value{str(""), str("sh"), str("-c"), str("id")}}, "execute.throw"},
+		{Flood, "method.insert", call{"method.insert", []value{str(""), str("x"), str("simple"), str("execute=x")}}, "method.insert"},
+		{Flood, "schedule2", call{"schedule2", []value{str(""), str("0"), str("0"), str("execute.sh")}}, "schedule2"},
+		{Flood, "import", call{"import", []value{str(""), str("/config/evil.rc")}}, "import"},
+		// Flood's tracker and scrape columns are one command expression each; the
+		// method list turns them into false= before they are sent, and the filter
+		// refuses them if a caller writes one itself.
+		{Flood, "a cat column, which Flood does not send", call{"d.multicall2", []value{
+			str(""), str("main"), str(`cat="$t.multicall=d.hash=,t.url=,cat={|||}"`),
+		}}, "cat"},
 		{Arrs, "execute.capture", call{"execute.capture", []value{str(""), str("cat"), str("/etc/passwd")}}, "execute.capture"},
 		{Arrs, "method.insert", call{"method.insert", []value{str(""), str("x"), str("simple"), str("execute=x")}}, "method.insert"},
 		{Arrs, "schedule", call{"schedule", []value{str(""), str("x"), str("0"), str("0"), str("execute=x")}}, "schedule"},
@@ -287,7 +408,7 @@ func FuzzPolicy(f *testing.F) {
 	f.Add("load.start", "d.custom1.set=tv")
 	f.Add("system.multicall", "")
 	f.Fuzz(func(t *testing.T, method, arg string) {
-		for _, p := range []*profile{profileFor(Arrs), profileFor(Toolbox)} {
+		for _, p := range []*profile{profileFor(Arrs), profileFor(Toolbox), profileFor(Flood)} {
 			c := call{method, []value{str(""), str(arg)}}
 			if err := p.permit(&c); err != nil {
 				continue

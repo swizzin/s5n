@@ -31,10 +31,13 @@ type Profile string
 const (
 	Arrs    Profile = "arrs"
 	Toolbox Profile = "toolbox"
+	// Flood is the profile the chart serves over SCGI: Flood's rTorrent client speaks
+	// the daemon's own protocol, so the filter frames its answer the same way.
+	Flood Profile = "flood"
 )
 
 // Profiles lists the --listen names in the order the help text shows them.
-func Profiles() []string { return []string{string(Arrs), string(Toolbox)} }
+func Profiles() []string { return []string{string(Arrs), string(Toolbox), string(Flood)} }
 
 // role is what one parameter after the RPC target is.
 type role uint8
