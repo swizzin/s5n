@@ -202,10 +202,10 @@ PY
   [ "$client" = rtorrent ] || return 0
   [ -n "$port" ] || { echo "flood drives rTorrent but names no filter port"; return 1; }
   local reply
-  reply=$($K -n "$NS" exec flood-0 -- node -e '
+  reply=$($K -n "$NS" exec flood-0 -- /usr/local/bin/node -e '
 const net = require("net");
 const port = Number(process.argv[1]);
-const body = "<?xml version="1.0"?><methodCall><methodName>execute.throw</methodName><params>"
+const body = "<methodCall><methodName>execute.throw</methodName><params>"
   + "<param><value><string></string></value></param>"
   + "<param><value><string>sh</string></value></param>"
   + "<param><value><string>-c</string></value></param>"
@@ -219,7 +219,7 @@ socket.setEncoding("utf8");
 socket.on("data", (chunk) => { answer += chunk; });
 socket.on("end", () => process.stdout.write(answer));
 socket.on("error", (err) => { console.error(err.message); process.exit(1); });
-' "$port" 2>/dev/null || true)
+' "$port" 2>&1 || true)
   if ! grep -q "faultCode" <<<"$reply" || ! grep -q "execute.throw" <<<"$reply"; then
     echo "the filter's SCGI port answered ${reply:-nothing} to execute.throw, want an XML-RPC fault naming it"
     return 1
