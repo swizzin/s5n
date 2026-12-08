@@ -130,8 +130,8 @@ group named like an app. The groups may still be refined:
 |---|---|
 | `torrent` | qbittorrent, transmission, rtorrent, deluge, qui, flood, autobrr, pbh |
 | `usenet` | sabnzbd, nzbget, nzbhydra2 (an indexer, useless without usenet) |
-| `indexers` | prowlarr, jackett |
 | `library` | sonarr, radarr, lidarr, bazarr |
+| `indexers` | prowlarr, jackett |
 | `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web, jfa-go |
 | `tools` | filebrowser, netronome, syncthing |
 
