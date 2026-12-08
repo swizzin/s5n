@@ -1486,7 +1486,7 @@ func TestRealChartRequires(t *testing.T) {
 	want := map[string]string{
 		"tautulli":    "plex",
 		"maintainerr": "plex,jellyfin",
-		"flood":       "qbittorrent",
+		"flood":       "qbittorrent,rtorrent,transmission,deluge",
 		"jfa-go":      "jellyfin",
 		"bazarr":      "sonarr,radarr",
 		"seerr":       "plex,jellyfin",
@@ -1531,7 +1531,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
 		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
 		"autobrr":      "deluge,lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,rtorrent,sabnzbd,sonarr,transmission",
-		"flood":        "qbittorrent",
+		"flood":        "deluge,qbittorrent,rtorrent,transmission",
 		"pbh":          "qbittorrent,transmission",
 		"transmission": "pbh",
 		"rtorrent":     "",

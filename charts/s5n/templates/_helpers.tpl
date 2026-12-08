@@ -86,6 +86,14 @@ app.kubernetes.io/name: {{ .inst.name }}
 58846
 {{- end -}}
 
+{{- /* s5n.rtorrentScgiPort: the daemon's TCP SCGI port, on the pod network and admitted
+       only to Flood. Flood's rTorrent client speaks SCGI over a socket or a TCP port
+       (server/services/rTorrent/util/scgiUtil.ts at v4.16.4) and the rpc-filter speaks
+       HTTP, so the one client that cannot use the filter has the daemon's own door. */}}
+{{- define "s5n.rtorrentScgiPort" -}}
+5002
+{{- end -}}
+
 {{- /* s5n.delugeLibtorrent: the libtorrent line a preset's spelling depends on, read from the
        tag the pod runs: the -lt1.2 builds keep a cache a preset sizes, and 2.1 removed it
        (include/libtorrent/settings_pack.hpp at v1.2.20 and v2.1.3). */}}
@@ -340,6 +348,30 @@ s5n
 {{- fail "apps.seerr.instances: Seerr is on and no instance is enabled; switch one on, or switch seerr off" -}}
 {{- end -}}
 {{- toJson $out -}}
+{{- end -}}
+
+{{- /* s5n.floodClient: the one client Flood drives with auth=none, from apps.flood.client
+       (rtorrent, qbittorrent, transmission or deluge) and the default: rtorrent when the
+       release runs it, qbittorrent otherwise. Flood is admitted to that client alone, so a
+       value naming a client this release does not run is refused before anything renders. */}}
+{{- define "s5n.floodClient" -}}
+{{- $apps := .Values.apps | default dict -}}
+{{- $flood := get $apps "flood" | default dict -}}
+{{- $client := default "" $flood.client -}}
+{{- if not $client -}}
+{{- if (get $apps "rtorrent" | default dict).enabled -}}
+{{- $client = "rtorrent" -}}
+{{- else -}}
+{{- $client = "qbittorrent" -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has $client (list "rtorrent" "qbittorrent" "transmission" "deluge")) -}}
+{{- fail (printf "apps.flood.client: %q is not a client Flood v4.16.4 can drive with auth=none: rtorrent, qbittorrent, transmission or deluge" $client) -}}
+{{- end -}}
+{{- if not (get $apps $client | default dict).enabled -}}
+{{- fail (printf "apps.flood.client: %s is not enabled: switch apps.%s.enabled on, or set apps.flood.client to a client this release runs" $client $client) -}}
+{{- end -}}
+{{- $client -}}
 {{- end -}}
 
 {{- /* s5n.exposure: how the chart serves one app, from the catalog manifest values cannot

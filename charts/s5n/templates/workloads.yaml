@@ -180,6 +180,14 @@ data:
     system.daemon.set = true
     network.scgi.open_local = /run/rtorrent/rpc.sock
     execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
+    {{- /* Flood's client speaks SCGI, which the HTTP filter does not, so the one Flood that
+           drives this daemon opens its own port; the NetworkPolicy admits Flood and nothing
+           else. The filter stays every other caller's only door (networkpolicy.yaml). */}}
+    {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+    {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+    network.scgi.open_port = 0.0.0.0:{{ include "s5n.rtorrentScgiPort" $root }}
+    {{- end }}
+    {{- end }}
     execute.nothrow = mkdir,-p,/config/sessions
     session.path.set = /config/sessions
     directory.default.set = /data/downloads
@@ -1298,9 +1306,11 @@ spec:
       containers:
         {{- if eq $inst.app "rtorrent" }}
         {{- /* Four processes, one uid:gid: the daemon, php-fpm serving ruTorrent's tree,
-               the web server in front of it, and the method filter that is the only door to
-               the daemon's XML-RPC. rTorrent's own XML-RPC is reachable only through that
-               filter, which is why the web tier has no /RPC2 location. */}}
+               the web server in front of it, and the method filter that is every ordinary
+               caller's door to the daemon's XML-RPC; a Flood that drives this daemon gets
+               the daemon's own port, because its client cannot speak the filter's HTTP.
+               rTorrent's XML-RPC is never through the web tier, which is why it has no
+               /RPC2 location. */}}
         - name: rtorrent
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
@@ -1324,6 +1334,12 @@ spec:
             - name: bt-udp
               containerPort: {{ $torrentPort }}
               protocol: UDP
+            {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+            {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+            - name: rpc-scgi
+              containerPort: {{ include "s5n.rtorrentScgiPort" $root | int }}
+            {{- end }}
+            {{- end }}
           {{- /* A probe has no shell to ask: the daemon has no HTTP server, and its own
                  health is an XML-RPC call over the socket (apps/rtorrent/README.md, "health").
                  The filter's /healthz makes that call's connection, and this TCP connect is
@@ -1644,8 +1660,8 @@ spec:
             {{- /* Flood takes every option from FLOOD_OPTION_<NAME> (config.ts at v4.16.4: yargs'
                    .env('FLOOD_OPTION_')), and a flag is a value in its environment, not a file.
                    auth=none is its own switch for "the edge signs people in" (config.ts:45-49),
-                   and with it Flood drives the client named by the qb* flags instead of a stored
-                   account (config.ts:112-121). */}}
+                   and with it Flood drives the one client its flags name instead of a stored
+                   account (config.ts:53-121). */}}
             - name: FLOOD_OPTION_RUNDIR
               value: /config
             - name: FLOOD_OPTION_HOST
@@ -1659,18 +1675,53 @@ spec:
               value: {{ $urlBase | quote }}
             - name: FLOOD_OPTION_AUTH
               value: none
+            {{- $floodClient := include "s5n.floodClient" $root | trim }}
+            {{- if eq $floodClient "rtorrent" }}
+            {{- /* Flood's rTorrent client speaks SCGI (scgiUtil.ts at v4.16.4), which the
+                   method filter does not, so it dials the daemon's own TCP port: the
+                   NetworkPolicy admits this pod there and nothing else. */}}
+            - name: FLOOD_OPTION_RTHOST
+              value: rtorrent
+            - name: FLOOD_OPTION_RTPORT
+              value: {{ include "s5n.rtorrentScgiPort" $root | quote }}
+            {{- else if eq $floodClient "qbittorrent" }}
+            {{- /* qBittorrent skips its login for the release's addresses, so the user is
+                   whatever an older install stored and the password is the Secret's. */}}
             - name: FLOOD_OPTION_QBURL
-              value: {{ printf "http://qbittorrent:%v" (required "apps.flood: Flood shows the box's qBittorrent, so apps.qbittorrent.port must be set" $root.Values.apps.qbittorrent.port) | quote }}
+              value: {{ printf "http://qbittorrent:%v" (required "apps.flood.client: Flood drives qbittorrent, so apps.qbittorrent.port must be set" $root.Values.apps.qbittorrent.port) | quote }}
             - name: FLOOD_OPTION_QBUSER
               value: {{ default "admin" $root.Values.apps.qbittorrent.webuiUsername | quote }}
-            {{- /* The same Secret the init container seals into qBittorrent, read from the
-                   Secret rather than a value: a pod's environment is what the app itself needs,
-                   and this is the only spelling Flood has for it. */}}
             - name: FLOOD_OPTION_QBPASS
               valueFrom:
                 secretKeyRef:
                   name: {{ include "s5n.secretName" $root }}
                   key: qbittorrent-password
+            {{- else if eq $floodClient "transmission" }}
+            {{- /* The RPC endpoint, path included: Flood posts to the url as given, and the
+                   chart keeps /transmission as the daemon's rpc-url. */}}
+            - name: FLOOD_OPTION_TRURL
+              value: {{ printf "http://transmission:%v/transmission/rpc" $root.Values.apps.transmission.port | quote }}
+            {{- /* Its RPC login is off (the chart seals it), but Flood's schema wants the
+                   two strings: an absent one is an invalid configuration. */}}
+            - name: FLOOD_OPTION_TRUSER
+              value: ""
+            - name: FLOOD_OPTION_TRPASS
+              value: ""
+            {{- else if eq $floodClient "deluge" }}
+            {{- /* The daemon's own protocol, and its local client account: the one delconf
+                   always writes with the Secret's deluge-daemon-password. */}}
+            - name: FLOOD_OPTION_DEHOST
+              value: deluge
+            - name: FLOOD_OPTION_DEPORT
+              value: {{ include "s5n.delugeDaemonPort" $root | quote }}
+            - name: FLOOD_OPTION_DEUSER
+              value: localclient
+            - name: FLOOD_OPTION_DEPASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "s5n.secretName" $root }}
+                  key: deluge-daemon-password
+            {{- end }}
             {{- else if eq $inst.app "pbh" }}
             {{- /* PeerBanHelper keeps its whole state under `data` in its working directory (/app/data),
                    and that root is a Java system property, not a setting: the image's entrypoint is a
@@ -2174,14 +2225,23 @@ spec:
       port: {{ $cfg.port }}
       targetPort: http
     {{- if eq $inst.app "rtorrent" }}
-    {{- /* The only two doors to the daemon's XML-RPC, both the method filter: 5000 for the
-           Arrs and the other grabbing apps, 5001 for the toolbox pod. */}}
+    {{- /* The method filter's two doors: 5000 for the Arrs and the other grabbing apps,
+           5001 for the toolbox pod. A Flood that drives this daemon is the one caller the
+           filter cannot serve (its client speaks SCGI, not HTTP), so it gets the daemon's
+           own port, which only its NetworkPolicy rule opens. */}}
     - name: rpc
       port: 5000
       targetPort: rpc
     - name: rpc-toolbox
       port: 5001
       targetPort: rpc-toolbox
+    {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+    {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+    - name: rpc-scgi
+      port: {{ include "s5n.rtorrentScgiPort" $root | int }}
+      targetPort: rpc-scgi
+    {{- end }}
+    {{- end }}
     {{- end }}
     {{- if eq $inst.app "deluge" }}
     {{- /* The daemon's RPC port inside the release: autobrr's Deluge downloader dials

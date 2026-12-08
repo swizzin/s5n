@@ -389,8 +389,8 @@ var unwritten = []struct {
 		},
 	},
 	{
-		why:   "box writes nothing for Flood: its qBittorrent client is the person's own entry in its UI",
-		pairs: [][2]string{{"flood", "qbittorrent"}},
+		why:   "the chart sets Flood's one client from apps.flood.client, so the Job writes nothing; the client's own API proves the edge",
+		pairs: [][2]string{{"flood", "rtorrent"}, {"flood", "qbittorrent"}, {"flood", "transmission"}, {"flood", "deluge"}},
 	},
 	{
 		why: "Seerr's Tautulli connection is the person's; the Job sets up its server, its libraries and its Arr servers",

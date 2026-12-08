@@ -77,22 +77,56 @@ PY
   migrate_forward_stop
 }
 
-# e2e_app_flood_check <destination file>: the box's Flood reads the rule the
-# source had, with its destination on the box's data root, and drives the release's
-# qBittorrent. Its own login is off, so the cookie comes from its authenticate route.
+# e2e_app_flood_check <destination file>: the box's Flood answers its own API, its
+# Deployment carries the flags of the one client apps.flood.client names, and it
+# lists that client's torrents. Its own login is off, so the cookie comes from its
+# authenticate route. The destination file is the migration's; a fresh release has
+# none, and then only the client is asserted.
 e2e_app_flood_check() { # e2e_app_flood_check <destination file>
-  local rc
+  local rc destfile=${1:-$WORK/source/flood.destination}
+  $K -n "$NS" get statefulset flood -o json >"$WORK/flood-sts.json" ||
+    { echo "the release runs no flood StatefulSet"; return 1; }
   migrate_forward "$NS" svc/flood 3000 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "${1:-$WORK/source/flood.destination}" <<'PY'
-import http.cookiejar, json, sys, urllib.request
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$destfile" "$WORK/flood-sts.json" <<'PY'
+import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
 
-base, destfile = sys.argv[1:3]
-# The source saved under its /downloads; the plan renames that onto the box's
-# /data/downloads, so the migrated rule must name the box's path.
-source = open(destfile).read().strip()
-if not source.startswith("/downloads/"):
-    raise SystemExit(f"the seeded destination {source!r} is not under the source's /downloads")
-want = "/data/downloads/" + source[len("/downloads/"):]
+base, destfile, stsfile = sys.argv[1:4]
+# The one client the chart gave Flood, from the environment it sets: only that
+# client's flags are there, and they name the release's Service.
+sts = json.load(open(stsfile, encoding="utf-8"))
+container = next(c for c in sts["spec"]["template"]["spec"]["containers"] if c["name"] == "flood")
+env = {e["name"]: e.get("value") for e in container.get("env") or []}
+groups = {
+    "rtorrent": ["FLOOD_OPTION_RTHOST", "FLOOD_OPTION_RTPORT"],
+    "qbittorrent": ["FLOOD_OPTION_QBURL", "FLOOD_OPTION_QBUSER", "FLOOD_OPTION_QBPASS"],
+    "transmission": ["FLOOD_OPTION_TRURL", "FLOOD_OPTION_TRUSER", "FLOOD_OPTION_TRPASS"],
+    "deluge": ["FLOOD_OPTION_DEHOST", "FLOOD_OPTION_DEPORT", "FLOOD_OPTION_DEUSER", "FLOOD_OPTION_DEPASS"],
+}
+present = [client for client, names in groups.items() if any(name in env for name in names)]
+if len(present) != 1:
+    raise SystemExit(f"flood carries the flags of {present}, want exactly one client's")
+client = present[0]
+extra = [name for other, names in groups.items() if other != client for name in names if name in env]
+if extra:
+    raise SystemExit(f"flood drives {client} and also sets {extra}")
+if client == "qbittorrent" and not str(env.get("FLOOD_OPTION_QBURL") or "").startswith("http://qbittorrent:"):
+    raise SystemExit(f"flood's qBittorrent URL is {env.get('FLOOD_OPTION_QBURL')!r}")
+if client == "rtorrent" and (env.get("FLOOD_OPTION_RTHOST") != "rtorrent" or not env.get("FLOOD_OPTION_RTPORT")):
+    raise SystemExit(f"flood's rTorrent address is {env.get('FLOOD_OPTION_RTHOST')}:{env.get('FLOOD_OPTION_RTPORT')}")
+if client == "transmission" and not str(env.get("FLOOD_OPTION_TRURL") or "").endswith("/transmission/rpc"):
+    raise SystemExit(f"flood's Transmission URL is {env.get('FLOOD_OPTION_TRURL')!r}, want the daemon's RPC path")
+if client == "deluge" and env.get("FLOOD_OPTION_DEHOST") != "deluge":
+    raise SystemExit(f"flood's Deluge host is {env.get('FLOOD_OPTION_DEHOST')!r}")
+
+# The migration's rule, when there is one: the source saved under /downloads, and
+# the plan renames that onto the box's /data/downloads.
+want_rule = None
+if os.path.exists(destfile):
+    source = open(destfile).read().strip()
+    if not source.startswith("/downloads/"):
+        raise SystemExit(f"the seeded destination {source!r} is not under the source's /downloads")
+    want_rule = "/data/downloads/" + source[len("/downloads/"):]
+
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
@@ -111,18 +145,35 @@ auth = api("/api/auth/authenticate", {}, "POST")
 if not auth.get("success"):
     raise SystemExit(f"flood refused its own authenticate route: {auth!r}")
 
-rules = api("/api/feed-monitor/rules") or []
-destinations = [r.get("destination") for r in rules if r.get("type") == "rule"]
-if destinations != [want]:
-    raise SystemExit(f"flood's migrated rule saves to {destinations}, want [{want!r}]")
+if want_rule is not None:
+    rules = api("/api/feed-monitor/rules") or []
+    destinations = [r.get("destination") for r in rules if r.get("type") == "rule"]
+    if destinations != [want_rule]:
+        raise SystemExit(f"flood's migrated rule saves to {destinations}, want [{want_rule!r}]")
 
 try:
     connected = api("/api/client/connection-test")
 except urllib.error.HTTPError as err:
     raise SystemExit(f"flood's connection test answered {err.code}: {err.read().decode('utf-8', 'replace')[:200]}")
 if connected.get("isConnected") is not True:
-    raise SystemExit(f"flood is not connected to the box's qBittorrent: {connected!r}")
-print(f"  flood: the migrated rule saves to {want}, and it drives the release's qBittorrent")
+    raise SystemExit(f"flood is not connected to the release's {client}: {connected!r}")
+
+# The cell seeds one torrent in its source client; after the migration that client
+# has it, so Flood listing it is Flood reading the chosen client. Flood reads the
+# client's list on its own poll, so the first answer can still be empty.
+seeded = {"qbittorrent": "s5n-e2e-sample.bin", "rtorrent": "rtorrent.mkv"}.get(client)
+names = []
+for _ in range(30):
+    torrents = api("/api/torrents")
+    if not isinstance(torrents, list):
+        raise SystemExit(f"flood's torrent list is {type(torrents).__name__}, want a list")
+    names = [t.get("name") for t in torrents if isinstance(t, dict)]
+    if not seeded or seeded in names:
+        break
+    time.sleep(2)
+if seeded and seeded not in names:
+    raise SystemExit(f"flood's {client} lists {names}, want the seeded {seeded!r}")
+print(f"  flood: drives the release's {client} and lists {len(names)} torrent(s): {', '.join(str(n) for n in names)}")
 PY
   rc=$?
   migrate_forward_stop

@@ -991,7 +991,49 @@
           "$ref": "#/definitions/simpleApp"
         },
         "flood": {
-          "$ref": "#/definitions/simpleApp"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            },
+            "host": {
+              "$ref": "#/definitions/hostName"
+            },
+            "client": {
+              "type": "string",
+              "enum": [
+                "",
+                "rtorrent",
+                "qbittorrent",
+                "transmission",
+                "deluge"
+              ]
+            }
+          }
         },
         "maintainerr": {
           "$ref": "#/definitions/simpleApp"

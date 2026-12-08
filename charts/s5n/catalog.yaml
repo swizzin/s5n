@@ -110,6 +110,8 @@ apps:
     default: false
     # The Arrs, autobrr and PeerBanHelper dial its XML-RPC, never the daemon directly: the
     # chart's rpc-filter sidecar admits only the methods a client sends (rpc-filter lane).
+    # A Flood that drives it is the exception: its client speaks SCGI, so it gets a port the
+    # policy admits to that pod alone (apps.flood.client).
     # It calls nothing inside the release; trackers and DHT are on the internet.
     # Session files, the two rc files the init container seeds and the app's own ruTorrent
     # profile: settings, uploaded torrents and per-user plugin choices (README of
@@ -445,16 +447,21 @@ apps:
   # is a UI over the client rather than a client, so a box with no qBittorrent has nothing it
   # can show.
   flood:
-    description: a second web UI for qBittorrent, with its own RSS rules
+    description: a second web UI for the torrent client, with its own RSS rules
     group: torrent
     instances: false
     default: false
+    # One client per Flood, named by apps.flood.client: rtorrent, qbittorrent,
+    # transmission or deluge. Whichever one is on satisfies the requirement; a value
+    # that names a client this release does not run is the chart's refusal.
     requires:
-      - [qbittorrent]
+      - [qbittorrent, rtorrent, transmission, deluge]
     # Flood's own login is off with `auth=none` (config.ts:45-49 at v4.16.4): the edge is the
-    # only login, and the client it drives is the box's qBittorrent, named by the flags the
-    # chart sets. A missing edge here is a connection qBittorrent's policy refuses.
-    calls: [qbittorrent]
+    # only login, and the client it drives is the one apps.flood.client names, by the flags
+    # the chart sets. Every client it can drive is here because the NetworkPolicy is derived
+    # from this list, and the chart narrows it to that one client: Flood is admitted by the
+    # client it drives and by no other.
+    calls: [rtorrent, qbittorrent, transmission, deluge]
     # Its NeDB database, a directory of JSON-lines files: users, then one set of settings and
     # RSS feeds per account (server/services/settingService.ts:21, feedService.ts:19 and
     # server/models/Users.ts:30 at v4.16.4), and the secret its cookies are signed with.

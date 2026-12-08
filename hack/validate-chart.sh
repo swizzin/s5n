@@ -840,7 +840,8 @@ fi
 echo "== qui render: every Sonarr and Radarr instance admits qui"
 
 # Every app on, both 4K pairs: each instance's ingress admits exactly the apps whose `calls`
-# name it. The spot list is integrations an operator sets up by hand (an Arr's Connect, a
+# name it, except Flood, whose one client is apps.flood.client rather than a static list.
+# The spot list is integrations an operator sets up by hand (an Arr's Connect, a
 # second media server, autobrr's usenet action), which nothing in e2e dials.
 calls_policy=$(mktemp)
 helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
@@ -862,11 +863,20 @@ for d in docs:
     admitted[name[: -len("-ingress")]] = {
         ((peer.get("podSelector") or {}).get("matchLabels") or {}).get("s5n.io/app") for peer in peers} - {None}
 problems = []
+# Flood's catalog `calls` names every client it can drive; apps.flood.client admits it to
+# the one it does. This render runs rtorrent, so that is the default client here.
+flood_client = "rtorrent"
 for inst, callers in sorted(admitted.items()):
     app = next((a for a in sorted(catalog, key=len, reverse=True) if inst == a or inst.startswith(a + "-")), None)
     want = {c for c, e in catalog.items() if app in (e.get("calls") or [])}
-    if callers != want:
-        problems.append(f"{inst} admits {sorted(callers)}, the catalog says {sorted(want)}")
+    want.discard("flood")
+    if app == flood_client:
+        if "flood" not in callers:
+            problems.append(f"{inst} does not admit flood, and apps.flood.client names {flood_client}")
+    elif "flood" in callers:
+        problems.append(f"{inst} admits flood, and apps.flood.client names {flood_client}")
+    if callers - {"flood"} != want:
+        problems.append(f"{inst} admits {sorted(callers - {'flood'})}, the catalog says {sorted(want)}")
 for callee, caller in spot:
     caller_app = caller.split("-")[0]
     if caller_app not in admitted.get(callee, set()):

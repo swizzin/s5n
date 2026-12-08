@@ -491,6 +491,10 @@ apps:
       # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
       variant: default
     port: 3000
+    # The one client Flood drives: rtorrent, qbittorrent, transmission or deluge. Empty
+    # is rtorrent when it is on and qbittorrent otherwise; a client that is not enabled
+    # is refused, because Flood's only network edge is the client it names.
+    client: ""
     # Flood's baseuri is set by the chart from the instance name; nothing is stripped,
     # because the app builds its own asset URLs under the prefix.
     rewritePath: false

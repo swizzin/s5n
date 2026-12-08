@@ -200,7 +200,18 @@ spec:
 {{- $callers := list }}
 {{- range $caller, $on := $enabledApps }}
 {{- $entry := get $catalogApps $caller | default dict }}
-{{- if has $inst.app ($entry.calls | default list) }}{{ $callers = append $callers $caller }}{{ end }}
+{{- if has $inst.app ($entry.calls | default list) }}
+{{- /* Flood is admitted only by the one client apps.flood.client names, though its
+       catalog entry lists every client it can drive; rTorrent's is the raw SCGI rule
+       below, because Flood's client cannot speak the filter's HTTP. */}}
+{{- if eq $caller "flood" }}
+{{- if eq $inst.app (include "s5n.floodClient" $root | trim) }}
+{{- if ne $inst.app "rtorrent" }}{{ $callers = append $callers $caller }}{{ end }}
+{{- end }}
+{{- else }}
+{{- $callers = append $callers $caller }}
+{{- end }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -248,6 +259,20 @@ spec:
       ports:
         - port: rpc
           protocol: TCP
+    {{- end }}
+    {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+    {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+    {{- /* Flood's rTorrent client is an SCGI client, which the HTTP filter cannot carry:
+           this is the daemon's own door, admitted to that one pod. */}}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+              s5n.io/app: flood
+      ports:
+        - port: rpc-scgi
+          protocol: TCP
+    {{- end }}
     {{- end }}
     - from:
         - podSelector:
@@ -312,23 +337,35 @@ spec:
         - port: bt-udp
           protocol: UDP
     {{- end }}
-    {{- if and (eq $inst.app "deluge") (or (and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP")) (index $enabledApps "autobrr")) }}
+    {{- $floodDaemon := false }}
+    {{- if index $enabledApps "flood" }}
+    {{- if eq (include "s5n.floodClient" $root | trim) "deluge" }}{{ $floodDaemon = true }}{{ end }}
+    {{- end }}
+    {{- if and (eq $inst.app "deluge") (or (and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP")) (index $enabledApps "autobrr") $floodDaemon) }}
     {{- if and $inst.cfg.thinClient.enabled (ne $inst.cfg.thinClient.service.type "ClusterIP") }}
     {{- /* A desktop's packet reaches the pod from an address no podSelector matches, so
            the port the grant opened is admitted from anywhere and the account is the
-           control. With the switch off the rule below is autobrr's. */}}
+           control. With the switch off the rule below is autobrr's and a Flood's. */}}
     - ports:
         - port: daemon
           protocol: TCP
     {{- else }}
     {{- /* Not the http API the catalog's `calls` describes: the daemon's own protocol,
-           which exactly one app in the release speaks. autobrr signs in with the account
-           the init container writes, and this podSelector is the whole of 58846. */}}
+           which one usenet-side app and the Flood that drives it speak. Each signs in with
+           the account the init container writes, and these podSelectors are 58846. */}}
     - from:
+        {{- if index $enabledApps "autobrr" }}
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ $root.Release.Name }}
               s5n.io/app: autobrr
+        {{- end }}
+        {{- if $floodDaemon }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+              s5n.io/app: flood
+        {{- end }}
       ports:
         - port: daemon
           protocol: TCP
