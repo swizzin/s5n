@@ -56,7 +56,7 @@ func TestCellBringsItsRequirements(t *testing.T) {
 		// A requirement with a choice: the first entry of the set.
 		"jfa-go":      "jellyfin jfa-go",
 		"tautulli":    "plex tautulli",
-		"flood":       "qbittorrent flood",
+		"flood":       "rtorrent flood",
 		"maintainerr": "plex maintainerr",
 		"seerr":       "plex seerr",
 		"bazarr":      "sonarr bazarr",

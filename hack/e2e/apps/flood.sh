@@ -87,10 +87,11 @@ e2e_app_flood_check() { # e2e_app_flood_check <destination file>
   $K -n "$NS" get statefulset flood -o json >"$WORK/flood-sts.json" ||
     { echo "the release runs no flood StatefulSet"; return 1; }
   migrate_forward "$NS" svc/flood 3000 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$destfile" "$WORK/flood-sts.json" <<'PY'
+  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$destfile" "$WORK/flood-sts.json" \
+    "$WORK/flood.client" <<'PY'
 import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
 
-base, destfile, stsfile = sys.argv[1:4]
+base, destfile, stsfile, clientfile = sys.argv[1:5]
 # The one client the chart gave Flood, from the environment it sets: only that
 # client's flags are there, and they name the release's Service.
 sts = json.load(open(stsfile, encoding="utf-8"))
@@ -117,6 +118,8 @@ if client == "transmission" and not str(env.get("FLOOD_OPTION_TRURL") or "").end
     raise SystemExit(f"flood's Transmission URL is {env.get('FLOOD_OPTION_TRURL')!r}, want the daemon's RPC path")
 if client == "deluge" and env.get("FLOOD_OPTION_DEHOST") != "deluge":
     raise SystemExit(f"flood's Deluge host is {env.get('FLOOD_OPTION_DEHOST')!r}")
+with open(clientfile, "w") as fh:
+    fh.write(client + " " + str(env.get("FLOOD_OPTION_RTPORT") or "") + "\n")
 
 # The migration's rule, when there is one: the source saved under /downloads, and
 # the plan renames that onto the box's /data/downloads.
@@ -178,5 +181,42 @@ print(f"  flood: drives the release's {client} and lists {len(names)} torrent(s)
 PY
   rc=$?
   migrate_forward_stop
-  return "$rc"
+  [ "$rc" = 0 ] || return "$rc"
+
+  # A Flood that drives rTorrent reaches the filter's SCGI listener, not the daemon:
+  # the same policy as /RPC2 answers there, so execute.throw is refused and its
+  # command never runs. The call is made from the Flood pod, the one caller the
+  # policy admits to that port.
+  local client port
+  read -r client port <"$WORK/flood.client" || true
+  [ "$client" = rtorrent ] || return 0
+  [ -n "$port" ] || { echo "flood drives rTorrent but names no filter port"; return 1; }
+  local reply
+  reply=$($K -n "$NS" exec flood-0 -- node -e '
+const net = require("net");
+const port = Number(process.argv[1]);
+const body = "<?xml version="1.0"?><methodCall><methodName>execute.throw</methodName><params>"
+  + "<param><value><string></string></value></param>"
+  + "<param><value><string>sh</string></value></param>"
+  + "<param><value><string>-c</string></value></param>"
+  + "<param><value><string>touch /data/.s5n-scgi-pwned</string></value></param>"
+  + "</params></methodCall>";
+const NUL = String.fromCharCode(0);
+const header = ["CONTENT_LENGTH", Buffer.byteLength(body), "SCGI", "1", "REQUEST_METHOD", "POST", "REQUEST_URI", "/RPC2", "CONTENT_TYPE", "text/xml", ""].join(NUL);
+const socket = net.connect(port, "rtorrent", () => socket.end(header.length + ":" + header + "," + body));
+let answer = "";
+socket.setEncoding("utf8");
+socket.on("data", (chunk) => { answer += chunk; });
+socket.on("end", () => process.stdout.write(answer));
+socket.on("error", (err) => { console.error(err.message); process.exit(1); });
+' "$port" 2>/dev/null || true)
+  if ! grep -q "faultCode" <<<"$reply" || ! grep -q "execute.throw" <<<"$reply"; then
+    echo "the filter's SCGI port answered ${reply:-nothing} to execute.throw, want an XML-RPC fault naming it"
+    return 1
+  fi
+  if $K -n "$NS" exec flood-0 -- test -e /data/.s5n-scgi-pwned 2>/dev/null; then
+    echo "execute.throw reached the daemon through the SCGI port: the filter is not in front of it"
+    return 1
+  fi
+  echo "  flood: the filter's SCGI port refuses execute.throw, and nothing ran"
 }

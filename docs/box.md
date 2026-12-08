@@ -398,12 +398,12 @@ so that existing values still validate.
 **rTorrent's XML-RPC has one door per kind of client (decided).** The Arrs, autobrr and
 PeerBanHelper speak XML-RPC over HTTP and reach it through the chart's method filter,
 which admits only the methods a client sends; a `box shell` uses the filter's second
-listener. Flood's rTorrent client speaks SCGI, which an HTTP filter cannot carry, so a
-Flood that drives rTorrent gets the daemon's own SCGI port and no other caller does:
-the chart opens it only from `apps.flood.client: rtorrent` and the NetworkPolicy names
-Flood's pod alone. A Flood that drives qBittorrent, Transmission or Deluge reaches that
-client's ordinary API, and its own catalog entry names every client it can drive while
-the chart admits it to just the one.
+listener. Flood's rTorrent client speaks the daemon's SCGI framing, which `/RPC2` is
+not, so the filter answers that too, on a third listener its Flood profile owns: the
+daemon's socket stays a unix socket no pod dials, and the NetworkPolicy names Flood's
+pod alone for that port. A Flood that drives qBittorrent, Transmission or Deluge reaches
+that client's ordinary API, and its own catalog entry names every client it can drive
+while the chart admits it to just the one.
 
 **Who the login is (proposed).** The web login and the account that owns the files are
 different things, so `configure` offers one and shows the other. The default is the name of

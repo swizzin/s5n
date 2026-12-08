@@ -1486,7 +1486,7 @@ func TestRealChartRequires(t *testing.T) {
 	want := map[string]string{
 		"tautulli":    "plex",
 		"maintainerr": "plex,jellyfin",
-		"flood":       "qbittorrent,rtorrent,transmission,deluge",
+		"flood":       "rtorrent,qbittorrent,transmission,deluge",
 		"jfa-go":      "jellyfin",
 		"bazarr":      "sonarr,radarr",
 		"seerr":       "plex,jellyfin",

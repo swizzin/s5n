@@ -180,14 +180,6 @@ data:
     system.daemon.set = true
     network.scgi.open_local = /run/rtorrent/rpc.sock
     execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
-    {{- /* Flood's client speaks SCGI, which the HTTP filter does not, so the one Flood that
-           drives this daemon opens its own port; the NetworkPolicy admits Flood and nothing
-           else. The filter stays every other caller's only door (networkpolicy.yaml). */}}
-    {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
-    {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
-    network.scgi.open_port = 0.0.0.0:{{ include "s5n.rtorrentScgiPort" $root }}
-    {{- end }}
-    {{- end }}
     execute.nothrow = mkdir,-p,/config/sessions
     session.path.set = /config/sessions
     directory.default.set = /data/downloads
@@ -1306,11 +1298,10 @@ spec:
       containers:
         {{- if eq $inst.app "rtorrent" }}
         {{- /* Four processes, one uid:gid: the daemon, php-fpm serving ruTorrent's tree,
-               the web server in front of it, and the method filter that is every ordinary
-               caller's door to the daemon's XML-RPC; a Flood that drives this daemon gets
-               the daemon's own port, because its client cannot speak the filter's HTTP.
-               rTorrent's XML-RPC is never through the web tier, which is why it has no
-               /RPC2 location. */}}
+               the web server in front of it, and the method filter that is every caller's
+               door to the daemon's XML-RPC: HTTP at /RPC2, and the daemon's own SCGI
+               framing for a Flood that drives it. rTorrent's XML-RPC is never through the
+               web tier, which is why it has no /RPC2 location. */}}
         - name: rtorrent
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
@@ -1334,12 +1325,6 @@ spec:
             - name: bt-udp
               containerPort: {{ $torrentPort }}
               protocol: UDP
-            {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
-            {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
-            - name: rpc-scgi
-              containerPort: {{ include "s5n.rtorrentScgiPort" $root | int }}
-            {{- end }}
-            {{- end }}
           {{- /* A probe has no shell to ask: the daemon has no HTTP server, and its own
                  health is an XML-RPC call over the socket (apps/rtorrent/README.md, "health").
                  The filter's /healthz makes that call's connection, and this TCP connect is
@@ -1466,11 +1451,25 @@ spec:
             - --socket=/run/rtorrent/rpc.sock
             - --listen=arrs=:5000
             - --listen=toolbox=:5001
+            {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+            {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+            {{- /* Flood's client speaks the daemon's own SCGI framing, which /RPC2 does
+                   not: the same policy answers it on its own port (profiles in
+                   internal/rpcfilter), so Flood's door is the filter's too. */}}
+            - --listen-scgi=flood=:{{ include "s5n.rtorrentScgiPort" $root }}
+            {{- end }}
+            {{- end }}
           ports:
             - name: rpc
               containerPort: 5000
             - name: rpc-toolbox
               containerPort: 5001
+            {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+            {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+            - name: rpc-flood
+              containerPort: {{ include "s5n.rtorrentScgiPort" $root | int }}
+            {{- end }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -1677,9 +1676,9 @@ spec:
               value: none
             {{- $floodClient := include "s5n.floodClient" $root | trim }}
             {{- if eq $floodClient "rtorrent" }}
-            {{- /* Flood's rTorrent client speaks SCGI (scgiUtil.ts at v4.16.4), which the
-                   method filter does not, so it dials the daemon's own TCP port: the
-                   NetworkPolicy admits this pod there and nothing else. */}}
+            {{- /* Flood's rTorrent client speaks the daemon's SCGI framing (scgiUtil.ts at
+                   v4.16.4), so it dials the filter's SCGI listener: the same policy as
+                   /RPC2, in the protocol Flood writes. */}}
             - name: FLOOD_OPTION_RTHOST
               value: rtorrent
             - name: FLOOD_OPTION_RTPORT
@@ -2225,10 +2224,10 @@ spec:
       port: {{ $cfg.port }}
       targetPort: http
     {{- if eq $inst.app "rtorrent" }}
-    {{- /* The method filter's two doors: 5000 for the Arrs and the other grabbing apps,
-           5001 for the toolbox pod. A Flood that drives this daemon is the one caller the
-           filter cannot serve (its client speaks SCGI, not HTTP), so it gets the daemon's
-           own port, which only its NetworkPolicy rule opens. */}}
+    {{- /* The method filter's doors: 5000 for the Arrs and the other grabbing apps, 5001
+           for the toolbox pod, and 5002 for a Flood that drives this daemon, whose client
+           speaks the daemon's SCGI framing and is answered by the filter's SCGI
+           listener. */}}
     - name: rpc
       port: 5000
       targetPort: rpc
@@ -2237,9 +2236,9 @@ spec:
       targetPort: rpc-toolbox
     {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
     {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
-    - name: rpc-scgi
+    - name: rpc-flood
       port: {{ include "s5n.rtorrentScgiPort" $root | int }}
-      targetPort: rpc-scgi
+      targetPort: rpc-flood
     {{- end }}
     {{- end }}
     {{- end }}

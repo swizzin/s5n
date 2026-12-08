@@ -110,8 +110,8 @@ apps:
     default: false
     # The Arrs, autobrr and PeerBanHelper dial its XML-RPC, never the daemon directly: the
     # chart's rpc-filter sidecar admits only the methods a client sends (rpc-filter lane).
-    # A Flood that drives it is the exception: its client speaks SCGI, so it gets a port the
-    # policy admits to that pod alone (apps.flood.client).
+    # A Flood that drives it is the same filter in the daemon's framing: its client speaks
+    # SCGI, so the filter's SCGI listener answers it and the policy admits Flood alone.
     # It calls nothing inside the release; trackers and DHT are on the internet.
     # Session files, the two rc files the init container seeds and the app's own ruTorrent
     # profile: settings, uploaded torrents and per-user plugin choices (README of
@@ -455,7 +455,7 @@ apps:
     # transmission or deluge. Whichever one is on satisfies the requirement; a value
     # that names a client this release does not run is the chart's refusal.
     requires:
-      - [qbittorrent, rtorrent, transmission, deluge]
+      - [rtorrent, qbittorrent, transmission, deluge]
     # Flood's own login is off with `auth=none` (config.ts:45-49 at v4.16.4): the edge is the
     # only login, and the client it drives is the one apps.flood.client names, by the flags
     # the chart sets. Every client it can drive is here because the NetworkPolicy is derived

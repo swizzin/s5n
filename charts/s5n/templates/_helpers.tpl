@@ -86,10 +86,10 @@ app.kubernetes.io/name: {{ .inst.name }}
 58846
 {{- end -}}
 
-{{- /* s5n.rtorrentScgiPort: the daemon's TCP SCGI port, on the pod network and admitted
-       only to Flood. Flood's rTorrent client speaks SCGI over a socket or a TCP port
-       (server/services/rTorrent/util/scgiUtil.ts at v4.16.4) and the rpc-filter speaks
-       HTTP, so the one client that cannot use the filter has the daemon's own door. */}}
+{{- /* s5n.rtorrentScgiPort: the rpc-filter's SCGI listener, on the pod network and
+       admitted only to Flood. Flood's rTorrent client speaks SCGI
+       (server/services/rTorrent/util/scgiUtil.ts at v4.16.4), so the filter answers the
+       same policy in that framing; the daemon's socket stays unix-only. */}}
 {{- define "s5n.rtorrentScgiPort" -}}
 5002
 {{- end -}}

@@ -202,8 +202,8 @@ spec:
 {{- $entry := get $catalogApps $caller | default dict }}
 {{- if has $inst.app ($entry.calls | default list) }}
 {{- /* Flood is admitted only by the one client apps.flood.client names, though its
-       catalog entry lists every client it can drive; rTorrent's is the raw SCGI rule
-       below, because Flood's client cannot speak the filter's HTTP. */}}
+       catalog entry lists every client it can drive; rTorrent's is the filter's SCGI
+       listener below, because Flood's client does not speak the filter's HTTP. */}}
 {{- if eq $caller "flood" }}
 {{- if eq $inst.app (include "s5n.floodClient" $root | trim) }}
 {{- if ne $inst.app "rtorrent" }}{{ $callers = append $callers $caller }}{{ end }}
@@ -262,15 +262,15 @@ spec:
     {{- end }}
     {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
     {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
-    {{- /* Flood's rTorrent client is an SCGI client, which the HTTP filter cannot carry:
-           this is the daemon's own door, admitted to that one pod. */}}
+    {{- /* Flood's client speaks the daemon's SCGI framing, which /RPC2 is not: the
+           filter answers it on its own port, and only Flood's pod reaches that. */}}
     - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ $root.Release.Name }}
               s5n.io/app: flood
       ports:
-        - port: rpc-scgi
+        - port: rpc-flood
           protocol: TCP
     {{- end }}
     {{- end }}
