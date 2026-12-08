@@ -76,13 +76,17 @@ jobs:
           # step's log.
           go run ./hack/release images "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
 
-  # develop's suite, with this pull request's bump merged into it. The workflow
-  # file is the caller's (GitHub resolves a called workflow from the calling
-  # commit); a back-merge would produce the same tree, tested before it exists.
+  # develop's suite, with this pull request's bump merged into it; a back-merge
+  # would produce the same tree, tested before it exists. The workflow file is
+  # develop's too: a local path resolves from the calling commit, which is main's,
+  # and main's test.yaml is the last release's -- its jobs drive the scripts and
+  # the runner the way that release did, not the way develop's tree needs (a
+  # scenario develop renamed, a runner setup step develop added). The two inputs
+  # are the interface main and develop share across a release.
   image-bump-test:
     needs: [image-bump]
     if: needs.image-bump.outputs.images == 'true'
-    uses: ./.github/workflows/test.yaml
+    uses: swizzin/s5n/.github/workflows/test.yaml@develop
     with:
       ref: develop
       overlay-ref: ${{ github.event.pull_request.head.sha }}
