@@ -46,7 +46,8 @@
       "category" $inst.category
       "downloadCategory" $inst.downloadCategory
       "savePath" (printf "/data/downloads/%s" $inst.downloadCategory)
-      "rootFolder" (printf "/data/media/%s" $inst.category)) }}
+      "rootFolder" (printf "/data/media/%s" $inst.category)
+      "is4k" (eq $inst.suffix "4k")) }}
 {{- end }}
 {{- end }}
 

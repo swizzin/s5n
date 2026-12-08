@@ -315,6 +315,9 @@ type Instance struct {
 	DownloadCategory string `json:"downloadCategory"`
 	SavePath         string `json:"savePath"`
 	RootFolder       string `json:"rootFolder"`
+	// Is4K is the instance's library in the chart's 4K suffix, which Seerr needs to
+	// tell a 4K server from the HD one it sits beside.
+	Is4K bool `json:"is4k,omitempty"`
 }
 
 // Load reads and validates the rendered config.

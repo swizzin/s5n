@@ -35,8 +35,21 @@ type BazarrOwned struct {
 // that this Job initialized that instance. Seerr's own initialized flag says a Seerr is
 // set up, not who did it, and a person who deletes the admin it made must not have a
 // whole setup written under them on the next run.
+//
+// Servers records the Arr entries this Job created or adopted, keyed by the Arr
+// instance's name, with the sha256 of the key last written: Seerr answers the key
+// itself, and the fingerprint keeps the record a fact about a rotation rather than a
+// copy of the Secret. A recorded id of 0 is Seerr's first entry, so presence in the map
+// is what says the id is ours.
 type SeerrOwned struct {
-	Initialized bool `json:"initialized,omitempty"`
+	Initialized bool                        `json:"initialized,omitempty"`
+	Servers     map[string]SeerrServerOwned `json:"servers,omitempty"`
+}
+
+// SeerrServerOwned is one Arr server entry in a Seerr instance.
+type SeerrServerOwned struct {
+	ID          int    `json:"id"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // PbhOwned is what the Job owns in PeerBanHelper: one downloader per torrent client
@@ -487,6 +500,27 @@ func (o *OwnedRecord) SetSeerrInitialized(instance string) {
 	}
 	rec := o.Seerr[instance]
 	rec.Initialized = true
+	o.Seerr[instance] = rec
+}
+
+// SeerrServer returns the recorded Arr server entry for one Seerr instance, its id, its
+// fingerprint, and whether it is on record at all (Seerr's first id is 0).
+func (o *OwnedRecord) SeerrServer(instance, arr string) (id int, fingerprint string, recorded bool) {
+	rec, ok := o.Seerr[instance].Servers[arr]
+	return rec.ID, rec.Fingerprint, ok
+}
+
+// SetSeerrServer records the Arr server entry the Job created or adopted, with the
+// fingerprint of the key just proven. Call it only after the write succeeded.
+func (o *OwnedRecord) SetSeerrServer(instance, arr string, id int, fingerprint string) {
+	if o.Seerr == nil {
+		o.Seerr = map[string]SeerrOwned{}
+	}
+	rec := o.Seerr[instance]
+	if rec.Servers == nil {
+		rec.Servers = map[string]SeerrServerOwned{}
+	}
+	rec.Servers[arr] = SeerrServerOwned{ID: id, Fingerprint: fingerprint}
 	o.Seerr[instance] = rec
 }
 

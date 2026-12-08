@@ -1202,7 +1202,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 	}
 
 	if len(c.Seerrs) > 0 {
-		if err := r.wireSeerrs(ctx, res, owned, &c); err != nil {
+		if err := r.wireSeerrs(ctx, res, owned, &c, arrKeys); err != nil {
 			return err
 		}
 	}

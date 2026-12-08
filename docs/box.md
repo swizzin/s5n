@@ -436,6 +436,18 @@ flag, prints no row on a box whose Seerr already has its admin (a migrated one d
 from the settings its snapshot carried), and names `seerr.<domain>` — never a
 `/seerr` path — as the address to sign in at.
 
+**Seerr's Arrs are the wiring Job's (decided).** A request a person approves goes to
+the Arr named in Seerr's own settings, so the Job registers every Sonarr and Radarr
+this release runs there: the release's address and base, the Arr's key, and the root
+folder and first quality profile the Arr reports behind Seerr's own connection test,
+which is called before anything is saved. Each entry is `default` for its kind and
+marked 4K from the instance's `4k` suffix, so a 4K pair serves 4K requests. The entry
+is owned by its id, adopted by the address it dials on a migrated box, and on update
+only those fields are overlaid: the name, tags and switches stay the person's. On a
+Plex-mode Seerr the Job has no admin session until a person signs in, so the rows are
+`pending` with the same instruction as `seerr/plex`; the Arrs are written from the
+first run that has a Jellyfin session.
+
 **Jellyfin keeps its own accounts, and box makes the one a person has to know
 (decided).** Its players authenticate against the server with its own tokens, so it
 is served at `jellyfin.<domain>` and that host bypasses the login, like Plex's. Its

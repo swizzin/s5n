@@ -287,7 +287,8 @@ func receiptRows(g Group, caller, callee string) []string {
 		// Jellyfin otherwise, and the grant owns which instances exist. So a group with
 		// Plex runs the Plex one, whose row waits for a person's sign-in, and only a
 		// Jellyfin-only group stores the server's address people reach it at. A
-		// migrated instance is the person's, and says it is already set up.
+		// migrated instance is the person's, and says it is already set up. The Arrs
+		// are written when the Job has a session and pending when it has none.
 		switch {
 		case callee == "plex" && hasApp(g, "plex"):
 			return []string{"seerr/plex"}
@@ -296,6 +297,8 @@ func receiptRows(g Group, caller, callee string) []string {
 				return []string{"seerr/setup"}
 			}
 			return []string{"seerr/media-server"}
+		case callee == "sonarr" || callee == "radarr":
+			return []string{"seerr/" + callee}
 		}
 	case "tautulli":
 		if callee == "plex" {
@@ -390,9 +393,9 @@ var unwritten = []struct {
 		pairs: [][2]string{{"flood", "qbittorrent"}},
 	},
 	{
-		why: "Seerr's Arr and Tautulli connections are the person's; the Job sets up its server and libraries",
+		why: "Seerr's Tautulli connection is the person's; the Job sets up its server, its libraries and its Arr servers",
 		pairs: [][2]string{
-			{"seerr", "sonarr"}, {"seerr", "radarr"}, {"seerr", "tautulli"},
+			{"seerr", "tautulli"},
 		},
 	},
 	{

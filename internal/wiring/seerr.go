@@ -11,7 +11,8 @@ import (
 
 // wireSeerrs waits for every Seerr instance and leaves each in the one state this release
 // can reach: an admin that is the person's own media-server account, the libraries this
-// release made switched on, and the instance initialized.
+// release made switched on, the instance initialized, and every Arr this release runs
+// registered as the server that answers its requests.
 //
 // Which server an instance is set up against decides how much of that is the Job's. Plex
 // creates its first admin only from an interactive sign-in through a browser, so there the
@@ -19,9 +20,9 @@ import (
 // already holds the password of (`wireJellyfin` ran first), so there it does the setup the
 // setup page would. A box with both servers runs one Seerr per server, each at its own
 // name and with its own settings.
-func (r *Runner) wireSeerrs(ctx context.Context, res *Result, owned *OwnedRecord, c *Config) error {
+func (r *Runner) wireSeerrs(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, arrKeys map[string]string) error {
 	for i := range c.Seerrs {
-		if err := r.wireSeerr(ctx, res, owned, c, c.Seerrs[i]); err != nil {
+		if err := r.wireSeerr(ctx, res, owned, c, c.Seerrs[i], arrKeys); err != nil {
 			return err
 		}
 	}
@@ -30,7 +31,7 @@ func (r *Runner) wireSeerrs(ctx context.Context, res *Result, owned *OwnedRecord
 
 // wireSeerr reconciles one instance. Its rows are named after the instance, so a box with
 // one Seerr prints the rows it always has (`seerr/ready`, `seerr/plex`).
-func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig) error {
+func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig, arrKeys map[string]string) error {
 	seerr := apps.NewSeerr(sc.URL)
 	r.logf("waiting for %s at %s", sc.Name, sc.URL)
 	if err := seerr.WaitReady(ctx, timeoutDuration(c.TimeoutSeconds)); err != nil {
@@ -42,7 +43,7 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 		return r.ensure(res, sc.Name+"/settings", apps.Unchanged, err)
 	}
 	if sc.MediaServer == mediaServerJellyfin {
-		return r.seerrJellyfin(ctx, res, owned, c, sc, seerr, public)
+		return r.seerrJellyfin(ctx, res, owned, c, sc, seerr, public, arrKeys)
 	}
 	// Every settings endpoint needs an authenticated admin, and the only way to create
 	// Seerr's first admin on Plex is an interactive sign-in through a browser: a claim
@@ -54,6 +55,9 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 			Detail: "Seerr has no admin account yet: " +
 				rehearsalTail(c.Rehearsal, c.seerrSignIn(sc))})
 		r.stepLog(sc.Name+"/plex", "pending (needs one interactive Plex sign-in)")
+		// The Arr entries are written through the same admin session, so the same state
+		// leaves them alone; the rows say so rather than dropping the edge silently.
+		r.seerrArrsPending(res, c, sc, "Seerr has no admin account yet, so the Job cannot write")
 	}
 	return nil
 }
@@ -71,23 +75,30 @@ func (c *Config) seerrSignIn(sc SeerrConfig) string {
 // seerrJellyfin is the Jellyfin-mode setup, in the order the setup page makes it: sign
 // in as the person's server account (which makes it user 1), sync the server's
 // libraries and switch on the ones this release made, store the address people reach
-// the server at, and initialize.
+// the server at, and initialize. The Arr servers are a reference rather than the setup,
+// so they are reconciled on every run this Job has a session for.
 //
 // A Seerr that is already initialized is the person's, not this Job's: a migrated
 // Seerr brought its settings and a box that has been set up once keeps them. So is one
 // this Job initialized on an earlier run, whatever its flag says now.
-func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig, seerr *apps.Seerr, public apps.Public) error {
+func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig, seerr *apps.Seerr, public apps.Public, arrKeys map[string]string) error {
 	name := sc.Name
-	if public.Initialized {
+	arrs := seerrArrInstances(c)
+	setup := !public.Initialized && !owned.SeerrInitialized(name)
+	switch {
+	case public.Initialized:
 		r.okStep(res, name+"/setup", "already initialized: left as it is")
-		return nil
-	}
-	if owned.SeerrInitialized(name) {
+	case owned.SeerrInitialized(name):
 		res.Steps = append(res.Steps, Step{Name: name + "/setup", Result: stepSkipped,
 			Detail: "this Job initialized this Seerr in an earlier run and does not set it up again: sign in to it to make an admin"})
 		r.stepLog(name+"/setup", stepSkipped+" (initialized by an earlier run)")
+	}
+	// Nothing to do on a Seerr nobody has to set up and no Arr to register: this is the
+	// box whose Seerr is the person's and whose Arrs are the person's too.
+	if !setup && len(arrs) == 0 {
 		return nil
 	}
+
 	password, err := ReadSecret(c.Jellyfin.UserPasswordFile)
 	if err != nil {
 		return r.ensure(res, name+"/login", apps.Unchanged, err)
@@ -100,10 +111,13 @@ func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRec
 	case apps.SeerrServerPlex, apps.SeerrServerEmby:
 		// Someone chose another server on Seerr's own setup page and did not finish it:
 		// Seerr refuses a Jellyfin sign-in from then on, and the choice is theirs.
-		server := map[int]string{apps.SeerrServerPlex: "Plex", apps.SeerrServerEmby: "Emby"}[public.MediaServerType]
-		res.Steps = append(res.Steps, Step{Name: name + "/setup", Result: stepPending,
-			Detail: fmt.Sprintf("this Seerr was set up for %s on its own setup page and nobody finished it: finish it there, or reset its settings so the Job can set it up for this release's Jellyfin", server)})
-		r.stepLog(name+"/setup", stepPending+" (set up for "+server+")")
+		if setup {
+			server := map[int]string{apps.SeerrServerPlex: "Plex", apps.SeerrServerEmby: "Emby"}[public.MediaServerType]
+			res.Steps = append(res.Steps, Step{Name: name + "/setup", Result: stepPending,
+				Detail: fmt.Sprintf("this Seerr was set up for %s on its own setup page and nobody finished it: finish it there, or reset its settings so the Job can set it up for this release's Jellyfin", server)})
+			r.stepLog(name+"/setup", stepPending+" (set up for "+server+")")
+		}
+		r.seerrArrsPending(res, c, sc, "this Seerr signs people in through another media server, so the Job cannot write")
 		return nil
 	case apps.SeerrServerJellyfin:
 		// An earlier run signed in and stopped before initialize: Seerr keeps the server it
@@ -120,10 +134,14 @@ func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRec
 		res.Steps = append(res.Steps, Step{Name: name + "/login", Result: stepPending,
 			Detail: seerrSignInDetail(refused, c.Jellyfin.Username)})
 		r.stepLog(name+"/login", stepPending+" ("+refused.Code+")")
+		r.seerrArrsPending(res, c, sc, "Seerr refused the sign-in, so the Job cannot write")
 		return nil
 	}
 	r.okStep(res, name+"/login", c.Jellyfin.Username)
 
+	if !setup {
+		return r.wireSeerrArrs(ctx, res, owned, c, sc, seerr, arrKeys)
+	}
 	if err := r.seerrLibraries(ctx, res, c, name, seerr); err != nil {
 		return err
 	}
@@ -145,7 +163,100 @@ func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRec
 	// Recorded only now: a setup recorded for an initialize nothing accepted would stop
 	// every later run from finishing it.
 	owned.SetSeerrInitialized(name)
-	return r.ensure(res, name+"/initialize", apps.Created, nil)
+	if err := r.ensure(res, name+"/initialize", apps.Created, nil); err != nil {
+		return err
+	}
+	return r.wireSeerrArrs(ctx, res, owned, c, sc, seerr, arrKeys)
+}
+
+// wireSeerrArrs registers every Arr this release runs as the server that answers a
+// Seerr's requests. Each entry is proven with Seerr's own connection test before it is
+// written, and an existing entry keeps everything but the fields that name the
+// reference: its name, its tags and its switches stay the person's.
+func (r *Runner) wireSeerrArrs(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig, seerr *apps.Seerr, arrKeys map[string]string) error {
+	for _, inst := range seerrArrInstances(c) {
+		key := arrKeys[inst.Name]
+		if key == "" {
+			return r.ensure(res, sc.Name+"/"+inst.Name, apps.Unchanged,
+				fmt.Errorf("instance %q: no API key was read for it", inst.Name))
+		}
+		host, port, err := hostPort(inst.URL)
+		if err != nil {
+			return r.ensure(res, sc.Name+"/"+inst.Name, apps.Unchanged, err)
+		}
+		id, _, recorded := owned.SeerrServer(sc.Name, inst.Name)
+		result, err := seerr.EnsureArr(ctx, apps.SeerrArrSpec{
+			Kind:       apps.Kind(inst.Kind),
+			Name:       seerrArrName(inst),
+			Host:       host,
+			Port:       port,
+			URLBase:    inst.URLBase,
+			APIKey:     key,
+			RootFolder: inst.RootFolder,
+			Is4K:       inst.Is4K,
+		}, id, recorded)
+		if err == nil {
+			// Only after Seerr's own test and the write succeeded: a fingerprint
+			// recorded for a write nothing accepted would hide a rotation.
+			owned.SetSeerrServer(sc.Name, inst.Name, result.ID, apps.SecretFingerprint(key))
+		}
+		if err := r.ensureResult(res, sc.Name+"/"+inst.Name, result, err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// seerrArrsPending is the receipt of an Arr edge this run cannot write: Seerr has no
+// session, so the entry is the person's or does not exist yet. why says which.
+func (r *Runner) seerrArrsPending(res *Result, c *Config, sc SeerrConfig, why string) {
+	for _, inst := range seerrArrInstances(c) {
+		name := sc.Name + "/" + inst.Name
+		res.Steps = append(res.Steps, Step{Name: name, Result: stepPending,
+			Detail: fmt.Sprintf("%s its %s server: %s", why, seerrArrLabel(inst), r.seerrArrFix(c))})
+		r.stepLog(name, stepPending)
+	}
+}
+
+// seerrArrFix is what a person does to give the Job the session the Arr rows need: the
+// same sign-in the Seerr row asks for.
+func (r *Runner) seerrArrFix(c *Config) string {
+	return rehearsalTail(c.Rehearsal, "sign in to Seerr once as an administrator, then apply again")
+}
+
+// seerrArrInstances is the Arrs a Seerr can answer a request from: Sonarr for series and
+// Radarr for films. Lidarr has no Seerr server type.
+func seerrArrInstances(c *Config) []Instance {
+	var out []Instance
+	for _, inst := range c.Instances {
+		switch inst.Kind {
+		case string(apps.Sonarr), string(apps.Radarr):
+			out = append(out, inst)
+		}
+	}
+	return out
+}
+
+// seerrArrLabel is what a receipt row calls one Arr, as a person reads it there.
+func seerrArrLabel(inst Instance) string {
+	if inst.Kind == string(apps.Radarr) {
+		return "Radarr"
+	}
+	return "Sonarr"
+}
+
+// seerrArrName is the server name a new entry gets: the app's name, and the instance's
+// suffix when it has one, so a 4K pair reads as two servers rather than two "Sonarr"s.
+func seerrArrName(inst Instance) string {
+	base := seerrArrLabel(inst)
+	suffix := strings.TrimPrefix(inst.Name, inst.Kind+"-")
+	switch suffix {
+	case "":
+		return base
+	case "4k":
+		return base + " 4K"
+	}
+	return base + " " + suffix
 }
 
 // seerrLibraries syncs the server's libraries into Seerr and switches on the ones this
