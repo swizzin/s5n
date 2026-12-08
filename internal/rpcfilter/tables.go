@@ -237,6 +237,17 @@ var floodSettingGetters = []string{
 	"throttle.global_down.total",
 }
 
+// floodLiterals is the three whole columns Flood's torrent list sends that are one
+// command expression rather than a getter (torrentList.ts:147,171,184 at v4.16.4):
+// cat="$t.multicall=..." over t.hash/t.is_enabled/t.url or the scrape counts, with
+// the literal ||| separator. rTorrent expands the quoted argument itself, so the
+// exact bytes are the only form allowed: anything else carrying `$` is refused.
+var floodLiterals = map[string]bool{
+	`cat="$t.multicall=d.hash=,t.is_enabled=,t.url=,cat={|||}"`: true,
+	`cat="$t.multicall=d.hash=,t.scrape_complete=,cat={|||}"`:   true,
+	`cat="$t.multicall=d.hash=,t.scrape_incomplete=,cat={|||}"`: true,
+}
+
 // floodMulticall is the shape f/p/t.multicall share with d.multicall2: the target,
 // an empty view, then columns (clientGatewayService.ts:365,426,447).
 var floodMulticall = rule{lead: []role{roleValue}, rest: roleField, limit: maxFields}
@@ -402,7 +413,7 @@ var toolboxMethods = func() map[string]rule {
 var profiles = map[Profile]*profile{
 	Arrs:    {name: string(Arrs), methods: arrsMethods, fields: arrsFields, loads: arrsLoads},
 	Toolbox: {name: string(Toolbox), methods: toolboxMethods, fields: toolboxFields, loads: toolboxLoads},
-	Flood:   {name: string(Flood), methods: floodMethods, fields: floodFields, loads: floodLoads},
+	Flood:   {name: string(Flood), methods: floodMethods, fields: floodFields, loads: floodLoads, literals: floodLiterals},
 }
 
 func mergeGetters(base, extra map[string]getter) map[string]getter {

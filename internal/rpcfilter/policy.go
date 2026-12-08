@@ -77,6 +77,11 @@ type profile struct {
 	methods map[string]rule
 	fields  map[string]getter
 	loads   map[string]getter
+	// literals are whole multicall columns allowed as they stand. Flood's tracker
+	// and scrape columns are one fixed cat="$t.multicall=..." expression each; the
+	// expansion is a t.multicall of allowlisted getters and a literal separator, so
+	// the exact bytes are what may pass and nothing else carrying `$` may.
+	literals map[string]bool
 }
 
 // profileFor is the policy of a --listen name. A name with no table refuses
@@ -243,6 +248,9 @@ func (p *profile) check(want role, v value) error {
 // runs it once per row (command_events.cc:272-295 at v0.16.29), so a column like
 // `execute.capture=cat,...` is the shell this filter exists to stop.
 func (p *profile) permitField(spec string, depth int) error {
+	if p.literals[spec] {
+		return nil
+	}
 	cmd, err := readCommand(spec)
 	if err != nil {
 		return newRefused(spec)

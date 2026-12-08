@@ -132,8 +132,12 @@ func TestEveryClientCallArrives(t *testing.T) {
 			str("d.ratio="), str("d.bytes_done="), str("d.size_bytes="), str("d.directory="),
 			str("d.custom=addtime"), str("d.custom=flood.selected_size"),
 			str("d.creation_date="), str("d.timestamp.finished="), str("d.timestamp.last_active="),
-			str("d.custom1="), str("false="), str("false="), str("false="),
-			str("d.peers_complete="), str("d.peers_accounted="),
+			str("d.custom1="),
+			str(`cat="$t.multicall=d.hash=,t.is_enabled=,t.url=,cat={|||}"`),
+			str("d.peers_complete="),
+			str(`cat="$t.multicall=d.hash=,t.scrape_complete=,cat={|||}"`),
+			str("d.peers_accounted="),
+			str(`cat="$t.multicall=d.hash=,t.scrape_incomplete=,cat={|||}"`),
 		}}},
 		{Flood, "files (clientGatewayService.ts:365, torrentContent.ts:5-21)", call{"f.multicall", []value{
 			str(testHash), str(""), str("f.path="), str("f.priority="), str("f.size_bytes="),
@@ -254,10 +258,12 @@ func TestWhatAPeerWouldTryIsRefused(t *testing.T) {
 		{Flood, "method.insert", call{"method.insert", []value{str(""), str("x"), str("simple"), str("execute=x")}}, "method.insert"},
 		{Flood, "schedule2", call{"schedule2", []value{str(""), str("0"), str("0"), str("execute.sh")}}, "schedule2"},
 		{Flood, "import", call{"import", []value{str(""), str("/config/evil.rc")}}, "import"},
-		// Flood's tracker and scrape columns are one command expression each; the
-		// method list turns them into false= before they are sent, and the filter
-		// refuses them if a caller writes one itself.
-		{Flood, "a cat column, which Flood does not send", call{"d.multicall2", []value{
+		// Flood's tracker and scrape columns are one exact cat expression each; a
+		// caller writing its own, with another command inside, is refused.
+		{Flood, "a cat column of its own", call{"d.multicall2", []value{
+			str(""), str("main"), str(`cat="$t.multicall=d.hash=,execute.throw=id,cat={|||}"`),
+		}}, "cat"},
+		{Arrs, "a cat column on the Arr listener", call{"d.multicall2", []value{
 			str(""), str("main"), str(`cat="$t.multicall=d.hash=,t.url=,cat={|||}"`),
 		}}, "cat"},
 		{Arrs, "execute.capture", call{"execute.capture", []value{str(""), str("cat"), str("/etc/passwd")}}, "execute.capture"},
