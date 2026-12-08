@@ -58,6 +58,11 @@ func pairs(cat *catalog.Catalog, enabled map[string]bool) [][2]string {
 		if !enabled[app.Name] {
 			continue
 		}
+		// Flood's one edge is the rpc-filter's SCGI listener: this probe speaks HTTP
+		// and cannot dial it, and the flood cell proves that edge over SCGI.
+		if app.Name == "flood" {
+			continue
+		}
 		for _, callee := range app.Calls {
 			if enabled[callee] {
 				out = append(out, [2]string{app.Name, callee})
