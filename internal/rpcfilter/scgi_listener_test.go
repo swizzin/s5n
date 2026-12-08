@@ -23,7 +23,9 @@ func startSCGI(t *testing.T, f *Filter) string {
 	go func() { done <- f.Serve(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Errorf("Serve returned %v after a cancel, want nil", err)
+		}
 	})
 	deadline := time.Now().Add(5 * time.Second)
 	for f.addr(Flood) == "" {
@@ -36,7 +38,7 @@ func startSCGI(t *testing.T, f *Filter) string {
 }
 
 // newSCGI starts a filter whose only listener is the Flood profile over SCGI.
-func newSCGI(t *testing.T, socket string) (*Filter, *testLog, string) {
+func newSCGI(t *testing.T, socket string) (*testLog, string) {
 	t.Helper()
 	log := &testLog{}
 	f, err := New(Options{
@@ -48,7 +50,7 @@ func newSCGI(t *testing.T, socket string) (*Filter, *testLog, string) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	return f, log, startSCGI(t, f)
+	return log, startSCGI(t, f)
 }
 
 // scgiFrame is what Flood's client writes (scgiUtil.ts at v4.16.4): the netstring
@@ -95,7 +97,7 @@ func scgiBody(answer string) string {
 func TestTheSCGIListenerForwardsAnAllowedCall(t *testing.T) {
 	answer := `<?xml version="1.0"?><methodResponse><params><param><value><string>/config/.sessions</string></value></param></params></methodResponse>`
 	rpc := newFakeRPC(t, func([]byte) string { return scgiResponse([]byte(answer)) })
-	_, _, addr := newSCGI(t, rpc.socket())
+	_, addr := newSCGI(t, rpc.socket())
 
 	body := `<?xml version="1.0"?><methodCall><methodName>session.path</methodName><params><param><value><string></string></value></param></params></methodCall>`
 	got := scgiAnswer(t, addr, scgiFrame(body))
@@ -115,7 +117,7 @@ func TestTheSCGIListenerForwardsAnAllowedCall(t *testing.T) {
 // own door carries the same policy, so a caller cannot run a shell through it.
 func TestTheSCGIListenerRefusesExecute(t *testing.T) {
 	rpc := newFakeRPC(t, nil)
-	_, log, addr := newSCGI(t, rpc.socket())
+	log, addr := newSCGI(t, rpc.socket())
 
 	body := `<methodCall><methodName>execute.throw</methodName><params>` +
 		`<param><value><string></string></value></param>` +
@@ -151,7 +153,7 @@ func TestTheSCGIListenerRefusesExecute(t *testing.T) {
 // and a trusting parser would not.
 func TestTheSCGIFramingCarriesTheSameParser(t *testing.T) {
 	rpc := newFakeRPC(t, nil)
-	_, _, addr := newSCGI(t, rpc.socket())
+	_, addr := newSCGI(t, rpc.socket())
 
 	for _, tc := range []struct{ name, body string }{
 		{
@@ -205,6 +207,40 @@ func TestTheSCGIFramingCarriesTheSameParser(t *testing.T) {
 	}
 }
 
+// TestTheSCGIListenerRefusesAHiddenCommandInALoad keeps the load rule on the
+// SCGI door: a load runs every extra argument against the new torrent, so the
+// name after the URL must be an allowed setter and its value must be plain.
+func TestTheSCGIListenerRefusesAHiddenCommandInALoad(t *testing.T) {
+	for _, tc := range []struct{ name, command string }{
+		{"another command after the URL", "execute2=id"},
+		{"a value rTorrent would expand", "d.custom1.set=$execute"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := newFakeRPC(t, nil)
+			log, addr := newSCGI(t, rpc.socket())
+			body := `<?xml version="1.0"?><methodCall><methodName>load.start_throw</methodName><params>` +
+				`<param><value><string></string></value></param>` +
+				`<param><value><string>magnet:?xt=urn:btih:` + testHash + `</string></value></param>` +
+				`<param><value><string>` + tc.command + `</string></value></param>` +
+				`</params></methodCall>`
+			got := scgiAnswer(t, addr, scgiFrame(body))
+			code, message := decodeFault(t, scgiBody(got))
+			if code != faultRefused {
+				t.Errorf("fault code = %d, want %d", code, faultRefused)
+			}
+			if message == "" {
+				t.Error("the fault names nothing")
+			}
+			if count, _, _ := rpc.seen(); count != 0 {
+				t.Fatalf("the socket saw %d requests, want none", count)
+			}
+			if !strings.Contains(log.String(), "flood") {
+				t.Errorf("log = %q, want the profile named", log.String())
+			}
+		})
+	}
+}
+
 // TestTheSCGIListenerRefusesWhatItCannotFrame caps what a caller can make the
 // listener read before any XML is parsed.
 func TestTheSCGIListenerRefusesWhatItCannotFrame(t *testing.T) {
@@ -238,7 +274,7 @@ func TestTheSCGIListenerRefusesWhatItCannotFrame(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rpc := newFakeRPC(t, nil)
-			_, _, addr := newSCGI(t, rpc.socket())
+			_, addr := newSCGI(t, rpc.socket())
 			got := scgiAnswer(t, addr, tc.raw)
 			if scgiBody(got) == got {
 				t.Fatalf("the filter answered no header block: %q", got)

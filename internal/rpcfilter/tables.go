@@ -1,5 +1,12 @@
 package rpcfilter
 
+// The two setters more than one profile sends; one spelling here, so a typo has one
+// place to be.
+const (
+	methodCustomSet  = "d.custom.set"
+	methodCustom2Set = "d.custom2.set"
+)
+
 // getter is one command a multicall column may name: args is how many literal
 // arguments the command takes (rTorrent spells a no-argument call `d.name=`,
 // which parses to one empty argument), and multicall marks the names whose own
@@ -184,11 +191,11 @@ var floodFields = map[string]getter{
 // may do beyond adding it.
 var floodLoads = map[string]getter{
 	"d.tied_to_file.set":    {args: 1},
-	"d.custom.set":          {args: 2},
+	methodCustomSet:         {args: 2},
 	"d.directory.set":       {args: 1},
 	"d.directory_base.set":  {args: 1},
 	"d.custom1.set":         {args: 1},
-	"d.custom2.set":         {args: 1},
+	methodCustom2Set:        {args: 1},
 	"d.down.sequential.set": {args: 1},
 	"d.connection_seed.set": {args: 1},
 }
@@ -251,13 +258,18 @@ var floodMethods = func() map[string]rule {
 		"f.multicall":  floodMulticall,
 		"p.multicall":  floodMulticall,
 		"t.multicall":  floodMulticall,
-		// Adding a torrent: the file, the URL, and the same with start.
-		"load.raw":       {lead: []role{roleValue}, rest: roleLoad, limit: 8},
-		"load.raw_start": {lead: []role{roleValue}, rest: roleLoad, limit: 8},
-		"load.start":     {lead: []role{roleValue}, rest: roleLoad, limit: 8},
-		"load.normal":    {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		// Adding a torrent: the file, the URL, and the same with start. Flood
+		// prefers the _throw pair when rTorrent advertises it
+		// (clientGatewayService.ts:244,309); the extra arguments are the same
+		// checked loads.
+		"load.raw":         {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.raw_start":   {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.start":       {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.normal":      {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.throw":       {lead: []role{roleValue}, rest: roleLoad, limit: 8},
+		"load.start_throw": {lead: []role{roleValue}, rest: roleLoad, limit: 8},
 		// The selected-size cache Flood writes on a torrent (clientGatewayService.ts:415).
-		"d.custom.set": {lead: []role{roleValue, roleValue}},
+		methodCustomSet: {lead: []role{roleValue, roleValue}},
 		// Starting, stopping, checking, erasing, priority, labels and moving.
 		"d.open":                {},
 		"d.start":               {},
@@ -271,7 +283,7 @@ var floodMethods = func() map[string]rule {
 		"d.tracker_announce":    {},
 		"d.priority.set":        {lead: []role{roleValue}},
 		"d.custom1.set":         {lead: []role{roleValue}},
-		"d.custom2.set":         {lead: []role{roleValue}},
+		methodCustom2Set:        {lead: []role{roleValue}},
 		"d.tied_to_file.set":    {lead: []role{roleValue}},
 		"d.directory.set":       {lead: []role{roleValue}},
 		"d.directory_base.set":  {lead: []role{roleValue}},
@@ -354,8 +366,8 @@ var toolboxMethods = func() map[string]rule {
 		"d.ignore_commands.set": {lead: []role{roleValue}},
 		"d.priority.set":        {lead: []role{roleValue}},
 		"d.throttle_name.set":   {lead: []role{roleValue}},
-		"d.custom.set":          {lead: []role{roleValue, roleValue}},
-		"d.custom2.set":         {lead: []role{roleValue}},
+		methodCustomSet:         {lead: []role{roleValue, roleValue}},
+		methodCustom2Set:        {lead: []role{roleValue}},
 		"d.custom3.set":         {lead: []role{roleValue}},
 		"d.custom4.set":         {lead: []role{roleValue}},
 		"d.custom5.set":         {lead: []role{roleValue}},

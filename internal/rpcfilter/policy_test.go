@@ -158,6 +158,9 @@ func TestEveryClientCallArrives(t *testing.T) {
 		{Flood, "add a URL (clientGatewayService.ts:309-315)", call{"system.multicall", []value{
 			arr(mc("load.start", str(""), str(testURL), str(`d.directory.set="/data/downloads/tv"`))),
 		}}},
+		{Flood, "add a URL, the _throw pair rTorrent 0.16 advertises (clientGatewayService.ts:309)", call{"system.multicall", []value{
+			arr(mc("load.start_throw", str(""), str(testURL), str(`d.custom1.set="tv"`))),
+		}}},
 		{Flood, "start (clientGatewayService.ts:802-815)", call{"system.multicall", []value{
 			arr(mc("d.open", str(testHash)), mc("d.start", str(testHash))),
 		}}},
