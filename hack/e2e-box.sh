@@ -13299,14 +13299,14 @@ PY
 # ---- scenario: group --------------------------------------------------------
 # One wiring group: the stack hack/e2e/groups.yaml draws, its apps switched on by
 # their own values blocks, and every catalog edge inside it proved twice -- on the
-# wiring Job's receipt, and by the app that holds the reference, once every pod is up.
-# hack/e2egroups prints the matrix: the apps, the receipt rows, and whether the group
-# is the one whose references are seeded in a source install and migrated.
+# install's receipt, and on the receipt of the wiring Job run again once every pod is
+# up. hack/e2egroups prints the matrix: the apps, the receipt rows, and whether the
+# group is the one whose references are seeded in a source install and migrated.
 #
 # What a group proves that a cell cannot is the wiring between apps: the receipt row
-# each caller writes is the Job's own test of the callee through the app's API, and
-# the test below repeats it from the running app, so an ingress rule the catalog's
-# `calls` did not derive is a refusal here.
+# each caller writes is the Job's own test of the callee through the app's API, so a
+# row on the second run is a call that reached its callee from the running app -- and
+# an ingress rule the catalog's `calls` did not derive is a refusal here.
 
 # group_values <file> <app>...: one values file for the group, from each app's own
 # block (hack/e2e/apps/<app>.sh) with the group's own block on top: a stack whose shape
@@ -13385,207 +13385,23 @@ if problems:
 PY
 }
 
-# group_test_arr <instance>: the Arr's own download-client test, row by row: the app
-# dials each client the Job gave it with its own payload and id, from its own pod, so
-# the edge the catalog declares is a call the callee admits. An Arr the group runs with
-# no client holds none, and that is the group's answer, not a failure.
-group_test_arr() { # group_test_arr <instance>
-  local app=$1 port api key rc
-  port=$(release_port "$app") || return 1
-  case "$app" in lidarr) api=v1 ;; *) api=v3 ;; esac
-  key=$($K -n "$NS" get secret s5n-keys -o jsonpath="{.data.${app}-apikey}" 2>/dev/null | base64 -d || true)
-  [ -n "$key" ] || { echo "the release Secret holds no ${app}-apikey"; return 1; }
-  migrate_forward "$NS" "svc/${app}" "$port" || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/${app}/api/${api}" "$key" "$app" <<'PY'
-import json, sys, urllib.error, urllib.request
-
-base, key, app = sys.argv[1:4]
-
-
-def call(path, body=None, method="GET"):
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "X-Api-Key": key})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit("%s %s %s answered %d: %s" % (app, method, path, err.code,
-                                               err.read().decode("utf-8", "replace")[:400]))
-    return json.loads(raw) if raw.strip() else None
-
-
-rows = call("/downloadclient") or []
-if not rows:
-    print("  %s: holds no download client, and the group runs none for it" % app)
-for row in rows:
-    call("/downloadclient/test", row, "POST")
-    fields = {f.get("name"): f.get("value") for f in row.get("fields") or []}
-    print("  %s: %s tested, dialling %s:%s" % (app, row.get("name"), fields.get("host"), fields.get("port")))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
+# group_edge_tests <row>...: the wiring Job run again, once every pod of the group is
+# up. Each of the Job's steps proves the caller's reference through the app's own test
+# endpoint before it writes anything -- the Arr's download-client test, Prowlarr's
+# application test, autobrr's downloader test, qui's instance test -- so an `ok` row
+# from this run is a call that reached its callee from the running app, and an ingress
+# rule the catalog's `calls` did not derive is a refusal here. It is the same helpers
+# the install uses, not a second copy of them.
+group_edge_tests() { # group_edge_tests <row>...
+  log "the wiring Job again: each caller's own test of each callee, from a fresh run"
+  if ! rerun_wiring "$WORK/group-wiring.txt"; then
+    echo "the second wiring run did not finish:"
+    tail -20 "$WORK/group-wiring.txt"
+    return 1
+  fi
+  group_receipt "$@"
 }
 
-# group_test_prowlarr: Prowlarr's own application test, one per Arr it registers: its
-# test dials the Arr and syncs its indexers, which is the whole call.
-group_test_prowlarr() {
-  local key rc
-  key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.prowlarr-apikey}' 2>/dev/null | base64 -d || true)
-  [ -n "$key" ] || { echo "the release Secret holds no prowlarr-apikey"; return 1; }
-  migrate_forward "$NS" svc/prowlarr 9696 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/prowlarr/api/v1" "$key" <<'PY'
-import json, sys, urllib.error, urllib.request
-
-base, key = sys.argv[1:3]
-
-
-def call(path, body=None, method="GET"):
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "X-Api-Key": key})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit("prowlarr %s %s answered %d: %s" % (method, path, err.code,
-                                                    err.read().decode("utf-8", "replace")[:400]))
-    return json.loads(raw) if raw.strip() else None
-
-
-rows = call("/applications") or []
-if not rows:
-    print("  prowlarr: holds no application, and the group runs no Arr for it")
-for row in rows:
-    call("/applications/test", row, "POST")
-    fields = {f.get("name"): f.get("value") for f in row.get("fields") or []}
-    print("  prowlarr: %s tested, dialling %s" % (row.get("name"), fields.get("baseUrl")))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# group_test_autobrr: autobrr's own downloader test, one per client and Arr it holds.
-group_test_autobrr() {
-  local base user password rc
-  read -r base user <<<"$(
-    $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null |
-      python3 -c 'import json, sys
-cfg = json.load(sys.stdin)
-print(cfg["autobrr"]["urlBase"], cfg["autobrr"]["username"])' 2>/dev/null || true)" || true
-  [ -n "$base" ] || { echo "the wiring config names no autobrr"; return 1; }
-  password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' 2>/dev/null |
-    base64 -d || true)
-  [ -n "$password" ] || { echo "the release Secret holds no autobrr-password"; return 1; }
-  port_forward autobrr-0 7474 || return 1
-  python3 - "http://127.0.0.1:${PF_PORT}${base}" "$user" "$password" <<'PY'
-import http.cookiejar, json, sys, urllib.error, urllib.request
-
-base, user, password = sys.argv[1:4]
-opener = urllib.request.build_opener(
-    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-
-
-def call(path, body=None, method="GET"):
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json"})
-    try:
-        with opener.open(request, timeout=120) as resp:
-            raw = resp.read()
-            return resp.status, (json.loads(raw) if raw.strip() else None)
-    except urllib.error.HTTPError as err:
-        sys.exit("autobrr %s %s answered %d: %s" % (method, path, err.code,
-                                                    err.read().decode("utf-8", "replace")[:400]))
-
-
-status, _ = call("/api/auth/login", {"username": user, "password": password}, "POST")
-if status not in (200, 204):
-    sys.exit("autobrr refused the account box owns (%d)" % status)
-_, rows = call("/api/downloaders")
-rows = rows or []
-if not rows:
-    print("  autobrr: holds no downloader, and the group runs none for it")
-for row in rows:
-    call("/api/downloaders/test", row, "POST")
-    print("  autobrr: %s (%s) tested, dialling %s:%s" % (row.get("name"), row.get("type"),
-                                                         row.get("host"), row.get("port")))
-PY
-  rc=$?
-  port_forward_stop
-  return "$rc"
-}
-
-# group_test_qui: qui's own instance tests -- the qBittorrent one and every Arr row --
-# which answer whether qui reached the app, not just whether the row exists.
-group_test_qui() {
-  local base rc
-  QUI_USER=s5n
-  QUI_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qui-password}' 2>/dev/null |
-    base64 -d || true)
-  [ -n "$QUI_PASSWORD" ] || { echo "the release Secret holds no qui-password"; return 1; }
-  base=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null |
-    python3 -c 'import json, sys
-print((json.load(sys.stdin).get("qui") or {}).get("urlBase") or "/qui")' 2>/dev/null || true) || true
-  [ -n "$base" ] || base=/qui
-  port_forward qui-0 7476 || return 1
-  qui_session "$base"
-  [ "$QUI_LOGIN_CODE" = 200 ] ||
-    { port_forward_stop; echo "qui refused the account box owns (${QUI_LOGIN_CODE})"; return 1; }
-  python3 - "http://127.0.0.1:${PF_PORT}${base}" "$QUI_COOKIE" <<'PY'
-import json, sys, urllib.error, urllib.request
-
-base, cookie = sys.argv[1:3]
-
-
-def call(path, body=None, method="GET"):
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json", "Cookie": cookie})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit("qui %s %s answered %d: %s" % (method, path, err.code,
-                                                err.read().decode("utf-8", "replace")[:400]))
-    return json.loads(raw) if raw.strip() else None
-
-
-problems = []
-for path, label in (("/api/instances/", "instance"), ("/api/arr/instances", "Arr")):
-    for row in call(path) or []:
-        answer = call("%s/%s/test" % (path.rstrip("/"), row.get("id")), None, "POST") or {}
-        # qui answers 200 either way: the body is where the verdict is.
-        ok = answer.get("connected") if label == "instance" else answer.get("success")
-        print("  qui: %s %s (%s) tested: %s" % (label, row.get("id"), row.get("name"), ok))
-        if not ok:
-            problems.append("qui's %s %s (%s) does not reach it: %s"
-                            % (label, row.get("id"), row.get("name"),
-                               answer.get("error") or answer.get("message") or "no reason given"))
-if problems:
-    sys.exit("\n  ".join(problems))
-PY
-  rc=$?
-  port_forward_stop
-  return "$rc"
-}
-
-# group_edge_tests <app>...: every caller the group runs tests its own references to
-# the callees the group runs. Each is the app's test endpoint, asked the way the app's
-# own settings page asks it, with the object the Job wrote.
-group_edge_tests() { # group_edge_tests <app>...
-  local app
-  for app in "$@"; do
-    case "$app" in
-      sonarr | radarr | lidarr) group_test_arr "$app" || fail=1 ;;
-      prowlarr) group_test_prowlarr || fail=1 ;;
-      autobrr) group_test_autobrr || fail=1 ;;
-      qui) group_test_qui || fail=1 ;;
-    esac
-  done
-}
 
 # group_migrate_box <app>...: the cross-app group, which is a migration: the source's
 # apps are seeded through their own APIs so every reference points at a source
@@ -13791,10 +13607,10 @@ group_box() {
   fi
   [ "$fail" = 0 ] || return 0
   # The group's own proof, whichever way it installed.
-  # shellcheck disable=SC2086 # one row, or one app name, per word: from the matrix
+  # shellcheck disable=SC2086 # one row per word, from the matrix
   group_receipt $receipts || fail=1
-  # shellcheck disable=SC2086 # one app name per word, from the matrix
-  group_edge_tests $apps
+  # shellcheck disable=SC2086 # one row per word, from the matrix
+  group_edge_tests $receipts || fail=1
 }
 
 # group_install_box <app>...: the group switched on by a fresh install: the platform
