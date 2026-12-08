@@ -1191,10 +1191,12 @@ const appsNone = "none"
 //nolint:gocognit // the picker, --apps none, the refusal and the prefill are one question
 func (d *Decision) askApps(opts Options, base map[string]any, reRun bool) ([]string, error) {
 	names := d.Catalog.Names()
-	options := make([]Option, 0, len(names))
-	for _, name := range names {
-		app, _ := d.Catalog.App(name)
-		options = append(options, Option{Value: name, Label: name, Help: app.Description})
+	// The picker reads its order from the catalog's groups: one role after another,
+	// each group's apps in the order the catalog lists them.
+	entries := d.Catalog.PickerApps()
+	options := make([]Option, 0, len(entries))
+	for _, app := range entries {
+		options = append(options, Option{Value: app.Name, Label: app.Name, Help: app.Description})
 	}
 
 	current := d.appsOn(base, reRun)

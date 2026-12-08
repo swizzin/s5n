@@ -1567,3 +1567,128 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 }
+
+// pickerNames is the app picker's order, as the catalogue names it.
+func pickerNames(t *testing.T, cat *Catalog) string {
+	t.Helper()
+	var names []string
+	for _, app := range cat.PickerApps() {
+		names = append(names, app.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+// pickerGroups is the order of the groups the picker shows: one entry per block,
+// so a group split in two reads twice.
+func pickerGroups(t *testing.T, cat *Catalog) string {
+	t.Helper()
+	var groups []string
+	for _, app := range cat.PickerApps() {
+		if n := len(groups); n > 0 && groups[n-1] == app.Group {
+			continue
+		}
+		groups = append(groups, app.Group)
+	}
+	return strings.Join(groups, ",")
+}
+
+// The picker reads its order from the catalog's own `groups:` line, so a role is
+// never split and no order lives in box.
+func TestThePickerFollowsTheGroupsList(t *testing.T) {
+	cat, err := parseMini(t, "groups: [media, library]\n"+miniManifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got := pickerNames(t, cat); got != "beta,alpha" {
+		t.Fatalf("picker = %s, want media's beta before library's alpha", got)
+	}
+	// The manifest order stays what everything else reads.
+	if got := strings.Join(cat.Names(), ","); got != "alpha,beta" {
+		t.Fatalf("Names = %s, want the manifest's own order", got)
+	}
+}
+
+// The chart's own order: the torrent clients, then usenet, then the Arrs, the
+// indexers, the media servers and companions, the tools (docs/box.md's group
+// table). Every group is one block -- the Arrs are not split around the tools.
+func TestTheChartsPickerIsOneRoleAtATime(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	if got := pickerGroups(t, cat); got != "torrent,usenet,library,indexers,media,tools" {
+		t.Fatalf("picker groups = %s, want one block per role", got)
+	}
+	// Each block opens with the app the catalog has first in that group.
+	var firsts []string
+	last := ""
+	for _, app := range cat.PickerApps() {
+		if app.Group == last {
+			continue
+		}
+		last = app.Group
+		firsts = append(firsts, app.Name)
+	}
+	if got := strings.Join(firsts, ","); got != "qbittorrent,nzbhydra2,sonarr,prowlarr,plex,filebrowser" {
+		t.Fatalf("the blocks open with %s, want each group's first app in catalog order", got)
+	}
+}
+
+// A chart that lists no groups still shows a role at a time: the groups take the
+// order their first app appears in, so the picker keeps no list of its own.
+func TestAChartWithoutAGroupsListOrdersByFirstAppearance(t *testing.T) {
+	values, schema, raw := chartFiles(t)
+	stripped := strings.Replace(string(raw), "groups: [torrent, usenet, library, indexers, media, tools]\n", "", 1)
+	if stripped == string(raw) {
+		t.Fatal("the chart's catalog has no groups line to strip")
+	}
+	cat, err := Parse("catalog.yaml", []byte(stripped), values, schema)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	// The catalog's apps open with a torrent client, then an Arr, then an indexer,
+	// then nzbhydra2 (usenet): first appearance is that order.
+	if got := pickerGroups(t, cat); got != "torrent,library,indexers,usenet,media,tools" {
+		t.Fatalf("picker groups = %s, want the order each group's first app appears in", got)
+	}
+}
+
+// chartFiles reads the chart's catalog, values.yaml and schema.
+func chartFiles(t *testing.T) ([]byte, []byte, []byte) {
+	t.Helper()
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join("..", "..", "charts", "s5n", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	return read("values.yaml"), read("values.schema.json"), read(FileName)
+}
+
+// The groups list is checked against the apps: every group an app names is listed
+// once, and every listed group holds an app.
+func TestTheGroupsListIsChecked(t *testing.T) {
+	cases := []struct {
+		name, groups string
+		wants        []string
+	}{
+		{"an app's group is left out", "groups: [library]\n", []string{"apps.beta.group: media is not in the manifest's groups: list"}},
+		{"a listed group holds no app", "groups: [library, media, tools]\n", []string{"groups[2]: tools is the group of no app"}},
+		{"a group listed twice", "groups: [library, media, media]\n", []string{"groups[2]: media is listed twice (also groups[1])"}},
+		{"an empty entry", "groups: [library, media, \"\"]\n", []string{"groups[2]: is empty"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.groups+miniManifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted:\n%s", tc.groups)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error does not name %q: %v", want, err)
+				}
+			}
+		})
+	}
+}

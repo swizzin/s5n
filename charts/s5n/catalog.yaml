@@ -52,8 +52,14 @@
 # type; `enabled` is the values', never a grant key, because the user is the one who
 # opens or closes it.
 #
+# `groups` is the order `box configure` shows the apps in: one line per group, the apps
+# of a group in the order they appear below. A group an app names and this list leaves
+# out has no place in it, and a listed group with no app is a hole.
+#
 # A new *kind* of question is the only catalog change that needs a box release
 # (docs/box.md, "The catalog and box").
+groups: [torrent, usenet, library, indexers, media, tools]
+
 apps:
   qbittorrent:
     description: the download client; it seeds what the Arrs grab

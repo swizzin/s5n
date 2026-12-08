@@ -138,6 +138,13 @@ group named like an app. The groups may still be refined:
 A grant without `allow:` is an error naming the key; a missing key never means every app.
 `box configure` writes `allow: [all]` for root's own box (decided).
 
+**The app picker reads its order from the catalog (decided).** The catalog's `groups:` line
+names the groups in the order `box configure` shows them, and each group's apps follow the
+order the catalog has them in. The table above is that order: the torrent clients first,
+then usenet, then the Arrs, the indexers, the media servers and their companions, the tools.
+A chart that ships no `groups:` list is still shown a role at a time, the groups taking the
+order their first app appears in, so the picker keeps no list of its own.
+
 **On and off are the user's (decided).** `apps.<app>.enabled` is a values key. box refuses an
 app the values turn on that the grant does not allow, naming the app, the values line and the
 grant's `allow:` line. `requires` is checked against the apps turned on; allowing an app whose

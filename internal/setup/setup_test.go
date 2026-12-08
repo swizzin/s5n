@@ -218,6 +218,9 @@ type fakePrompt struct {
 	stepsAsked []string
 	// confirmDefaults is the starting answer of every Confirm, in order.
 	confirmDefaults []bool
+	// pickers is every MultiSelect field, in order, so a test can read the order
+	// the apps are shown in.
+	pickers []MultiSelect
 }
 
 func (p *fakePrompt) pop(list *[]string) (string, bool) {
@@ -284,6 +287,7 @@ func (p *fakePrompt) Select(f Select) (string, error) {
 
 func (p *fakePrompt) MultiSelect(f MultiSelect) ([]string, error) {
 	p.events = append(p.events, "multi:"+f.Key)
+	p.pickers = append(p.pickers, f)
 	if p.cancelAt == "multi" {
 		return nil, ErrCancelled
 	}
@@ -499,6 +503,29 @@ func TestFirstRunAsksTheQuestionsInOrder(t *testing.T) {
 	}
 	if len(h.host.chowns) == 0 {
 		t.Fatal("nothing was chowned")
+	}
+}
+
+// The picker shows one role at a time: the catalog's groups in the order it lists
+// them, and each group's apps in the order the catalog has them in.
+func TestTheAppPickerFollowsTheCatalogsGroups(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.pickers) != 1 {
+		t.Fatalf("asked %d pickers, want one app list", len(h.prompt.pickers))
+	}
+	var got []string
+	for _, option := range h.prompt.pickers[0].Options {
+		got = append(got, option.Value)
+	}
+	// testdata/chart's catalog lists its groups tools, library, media.
+	if want := "gamma,alpha,beta"; strings.Join(got, ",") != want {
+		t.Fatalf("picker = %s, want the catalog's order %s", strings.Join(got, ","), want)
 	}
 }
 

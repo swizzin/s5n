@@ -190,6 +190,8 @@ func (a App) Stored() []Question {
 type Catalog struct {
 	apps   []App // manifest order
 	byName map[string]int
+	// groups is the manifest's `groups:` order, empty for a chart that lists none.
+	groups []string
 }
 
 // Apps returns every entry in the order the manifest declares, which is the
@@ -198,6 +200,36 @@ func (c *Catalog) Apps() []App {
 	out := make([]App, len(c.apps))
 	copy(out, c.apps)
 	return out
+}
+
+// PickerApps returns every app in the order the app picker shows them: the
+// catalog's groups in the order it lists them, and each group's apps in manifest
+// order. A chart that lists no groups has them in the order their first app
+// appears, so a picker never keeps a list of its own.
+func (c *Catalog) PickerApps() []App {
+	out := c.Apps()
+	index := c.groupOrder()
+	sort.SliceStable(out, func(i, j int) bool {
+		return index[out[i].Group] < index[out[j].Group]
+	})
+	return out
+}
+
+// groupOrder is each group's place in the picker. A group the manifest does not
+// name sorts last, so a chart missing the list still reads in role order.
+func (c *Catalog) groupOrder() map[string]int {
+	index := make(map[string]int, len(c.groups))
+	for i, group := range c.groups {
+		index[group] = i
+	}
+	if len(index) == 0 {
+		for _, app := range c.apps {
+			if _, ok := index[app.Group]; !ok {
+				index[app.Group] = len(index)
+			}
+		}
+	}
+	return index
 }
 
 // OIDCApps is the enabled apps that sign in through the login, in manifest order:
@@ -289,6 +321,10 @@ func (c *Catalog) Defaults() []string {
 // error instead of a silently missing question.
 type manifest struct {
 	Apps map[string]manifestApp `yaml:"apps"`
+	// Groups is the order the app picker shows the groups in, so the order a
+	// person reads is the catalog's and not a list in box. A chart that names none
+	// is read in the order each group's first app appears.
+	Groups []string `yaml:"groups"`
 }
 
 type manifestApp struct {
@@ -416,10 +452,48 @@ func Parse(path string, raw, values, schema []byte) (*Catalog, error) {
 	problems := appSetProblems(m, order, chartApps)
 	cat, appProblems := buildApps(m, order, chartApps, sch)
 	problems = append(problems, appProblems...)
+	problems = append(problems, cat.setGroups(m.Groups)...)
 	if len(problems) > 0 {
 		return nil, &Error{Path: path, Problems: problems}
 	}
 	return cat, nil
+}
+
+// setGroups records the picker's group order and checks it against the apps: a
+// group an app names and the list leaves out has no place in the order, and a
+// listed group with no app is a hole in it.
+func (c *Catalog) setGroups(groups []string) []string {
+	at := make(map[string]int, len(groups))
+	var problems []string
+	for i, group := range groups {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			problems = append(problems, fmt.Sprintf("groups[%d]: is empty; name the catalog group it orders", i))
+			continue
+		}
+		if j, dup := at[group]; dup {
+			problems = append(problems, fmt.Sprintf("groups[%d]: %s is listed twice (also groups[%d])", i, group, j))
+			continue
+		}
+		at[group] = i
+		c.groups = append(c.groups, group)
+	}
+	if len(c.groups) == 0 {
+		return problems
+	}
+	holds := make(map[string]bool, len(c.apps))
+	for _, app := range c.apps {
+		holds[app.Group] = true
+		if _, ok := at[app.Group]; !ok {
+			problems = append(problems, fmt.Sprintf("apps.%s.group: %s is not in the manifest's groups: list, so the picker has no place for it", app.Name, app.Group))
+		}
+	}
+	for i, group := range c.groups {
+		if !holds[group] {
+			problems = append(problems, fmt.Sprintf("groups[%d]: %s is the group of no app; every listed group holds at least one", i, group))
+		}
+	}
+	return problems
 }
 
 // decodeManifest decodes the manifest's first document. Unknown fields are a typo

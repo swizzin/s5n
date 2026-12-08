@@ -1,5 +1,7 @@
 # The catalog for testdata/chart. One stored question and one transient one,
 # so the tests can tell the two paths apart.
+groups: [tools, library, media]
+
 apps:
   alpha:
     description: the first app
