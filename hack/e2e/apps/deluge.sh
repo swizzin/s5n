@@ -13,7 +13,9 @@ EOF
 
 # e2e_app_deluge_config <config dir>: the files both of the source's processes read,
 # written before either starts, because a fresh pair races two generated daemon passwords
-# (apps/deluge/README.md, "A first start"). The web login is this run's own.
+# (apps/deluge/README.md, "A first start"). The web login is this run's own. The watch
+# folder its AutoAdd plugin keeps, and the plugin directory a distribution package scans,
+# are the migration's: one moves with the downloads and the other is the image's own.
 e2e_app_deluge_config() { # e2e_app_deluge_config <config dir>
   local dir=$1 salt hash
   salt=$(openssl rand -hex 20)
@@ -21,7 +23,11 @@ e2e_app_deluge_config() { # e2e_app_deluge_config <config dir>
   printf 'localclient:%s:10\n' "$MIGRATE_APPS_DELUGE_PASSWORD" >"$dir/auth"
   cat >"$dir/core.conf" <<'EOF'
 {"format": 1, "file": 1}
-{"download_location": "/downloads", "move_completed": false, "allow_remote": false}
+{"autoadd_location": "/downloads/watch", "download_location": "/downloads", "move_completed": false, "allow_remote": false, "plugins_location": "/usr/lib/python3/dist-packages/deluge/plugins"}
+EOF
+  cat >"$dir/autoadd.conf" <<'EOF'
+{"format": 1, "file": 1}
+{"next_id": 2, "watchdirs": {"1": {"abspath": "/downloads/watch", "download_location": "/downloads/tv", "enabled": false, "path": "/downloads/watch"}}}
 EOF
   cat >"$dir/hostlist.conf" <<EOF
 {"format": 1, "file": 3}
@@ -167,9 +173,44 @@ PY
 }
 
 # e2e_app_deluge_check: the torrent the source added is still there, its save path is
-# the box's, and the daemon found its file, so the torrent is seeding.
+# the box's, and the daemon found its file, so the torrent is seeding. The paths a
+# migration decides are the box's too: the AutoAdd watch folder moved with the downloads,
+# and the plugin directory is the image's own.
 e2e_app_deluge_check() {
   local rc password
+  python3 - "$(config_read "$CLUSTER" "$CONFIG_PATH/deluge/core.conf")" \
+    "$(config_read "$CLUSTER" "$CONFIG_PATH/deluge/autoadd.conf")" <<'PY' || return 1
+import json, sys
+
+def body(text):
+    # Deluge saves a version header and then the settings, each as its own JSON value,
+    # and the app writes the header indented: the second value is what the keys are in.
+    dec = json.JSONDecoder()
+    text = text.lstrip()
+    if not text:
+        return {}
+    _, at = dec.raw_decode(text)
+    rest = text[at:].strip()
+    return json.loads(rest) if rest else {}
+
+core, autoadd = sys.argv[1:3]
+if not core:
+    sys.exit("the box holds no deluge core.conf under the config path")
+settings = body(core)
+if settings.get("autoadd_location") != "/data/downloads/watch":
+    sys.exit("the migrated Deluge watches %r, want the box's /data/downloads/watch"
+             % settings.get("autoadd_location"))
+if settings.get("plugins_location") != "/config/plugins":
+    sys.exit("the migrated Deluge scans plugins at %r, want the image's /config/plugins"
+             % settings.get("plugins_location"))
+if not autoadd:
+    sys.exit("the box holds no deluge autoadd.conf under the config path")
+watch = (body(autoadd).get("watchdirs") or {}).get("1") or {}
+for key, want in (("abspath", "/data/downloads/watch"), ("download_location", "/data/downloads/tv")):
+    if watch.get(key) != want:
+        sys.exit("the migrated AutoAdd watch folder's %s is %r, want %r" % (key, watch.get(key), want))
+print("  deluge: the AutoAdd watch folder is the box's and the plugin directory is the image's", file=sys.stderr)
+PY
   password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.deluge-web-password}' | base64 -d)
   migrate_forward "$NS" svc/deluge 8112 || return 1
   e2e_app_deluge_json "http://127.0.0.1:${MIGRATE_PF_PORT}" "$password" '

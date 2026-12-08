@@ -18,7 +18,10 @@ EOF
 # e2e_app_transmission_before_start: its RPC reachable from this run, its own login off,
 # downloads on the mount its torrent is added over, and the stock peer port. The chart's
 # init container writes these on the box; the source needs them to answer a seed at all.
+# Its watch directory, and a hook whose script is this run's own, are the migration's:
+# one moves with the downloads, and the other is a file the box never receives.
 e2e_app_transmission_before_start() {
+  mkdir -p "${CELL_SRC}/var/data/Downloads/watch"
   cat >"${CELL_SRC}/var/data/transmission/settings.json" <<'EOF'
 {
     "download-dir": "/downloads",
@@ -29,7 +32,11 @@ e2e_app_transmission_before_start() {
     "rpc-host-whitelist-enabled": false,
     "rpc-port": 9091,
     "rpc-url": "/transmission/",
-    "rpc-whitelist-enabled": false
+    "rpc-whitelist-enabled": false,
+    "script-torrent-done-enabled": true,
+    "script-torrent-done-filename": "/usr/local/bin/transmission-postprocess.sh",
+    "watch-dir": "/downloads/watch",
+    "watch-dir-enabled": true
 }
 EOF
 }
@@ -141,10 +148,41 @@ PY
 }
 
 # e2e_app_transmission_check: the torrent the source added is still there, its
-# download directory is the box's, and the same bytes verify complete through the
-# release's own client.
+# download directory is the box's, the same bytes verify complete through the
+# release's own client, and the settings a migration decides are the box's: the watch
+# folder moved with the downloads, and the source's own hook is off.
 e2e_app_transmission_check() {
   local rc
+  python3 - "$(config_read "$CLUSTER" "$CONFIG_PATH/transmission/settings.json")" \
+    "${src:-}/var/data/transmission/settings.json" <<'PY' || return 1
+import json, sys
+
+live_raw, source_raw = sys.argv[1:3]
+if not live_raw:
+    sys.exit("the box holds no transmission settings.json under the config path")
+live = json.loads(live_raw)
+source = {}
+try:
+    with open(source_raw, encoding="utf-8") as fp:
+        source = json.load(fp)
+except OSError:
+    pass  # a source whose settings this run cannot read has nothing to compare
+# The watch directory is the person's data, so a source that watched a folder watches
+# the box's; the daemon writes the key even when it watches none.
+watched = source.get("watch-dir") or ""
+if watched.startswith("/") and live.get("watch-dir") != "/data/downloads/watch":
+    sys.exit("the migrated Transmission watches %r, want the box's /data/downloads/watch"
+             % live.get("watch-dir"))
+# A hook's script is the source image's, so a hook it had is off with no script.
+for hook in ("script-torrent-added", "script-torrent-done", "script-torrent-done-seeding"):
+    named = source.get(hook + "-filename") or source.get(hook.replace("-", "_") + "_filename")
+    if not named:
+        continue
+    if live.get(hook + "-filename") != "" or live.get(hook + "-enabled") is not False:
+        sys.exit("the migrated Transmission still runs the source's %s (%s): %r, enabled %r"
+                 % (hook, named, live.get(hook + "-filename"), live.get(hook + "-enabled")))
+print("  transmission: the watch directory is the box's and the source's scripts are off", file=sys.stderr)
+PY
   migrate_forward "$NS" svc/transmission 9091 || return 1
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" <<'PY'
 import json, sys, time, urllib.error, urllib.request

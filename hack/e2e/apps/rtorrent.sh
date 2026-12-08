@@ -204,9 +204,13 @@ e2e_app_rtorrent_rpc() { # e2e_app_rtorrent_rpc <namespace> <target> <mode> [arg
 # merged <hash>.torrent a restart loads (src/session/download_storer.cc:85-95 at
 # v0.16.29), so the session the migration carries holds the source's directory.
 # e2e_app_rtorrent_before_start: the source's own rc -- its session and download
-# directories, its peer range, and the one line the chart does not own naming a path the
-# migration has to rewrite. box's own keys come from the chart's rc.
+# directories, its peer range, the one line the chart does not own naming a path the
+# migration has to rewrite, and one line naming PHP the way the image's own binary does
+# (/usr/bin/php84) rather than the symlink the plugin scripts use. box's own keys come
+# from the chart's rc.
 e2e_app_rtorrent_before_start() {
+  mkdir -p "${CELL_SRC}/var/data/rtorrent/scripts"
+  printf '<?php exit(0);\n' >"${CELL_SRC}/var/data/rtorrent/scripts/event.php"
   cat >"${CELL_SRC}/var/data/rtorrent/rtorrent.rc" <<EOF
 # The source install's rc, at the paths it keeps: /config and /downloads.
 system.daemon.set = true
@@ -214,6 +218,7 @@ network.scgi.open_local = /run/rtorrent/rpc.sock
 execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
 execute.nothrow = mkdir,-p,/config/.sessions
 execute.nothrow = mkdir,-p,/downloads/watch
+execute.nothrow = /usr/bin/php84,/config/scripts/event.php
 session.path.set = /config/.sessions
 directory.default.set = /downloads
 network.listen.port.range.set = ${MIGRATE_APPS_RTORRENT_RANGE}
@@ -309,12 +314,20 @@ PY
       return 1
     }
   # The rc the migration left: box's own lines are gone, the source's paths are gone,
-  # and a line the person kept names the box's tree.
+  # a line the person kept names the box's tree, and the PHP a source ran is the image's
+  # own, which links /usr/local/bin/php for the plugin scripts.
   [ -f "$CONFIG_PATH/rtorrent/rtorrent.rc" ] ||
     { echo "${CONFIG_PATH}/rtorrent/rtorrent.rc is not there"; return 1; }
   grep -qF 'execute.nothrow = mkdir,-p,/data/downloads/watch' "$CONFIG_PATH/rtorrent/rtorrent.rc" ||
     { echo "the migrated rtorrent.rc does not rewrite the person's /downloads/watch line:";
       sed 's/^/    /' "$CONFIG_PATH/rtorrent/rtorrent.rc"; return 1; }
+  # A source whose rc names PHP at its own image's path runs the image's php afterwards;
+  # one that names none has no line to rewrite.
+  if grep -qE '^execute(\.[a-z]+)? *=.*php' "${src:-}/var/data/rtorrent/rtorrent.rc" 2>/dev/null; then
+    grep -qF 'execute.nothrow = /usr/local/bin/php,/config/scripts/event.php' "$CONFIG_PATH/rtorrent/rtorrent.rc" ||
+      { echo "the migrated rtorrent.rc does not run the image's php for the source's PHP line:";
+        grep -F 'execute' "$CONFIG_PATH/rtorrent/rtorrent.rc" | sed 's/^/    /'; return 1; }
+  fi
   if grep -qF "$MIGRATE_APPS_RTORRENT_PORT" "$CONFIG_PATH/rtorrent/rtorrent.rc" ||
     grep -qF '/config/.sessions' "$CONFIG_PATH/rtorrent/rtorrent.rc"; then
     echo "the migrated rtorrent.rc still names the source's peer port or session directory:"
