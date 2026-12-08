@@ -507,9 +507,10 @@ jobs:
   # the checkout, the tool installs and the cluster it builds before asserting:
   # fresh 10.3 min -> 25, jellyfin 3.2 -> 20 (six apps: the platform layer, the
   # install and the Job), preinstalled 11.1 -> 25, foreign-gateway 1.0 -> 15,
-  # update 5.3 -> 15 (three install-and-update rounds of the same stack --
+  # update 12.5 -> 25 (three install-and-update rounds of the same stack --
   # bootstrap, then two releases -- one of them spent waiting for a crashloop
-  # box has to see three exits of), migrate 5.0 -> 30 (three clusters: a source
+  # box has to see three exits of -- then pin, rollback, preset and shell on
+  # the result), migrate 5.0 -> 30 (three clusters: a source
   # install that runs Plex once to build its library database, a plan, and a
   # whole bootstrap between them, then the release's Plex on the database a Job
   # rewrote -- plus the rehearsal's own cluster and its bootstrap, which the
@@ -540,7 +541,7 @@ jobs:
           - scenario: foreign-gateway
             timeout: 15
           - scenario: update
-            timeout: 15
+            timeout: 25
           - scenario: upgrade
             timeout: 15
           - scenario: migrate
