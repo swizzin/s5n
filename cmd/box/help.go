@@ -460,11 +460,12 @@ var (
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"out", "namespace", "from-dir", "rehearsal", "minimal", "plain"}},
+			{"Options", []string{"out", "data-path", "namespace", "from-dir", "rehearsal", "minimal", "plain"}},
 			{"Advanced", []string{"kubeconfig", "root", "chart-version", "chart-repo"}},
 		},
 		examples: []helpRow{
 			{"sudo box migrate discover", "read the cluster and plan the move"},
+			{"sudo box migrate discover --data-path /srv/library", "name the data root of a source that runs no download client"},
 			{"sudo box migrate discover --from-dir ./manifests", "plan from saved manifests"},
 			{"sudo box migrate discover --rehearsal", "plan a rehearsal on a throwaway host"},
 		},
@@ -477,7 +478,7 @@ var (
 		usage:   []string{"sudo box migrate cutover [flags]"},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"replace-cluster", "export", "out", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
+			{"Options", []string{"replace-cluster", "export", "out", "data-path", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
 			{"Advanced", join([]string{"yolo", "root"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{

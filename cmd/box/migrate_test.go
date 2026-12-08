@@ -590,3 +590,33 @@ func inSnapshot(t *testing.T, config, rel string) bool {
 func plexHome(rel string) string {
 	return "Library/Application Support/Plex Media Server/" + rel
 }
+
+// A source that runs no download client has the person name its data root: the
+// flag settles it, and an unattended read without one refuses in one line naming
+// it. The saved source here is the fixture's Sonarr alone over its library.
+func TestReadAsksASourceWithNoDownloadClientForItsDataRoot(t *testing.T) {
+	manifests, root := discoverySource(t)
+	docs := strings.Split(sourceManifests, "\n---\n")
+	if len(docs) != 2 {
+		t.Fatalf("the fixture source is %d documents, want two", len(docs))
+	}
+	if err := os.WriteFile(filepath.Join(manifests, "source.yaml"), []byte(docs[1]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := readOf(t)
+	o.FromDir, o.Root = manifests, root
+
+	_, err := readSource(context.Background(), o, archive.ModeSurvey)
+	if err == nil || !strings.Contains(err.Error(), "--data-path") {
+		t.Fatalf("the read = %v, want a refusal naming --data-path", err)
+	}
+
+	o.DataPath = "/srv/library"
+	read, err := readSource(context.Background(), o, archive.ModeSurvey)
+	if err != nil {
+		t.Fatalf("the read with --data-path: %v", err)
+	}
+	if read.plan.Data == nil || read.plan.Data.Root != "/srv/library" || read.plan.Data.Media != "media" {
+		t.Fatalf("data = %#v, want the root the flag named and the library under it", read.plan.Data)
+	}
+}

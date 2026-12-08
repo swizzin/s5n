@@ -252,6 +252,13 @@ type Options struct {
 	// directories it read: a run that leaves a tree here is only copied from it
 	// on the host that names itself the same. Empty is a host without one.
 	MachineID string
+	// DataPath is the source's data root, for a source that runs no download
+	// client and so has nothing to anchor it on: box adopts it as the seedbox's
+	// data path. Empty asks AskDataRoot, or refuses and names the flag.
+	DataPath string
+	// AskDataRoot asks the person for that root, offered the directory discovery
+	// found beside the source's library. Nil is a run with no terminal to ask.
+	AskDataRoot func(defaultRoot string) (string, error)
 }
 
 // Report is everything the operator should see that the plan does not hold.
@@ -570,6 +577,49 @@ func (c Container) mountAt(dir string) (Mount, bool) {
 		}
 	}
 	return Mount{}, false
+}
+
+// mountOf is the deepest of the container's mounts that covers dir. The volume
+// behind a mount may name no host directory at all: the caller says what that
+// means.
+func (c Container) mountOf(dir string) (Mount, bool) {
+	best := -1
+	var found Mount
+	for _, m := range c.Mounts {
+		if _, ok := trimDir(dir, m.Path); !ok || len(path.Clean(m.Path)) <= best {
+			continue
+		}
+		best, found = len(path.Clean(m.Path)), m
+	}
+	return found, best >= 0
+}
+
+// isConfigMount says a mount is the app's config claim: the same container path,
+// or the volume behind the config directory when it is mounted above it.
+func (in *instance) isConfigMount(m Mount) bool {
+	return path.Clean(m.Path) == in.configMount || (m.Volume == in.configVolume && covers(m.Path, in.configMount))
+}
+
+// onConfig says a container path is on the app's config claim, which is a claim
+// and never data.
+func (in *instance) onConfig(containerPath string) bool {
+	m, ok := in.container.mountOf(containerPath)
+	return ok && in.isConfigMount(m)
+}
+
+// mountHost is the host directory of the mount a container path came from: the
+// whole tree the operator mounted there, not the path inside it. False when that
+// mount is the config claim or names no host directory.
+func (in *instance) mountHost(containerPath string) (string, bool) {
+	m, ok := in.container.mountOf(containerPath)
+	if !ok || in.isConfigMount(m) {
+		return "", false
+	}
+	vol, ok := in.wl.Volumes[m.Volume]
+	if !ok || vol.HostPath == "" {
+		return "", false
+	}
+	return path.Clean(vol.HostPath), true
 }
 
 // portNamed is a port of the workload's pod by the name its container declares

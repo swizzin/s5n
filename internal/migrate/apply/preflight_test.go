@@ -137,6 +137,24 @@ func TestPreflightRefusals(t *testing.T) {
 	}
 }
 
+// A source that ran no download client and mounted no library names neither
+// directory, and the plan adopts the root alone: preflight has nothing to rename
+// and passes, where a plan naming a directory that is gone is refused.
+func TestPreflightAcceptsAPlanThatAdoptsOnlyTheRoot(t *testing.T) {
+	f := newFixture(t)
+	doc := strings.Replace(f.doc, "  downloads: Downloads\n  media: media\n", "", 1)
+	p, err := plan.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse the plan: %v", err)
+	}
+	env := f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))
+	before := hashTree(t, f.root)
+	if err := Preflight(p, []byte(doc), env); err != nil {
+		t.Fatalf("preflight refused a plan that renames nothing: %v", err)
+	}
+	sameTree(t, "the host", before, hashTree(t, f.root))
+}
+
 func TestPreflightAcceptsTheBoxsOwnRenameTarget(t *testing.T) {
 	f := newFixture(t)
 	for _, dir := range []string{"downloads/movies", "downloads/tv/subdir"} {

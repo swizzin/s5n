@@ -33,6 +33,11 @@ type fixture struct {
 	// the variants. Nil is a read that could not ask the chart what box would
 	// call a library directory.
 	categories map[string]string
+	// dataPath is --data-path: the root the person named for a source with no
+	// download client to name it.
+	dataPath string
+	// askDataRoot answers that question; nil is a run with no terminal to ask.
+	askDataRoot func(defaultRoot string) (string, error)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -301,10 +306,12 @@ func (f *fixture) discoverErr(t *testing.T) error {
 func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 	t.Helper()
 	return Discover(context.Background(), NewDirectory(f.manifests), Options{
-		Variants:   f.variants,
-		Categories: f.categories,
-		Config:     f.host(),
-		TempDir:    t.TempDir(),
+		Variants:    f.variants,
+		Categories:  f.categories,
+		Config:      f.host(),
+		TempDir:     t.TempDir(),
+		DataPath:    f.dataPath,
+		AskDataRoot: f.askDataRoot,
 		// The plan records when the source was read; a whole-plan comparison
 		// needs the clock to be the test's, not the wall's.
 		Now: func() time.Time { return readAt },

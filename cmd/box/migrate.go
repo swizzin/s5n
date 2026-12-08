@@ -98,6 +98,9 @@ type discoverOptions struct {
 	Kubeconfig string
 	Namespaces []string
 	Root       string
+	// DataPath is --data-path: the source's data root, which a source running no
+	// download client has nothing to anchor (discover.Options.DataPath).
+	DataPath string
 	// chart is the release this run installs: its blessed variants map source
 	// images. cutover points it at its apply's flags, so both name one release.
 	chart *chartFlags
@@ -150,11 +153,42 @@ func addDiscoverFlags(fs *flag.FlagSet, o *discoverOptions, outUsage string) *na
 	fs.StringVar(&o.FromDir, "from-dir", "", "read saved manifests from this directory instead of a cluster")
 	fs.StringVar(&o.Kubeconfig, "kubeconfig", "", "the source cluster's kubeconfig; no other is tried")
 	fs.StringVar(&o.Root, "root", "/", "read the apps' config directories under this root (default: /)")
+	fs.StringVar(&o.DataPath, "data-path", "", "the source's data root, for a source running no download client (default: asked)")
 	fs.BoolVar(&o.Minimal, "minimal", false, "carry only each media server's state; it rebuilds the rest")
 	fs.BoolVar(&o.PlexMinimal, "plex-minimal", false, "the old name for --minimal")
 	var ns namespaces
 	fs.Var(&ns, "namespace", "read only this namespace (repeatable; default: every namespace)")
 	return &ns
+}
+
+// dataRootAsker is the question a read with no download client asks, or nil when
+// there is no terminal: an unattended run refuses and names --data-path.
+func (o discoverOptions) dataRootAsker() func(string) (string, error) {
+	if o.Prompt == nil {
+		return nil
+	}
+	return func(fallback string) (string, error) {
+		return o.Prompt.Input(setup.Input{
+			Key:      "migrate.data-path",
+			Prompt:   "the source's data root?",
+			Help:     "the directory its downloads and its library are under; box adopts it as the seedbox's data path",
+			Default:  fallback,
+			Validate: dataRootAnswer,
+		})
+	}
+}
+
+// dataRootAnswer is the question's rule: one absolute directory, which is the
+// most box can check before discovery reads the tree.
+func dataRootAnswer(answer string) error {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return errors.New("box needs the directory the source's data is under")
+	}
+	if !filepath.IsAbs(answer) {
+		return fmt.Errorf("%s is not an absolute path", answer)
+	}
+	return nil
 }
 
 func runMigrateDiscover(ctx context.Context, args []string) {
@@ -346,6 +380,10 @@ func readSource(ctx context.Context, o discoverOptions, mode archive.Mode) (migr
 		TempDir: o.Work,
 		// The plan records the host its directories are on.
 		MachineID: o.HostID,
+		// A source with no download client has the person name its data root:
+		// the flag, or the one question a guided read asks.
+		DataPath:    o.DataPath,
+		AskDataRoot: o.dataRootAsker(),
 	})
 	read.plan, read.report = p, rep
 	if derr != nil {

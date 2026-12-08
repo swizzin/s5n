@@ -498,6 +498,10 @@ func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []stri
 	var items []string
 	for _, pair := range [][2]string{{d.Downloads, plan.DownloadsDir}, {d.Media, plan.MediaDir}} {
 		from, to := pair[0], pair[1]
+		if from == "" {
+			// The source had no such directory: nothing to rename.
+			continue
+		}
 		if has(st.Renamed, from) {
 			// An earlier run made the rename; the source name is gone by design.
 			continue

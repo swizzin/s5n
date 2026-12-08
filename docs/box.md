@@ -1899,6 +1899,29 @@ data. Everything it will change is written down before it changes anything.
   has to be torn down before box can install, for example a cluster box will replace
   with its own, the operator does that between discovery and apply, and the plan
   carries across what box needs. box never removes a cluster it didn't install.
+- **A download client names the data root, or the person does (decided).** Every
+  client the catalog has can anchor it. A torrent client names the tree itself:
+  qBittorrent's save path, Transmission's or rTorrent's download directory, Deluge's
+  download location — or the directory it moves a completed torrent to, which is
+  where the Arrs import from. A usenet client names a directory *inside* the tree:
+  SABnzbd's `complete_dir` and NZBGet's `DestDir` are `complete` on the images' own
+  configs and the tree itself on box's, so the mount the client was given is the
+  tree. The library decides between the client's path and its mount when a source
+  mounts one, and a source that mounts none takes its client's own answer. A source
+  with no download client has nothing to anchor on, so `--data-path` names its data
+  root; a guided run offers the parent the source's library mounts share, editable,
+  and an unattended run without the flag refuses in one line naming it. Either
+  answer is checked against the mounts discovery read: a directory none of them is
+  under is not this source's data.
+- **Downloads and media are each optional (decided).** A source can have no
+  downloads directory (no client ran), no library (nothing mounted one), or neither;
+  `data.downloads` and `data.media` are written only for the directory the source
+  actually had, and a plan with neither adopts its root alone — the release makes the
+  directories its apps need. What still stops the run is a shape box cannot adopt:
+  the same directory for both, one outside the root, or two candidates under the
+  root, because adopting one of two downloads directories would leave the other's
+  downloads unimportable. "Moved by hand first" keeps its meaning: the two
+  directories have to be siblings under one root, or there is nothing to rename.
 - **Configs are copied, data is adopted (proposed).** Configs are copied into box's
   config root and rewritten there, so the source stays as the rollback. Data never
   moves, so hardlinks survive.

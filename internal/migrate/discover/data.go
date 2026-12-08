@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -15,65 +16,314 @@ import (
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
+	"github.com/swizzin/s5n/internal/nzbconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
+	"github.com/swizzin/s5n/internal/sabconf"
 )
 
+// downloadsMount is where the chart mounts the data contract, and where a source
+// that never wrote a path is assumed to download.
+const downloadsMount = "/downloads"
+
+// The download clients' catalog names, as charts/s5n/catalog.yaml spells them.
+const (
+	qbittorrentApp  = "qbittorrent"
+	transmissionApp = "transmission"
+	rtorrentApp     = "rtorrent"
+	delugeApp       = "deluge"
+	sabnzbdApp      = "sabnzbd"
+	nzbgetApp       = "nzbget"
+)
+
+// downloadClients is the fixed order the data root is anchored on: the torrent
+// clients first, then the usenet ones, each read from its own config. A source
+// that runs two of them is read from the first here.
+var downloadClients = []struct{ app, name string }{
+	{qbittorrentApp, "qBittorrent"},
+	{transmissionApp, "Transmission"},
+	{rtorrentApp, "rTorrent"},
+	{delugeApp, "Deluge"},
+	{sabnzbdApp, "SABnzbd"},
+	{nzbgetApp, "NZBGet"},
+}
+
+// usenetClients are the clients whose config names the directory finished
+// downloads land in, which is a directory inside the tree the source mounted:
+// SABnzbd's complete_dir and NZBGet's DestDir are /downloads/complete on the
+// images' own configs, and /data/downloads on box's.
+var usenetClients = map[string]bool{sabnzbdApp: true, nzbgetApp: true}
+
+// downloadClientNames is downloadClients as a sentence names them.
+var downloadClientNames = func() string {
+	names := make([]string, len(downloadClients))
+	for i, c := range downloadClients {
+		names[i] = c.name
+	}
+	return strings.Join(names, ", ")
+}()
+
 // findData decides where the source kept downloads and library, the one fact the
-// path table is built from. Downloads come from a torrent client's save path, the
-// library from the Arrs' root folders, and both must be directories directly under
-// one root: otherwise a download and its import cannot share an inode, the one
-// thing this migration keeps. The library's directories map onto box's
-// categories.
+// path table is built from. A download client names the downloads tree, the
+// library comes from the Arrs' root folders or the mount beside it, and both are
+// directories directly under one root: otherwise a download and its import
+// cannot share an inode, the one thing this migration keeps. A source with no
+// download client at all has the person name the root (findDataWithoutClient).
+// The library's directories map onto box's categories.
 func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
-	client := d.byApp("qbittorrent")
-	name := "qBittorrent"
+	client, name := d.downloadClient()
 	if client == nil {
-		client = d.byApp("transmission")
-		name = "Transmission"
-	}
-	if client == nil {
-		client = d.byApp("rtorrent")
-		name = "rTorrent"
-	}
-	if client == nil {
-		return nil, errors.New("the source runs no qBittorrent, Transmission or rTorrent: discovery finds the data root from a torrent client's save path, and a plan with no data adopts nothing")
+		return d.findDataWithoutClient(ctx)
 	}
 	savePath, fallback, err := d.clientSavePath(client)
 	if err != nil {
 		return nil, err
 	}
-	downloadsHost, ok := client.wl.hostDirOf(client.container, savePath)
-	if !ok {
-		return nil, fmt.Errorf("%s saves under %s, which no host-backed mount of %s covers: discovery cannot tell which host directory the downloads are in",
-			name, savePath, workloadID(client.wl))
-	}
-	if fallback {
-		d.note("%s's config names no save path, so its downloads are the mount it keeps at %s: %s", name, savePath, downloadsHost)
-	}
-	root := path.Dir(downloadsHost)
-	if root == "/" || root == "." {
-		return nil, fmt.Errorf("%s downloads into %s, which has no parent directory to be the data root", name, downloadsHost)
-	}
-
 	placed, err := d.rootFolderPaths(ctx)
 	if err != nil {
 		return nil, err
 	}
-	mediaHosts, err := d.mediaDirs(root, downloadsHost, placed)
+	downloadsHost, root, note, err := d.downloadsTree(client, name, savePath, placed)
 	if err != nil {
 		return nil, err
 	}
-	media, err := mediaName(root, mediaHosts)
+	if note != "" {
+		d.note("%s", note)
+	}
+	if fallback {
+		d.note("%s's config names no save path, so its downloads are the mount it keeps at %s: %s", name, savePath, downloadsHost)
+	}
+	mediaHosts, mediaNote, err := d.mediaDirs(root, downloadsHost, placed)
 	if err != nil {
 		return nil, err
 	}
-	data := &plan.Data{Root: root, Downloads: path.Base(downloadsHost), Media: media}
-	data.Folders = d.mediaFolders(root, media, placed)
-	if data.Downloads == data.Media {
+	if mediaNote != "" {
+		d.note("%s", mediaNote)
+	}
+	downloads := path.Base(downloadsHost)
+	var media string
+	if len(mediaHosts) > 0 {
+		if media, err = mediaName(root, mediaHosts); err != nil {
+			return nil, err
+		}
+	}
+	data := &plan.Data{Root: root, Downloads: downloads, Media: media}
+	if media != "" {
+		data.Folders = d.mediaFolders(root, media, placed)
+	}
+	if media != "" && downloads == media {
 		return nil, movedByHand(root, downloadsHost, mediaHosts,
 			fmt.Sprintf("the downloads and the library are both under %s", path.Join(root, media)))
 	}
 	return data, nil
+}
+
+// downloadClient is the instance of the first client in downloadClients the
+// source runs, and its name for a message.
+func (d *discovery) downloadClient() (*instance, string) {
+	for _, c := range downloadClients {
+		if in := d.byApp(c.app); in != nil {
+			return in, c.name
+		}
+	}
+	return nil, ""
+}
+
+// downloadsTree is the host directory the source downloaded into and the root it
+// sits under. A torrent client's save path is the tree it was given. A usenet
+// client's completed directory is a directory inside that tree, so the mount it
+// came from is tried first. The library decides between the two candidates: a
+// root that does not hold it is not this source's. A source that mounts no library
+// takes the first, which is the tree its client's kind names.
+func (d *discovery) downloadsTree(in *instance, name, savePath string, placed []placed) (tree, root, note string, err error) {
+	save, ok := in.wl.hostDirOf(in.container, savePath)
+	if !ok {
+		return "", "", "", fmt.Errorf("%s saves under %s, which no host-backed mount of %s covers: discovery cannot tell which host directory the downloads are in",
+			name, savePath, workloadID(in.wl))
+	}
+	if in.onConfig(savePath) {
+		return "", "", "", fmt.Errorf("%s saves under %s, inside its own config directory: the downloads have to be on a data mount, so move them out of the config claim first",
+			name, savePath)
+	}
+	candidates := []string{save}
+	if mountHost, ok := in.mountHost(savePath); ok && mountHost != path.Clean(save) {
+		if usenetClients[in.app] {
+			candidates = []string{mountHost, save}
+		} else {
+			candidates = append(candidates, mountHost)
+		}
+	}
+	var first, firstNote string
+	var firstErr error
+	for _, c := range candidates {
+		r := path.Dir(c)
+		if r == "/" || r == "." || r == c {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s downloads into %s, which has no parent directory to be the data root", name, c)
+			}
+			continue
+		}
+		hosts, n, merr := d.mediaDirs(r, c, placed)
+		if merr != nil {
+			if firstErr == nil {
+				firstErr = merr
+			}
+			continue
+		}
+		if first == "" {
+			first, firstNote = c, n
+		}
+		if len(hosts) > 0 {
+			return c, r, n, nil
+		}
+	}
+	if first == "" {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("%s downloads into %s, which has no parent directory to be the data root", name, save)
+		}
+		return "", "", "", firstErr
+	}
+	return first, path.Dir(first), firstNote, nil
+}
+
+// findDataWithoutClient is a source that runs no download client: nothing in it
+// names the downloads, so the person names the root. Discovery adopts what it
+// finds under it, the library from the Arrs' root folders and the mounts and the
+// downloads from the one mount that is not the library; either may be absent, and
+// a source with neither adopts the root alone.
+func (d *discovery) findDataWithoutClient(ctx context.Context) (*plan.Data, error) {
+	root, err := d.dataRoot()
+	if err != nil {
+		return nil, err
+	}
+	placed, err := d.rootFolderPaths(ctx)
+	if err != nil {
+		return nil, err
+	}
+	mediaHosts, note, err := d.mediaDirs(root, "", placed)
+	if err != nil {
+		return nil, err
+	}
+	if note != "" {
+		d.note("%s", note)
+	}
+	var media string
+	if len(mediaHosts) > 0 {
+		if media, err = mediaName(root, mediaHosts); err != nil {
+			return nil, err
+		}
+	}
+	downloads, downloadsHost := d.downloadsUnder(root, media)
+	data := &plan.Data{Root: root, Downloads: downloads, Media: media}
+	if media != "" {
+		data.Folders = d.mediaFolders(root, media, placed)
+	}
+	if downloads != "" && downloads == media {
+		return nil, movedByHand(root, downloadsHost, mediaHosts,
+			fmt.Sprintf("the downloads and the library are both under %s", path.Join(root, media)))
+	}
+	return data, nil
+}
+
+// dataRoot is the root a source with no download client is adopted at: the one
+// the person named, or the answer to the one question that names it.
+func (d *discovery) dataRoot() (string, error) {
+	root := strings.TrimSpace(d.opt.DataPath)
+	if root == "" && d.opt.AskDataRoot != nil {
+		answer, err := d.opt.AskDataRoot(d.dataRootCandidate())
+		if err != nil {
+			return "", err
+		}
+		root = strings.TrimSpace(answer)
+	}
+	if root == "" {
+		return "", fmt.Errorf("the source runs no %s, so discovery cannot tell where its data is: name the directory its downloads and its library are under with --data-path <dir>", downloadClientNames)
+	}
+	root = path.Clean(root)
+	if !path.IsAbs(root) || root == "/" {
+		return "", fmt.Errorf("%s is not a data root: name one absolute directory, and not /", root)
+	}
+	if !d.mountsUnder(root) {
+		return "", fmt.Errorf("nothing the source runs mounts a directory under %s, so it is not this source's data root: name the directory its apps keep the downloads and the library in", root)
+	}
+	return root, nil
+}
+
+// dataRootCandidate is what the question offers: the parent every host-backed
+// mount of the source shares, which is where the downloads sit beside the
+// library. Empty when they share none, so the person names the root outright.
+func (d *discovery) dataRootCandidate() string {
+	parent := ""
+	for _, in := range d.instances {
+		for _, m := range in.container.Mounts {
+			if in.isConfigMount(m) {
+				continue
+			}
+			vol, ok := in.wl.Volumes[m.Volume]
+			if !ok || vol.HostPath == "" {
+				continue
+			}
+			p := path.Dir(path.Clean(vol.HostPath))
+			if parent == "" {
+				parent = p
+				continue
+			}
+			if p != parent {
+				return ""
+			}
+		}
+	}
+	return parent
+}
+
+// mountsUnder says at least one app's host-backed mount is under root. The
+// person's answer is the only thing naming a source with no client, so it is
+// checked against the tree discovery did read.
+func (d *discovery) mountsUnder(root string) bool {
+	for _, in := range d.instances {
+		for _, m := range in.container.Mounts {
+			vol, ok := in.wl.Volumes[m.Volume]
+			if !ok || vol.HostPath == "" {
+				continue
+			}
+			if _, ok := trimDir(vol.HostPath, root); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// downloadsUnder is the one directory directly under the root a mount names as
+// the downloads, for a source whose client cannot say: a host mount that is not
+// the library. Two of them are two directories, and box names neither.
+func (d *discovery) downloadsUnder(root, media string) (string, string) {
+	found, host := "", ""
+	several := false
+	for _, in := range d.instances {
+		for _, m := range in.container.Mounts {
+			if in.isConfigMount(m) {
+				continue
+			}
+			vol, ok := in.wl.Volumes[m.Volume]
+			if !ok || vol.HostPath == "" {
+				continue
+			}
+			rel, ok := trimDir(vol.HostPath, root)
+			if !ok || rel == "" || strings.Contains(rel, "/") || rel == media {
+				continue
+			}
+			if found != "" && rel != found {
+				several = true
+				continue
+			}
+			found, host = rel, vol.HostPath
+		}
+	}
+	if several {
+		d.note("the source mounts more than one directory under %s that is not its library, so the plan names no downloads directory", root)
+		return "", ""
+	}
+	return found, host
 }
 
 // placed is one root folder as the app saw it and as it is on this host.
@@ -229,15 +479,119 @@ func (d *discovery) byApp(app string) *instance {
 	return nil
 }
 
-// clientSavePath is where one torrent client stored its downloads, as the app saw it.
+// clientSavePath is where one download client kept its downloads, as the app saw it.
 func (d *discovery) clientSavePath(in *instance) (string, bool, error) {
 	switch in.app {
-	case "transmission":
+	case transmissionApp:
 		return d.transmissionSavePath(in)
-	case "rtorrent":
+	case rtorrentApp:
 		return d.rtorrentSavePath(in)
+	case delugeApp:
+		return d.delugeSavePath(in)
+	case sabnzbdApp:
+		return d.sabnzbdSavePath(in)
+	case nzbgetApp:
+		return d.nzbgetSavePath(in)
 	}
 	return d.qbtSavePath(in)
+}
+
+// delugeSavePath is the daemon's download location, or the directory it moves a
+// completed torrent to: the Arrs import from the one that holds finished
+// downloads (PreferencesManager's move_completed_path at 2.2.0).
+func (d *discovery) delugeSavePath(in *instance) (string, bool, error) {
+	data, ok, err := appConfig{d: d, dir: in.configDir}.file("core.conf")
+	if err != nil {
+		return "", false, fmt.Errorf("read Deluge's core.conf: %w", err)
+	}
+	if ok {
+		// The file is two concatenated JSON objects: a version header, then the
+		// daemon's settings (deluge/config.py:450-490 at 2.2.0).
+		dec := json.NewDecoder(bytes.NewReader(data))
+		var header json.RawMessage
+		var fields map[string]any
+		if dec.Decode(&header) == nil && dec.Decode(&fields) == nil {
+			if moved, _ := fields["move_completed"].(bool); moved {
+				if dir, ok := jsonPath(fields["move_completed_path"]); ok {
+					return dir, false, nil
+				}
+			}
+			if dir, ok := jsonPath(fields["download_location"]); ok {
+				return dir, false, nil
+			}
+		}
+	}
+	if _, ok := in.container.mountAt(downloadsMount); ok {
+		return downloadsMount, true, nil
+	}
+	return "", false, fmt.Errorf("%s names no download directory in its core.conf and mounts nothing at %s: discovery cannot tell where the downloads are", workloadID(in.wl), downloadsMount)
+}
+
+// sabnzbdSavePath is complete_dir in sabnzbd.ini [misc] (sabnzbd/cfg.py at
+// 5.1.3), and the mount the chart names when the source never wrote one.
+func (d *discovery) sabnzbdSavePath(in *instance) (string, bool, error) {
+	data, ok, err := appConfig{d: d, dir: in.configDir}.file("sabnzbd.ini")
+	if err != nil {
+		return "", false, fmt.Errorf("read SABnzbd's sabnzbd.ini: %w", err)
+	}
+	if ok {
+		var f *sabconf.File
+		if f, err = sabconf.Parse(data); err == nil {
+			if dir, ok := f.Get("misc", "complete_dir"); ok && strings.TrimSpace(dir) != "" {
+				return strings.TrimSpace(dir), false, nil
+			}
+		}
+	}
+	if _, ok := in.container.mountAt(downloadsMount); ok {
+		return downloadsMount, true, nil
+	}
+	return "", false, fmt.Errorf("%s names no complete_dir in its sabnzbd.ini and mounts nothing at %s: discovery cannot tell where the downloads are", workloadID(in.wl), downloadsMount)
+}
+
+// nzbgetSavePath is DestDir in the flat nzbget.conf, with ${MainDir} resolved the
+// way the app resolves it (daemon/main/Options.cpp at v26.3): a value still naming
+// a variable discovery does not know is no save path at all.
+func (d *discovery) nzbgetSavePath(in *instance) (string, bool, error) {
+	data, ok, err := appConfig{d: d, dir: in.configDir}.file("nzbget.conf")
+	if err != nil {
+		return "", false, fmt.Errorf("read NZBGet's nzbget.conf: %w", err)
+	}
+	if ok {
+		var f *nzbconf.File
+		if f, err = nzbconf.Parse(data); err == nil {
+			if dir, ok := nzbGetPath(f, "DestDir"); ok {
+				return dir, false, nil
+			}
+		}
+	}
+	if _, ok := in.container.mountAt(downloadsMount); ok {
+		return downloadsMount, true, nil
+	}
+	return "", false, fmt.Errorf("%s names no DestDir in its nzbget.conf and mounts nothing at %s: discovery cannot tell where the downloads are", workloadID(in.wl), downloadsMount)
+}
+
+// nzbGetPath is one path option with ${MainDir} resolved, and nothing for a value
+// naming a variable this cannot resolve or a relative one.
+func nzbGetPath(f *nzbconf.File, key string) (string, bool) {
+	value, ok := f.Get(key)
+	if !ok {
+		return "", false
+	}
+	if main, ok := f.Get("MainDir"); ok {
+		value = strings.ReplaceAll(value, "${MainDir}", strings.TrimSpace(main))
+	}
+	value = strings.TrimSpace(value)
+	if value == "" || strings.Contains(value, "${") || !path.IsAbs(value) {
+		return "", false
+	}
+	return value, true
+}
+
+// jsonPath is a JSON string that is a path, trimmed.
+func jsonPath(v any) (string, bool) {
+	s, ok := v.(string)
+	s = strings.TrimSpace(s)
+	return s, ok && s != ""
 }
 
 // transmissionSavePath is download-dir in settings.json (or its snake_case spelling),
@@ -258,10 +612,10 @@ func (d *discovery) transmissionSavePath(in *instance) (string, bool, error) {
 			}
 		}
 	}
-	if _, ok := in.container.mountAt("/downloads"); ok {
-		return "/downloads", true, nil
+	if _, ok := in.container.mountAt(downloadsMount); ok {
+		return downloadsMount, true, nil
 	}
-	return "", false, fmt.Errorf("transmission's settings name no download directory and %s mounts nothing at /downloads: discovery cannot tell where the downloads are", workloadID(in.wl))
+	return "", false, fmt.Errorf("transmission's settings name no download directory and %s mounts nothing at %s: discovery cannot tell where the downloads are", workloadID(in.wl), downloadsMount)
 }
 
 // rtorrentSavePath is directory.default.set in the rc the source kept (or its older
@@ -293,10 +647,10 @@ func (d *discovery) rtorrentSavePath(in *instance) (string, bool, error) {
 		}
 		break
 	}
-	if _, ok := in.container.mountAt("/downloads"); ok {
-		return "/downloads", true, nil
+	if _, ok := in.container.mountAt(downloadsMount); ok {
+		return downloadsMount, true, nil
 	}
-	return "", false, fmt.Errorf("rTorrent's rc names no download directory and %s mounts nothing at /downloads: discovery cannot tell where the downloads are", workloadID(in.wl))
+	return "", false, fmt.Errorf("rTorrent's rc names no download directory and %s mounts nothing at %s: discovery cannot tell where the downloads are", workloadID(in.wl), downloadsMount)
 }
 
 // qbtSavePath is the directory qBittorrent saved into, as qBittorrent saw it,
@@ -327,23 +681,25 @@ func (d *discovery) qbtSavePath(qbit *instance) (string, bool, error) {
 	}
 	// Never started, or no save path set: the mount the chart names is the only
 	// thing left to go on, and taking it is reported rather than assumed.
-	if _, ok := qbit.container.mountAt("/downloads"); ok {
-		return "/downloads", true, nil
+	if _, ok := qbit.container.mountAt(downloadsMount); ok {
+		return downloadsMount, true, nil
 	}
-	return "", false, fmt.Errorf("qBittorrent's config names no save path and %s mounts nothing at /downloads: discovery cannot tell where the downloads are", workloadID(qbit.wl))
+	return "", false, fmt.Errorf("qBittorrent's config names no save path and %s mounts nothing at %s: discovery cannot tell where the downloads are", workloadID(qbit.wl), downloadsMount)
 }
 
 // mediaDirs is the host directories the Arrs keep their root folders in, as far
-// as they are under the data root. Without an Arr to ask (a source whose Arrs
-// are elsewhere), the only other thing that can say is the mounts themselves:
-// one directory beside the downloads, under the same root, and nothing else.
-// That is reported, because it is a shape rather than a setting.
+// as they are under the data root, with the one line a note carries. Without an
+// Arr to ask (a source whose Arrs are elsewhere), the only other thing that can
+// say is the mounts themselves: one directory beside the downloads, under the
+// same root, and nothing else. That is reported, because it is a shape rather than
+// a setting. A source that mounts no library at all adopts none, and the plan says
+// so.
 //
 // A root folder outside the root is not part of this library: box adopts the
 // data where it is, and a library on another filesystem cannot share an inode
 // with the download it came from. It is left where it is, and the mapping says
 // so once.
-func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]string, error) {
+func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]string, string, error) {
 	var out []string
 	for _, p := range placed {
 		if rel, ok := trimDir(p.host, root); ok && rel != "" {
@@ -351,7 +707,7 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 		}
 	}
 	if len(out) > 0 {
-		return out, nil
+		return out, "", nil
 	}
 	siblings := make(map[string]string)
 	for _, in := range d.instances {
@@ -369,8 +725,11 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	}
 	if len(siblings) == 1 {
 		for _, host := range siblings {
-			d.note("no Arr root folder names the library, so it is taken as %s, the one directory beside the downloads under %s", host, root)
-			return []string{host}, nil
+			where := fmt.Sprintf("the one directory under the data root %s", root)
+			if downloadsHost != "" {
+				where = fmt.Sprintf("the one directory beside the downloads, under %s", root)
+			}
+			return []string{host}, fmt.Sprintf("no Arr root folder names the library, so it is taken as %s, %s", host, where), nil
 		}
 	}
 	names := make([]string, 0, len(siblings))
@@ -380,12 +739,12 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	sort.Strings(names)
 	if len(names) == 0 {
 		if len(placed) > 0 {
-			return nil, fmt.Errorf("every Arr root folder is outside %s (%s), so discovery cannot tell which directory under it is the library",
+			return nil, "", fmt.Errorf("every Arr root folder is outside %s (%s), so discovery cannot tell which directory under it is the library",
 				root, strings.Join(placedHosts(placed), ", "))
 		}
-		return nil, fmt.Errorf("no Arr is in the source to name its root folders, and no mount sits beside %s under %s", downloadsHost, root)
+		return nil, fmt.Sprintf("no Arr root folder names the library and no mount holds one under %s, so the plan adopts no library", root), nil
 	}
-	return nil, fmt.Errorf("no Arr is in the source to name its root folders, and the directories beside %s under %s are %s, so discovery cannot tell which one is the library",
+	return nil, "", fmt.Errorf("no Arr is in the source to name its root folders, and the directories beside %s under %s are %s, so discovery cannot tell which one is the library",
 		downloadsHost, root, strings.Join(names, ", "))
 }
 

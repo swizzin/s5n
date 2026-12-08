@@ -252,12 +252,17 @@ func covers(dir, target string) bool {
 // mountRules turns one mount into its rules. A mount of the data root names both
 func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 	if rel == "" {
-		return append([]plan.PathRule{
-			{From: path.Join(mountPath, data.Downloads), To: "/data/" + plan.DownloadsDir},
-			{From: path.Join(mountPath, data.Media), To: "/data/" + plan.MediaDir},
-		}, folderRules(path.Join(mountPath, data.Media), data)...)
+		var out []plan.PathRule
+		if data.Downloads != "" {
+			out = append(out, plan.PathRule{From: path.Join(mountPath, data.Downloads), To: "/data/" + plan.DownloadsDir})
+		}
+		if data.Media != "" {
+			out = append(out, plan.PathRule{From: path.Join(mountPath, data.Media), To: "/data/" + plan.MediaDir})
+			out = append(out, folderRules(path.Join(mountPath, data.Media), data)...)
+		}
+		return out
 	}
-	if rel == data.Media {
+	if data.Media != "" && rel == data.Media {
 		return append([]plan.PathRule{
 			{From: mountPath, To: "/data/" + plan.MediaDir},
 		}, folderRules(mountPath, data)...)
@@ -283,6 +288,9 @@ func contractPath(rel string, data *plan.Data) string {
 		{data.Downloads, plan.DownloadsDir},
 		{data.Media, plan.MediaDir},
 	} {
+		if d.from == "" {
+			continue
+		}
 		if rel == d.from {
 			return "/data/" + d.to
 		}
