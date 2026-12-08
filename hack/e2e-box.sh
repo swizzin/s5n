@@ -11883,9 +11883,10 @@ migrate_keep_box() {
   # names the Service and --replace-cluster, and changes nothing: box does not
   # repair a cluster it did not install.
   log "a Service in another namespace holding the node's port 80: the keep path stops, naming it and the other road"
-  if ! { $K create namespace frontdoor --dry-run=client -o yaml | $K apply -f - >/dev/null &&
+  if ! { $K create namespace frontdoor --dry-run=client -o yaml |
+    $K apply -f - >/dev/null &&
     $K -n frontdoor create service loadbalancer frontdoor --tcp=80:80 --dry-run=client -o yaml |
-      $K apply -f - >/dev/null; }; then
+    $K apply -f - >/dev/null; }; then
     echo "could not put a Service on the node's port 80"; fail=1; return 0
   fi
   # A Flux mark on a source workload is a second blocker: Flux would scale the

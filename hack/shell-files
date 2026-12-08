@@ -6,11 +6,6 @@ cd "$(dirname "$0")/.."
 
 git ls-files | while IFS= read -r file; do
   [ -f "$file" ] || continue
-  # Out of the lint until the e2e's own rewrite lands: its findings are that change's to
-  # fix, and a second editor of the same files only makes conflicts.
-  case "$file" in
-  hack/e2e-box.sh | hack/e2e/apps/*) continue ;;
-  esac
   # Two bytes first: a binary's first line is not text, and reading one floods stderr.
   case "$(head -c 2 -- "$file" 2>/dev/null || true)" in
   '#!')
