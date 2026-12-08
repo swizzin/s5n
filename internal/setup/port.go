@@ -166,68 +166,110 @@ func (d *Decision) decidePorts(ctx context.Context, allowed, chosen []string, gr
 		return nil, nil
 	}
 	out := make(map[string]int, len(ports))
-	decided := make([]NodePort, 0, len(ports))
-	var held []NodePort
-	// reserved are the source ports this run keeps: a pick must not take one, because
-	// the app whose peers learned that number comes later in catalog order.
-	var reserved []NodePort
 	// rows are said together, after the last pick: one block, so the column that
 	// carries the port lines up down the whole list.
 	var rows []say.Row
-	read := false
+	// note is one app's row, and only for an app this run chose: the others' ports
+	// are the grant's to hold.
+	note := func(p catalog.NodePort, state, fact string) {
+		if !contains(chosen, p.App) {
+			return
+		}
+		rows = append(rows, say.Row{Mark: say.MarkNote, Name: p.Row, State: state, Facts: []string{fact}})
+	}
+	run := &portRun{
+		source:   opts.SourcePorts,
+		services: d.NodePorts,
+		rand:     d.Rand,
+		all:      ports,
+	}
 	for _, p := range ports {
-		shown := contains(chosen, p.App)
-		if port, ok := intAt(grantNow, p.Key); ok && port > 0 {
-			out[p.Key] = port
-			decided = append(decided, NodePort{Port: port})
-			continue
-		}
-		if !read {
-			if d.NodePorts == nil {
-				return nil, fmt.Errorf("%s is not set and box cannot read this cluster's Services to pick a free port: run box configure on the host box bootstrap set up, or as root", p.Key)
-			}
-			var err error
-			held, err = d.NodePorts(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("read this cluster's Services to pick a free %s: %w", p.Row, err)
-			}
-			for _, q := range ports {
-				if port := opts.SourcePorts[q.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, held) {
-					reserved = append(reserved, NodePort{Port: port})
-				}
-			}
-			read = true
-		}
-		taken := append(append([]NodePort{}, held...), decided...)
-		// A migrated box's peers, and any forward the operator set, point at the
-		// port the source announced. Keep it when a Service could hold it and
-		// nothing does: the whole NodePort range is the test, not box's band, since
-		// this number was not picked here and moving it costs the connections.
-		if port := opts.SourcePorts[p.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, taken) {
-			if shown {
-				rows = append(rows, say.Row{Mark: say.MarkNote, Name: p.Row, State: "kept", Facts: []string{fmt.Sprintf("%d from the source", port)}})
-			}
-			out[p.Key] = port
-			decided = append(decided, NodePort{Port: port})
-			continue
-		}
-		lo, hi := staticBand(nodePortRangeStart, nodePortRangeEnd)
-		randInt := d.Rand
-		if randInt == nil {
-			randInt = pickRandom
-		}
-		port, err := pickPort(lo, hi, append(taken, reserved...), randInt)
+		port, kept, held, err := run.port(ctx, p, grantNow)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p.Row, err)
+			return nil, err
 		}
-		if shown {
-			rows = append(rows, say.Row{Mark: say.MarkNote, Name: p.Row, State: "picked", Facts: []string{fmt.Sprintf("%d", port)}})
+		switch {
+		case held:
+			// The grant already holds this port; nothing to say.
+		case kept:
+			note(p, "kept", fmt.Sprintf("%d from the source", port))
+		default:
+			note(p, "picked", fmt.Sprintf("%d", port))
 		}
 		out[p.Key] = port
-		decided = append(decided, NodePort{Port: port})
 	}
 	d.report().Rows(rows)
 	return out, nil
+}
+
+// portRun is one run's port decisions: what this cluster holds, what the run has
+// decided, the ports the source announced, and how a pick is drawn.
+type portRun struct {
+	all      []catalog.NodePort
+	source   map[string]int
+	services func(context.Context) ([]NodePort, error)
+	rand     func(int) int
+	held     []NodePort
+	decided  []NodePort
+	// reserved are the source ports this run keeps: a pick must not take one, because
+	// the app whose peers learned that number comes later in catalog order.
+	reserved []NodePort
+	read     bool
+}
+
+// port is one app's: what the grant records, the port the source announced when this
+// cluster can hold it, or a free one. held says the grant had it already.
+func (r *portRun) port(ctx context.Context, p catalog.NodePort, grantNow map[string]any) (port int, kept, held bool, err error) {
+	if port, ok := intAt(grantNow, p.Key); ok && port > 0 {
+		r.decided = append(r.decided, NodePort{Port: port})
+		return port, false, true, nil
+	}
+	if err := r.readCluster(ctx, p); err != nil {
+		return 0, false, false, err
+	}
+	taken := append(append([]NodePort{}, r.held...), r.decided...)
+	// A migrated box's peers, and any forward the operator set, point at the port the
+	// source announced. Keep it when a Service could hold it and nothing does: the
+	// whole NodePort range is the test, not box's band, since this number was not
+	// picked here and moving it costs the connections.
+	if port := r.source[p.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, taken) {
+		r.decided = append(r.decided, NodePort{Port: port})
+		return port, true, false, nil
+	}
+	lo, hi := staticBand(nodePortRangeStart, nodePortRangeEnd)
+	randInt := r.rand
+	if randInt == nil {
+		randInt = pickRandom
+	}
+	port, err = pickPort(lo, hi, append(taken, r.reserved...), randInt)
+	if err != nil {
+		return 0, false, false, fmt.Errorf("%s: %w", p.Row, err)
+	}
+	r.decided = append(r.decided, NodePort{Port: port})
+	return port, false, false, nil
+}
+
+// readCluster reads this cluster's Services once, and keeps the source's ports no
+// Service holds for the picks that follow.
+func (r *portRun) readCluster(ctx context.Context, p catalog.NodePort) error {
+	if r.read {
+		return nil
+	}
+	if r.services == nil {
+		return fmt.Errorf("%s is not set and box cannot read this cluster's Services to pick a free port: run box configure on the host box bootstrap set up, or as root", p.Key)
+	}
+	held, err := r.services(ctx)
+	if err != nil {
+		return fmt.Errorf("read this cluster's Services to pick a free %s: %w", p.Row, err)
+	}
+	r.held = held
+	for _, q := range r.all {
+		if port := r.source[q.Key]; port >= nodePortRangeStart && port <= nodePortRangeEnd && !portHeld(port, held) {
+			r.reserved = append(r.reserved, NodePort{Port: port})
+		}
+	}
+	r.read = true
+	return nil
 }
 
 // AssignPorts is `box allow`'s picker: one port per allowed app that declares one,

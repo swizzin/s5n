@@ -7,10 +7,9 @@ import (
 )
 
 // updateFlagsFor is addUpdateFlags over a fresh flag set, as runUpdate parses it.
-func updateFlagsFor(t *testing.T) (*flag.FlagSet, *updateFlags) {
+func updateFlagsFor(t *testing.T) *updateFlags {
 	t.Helper()
-	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	return fs, addUpdateFlags(fs)
+	return addUpdateFlags(flag.NewFlagSet("update", flag.ContinueOnError))
 }
 
 func TestRetryRefusesAVersionACheckAndATimer(t *testing.T) {
@@ -25,7 +24,7 @@ func TestRetryRefusesAVersionACheckAndATimer(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, o := updateFlagsFor(t)
+			o := updateFlagsFor(t)
 			*o.retry = true
 			c.set(o)
 			err := retryRefusal(o)
@@ -39,7 +38,7 @@ func TestRetryRefusesAVersionACheckAndATimer(t *testing.T) {
 // --hold-box holds box's own replacement; --retry takes a chart release, so the two
 // name different things and a run can do both.
 func TestRetryCarriesTheBoxHoldWithoutRefusing(t *testing.T) {
-	_, o := updateFlagsFor(t)
+	o := updateFlagsFor(t)
 	*o.retry = true
 	*o.holdBox = true
 	if err := retryRefusal(o); err != nil {
