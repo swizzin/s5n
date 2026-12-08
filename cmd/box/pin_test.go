@@ -282,8 +282,8 @@ func TestUnpinAnAppThatIsNotPinnedIsNotAChange(t *testing.T) {
 	}
 }
 
-// The caller prints an argument error behind "box: ", so the message itself starts
-// with the command: "box: box pin takes an app" says it twice.
+// The failure row names the command once: the message itself must not start with
+// "box ", or the row says it twice.
 func TestAnArgumentErrorNeverSaysBoxTwice(t *testing.T) {
 	for _, command := range []string{pinCommand, unpinCommand} {
 		fs := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -293,7 +293,7 @@ func TestAnArgumentErrorNeverSaysBoxTwice(t *testing.T) {
 			t.Fatalf("%s with no app was accepted", command)
 		}
 		if strings.HasPrefix(err.Error(), "box ") {
-			t.Fatalf("%s: %q is printed behind \"box: \" and says box twice", command, err)
+			t.Fatalf("%s: %q names box itself, and the row already does", command, err)
 		}
 	}
 }

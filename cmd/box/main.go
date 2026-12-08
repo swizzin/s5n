@@ -101,31 +101,32 @@ func main() {
 	// is taken here rather than in each of them.
 	page, args, err := takeDevFlag(os.Args[2:], "chart-releases")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	chartReleases = page
 	state, args, err := takeDevFlag(args, "guard-state")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	guardStateFile = state
 	planOnly, args, err := takeGuardPlanOnly(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	hostGuardPlanOnly = planOnly
 	// The commands that write hold the lock until the process ends; a busy one says
 	// which command has it and stops. A timer's wake exits 0: the next one retries.
 	lock, busy, code, err := takeCommandLock(ctx, os.Args[1], args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(1)
+		fatal(err, 1)
 	}
 	if busy != "" {
-		fmt.Fprintln(os.Stderr, busy)
+		// A line in the gutter like every other: a mark, then the fact.
+		mark := say.MarkNote
+		if code != 0 {
+			mark = say.MarkNeeds
+		}
+		(&say.Plain{Err: os.Stderr}).Rows([]say.Row{{Mark: mark, Facts: []string{busy}}})
 		os.Exit(code)
 	}
 	heldLock = lock
@@ -204,7 +205,7 @@ func signalContext(parent context.Context, signals ...os.Signal) (context.Contex
 // usage is a bad or missing command: the list, on stderr.
 func usage() {
 	if len(os.Args) > 1 {
-		fmt.Fprintf(os.Stderr, "box: no command %q\n\n", os.Args[1])
+		usageError(fmt.Errorf("no command %q", os.Args[1]), topUsage)
 	}
 	fmt.Fprint(os.Stderr, topUsage)
 	os.Exit(2)
@@ -366,30 +367,26 @@ func runBootstrap(ctx context.Context, args []string) {
 	// it off --help, which lists every registered flag.
 	acmeServer, args, err := takeDevFlag(args, "acme-server")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --unit-dir writes the units and runs no systemctl; a test host sees what
 	// bootstrap would install.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --k0s-release-base serves k0s's assets from somewhere else: the e2e proves the
 	// hop's rollback with a fixture it can hash and box can download.
 	k0sReleaseBase, args, err := takeDevFlag(args, "k0s-release-base")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// init's dev switches come out too: bootstrap runs init in this process, and
 	// the DNS override lets a certificate test move a name from no record to a
 	// public one.
 	dev, args, err := takeInitDevFlags(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("bootstrap", flag.ExitOnError)
 	usageFor(fs, bootstrapHelp)
@@ -401,8 +398,7 @@ func runBootstrap(ctx context.Context, args []string) {
 	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use")
 	initFlags := addInitFlags(fs, chartVersionBootstraps)
 	if err := parseNoArgs(fs, "bootstrap", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 
 	initFlags.takeDev(dev)
@@ -833,15 +829,13 @@ func runApply(ctx context.Context, args []string) {
 	// --paths-in-node is the e2e's switch, out of --help. See takePathsInNode.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --dns-file overrides the resolver the per-host step checks names with; the
 	// anchor follows the Certificate, not DNS.
 	dnsFile, args, err := takeDevFlag(args, "dns-file")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	var resolver setup.Resolver = setup.NetResolver{}
 	if dnsFile != "" {
@@ -854,13 +848,11 @@ func runApply(ctx context.Context, args []string) {
 	// what it learns about the cluster there. The non-root e2e is why it is a flag.
 	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
 	if err := parseNoArgs(fs, "apply", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 
 	out := newOutput(terminalSet(false), *o.yes, startupTheme(*o.valuesPath))
@@ -957,8 +949,7 @@ func runConfigure(ctx context.Context, args []string) {
 	// configure's dev switches are e2e-only and stripped before parsing.
 	dev, args, err := takeInitDevFlags(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet(configureCmd, flag.ExitOnError)
 	usageFor(fs, configureHelp)
@@ -969,8 +960,7 @@ func runConfigure(ctx context.Context, args []string) {
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	if err := parseNoArgs(fs, configureCmd, args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	initFlags.takeDev(dev)
 	initFlags.recordPath = bootstrap.RecordPath

@@ -70,8 +70,7 @@ func runMigrate(ctx context.Context, args []string) {
 	case migrateApplyCmd:
 		runMigrateApply(ctx, args[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "box: migrate has no command %q\n\n%s", args[0], migrateUsage)
-		os.Exit(2)
+		usageError(fmt.Errorf("migrate has no command %q", args[0]), migrateUsage)
 	}
 }
 
@@ -201,13 +200,11 @@ func runMigrateDiscover(ctx context.Context, args []string) {
 	rehearsal := fs.Bool("rehearsal", false, "for a rehearsal box: the apps' configs, media servers' state only")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.Namespaces = *ns
 	if fs.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "box: migrate discover takes no arguments: %s\n", strings.Join(fs.Args(), " "))
-		os.Exit(2)
+		fatal(fmt.Errorf("migrate discover takes no arguments: %s", strings.Join(fs.Args(), " ")), 2)
 	}
 	o.Rehearsal = *rehearsal
 	o.Plain = *plain

@@ -197,7 +197,7 @@ func TestHelpEntryPoints(t *testing.T) {
 		{"help rollback", 0, "box rollback <app> [flags]", ""},
 		{"init -h", 0, "sudo box configure [flags]", ""},
 		{"help init", 0, "sudo box configure [flags]", ""},
-		{"nope", 2, "", `box: no command "nope"`},
+		{"nope", 2, "", `✗ no command "nope"`},
 		{"migrate", 2, "", "box migrate <command> [flags]"},
 		{"migrate --help", 0, "box migrate <command> [flags]", ""},
 		{"migrate help cutover", 0, "sudo box migrate cutover [flags]", ""},

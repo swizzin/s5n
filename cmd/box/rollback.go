@@ -44,15 +44,13 @@ func runRollback(ctx context.Context, args []string) {
 	// --paths-in-node, as apply takes it, out of --help.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("rollback", flag.ExitOnError)
 	usageFor(fs, rollbackHelp)
 	o := addRollbackFlags(fs)
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	// Go's parser stops at the app, so parse what follows as flags.
@@ -60,22 +58,18 @@ func runRollback(ctx context.Context, args []string) {
 	if rest := fs.Args(); len(rest) > 0 {
 		app = rest[0]
 		if err := fs.Parse(rest[1:]); err != nil {
-			fmt.Fprintf(os.Stderr, "box: %v\n", err)
-			os.Exit(2)
+			fatal(err, 2)
 		}
 	}
 	if app == "" || fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "box: rollback takes one app: box rollback <app>")
-		os.Exit(2)
+		fatal(errors.New("rollback takes one app: box rollback <app>"), 2)
 	}
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	// Naming a release cannot be honoured: moving one is `box update`.
 	if version := *o.chart.version; version != "" {
-		fmt.Fprintf(os.Stderr, "box: rollback applies the release that is installed, so --chart-version %s has nothing to do: it puts one app back, not the release\n", version)
-		os.Exit(2)
+		fatal(fmt.Errorf("rollback applies the release that is installed, so --chart-version %s has nothing to do: it puts one app back, not the release", version), 2)
 	}
 
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))

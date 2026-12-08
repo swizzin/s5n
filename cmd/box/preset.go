@@ -81,30 +81,24 @@ func runPreset(ctx context.Context, args []string) {
 	o := addPresetFlags(fs)
 	app, name, err := presetArgs(fs, args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	if app != qbtpreset.App {
-		fmt.Fprintf(os.Stderr, "box: preset tunes %s, not %q\n", qbtpreset.App, app)
-		os.Exit(2)
+		fatal(fmt.Errorf("preset tunes %s, not %q", qbtpreset.App, app), 2)
 	}
 	switch {
 	case *o.undo && name != "":
-		fmt.Fprintf(os.Stderr, "box: --undo puts the newest backup back and takes no preset, so %q has nothing to do\n", name)
-		os.Exit(2)
+		fatal(fmt.Errorf("--undo puts the newest backup back and takes no preset, so %q has nothing to do", name), 2)
 	case !*o.undo && name == "":
-		fmt.Fprintln(os.Stderr, "box: preset takes one tuning: box preset qbittorrent <light|1g|10g+>")
-		os.Exit(2)
+		fatal(errors.New("preset takes one tuning: box preset qbittorrent <light|1g|10g+>"), 2)
 	}
 	// The command stops qBittorrent and asks first: on a pipe the question waits for a key
 	// nobody can press, so nothing is read before this answer.
 	if !isTerminal(os.Stdin) {
-		fmt.Fprintln(os.Stderr, "box: preset asks before it stops qBittorrent, so run it from a terminal")
-		os.Exit(2)
+		fatal(errors.New("preset asks before it stops qBittorrent, so run it from a terminal"), 2)
 	}
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 
 	out := newOutput(terminalSet(*o.plain), false, startupTheme(*o.valuesPath))

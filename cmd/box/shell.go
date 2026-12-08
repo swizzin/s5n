@@ -108,8 +108,7 @@ func runShell(ctx context.Context, args []string) {
 	o := addShellFlags(fs)
 	argv, err := shellArgv(fs, args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// The command's own bytes are the only thing on stdout, so a person can pipe them:
 	// every line box says about the pod goes to stderr.

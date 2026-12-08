@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"os"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -32,8 +30,7 @@ func themeName(valuesPath string) (string, error) {
 func startupTheme(valuesPath string) string {
 	name, err := themeName(valuesPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(1)
+		fatal(err, 1)
 	}
 	return name
 }

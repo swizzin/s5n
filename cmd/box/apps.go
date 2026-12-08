@@ -230,8 +230,7 @@ func runAppCommand(ctx context.Context, command string, args []string, install b
 	o := addAppFlags(fs, !install, true)
 	app, err := appArgs(fs, command, args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	runAppOnce(ctx, o, target(app, *o.instance), install)
@@ -240,8 +239,7 @@ func runAppCommand(ctx context.Context, command string, args []string, install b
 // runAppOnce is install or remove over one workload.
 func runAppOnce(ctx context.Context, o *appFlags, t appTarget, install bool) {
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
@@ -392,8 +390,7 @@ func runAllowCommand(ctx context.Context, command string, args []string, allow b
 	o := addAppFlags(fs, !allow, allow)
 	word, err := appArgs(fs, command, args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	runAllowOnce(ctx, o, command, word, allow)
@@ -404,12 +401,10 @@ func runAllowCommand(ctx context.Context, command string, args []string, allow b
 //nolint:gocognit // one command's reads, its grant edit, its values edit and its apply read best in order
 func runAllowOnce(ctx context.Context, o *appFlags, command, word string, allow bool) {
 	if err := requireRoot(command); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(1)
+		fatal(err, 1)
 	}
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
@@ -663,6 +658,5 @@ func portRecorded(grant map[string]any, path string) bool {
 
 // fail prints a dev-flag parse error and stops, as every command does.
 func fail(err error) {
-	fmt.Fprintf(os.Stderr, "box: %v\n", err)
-	os.Exit(2)
+	fatal(err, 2)
 }

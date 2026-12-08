@@ -398,8 +398,7 @@ func guardSummary(confPath, statePath string) ([]say.Row, bool) {
 // child dial the proof runs as another uid.
 func runHostGuard(ctx context.Context, args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "box: host-guard needs load, unload or probe")
-		os.Exit(2)
+		fatal(errors.New("host-guard needs load, unload or probe"), 2)
 	}
 	out := &say.Plain{W: os.Stdout, Err: os.Stderr}
 	verb, args := args[0], args[1:]
@@ -429,8 +428,7 @@ func runHostGuard(ctx context.Context, args []string) {
 		}
 		os.Exit(probeGuard(*address, *timeout))
 	default:
-		fmt.Fprintf(os.Stderr, "box: no host-guard command %q\n", verb)
-		os.Exit(2)
+		fatal(fmt.Errorf("no host-guard command %q", verb), 2)
 	}
 }
 
@@ -461,7 +459,7 @@ func loadGuard(ctx context.Context, record string) error {
 // failed proof needs to name the tuple conntrack kept.
 func probeGuard(address string, timeout time.Duration) int {
 	if address == "" {
-		fmt.Fprintln(os.Stderr, "box: host-guard probe needs --address")
+		(&say.Plain{Err: os.Stderr}).Error(errors.New("host-guard probe needs --address"))
 		return 4
 	}
 	conn, err := net.DialTimeout("tcp", address, timeout)
@@ -476,7 +474,7 @@ func probeGuard(address string, timeout time.Duration) int {
 			return 3
 		}
 	}
-	fmt.Fprintln(os.Stderr, err)
+	(&say.Plain{Err: os.Stderr}).Error(err)
 	return 4
 }
 

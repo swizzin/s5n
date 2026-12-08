@@ -77,12 +77,10 @@ func runLogs(ctx context.Context, args []string) {
 	o := addLogsFlags(fs)
 	app, err := logsArgs(fs, o, args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	if err := printLogs(ctx, o, app, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(1)
+		fatal(err, 1)
 	}
 }
 

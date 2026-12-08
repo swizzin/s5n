@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"strings"
 
@@ -161,25 +160,21 @@ func runUpdate(ctx context.Context, args []string) {
 	// --box-releases for the self-update e2e's own page.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	dnsFile, args, err := takeDevFlag(args, "dns-file")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	boxReleases, args, err := takeDevFlag(args, "box-releases")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --k0s-release-base is the e2e's fixture server: the k0s it serves is the one box
 	// downloads, and the chart's sum is the fixture's.
 	k0sReleaseBase, args, err := takeDevFlag(args, "k0s-release-base")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	var resolver setup.Resolver = setup.NetResolver{}
 	if dnsFile != "" {
@@ -190,24 +185,20 @@ func runUpdate(ctx context.Context, args []string) {
 	usageFor(fs, updateHelp)
 	o := addUpdateFlags(fs)
 	if err := parseNoArgs(fs, "update", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	o.releaseBase = k0sReleaseBase
 	if *o.valuesPath == "" {
 		// No values file is said before replacing box or opening the cluster.
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	if *o.timer && *o.check {
 		// A timer run is the update; a check would never move a box.
-		fmt.Fprintln(os.Stderr, "box: --timer runs the update the timer would, so it cannot be a --check")
-		os.Exit(2)
+		fatal(errors.New("--timer runs the update the timer would, so it cannot be a --check"), 2)
 	}
 	if err := retryRefusal(o); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 
 	yes, plain := o.unattended()

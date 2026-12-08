@@ -314,16 +314,14 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 func runPin(ctx context.Context, args []string) {
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("pin", flag.ExitOnError)
 	usageFor(fs, pinHelp)
 	o := addPinFlags(fs)
 	positional, err := pinArgs(fs, pinCommand, args, true)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	runPinOnce(ctx, o, positional[0], positional[1], false)
@@ -333,16 +331,14 @@ func runPin(ctx context.Context, args []string) {
 func runUnpin(ctx context.Context, args []string) {
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("unpin", flag.ExitOnError)
 	usageFor(fs, unpinHelp)
 	o := addPinFlags(fs)
 	positional, err := pinArgs(fs, unpinCommand, args, false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	runPinOnce(ctx, o, positional[0], "", true)
@@ -352,12 +348,10 @@ func runUnpin(ctx context.Context, args []string) {
 // apply.
 func runPinOnce(ctx context.Context, o *pinFlags, app, ref string, unpin bool) {
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	if version := *o.chart.version; version != "" {
-		fmt.Fprintf(os.Stderr, "box: pin applies the release that is installed, so --chart-version %s has nothing to do\n", version)
-		os.Exit(2)
+		fatal(fmt.Errorf("pin applies the release that is installed, so --chart-version %s has nothing to do", version), 2)
 	}
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()

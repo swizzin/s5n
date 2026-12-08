@@ -693,8 +693,7 @@ func runStatus(ctx context.Context, args []string) {
 	// --unit-dir is a dev switch: the unit location on another host.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	if unitDir == "" {
 		unitDir = hostconf.UnitDir
@@ -703,8 +702,7 @@ func runStatus(ctx context.Context, args []string) {
 	usageFor(fs, statusHelp)
 	o := addStatusFlags(fs)
 	if err := parseNoArgs(fs, "status", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	out := &say.Plain{W: os.Stdout, Err: os.Stderr}
 	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom, Booted: hostBooted}))
@@ -715,7 +713,7 @@ func runStatus(ctx context.Context, args []string) {
 func statusRun(ctx context.Context, o *statusFlags, unitDir string, out *say.Plain, src statusSources) int {
 	facts, err := readStatus(ctx, o, unitDir, src)
 	if err != nil {
-		out.Error(err)
+		out.Error(present(err))
 		return 2
 	}
 	statusScreen(facts, out)

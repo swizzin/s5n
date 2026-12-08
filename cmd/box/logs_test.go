@@ -87,8 +87,8 @@ func TestLogsBadUsageExitsTwo(t *testing.T) {
 			if code != 2 {
 				t.Fatalf("box %s exited %d, want 2\nstderr:\n%s", args, code, errOut)
 			}
-			if !strings.Contains(errOut, "box: ") {
-				t.Fatalf("box %s does not say what was wrong:\n%s", args, errOut)
+			if !strings.Contains(errOut, "✗ ") {
+				t.Fatalf("box %s does not say what was wrong in the run's own gutter:\n%s", args, errOut)
 			}
 		})
 	}

@@ -75,14 +75,12 @@ func runMigrateApply(ctx context.Context, args []string) {
 	// --paths-in-node is the e2e's switch: a host with no box runs init here.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --unit-dir names where a fresh host's timer units land.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("migrate apply", flag.ExitOnError)
 	usageFor(fs, migrateApplyHelp)
@@ -92,25 +90,21 @@ func runMigrateApply(ctx context.Context, args []string) {
 	// The handed-over apply reads the same switch: a kind host cannot stat them.
 	o.pathsInNode = pathsInNode
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// Go's flag parser stops at the snapshot, so parse what follows it as flags.
 	file := ""
 	if rest := fs.Args(); len(rest) > 0 {
 		file = rest[0]
 		if err := fs.Parse(rest[1:]); err != nil {
-			fmt.Fprintf(os.Stderr, "box: %v\n", err)
-			os.Exit(2)
+			fatal(err, 2)
 		}
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "box: migrate apply takes one snapshot: box migrate apply [<snapshot>]\n")
-		os.Exit(2)
+		fatal(errors.New("migrate apply takes one snapshot: box migrate apply [<snapshot>]"), 2)
 	}
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
