@@ -349,10 +349,14 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
   PeerBanHelper, FileBrowser Quantum, Netronome, Maintainerr, Calibre-Web, jfa-go,
   Syncthing. Jackett and NZBHydra2 overlap Prowlarr and are there because a box migrated
   from swizzin has them. A box may run more than one download client, and every app that
-  takes one is wired to each. rTorrent's RPC runs commands, so only a filtered method list
-  (`internal/rpcfilter`) is reachable, and never through the Gateway. Flood drives one
-  qBittorrent, named by `apps.flood.client`, so a box with the second client chooses which
-  it shows. jfa-go's invite page is the one page a box serves to someone without its login.
+  takes one is wired to each. rTorrent's RPC runs commands, so only the filtered method
+  lists `internal/rpcfilter` carries are reachable, and never through the Gateway: `/RPC2`
+  for the Arrs, autobrr and the toolbox, and an SCGI listener for a Flood whose client is
+  rTorrent. The daemon's own socket is a unix socket and no pod opens it on the network.
+  Flood drives one client, named by `apps.flood.client` (rtorrent when the release runs it,
+  else qBittorrent), and its catalog entry names every client it can drive while the
+  NetworkPolicy admits it to that one. jfa-go's invite page is the one page a box serves to
+  someone without its login.
 - **Coming:** The Lounge; librrary, from the autobrr team, once it ships.
 - **Waiting on the platform:** hardware transcoding, a GPU handed to the pod by a device
   plugin, never a host path, so Pod Security `restricted` still holds. Plex shares it;

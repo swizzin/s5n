@@ -51,8 +51,9 @@ The checks are `go test ./...`, `hack/validate-chart.sh` and the draft pull requ
    Ready and its route answers.
 
 7. **`charts/s5n/templates/networkpolicy.yaml`** — a branch only for an edge that is not HTTP
-   on the Service port: rTorrent's filtered RPC and Deluge's daemon port are the two.
-   Everything else is derived from `calls`, inverted into the callee's ingress. The route, the
+   on the Service port: rTorrent's filtered RPC, Deluge's daemon port and the filter's SCGI
+   listener for a Flood that drives rTorrent are the three. Everything else is derived from
+   `calls`, inverted into the callee's ingress. The route, the
    login in front of it and the client-path exemptions are likewise derived from `exposure`,
    `login`, `clientPaths` and `oidc`.
    Guard: `hack/e2egroups` `TestEveryCatalogEdgeIsInAGroup` for the HTTP edges, `internal/catalog`
