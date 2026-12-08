@@ -581,3 +581,25 @@ func TestEveryAllowlistEntryIsInTheTree(t *testing.T) {
 		}
 	}
 }
+
+// TestARenameReadsBothSides: a file moved out of a shared package is a change to that
+// package, which the head no longer shows, so a rename selects what it left as well as
+// where it landed.
+func TestARenameReadsBothSides(t *testing.T) {
+	files := map[string]string{
+		"base:charts/s5n/catalog.yaml": testCatalog,
+		"head:charts/s5n/catalog.yaml": testCatalog,
+	}
+	v := fakeFiles(files).decide([]change{
+		{status: 'R', old: "internal/wiring/wiring.go", path: "internal/wiring/deluge.go"},
+	}, "base", "head", true)
+	if !v.All {
+		t.Fatalf("a rename out of the wiring Job = %+v, want every app", v)
+	}
+	v = fakeFiles(files).decide([]change{
+		{status: 'R', old: "hack/e2e/apps/sonarr.sh", path: "hack/e2e/apps/radarr.sh"},
+	}, "base", "head", true)
+	if got := strings.Join(v.Apps, " "); got != "radarr sonarr" {
+		t.Fatalf("a rename between two apps' files selected %q, want both", got)
+	}
+}

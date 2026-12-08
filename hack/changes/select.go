@@ -119,13 +119,21 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 	want := map[string]bool{}
 	all := false
 	for _, c := range kept {
-		apps, lines, isAll := s.pathApps(c, base, head, names)
-		rows = append(rows, lines...)
-		if isAll {
-			all = true
+		// Both sides of a rename: a file that left a shared package changes it, so the
+		// path it came from is a change the head no longer shows.
+		paths := []string{c.path}
+		if c.old != "" {
+			paths = append(paths, c.old)
 		}
-		for _, app := range apps {
-			want[app] = true
+		for _, path := range paths {
+			apps, lines, isAll := s.pathApps(change{status: c.status, path: path}, base, head, names)
+			rows = append(rows, lines...)
+			if isAll {
+				all = true
+			}
+			for _, app := range apps {
+				want[app] = true
+			}
 		}
 	}
 	if all {
