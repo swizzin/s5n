@@ -166,7 +166,6 @@ take_slot() {
     for i in $(seq 1 "$E2E_SLOTS"); do
       exec {fd}>"$SLOT_DIR/slot-${i}.lock"
       if flock -n "$fd"; then
-        SLOT_FD=$fd
         [ -z "$waited" ] || SECONDS=$started
         return 0
       fi
@@ -375,6 +374,7 @@ if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migr
   }
 fi
 # The registry is a container on this host: it must not outlive the run.
+# shellcheck disable=SC2317 # the EXIT trap runs it, after the script's own last line
 cleanup() {
   # The line every log ends with has to be the scenario's own answer.
   local code=$?
@@ -455,6 +455,7 @@ BOX_LOG_DIR="$WORK/logs"
 export BOX_LOG_DIR
 
 # box_log <command>: the newest run log that command wrote, where a folded line is asserted.
+# shellcheck disable=SC2012 # box names its own logs, so no name here needs find's care
 box_log() {
   ls -t "${BOX_LOG_DIR}"/"$1"-[0-9]*.log 2>/dev/null | head -1
 }
@@ -1080,17 +1081,17 @@ print(json.dumps(out))' 2>/dev/null >"$1.json" || true
 # free first: a pin in the upper band can collide with a nodePort the API server
 # already gave another Service, depending only on what else the cluster holds.
 pebble_nodeports() {
-  local existing used p out=()
+  local existing used p ports=()
   existing=$($K -n pebble get svc pebble -o jsonpath='{.spec.ports[*].nodePort}' 2>/dev/null || true)
   if [ "$(wc -w <<<"$existing")" -eq 2 ]; then echo "$existing"; return 0; fi
   used=" $($K get svc -A -o jsonpath='{.items[*].spec.ports[*].nodePort}' 2>/dev/null) "
   for p in $(seq 30085 -1 30000); do
     case "$used" in *" $p "*) continue ;; esac
-    out+=("$p")
-    [ "${#out[@]}" -eq 2 ] && break
+    ports+=("$p")
+    [ "${#ports[@]}" -eq 2 ] && break
   done
-  [ "${#out[@]}" -eq 2 ] || { echo "no two free nodePorts in 30000-30085 for Pebble" >&2; return 1; }
-  echo "${out[@]}"
+  [ "${#ports[@]}" -eq 2 ] || { echo "no two free nodePorts in 30000-30085 for Pebble" >&2; return 1; }
+  echo "${ports[@]}"
 }
 
 install_pebble() {
@@ -1247,8 +1248,9 @@ assert_oidc() { # assert_oidc <domain> <app> <environment prefix>
       local secret_key
       secret_key=$($K -n "$NS" get statefulset "$app" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FILEBROWSER_OIDC_CLIENT_SECRET")].valueFrom.secretKeyRef.key}' 2>/dev/null || true)
       echo "  ${app} reads client secret from ${secret_name:-nothing}, key ${secret_key:-nothing}"
-      [ "$secret_name" = "s5n-oidc-${app}" ] && [ "$secret_key" = client-secret ] ||
-        { echo "${app} does not read the client secret box wrote"; fail=1; }
+      if [ "$secret_name" != "s5n-oidc-${app}" ] || [ "$secret_key" != client-secret ]; then
+        echo "${app} does not read the client secret box wrote"; fail=1
+      fi
       ;;
     *)
       secret_name=$($K -n "$NS" get statefulset "$app" \
@@ -1310,7 +1312,7 @@ for c in conf.get("identity_providers", {}).get("oidc", {}).get("clients", []):
   plaintext=$($K -n "$NS" get secret "s5n-oidc-${app}" -o jsonpath='{.data.client-secret}' 2>/dev/null | base64 -d || true)
   echo "  ${app} client secret: ${#plaintext} characters in ${NS}/s5n-oidc-${app}, digest ${cm_digest:0:24}..."
   case "$cm_digest" in
-    '$pbkdf2-sha512$310000$'*) : ;;
+    \$pbkdf2-sha512\$310000\$*) : ;;
     *) echo "the login's client_secret for ${app} is not a pbkdf2-sha512 digest: ${cm_digest}"; fail=1 ;;
   esac
   [ "$cm_digest" = "$stored_digest" ] ||
@@ -1397,7 +1399,7 @@ print("  discovery: issuer %s, token %s, jwks %s" % (d["issuer"], d["token_endpo
 # authorization endpoint answers at once (consent is implicit, no page appears),
 # and without it, 303 to the portal with flow=openid_connect&flow_id=<id>, which the
 # first factor is then asked with (internal/handlers/types.go:111 Flow/FlowID;
-# response.go:155-313 resumes it). OIDC_JAR is the signed-in jar.
+# response.go:155-313 resumes it). The jar it is given is the signed-in one.
 
 # portal_login <jar> <login> <password> <target url> <address> <ca-file|->: the browser's form.
 portal_login() {
@@ -1411,7 +1413,6 @@ print(json.dumps({"username": sys.argv[1], "password": sys.argv[2], "targetURL":
     -b "$jar" -c "$jar" -X POST "https://${DOMAIN}/auth/api/firstfactor" \
     --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
     -H 'Content-Type: application/json' --data "$body" 2>"$WORK/portal-login.err" || true)
-  PORTAL_BODY=$(cat "$WORK/portal-login.json" 2>/dev/null || true)
 }
 
 # json_field: one field of a JSON file, or "" for a body that is not JSON.
@@ -1437,7 +1438,6 @@ oidc_login() {
   local hdrs="$WORK/oidc-${app}-headers.txt"
   local url="https://${DOMAIN}${base}"
   local code location rd auth_url flow_id redirect callback body
-  OIDC_JAR=$jar
   rm -f "$jar" "$expired" "$edge"
 
   # 1. The app's page, no cookie: the edge's redirect carries where to come back.
@@ -1595,7 +1595,7 @@ print(json.dumps({"username": sys.argv[1], "password": sys.argv[2],
     "https://${DOMAIN}${base}"* | "${base}"*) : ;;
     *) echo "the callback sent the browser to ${location}, not back into the app"; fail=1 ;;
   esac
-  # The app's session is in the jar the callback wrote, and OIDC_JAR is the caller's.
+  # The app's session is in the jar the callback wrote, and the caller's is that one.
   cp "$expired" "$jar"
 
   # 6. An endpoint only the app's own session opens.
@@ -1732,7 +1732,7 @@ assert_front_door() {
   [ "$ca" = - ] && ca_args=(-k)
   local jar="$WORK/front-door-jar.txt"
   local hdrs="$WORK/front-door-headers.txt"
-  local code location final
+  local code location
 
   # A person signs in at the portal; the app path is where they were going.
   rm -f "$jar"
@@ -1907,8 +1907,9 @@ except ValueError:
 PYNAVREST
 )
     echo "  phone: /navidrome/rest/ping with the printed password, no cookie -> ${code} ${nav_ok}"
-    [ "$code" = 200 ] && [ "$nav_ok" = ok ] ||
-      { echo "the Subsonic API refused the password box printed, without a portal session: ${code} ${nav_ok}"; fail=1; }
+    if [ "$code" != 200 ] || [ "$nav_ok" != ok ]; then
+      echo "the Subsonic API refused the password box printed, without a portal session: ${code} ${nav_ok}"; fail=1
+    fi
     code=$(curl -sS -o "$WORK/navidrome-forged.json" -w '%{http_code}' \
       -H "Remote-User: ${LOGIN}" \
       --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
@@ -1951,8 +1952,9 @@ PYNAVREST
       --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/opds" \
       2>"$WORK/front-door.err" || true)
     echo "  reader: /calibre-web/opds with the printed password, no cookie -> ${code}"
-    [ "$code" = 200 ] && grep -qi '<feed' "$WORK/calibre-opds.xml" ||
-      { echo "OPDS refused the password box printed, without a portal session: ${code}"; fail=1; }
+    if [ "$code" != 200 ] || ! grep -qi '<feed' "$WORK/calibre-opds.xml"; then
+      echo "OPDS refused the password box printed, without a portal session: ${code}"; fail=1
+    fi
     code=$(curl -sS -o /dev/null -w '%{http_code}' \
       -H "Remote-User: ${LOGIN}" \
       --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/opds" \
@@ -2021,8 +2023,9 @@ assert_jfa_go() {
     2>"$WORK/jfa-go.err" || true)
   token=$(json_field "$WORK/jfa-go-token.json" token)
   echo "  jfa-go: /token/login as the automation account, with the portal session: ${code} (${token:+a token})"
-  [ "$code" = 200 ] && [ -n "$token" ] ||
-    { echo "jfa-go did not sign the release Secret's Jellyfin account in: ${code}"; fail=1; }
+  if [ "$code" != 200 ] || [ -z "$token" ]; then
+    echo "jfa-go did not sign the release Secret's Jellyfin account in: ${code}"; fail=1
+  fi
   code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$jar" -H "Authorization: Bearer ${token}" \
     --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/users" \
     2>"$WORK/jfa-go.err" || true)
@@ -2081,8 +2084,9 @@ print(next((i.get("code", "") for i in invites if i.get("label") == "e2e"), ""))
 PY
 )
   echo "  jfa-go: GET /invites with the token: ${code}, the e2e invite ${invite_code:-missing}"
-  [ "$code" = 200 ] && [ -n "$invite_code" ] ||
-    { echo "the invite made through the admin API is not in the app's list (${code})"; fail=1; }
+  if [ "$code" != 200 ] || [ -z "$invite_code" ]; then
+    echo "the invite made through the admin API is not in the app's list (${code})"; fail=1
+  fi
 
   # (a) The invite link opens with no portal session at all.
   code=$(curl -sS -o "$WORK/jfa-go-invite.html" -w '%{http_code}' \
@@ -2261,7 +2265,7 @@ fresh() {
   # The folded sub-steps are in the log, in the order they are applied.
   bootstrap_log=$(box_log bootstrap)
   [ -n "$bootstrap_log" ] ||
-    { echo "box bootstrap wrote no run log under ${BOX_LOG_DIR}"; ls -l "${BOX_LOG_DIR}" 2>/dev/null | head; fail=1; }
+    { echo "box bootstrap wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1; }
   grep -qF "plan: + the s5n Gateway, HTTP on :80" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's step"; fail=1; }
   grep -qF "plan: ? Gateway s5n-gateway/s5n getting an address" "$bootstrap_log" ||
@@ -2439,7 +2443,7 @@ EOF
   # The timer only wakes box, which decides what a wake is worth.
   for line in OnBootSec=10min OnUnitActiveSec=15min RandomizedDelaySec=10min WantedBy=timers.target; do
     grep -qxF "$line" "$units/box-update.timer" 2>/dev/null ||
-      { echo "box-update.timer has no ${line}:"; cat "$units/box-update.timer" 2>/dev/null | head -12; fail=1; }
+      { echo "box-update.timer has no ${line}:"; head -12 "$units/box-update.timer" 2>/dev/null; fail=1; }
   done
   # What a re-run must not touch: the bytes, and the mtime a rewrite would move.
   unit_state() {
@@ -2452,9 +2456,10 @@ EOF
     echo "--unit-dir ran systemctl: $(grep -m1 "systemctl" "$WORK/bootstrap1.txt")"; fail=1
   fi
   # The timer is a row in the guard's block: on, its interval, and the one edit off.
-  grep -qE "^✓ updates +on · checked every 1h$" "$WORK/bootstrap1.txt" &&
-    grep -qF "set update.timer to off in box.yaml" "$WORK/bootstrap1.txt" ||
-    { echo "bootstrap did not say what it scheduled"; fail=1; }
+  if ! grep -qE "^✓ updates +on · checked every 1h$" "$WORK/bootstrap1.txt" ||
+    ! grep -qF "set update.timer to off in box.yaml" "$WORK/bootstrap1.txt"; then
+    echo "bootstrap did not say what it scheduled"; fail=1
+  fi
 
   # MetalLB is a release, its pool the node's /32, the Gateway reports that address, and it answered.
   no_probe_service
@@ -2605,15 +2610,13 @@ print(",".join(s.get("name", "?") for s in endpoint.get("authn_strategies") or [
   [ "$authz_strategies" = CookieSession ] ||
     { echo "the login's ext-authz endpoint asks for ${authz_strategies:-no strategy at all}: a header an app sends could decide who is let in"; fail=1; }
   # The state on the host, owned by the login's uid, with the digest the portal accepts below.
-  for kind in authelia; do
-    pv_phase=$($K get pv s5n-${kind} -o jsonpath='{.status.phase}' || true)
-    pvc_phase=$($K -n s5n-system get pvc s5n-${kind} -o jsonpath='{.status.phase}' || true)
-    pv_path=$($K get pv s5n-${kind} -o jsonpath='{.spec.hostPath.path}' || true)
-    echo "  s5n-${kind}: ${pv_phase} -> ${pvc_phase} (path ${pv_path})"
-    [ "$pv_phase" = Bound ] || fail=1
-    [ "$pvc_phase" = Bound ] || fail=1
-    [ "$pv_path" = /var/lib/s5n/authelia ] || { echo "the login's volume backs ${pv_path}"; fail=1; }
-  done
+  pv_phase=$($K get pv s5n-authelia -o jsonpath='{.status.phase}' || true)
+  pvc_phase=$($K -n s5n-system get pvc s5n-authelia -o jsonpath='{.status.phase}' || true)
+  pv_path=$($K get pv s5n-authelia -o jsonpath='{.spec.hostPath.path}' || true)
+  echo "  s5n-authelia: ${pv_phase} -> ${pvc_phase} (path ${pv_path})"
+  [ "$pv_phase" = Bound ] || fail=1
+  [ "$pvc_phase" = Bound ] || fail=1
+  [ "$pv_path" = /var/lib/s5n/authelia ] || { echo "the login's volume backs ${pv_path}"; fail=1; }
   node_owner=$(docker exec "${CLUSTER}-control-plane" stat -c '%u:%g' /var/lib/s5n/authelia 2>/dev/null || echo missing)
   node_mode=$(docker exec "${CLUSTER}-control-plane" stat -c '%a' /var/lib/s5n/authelia 2>/dev/null || echo missing)
   echo "  /var/lib/s5n/authelia: owner ${node_owner}, mode ${node_mode}"
@@ -2948,6 +2951,7 @@ PY
   log "the login refuses every caller but the Gateway"
   # A bare `kubectl run` is refused by Pod Security, and that refusal must not read as the timeout.
   # The pod runs as the seedbox's own user, the only one the grant's binding admits.
+  # shellcheck disable=SC2086 # $K is kubectl and its context, two words
   probe_out=$(timeout 90 $K -n "$NS" run oidc-probe --rm -i --restart=Never \
     --labels=s5n.io/probe=oidc --image="$CURL_IMAGE" --quiet \
     --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"',"runAsGroup":'"$SEEDBOX_PGID"',"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"oidc-probe","image":"'"$CURL_IMAGE"'","command":["curl","-s","-o","/dev/null","--max-time","5","-w","%{http_code}","http://authelia.s5n-system:9091/auth/api/health"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"'}}]}}' \
@@ -3179,8 +3183,9 @@ PYPBH
     --resolve "${JELLYFIN_HOST}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
     "https://${JELLYFIN_HOST}/" 2>/dev/null || true)
   echo "  GET https://${JELLYFIN_HOST}/: ${jf_ui}"
-  [ "$jf_ui" = 200 ] && grep -qi '<!doctype html' "$WORK/jellyfin.html" ||
-    { echo "Jellyfin's own host did not serve its UI: ${jf_ui}"; fail=1; }
+  if [ "$jf_ui" != 200 ] || ! grep -qi '<!doctype html' "$WORK/jellyfin.html"; then
+    echo "Jellyfin's own host did not serve its UI: ${jf_ui}"; fail=1
+  fi
 
   # jf_token <user> <password>: a session token, empty when refused.
   jf_token() {
@@ -3408,8 +3413,9 @@ for r in items:
     echo "  the solver route was not observed (it exists only during the challenge)"
   fi
   echo "  certificate serial ${old_serial} -> ${new_serial}"
-  [ -n "$new_serial" ] && [ "$new_serial" != "$old_serial" ] ||
-    { echo "the renewal did not issue a new certificate"; fail=1; }
+  if [ -z "$new_serial" ] || [ "$new_serial" = "$old_serial" ]; then
+    echo "the renewal did not issue a new certificate"; fail=1
+  fi
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s ||
     { echo "the renewed Certificate never became Ready"; fail=1; }
   # Pebble generates its CA at startup; re-fetch it in case the pod restarted.
@@ -3467,7 +3473,7 @@ for r in items:
   echo "  GET /filebrowser/health with the session: ${fb_health}"
   [ "$fb_health" = 200 ] ||
     { echo "/filebrowser/health answered ${fb_health}: the chart's readiness path is not the one the app serves"; fail=1; }
-  # The index is built after start, so the poll waits for the first scan. The jar is OIDC_JAR.
+  # The index is built after start, so the poll waits for the first scan. The jar is that file.
   fb_items=""
   for _ in $(seq 1 60); do
     fb_items=$(curl -sS -b "$WORK/oidc-filebrowser-jar.txt" --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
@@ -3801,9 +3807,11 @@ EOF
     --type=merge -p "$debug_patch" >"$WORK/ids-debug.txt" 2>&1; then
     echo "  a debug container at another uid: admitted"; fail=1
   else
-    grep -q "a container may only run as its seedbox's own uid" "$WORK/ids-debug.txt" &&
-      echo "  a debug container at another uid: denied" ||
-      { echo "  a debug container at another uid: refused for another reason"; cat "$WORK/ids-debug.txt"; fail=1; }
+    if grep -q "a container may only run as its seedbox's own uid" "$WORK/ids-debug.txt"; then
+      echo "  a debug container at another uid: denied"
+    else
+      echo "  a debug container at another uid: refused for another reason"; cat "$WORK/ids-debug.txt"; fail=1
+    fi
   fi
   $K --as="$SA" -n "$NS" delete pod e2e-ids-debug --ignore-not-found >/dev/null 2>&1 || true
 
@@ -4176,8 +4184,9 @@ EOF
   logs_lines=$(printf '%s\n' "$logs_out" | grep -c . || true)
   echo "  box logs qbittorrent exits ${logs_code}, ${logs_lines} line(s)"
   [ "$logs_code" = 0 ] || { echo "box logs qbittorrent failed:"; printf '%s\n' "$logs_out"; fail=1; }
-  [ "$logs_lines" -ge 1 ] && [ "$logs_lines" -le 5 ] ||
-    { echo "box logs qbittorrent printed ${logs_lines} lines, want 1 to 5"; fail=1; }
+  if [ "$logs_lines" -lt 1 ] || [ "$logs_lines" -gt 5 ]; then
+    echo "box logs qbittorrent printed ${logs_lines} lines, want 1 to 5"; fail=1
+  fi
   logs_unknown_code=0
   logs_unknown=$("$WORK/box" logs e2e-not-an-app --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || logs_unknown_code=$?
@@ -4360,8 +4369,9 @@ PY
   echo "  configuration hash ${config_hash}, the login's pod template has ${pod_hash}"
   [ "$pod_hash" = "$config_hash" ] || { echo "the login's pod template hash is not its configuration's: the rule is written but not read"; fail=1; }
   authelia_uid_after=$($K -n s5n-system get pod -l app.kubernetes.io/name=authelia -o jsonpath='{.items[0].metadata.uid}' || true)
-  [ -n "$authelia_uid_after" ] && [ "$authelia_uid_after" != "$authelia_uid_before" ] ||
-    { echo "the login's pod did not restart onto its new configuration"; fail=1; }
+  if [ -z "$authelia_uid_after" ] || [ "$authelia_uid_after" = "$authelia_uid_before" ]; then
+    echo "the login's pod did not restart onto its new configuration"; fail=1
+  fi
   # And the app answers through Envoy by Host: the route the release rendered is
   # now attached to a listener that serves the name, behind a login that admits
   # it. Before the rule this was a 403 from the login, which is the whole bug.
@@ -4387,13 +4397,15 @@ cfg = json.load(sys.stdin)
 print(cfg["qui"]["url"], cfg["qui"]["urlBase"], cfg["qui"]["username"],
       cfg["autobrr"]["url"], cfg["autobrr"]["urlBase"], cfg["autobrr"]["username"],
       cfg["qbittorrent"]["url"])' 2>/dev/null || true)"
-  [ -n "$QUI_USER" ] && [ -n "$AUTOBRR_USER" ] ||
-    { echo "the wiring config names no qui/autobrr account: the render did not reach the Job"; fail=1; }
+  if [ -z "$QUI_USER" ] || [ -z "$AUTOBRR_USER" ]; then
+    echo "the wiring config names no qui/autobrr account: the render did not reach the Job"; fail=1
+  fi
   QUI_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qui-password}' 2>/dev/null | base64 -d || true)
   AUTOBRR_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' 2>/dev/null | base64 -d || true)
   QBIT_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qbittorrent-password}' 2>/dev/null | base64 -d || true)
-  [ ${#QUI_PASSWORD} -ge 8 ] && [ -n "$AUTOBRR_PASSWORD" ] ||
-    { echo "the release Secret carries no account passwords"; fail=1; }
+  if [ "${#QUI_PASSWORD}" -lt 8 ] || [ -z "$AUTOBRR_PASSWORD" ]; then
+    echo "the release Secret carries no account passwords"; fail=1
+  fi
   echo "  account ${QUI_USER} (${#QUI_PASSWORD} char password), qui ${QUI_URL}${QUI_BASE}, autobrr ${AUTOBRR_URL}${AUTOBRR_BASE}"
 
   # owned_ids: the ids are the whole identity, so a duplicate shows up here.
@@ -4423,7 +4435,9 @@ print("qui=%s" % rec["qui"]["instance"],
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   ids_after=$(owned_ids)
   echo "  second run: ${created} created, ${updated} updated; ids ${ids_before} -> ${ids_after}"
-  [ "$created" = 0 ] && [ "$updated" = 0 ] || { echo "an unchanged release wrote ${created} created / ${updated} updated"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "an unchanged release wrote ${created} created / ${updated} updated"; fail=1
+  fi
   [ "$ids_before" = "$ids_after" ] || { echo "the second run recorded different ids"; fail=1; }
 
   # ---- Seerr's row: the address it names, and the box with no to-do -----------
@@ -4469,8 +4483,9 @@ PY
   created=$(status_field 'd["writes"]["created"]' 2>/dev/null || echo missing)
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   echo "  that run: ${created} created, ${updated} updated"
-  [ "$created" = 0 ] && [ "$updated" = 0 ] ||
-    { echo "a Seerr that only reports its admin made the Job write ${created} created / ${updated} updated"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "a Seerr that only reports its admin made the Job write ${created} created / ${updated} updated"; fail=1
+  fi
 
   # ---- what qui holds, through its API ---------------------------------------
   port_forward qui-0 7476 || fail=1
@@ -4655,8 +4670,9 @@ PY
   created=$(status_field 'd["writes"]["created"]' 2>/dev/null || echo missing)
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   echo "  after the rotation: ${created} created, ${updated} updated"
-  [ "$created" = 0 ] && [ "$updated" = 0 ] ||
-    { echo "the rotation wrote ${created} created / ${updated} updated: something still holds the qBittorrent password"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "the rotation wrote ${created} created / ${updated} updated: something still holds the qBittorrent password"; fail=1
+  fi
   for step in qui/instance autobrr/downloader/qbittorrent pbh/downloader/qbittorrent sonarr/downloadclient radarr/downloadclient lidarr/downloadclient; do
     detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='$step'][0]" 2>/dev/null || echo missing)
     echo "  ${step}: ${detail}"
@@ -4892,8 +4908,9 @@ PYSONARR
   # The two answers a person checks after touching the packet filter: unchanged.
   login_before=$(https_get "$gw_addr" /auth/ "$WORK/pebble-root.pem")
   app_before=$(https_get "$gw_addr" /sonarr/ping "$WORK/pebble-root.pem")
-  [ "$login_before" = 200 ] && [ "$app_before" = 200 ] ||
-    { echo "the Gateway answered the login ${login_before} and an app ${app_before} before the guard"; fail=1; }
+  if [ "$login_before" != 200 ] || [ "$app_before" != 200 ]; then
+    echo "the Gateway answered the login ${login_before} and an app ${app_before} before the guard"; fail=1
+  fi
 
   guard_code=0
   node_bootstrap "$guard_node" box_node_root "$WORK/guard-live.txt" || guard_code=$?
@@ -5072,8 +5089,9 @@ PY
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   echo "  receipt after --apps none: ${wiring_status}, created ${created}, updated ${updated}"
   [ "$wiring_status" = ok ] || { echo "the Job's receipt is ${wiring_status}, want ok: it is the release's hook"; fail=1; }
-  [ "$created" = 0 ] && [ "$updated" = 0 ] ||
-    { echo "a run with no apps created ${created} and updated ${updated} objects"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "a run with no apps created ${created} and updated ${updated} objects"; fail=1
+  fi
 
   # And nothing of the apps is left running: an app-less release has no workload.
   apps_pods() {
@@ -5398,8 +5416,9 @@ PY
     --resolve "${SEERR_HOST}:443:${gw_addr}" --cacert "$WORK/anchor.pem" \
     "https://${SEERR_HOST}/" 2>/dev/null || true)
   echo "  GET https://${SEERR_HOST}/: ${seerr_ui}"
-  [ "$seerr_ui" = 200 ] && grep -qi '<!doctype html' "$WORK/seerr.html" ||
-    { echo "Seerr's host did not serve its UI: ${seerr_ui}"; fail=1; }
+  if [ "$seerr_ui" != 200 ] || ! grep -qi '<!doctype html' "$WORK/seerr.html"; then
+    echo "Seerr's host did not serve its UI: ${seerr_ui}"; fail=1
+  fi
 
   # ---- a renamed host: the one it stopped serving is removed ---------------
   # The Seerr instance moves to requests.<domain>: its listener, Certificate and login rule
@@ -5798,8 +5817,9 @@ print(json.dumps({"status": {"conditions": conds}}))' >"$WORK/cert-status.json"
     sleep 2
   done
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=120s || fail=1
-  [ -n "$serial_after_renewal" ] && [ "$serial_after_renewal" != "$serial_before_renewal" ] ||
-    { echo "the forced renewal did not produce a new serial (was ${serial_before_renewal})"; fail=1; }
+  if [ -z "$serial_after_renewal" ] || [ "$serial_after_renewal" = "$serial_before_renewal" ]; then
+    echo "the forced renewal did not produce a new serial (was ${serial_before_renewal})"; fail=1
+  fi
   echo "  renewal serial: ${serial_before_renewal} -> ${serial_after_renewal}"
   same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' || true)" "$anchor" ||
     { echo "the anchor's certificate changed with the renewal"; fail=1; }
@@ -5896,8 +5916,9 @@ EOF
     { echo "bootstrap did not restore s5n-selfsigned as a CA issuer"; fail=1; }
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
   serial_after_upgrade=$(tls_serial "$cert" || true)
-  [ -n "$serial_after_upgrade" ] && [ "$serial_after_upgrade" != "$serial_old_shape" ] ||
-    { echo "the host certificate was not re-issued after the upgrade (still ${serial_after_upgrade})"; fail=1; }
+  if [ -z "$serial_after_upgrade" ] || [ "$serial_after_upgrade" = "$serial_old_shape" ]; then
+    echo "the host certificate was not re-issued after the upgrade (still ${serial_after_upgrade})"; fail=1
+  fi
   same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$root_crt" ||
     { echo "the re-issued certificate does not chain to the box root"; fail=1; }
   echo "  upgraded serial: ${serial_old_shape} -> ${serial_after_upgrade}, chained to s5n-root-ca"
@@ -5950,8 +5971,9 @@ EOF
     { echo "bootstrap kept the P-256 root"; fail=1; }
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
   serial_after_rekey=$(tls_serial "$cert" || true)
-  [ -n "$serial_after_rekey" ] && [ "$serial_after_rekey" != "$serial_after_upgrade" ] ||
-    { echo "the host certificate was not re-issued after the re-key (still ${serial_after_rekey})"; fail=1; }
+  if [ -z "$serial_after_rekey" ] || [ "$serial_after_rekey" = "$serial_after_upgrade" ]; then
+    echo "the host certificate was not re-issued after the re-key (still ${serial_after_rekey})"; fail=1
+  fi
   same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$rekey_root" ||
     { echo "the host certificate does not chain to the P-384 root"; fail=1; }
   same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' || true)" "$rekey_root" ||
@@ -6679,7 +6701,7 @@ PY
     fail=1; return 0
   fi
   read -r sonarr_repo sonarr_tag sonarr_digest <<<"$sonarr_pin"
-  read -r prowlarr_repo prowlarr_tag prowlarr_digest <<<"$prowlarr_pin"
+  read -r prowlarr_repo _ prowlarr_digest <<<"$prowlarr_pin"
 
   # Release B's sonarr image: a shell that rewrites config.xml and exits, so the
   # kubelet restarts it until box calls it a crashloop. Pinned busybox, loaded into
@@ -6764,9 +6786,10 @@ EOF
   grep -Eq "^✓ wiring +[0-9]+ checks · [0-9]+(h[0-9]+m[0-9]+s|m[0-9]+s|s)$" "$WORK/update-b.txt" ||
     { echo "box did not fold the wiring receipt to one row:"; grep -i "wiring" "$WORK/update-b.txt" | head -5; fail=1; }
   # The run log holds what the screen folded away, each row with a timestamp.
-  update_log=$(ls -t "${BOX_LOG_DIR}"/update-[0-9]*.log 2>/dev/null | head -1)
-  [ -n "$update_log" ] && [ -f "$update_log" ] ||
-    { echo "box update wrote no run log under ${BOX_LOG_DIR}"; ls -l "${BOX_LOG_DIR}" 2>/dev/null | head; fail=1; }
+  update_log=$(box_log update)
+  if [ -z "$update_log" ] || [ ! -f "$update_log" ]; then
+    echo "box update wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1
+  fi
   grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z  wiring " "$update_log" 2>/dev/null ||
     { echo "the run log does not carry the wiring receipt's rows with a timestamp:"; head -5 "$update_log" 2>/dev/null; fail=1; }
   grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z  wiring Job log:$' "$update_log" 2>/dev/null ||
@@ -6882,8 +6905,9 @@ PY
   job_start=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.startTime}' 2>/dev/null) || true
   job_done=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.completionTime}' 2>/dev/null) || true
   pod_start=$($K -n "$NS" get pod sonarr-0 -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null) || true
-  [ -n "$job_start" ] && [ -n "$job_done" ] ||
-    { echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}'): the hooks-on apply never ran it"; fail=1; }
+  if [ -z "$job_start" ] || [ -z "$job_done" ]; then
+    echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}'): the hooks-on apply never ran it"; fail=1
+  fi
   python3 - "$job_start" "$job_done" "$pod_start" "$update_b_started" <<'PY' || fail=1
 import sys
 from datetime import datetime
@@ -7848,8 +7872,9 @@ EOF
     { echo "the wiring receipt says ${wiring_status:-nothing}: the step's wiring did not pass"; fail=1; }
   job_start=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.startTime}' 2>/dev/null) || true
   job_done=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.completionTime}' 2>/dev/null) || true
-  [ -n "$job_start" ] && [ -n "$job_done" ] ||
-    { echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}')"; fail=1; }
+  if [ -z "$job_start" ] || [ -z "$job_done" ]; then
+    echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}')"; fail=1
+  fi
   python3 - "$job_start" "$job_done" "$update_started" <<'PY' || fail=1
 import sys
 from datetime import datetime
@@ -7938,9 +7963,9 @@ arr_facts() {
 # Plex's library database, inside the image's /config/Library/Application Support.
 MIGRATE_PLEX_DB="/config/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 # The source qui's instance, deliberately not the name wiring writes, so it must be adopted.
-MIGRATE_QUI_INSTANCE=home-qbit
+MIGRATE_QUI_INSTANCE="home-qbit"
 # The source's account, deliberately not box's (s5n): the migration's job is to make it box's.
-MIGRATE_SOURCE_ACCOUNT=source-login
+MIGRATE_SOURCE_ACCOUNT="source-login"
 # The one app whose version this fixture varies: a config a v7.3.0 wrote is
 # config-version 27 with no `privacy:` block (PBH removes it in migration 22, writes
 # it back in 41), and the release's v9.5.4 has to start on it. No renovate comment: a
@@ -7949,7 +7974,7 @@ MIGRATE_PBH_IMAGE=ghostchu/peerbanhelper:v7.3.0@sha256:53b3daccaa9e1dfb929540a4a
 # The name a v7 config keys each downloader by; migration 32 re-keys it to a UUID and
 # keeps the old key as `name:`. Deliberately not the name wiring's downloader has, so
 # only the endpoint the migration pointed at box's qBittorrent still ties them.
-MIGRATE_PBH_DOWNLOADER=source-qbit
+MIGRATE_PBH_DOWNLOADER="source-qbit"
 # The chart's own autobrr and qui, for the same reason: the account name varies, not the version.
 MIGRATE_AUTOBRR_IMAGE=""
 MIGRATE_QUI_IMAGE=""
@@ -7965,7 +7990,7 @@ MIGRATE_TAUTULLI_PORT=8181
 # The token a claimed server keeps in its Preferences.xml -- the one thing on a
 # source host that says which account every Plex app should use. Synthetic, and
 # never signed in with: an unclaimed server answers any token.
-MIGRATE_PLEX_TOKEN=token-0000000000000000-synthetic
+MIGRATE_PLEX_TOKEN="token-0000000000000000-synthetic"
 
 # The image box runs in as root: the static binary on an empty base, from the one already built.
 BOX_ROOT_IMAGE=s5n-e2e-box-root
@@ -8076,6 +8101,7 @@ box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
 # way to write the guard for real without filtering this machine.
 box_node_root() { box_node_run 0 1 "$@"; }
 # box_node_root_nocap is the same without CAP_NET_ADMIN: a container's root.
+# shellcheck disable=SC2317 # node_bootstrap runs what it is handed as its third argument
 box_node_root_nocap() { box_node_run 0 0 "$@"; }
 # box_node_nobody is the uid the guard keeps out, inside the same namespaces.
 box_node_nobody() { box_node_run 65534 0 "$@"; }
@@ -9012,6 +9038,7 @@ migrate_source_qbittorrent() { # migrate_source_qbittorrent <password file>
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/app/preferences" >"$WORK/source/qbittorrent-preferences.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/categories" >"$WORK/source/qbittorrent-categories.json" 2>/dev/null || true
   migrate_forward_stop
+  # shellcheck disable=SC2086 # the categories are a list, one argument each
   python3 - "$WORK/source/qbittorrent-preferences.json" "$WORK/source/qbittorrent-categories.json" \
     $MIGRATE_DOWNLOAD_CATEGORIES <<'PY'
 import json, sys
@@ -9645,6 +9672,7 @@ migrate_check_qbittorrent() { # migrate_check_qbittorrent <password>
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/app/preferences" >"$WORK/qbittorrent-preferences.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/categories" >"$WORK/qbittorrent-categories.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/info" >"$WORK/qbittorrent-torrents.json" 2>/dev/null || true
+  # shellcheck disable=SC2086 # the categories are a list, one argument each
   python3 - "$WORK/qbittorrent-preferences.json" "$WORK/qbittorrent-categories.json" \
     "$WORK/qbittorrent-torrents.json" $MIGRATE_DOWNLOAD_CATEGORIES <<'PY'
 import json, os, sys
@@ -10084,6 +10112,7 @@ rehearsal_box() {
     cat "$WORK/apply-rehearsal.txt"; return 1
   fi
   migrate_assert_ownership "$rcluster" "$rconfig" "$puid" "$pgid" || return 1
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   migrate_assert_ready "$ctx" qbittorrent $MIGRATE_ARRS autobrr qui pbh tautulli ||
     return 1
   box_files_back "$rcluster" "$rconfig"
@@ -10237,7 +10266,7 @@ PY
 }
 
 migrate_box() {
-  local src="$WORK/hostfs/legacy" puid pgid plan report app instance folder port category
+  local src="$WORK/hostfs/legacy" puid pgid report app instance folder port category
   local key secret code pin expected revision after plex_repo plex_tag plex_digest
   local i left
   local tautulli_conf tautulli_key tautulli_ready tautulli_plex tautulli_detail answer
@@ -10247,8 +10276,9 @@ migrate_box() {
   # never be root, or that check proves nothing.
   puid=$(id -u)
   pgid=$(id -g)
-  [ "$puid" != 0 ] && [ "$pgid" != 0 ] || {
-    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0; }
+  if [ "$puid" = 0 ] || [ "$pgid" = 0 ]; then
+    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
+  fi
   # box as root, in a container (see box_root): a static binary, so no base image.
   mkdir -p "$WORK/boxroot"
   cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
@@ -10380,6 +10410,7 @@ migrate_box() {
     fail=1; return 0
   fi
   # And one Arr row per Arr, at the source's own addresses.
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   if ! migrate_source_qui_arr_instances $MIGRATE_ARRS; then
     fail=1; return 0
   fi
@@ -10407,6 +10438,7 @@ migrate_box() {
   [ "$fail" = 0 ] || return 0
 
   # The source's autobrr clients, under names of its own.
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   if ! migrate_source_autobrr_clients $MIGRATE_ARRS; then
     echo "could not seed the source autobrr's download clients"
     fail=1; return 0
@@ -10481,7 +10513,7 @@ migrate_box() {
   if [ -e "$snapshot" ]; then
     echo "a refused cutover wrote the final snapshot ${snapshot}"; fail=1
   fi
-  survey=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | head -1) || true
+  survey=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | head -1) || true
   if [ -z "${survey:-}" ] || [ ! -f "$survey" ]; then
     echo "a refused cutover kept no survey: the next cutover would carry nothing"; fail=1
   fi
@@ -10851,6 +10883,7 @@ migrate_box() {
       grep -E "^  (\+|sonarr)" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   migrate_assert_ready "$CTX" qbittorrent $MIGRATE_ARRS autobrr qui pbh tautulli ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
@@ -10866,8 +10899,9 @@ migrate_box() {
   done
   exec_start=$(sed -n 's/^ExecStart=//p' "$MIGRATE_UNITS/box-update.service" 2>/dev/null | sed 's/[[:space:]]*$//' || true)
   echo "  ExecStart: ${exec_start}"
+  want_exec="box update --timer --record ${WORK}/cluster.yaml --grant ${WORK}/grant.yaml --values ${WORK}/values.yaml"
   case "$exec_start" in
-    */box\ update\ --timer\ --record\ "${WORK}/cluster.yaml"\ --grant\ "${WORK}/grant.yaml"\ --values\ "${WORK}/values.yaml") : ;;
+    */"$want_exec") : ;;
     *) echo "migrate apply's box-update.service runs '${exec_start}', want box update --timer for this run's record, grant and values"; fail=1 ;;
   esac
   grep -qE "^✓ updates +on · checked every 1h$" "$WORK/apply-migrate.txt" ||
@@ -10899,7 +10933,7 @@ migrate_box() {
   # The snapshot it read, and the chart it installed, are both in the run log.
   migrate_logs=$(box_logs migrate-apply)
   [ -n "$migrate_logs" ] ||
-    { echo "box migrate apply wrote no run log under ${BOX_LOG_DIR}"; ls -l "${BOX_LOG_DIR}" 2>/dev/null | head; fail=1; }
+    { echo "box migrate apply wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1; }
   # shellcheck disable=SC2086 # the logs are a list of files
   grep -qhF "snapshot: ${snapshot} (final)" $migrate_logs ||
     { echo "the run's log does not name the snapshot it read"; fail=1; }
@@ -11014,8 +11048,9 @@ migrate_box() {
   qui_source_id=$(cat "$WORK/source/qui-instance-id") || true
   qui_owned=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.owned\.json}' 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["qui"]["instance"])' 2>/dev/null || true)
-  [ -n "$qui_source_id" ] && [ "$qui_owned" = "$qui_source_id" ] ||
-    { echo "owned.json records qui instance ${qui_owned:-nothing}, want the source's ${qui_source_id:-unknown}"; fail=1; }
+  if [ -z "$qui_source_id" ] || [ "$qui_owned" != "$qui_source_id" ]; then
+    echo "owned.json records qui instance ${qui_owned:-nothing}, want the source's ${qui_source_id:-unknown}"; fail=1
+  fi
   # The app's own list is the other half: one row, the release's qBittorrent,
   # still under the name the operator chose.
   QUI_BASE=/qui QUI_USER=s5n QBIT_URL=""
@@ -11237,8 +11272,9 @@ PY
       python3 -c 'import json, sys
 rec = json.load(sys.stdin)
 print(((rec.get("autobrr") or {}).get("clients") or {}).get(sys.argv[1], ""))' "$instance" 2>/dev/null || true)
-    [ -n "$want" ] && [ "$got" = "$want" ] ||
-      { echo "owned.json records autobrr's ${instance} client as ${got:-nothing}, want the source's ${want:-unknown}"; fail=1; }
+    if [ -z "$want" ] || [ "$got" != "$want" ]; then
+      echo "owned.json records autobrr's ${instance} client as ${got:-nothing}, want the source's ${want:-unknown}"; fail=1
+    fi
   done
 
   # ---- assertion 1c: the apps box's own init containers write into ---------
@@ -11389,8 +11425,9 @@ PY
       echo "  PBH holds ${pbh_count:-?} downloader(s): ${pbh_id:-none} -> ${pbh_endpoint:-none} (owned.json: ${pbh_owned:-none})"
       [ "${pbh_count:-0}" = 1 ] ||
         { echo "PeerBanHelper holds ${pbh_count:-no} downloaders, want exactly the one the migration carried"; fail=1; }
-      [ -n "$pbh_id" ] && [ "$pbh_id" = "$pbh_owned" ] ||
-        { echo "the Job recorded ${pbh_owned:-no} downloader id, and PeerBanHelper's one downloader is ${pbh_id:-none}"; fail=1; }
+      if [ -z "$pbh_id" ] || [ "$pbh_id" != "$pbh_owned" ]; then
+        echo "the Job recorded ${pbh_owned:-no} downloader id, and PeerBanHelper's one downloader is ${pbh_id:-none}"; fail=1
+      fi
       [ "$pbh_id" != "$MIGRATE_PBH_DOWNLOADER" ] ||
         { echo "the downloader is still under the source's key ${MIGRATE_PBH_DOWNLOADER}: the app's own re-key did not run"; fail=1; }
       case "$pbh_endpoint" in
@@ -11800,9 +11837,10 @@ migrate_keep_box() {
   [ -e "$snapshot" ] &&
     { echo "a refused cutover wrote the final snapshot ${snapshot}"; fail=1; }
   # The kept read is what the next cutover compares against.
-  kept=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | head -1) || true
-  [ -n "${kept:-}" ] && [ -f "${kept:-}" ] ||
-    { echo "the first-read refusal kept no survey: nothing would be on record"; fail=1; return 0; }
+  kept=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | head -1) || true
+  if [ -z "${kept:-}" ] || [ ! -f "${kept:-}" ]; then
+    echo "the first-read refusal kept no survey: nothing would be on record"; fail=1; return 0
+  fi
   echo "  the read it kept: ${kept}"
 
   # ---- an app the read of record had, and this one cannot find -------------
@@ -11813,7 +11851,7 @@ migrate_keep_box() {
     { echo "could not read the source's Radarr Deployment"; fail=1; return 0; }
   $K -n "$MIGRATE_LEGACY_NS" delete deployment "$MIGRATE_RADARR_INSTANCE" >/dev/null ||
     { echo "could not delete the source's Radarr Deployment"; fail=1; return 0; }
-  before=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | wc -l) || true
+  before=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | wc -l) || true
   if keep_cutover "$snapshot" >"$WORK/keep-diff-stop.txt" 2>&1; then
     echo "cutover migrated a source that lost an app its earlier read had"; fail=1; return 0
   fi
@@ -11826,7 +11864,7 @@ migrate_keep_box() {
   done
   [ -e "$snapshot" ] &&
     { echo "the diff stop wrote the final snapshot ${snapshot}"; fail=1; }
-  after=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | wc -l) || true
+  after=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | wc -l) || true
   [ "${after:-0}" -gt "${before:-0}" ] ||
     { echo "the diff stop kept no read of its own (${before} then ${after} surveys)"; fail=1; }
   [ "$fail" = 0 ] || return 0
@@ -11845,10 +11883,11 @@ migrate_keep_box() {
   # names the Service and --replace-cluster, and changes nothing: box does not
   # repair a cluster it did not install.
   log "a Service in another namespace holding the node's port 80: the keep path stops, naming it and the other road"
-  $K create namespace frontdoor --dry-run=client -o yaml | $K apply -f - >/dev/null &&
+  if ! { $K create namespace frontdoor --dry-run=client -o yaml | $K apply -f - >/dev/null &&
     $K -n frontdoor create service loadbalancer frontdoor --tcp=80:80 --dry-run=client -o yaml |
-    $K apply -f - >/dev/null ||
-    { echo "could not put a Service on the node's port 80"; fail=1; return 0; }
+      $K apply -f - >/dev/null; }; then
+    echo "could not put a Service on the node's port 80"; fail=1; return 0
+  fi
   # A Flux mark on a source workload is a second blocker: Flux would scale the
   # stopped source back up beside box.
   $K -n "$MIGRATE_LEGACY_NS" label deployment "$MIGRATE_RADARR_INSTANCE" \
@@ -12542,8 +12581,9 @@ migrate_apps_box() {
   # migration fails to hand over stays root's and the assertions catch it.
   puid=$(id -u)
   pgid=$(id -g)
-  [ "$puid" != 0 ] && [ "$pgid" != 0 ] || {
-    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0; }
+  if [ "$puid" = 0 ] || [ "$pgid" = 0 ]; then
+    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
+  fi
   mkdir -p "$WORK/boxroot"
   cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
   printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
@@ -13196,6 +13236,8 @@ PYLOGIN
     grep -o 'path="~[^"]*"' "$CONFIG_PATH/syncthing/config.xml" | head -5 | sed 's/^/    /'
     fail=1
   fi
+  # The run's page names the folder by the path the source had it at, tilde and all.
+  # shellcheck disable=SC2088 # the page prints the source's own ~ path, not this host's
   grep -qF "~/home-tilde → /data/sync/home-tilde" "$WORK/apply-report-rows.txt" ||
     { echo "the run's page does not name the folder it renamed out of the source's home";
       grep -E '^  folders ' "$WORK/apply-report-rows.txt" | head -3; fail=1; }

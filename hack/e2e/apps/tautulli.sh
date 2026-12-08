@@ -25,7 +25,7 @@ e2e_app_tautulli_source() { # e2e_app_tautulli_source <src> <key out>
 # the app's own answer and not a wrong one, so the state asserted here is the file the
 # app serves from.
 e2e_app_tautulli_check() {
-  local conf key rc answer
+  local conf key answer
   conf=$(config_read "$CLUSTER" "$CONFIG_PATH/tautulli/config.ini") || {
     echo "the box holds no ${CONFIG_PATH}/tautulli/config.ini"; return 1; }
   grep -qE '^http_root = *"?/?tautulli"?$' <<<"$conf" ||
@@ -51,9 +51,8 @@ e2e_app_tautulli_check() {
   migrate_forward "$NS" svc/tautulli "$MIGRATE_TAUTULLI_PORT" || return 1
   answer=$(curl -sS --max-time 20 \
     "http://127.0.0.1:${MIGRATE_PF_PORT}/tautulli/api/v2?apikey=${key}&cmd=status" 2>/dev/null || true)
-  rc=$?
   migrate_forward_stop
-  [ "$rc" = 0 ] && python3 -c 'import json,sys
+  python3 -c 'import json,sys
 body = json.loads(sys.argv[1])["response"]
 raise SystemExit(0 if body.get("result") == "success" else "tautulli answered result %r" % body.get("result"))' "$answer" ||
     { echo "the migrated Tautulli did not answer its own key under /tautulli: $(head -c 200 <<<"$answer")"; return 1; }

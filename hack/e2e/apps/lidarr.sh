@@ -112,10 +112,12 @@ PY
 # e2e_app_lidarr_check <key file> <client id file>
 e2e_app_lidarr_check() { # e2e_app_lidarr_check <key> <client id>
   local keyfile=${1:-$WORK/source/lidarr.key} idfile=${2:-} key rc
+  local id_arg=""
   key=$(cat "$keyfile")
   migrate_forward "$NS" svc/lidarr 8686 || return 1
+  if [ -n "$idfile" ]; then id_arg=$(cat "$idfile"); fi
   python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/lidarr/api/v1" "$key" \
-    "$([ -n "$idfile" ] && cat "$idfile" || true)" <<'PY'
+    "$id_arg" <<'PY'
 import json, sys, urllib.request
 
 base, key, want_id = sys.argv[1:4]
