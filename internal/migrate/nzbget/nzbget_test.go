@@ -94,7 +94,7 @@ func TestRewritesTheRootsAndCategoryDirectories(t *testing.T) {
 		t.Fatalf("the rewritten file does not parse: %v", err)
 	}
 	want := map[string]string{
-		"MainDir":           "/downloads",
+		"MainDir":           "/config",
 		"DestDir":           "/data/downloads/complete",
 		"InterDir":          "/data/downloads/incomplete",
 		"Category1.DestDir": "/data/downloads/complete/tv",
@@ -171,5 +171,82 @@ func TestAMissingConfIsNotedNotFailed(t *testing.T) {
 	}
 	if len(rep.Notes) == 0 {
 		t.Error("a missing nzbget.conf was not noted")
+	}
+}
+
+// linuxserverConf is a source on another image's install: its web UI, its config
+// template, its certificate store and its unpackers are that image's paths, and
+// its daemon runs as that image's account.
+const linuxserverConf = `MainDir=/downloads
+DestDir=${MainDir}/complete
+InterDir=${MainDir}/incomplete
+WebDir=/app/nzbget/webui
+ConfigTemplate=/app/nzbget/webui/nzbget.conf.template
+ScriptDir=${MainDir}/scripts
+NzbDir=${MainDir}/nzb
+QueueDir=${MainDir}/queue
+TempDir=${MainDir}/tmp
+LockFile=${MainDir}/nzbget.lock
+LogFile=${MainDir}/nzbget.log
+CertStore=/app/nzbget/cacert.pem
+UnrarCmd=/usr/bin/unrar
+SevenZipCmd=/usr/bin/7z
+DaemonUsername=abc
+Category1.Name=tv
+Category1.DestDir=/downloads/complete/tv
+`
+
+// TestTheImagesOwnPathsAreTheChartImages: a source image that keeps its UI and
+// its unpackers elsewhere is replaced with the chart image's, or the app is Ready
+// and answers 503 with no page to serve. The paths that follow ${MainDir} need no
+// edit: the config claim moves them.
+func TestTheImagesOwnPathsAreTheChartImages(t *testing.T) {
+	in := input(t, sourcePlan, linuxserverConf)
+	rep, err := (rewriter{}).Write(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(in.Dir, configName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := nzbconf.Parse(raw)
+	if err != nil {
+		t.Fatalf("the rewritten file does not parse: %v", err)
+	}
+	want := map[string]string{
+		"MainDir":        "/config",
+		"WebDir":         "${AppDir}/webui",
+		"ConfigTemplate": "${AppDir}/webui/nzbget.conf.template",
+		"CertStore":      "${AppDir}/cacert.pem",
+		"UnrarCmd":       "unrar",
+		"SevenZipCmd":    "7z",
+		"DaemonUsername": "root",
+		// The data: an absolute path goes through the plan's table, and one that
+		// follows ${MainDir} is already the config claim's.
+		"DestDir":           "${MainDir}/complete",
+		"InterDir":          "${MainDir}/incomplete",
+		"Category1.DestDir": "/data/downloads/complete/tv",
+		// The app's own state, which follows the config claim through ${MainDir}.
+		"ScriptDir": "${MainDir}/scripts",
+		"NzbDir":    "${MainDir}/nzb",
+		"QueueDir":  "${MainDir}/queue",
+		"TempDir":   "${MainDir}/tmp",
+		"LockFile":  "${MainDir}/nzbget.lock",
+		"LogFile":   "${MainDir}/nzbget.log",
+	}
+	for key, want := range want {
+		if got, ok := f.Get(key); !ok || got != want {
+			t.Errorf("%s = %q (present %v), want %q", key, got, ok, want)
+		}
+	}
+	notes := strings.Join(rep.Notes, "\n")
+	for _, key := range []string{"WebDir", "ConfigTemplate", "CertStore", "UnrarCmd", "SevenZipCmd", "DaemonUsername"} {
+		if !strings.Contains(notes, key+" is the image's own") {
+			t.Errorf("no note says %s is the image's own:\n%s", key, notes)
+		}
+	}
+	if strings.Contains(notes, "ScriptDir is the image's own") {
+		t.Errorf("a path that already follows ${MainDir} was reported as replaced:\n%s", notes)
 	}
 }

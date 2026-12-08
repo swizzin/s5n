@@ -27,12 +27,41 @@ func init() { rewrite.Register("nzbget", rewriter{}) }
 // 26.3.0).
 const configName = "nzbget.conf"
 
-// The roots this package reads (daemon/main/Options.cpp at v26.3, InitDefaults).
-// MainDir is not one of them: the chart's init writes it as the config claim on every
-// start, and the queue, incoming nzbs, scripts and log follow it there, so a source's
-// MainDir has nowhere on /data to go. DestDir and InterDir are sealed too, and are
-// rewritten here so the plan reports where the downloads it moved now are.
-var pathKeys = []string{"DestDir", "InterDir"}
+// pathKeys are the paths in the file that are the person's data, and so go
+// through the plan's table: the two downloads roots the chart seals, and the
+// unpack password file, which is state a snapshot carries beside the config
+// (daemon/main/Options.cpp at v26.3, InitDefaults).
+var pathKeys = []string{"DestDir", "InterDir", "UnpackPassFile"}
+
+// imagePaths are the settings of the image's own install, each with the value the
+// chart's image holds: apps/nzbget/nzbget.conf in home-operations/containers at
+// 26.3.0, and the fixups the chart's defaults init makes over it
+// (charts/s5n/templates/workloads.yaml:486-500). None of them is the person's
+// data, so a source's value is replaced, never moved: a source image that keeps
+// its web UI elsewhere (/app/nzbget/webui on linuxserver, /usr/share/nzbget/webui
+// on a distribution package) leaves an NZBGet that is Ready and answers 503.
+//
+// MainDir is the config claim the chart seals on every start; the queue, the
+// incoming nzbs, the scripts, the log and the lock follow it through ${MainDir},
+// so a source's own spelling of those needs no edit and its absolute one does.
+// DaemonUsername is the account the image's own process is run as, which is not
+// the source's account.
+var imagePaths = []struct{ key, image string }{
+	{"MainDir", "/config"},
+	{"WebDir", "${AppDir}/webui"},
+	{"ConfigTemplate", "${AppDir}/webui/nzbget.conf.template"},
+	{"ScriptDir", "${MainDir}/scripts"},
+	{"NzbDir", "${MainDir}/nzb"},
+	{"QueueDir", "${MainDir}/queue"},
+	{"TempDir", "${MainDir}/tmp"},
+	{"LockFile", "${MainDir}/nzbget.lock"},
+	{"LogFile", "${MainDir}/nzbget.log"},
+	{"CertStore", "${AppDir}/cacert.pem"},
+	{"UnrarCmd", "unrar"},
+	{"SevenZipCmd", "7z"},
+	{"DaemonUsername", "root"},
+	{"RequiredDir", ""},
+}
 
 type rewriter struct{}
 
@@ -83,6 +112,21 @@ func run(in rewrite.Input, write bool) (rewrite.Report, error) {
 		if err := rewriteKey(in, f, &rep, note, key, key); err != nil {
 			return rep, err
 		}
+	}
+	// Then the image's own: a source image keeps its UI, its unpackers and its
+	// account elsewhere, and the box runs this one.
+	for _, p := range imagePaths {
+		cur, ok := f.Get(p.key)
+		if !ok || cur == p.image {
+			// A key the file lacks is the binary's own default, which is the
+			// image's value already.
+			continue
+		}
+		if err := f.Set(p.key, p.image); err != nil {
+			return rep, fmt.Errorf("nzbget: %s: %w", configName, err)
+		}
+		note(p.key)
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%s is the image's own, and this box runs the chart's image: %s → %s", p.key, cur, p.image))
 	}
 
 	for key, n := range counts {
