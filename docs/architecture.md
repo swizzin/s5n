@@ -52,12 +52,14 @@ managed and on by default:
 
 | component | role | why this one |
 |---|---|---|
-| Gateway API CRDs | standard channel | the routing contract the chart emits against |
-| MetalLB (L2) | makes `type: LoadBalancer` work on bare metal | default pool is the node's own primary IP as a /32, which works on any VPS with no extra addresses or ARP. The Gateway's Service takes that address on 80/443. The torrent port is a NodePort on the same node address with `externalTrafficPolicy: Local`, so one IP serves both and real peer IPs survive. MetalLB address sharing cannot do this: it only shares between Services that are both `Cluster` (which SNATs peers) or select the same pods (verified in kind). A box with a spare address can set the peers Service to LoadBalancer instead |
+| Gateway API CRDs | standard channel | the routing contract the chart emits against; they ship inside Envoy Gateway's chart, at the channel its controller is built against |
+| MetalLB (L2) | makes `type: LoadBalancer` work on bare metal | default pool is the node's own primary IP as a /32, which works on any VPS with no extra addresses or ARP. The Gateway's Service takes that address on 80/443. Each node port the catalog declares (a torrent client's peer port, Syncthing's sync port, Deluge's daemon port) is a NodePort on the same node address with `externalTrafficPolicy: Local`, so one IP serves both and real peer IPs survive. MetalLB address sharing cannot do this: it only shares between Services that are both `Cluster` (which SNATs peers) or select the same pods (verified in kind). A box with a spare address can set the peers Service to LoadBalancer instead |
 | Envoy Gateway | Gateway API implementation | the Envoy project's own Gateway controller, started by the Contour and Emissary teams on the same data plane, with a minor release roughly every quarter. Contour itself has had no minor release since 1.33 (Sept 2025), and almost all of its non-bot commits since May 2026 come from one maintainer |
 | cert-manager | TLS | Gateway API support on; HTTP-01 through the Gateway when a domain is given, self-signed otherwise |
 
-Each is its own Helm release pinned by `box`, and each has a `platform.<component>.mode`:
+MetalLB, Envoy Gateway and cert-manager are each their own Helm release pinned by `box`;
+the Gateway and the login are manifests box writes. Each component has a
+`platform.<component>.mode`:
 
 - `auto` (default): probe for a working instance; use it if found, install ours if not.
 - `managed`: always ours. `box` installs, upgrades and removes it.
@@ -86,9 +88,10 @@ k3s's `--disable=traefik` rather than installing Envoy Gateway beside it. k3s se
 satisfies the LoadBalancer probe, so MetalLB is skipped. `box migrate` runs the same probes, so it uses what a box already has.
 
 The chart itself stays platform-agnostic: it emits HTTPRoutes and one LoadBalancer or
-NodePort Service, and never depends on which implementation sits behind them.
-CI runs the chart on kind (vanilla) on every PR and every push to main or develop, with
-`helm lint` and kubeconform against 1.30, 1.34 and 1.37 beside it. The kind e2e installs
+NodePort Service per node port an app declares, and never depends on which implementation
+sits behind them.
+CI runs the chart on kind (vanilla) for every change the e2e runs for (below), with `helm
+lint` and kubeconform against 1.30, 1.34 and 1.37 beside it. The kind e2e installs
 Envoy Gateway (which brings the Gateway API CRDs) and MetalLB L2, then drives the apps
 through the Gateway's LoadBalancer address.
 
@@ -150,7 +153,7 @@ intermediate directory (`4K`) too, with the leaf's owner.
 - Images are rootless and single-process, pinned by tag and digest in `variants.yaml`:
   `home-operations/containers` where it has the app, the project's own image where it is
   fit, and an image s5n builds in `swizzin/containers` where neither is (qBittorrent,
-  rTorrent and ruTorrent, Deluge, jfa-go, the toolbox). Renovate bumps them; patch, minor
+  rTorrent and ruTorrent, Deluge, jfa-go, Calibre-Web, the toolbox). Renovate bumps them; patch, minor
   and digest bumps release on their own and reach a box through `box update`. No keel,
   no `:latest`.
 - Secrets (API keys, the qBittorrent password hash, the Plex claim) are generated or
@@ -307,15 +310,16 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
 - Default-deny NetworkPolicy, with only the needed flows allowed: every edge the
   catalog declares in an app's `calls` (inverted into the callee's ingress), plus
   Gateway → app and the wiring Job.
-- Only the Gateway and the torrent port (a NodePort Service with
-  `externalTrafficPolicy: Local`; hostPort is forbidden under `restricted`) are reachable
-  from outside.
-- The Gateway is the only address a user ever has to remember. The torrent port is
-  plumbing: `box configure` picks a free port at random from the NodePort range's lower band,
-  which Kubernetes does not auto-assign from, records it in the grant, and the chart
-  hands the same number to qBittorrent and the Service. Peers learn
-  it from the tracker announce, so nobody types it. `box migrate` re-randomizes rather
-  than carrying an old port across; trackers accept the new one on the next announce.
+- Only the Gateway and the node ports the catalog declares (a torrent client's peer port,
+  Syncthing's sync port, Deluge's daemon port; each a NodePort Service with
+  `externalTrafficPolicy: Local`, because hostPort is forbidden under `restricted`) are
+  reachable from outside.
+- The Gateway is the only address a user ever has to remember. The node ports are
+  plumbing: `box configure` picks each free port at random from the NodePort range's lower
+  band, which Kubernetes does not auto-assign from, records it in the grant, and the chart
+  hands the same number to the app and its Service. Peers learn the peer port from the
+  tracker announce, so nobody types it. `box migrate` re-randomizes rather than carrying an
+  old port across; trackers accept the new one on the next announce.
 - No credentials in values, in the repo, or in the wiring ConfigMap.
 
 ### Migration
@@ -330,24 +334,26 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
   because default-deny would otherwise cut them off silently on cut-over.
 - Auto-updaters (keel, Watchtower) watching migrated workloads are reported; a digest-
   pinned release must not be fought by one.
-- Done for a source means a real box of that kind is migrated in a test VM without
-  losing anything.
+- Done for a source means the e2e's migration scenarios carry a source install of that kind
+  through `discover`, cutover and read-back without losing anything; there is no test VM,
+  and a real box of that kind is still the maintainer's own check.
 
 ## Catalog
 
 `charts/s5n/catalog.yaml` is the list; this section says why it has the shape it has.
 
 - **On by default:** qBittorrent, Sonarr, Radarr, Prowlarr, Plex, Seerr, Tautulli.
-- **Opt-in, in the catalog:** Transmission, Lidarr, Bazarr (one Sonarr and one Radarr
-  each, so a 4K pair gets a Bazarr of its own), Jackett, NZBHydra2, SABnzbd, NZBGet,
-  Jellyfin, Emby, Navidrome, qui, autobrr, Flood, PeerBanHelper, FileBrowser Quantum,
-  Netronome, Maintainerr, Calibre-Web, Syncthing. Jackett and NZBHydra2 overlap Prowlarr
-  and are there because a box migrated from swizzin has them. A box may run more than one
-  download client, and every app that takes one is wired to each.
-- **Coming:** Deluge; rTorrent with ruTorrent (images s5n builds; rtorrent's RPC runs
-  commands, so only a filtered RPC path is reachable, and never through the Gateway);
-  jfa-go, whose invite page is the one page a box serves to someone without its login;
-  The Lounge; librrary, from the autobrr team, once it ships.
+- **Opt-in, in the catalog:** Transmission, rTorrent with ruTorrent, Deluge, Lidarr, Bazarr
+  (one Sonarr and one Radarr each, so a 4K pair gets a Bazarr of its own), Jackett,
+  NZBHydra2, SABnzbd, NZBGet, Jellyfin, Emby, Navidrome, qui, autobrr, Flood,
+  PeerBanHelper, FileBrowser Quantum, Netronome, Maintainerr, Calibre-Web, jfa-go,
+  Syncthing. Jackett and NZBHydra2 overlap Prowlarr and are there because a box migrated
+  from swizzin has them. A box may run more than one download client, and every app that
+  takes one is wired to each. rTorrent's RPC runs commands, so only a filtered method list
+  (`internal/rpcfilter`) is reachable, and never through the Gateway. Flood drives one
+  qBittorrent, named by `apps.flood.client`, so a box with the second client chooses which
+  it shows. jfa-go's invite page is the one page a box serves to someone without its login.
+- **Coming:** The Lounge; librrary, from the autobrr team, once it ships.
 - **Waiting on the platform:** hardware transcoding, a GPU handed to the pod by a device
   plugin, never a host path, so Pod Security `restricted` still holds. Plex shares it;
   Jellyfin and Emby transcode in software until then.
@@ -366,43 +372,76 @@ puid:pgid, then `box configure`. Every step is safe to re-run.
 ## Repository layout
 
 ```
-charts/s5n/              chart, catalog.yaml, variants.yaml, values.schema.json, ci/ values matrices
+charts/s5n/              the chart: catalog.yaml, variants.yaml, platform.yaml, values and schema, ci/ values fixtures
 cmd/s5n/                 in-cluster binary: the wiring Job and the apps' init containers; stdlib only
 cmd/box/                 host CLI over the Helm SDK; never shipped in the cluster image
 internal/apps/           per-app API clients, shared by the Job and box
 internal/wiring/         the wiring reconciler and the receipt it publishes
 internal/*conf/          one package per app's config file the init containers edit
 internal/migrate/        box migrate: discover, plan, one rewriter per app, apply
+internal/rpcfilter/      the rTorrent XML-RPC method filter
 install/platform/        the platform layer box installs: Gateway, cert-manager, the login, admission
-hack/                    kind config, e2e-kind.sh, e2e-box.sh, release and validation scripts
-docs/                    box.md, the design of record
+hack/e2e-kind.sh         the chart through helm, on kind
+hack/e2e-box.sh          the chart through box: platform scenarios, app cells, wiring groups
+hack/e2e/apps/           one file per catalog app: its values, source seed and read-back
+hack/e2e/groups.yaml     the wiring groups: which apps share a cluster, one stack per group
+hack/e2ecells/           prints the cell matrix from catalog.yaml
+hack/e2egroups/          prints the group matrix from groups.yaml and catalog.yaml
+hack/e2eapps/            the completeness check over hack/e2e/apps
+hack/changes/            the e2e's selection: what a pull request's diff proves
+hack/newapp/             the checks a new catalog app's files are kept in step with
+hack/shell-files         every script CI's shellcheck job reads
+hack/validate-chart.sh   helm lint and kubeconform over ci/ at one Kubernetes version
+hack/release, release.sh the release's decisions and the steps it runs
+docs/                    box.md, architecture.md, adding-an-app.md, the design of record
 site/                    the documentation site
 Dockerfile               the image the wiring Job and the init containers run
 ```
 
 ## CI and acceptance
 
-- Every PR and every push to main or develop: gofmt, `go vet`, `go test -race`,
-  golangci-lint on what the branch adds since develop, and `helm lint` with kubeconform
-  against 1.30, 1.34 and 1.37.
-- e2e on kind on every PR and every push to main or develop: a clean install with the
-  default apps, then:
-  - wiring ConfigMap complete
-  - hardlink proof passes
-  - wiring re-run is a no-op (no writes, verified via Arr API diffs)
-  - Sonarr can grab a test torrent through Prowlarr → qBittorrent → import as a hardlink
-- the same trigger runs the box e2e (`hack/e2e-box.sh all`) in parallel with it: the same
-  install done through `box bootstrap` instead of Helm, on three kind clusters -- one bare,
-  one with an address layer already in place, one whose Gateway implementation box refuses.
-- Release: a push to `main` whose net change since the last `s5n-v*` tag is only a patch or
-  digest bump of `variants.yaml` or `platform.yaml` tags the next chart patch once the
-  tests above are green, and publishes the image and chart; any larger change on `main`
-  waits for a maintainer's `s5n-v*` tag, and a `box-v*` tag is the maintainer's alone.
-  Nothing publishes from a push to `develop` or from a pull request.
-- Upgrade e2e: previous chart release → current release with data intact and wiring still
-  green.
-- Fresh-VPS smoke test (scheduled): Debian and Ubuntu images, curl → working stack in
-  under 10 minutes with no `kubectl` typed.
+- Every pull request and every push to main or develop: gofmt, `go vet`, `go test -race`,
+  `go mod tidy -diff`, golangci-lint on what the branch adds since develop, shellcheck over
+  every script `hack/shell-files` names, `helm lint` with kubeconform against 1.30, 1.34 and
+  1.37, and the release rehearsal (the release's own scripts on the tree).
+- The e2e is scoped by `hack/changes` on pull requests into develop. A change whose paths the
+  allowlist maps to one app runs that app's cell and the groups that run it; a path off the
+  allowlist, or a change outside the app entries of a chart file, runs everything; a change
+  that is only documentation runs none. A push to develop or main always runs the full e2e,
+  and a push diffs against develop's last green run.
+- The e2e layers, each on its own runner:
+  - the all-defaults kind smoke (`hack/e2e-kind.sh`): the default apps plus Jellyfin and a 4K
+    Radarr, through `helm`, with qBittorrent on its `lt1.2` variant. It asserts the wiring
+    ConfigMap, the hardlink proof, a wiring re-run that writes nothing, and one
+    Prowlarr → qBittorrent → import as a hardlink grab.
+  - app cells (`hack/e2ecells`): one kind cluster per catalog app, with the apps its
+    `requires` bring. The cell seeds a source install, migrates it, then asserts every pod
+    Ready, the route behind the login (or the app's own), its client paths without a session,
+    and its state read back through its own API.
+  - wiring groups (`hack/e2egroups` and `hack/e2e/groups.yaml`): one cluster per stack, every
+    `calls` edge in it asserted on the wiring Job's receipt and through each caller's own
+    test of each callee; the cross-app group's references are seeded in a source install and
+    read back after the migration. A `calls` edge in no group fails the groups' own test.
+  - platform scenarios (`hack/e2e-box.sh`): the same install through `box bootstrap` instead
+    of Helm, on kind — fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade,
+    migrate, migrate-keep and migrate-home.
+  - a real box on k0s (`hack/e2e-k0s.sh`), amd64 and arm64: the pinned k0s installed with
+    its checksum, the platform and three apps, the host guard's table and boot unit, a k0s
+    hop with every app container left running, a hop whose bytes verify and never start
+    leaving the box where it was, the release's own s5n image, a route behind the login, a
+    clean `box status` and a `box update` no-op.
+- Release: a push to `main` whose net change since the last `s5n-v*` tag is only a patch,
+  minor or digest bump of `variants.yaml` or `platform.yaml` (k0s and a 0.x pin's minor
+  excepted) tags the next chart patch once the checks above are green, and publishes the
+  image, the chart and `chart.sig`; any larger change on `main` waits for a maintainer's
+  `s5n-v*` tag, and a `box-v*` tag is the maintainer's alone. Nothing publishes from a push
+  to `develop` or from a pull request. After a release, `main` is merged back into `develop`
+  and the tests run again on it.
+- Upgrade: the platform scenarios' `upgrade` installs a published release, mirrors its charts
+  and fetches its box, then moves the box onto this tree's chart through the box's own update
+  path.
+- There is no scheduled fresh-VPS smoke test. `e2e-k0s` is the closest CI comes to a fresh
+  host, and a released box on a real VPS is still the maintainer's own check.
 
 ## Constraints
 
@@ -411,7 +450,7 @@ from needing a different chart:
 
 - One release = one namespace = one seedbox. Nothing assumes it is alone in the cluster;
   no hardcoded names, ports or paths.
-- uid/gid, data root, host and torrent port are all per-release values.
+- uid/gid, data root, host and node ports are all per-release values.
 - The wiring Job is namespace-scoped and has no cluster-wide RBAC.
 
 ## Open decisions
