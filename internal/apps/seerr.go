@@ -268,8 +268,8 @@ func locateSeerrArr(list []Item, spec SeerrArrSpec, ownedID int, recorded bool) 
 	return nil, false, false, 0, nil
 }
 
-// firstSeerrProfile is the lowest id an Arr reports, which is the profile its own root
-// folder defaults to: the same rule internal/apps uses for a root folder.
+// firstSeerrProfile is the lowest id an Arr reports: the app's own first choice, the same
+// rule EnsureRootFolder uses for a fresh root folder.
 func firstSeerrProfile(profiles []SeerrProfile) (SeerrProfile, bool) {
 	var best SeerrProfile
 	for _, p := range profiles {

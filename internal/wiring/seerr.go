@@ -57,7 +57,11 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 		r.stepLog(sc.Name+"/plex", "pending (needs one interactive Plex sign-in)")
 		// The Arr entries are written through the same admin session, so the same state
 		// leaves them alone; the rows say so rather than dropping the edge silently.
-		r.seerrArrsPending(res, c, sc, "Seerr has no admin account yet, so the Job cannot write")
+		r.seerrArrsPending(res, c, sc, func(inst Instance) string {
+			return fmt.Sprintf("Seerr has no admin account yet, so the Job cannot write its %s server: %s",
+				seerrArrLabel(inst), rehearsalTail(c.Rehearsal,
+					"sign in once at "+sc.PublicURL+" with Plex, then add it in Seerr's settings"))
+		})
 	}
 	return nil
 }
@@ -76,25 +80,39 @@ func (c *Config) seerrSignIn(sc SeerrConfig) string {
 // in as the person's server account (which makes it user 1), sync the server's
 // libraries and switch on the ones this release made, store the address people reach
 // the server at, and initialize. The Arr servers are a reference rather than the setup,
-// so they are reconciled on every run this Job has a session for.
+// so they are reconciled on every run whose Seerr this Job set up and still has.
 //
-// A Seerr that is already initialized is the person's, not this Job's: a migrated
-// Seerr brought its settings and a box that has been set up once keeps them. So is one
-// this Job initialized on an earlier run, whatever its flag says now.
+// A Seerr that is already initialized and that this Job did not set up is the person's:
+// a migrated Seerr brought its settings and an admin whose password box does not hold,
+// so signing in there would at best create a second, non-admin user. The rows say the
+// Arr entries are theirs rather than writing with an account the Job does not own.
 func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig, seerr *apps.Seerr, public apps.Public, arrKeys map[string]string) error {
 	name := sc.Name
 	arrs := seerrArrInstances(c)
-	setup := !public.Initialized && !owned.SeerrInitialized(name)
+	ours := owned.SeerrInitialized(name)
+	setup := !public.Initialized && !ours
 	switch {
 	case public.Initialized:
 		r.okStep(res, name+"/setup", "already initialized: left as it is")
-	case owned.SeerrInitialized(name):
+	case ours:
 		res.Steps = append(res.Steps, Step{Name: name + "/setup", Result: stepSkipped,
 			Detail: "this Job initialized this Seerr in an earlier run and does not set it up again: sign in to it to make an admin"})
 		r.stepLog(name+"/setup", stepSkipped+" (initialized by an earlier run)")
 	}
-	// Nothing to do on a Seerr nobody has to set up and no Arr to register: this is the
-	// box whose Seerr is the person's and whose Arrs are the person's too.
+	// A Seerr this Job did not set up has no account here whose rights it knows, and
+	// signing in with the person's Jellyfin account would make a stranger of the Job.
+	if !setup && (!public.Initialized || !ours) {
+		if !public.Initialized {
+			r.seerrArrsPending(res, c, sc, func(inst Instance) string {
+				return fmt.Sprintf("this Job set this Seerr up earlier and does not sign in to it again, so its %s server was left as it is: sign in to Seerr and check it", seerrArrLabel(inst))
+			})
+		} else {
+			r.seerrArrsPending(res, c, sc, func(inst Instance) string {
+				return fmt.Sprintf("Seerr was set up before this Job, which does not sign in to it, so its %s server is the person's: check it in Seerr's settings", seerrArrLabel(inst))
+			})
+		}
+		return nil
+	}
 	if !setup && len(arrs) == 0 {
 		return nil
 	}
@@ -117,7 +135,9 @@ func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRec
 				Detail: fmt.Sprintf("this Seerr was set up for %s on its own setup page and nobody finished it: finish it there, or reset its settings so the Job can set it up for this release's Jellyfin", server)})
 			r.stepLog(name+"/setup", stepPending+" (set up for "+server+")")
 		}
-		r.seerrArrsPending(res, c, sc, "this Seerr signs people in through another media server, so the Job cannot write")
+		r.seerrArrsPending(res, c, sc, func(inst Instance) string {
+			return fmt.Sprintf("this Seerr signs people in through another media server, so the Job cannot write its %s server", seerrArrLabel(inst))
+		})
 		return nil
 	case apps.SeerrServerJellyfin:
 		// An earlier run signed in and stopped before initialize: Seerr keeps the server it
@@ -134,7 +154,9 @@ func (r *Runner) seerrJellyfin(ctx context.Context, res *Result, owned *OwnedRec
 		res.Steps = append(res.Steps, Step{Name: name + "/login", Result: stepPending,
 			Detail: seerrSignInDetail(refused, c.Jellyfin.Username)})
 		r.stepLog(name+"/login", stepPending+" ("+refused.Code+")")
-		r.seerrArrsPending(res, c, sc, "Seerr refused the sign-in, so the Job cannot write")
+		r.seerrArrsPending(res, c, sc, func(inst Instance) string {
+			return fmt.Sprintf("Seerr refused the sign-in, so its %s server was left as it is", seerrArrLabel(inst))
+		})
 		return nil
 	}
 	r.okStep(res, name+"/login", c.Jellyfin.Username)
@@ -207,21 +229,14 @@ func (r *Runner) wireSeerrArrs(ctx context.Context, res *Result, owned *OwnedRec
 	return nil
 }
 
-// seerrArrsPending is the receipt of an Arr edge this run cannot write: Seerr has no
-// session, so the entry is the person's or does not exist yet. why says which.
-func (r *Runner) seerrArrsPending(res *Result, c *Config, sc SeerrConfig, why string) {
+// seerrArrsPending is the receipt of an Arr edge this run cannot write, one row per
+// Arr, each with the sentence its own case gives.
+func (r *Runner) seerrArrsPending(res *Result, c *Config, sc SeerrConfig, detail func(Instance) string) {
 	for _, inst := range seerrArrInstances(c) {
 		name := sc.Name + "/" + inst.Name
-		res.Steps = append(res.Steps, Step{Name: name, Result: stepPending,
-			Detail: fmt.Sprintf("%s its %s server: %s", why, seerrArrLabel(inst), r.seerrArrFix(c))})
+		res.Steps = append(res.Steps, Step{Name: name, Result: stepPending, Detail: detail(inst)})
 		r.stepLog(name, stepPending)
 	}
-}
-
-// seerrArrFix is what a person does to give the Job the session the Arr rows need: the
-// same sign-in the Seerr row asks for.
-func (r *Runner) seerrArrFix(c *Config) string {
-	return rehearsalTail(c.Rehearsal, "sign in to Seerr once as an administrator, then apply again")
 }
 
 // seerrArrInstances is the Arrs a Seerr can answer a request from: Sonarr for series and

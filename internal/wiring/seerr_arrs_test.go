@@ -165,9 +165,12 @@ func TestWiringSeerrRegistersEveryArr(t *testing.T) {
 func TestWiringSeerrAdoptsTheMigratedServer(t *testing.T) {
 	r, f := newSeerrHarness(t)
 	keys, roots := addSeerrArrs(t, r, f)
+	// A Seerr this Job set up on an earlier run: its record is what says so, and the
+	// person may have renamed the entry since.
 	f.initialized = true
 	f.mediaServer = 2
 	f.serverIP = "jellyfin"
+	f.cm = map[string]string{"owned.json": `{"version":1,"seerr":{"seerr":{"initialized":true}}}`}
 	host, port, err := hostPort(instanceURL(t, r, "sonarr"))
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +228,36 @@ func TestWiringSeerrAdoptsTheMigratedServer(t *testing.T) {
 	}
 	if f.arrWrites != writes {
 		t.Fatalf("the second run wrote %d Seerr server entries, want 0", f.arrWrites-writes)
+	}
+}
+
+// A Seerr set up before this Job is the person's: the Job cannot sign in as their
+// account, and signing in as the box's would create a second user. Its Arr rows say
+// the entries are theirs and nothing is written.
+func TestWiringSeerrLeavesAPersonSServersAlone(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	_, _ = addSeerrArrs(t, r, f)
+	f.initialized = true
+	f.mediaServer = 2
+	f.serverIP = "jellyfin"
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if f.signIns != 0 {
+		t.Fatalf("the Job signed in to a Seerr it did not set up (%d sign-ins)", f.signIns)
+	}
+	for _, name := range []string{"seerr/sonarr", "seerr/radarr"} {
+		s := step(res, name)
+		if s == nil || s.Result != stepPending {
+			t.Fatalf("%s = %+v, want pending", name, s)
+		}
+		if !strings.Contains(s.Detail, "person's") {
+			t.Errorf("%s detail = %q, want it to say the entries are the person's", name, s.Detail)
+		}
+	}
+	if f.arrWrites != 0 || f.arrTests != 0 {
+		t.Fatalf("a person's Seerr was written (%d writes, %d tests)", f.arrWrites, f.arrTests)
 	}
 }
 
