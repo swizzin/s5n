@@ -209,14 +209,22 @@ func (c *Catalog) Apps() []App {
 func (c *Catalog) PickerApps() []App {
 	out := c.Apps()
 	index := c.groupOrder()
+	// A group the manifest does not name sorts last, so a chart missing the list
+	// still reads in role order rather than putting one group first by accident.
+	pos := func(group string) int {
+		if i, ok := index[group]; ok {
+			return i
+		}
+		return len(index)
+	}
 	sort.SliceStable(out, func(i, j int) bool {
-		return index[out[i].Group] < index[out[j].Group]
+		return pos(out[i].Group) < pos(out[j].Group)
 	})
 	return out
 }
 
-// groupOrder is each group's place in the picker. A group the manifest does not
-// name sorts last, so a chart missing the list still reads in role order.
+// groupOrder is each group's place in the picker. A chart that names no order takes
+// the groups in the order their first app appears.
 func (c *Catalog) groupOrder() map[string]int {
 	index := make(map[string]int, len(c.groups))
 	for i, group := range c.groups {
