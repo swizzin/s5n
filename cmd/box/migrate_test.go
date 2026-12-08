@@ -620,3 +620,23 @@ func TestReadAsksASourceWithNoDownloadClientForItsDataRoot(t *testing.T) {
 		t.Fatalf("data = %#v, want the root the flag named and the library under it", read.plan.Data)
 	}
 }
+
+// dataRootAnswer is the guided question's rule: one absolute directory, which is
+// the most box can check before discovery reads the tree.
+func TestDataRootAnswer(t *testing.T) {
+	for _, tt := range []struct{ name, answer, want string }{
+		{"empty", "  ", "needs the directory"},
+		{"relative", "srv/library", "not an absolute path"},
+		{"absolute", "/srv/library", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := dataRootAnswer(tt.answer)
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatalf("dataRootAnswer(%q) = %v, want no error", tt.answer, err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("dataRootAnswer(%q) = %v, want it to name %q", tt.answer, err, tt.want)
+			}
+		})
+	}
+}
