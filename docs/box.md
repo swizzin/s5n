@@ -2084,6 +2084,17 @@ data. Everything it will change is written down before it changes anything.
   a localhost address another app stored is resolved by its port, and a Service's
   short name by the namespace of the app that stored it. An app's `kind` is one of
   `kubernetes`, `swizzin` or `docker`, and one plan may hold apps from several.
+- **A path key is the person's data or the image's own (proposed).** Every path an app's
+  config holds is decided one key at a time. A directory the person's data lived in goes
+  through the app's table, as its download and library paths do: a watch folder, a
+  category's save path, a directory a torrent is finished in. A path the image's own
+  install keeps — its plugin directory, a program a hook runs, a certificate store —
+  takes the value the chart's image uses, in one row saying what changed: a source on
+  another image keeps those elsewhere, and a migrated app pointing at one is an app whose
+  hooks never run. A path that is neither is carried as the source wrote it only when
+  nothing reads it (a list of directories a UI remembers); a line or key naming a program
+  the chart's image does not have stops the run and names itself, as any other path no
+  rule covers does.
 - **Data is adopted by renaming, never by moving (decided).** The plan's `data` key
   names the directory that becomes the seedbox's data path and the two directories
   under it that held the downloads and the media. When their names differ from box's
