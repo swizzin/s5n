@@ -1212,14 +1212,53 @@ func TestApplyInstallsCertManager(t *testing.T) {
 	}
 }
 
+// TestTheGatewayPinsPathNormalisation: the login's bypass regexes and an app's
+// own routes must read the same path, so the policy that travels with the Gateway
+// refuses escaped slashes and keeps merging adjacent ones. Envoy normalises dot
+// segments on the way in whatever this says; the other two are the fields that can
+// otherwise be a default, and a default is not a pin.
+func TestTheGatewayPinsPathNormalisation(t *testing.T) {
+	docs, err := gatewayObjects("eg", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy map[string]any
+	for _, doc := range docs {
+		if kind, _, _ := objectMeta(doc); kind == "ClientTrafficPolicy" {
+			policy = doc
+		}
+	}
+	if policy == nil {
+		t.Fatal("the Gateway manifest carries no ClientTrafficPolicy: the path the login judges is Envoy Gateway's default, not a pin")
+	}
+	if kind, ns, name := objectMeta(policy); ns != GatewayNamespace || name != "s5n-paths" {
+		t.Fatalf("policy = %s %s/%s, want %s/s5n-paths", kind, ns, name, GatewayNamespace)
+	}
+	spec, _ := policy["spec"].(map[string]any)
+	ref, _ := spec["targetRef"].(map[string]any)
+	if ref == nil || ref["group"] != "gateway.networking.k8s.io" || ref["kind"] != "Gateway" || ref["name"] != GatewayName {
+		t.Fatalf("targetRef = %v, want Gateway %s", ref, GatewayName)
+	}
+	path, _ := spec["path"].(map[string]any)
+	if path == nil {
+		t.Fatal("the policy sets no path: every field is still the implementation's default")
+	}
+	if got := path["escapedSlashesAction"]; got != "RejectRequest" {
+		t.Errorf("escapedSlashesAction = %v, want RejectRequest", got)
+	}
+	if got, ok := path["disableMergeSlashes"].(bool); !ok || got {
+		t.Errorf("disableMergeSlashes = %v (set %v), want false pinned: adjacent slashes merge", got, ok)
+	}
+}
+
 // The embedded manifests are what the e2e applies with kubectl.
 func TestEmbeddedManifests(t *testing.T) {
 	docs, err := ParseManifests(gatewayManifest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(docs) != 3 {
-		t.Fatalf("gateway manifest has %d documents, want namespace + GatewayClass + Gateway", len(docs))
+	if len(docs) != 4 {
+		t.Fatalf("gateway manifest has %d documents, want namespace + GatewayClass + Gateway + ClientTrafficPolicy", len(docs))
 	}
 	if kind, _, name := objectMeta(docs[0]); kind != "Namespace" || name != GatewayNamespace {
 		t.Fatalf("first document = %s %s", kind, name)
@@ -1229,6 +1268,9 @@ func TestEmbeddedManifests(t *testing.T) {
 	}
 	if kind, ns, name := objectMeta(docs[2]); kind != "Gateway" || ns != GatewayNamespace || name != GatewayName {
 		t.Fatalf("third document = %s %s/%s", kind, ns, name)
+	}
+	if kind, ns, name := objectMeta(docs[3]); kind != "ClientTrafficPolicy" || ns != GatewayNamespace || name != "s5n-paths" {
+		t.Fatalf("fourth document = %s %s/%s", kind, ns, name)
 	}
 
 	docs, err = ParseManifests(admissionPolicy)

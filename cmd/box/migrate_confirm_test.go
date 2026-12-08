@@ -111,7 +111,7 @@ func TestOneConfirmForTheWholeRun(t *testing.T) {
 	if !strings.Contains(printed, "  + cert-manager v1.21.3 · Envoy Gateway 1.9.3 · MetalLB 0.16.1 · admission policies\n") {
 		t.Errorf("the platform block is not the folded plan:\n%s", printed)
 	}
-	for _, detailed := range []string{"ClusterIssuers", "IPAddressPool", "the s5n Gateway"} {
+	for _, detailed := range []string{"ClusterIssuers", "IPAddressPool", "the s5n Gateway and its path policy"} {
 		if strings.Contains(printed, detailed) {
 			t.Errorf("the platform block carries a sub-step (%q), which the folded plan folds away:\n%s", detailed, printed)
 		}

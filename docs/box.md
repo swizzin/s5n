@@ -939,8 +939,10 @@ choose a cluster and so writes no record that would let the next run skip the pr
 A chart whose s5n image predates the proof's listener cannot be asked at all: its
 `probe listen` prints the usage and exits, which box reads from the container's log and
 reports as the chart being older than box, not as the cluster ignoring policy. That
-apply warns, records nothing and installs, and the first chart whose image has the
-listener proves the cluster.
+apply stops with one ✗ row naming what was not proved and the apps it would leave
+reachable, and `--trust-network-policy` is the operator's word that the cluster
+enforces policy: the run goes on with a `!` row and records no proof, so the first
+chart whose image has the listener proves the cluster.
 This is the ingress half of the same check `migrate` makes for a rehearsal's egress
 lock; kind enforces policies, so the e2e exercises the passing path and the refusals are
 unit tests.
@@ -1027,6 +1029,18 @@ On k3s this means Traefik's Gateway provider is not used; bootstrap stops and na
 channel, this can widen to every implementation that supports it, still with one auth
 mechanism. The NetworkPolicy lets in traffic from wherever the Envoy proxy runs, not from
 a namespace box assumes.
+
+**The edge's paths are pinned (decided).** A request path can mean different things to
+Envoy, the login and the app, and an Arr's `/api` is exempt from the login while the rest
+of its prefix is not: a path that one of them splits and another does not is a way past
+the login. So box applies a `ClientTrafficPolicy` named `s5n-paths` on its Gateway with
+every platform apply. Envoy normalises dot segments before any filter runs; adjacent slashes are
+merged; and a path carrying `%2F` or `%5C` is refused with a 400 instead of being
+forwarded for the app to decode. Refused rather than unescaped and redirected: no app box
+serves has a path segment that holds a slash, so an escaped slash can only mean a path
+split the login and the app would read differently, and a refusal leaves nothing for two
+parties to agree on. The policy rides in the Gateway's own step, so the plan's one
+Gateway row carries it and every platform run re-applies it like the Gateway itself.
 
 What `configure` does (decided):
 

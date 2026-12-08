@@ -43,6 +43,9 @@ const (
 	// EnvoyGatewayConfigKey is the ConfigMap key holding the EnvoyGateway document: the
 	// file the controller reads (gateway-helm templates/envoy-gateway-config.yaml).
 	EnvoyGatewayConfigKey = "envoy-gateway.yaml"
+	// envoyGatewayGroup is the group of Envoy Gateway's own objects: the SecurityPolicy
+	// that carries the login and the ClientTrafficPolicy that pins the edge's paths.
+	envoyGatewayGroup = "gateway.envoyproxy.io"
 
 	// MetalLBChart is the MetalLB chart in L2 mode: `type: LoadBalancer` on bare metal.
 	MetalLBChart     = "metallb"
@@ -1261,7 +1264,7 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 		Component: bootstrap.ComponentGateway,
 		Kind:      StepManifests,
 		What:      gatewayStepName(gatewayClass, installEnvoy),
-		Plan:      "the s5n Gateway",
+		Plan:      "the s5n Gateway and its path policy",
 		Documents: objects,
 	})
 
@@ -1457,6 +1460,7 @@ func preflightAccess(plan Plan) []Access {
 		{Verb: kube.VerbApply, Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies", What: "validating admission policies"},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gatewayclasses", What: "gateway classes"},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gateways", Namespace: GatewayNamespace, What: "gateways"},
+		{Verb: kube.VerbApply, Group: envoyGatewayGroup, Resource: "clienttrafficpolicies", Namespace: GatewayNamespace, What: "the edge's path policy"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "ipaddresspools", Namespace: MetalLBNamespace, What: "MetalLB address pools"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "l2advertisements", Namespace: MetalLBNamespace, What: "MetalLB L2 advertisements"},
 		{Verb: kube.VerbApply, Group: "cert-manager.io", Resource: "clusterissuers", What: "cert-manager ClusterIssuers"},
