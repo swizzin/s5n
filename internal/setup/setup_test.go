@@ -223,6 +223,10 @@ type fakePrompt struct {
 	// pickers is every MultiSelect field, in order, so a test can read the order
 	// the apps are shown in.
 	pickers []MultiSelect
+	// selects is every Select field, in order, so a test can read a question's
+	// options and its default; selectAnswers are the answers it returns.
+	selects       []Select
+	selectAnswers []string
 }
 
 func (p *fakePrompt) pop(list *[]string) (string, bool) {
@@ -281,8 +285,14 @@ func (p *fakePrompt) Confirm(f Confirm) (bool, error) {
 
 func (p *fakePrompt) Select(f Select) (string, error) {
 	p.events = append(p.events, "select:"+f.Key)
+	p.selects = append(p.selects, f)
 	if p.cancelAt == "select" {
 		return "", ErrCancelled
+	}
+	if len(p.selectAnswers) > 0 {
+		v := p.selectAnswers[0]
+		p.selectAnswers = p.selectAnswers[1:]
+		return v, nil
 	}
 	return f.Default, nil
 }
@@ -532,7 +542,7 @@ func TestTheAppPickerFollowsTheCatalogsGroups(t *testing.T) {
 		got = append(got, option.Value)
 	}
 	// testdata/chart's catalog lists its groups tools, library, media.
-	if want := "gamma,alpha,beta"; strings.Join(got, ",") != want {
+	if want := "gamma,alpha,beta,flood"; strings.Join(got, ",") != want {
 		t.Fatalf("picker = %s, want the catalog's order %s", strings.Join(got, ","), want)
 	}
 }
@@ -1345,6 +1355,8 @@ apps:
         enabled: false
     gamma:
         enabled: false
+    flood:
+        enabled: false
 `
 
 // stubResolver answers a fixed map, so init's issuer decision never depends on the
@@ -1595,5 +1607,91 @@ func TestASecondRunOverTheSamePodNetworkWritesNothing(t *testing.T) {
 	}
 	if len(res.GrantChanged) != 0 {
 		t.Fatalf("the second run rewrote %v, want nothing", res.GrantChanged)
+	}
+}
+
+// Flood drives one client: with one picked there is nothing to ask, and the row
+// says which one it drives so the answer is visible.
+func TestFloodDrivesTheOnlyClientPicked(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"beta", "flood"}}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.selects) != 0 {
+		t.Fatalf("asked %d client questions, want none with one client picked", len(h.prompt.selects))
+	}
+	if values := h.read(h.valuesPath); !strings.Contains(values, "flood:") || !strings.Contains(values, "client: beta") {
+		t.Fatalf("Flood does not drive the only picked client:\n%s", values)
+	}
+	if out := h.out.String(); !strings.Contains(out, "flood") || !strings.Contains(out, "drives beta") {
+		t.Fatalf("the screen does not say what Flood drives:\n%s", out)
+	}
+}
+
+// With more than one client picked, setup asks which one, defaulting to the first
+// of the catalog's list, and writes the answer.
+func TestFloodAsksWhichClientWhenThereIsAChoice(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha", "beta", "flood"}}
+	h.prompt.selectAnswers = []string{"beta"}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.selects) != 1 {
+		t.Fatalf("asked %d client questions, want one", len(h.prompt.selects))
+	}
+	sel := h.prompt.selects[0]
+	if sel.Key != "apps.flood.client" || sel.Default != "alpha" {
+		t.Fatalf("question = %+v, want apps.flood.client defaulting to the first", sel)
+	}
+	var got []string
+	for _, o := range sel.Options {
+		got = append(got, o.Value)
+	}
+	if strings.Join(got, ",") != "alpha,beta" {
+		t.Fatalf("options = %v, want the picked clients only", got)
+	}
+	if values := h.read(h.valuesPath); !strings.Contains(values, "client: beta") {
+		t.Fatalf("the answer is not in the values:\n%s", values)
+	}
+}
+
+// The client question starts from the answer the files hold, so a configure re-run
+// shows what Flood drives and keeps it when the person presses enter.
+func TestFloodShowsTheClientItsFilesName(t *testing.T) {
+	h := newHarness(t)
+	values := strings.Replace(reRunValues, "    flood:\n        enabled: false", "    flood:\n        enabled: true\n        client: beta", 1)
+	write(t, h.grantPath, reRunGrant)
+	write(t, h.valuesPath, values)
+	h.prompt.inputs = []string{"old.example.com"}
+	h.prompt.multis = [][]string{{"alpha", "beta", "flood"}}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("re-run: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.selects) != 1 || h.prompt.selects[0].Default != "beta" {
+		t.Fatalf("selects = %+v, want one question defaulting to the files' beta", h.prompt.selects)
+	}
+}
+
+// rTorrent wins the default when it is picked, and the catalog's order decides
+// when it is not.
+func TestFloodDefaultsToRTorrentWhenItIsPicked(t *testing.T) {
+	for _, c := range []struct {
+		candidates []string
+		want       string
+	}{
+		{[]string{"qbittorrent", "rtorrent"}, "rtorrent"},
+		{[]string{"qbittorrent", "transmission"}, "qbittorrent"},
+	} {
+		if got := floodClient(c.candidates, nil); got != c.want {
+			t.Fatalf("floodClient(%v) = %q, want %q", c.candidates, got, c.want)
+		}
+	}
+	base := map[string]any{"apps": map[string]any{"flood": map[string]any{"client": "transmission"}}}
+	if got := floodClient([]string{"qbittorrent", "transmission"}, base); got != "transmission" {
+		t.Fatalf("floodClient kept %q, want the file's transmission", got)
 	}
 }

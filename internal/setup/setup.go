@@ -478,6 +478,12 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		// nothing.
 		d.report().Muted("nothing runs yet: this box has no apps. box configure adds one, box migrate brings an existing install")
 	}
+	// Flood drives one client: the one picked, or the one the person chooses of
+	// the picked ones.
+	floodAnswers, err := d.askFloodClient(opts, apps, base)
+	if err != nil {
+		return res, d.stop(err)
+	}
 	// The hardlink contract has two ends, and only a box with both can lose one to a
 	// mount on another filesystem.
 	d.warnMountFilesystems(mounts, paths[0].report.Mount, apps, dataPath)
@@ -562,6 +568,8 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 
 	// Each selected app's own questions; a transient one waits for apply's confirm.
 	var stored []answer
+	// Flood's client is part of the app answer, asked with it.
+	stored = append(stored, floodAnswers...)
 	// Which apps run is the user's answer, written to their values file: the grant
 	// only allows them.
 	for _, name := range d.Catalog.Names() {

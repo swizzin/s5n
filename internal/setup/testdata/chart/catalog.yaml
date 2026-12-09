@@ -42,3 +42,14 @@ apps:
     # alone: init carries the catalog's list to the login it installs.
     login: own
     questions: []
+  # A UI that drives one of the apps above: the fixture's stand-in for a client
+  # Flood drives, so the client question is exercised without the real chart's
+  # names.
+  flood:
+    description: a web UI over one app
+    group: media
+    instances: false
+    default: false
+    requires:
+      - [alpha, beta]
+    questions: []

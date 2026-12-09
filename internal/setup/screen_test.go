@@ -19,7 +19,7 @@ func TestTheInitScreenIsOneRowPerFact(t *testing.T) {
 		"· box.example.com  self-signed",
 		"owner: uid 1000, gid 1000",
 		"✓ grant",
-		"✓ values         3 keys",
+		"✓ values         4 keys",
 		"✓ directories",
 	}
 	// The path block is the prompt's note; a terminal draws the same table.
