@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
@@ -136,6 +137,24 @@ func TestPreflightRefusals(t *testing.T) {
 	}
 }
 
+// A source that ran no download client and mounted no library names neither
+// directory, and the plan adopts the root alone: preflight has nothing to rename
+// and passes, where a plan naming a directory that is gone is refused.
+func TestPreflightAcceptsAPlanThatAdoptsOnlyTheRoot(t *testing.T) {
+	f := newFixture(t)
+	doc := strings.Replace(f.doc, "  downloads: Downloads\n  media: media\n", "", 1)
+	p, err := plan.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse the plan: %v", err)
+	}
+	env := f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))
+	before := hashTree(t, f.root)
+	if err := Preflight(p, []byte(doc), env); err != nil {
+		t.Fatalf("preflight refused a plan that renames nothing: %v", err)
+	}
+	sameTree(t, "the host", before, hashTree(t, f.root))
+}
+
 func TestPreflightAcceptsTheBoxsOwnRenameTarget(t *testing.T) {
 	f := newFixture(t)
 	for _, dir := range []string{"downloads/movies", "downloads/tv/subdir"} {
@@ -146,6 +165,28 @@ func TestPreflightAcceptsTheBoxsOwnRenameTarget(t *testing.T) {
 	p, raw := f.plan()
 	if err := Preflight(p, raw, f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))); err != nil {
 		t.Fatalf("preflight refused the box's own empty category directories: %v", err)
+	}
+}
+
+// The install answers a host path through a link with the directory it really names, so
+// a plan that still carries the link's name is the same data root: adopting it is not a
+// mismatch.
+func TestPreflightAcceptsTheDataRootThroughALink(t *testing.T) {
+	f := newFixture(t)
+	link := filepath.Join(f.root, "data-link")
+	if err := os.Symlink(f.dataRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	// The plan carries the name discovery read on the source; the grant the install
+	// wrote carries where that name really is.
+	raw := []byte(strings.ReplaceAll(f.doc, f.dataRoot, link))
+	p, err := plan.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse the plan: %v", err)
+	}
+	env := f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))
+	if err := Preflight(p, raw, env); err != nil {
+		t.Fatalf("preflight refused a plan whose data root is the grant's through a link: %v", err)
 	}
 }
 

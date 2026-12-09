@@ -252,6 +252,13 @@ type Options struct {
 	// directories it read: a run that leaves a tree here is only copied from it
 	// on the host that names itself the same. Empty is a host without one.
 	MachineID string
+	// DataPath is the source's data root, for a source that runs no download
+	// client and so has nothing to anchor it on: box adopts it as the seedbox's
+	// data path. Empty asks AskDataRoot, or refuses and names the flag.
+	DataPath string
+	// AskDataRoot asks the person for that root, offered the directory discovery
+	// found beside the source's library. Nil is a run with no terminal to ask.
+	AskDataRoot func(defaultRoot string) (string, error)
 }
 
 // Report is everything the operator should see that the plan does not hold.
@@ -311,6 +318,9 @@ type discovery struct {
 	variantsRead bool
 
 	instances []*instance
+	// children is a data root's own directories, by root: a source whose app
+	// mounts the root itself names what it keeps there no other way.
+	children map[string][]string
 }
 
 // Discover reads a source and returns the plan that migrates it, with what it
@@ -318,7 +328,7 @@ type discovery struct {
 // discovery cannot map onto the chart's data contract is refused here rather
 // make by hand (docs/box.md, "Data is adopted by renaming, never by moving").
 func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report, error) {
-	d := &discovery{opt: opt}
+	d := &discovery{opt: opt, children: map[string][]string{}}
 	if src == nil {
 		return nil, d.rep, errors.New("discover: no source to read")
 	}
@@ -359,7 +369,7 @@ func Discover(ctx context.Context, src Source, opt Options) (*plan.Plan, Report,
 		return nil, d.rep, errors.New("no catalog app runs in the source: discovery found no workload whose image is one of the apps box installs")
 	}
 	for _, in := range d.instances {
-		if err := d.readApp(in); err != nil {
+		if err := d.readApp(ctx, in); err != nil {
 			return nil, d.rep, err
 		}
 	}
@@ -419,9 +429,11 @@ type instance struct {
 	// container is the workload's container that runs the app.
 	container Container
 	// configMount is the container directory the app's config is mounted at,
-	// and configDir the host directory behind it.
-	configMount string
-	configDir   string
+	// and configDir the host directory behind it. configVolume is the volume,
+	// which a mount of the same volume elsewhere must not count as data.
+	configMount  string
+	configDir    string
+	configVolume string
 	// ports are the ports the app listened on in the source.
 	ports []int
 	// downloadCategory is the qBittorrent category this app's own download
@@ -429,6 +441,13 @@ type instance struct {
 	// mediaServer is the server a Seerr signs in to, plex or jellyfin, read
 	// from its settings; empty for every other app.
 	mediaServer string
+	// musicFolder is the directory a Navidrome library scans, as its pod saw it;
+	// empty for every other app and for one that never started.
+	musicFolder string
+	// home is where the source image keeps its own files, as the container saw
+	// it, and homeHost the same directory on the host. Both are empty for an app
+	// whose files are all in its config, and for a home not on a host mount.
+	home, homeHost string
 }
 
 // classify decides which workloads are catalog apps, and what box will call
@@ -561,6 +580,49 @@ func (c Container) mountAt(dir string) (Mount, bool) {
 		}
 	}
 	return Mount{}, false
+}
+
+// mountOf is the deepest of the container's mounts that covers dir. The volume
+// behind a mount may name no host directory at all: the caller says what that
+// means.
+func (c Container) mountOf(dir string) (Mount, bool) {
+	best := -1
+	var found Mount
+	for _, m := range c.Mounts {
+		if _, ok := trimDir(dir, m.Path); !ok || len(path.Clean(m.Path)) <= best {
+			continue
+		}
+		best, found = len(path.Clean(m.Path)), m
+	}
+	return found, best >= 0
+}
+
+// isConfigMount says a mount is the app's config claim: the same container path,
+// or the volume behind the config directory when it is mounted above it.
+func (in *instance) isConfigMount(m Mount) bool {
+	return path.Clean(m.Path) == in.configMount || (m.Volume == in.configVolume && covers(m.Path, in.configMount))
+}
+
+// onConfig says a container path is on the app's config claim, which is a claim
+// and never data.
+func (in *instance) onConfig(containerPath string) bool {
+	m, ok := in.container.mountOf(containerPath)
+	return ok && in.isConfigMount(m)
+}
+
+// mountHost is the host directory of the mount a container path came from: the
+// whole tree the operator mounted there, not the path inside it. False when that
+// mount is the config claim or names no host directory.
+func (in *instance) mountHost(containerPath string) (string, bool) {
+	m, ok := in.container.mountOf(containerPath)
+	if !ok || in.isConfigMount(m) {
+		return "", false
+	}
+	vol, ok := in.wl.Volumes[m.Volume]
+	if !ok || vol.HostPath == "" {
+		return "", false
+	}
+	return path.Clean(vol.HostPath), true
 }
 
 // portNamed is a port of the workload's pod by the name its container declares

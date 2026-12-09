@@ -2,7 +2,7 @@
 
 `box` is the host CLI for s5n: it installs the platform, runs seedboxes, keeps them
 updated and removes them again. This document is how box is used and how it behaves.
-`PLAN.md` holds the product plan and the data contract; where the two disagree, this
+`architecture.md` holds the architecture and the data contract; where the two disagree, this
 document is newer for anything about box itself.
 
 Each section marks its status:
@@ -60,8 +60,8 @@ What box acts on depends on who runs it.
 | a user | that user's seedbox only |
 
 One user gets one seedbox: their own apps, their own downloads and their own config,
-isolated from everyone else's. Multi-user stays barebones: no quotas, billing,
-panels or other enterprise features.
+isolated from everyone else's. Multi-user stays barebones: no quotas, billing or
+panels.
 
 **A seedbox's namespace is `s5n-<login>` (decided).** Root's own too: login `alice`
 lands in `s5n-alice`, beside box's own `s5n-system` and `s5n-gateway`, so a second
@@ -79,9 +79,9 @@ certificates are per host name.
 
 **Users get a shell (decided).** They need one to run box and to reach their own media.
 
-**Root installs and removes apps; users run their own (decided).** Users can read logs,
+**Root allows apps; users turn them on and off and run them (decided).** Users can read logs,
 restart, update and back up their own apps; restart and backup are planned. Root decides
-which apps they have.
+which apps they may have.
 
 ### Two files per seedbox (decided)
 
@@ -90,10 +90,11 @@ pointing at someone else's downloads would end the isolation. So each seedbox is
 into what root grants and what the user tunes:
 
 - **Grant**, `/etc/s5n/seedboxes/<user>.yaml`, root-owned: domain, namespace,
-  puid/pgid, data and config paths, the apps the user has. Root edits it with
-  `box adduser`, `box install` and `box remove` (planned).
+  puid/pgid, data and config paths, the apps the user may run, their node ports and
+  instances. Root edits it with `box adduser` (planned), `box allow` and `box disallow`.
 - **Values**, `~<user>/.config/box/values.yaml`, user-owned: everything else the
-  schema allows (app settings, tuning, image variants, schedules).
+  schema allows (which allowed apps and instances run, app settings, tuning, image
+  variants, schedules).
 
 Hand edits to either file are preserved: box reads, merges and diffs, and never
 regenerates a file from scratch. box merges the two, and the grant always wins. A grant
@@ -106,6 +107,100 @@ release's `values.schema.json`, and edits either file by splicing the bytes of t
 key that changed, so comments, key order, blank lines and indentation survive. `box` is
 not wired to it yet. The per-key decision of what the grant owns lives in
 `internal/seedbox/grant.go`; the torrent port below is treated as the grant's for now.
+
+### The grant allows apps; values turns them on (decided)
+
+The grant says which apps a user may run; whether they run them is the user's (decided). Root
+can keep a user off the media servers and leave them every torrent client.
+
+**The allowlist (decided).** `allow:` is a grant key: app names and catalog groups. `all`
+allows every app.
+
+```yaml
+# /etc/s5n/seedboxes/alice.yaml
+allow: [torrent, usenet, indexers, library, filebrowser]
+```
+
+Each catalog entry names one `group:`, named for the job rather than the app family, so a
+replacement lands in the group of what it replaces. A new catalog app in an allowed group is
+allowed with no root edit, and starts off. The catalog check refuses an app with no group and a
+group named like an app. The groups may still be refined:
+
+| group | apps |
+|---|---|
+| `torrent` | qbittorrent, transmission, rtorrent, deluge, qui, flood, autobrr, pbh |
+| `usenet` | sabnzbd, nzbget, nzbhydra2 (an indexer, useless without usenet) |
+| `library` | sonarr, radarr, lidarr, bazarr |
+| `indexers` | prowlarr, jackett |
+| `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web, jfa-go |
+| `tools` | filebrowser, netronome, syncthing |
+
+A grant without `allow:` is an error naming the key; a missing key never means every app.
+`box configure` writes `allow: [all]` for root's own box (decided).
+
+**The app picker reads its order from the catalog (decided).** The catalog's `groups:` line
+names the groups in the order `box configure` shows them, and each group's apps follow the
+order the catalog has them in. The table above is that order: the torrent clients first,
+then usenet, then the Arrs, the indexers, the media servers and their companions, the tools.
+A chart that ships no `groups:` list is still shown a role at a time, the groups taking the
+order their first app appears in, so the picker keeps no list of its own.
+
+**On and off are the user's (decided).** `apps.<app>.enabled` is a values key. box refuses an
+app the values turn on that the grant does not allow, naming the app, the values line and the
+grant's `allow:` line. `requires` is checked against the apps turned on; allowing an app whose
+requirement no allowed app can meet is refused at the allow.
+
+**Node ports are assigned when root allows the app (decided).** A user cannot pick a port
+shared with every other box, and a port assigned at allow needs nothing of root's in the user's
+path. A port is held for an app never turned on; disallowing frees it. Reservations past the
+lower band take ports from the rest of the range ("Root assigns the node ports apps declare").
+The user opens and closes each granted port in values (decided); a closed port has no node
+Service. Peer and sync ports start open, the Deluge thin client's daemon port closed. The
+number and the Service's type stay the grant's: a user writes `apps.<app>.<block>.enabled`,
+a closed port keeps its number and the app its own listener, and a path the release dials
+inside the cluster — Deluge's daemon port — stays.
+
+**Instances: root allows, the user runs (decided).** The grant's instance
+list (suffix, host, category) stays whole: a suffix is a host name and a certificate, a category
+a directory. The list holds no `enabled`. The user names the instances that run in values,
+`apps.sonarr.run: [sonarr, sonarr-4k]`; an app turned on with no `run` runs its default
+instance. box folds that into the list before rendering, and the chart does not change. The key is box's,
+never read by the chart, and says so in its comment. An instance named there that the grant's
+list does not hold is refused like a disallowed app.
+
+**The cluster enforces the allowlist (decided).** A user's admission parameters
+(`s5n-grant-<namespace>`) narrow to it: `blessedRepositories` holds the blessed repositories of
+the allowed apps plus box's own image, which the wiring Job runs, and `nodePorts` the ports of
+the allowed apps. Otherwise a user's kubeconfig runs a disallowed app's image past box. This
+needs each repository to belong to one app, which the catalog check enforces. Root's box is
+unbound, so `all` narrows nothing there.
+
+**Commands (decided).**
+
+| command | who | does |
+|---|---|---|
+| `box allow <app\|group>` | root | adds to the grant's `allow:`, assigns the node ports, rewrites the admission parameters; `--instance <name>` adds an instance to the grant's list |
+| `box disallow <app\|group>` | root | removes from `allow:`, writes `enabled: false` into the user's values, applies and frees the ports; keeps the config; `--purge` deletes it |
+| `box install <app>` | root, user | writes `enabled: true` into the user's values and applies; `--instance <name>` turns on one instance; refuses an app the grant does not allow |
+| `box remove <app>` | root, user | writes `enabled: false` and applies; keeps the config; `--purge` deletes it |
+
+Root runs `install` and `remove` on a user's box with `--user`, which arrives with `adduser`:
+today every app command acts on root's own box. Editing values and `box apply` does the
+same, and so will a dashboard's change requests, which never touch the grant.
+
+`disallow` leaves grant, values and release agreeing (decided): a root action never leaves a
+values file the user's next apply refuses, so the refusal fires only if the user turns the app
+back on by hand. Config is deleted only by a typed `--purge` (decided). The config is the
+user's, under their uid, so `remove --purge` is theirs too; turning an app off in values never
+deletes.
+
+**Migration (decided).** One grant migration on the first
+`box apply` or `box update` that carries it: each grant `apps.<app>.enabled` and each instance's
+`enabled` move to the user's values file, spliced with comments kept. A user's grant gets
+`allow:` listing exactly the apps that were on, by name, never a group, so nothing widens.
+Root's own grant gets `all`. It raises `upgrade-from` per the version floor policy, and the
+upgrade e2e proves it: a grant from the floor release in, the same apps and instances running
+out.
 
 ### Storage: host paths and claims box creates (decided)
 
@@ -140,6 +235,17 @@ after the apps started is seen by them: each app's `/data` is mounted with
 - **`configure` creates the paths.** Guided configure reports back what it found: device, mount
   point, free space and owner. Unattended runs make the same check. Both
   refuse a data path the apps can't write.
+
+**A grant can carry more than the data root.** A second disk, or an array someone will
+not move, is `storage.mounts.<name>.path`: root grants one host directory per name, and
+every app sees it at `/data/<name>`, so the data contract stays one tree. A name may not be
+`downloads`, `media` or `sync`, and a path may not overlap the data or config root. box
+creates its claim like the two roots (`<namespace>-s5n-mount-<name>`), and `configure`
+makes the directory under the data root the mount lands on. `box configure --mount
+<name>=<dir>` grants one and `--mount <name>=` drops it: the next apply deletes its claim
+and volume and leaves the host directory alone. Configure checks the box's user can write
+there and warns, without refusing, when the directory is on another filesystem than the
+data root: a download moved into such a mount is a copy, not a hardlink.
 
 **A path does not move once the box is installed.** The first `apply` binds each host path to
 a static volume of box's own, and a volume's path never changes in place: `configure` shows
@@ -208,7 +314,7 @@ SSH is the host's business, the way mounts are: box never edits sshd's configura
   and their box acts through their namespace kubeconfig (mode 0600 in their home), not
   through a password.
 - **SFTP-only accounts are not part of v1.** They need sshd configuration, which box
-  doesn't own; they belong with the enterprise track's SSH routing.
+  doesn't own.
 
 ### How a user's box gets its power (proposed)
 
@@ -229,30 +335,34 @@ user can't change it:
 user holds a kubeconfig for their namespace and can skip box (`kubectl set image`,
 `helm upgrade` with their own values, a Service on any nodePort). So root installs a
 ValidatingAdmissionPolicy at `bootstrap` and binds it to each user namespace at
-`adduser` (planned), with that user's grant as its parameters: only blessed image
-repositories, only the granted nodePort and Service type, only the user and group its
+`adduser` (planned), with that user's grant as its parameters: only the blessed image
+repositories of the apps it allows, only the granted nodePorts and Service type, only the user and group its
 pods run as, and no SecurityPolicies or Gateways of the user's own (see Logins). Pod
 Security `restricted` still does the rest. This raises the chart's `kubeVersion` floor to
 1.30, where the API is GA.
 
-**Root assigns the torrent port (decided).** It's a port on the node that every seedbox
-shares, so it lives in the grant with the Service type. `box configure` settles it once: a port
-the grant already holds is kept, and so is the one an installed seedbox's peers Service is
-already on; otherwise box picks one at random from the lower band of the NodePort range
-(30000-30085 for the default range), skipping every nodePort a Service in the cluster
-holds. Kubernetes assigns its own nodePorts (a LoadBalancer's, one per listener) from the
-rest of the range and reaches into that band only when the rest is full, so a port there
+**Root assigns the node ports apps declare (decided).** A port on the node is shared by
+every seedbox, so it lives in the grant with its Service type. The chart's catalog says
+which apps expose one, and `box configure` settles each, in catalog order, for every app
+it allows: a port the grant already holds is kept; otherwise box picks one at random
+from the lower band of the NodePort range (30000-30085 for the default range), skipping
+every nodePort a Service in the cluster holds and every port this run already picked.
+Kubernetes assigns its own nodePorts (a LoadBalancer's, one per listener) from the rest
+of the range and reaches into that band only when the rest is full, so a port there
 isn't taken out from under the box; a fixed port outside it can be, and then every apply
-fails. A band with no free port refuses before any write. A migrate install decides it
-too, though it installs with every app off (the plan's qBittorrent is switched on
-afterwards): the source's own peer port is kept when it lies in this cluster's NodePort
-range and no Service holds it, because trackers and any forward the operator set already
-point at it, and one is picked for the band otherwise. The line configure prints says which.
-The chart ships no default: a fixed number is the collision this decision exists for, so a
-helm install must set the key. A box installed while the chart did default it has no port
-in either file; `box apply` and `box update` keep the number its release already renders
-(31111, the chart's old default) and never pick a new one. A first install with no port
-in its grant is refused and names `box configure`, which picks one.
+fails. When the band has no free port, box picks from the rest of the range instead, and
+only a range with no free port at all refuses, before any write; a port above the band
+is never reassigned once its Service exists, so the exposure is only between the pick
+and the first apply. A migrate install decides them too, though it installs with every
+app off (the plan's apps are switched on afterwards): each port the source announced
+(qBittorrent's peer port, Syncthing's sync port) is kept when it lies in this cluster's NodePort range and no Service holds it, because trackers
+and any forward the operator set already point at it, and one is picked otherwise. The
+line configure prints says which. The chart ships no default for qBittorrent's torrent
+port: a fixed number is the collision this decision exists for, so a helm install must
+set the key. A box installed while the chart did default it has no port in either file;
+`box apply` and `box update` keep the number its release already renders (31111, the
+chart's old default) and never pick a new one. A first install with no port in its grant
+is refused and names `box configure`, which picks one.
 
 ## Logins (decided, mechanism proposed)
 
@@ -284,6 +394,16 @@ password into `qBittorrent.conf`, so qBittorrent never mints a temporary one and
 prints it to its log, but nothing is given it. `box configure` no longer asks for a
 qBittorrent login name; `apps.qbittorrent.webuiUsername` keeps its `admin` default only
 so that existing values still validate.
+
+**rTorrent's XML-RPC has one door per kind of client (decided).** The Arrs, autobrr and
+PeerBanHelper speak XML-RPC over HTTP and reach it through the chart's method filter,
+which admits only the methods a client sends; a `box shell` uses the filter's second
+listener. Flood's rTorrent client speaks the daemon's SCGI framing, which `/RPC2` is
+not, so the filter answers that too, on a third listener its Flood profile owns: the
+daemon's socket stays a unix socket no pod dials, and the NetworkPolicy names Flood's
+pod alone for that port. A Flood that drives qBittorrent, Transmission or Deluge reaches
+that client's ordinary API, and its own catalog entry names every client it can drive
+while the chart admits it to just the one.
 
 **Who the login is (proposed).** The web login and the account that owns the files are
 different things, so `configure` offers one and shows the other. The default is the name of
@@ -326,6 +446,21 @@ flag, prints no row on a box whose Seerr already has its admin (a migrated one d
 from the settings its snapshot carried), and names `seerr.<domain>` — never a
 `/seerr` path — as the address to sign in at.
 
+**Seerr's Arrs are the wiring Job's (decided).** A request a person approves goes to
+the Arr named in Seerr's own settings, so the Job registers every Sonarr and Radarr
+this release runs there: the release's address and base, the Arr's key, and the root
+folder and first quality profile the Arr reports behind Seerr's own connection test,
+which is called before anything is saved. Each entry is `default` for its kind and
+marked 4K from the instance's `4k` suffix, so a 4K pair serves 4K requests. The entry
+is owned by its id, adopted by the address it dials on a migrated box, and on update
+only those fields are overlaid: the name, tags and switches stay the person's. The Job
+writes them on a Jellyfin-mode Seerr it set up itself, whose owner is the box login and
+whose password is in the release Secret, and on later runs of one it recorded setting
+up. A Seerr set up before box (a migrated one), or set up by a person through Plex
+afterwards, has an owner whose password box does not hold: its rows are `pending` and
+say the server entries are the person's, because signing in as the box's account would
+create a second, non-admin user rather than take over.
+
 **Jellyfin keeps its own accounts, and box makes the one a person has to know
 (decided).** Its players authenticate against the server with its own tokens, so it
 is served at `jellyfin.<domain>` and that host bypasses the login, like Plex's. Its
@@ -361,7 +496,12 @@ The person's password is the one app credential box shows, once, on the run that
 made it: the chart generates it into the release Secret and box reads it back after
 that apply, so no values file and no later run carries it. The release Secret is its
 only copy, so a person who changes it in the app breaks nothing and a re-run never
-resets it. A migrated server keeps the accounts it had -- the database rewriter
+resets it. Emby's is the same rule and the same shape -- a key in the Secret, shown
+by the apply that made it -- and a migrated Emby keeps the accounts it had: its
+wizard flag is `config/system.xml`'s `IsStartupWizardCompleted`, and the chart's init
+container finds it complete, so it names nobody and writes no password over an
+account the source had. A person signs in to a migrated one with the account they
+already used. A migrated server keeps the accounts it had -- the database rewriter
 renames nothing -- and box's automation account is added beside them; when the
 source's own administrator password is not one box holds, the receipt names the
 accounts it found rather than renaming or resetting one. When box holds no password
@@ -371,6 +511,12 @@ password to, the steps that need a session are `skipped` with the same sentence,
 the Job carries on to every other app: nothing about a Jellyfin password is a reason
 to leave a box's Arrs unwired. A server that is unreachable or answers 5xx is still a
 failed step.
+
+jfa-go keeps no accounts of its own -- its admin page signs in to Jellyfin's -- so while
+that login is `pending` after a migration, or the release has not run Jellyfin at all,
+box leaves jfa-go out of the release rather than starting it to fail: `box status` shows
+the wait with the receipt's own fix, and the first `apply` after that sign-in works
+switches it on.
 
 That same host has to be told whose forwarded address to trust (`KnownProxies`): with
 the list empty Jellyfin ignores `X-Forwarded-For` and every request through the
@@ -386,7 +532,7 @@ app saves the file whole, so an earlier values file's list would otherwise outli
 Seerr stays on Plex: nothing in this release wires a Jellyfin server to it, so a box
 that runs both has one media server per requester rather than a shared library.
 Hardware transcoding is not here either; Jellyfin transcodes in software until a GPU
-is a platform feature Plex and Jellyfin share (PLAN.md, "Catalog").
+is a platform feature Plex and Jellyfin share (architecture.md, "Catalog").
 
 Tautulli used to be the third, with its own Plex-based login on top of the app. That
 login is switched off behind the box's, and box seals it off on every start: a
@@ -403,7 +549,10 @@ request the Gateway makes, because Envoy sends `X-Forwarded-For`. It is served u
 `/tautulli`, and its own URL root is sealed to
 that prefix: the redirects it builds are absolute (`/` to `/home`, a refused request
 to `auth/logout`), so an app that does not know its prefix leaves it -- and lands on
-the box's own `/auth`.
+the box's own `/auth`. Its HTTP proxy switch is sealed on for the same reason: with
+it on CherryPy reads the Gateway's `X-Forwarded-Proto` and builds those absolute
+URLs with `https` (webstart.py:191-193,229 at v2.18.2), and with it off it answers a
+`303` to `http://…` behind the TLS edge.
 
 **A plain `helm install` must say who checks the login (decided).** The chart requires an
 explicit `auth.edge: true`, with no default, and refuses to render without it. box sets
@@ -565,10 +714,15 @@ Proposed:
 themed only through its `theme:` and `server.asset_path`, so box draws `logo.png` and
 `favicon.ico` from root's `theme:` and puts them beside the login's configuration. A theme
 pair (`s5n`, the default) gets Authelia's dark page and the pair's dark palette, so the
-mark keeps its real colours; a pinned light variant gets the light page. There is no
-custom CSS, and the sign-in page's Content-Security-Policy is left as Authelia ships it.
-Root's `apply` re-renders the login whenever its configuration or pictures differ, so a
-theme change shows up at once.
+mark keeps its real colours; a pinned light variant gets the light page. The page's own
+colours come through an Envoy Gateway Lua filter on the login's route: the filter serves
+a stylesheet under `/auth` and adds one `<link>` to the portal, and the sheet is the same
+palette as the mark. Lua is enabled only on the Envoy Gateway box installs, so it stays
+off for a controller box did not install; one whose configuration has it off leaves the
+page stock rather than a route that answers 500. Authelia's Content-Security-Policy is
+left as it ships, because `'self'` admits a same-origin sheet. Root's `apply` re-renders
+the login whenever its configuration, pictures or filter differ, so a theme change shows
+up at once.
 
 ## Commands
 
@@ -582,17 +736,21 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box adduser <name>` | root | creates the OS user and shell, the grant, and the namespace pieces above; then runs `configure` as that user | D | planned |
 | `box chpasswd [name]` | root, user | sets a login password: root for any user, a user for their own; asked for, or generated and shown once | D | planned |
 | `box deluser <name>` | root | removes that user's seedbox, with the same keep rules as `uninstall` | P | planned |
-| `box install <app>` | root | adds an app to a seedbox; an Arr can take a second instance | D | planned |
-| `box remove <app>` | root | removes an app, keeping its config; `--purge` deletes it | D | planned |
+| `box allow <app\|group>` | root | lets a seedbox run an app or a catalog group; `--instance` adds an Arr's second instance | D | built |
+| `box disallow <app\|group>` | root | takes an app back, turning it off; keeps its config, `--purge` deletes it | D | built |
+| `box install <app>` | root, user | turns an allowed app or instance on | D | built |
+| `box remove <app>` | root, user | turns an app off, keeping its config; `--purge` deletes it | D | built |
 | `box apply` | root, user | makes the seedbox match the edited values: diff, confirm, apply | D | built |
 | `box update` | root, user | moves to the next chart release | D | built |
 | `box update <app>` | root, user | moves only that app to its next image | D | planned |
 | `box rollback <app>` | root, user | puts an app back on the image it ran before the last update: held, or pinned in values with `--pin` | D | built |
 | `box pin <app> <ref>` | root, user | follows one app's tag, or freezes it at a digest (`5.3`, `5.3-lt2.1`, `sha256:…`, `tag@digest`), then applies | D | built |
 | `box unpin <app>` | root, user | lets one app follow the chart's pins again, then applies | D | built |
+| `box preset qbittorrent <preset\|--undo>` | root | sets qBittorrent to a preset (`light`, `1g`, `10g+`), stopping it to write the settings; `--undo` puts the newest backup back | D | built |
 | `box status` | root, user | the one-screen answer to "is my box okay?" | D | built |
 | `box doctor` | root, user | the slow probes behind status | D | planned |
 | `box logs <app>` | root, user | the app's last 100 lines; `--follow`, `--lines`, and `--previous` for the run before a restart | D | built |
+| `box shell [-- <cmd>]` | root, user | a shell, or one command, in a throwaway toolbox pod on the box's data | D | built |
 | `box restart <app>` | root, user | restarts one app | P | planned |
 | `box backup` / `restore` | root, user | app configs, qBittorrent state, Arr databases; nothing until configured | D | planned |
 | `box migrate` | root | adopts an install box didn't make: `discover` reads and plans, `cutover` takes the final snapshot, `apply` installs or adopts from it | D | built |
@@ -611,7 +769,7 @@ the skip, which `status` shows and the next completed check clears.
 
 They are different jobs. `bootstrap` sets up the machine once. `configure` sets up one
 seedbox: once for root, once per user through `adduser` (planned). Every step of both is
-safe to re-run. The cluster decision is in `PLAN.md`.
+safe to re-run. The cluster decision is in `architecture.md`.
 
 **The cluster, when there isn't one (decided).** On a clean host, bootstrap is the
 installer. It runs only as root, only after the decision found no usable cluster, and it
@@ -627,9 +785,9 @@ branch (it refuses when the asset and k0s's published sum disagree) and commits 
 lines as the sums bot — a GitHub App whose token, not `GITHUB_TOKEN`, pushes them, because
 a `GITHUB_TOKEN` push starts no workflow and Renovate, which has no post-upgrade hook,
 would wait on a head CI never saw. The bot's email is in `gitIgnoredAuthors`, so Renovate
-still commits to its own branch. CI checks the sums against the published assets, and a
-k0s bump still never merges itself: no CI job boots k0s (the box e2e runs on kind), so
-a green run has not tested the new release, and the maintainer merges it.
+still commits to its own branch. CI checks the sums against the published assets, and
+`hack/e2e-k0s.sh` boots the pinned release and hops from the one before it, so a patch
+merges on that green run; a k0s minor is the maintainer's.
 The download goes to a temporary file beside `/usr/local/bin/k0s` and is hashed while it
 is written; only a match is renamed into place, so an interrupted or tampered download
 never lands where the unit would exec it. Then `k0s install controller --single
@@ -667,11 +825,17 @@ uplink, not a tunnel) and whatever a cloud gives.
   file, and it carries what box cannot leave to k0s: the API address, the cluster's pod
   and service networks (the host's firewall rule reads those back out of it rather than
   holding a second copy), and the two metrics listeners closed.
+- **Another tool's network configuration in `/etc/cni/net.d` stops the install,** naming
+  each file: CNI hands a new pod the first config by name, and k0s writes its own only
+  when it is absent, so the first pods would join that network instead of kube-router's
+  and land outside the podCIDR the host guard covers. Moving it aside is the operator's,
+  because another workload on the host may use it.
 - **Once the API answers, the Node's address is checked against the pin;** a mismatch
   fails like any other step after the binary is in place, naming both addresses.
 - **On a cluster box didn't install,** a node address on a tunnel this host holds is one
   warning line. box doesn't change that cluster.
-- **Only a real host proves it:** kind never boots k0s, so the e2e can't.
+- **Only a real host proves it:** kind never boots k0s, so `hack/e2e-k0s.sh` runs on the
+  CI runner itself.
 
 **Only a cluster box installed gets its host firewall opened (proposed).** A
 Fedora-family host runs firewalld, and its default zone ends the FORWARD chain with a
@@ -740,11 +904,17 @@ turn it off; any failure there is one warning and one notice, never a failed upd
 record alone. A file that answers already, `on` or `off`, is never changed, and an update
 never turns it on for a cluster box didn't install. `off` removes the table and disables
 the unit. A write refused for lack of root is a warning naming `sudo box bootstrap` on a
-cluster box didn't install, and a failed step on one box did. Every run proves it after
-writing: box as root must reach a live pod address and its Service, or the proof is
-"could not test" (a warning, never a pass), and then box re-executes itself as uid 65534,
-which must be refused quickly. A host without systemd gets the rule now and one line
-saying it will not survive a reboot and what to run at boot.
+cluster box didn't install, and a failed step on one box did. A host whose kernel can't
+filter packets says `host guard off: this kernel can't filter packets` once and carries on;
+`box status` shows `guard off · kernel can't filter`. Every run proves it after writing:
+box as root must reach a live pod address and its Service, or the proof is "could not test"
+(a warning, never a pass), and then box re-executes itself as uid 65534, which must be
+refused quickly. It also reads the table's coverage there and not only at the top of the
+plan: every live pod address and Service ClusterIP against the sets it wrote, one line per
+address and the networks the table covers, failing the step where box installed the cluster
+and warning elsewhere, because the pods that need the check are the ones that exist after
+it. A host without systemd gets the rule now and one line saying it will not
+survive a reboot and what to run at boot.
 
 **Only a cluster that enforces NetworkPolicy gets apps (proposed).** The Arrs run
 External auth and qBittorrent skips its login for the pod network, so the chart's
@@ -769,8 +939,10 @@ choose a cluster and so writes no record that would let the next run skip the pr
 A chart whose s5n image predates the proof's listener cannot be asked at all: its
 `probe listen` prints the usage and exits, which box reads from the container's log and
 reports as the chart being older than box, not as the cluster ignoring policy. That
-apply warns, records nothing and installs, and the first chart whose image has the
-listener proves the cluster.
+apply stops with one ✗ row naming what was not proved and the apps it would leave
+reachable, and `--trust-network-policy` is the operator's word that the cluster
+enforces policy: the run goes on with a `!` row and records no proof, so the first
+chart whose image has the listener proves the cluster.
 This is the ingress half of the same check `migrate` makes for a rehearsal's egress
 lock; kind enforces policies, so the e2e exercises the passing path and the refusals are
 unit tests.
@@ -802,10 +974,9 @@ never looked at as unknown.
 `seedboxes/` live beneath `/etc/s5n`, not `/etc/swizzin`: swizzin classic installs
 itself as a git checkout there, so writing into it meant writing into another
 program's repository, and `rm -rf /etc/swizzin` — how swizzin is retired — would have
-taken box's records with it. No command upgrades a 0.4 host: one that still has
-box's files under `/etc/swizzin` and nothing under `/etc/s5n` refuses before it reads
-a record or writes anything, and prints the `mkdir`/`mv` to check and run. A file
-both roots have is read from `/etc/s5n`, and the stale copy is named once.
+taken box's records with it. Box wrote its files under `/etc/swizzin` before 0.5, and
+no release upgrades from one that did: box reads only `/etc/s5n` and finds no record
+there, so such a host configures anew.
 
 **What bootstrap installs (decided).** It applies only the platform components the
 decision says are missing: Envoy Gateway from its OCI chart (the chart ships the Gateway
@@ -818,8 +989,11 @@ owns are compiled in. The plan names every release, version and namespace and as
 before the first write (`--yes`, or no terminal, is unattended). A release already at its pinned
 version is verified rather than upgraded, so a second bootstrap creates no Helm
 revision; the objects box applies are server-side applies under field manager `box`, so
-re-applying them changes nothing. cert-manager is installed the same way, with the
-issuers box owns (see "Certificates").
+re-applying them changes nothing. An object or a host rule box finds as it would write it
+is a `=` line on a re-run rather than a `+`: the plan names what this run installs, and
+the same bytes again install nothing. The step still runs, because that re-application
+is what repairs a policy or a zone an operator removed. cert-manager is installed the
+same way, with the issuers box owns (see "Certificates").
 
 **MetalLB is installed unless the Gateway gets an address without it (decided).** In
 s5n, MetalLB has one job: giving the Gateway's Service the node address (the torrent port
@@ -856,6 +1030,18 @@ channel, this can widen to every implementation that supports it, still with one
 mechanism. The NetworkPolicy lets in traffic from wherever the Envoy proxy runs, not from
 a namespace box assumes.
 
+**The edge's paths are pinned (decided).** A request path can mean different things to
+Envoy, the login and the app, and an Arr's `/api` is exempt from the login while the rest
+of its prefix is not: a path that one of them splits and another does not is a way past
+the login. So box applies a `ClientTrafficPolicy` named `s5n-paths` on its Gateway with
+every platform apply. Envoy normalises dot segments before any filter runs; adjacent slashes are
+merged; and a path carrying `%2F` or `%5C` is refused with a 400 instead of being
+forwarded for the app to decode. Refused rather than unescaped and redirected: no app box
+serves has a path segment that holds a slash, so an escaped slash can only mean a path
+split the login and the app would read differently, and a refusal leaves nothing for two
+parties to agree on. The policy rides in the Gateway's own step, so the plan's one
+Gateway row carries it and every platform run re-applies it like the Gateway itself.
+
 What `configure` does (decided):
 
 - **It asks, then writes the two files.** Domain, data and config paths, which apps,
@@ -869,7 +1055,11 @@ What `configure` does (decided):
   space and owner. A path that doesn't exist yet is the case to be careful with: a disk
   that didn't mount leaves an empty directory on `/`, and a seedbox would fill it.
   Guided `configure` asks before it creates a missing path and says which filesystem it
-  would land on. Unattended `configure` refuses a missing path. The directories s5n needs
+  would land on. Unattended `configure` refuses a missing path. A path that is, or passes
+  through, a symbolic link is resolved when it is answered: box shows it as
+  `/srv/data → /var/srv/data`, and the checks, the grant and the volume carry the
+  directory it really names. A link to nothing, or one that resolves to a place box
+  refuses anyway, stops the run there and names both. The directories s5n needs
   beneath an existing path are created without asking, and one that is already there with
   another owner is given to the seedbox's puid:pgid. Once the box is installed its two
   paths are fixed: `configure` shows them without asking, and a flag naming another one is
@@ -902,8 +1092,9 @@ What `configure` does (decided):
   leave the apps unable to write it; `$SUDO_UID`/`$SUDO_GID`; the invoking user. Root is
   never the answer: a uid or gid of 0 stops the run, with the flags named when
   unattended and a question for the owner on a terminal. A data path that is itself a
-  symlink is not read through (above, "Homes, data paths and SSH"), so the account on
-  the other side of the link is never taken for the box's: box says so and falls back.
+  symlink is answered as the directory that link names before the owner is read, so the
+  account is the one on the files this box will use. A path frozen at install is never
+  read through a link (above, "Homes, data paths and SSH"): box says so and falls back.
 
 ### Certificates (decided)
 
@@ -922,14 +1113,16 @@ validated, self-signed otherwise. This is how box would do it.
   `s5n-selfsigned`. No ACME email: Let's Encrypt no longer sends expiry mail, so there is
   nothing to ask. `s5n-selfsigned` is a CA issuer, not a bare self-signed one: box keeps
   one long-lived root certificate, `s5n-root-ca` in `cert-manager` (ten years, renewed a
-  year early, its key never rotated), signed by a third issuer, `s5n-bootstrap`, that
-  signs nothing else. Bootstrap waits for the root to be Ready before it writes
+  year early, its key never rotated, ECDSA P-384), signed by a third issuer, `s5n-bootstrap`,
+  that signs nothing else. Bootstrap waits for the root to be Ready before it writes
   `s5n-selfsigned`. A browser still warns, as for any self-signed certificate, but the
   root doesn't change when a host's certificate renews, so something inside the cluster
   can trust it once. A box from before the root (its host certificates their own CA) is
   repaired by the next bootstrap or configure: each self-signed host certificate not signed
   by the root is re-issued from it, because cert-manager re-issues nothing when only an
-  issuer's spec changes.
+  issuer's spec changes. A box whose root is on another key (an older box's is P-256) gets
+  a new root from the next bootstrap: every self-signed host is re-issued from it, each
+  anchor is rewritten, and a browser or OS that trusted the old root needs the new one.
 - **Apps that call the login themselves trust the box's root.** An app that signs in
   through the login's OIDC provider fetches the provider's documents from its own pod,
   over HTTPS to the box's own host name. With a Let's Encrypt certificate the image's
@@ -1025,12 +1218,13 @@ validated, self-signed otherwise. This is how box would do it.
   the host and cert-manager's reason. `apply` changes the seedbox, not the certificate, so
   refusing it would only get in the way of the fix.
 
-### install, remove and instances (decided, planned)
+### install, remove and instances (decided)
 
 The Arrs take multiple instances (an HD and a 4K Sonarr), Bazarr one per Arr pair and
 Seerr one per media server (`mediaServer: plex|jellyfin`, at a name of its own). The chart
-models each as `instances:` on the app's entry, and today the grant's list is edited by
-hand. Proposed syntax: `box install sonarr --instance 4k`.
+models each as `instances:` on the app's entry. Root creates an instance with
+`box allow sonarr --instance 4k` and the user turns it on with
+`box install sonarr --instance 4k` (see "The grant allows apps").
 
 ### apply and update (decided)
 
@@ -1082,6 +1276,28 @@ itself — and the row it prints names the command that clears it:
 - **Never `--force-conflicts`.** It makes the rollback succeed by taking box's fields for
   `helm`; the next `box apply` then fails with the same conflict, against `helm` rather than
   `box`.
+
+### box shell (decided)
+
+`sudo box shell` opens a shell on the box; `sudo box shell -- <cmd>` runs one command and
+hands back its exit code. Either way box creates one pod of the chart's toolbox image in
+the release namespace, attaches to it through the API server, and deletes the pod when the
+session ends — on a Ctrl-C, a dropped connection or a signal as well, so nothing of a
+session outlives it.
+
+What the shell has is the box's own files and the clients' APIs: the data claim at `/data`
+read-write, every granted mount under it, an empty home and `/tmp`, and the seedbox's
+`puid`/`pgid`, so what it writes belongs where the apps expect it. It has no config claim,
+no service account token, no ingress, and a read-only root: a shell installs nothing that
+outlives it. Its egress is the release's own — the internet, for rclone and aria2 — plus
+the torrent clients' API ports, which is how `rtcontrol` and qBittorrent's API answer
+without a login.
+
+The image is the chart's, not a value: `box shell` reads the toolbox variant from the
+chart the deployed release is on, so a shell always runs what `box update` last blessed.
+A box with no release deployed is refused with one line. A pod an interrupted run left
+behind is deleted by the next `box shell` once it is twelve hours old, and `box status`
+lists any that are still there.
 
 ### How box versions against the chart (proposed)
 
@@ -1252,6 +1468,17 @@ together with the image the app had.
     overwrites itself. It names the package command instead.
 - It picks the newest release this box meets `min-box` for. A newer release that needs
   a newer box is shown, not taken: "s5n 0.6.0 is out and needs a newer box".
+- **A failed release is held, and `--retry` takes it once more (decided).** A step that
+  fails records its release in `update.json` beside the cluster record, and selection
+  passes over it until a newer release is out, so an unattended box is never moved onto
+  the release that broke it every fifteen minutes. `box update --retry` names no version:
+  it takes the newest held release -- the one `box update` would take if the hold were not
+  there -- and asks and installs as any update does, with the hold lifted for that run
+  only. A step that passes clears the hold as it always has; one that fails again
+  records it again, with the same receipt. A box holding nothing is told so in one line,
+  and the run exits 0. `--retry` refuses `--chart-version` (it names the release itself),
+  `--check` and `--timer`, each in one line; `--hold-box` holds box's own replacement
+  rather than a chart release, so it is not one of them.
 - **It reads the repository from the installed release up (decided).** An update only
   ever steps forward, so the listing starts at the release the box runs: a version
   below it is never read. A repository keeps every chart ever published, and an old
@@ -1328,7 +1555,7 @@ A user can't run an arbitrary image. A different image can move config files, mo
 users, and the chart can't promise anything about an image it hasn't seen.
 
 Instead, the chart lists **blessed variants** per app, such as a qBittorrent build on
-libtorrent 1.2 or 2.x (see `PLAN.md`, open decisions). Each variant is tested by the
+libtorrent 1.2 or 2.x (see `architecture.md`, open decisions). Each variant is tested by the
 e2e like the default. Proposed command: `box update qbittorrent --variant lt1.2` (planned), which
 writes the choice into values.
 
@@ -1528,7 +1755,9 @@ data. Everything it will change is written down before it changes anything.
   finished is never on a schedule, and a host that already had a box keeps the units
   its own bootstrap wrote, because that run adopts and writes none.
   The torrent port is decided for the box rather than for the app list this run writes,
-  and the source's own peer port is kept when this cluster can use it.
+  and each port the source announced is kept when this cluster can use it. A port decided
+  for an app this run does not switch on is written to the grant without a line of its
+  own: the row names only the apps the person chose to run.
   The install is what the run's one answer buys, so it comes after that answer: on a
   host with no box the run decides what it would install and what it would move first,
   asks, and only then installs. An answer of no leaves the host as it was -- no k0s, no
@@ -1735,6 +1964,34 @@ data. Everything it will change is written down before it changes anything.
   has to be torn down before box can install, for example a cluster box will replace
   with its own, the operator does that between discovery and apply, and the plan
   carries across what box needs. box never removes a cluster it didn't install.
+- **A download client names the data root, or the person does (decided).** Every
+  client the catalog has can anchor it. A torrent client names the tree itself:
+  qBittorrent's save path, Transmission's or rTorrent's download directory, Deluge's
+  download location — or the directory it moves a completed torrent to, which is
+  where the Arrs import from. A usenet client names a directory *inside* the tree:
+  SABnzbd's `complete_dir` and NZBGet's `DestDir` are `complete` on the images' own
+  configs and the tree itself on box's, so the mount the client was given is the
+  tree. The library decides between the client's path and its mount when a source
+  mounts one, and a source that mounts none takes its client's own answer. A
+  source whose app mounts the data root itself — a plain Docker install, Plex and
+  the client over `/data` — has nothing beside the downloads, so the root's own
+  children name them: the one the contract calls `downloads` is the downloads, and
+  the one other directory is the library, read through the handle discovery reads
+  every config through and with each app's config directory left out. A source
+  with no download client has nothing to anchor on, so `--data-path` names its data
+  root; a guided run offers the parent the source's library mounts share, editable,
+  and an unattended run without the flag refuses in one line naming it. That answer
+  is checked against the mounts discovery read: a directory none of them is under is
+  not this source's data.
+- **Downloads and media are each optional (decided).** A source can have no
+  downloads directory (no client ran), no library (nothing mounted one), or neither;
+  `data.downloads` and `data.media` are written only for the directory the source
+  actually had, and a plan with neither adopts its root alone — the release makes the
+  directories its apps need. "Moved by hand first" keeps its meaning where both
+  exist: the two directories have to be siblings under one root, or there is nothing
+  to rename. Two directories that could each be the library or the downloads are not
+  guessed: discovery names none of them, and the plan says so, so the run stops at
+  the path that named one instead of renaming the wrong tree.
 - **Configs are copied, data is adopted (proposed).** Configs are copied into box's
   config root and rewritten there, so the source stays as the rollback. Data never
   moves, so hardlinks survive.
@@ -1892,6 +2149,17 @@ data. Everything it will change is written down before it changes anything.
   a localhost address another app stored is resolved by its port, and a Service's
   short name by the namespace of the app that stored it. An app's `kind` is one of
   `kubernetes`, `swizzin` or `docker`, and one plan may hold apps from several.
+- **A path key is the person's data or the image's own (proposed).** Every path an app's
+  config holds is decided one key at a time. A directory the person's data lived in goes
+  through the app's table, as its download and library paths do: a watch folder, a
+  category's save path, a directory a torrent is finished in. A path the image's own
+  install keeps — its plugin directory, a program a hook runs, a certificate store —
+  takes the value the chart's image uses, in one row saying what changed: a source on
+  another image keeps those elsewhere, and a migrated app pointing at one is an app whose
+  hooks never run. A path that is neither is carried as the source wrote it only when
+  nothing reads it (a list of directories a UI remembers); a line or key naming a program
+  the chart's image does not have stops the run and names itself, as any other path no
+  rule covers does.
 - **Data is adopted by renaming, never by moving (decided).** The plan's `data` key
   names the directory that becomes the seedbox's data path and the two directories
   under it that held the downloads and the media. When their names differ from box's
@@ -1958,7 +2226,7 @@ Goal: everything stays current without anyone thinking about it, apps and k0s
 included.
 
 The chart pins every image by digest; there's no in-cluster image updater and no
-`:latest` (`PLAN.md`, Chart). Freshness comes from the repo side instead:
+`:latest` (`architecture.md`, Chart). Freshness comes from the repo side instead:
 
 1. Renovate opens a digest bump when an app image publishes.
 2. CI runs the e2e suite on it; a passing bump cuts a chart release automatically.
@@ -2212,6 +2480,9 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
     (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
     data path gives what is used because it is the one that fills; the config path gives
     what is free because it is the one that grows a database.
+  - **root CA** appears only when the box's root is on a key bootstrap replaces:
+    `! root CA  P-256 key · bootstrap replaces it with a P-384 root`, with
+    `sudo box bootstrap`. It is not a problem and does not change the exit code.
 **A problem is five things (proposed).** A failed release, an instance that is not Ready (no pod counts),
 the last wiring run failed, a storage path at 90% used or more, the last update failed.
 Nothing else is: restarts on a ready pod, the guard not set, a hold and a pin are shown
@@ -2244,19 +2515,22 @@ images. Their pins ship in the chart:
    on `main` and on `develop`.
 2. CI runs the full e2e on it. On `main`, a patch or minor bump merges itself as soon as
    it is green, and the push cuts a chart patch release like any image bump. A major waits
-   for the maintainer, and so do k0s (no CI job boots it, and its minor is a Kubernetes
-   minor) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break).
-3. Root's `update` takes the pins from the release it is moving to and upgrades the
-   components box manages before it moves any seedbox, with doctor (planned) run before
-   and after. A component box doesn't manage (`external`, or `auto` that found the admin's
-   own) is never upgraded; it's probed against the release being moved to before that
-   release is taken (`PLAN.md`, the probes). A failed probe is an error: the release is
-   shown, not taken, and box names the component and what has to change first ("s5n
-   0.5.0 needs Gateway API v1.3 CRDs; this cluster serves v1.2"). A version that passes
-   the probes but differs from the pin is a warning in status and doctor (planned): it works, but
-   it's not what CI tested. A user's `update` never touches the platform and
-   ignores the pins; a seedbox still on an older release runs on the newer platform
-   until it moves.
+   for the maintainer, and so do a k0s minor (a Kubernetes minor: `box update` moves one
+   per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break). A k0s patch or
+   respin merges on a green `e2e-k0s` run, which boots k0s on the runner and hops it.
+3. `box update` takes the pins from each release it moves through and brings the
+   components box manages to them before that release's seedbox moves, k0s first, with
+   doctor (planned) run before and after. A component box doesn't manage (`external`, or a
+   capability the probe found behind someone else's release) is never upgraded; it is
+   probed, and a failed probe stops the hop: the release is shown, not taken, and box
+   names the component and what has to change first ("s5n 0.5.0 needs Gateway API v1.3
+   CRDs; this cluster serves v1.2"). A hop whose release pins what is already deployed
+   changes nothing. A version that passes the probes but differs from the pin is a
+   warning in status and doctor (planned): it works, but it's not what CI tested. Only a
+   run that read this host's cluster record (`--record`, root's `/etc/s5n/cluster.yaml`)
+   touches the platform: a user's `update` has namespaced credentials and no record, so
+   it never moves the platform and ignores the pins, and a seedbox still on an older
+   release runs on the newer platform until it moves.
 
 Every version box installs lives in one file, `charts/s5n/platform.yaml`: k0s and each
 platform component, with the chart or release it comes from. box reads it from the
@@ -2272,10 +2546,21 @@ Renovate too.
 
 ### The cluster itself (decided)
 
-The cluster has the same modes as the platform components in `PLAN.md`:
+The cluster has the same modes as the platform components in `architecture.md`:
 
 - **managed:** box upgrades k0s on the same timer, pinned and tested like everything
-  else, with doctor (planned) run before and after. A k0s box installed starts here.
+  else, with doctor (planned) run before and after. `box update` hops one Kubernetes
+  minor at a time. A hop reads what runs and refuses one that does not match the node's
+  kubelet, verifies the release's download against the chart's sum, writes a `k0s backup`
+  under `/var/lib/s5n/k0s-backups`, root's 0700 (the last two are kept, and no archive is
+  no hop), stops k0s, keeps the old binary as `k0s.previous`, starts the new one and waits
+  for `/readyz`, the node at the new version and its address. The unit `k0s install` wrote
+  names the binary's path and not its version, so a hop never rewrites it. A hop that does
+  not come up puts the old binary back, restores the archive when it crossed a minor, and
+  stops that hop before its chart moves: one row names the version it is back on and the
+  log, and the timer posts a notice. A k0s restart does not restart the apps' containers;
+  the e2e asserts that instead of assuming it. `box update --check` prints the hop it would
+  make and changes nothing. A k0s box installed starts here.
 - **external:** box never touches the cluster's lifecycle; it only checks it. A cluster
   migrate finds starts here.
 

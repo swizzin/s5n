@@ -26,6 +26,8 @@ Options:
         apply without asking
   --plain
         ask with plain line prompts, not forms
+  --trust-network-policy
+        install even when the cluster cannot be proved to enforce NetworkPolicy
 
 Advanced:
   --yolo

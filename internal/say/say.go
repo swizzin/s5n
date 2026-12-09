@@ -28,7 +28,8 @@ const (
 	Warning Mark = "!"
 	// Change upgrades something already there.
 	Change Mark = "~"
-	// Verify checks something already there without writing it.
+	// Verify is something already there as box would write it: a release at its pin
+	// is not applied, and a manifest or a host rule box re-applies changes nothing.
 	Verify Mark = "="
 	// Remove deletes something.
 	Remove Mark = "-"

@@ -169,31 +169,6 @@ func TestRootOwnedDataPathAsksForTheOwnerGuided(t *testing.T) {
 	}
 }
 
-// box never follows a symlink when it walks a seedbox's files, so the owner beyond
-// one is not the box's answer: the path has no data, the invoking user's ids are
-// used, and the link is said out loud.
-func TestASymlinkedDataPathIsNoData(t *testing.T) {
-	h := newHarness(t)
-	h.host.links["/srv/s5n/data"] = true
-	// What the link points at, which box must not read.
-	h.host.dirs["/srv/elsewhere"] = true
-	h.host.owners["/srv/elsewhere"] = owner{1500, 1600}
-	h.host.listing["/srv/elsewhere"] = []DirEntry{{Name: "downloads", IsDir: true}}
-	opts := h.unattended()
-	opts.Apps = []string{"alpha"}
-	opts.PUID, opts.PGID = 1000, 1000
-
-	if _, err := h.run(opts); err != nil {
-		t.Fatalf("init: %v\n%s", err, h.out)
-	}
-	if got, want := grantID(t, h, "global.puid"), 1000; got != want {
-		t.Fatalf("puid = %d, want the invoking user's %d: the link's target is not read", got, want)
-	}
-	if want := "! /srv/s5n/data is a symlink: box does not follow it, so the files here keep the ids you gave"; !strings.Contains(h.out.String(), want) {
-		t.Fatalf("the link was not named as %q:\n%s", want, h.out)
-	}
-}
-
 // ---- the web login ---------------------------------------------------------
 
 // The account that owns the files is the login page's default -- still only a
@@ -284,8 +259,8 @@ func TestGuidedInitShowsTheLoginAndTheFileOwner(t *testing.T) {
 // could add an account.
 func TestTheHostSeamCannotCreateAnOSUser(t *testing.T) {
 	want := map[string]bool{
-		"Stat": true, "Lstat": true, "StatFS": true, "MountInfo": true,
-		"ReadDir": true, "MakeRoot": true, "Own": true, "CanWrite": true,
+		"Stat": true, "Lstat": true, "StatFS": true, "MountInfo": true, "Resolve": true,
+		"ReadDir": true, "MakeRoot": true, "Own": true, "CanWrite": true, "Owned": true,
 	}
 	typ := reflect.TypeOf((*PathHost)(nil)).Elem()
 	for i := 0; i < typ.NumMethod(); i++ {

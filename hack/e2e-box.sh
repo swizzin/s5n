@@ -15,8 +15,9 @@
 # generated for the run (THE KEY A CHART IS CHECKED AGAINST); `fresh` also pushes one
 # version nothing signed and proves box refuses it.
 #
-# Eight scenarios, eight clusters (`all` runs each once, with its own work directory,
-# cluster name and exit code):
+# Nine scenarios, nine clusters (`all` runs each once, with its own work directory,
+# cluster name and exit code). `group` is not in `all`: it needs one group named in the
+# environment, so the e2e's group job runs one per group.
 #   fresh         nothing installed: box installs MetalLB, the address answers from
 #                 the host, a second bootstrap changes nothing and the claims outlive
 #                 `helm uninstall`.
@@ -32,7 +33,8 @@
 #                 stays; then a re-apply keeps the hold, a release pinning another
 #                 image lapses it, and `box rollback --pin` restores a copy as an
 #                 ordinary values pin. One of the four scenarios whose volume roots
-#                 are host directories mounted into the node (see VOLUME ROOTS).
+#                 are host directories mounted into the node (see VOLUME ROOTS), where
+#                 `box shell` runs its commands and writes a file the host then reads.
 #   upgrade       a box a *published* release installed, moved to this tree's chart:
 #                 every published chart mirrored, box 0.6.0 fetched and verified, and
 #                 the update path its upgrade-from floors require. The only scenario
@@ -42,6 +44,20 @@
 #   migrate       an install box did not make, taken over by `box migrate discover`
 #                 and `box migrate apply` after its cluster is thrown away; Plex's
 #                 database is rewritten by a one-shot Job in its own image.
+#   migrate-home  a Syncthing whose folders live in its home on another filesystem:
+#                 apply refuses, the operator's printed mv moves them, and the run
+#                 after it finishes.
+#   cell          one catalog app alone in its release, chosen by E2E_CELL_*: its
+#                 source seeded, stopped and migrated, every pod Ready, the route
+#                 behind the login (or the app's own), its client paths answering
+#                 without one, and its own state read back. hack/e2ecells prints the
+#                 matrix.
+#   group         one wiring group from hack/e2e/groups.yaml, chosen by E2E_GROUP_*:
+#                 its apps switched on, every catalog edge inside it asserted on the
+#                 wiring Job's receipt, and each caller's own test of each callee
+#                 asked through the app that holds the reference. The cross-app group
+#                 seeds a source install and migrates it instead. hack/e2egroups prints
+#                 the matrix.
 #
 # The login is part of every install: one Authelia in s5n-system, one SecurityPolicy
 # on the Gateway, and an account root's configure creates; the app paths redirect to the
@@ -53,7 +69,17 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|cell|group|all]   (default: all)
+#
+# `cell` is one catalog app alone in its release, named by the environment
+# (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
+# paths it leaves out of the login): hack/e2ecells prints those for the job's matrix.
+# Its source is seeded through the app's own API and migrated onto the same cluster,
+# so a cell proves the app's migration as well as the chart's install.
+#
+# `group` is one wiring group, named by the environment (E2E_GROUP_NAME, with its apps,
+# the wiring Job's receipt rows its edges write, and whether it is the migrated one):
+# hack/e2egroups prints those for the job's matrix.
 #
 # Every `==> ` line ends with the seconds since the script started (`==> PASS
 # (fresh)  [+412s]`), so a grep for `^==> PASS` still matches; both come from bash's
@@ -109,13 +135,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-apps | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | cell | group | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-apps or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, cell, group or all)" >&2
       exit 2
       ;;
   esac
@@ -149,7 +175,6 @@ take_slot() {
     for i in $(seq 1 "$E2E_SLOTS"); do
       exec {fd}>"$SLOT_DIR/slot-${i}.lock"
       if flock -n "$fd"; then
-        SLOT_FD=$fd
         [ -z "$waited" ] || SECONDS=$started
         return 0
       fi
@@ -163,7 +188,7 @@ take_slot() {
   done
 }
 
-ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrate migrate-keep migrate-apps)
+ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrate migrate-keep migrate-home)
 
 # ---- the key a chart is checked against --------------------------------------
 # box verifies a chart's manifest digest with the key compiled into it, and this run
@@ -279,7 +304,25 @@ case "$SCENARIO" in
   upgrade) CLUSTER=s5n-box-upgrade; DOMAIN=box.upgrade.example.test ;;
   migrate) CLUSTER=s5n-box-migrate; DOMAIN=box.migrate.example.test ;;
   migrate-keep) CLUSTER=s5n-box-migrate-keep; DOMAIN=box.keep.example.test ;;
-  migrate-apps) CLUSTER=s5n-box-apps; DOMAIN=box.apps.example.test ;;
+  migrate-home) CLUSTER=s5n-box-home; DOMAIN=box.home.example.test ;;
+  cell)
+    # The app's own name is in the cluster's, so two cells never share a node: the
+    # names are drawn from the catalog's, which are lowercase and hyphenated.
+    case "${E2E_CELL_APP:-}" in
+      [a-z0-9] | [a-z0-9][a-z0-9-]*) ;;
+      *)
+        echo "cell: E2E_CELL_APP='${E2E_CELL_APP:-}' is not a catalog app name; hack/e2ecells prints the matrix" >&2
+        exit 2
+        ;;
+    esac
+    CLUSTER="s5n-cell-${E2E_CELL_APP}"
+    DOMAIN="cell-${E2E_CELL_APP}.example.test"
+    ;;
+  group)
+    # The group's own name is in the cluster's, so two groups never share a node.
+    CLUSTER="s5n-group-${E2E_GROUP_NAME:-}"
+    DOMAIN="group-${E2E_GROUP_NAME:-}.example.test"
+    ;;
 esac
 # The id last, so a kind cluster still reads scenario first in `kind get clusters`.
 CLUSTER="${CLUSTER}-${E2E_ID}"
@@ -310,15 +353,15 @@ WORK=$(mktemp -d)
 REGISTRY=""
 
 # ---- the seedbox's volume roots --------------------------------------------
-# Every scenario but these four keeps the roots inside the node, where box cannot reach
-# them: --paths-in-node skips the stat a real host would pass. update, upgrade, migrate
-# and migrate-keep need the opposite, because they read or copy an app's config: the
+# Every scenario but these keeps the roots inside the node, where box cannot reach
+# them: --paths-in-node skips the stat a real host would pass. update, upgrade and the
+# migration scenarios need the opposite, because they read or copy an app's config: the
 # roots are host directories bind-mounted into the node at the same absolute path, so
 # the PV's hostPath, the pod's /config and box's snapshot directory all name it.
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-apps ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -344,6 +387,7 @@ if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migr
   }
 fi
 # The registry is a container on this host: it must not outlive the run.
+# shellcheck disable=SC2317 # the EXIT trap runs it, after the script's own last line
 cleanup() {
   # The line every log ends with has to be the scenario's own answer.
   local code=$?
@@ -357,6 +401,14 @@ cleanup() {
   # The chart release page this run serves, by pid.
   if [ -n "${RELEASES_PID:-}" ]; then
     kill "$RELEASES_PID" >/dev/null 2>&1 || true
+  fi
+  # The chart serving a box inside the node starts, when it got that far.
+  if [ -n "${NODE_REGISTRY:-}${NODE_RELEASES_PID:-}" ]; then
+    box_node_stop
+  fi
+  # One scenario's source home lives on the host's tmpfs, outside $WORK.
+  if [ -n "${MIGRATE_HOME_TMP:-}" ]; then
+    rm -rf "$MIGRATE_HOME_TMP"
   fi
   # --keep keeps the work directory with the cluster, and prints its path.
   if [ "$KEEP" = --keep ]; then
@@ -416,6 +468,7 @@ BOX_LOG_DIR="$WORK/logs"
 export BOX_LOG_DIR
 
 # box_log <command>: the newest run log that command wrote, where a folded line is asserted.
+# shellcheck disable=SC2012 # box names its own logs, so no name here needs find's care
 box_log() {
   ls -t "${BOX_LOG_DIR}"/"$1"-[0-9]*.log 2>/dev/null | head -1
 }
@@ -578,7 +631,7 @@ fi
 log "preparing host paths (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c "
   mkdir -p '$DATA_PATH' \\
-           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh}
+           '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,navidrome,nzbget,calibre-web,syncthing,netronome,jackett,nzbhydra2,transmission,rtorrent,deluge,jfa-go}
   chown -R $SEEDBOX_PUID:$SEEDBOX_PGID '$DATA_PATH' '$CONFIG_PATH'"
 
 # The update and upgrade scenarios' extra step: group and other get the owner's rights.
@@ -636,7 +689,11 @@ fi
 # APPS is the app list bootstrap and configure write into the grant. Every run wants
 # the whole catalog in front of it; the one step that proves a box with nothing
 # on sets it to `none`, the word for the empty list.
-APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh"
+APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh,navidrome"
+# Fresh is the one scenario that proves a reader app through the real login: it has a
+# books tree for Calibre-Web, and the checks below are what prove /opds. It also proves
+# the invite page jfa-go makes public, on the same log in.
+[ "$SCENARIO" = fresh ] && APPS="$APPS,calibre-web,jfa-go"
 # The jellyfin scenario is the one box that runs no Plex: its request page is then the
 # Jellyfin-mode Seerr, which is what it exists to prove.
 [ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,bazarr,prowlarr,jellyfin,seerr"
@@ -656,9 +713,12 @@ page_args() {
 box_bootstrap_args() { # box_bootstrap_args [extra...]
   local ns_args=()
   # The plan-only switch is this tree's; a published box (the upgrade scenario's
-  # first install) does not know it, and an unknown flag is a usage error.
+  # first install) does not know it, and an unknown flag is a usage error. The
+  # guard's cannot-filter record is a host path the dev switch moves here.
   local guard_args=()
-  if [ "$BOX_BIN" = "$WORK/box" ]; then guard_args=(--host-guard-plan-only); fi
+  if [ "$BOX_BIN" = "$WORK/box" ]; then
+    guard_args=(--host-guard-plan-only --guard-state "$WORK/guard-state")
+  fi
   [ "$SCENARIO" = fresh ] || ns_args=(--namespace "$NS")
   # A scenario installing a published release names it; the rest take the default path.
   local version_args=()
@@ -1032,17 +1092,17 @@ print(json.dumps(out))' 2>/dev/null >"$1.json" || true
 # free first: a pin in the upper band can collide with a nodePort the API server
 # already gave another Service, depending only on what else the cluster holds.
 pebble_nodeports() {
-  local existing used p out=()
+  local existing used p ports=()
   existing=$($K -n pebble get svc pebble -o jsonpath='{.spec.ports[*].nodePort}' 2>/dev/null || true)
   if [ "$(wc -w <<<"$existing")" -eq 2 ]; then echo "$existing"; return 0; fi
   used=" $($K get svc -A -o jsonpath='{.items[*].spec.ports[*].nodePort}' 2>/dev/null) "
   for p in $(seq 30085 -1 30000); do
     case "$used" in *" $p "*) continue ;; esac
-    out+=("$p")
-    [ "${#out[@]}" -eq 2 ] && break
+    ports+=("$p")
+    [ "${#ports[@]}" -eq 2 ] && break
   done
-  [ "${#out[@]}" -eq 2 ] || { echo "no two free nodePorts in 30000-30085 for Pebble" >&2; return 1; }
-  echo "${out[@]}"
+  [ "${#ports[@]}" -eq 2 ] || { echo "no two free nodePorts in 30000-30085 for Pebble" >&2; return 1; }
+  echo "${ports[@]}"
 }
 
 install_pebble() {
@@ -1199,8 +1259,9 @@ assert_oidc() { # assert_oidc <domain> <app> <environment prefix>
       local secret_key
       secret_key=$($K -n "$NS" get statefulset "$app" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FILEBROWSER_OIDC_CLIENT_SECRET")].valueFrom.secretKeyRef.key}' 2>/dev/null || true)
       echo "  ${app} reads client secret from ${secret_name:-nothing}, key ${secret_key:-nothing}"
-      [ "$secret_name" = "s5n-oidc-${app}" ] && [ "$secret_key" = client-secret ] ||
-        { echo "${app} does not read the client secret box wrote"; fail=1; }
+      if [ "$secret_name" != "s5n-oidc-${app}" ] || [ "$secret_key" != client-secret ]; then
+        echo "${app} does not read the client secret box wrote"; fail=1
+      fi
       ;;
     *)
       secret_name=$($K -n "$NS" get statefulset "$app" \
@@ -1262,7 +1323,7 @@ for c in conf.get("identity_providers", {}).get("oidc", {}).get("clients", []):
   plaintext=$($K -n "$NS" get secret "s5n-oidc-${app}" -o jsonpath='{.data.client-secret}' 2>/dev/null | base64 -d || true)
   echo "  ${app} client secret: ${#plaintext} characters in ${NS}/s5n-oidc-${app}, digest ${cm_digest:0:24}..."
   case "$cm_digest" in
-    '$pbkdf2-sha512$310000$'*) : ;;
+    \$pbkdf2-sha512\$310000\$*) : ;;
     *) echo "the login's client_secret for ${app} is not a pbkdf2-sha512 digest: ${cm_digest}"; fail=1 ;;
   esac
   [ "$cm_digest" = "$stored_digest" ] ||
@@ -1349,7 +1410,7 @@ print("  discovery: issuer %s, token %s, jwks %s" % (d["issuer"], d["token_endpo
 # authorization endpoint answers at once (consent is implicit, no page appears),
 # and without it, 303 to the portal with flow=openid_connect&flow_id=<id>, which the
 # first factor is then asked with (internal/handlers/types.go:111 Flow/FlowID;
-# response.go:155-313 resumes it). OIDC_JAR is the signed-in jar.
+# response.go:155-313 resumes it). The jar it is given is the signed-in one.
 
 # portal_login <jar> <login> <password> <target url> <address> <ca-file|->: the browser's form.
 portal_login() {
@@ -1363,7 +1424,6 @@ print(json.dumps({"username": sys.argv[1], "password": sys.argv[2], "targetURL":
     -b "$jar" -c "$jar" -X POST "https://${DOMAIN}/auth/api/firstfactor" \
     --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
     -H 'Content-Type: application/json' --data "$body" 2>"$WORK/portal-login.err" || true)
-  PORTAL_BODY=$(cat "$WORK/portal-login.json" 2>/dev/null || true)
 }
 
 # json_field: one field of a JSON file, or "" for a body that is not JSON.
@@ -1389,7 +1449,6 @@ oidc_login() {
   local hdrs="$WORK/oidc-${app}-headers.txt"
   local url="https://${DOMAIN}${base}"
   local code location rd auth_url flow_id redirect callback body
-  OIDC_JAR=$jar
   rm -f "$jar" "$expired" "$edge"
 
   # 1. The app's page, no cookie: the edge's redirect carries where to come back.
@@ -1547,7 +1606,7 @@ print(json.dumps({"username": sys.argv[1], "password": sys.argv[2],
     "https://${DOMAIN}${base}"* | "${base}"*) : ;;
     *) echo "the callback sent the browser to ${location}, not back into the app"; fail=1 ;;
   esac
-  # The app's session is in the jar the callback wrote, and OIDC_JAR is the caller's.
+  # The app's session is in the jar the callback wrote, and the caller's is that one.
   cp "$expired" "$jar"
 
   # 6. An endpoint only the app's own session opens.
@@ -1684,7 +1743,7 @@ assert_front_door() {
   [ "$ca" = - ] && ca_args=(-k)
   local jar="$WORK/front-door-jar.txt"
   local hdrs="$WORK/front-door-headers.txt"
-  local code location final
+  local code location
 
   # A person signs in at the portal; the app path is where they were going.
   rm -f "$jar"
@@ -1798,6 +1857,439 @@ assert_front_door() {
     /tautulli/*) : ;;
     *) [ "$code" = 401 ] || { echo "/tautulli/ answered ${code} and sent the browser to ${location}, want the app's redirect"; fail=1; } ;;
   esac
+
+  # Paths the edge pins: the login's exempt `/api` and the protected page under the
+  # same prefix must never be two readings of one request. Envoy normalises dot
+  # segments before any filter; box's ClientTrafficPolicy (s5n-paths) merges
+  # adjacent slashes and refuses a path carrying %2F or %5C. Each shape below is
+  # tried with an Arr, since /api is the bypass the login really exempts.
+  if $K -n "$NS" get statefulset sonarr >/dev/null 2>&1; then
+    api_key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.radarr-apikey}' 2>/dev/null | base64 -d || true)
+    [ -n "$api_key" ] ||
+      { echo "the release Secret carries no radarr-apikey: the exempt API cannot be asked"; fail=1; }
+    path_pin=$($K -n s5n-gateway get clienttrafficpolicy s5n-paths \
+      -o jsonpath='{.spec.targetRef.kind}/{.spec.targetRef.name} {.spec.path.escapedSlashesAction}/{.spec.path.disableMergeSlashes}' 2>/dev/null || true)
+    echo "  edge path policy: ${path_pin}"
+    [ "$path_pin" = "Gateway/s5n RejectRequest/false" ] ||
+      { echo "s5n-paths is not on the Gateway pinning RejectRequest and merged slashes: the path the login judges is the implementation's default"; fail=1; }
+    # edge_path <path>: EDGE_CODE, EDGE_LOCATION and the body in $WORK/edge-path.html.
+    # EDGE_AUTH holds the headers of the call, if any.
+    edge_path() {
+      EDGE_CODE=$(curl -sS --path-as-is --max-time 10 -o "$WORK/edge-path.html" -D "$WORK/edge-path-headers" \
+        -w '%{http_code}' ${EDGE_AUTH[@]+"${EDGE_AUTH[@]}"} \
+        --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}$1" 2>/dev/null || true)
+      EDGE_LOCATION=$(sed -n 's/^[Ll]ocation: *//p' "$WORK/edge-path-headers" | tr -d '\r' | head -1)
+    }
+    edge_not_the_page() { # edge_not_the_page <shape> [404]
+      if grep -qiE '<title>(Radarr|Sonarr)' "$WORK/edge-path.html"; then
+        echo "${1} served the app's UI without the login"; fail=1
+      fi
+      case "$EDGE_CODE" in
+        302)
+          case "$EDGE_LOCATION" in
+            "https://${DOMAIN}/auth/"*) ;;
+            *) echo "${1} answered a redirect to ${EDGE_LOCATION}, not the portal"; fail=1 ;;
+          esac ;;
+        400 | 401) ;;
+        404) [ "${2:-}" = 404 ] || { echo "${1} answered 404: the login never saw a protected page"; fail=1; } ;;
+        *) echo "${1} answered ${EDGE_CODE}, want the login, a refusal, or the app's own 401"; fail=1 ;;
+      esac
+    }
+    # An escaped slash is refused, not decoded: only the edge's own 400 is an answer
+    # here, because anything else means one party decoded what another did not.
+    for shape in /radarr/api%2F..%2F /radarr/settings%2F..%2F /sonarr/api/..%2Fsettings; do
+      EDGE_AUTH=()
+      edge_path "$shape"
+      echo "  edge path ${shape}: ${EDGE_CODE}"
+      [ "$EDGE_CODE" = 400 ] ||
+        { echo "${shape} answered ${EDGE_CODE}: an escaped slash reached a party that may read a different path"; fail=1; }
+    done
+    # Out of the exempt API into the page under the same prefix. Envoy removes
+    # `..` before any filter, so each of these is a protected path by the time the
+    # login reads it.
+    for shape in /radarr/api/../ /radarr/settings/../ /radarr//settings /radarr/settings/..\;/; do
+      EDGE_AUTH=()
+      edge_path "$shape"
+      echo "  edge path ${shape}: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
+      edge_not_the_page "$shape"
+    done
+    # `%2e%2e` is a dot segment too, so this one leaves /radarr for the root, where
+    # the host serves nothing: the edge's own refusal (or the login, if a root route
+    # ever exists) is the answer, and only the app's page would be a way through.
+    EDGE_AUTH=()
+    edge_path /radarr/%2e%2e/
+    echo "  edge path /radarr/%2e%2e/: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
+    edge_not_the_page /radarr/%2e%2e/ 404
+    # The exempt API itself: a merged slash is still the API, and it answers to the
+    # app's key alone (the app's 401, never the portal).
+    EDGE_AUTH=()
+    edge_path /radarr//api
+    echo "  edge path /radarr//api: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
+    case "$EDGE_CODE" in
+      200 | 302)
+        echo "/radarr//api answered ${EDGE_CODE}: the merged path is not treated as the exempt API"
+        fail=1 ;;
+    esac
+    EDGE_AUTH=(-H "X-Api-Key: ${api_key}")
+    edge_path /radarr//api/v3/system/status
+    echo "  edge path /radarr//api/v3/system/status with the app's key: ${EDGE_CODE}"
+    [ "$EDGE_CODE" = 200 ] ||
+      { echo "the merged API path refused the app's own key (${EDGE_CODE})"; fail=1; }
+    EDGE_AUTH=()
+    edge_path /radarr/api/v3/system/status
+    echo "  edge path /radarr/api/v3/system/status without the key: ${EDGE_CODE}"
+    [ "$EDGE_CODE" = 401 ] ||
+      { echo "the exempt API without a key answered ${EDGE_CODE}, want the app's own 401"; fail=1; }
+    # The path the login exempted is the path the app answers: a shape that stays
+    # under /api may be the app's 404, but never the app's page.
+    for shape in /sonarr/api/..\;/ /radarr/api/..\;/; do
+      EDGE_AUTH=()
+      edge_path "$shape"
+      echo "  edge path ${shape}: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
+      edge_not_the_page "$shape" 404
+    done
+  fi
+
+  # Navidrome signs the person in by the header the login forwards, not by a page: its
+  # index carries the account and the admin flag the app resolved from Remote-User, and
+  # the first account a header creates is the administrator (server/auth.go at v0.65.0).
+  # Without the cookie the app is never asked: the edge answers first.
+  if $K -n "$NS" get statefulset navidrome >/dev/null 2>&1; then
+    : >"$hdrs"
+    code=$(curl -sS -o "$WORK/navidrome-app.html" -D "$hdrs" -w '%{http_code}' -L -b "$jar" -c "$jar" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/navidrome/" \
+      2>"$WORK/front-door.err" || true)
+    echo "  front door: /navidrome/ signed in: ${code}"
+    [ "$code" = 200 ] ||
+      { echo "/navidrome/ did not serve the app's page to a signed-in browser: ${code}"; fail=1; }
+    if ! python3 - "$WORK/navidrome-app.html" "$LOGIN" <<'PYNAV'
+import json, re, sys
+
+page, login = sys.argv[1:3]
+html = open(page, encoding="utf-8", errors="replace").read()
+# The page writes the config as a JS string literal holding JSON (html/template
+# escapes it), and the UI parses it: the check unpacks the same two layers.
+m = re.search(r'window\.__APP_CONFIG__ = ("(?:[^"\\]|\\.)*")', html, re.S)
+if not m:
+    sys.exit("/navidrome/ carries no app config: the page is not the app's index")
+try:
+    config = json.loads(json.loads(m.group(1)))
+except ValueError as exc:
+    sys.exit("/navidrome/'s app config is not JSON: %s" % exc)
+auth = config.get("auth") or {}
+problems = []
+if auth.get("username") != login:
+    problems.append("the app signed in %r, and the login admitted %r: Remote-User did not reach it"
+                    % (auth.get("username"), login))
+if auth.get("isAdmin") is not True:
+    problems.append("the first account is not the administrator")
+print("  navidrome: signed in as %r, isAdmin %r" % (auth.get("username"), auth.get("isAdmin")))
+if problems:
+    sys.exit("\n  ".join(["navidrome:"] + problems))
+PYNAV
+    then fail=1; fi
+
+    # A phone app speaks Subsonic and sends a password, not a portal session: /rest is
+    # exempt from the login, and the route removes the login's forwarding headers there.
+    # (a) the password works without a cookie, (b) a forged Remote-User without one does
+    # not, (c) the app's own path still gets the portal.
+    nav_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.navidrome-user-password}' 2>/dev/null | base64 -d || true)
+    [ -n "$nav_pw" ] ||
+      { echo "the release Secret carries no navidrome-user-password"; fail=1; }
+    code=$(curl -sS -o "$WORK/navidrome-rest.json" -w '%{http_code}' \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
+      "https://${DOMAIN}/navidrome/rest/ping?u=${LOGIN}&p=${nav_pw}&v=1.16.1&c=s5n-e2e&f=json" \
+      2>"$WORK/front-door.err" || true)
+    nav_ok=$(python3 - "$WORK/navidrome-rest.json" <<'PYNAVREST'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print((json.load(fh).get("subsonic-response") or {}).get("status"))
+except ValueError:
+    print("unreadable")
+PYNAVREST
+)
+    echo "  phone: /navidrome/rest/ping with the printed password, no cookie -> ${code} ${nav_ok}"
+    if [ "$code" != 200 ] || [ "$nav_ok" != ok ]; then
+      echo "the Subsonic API refused the password box printed, without a portal session: ${code} ${nav_ok}"; fail=1
+    fi
+    code=$(curl -sS -o "$WORK/navidrome-forged.json" -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
+      "https://${DOMAIN}/navidrome/rest/ping?v=1.16.1&c=s5n-e2e&f=json" \
+      2>"$WORK/front-door.err" || true)
+    nav_forged=$(python3 - "$WORK/navidrome-forged.json" <<'PYNAVREST'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        print((json.load(fh).get("subsonic-response") or {}).get("status"))
+except ValueError:
+    print("unreadable")
+PYNAVREST
+)
+    echo "  phone: /navidrome/rest/ping with a forged Remote-User alone -> ${code} ${nav_forged}"
+    [ "$nav_forged" != ok ] ||
+      { echo "a forged Remote-User authenticated to Navidrome's Subsonic API: the route did not remove the header"; fail=1; }
+    : >"$WORK/navidrome-forged-headers"
+    code=$(curl -sS -o /dev/null -D "$WORK/navidrome-forged-headers" -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/navidrome/" \
+      2>"$WORK/front-door.err" || true)
+    nav_sent=$(grep -i '^location:' "$WORK/navidrome-forged-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+    echo "  phone: /navidrome/ (not a client path) with a forged Remote-User -> ${code} ${nav_sent}"
+    case "$code:$nav_sent" in
+      302:*"/auth/"*) : ;;
+      *) echo "a non-exempt path with a forged header answered ${code} ${nav_sent}, not the portal"; fail=1 ;;
+    esac
+  fi
+
+  # An e-reader reads Calibre-Web's OPDS feed, which authenticates with HTTP basic auth
+  # instead of the portal session: /opds is exempt, and the route removes the login's
+  # forwarding headers there.
+  if $K -n "$NS" get statefulset calibre-web >/dev/null 2>&1; then
+    cw_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.calibre-web-user-password}' 2>/dev/null | base64 -d || true)
+    [ -n "$cw_pw" ] ||
+      { echo "the release Secret carries no calibre-web-user-password"; fail=1; }
+    code=$(curl -sS -o "$WORK/calibre-opds.xml" -w '%{http_code}' \
+      --user "${LOGIN}:${cw_pw}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/opds" \
+      2>"$WORK/front-door.err" || true)
+    echo "  reader: /calibre-web/opds with the printed password, no cookie -> ${code}"
+    if [ "$code" != 200 ] || ! grep -qi '<feed' "$WORK/calibre-opds.xml"; then
+      echo "OPDS refused the password box printed, without a portal session: ${code}"; fail=1
+    fi
+    code=$(curl -sS -o /dev/null -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/opds" \
+      2>"$WORK/front-door.err" || true)
+    echo "  reader: /calibre-web/opds with a forged Remote-User alone -> ${code}"
+    [ "$code" = 401 ] ||
+      { echo "a forged Remote-User read the OPDS feed (${code}): the route did not remove the header"; fail=1; }
+    : >"$WORK/calibre-forged-headers"
+    code=$(curl -sS -o /dev/null -D "$WORK/calibre-forged-headers" -w '%{http_code}' \
+      -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/calibre-web/" \
+      2>"$WORK/front-door.err" || true)
+    cw_sent=$(grep -i '^location:' "$WORK/calibre-forged-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+    echo "  reader: /calibre-web/ (not a client path) with a forged Remote-User -> ${code} ${cw_sent}"
+    case "$code:$cw_sent" in
+      302:*"/auth/"*) : ;;
+      *) echo "a non-exempt path with a forged header answered ${code} ${cw_sent}, not the portal"; fail=1 ;;
+    esac
+  fi
+}
+
+# ---- the one public page: an invite link ------------------------------------
+# jfa-go's admin page and its API sit behind the box's login like every app's. Its
+# invite page does not: the person opening it has no box login, which is what the app
+# is for. What the login exempts is exactly the invite flow -- the page, the static
+# bundle it loads, the sign-up call and the form's language list -- and each rule is
+# anchored, so /invites (the admin page for the invites) is a different path.
+#
+# assert_jfa_go <address> <ca-file|->.
+assert_jfa_go() {
+  local addr=$1 ca=$2
+  local ca_args=(--cacert "$ca")
+  [ "$ca" = - ] && ca_args=(-k)
+  $K -n "$NS" get statefulset jfa-go >/dev/null 2>&1 || return 0
+  local jar="$WORK/jfa-go-jar.txt"
+  local hdrs="$WORK/jfa-go-headers.txt"
+  local code location token box_pw invite_code css_path
+
+  # (c) The admin page and its API are behind the edge: without a session the answer is
+  # the portal's redirect, and with the portal's cookie alone the API still refuses.
+  for path in /jfa-go/ /jfa-go/accounts /jfa-go/invites /jfa-go/users; do
+    : >"$hdrs"
+    code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}${path}" \
+      2>"$WORK/jfa-go.err" || true)
+    location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+    echo "  jfa-go: GET ${path} with no cookie: ${code} -> ${location%%\?*}"
+    case "$code:$location" in
+      302:*"/auth/"*) : ;;
+      *) echo "${path} answered a request with no portal session (${code} ${location})"; fail=1 ;;
+    esac
+  done
+
+  # A person signs in at the portal once, and the app's own sign-in is the Jellyfin
+  # account it makes users with: the box's automation account answers.
+  rm -f "$jar"
+  portal_login "$jar" "$LOGIN" "$AUTHELIA_PASSWORD" "https://${DOMAIN}/jfa-go/" "$addr" "$ca"
+  [ "$PORTAL_CODE" = 200 ] ||
+    { echo "the portal refused the box's own account (${PORTAL_CODE})"; fail=1; }
+  box_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.jellyfin-box-password}' 2>/dev/null | base64 -d || true)
+  [ -n "$box_pw" ] ||
+    { echo "the release Secret carries no jellyfin-box-password"; fail=1; }
+  code=$(curl -sS -o "$WORK/jfa-go-token.json" -w '%{http_code}' -b "$jar" \
+    --user "s5n:${box_pw}" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/token/login" \
+    2>"$WORK/jfa-go.err" || true)
+  token=$(json_field "$WORK/jfa-go-token.json" token)
+  echo "  jfa-go: /token/login as the automation account, with the portal session: ${code} (${token:+a token})"
+  if [ "$code" != 200 ] || [ -z "$token" ]; then
+    echo "jfa-go did not sign the release Secret's Jellyfin account in: ${code}"; fail=1
+  fi
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$jar" -H "Authorization: Bearer ${token}" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/users" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  jfa-go: GET /jfa-go/users with the portal session and the app's token: ${code}"
+  [ "$code" = 200 ] ||
+    { echo "jfa-go's admin API refused the account its own sign-in made (${code})"; fail=1; }
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$jar" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/users" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  jfa-go: GET /jfa-go/users with the portal cookie only: ${code}"
+  [ "$code" = 401 ] ||
+    { echo "jfa-go's admin API answered a portal session with no token of the app (${code}): it trusts the edge's cookie"; fail=1; }
+
+  # The admin page itself: the app answers its base without the slash and redirects the
+  # slash back, so the box's route must not redirect as well (a loop with no way in).
+  : >"$hdrs"
+  code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' -b "$jar" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/" \
+    2>"$WORK/jfa-go.err" || true)
+  location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+  echo "  jfa-go: GET /jfa-go/ with the portal session: ${code} -> ${location}"
+  case "$code:$location" in
+    301:/jfa-go) : ;;
+    *) echo "the admin page's trailing slash did not redirect to /jfa-go (${code} ${location}): the route and the app disagree"; fail=1 ;;
+  esac
+  code=$(curl -sS -o "$WORK/jfa-go-admin.html" -w '%{http_code}' -b "$jar" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  jfa-go: GET /jfa-go with the portal session: ${code}"
+  [ "$code" = 200 ] ||
+    { echo "jfa-go's admin page did not serve a signed-in browser (${code})"; fail=1; }
+  grep -qi 'jfa-go' "$WORK/jfa-go-admin.html" ||
+    { echo "the 200 at /jfa-go is not jfa-go's page"; fail=1; }
+
+  # An invite, made the way the admin page makes one.
+  code=$(curl -sS -o "$WORK/jfa-go-create.json" -w '%{http_code}' -b "$jar" \
+    -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+    -d '{"label":"e2e","days":1}' \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/invites" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  jfa-go: POST /invites with the token: ${code}"
+  [ "$code" = 200 ] || { echo "jfa-go did not create an invite (${code})"; fail=1; }
+  code=$(curl -sS -o "$WORK/jfa-go-invites.json" -w '%{http_code}' -b "$jar" \
+    -H "Authorization: Bearer ${token}" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/invites" \
+    2>"$WORK/jfa-go.err" || true)
+  invite_code=$(python3 - "$WORK/jfa-go-invites.json" <<'PY'
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except ValueError:
+    doc = {}
+# The app answers {"invites": [...]}; an older one may answer the list itself.
+invites = doc.get("invites", []) if isinstance(doc, dict) else doc
+print(next((i.get("code", "") for i in invites if i.get("label") == "e2e"), ""))
+PY
+)
+  echo "  jfa-go: GET /invites with the token: ${code}, the e2e invite ${invite_code:-missing}"
+  if [ "$code" != 200 ] || [ -z "$invite_code" ]; then
+    echo "the invite made through the admin API is not in the app's list (${code})"; fail=1
+  fi
+
+  # (a) The invite link opens with no portal session at all.
+  code=$(curl -sS -o "$WORK/jfa-go-invite.html" -w '%{http_code}' \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/invite/${invite_code}" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  invitee: GET /jfa-go/invite/${invite_code} with no cookie: ${code}"
+  [ "$code" = 200 ] ||
+    { echo "the invite link did not open without a portal session (${code})"; fail=1; }
+  grep -q 'id="form-create"' "$WORK/jfa-go-invite.html" ||
+    { echo "the invite link served something other than the sign-up form"; fail=1; }
+  # The assets the page loads are exempt too, and none of them needs a session.
+  css_path=$(python3 - "$WORK/jfa-go-invite.html" <<'PY'
+import re, sys
+html = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+m = re.search(r'href="(/jfa-go/css/[^"]+)"', html)
+print(m.group(1) if m else "")
+PY
+)
+  for asset in "$css_path" "/jfa-go/invite/js/form.js" "/jfa-go/lang/form"; do
+    [ -n "$asset" ] || { echo "the invite page names no stylesheet"; fail=1; continue; }
+    code=$(curl -sS -o /dev/null -w '%{http_code}' \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}${asset}" \
+      2>"$WORK/jfa-go.err" || true)
+    echo "  invitee: GET ${asset} with no cookie: ${code}"
+    [ "$code" = 200 ] ||
+      { echo "an asset the invite page loads is not exempt (${asset}: ${code})"; fail=1; }
+  done
+
+  # (b) A code the app never issued is refused, by the page and by the sign-up call.
+  code=$(curl -sS -o "$WORK/jfa-go-unknown.html" -w '%{http_code}' \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/invite/this-code-was-never-issued" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  invitee: GET /jfa-go/invite/this-code-was-never-issued: ${code}"
+  [ "$code" = 404 ] ||
+    { echo "an unknown invite code drew ${code}, want the app's 404"; fail=1; }
+  code=$(curl -sS -o "$WORK/jfa-go-bogus.json" -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"nobody","password":"nobodypassword","code":"this-code-was-never-issued"}' \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/user/invite" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  invitee: POST /jfa-go/user/invite with a code never issued: ${code}"
+  [ "$code" = 401 ] ||
+    { echo "the sign-up call made an account without an invite the app issued (${code})"; fail=1; }
+
+  # (d) A forged Remote-User is nothing: the edge asks for a session, the invite page
+  # still refuses an unknown code, and the admin API is not reached.
+  for path in /jfa-go/ /jfa-go/users; do
+    : >"$hdrs"
+    code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' -H "Remote-User: ${LOGIN}" \
+      --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}${path}" \
+      2>"$WORK/jfa-go.err" || true)
+    location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+    echo "  jfa-go: GET ${path} with a forged Remote-User alone: ${code} -> ${location%%\?*}"
+    case "$code:$location" in
+      302:*"/auth/"*) : ;;
+      *) echo "a forged Remote-User got ${code} from ${path}, not the portal"; fail=1 ;;
+    esac
+  done
+  code=$(curl -sS -o "$WORK/jfa-go-forged.json" -w '%{http_code}' -X POST \
+    -H "Remote-User: ${LOGIN}" -H 'Content-Type: application/json' \
+    -d '{"username":"nobody","password":"nobodypassword","code":"this-code-was-never-issued"}' \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/user/invite" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  invitee: POST /jfa-go/user/invite with a forged Remote-User and no code: ${code}"
+  [ "$code" = 401 ] ||
+    { echo "a forged Remote-User signed someone up (${code}): the route did not remove the header"; fail=1; }
+
+  # An admin API path written under an exempt prefix, sent as a client wrote it: the
+  # edge normalizes the path before the login answers, so /user/invite/../users is the
+  # admin list, and it is refused where it lands.
+  code=$(curl -sS -o "$WORK/jfa-go-traversal.json" -w '%{http_code}' --path-as-is \
+    -H "Remote-User: ${LOGIN}" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/user/invite/../users" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  jfa-go: GET /jfa-go/user/invite/../users with no session: ${code}"
+  case "$code" in
+    200) echo "the admin API answered on a path under an exempt prefix (${code})"; fail=1 ;;
+  esac
+  if grep -q '"Name"' "$WORK/jfa-go-traversal.json" 2>/dev/null; then
+    echo "the admin account list answered under an exempt prefix"
+    fail=1
+  fi
+
+  # The sign-up the page makes works, and the code it used is spent.
+  code=$(curl -sS -o "$WORK/jfa-go-signup.json" -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"invitee\",\"password\":\"inviteepassword\",\"code\":\"${invite_code}\"}" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/user/invite" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  invitee: POST /jfa-go/user/invite with the admin's code: ${code}"
+  [ "$code" = 200 ] ||
+    { echo "the invite the admin made did not create an account (${code}): $(cat "$WORK/jfa-go-signup.json" 2>/dev/null)"; fail=1; }
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"invitee2\",\"password\":\"inviteepassword\",\"code\":\"${invite_code}\"}" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" "https://${DOMAIN}/jfa-go/user/invite" \
+    2>"$WORK/jfa-go.err" || true)
+  echo "  invitee: the same code a second time: ${code}"
+  [ "$code" = 401 ] ||
+    { echo "an invite code made a second account (${code})"; fail=1; }
 }
 
 # ---- scenario: fresh --------------------------------------------------------
@@ -1876,8 +2368,8 @@ fresh() {
   # The folded sub-steps are in the log, in the order they are applied.
   bootstrap_log=$(box_log bootstrap)
   [ -n "$bootstrap_log" ] ||
-    { echo "box bootstrap wrote no run log under ${BOX_LOG_DIR}"; ls -l "${BOX_LOG_DIR}" 2>/dev/null | head; fail=1; }
-  grep -qF "plan: + the s5n Gateway, HTTP on :80" "$bootstrap_log" ||
+    { echo "box bootstrap wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1; }
+  grep -qF "plan: + the s5n Gateway and its path policy, HTTP on :80" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's step"; fail=1; }
   grep -qF "plan: ? Gateway s5n-gateway/s5n getting an address" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's address as the question"; fail=1; }
@@ -1944,11 +2436,18 @@ fresh() {
   fi
   # The peer port, and the three places that must agree: grant, Service, app preference.
   assert_torrent_port "first install"
-  # The data path was empty before this run: the Job makes both trees before the Arr steps need them.
+  # The data path was empty before this run: the Job makes both trees before the Arr steps
+  # need them. The music folder is the one exception: Navidrome's pod has to be ready
+  # before the Job's hook runs, and it makes that folder itself before it scans, so the
+  # Job finds it there and says so.
   for d in downloads/tv media/tv downloads/movies media/movies downloads/music media/music; do
     got=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='data/dirs/$d'][0]" 2>/dev/null || echo missing)
     echo "  data/dirs/${d}: ${got}"
-    [ "$got" = created ] || { echo "the wiring Job did not create data/dirs/${d}"; fail=1; }
+    case "$d:$got" in
+      media/music:created|media/music:exists) ;;
+      *:created) ;;
+      *) echo "the wiring Job did not create data/dirs/${d}"; fail=1 ;;
+    esac
   done
   # Created by the Job, so owned by the release's uid:gid.
   for d in /srv/s5n/data/downloads/tv /srv/s5n/data/media/tv; do
@@ -1962,7 +2461,7 @@ fresh() {
   # password.
   for step in qui/ready qui/login qui/instance autobrr/ready autobrr/login \
               autobrr/downloader/qbittorrent autobrr/downloader/sonarr autobrr/downloader/radarr \
-              autobrr/downloader/lidarr pbh/ready pbh/downloader \
+              autobrr/downloader/lidarr pbh/ready pbh/downloader/qbittorrent \
               lidarr/downloadclient lidarr/rootfolder lidarr/hardlinks \
               prowlarr/application/lidarr qbittorrent/category/music \
               bazarr/ready bazarr/sonarr bazarr/radarr \
@@ -2047,7 +2546,7 @@ EOF
   # The timer only wakes box, which decides what a wake is worth.
   for line in OnBootSec=10min OnUnitActiveSec=15min RandomizedDelaySec=10min WantedBy=timers.target; do
     grep -qxF "$line" "$units/box-update.timer" 2>/dev/null ||
-      { echo "box-update.timer has no ${line}:"; cat "$units/box-update.timer" 2>/dev/null | head -12; fail=1; }
+      { echo "box-update.timer has no ${line}:"; head -12 "$units/box-update.timer" 2>/dev/null; fail=1; }
   done
   # What a re-run must not touch: the bytes, and the mtime a rewrite would move.
   unit_state() {
@@ -2060,9 +2559,10 @@ EOF
     echo "--unit-dir ran systemctl: $(grep -m1 "systemctl" "$WORK/bootstrap1.txt")"; fail=1
   fi
   # The timer is a row in the guard's block: on, its interval, and the one edit off.
-  grep -qE "^✓ updates +on · checked every 1h$" "$WORK/bootstrap1.txt" &&
-    grep -qF "set update.timer to off in box.yaml" "$WORK/bootstrap1.txt" ||
-    { echo "bootstrap did not say what it scheduled"; fail=1; }
+  if ! grep -qE "^✓ updates +on · checked every 1h$" "$WORK/bootstrap1.txt" ||
+    ! grep -qF "set update.timer to off in box.yaml" "$WORK/bootstrap1.txt"; then
+    echo "bootstrap did not say what it scheduled"; fail=1
+  fi
 
   # MetalLB is a release, its pool the node's /32, the Gateway reports that address, and it answered.
   no_probe_service
@@ -2213,15 +2713,13 @@ print(",".join(s.get("name", "?") for s in endpoint.get("authn_strategies") or [
   [ "$authz_strategies" = CookieSession ] ||
     { echo "the login's ext-authz endpoint asks for ${authz_strategies:-no strategy at all}: a header an app sends could decide who is let in"; fail=1; }
   # The state on the host, owned by the login's uid, with the digest the portal accepts below.
-  for kind in authelia; do
-    pv_phase=$($K get pv s5n-${kind} -o jsonpath='{.status.phase}' || true)
-    pvc_phase=$($K -n s5n-system get pvc s5n-${kind} -o jsonpath='{.status.phase}' || true)
-    pv_path=$($K get pv s5n-${kind} -o jsonpath='{.spec.hostPath.path}' || true)
-    echo "  s5n-${kind}: ${pv_phase} -> ${pvc_phase} (path ${pv_path})"
-    [ "$pv_phase" = Bound ] || fail=1
-    [ "$pvc_phase" = Bound ] || fail=1
-    [ "$pv_path" = /var/lib/s5n/authelia ] || { echo "the login's volume backs ${pv_path}"; fail=1; }
-  done
+  pv_phase=$($K get pv s5n-authelia -o jsonpath='{.status.phase}' || true)
+  pvc_phase=$($K -n s5n-system get pvc s5n-authelia -o jsonpath='{.status.phase}' || true)
+  pv_path=$($K get pv s5n-authelia -o jsonpath='{.spec.hostPath.path}' || true)
+  echo "  s5n-authelia: ${pv_phase} -> ${pvc_phase} (path ${pv_path})"
+  [ "$pv_phase" = Bound ] || fail=1
+  [ "$pvc_phase" = Bound ] || fail=1
+  [ "$pv_path" = /var/lib/s5n/authelia ] || { echo "the login's volume backs ${pv_path}"; fail=1; }
   node_owner=$(docker exec "${CLUSTER}-control-plane" stat -c '%u:%g' /var/lib/s5n/authelia 2>/dev/null || echo missing)
   node_mode=$(docker exec "${CLUSTER}-control-plane" stat -c '%a' /var/lib/s5n/authelia 2>/dev/null || echo missing)
   echo "  /var/lib/s5n/authelia: owner ${node_owner}, mode ${node_mode}"
@@ -2272,7 +2770,7 @@ print(",".join(s.get("name", "?") for s in endpoint.get("authn_strategies") or [
   esac
 
   # Every opt-in app is behind the same login, and none keeps one of its own.
-  for app in qui autobrr maintainerr lidarr bazarr sabnzbd filebrowser; do
+  for app in qui autobrr maintainerr lidarr bazarr sabnzbd filebrowser navidrome; do
     app_headers="$WORK/unauth-${app}-headers.txt"
     app_code=$(curl -sS -o /dev/null -D "$app_headers" -w '%{http_code}' \
       --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
@@ -2372,6 +2870,28 @@ print(",".join(s.get("name", "?") for s in endpoint.get("authn_strategies") or [
     "https://${DOMAIN}/auth/manifest.json" 2>/dev/null || true)
   echo "  GET https://${DOMAIN}/auth/manifest.json: ${asset_code}"
   [ "$asset_code" = 200 ] || { echo "the portal's assets do not resolve under /auth/"; fail=1; }
+
+  # The login carries box's stylesheet, the stylesheet answers, and Authelia still
+  # declares the tokens it overrides. The first assert catches the filter going away
+  # (the path would fall through to the SPA as text/html and the browser would refuse
+  # the sheet); the last catches an Authelia upgrade renaming a token, which leaves a
+  # perfect stylesheet doing nothing.
+  grep -q 'href="/auth/s5n-login.css"' "$WORK/portal.html" ||
+    { echo "the login page carries no s5n stylesheet (filter missing?)"; fail=1; }
+  login_css_code=$(curl -sS -o "$WORK/login.css" -w '%{http_code}' \
+    --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
+    "https://${DOMAIN}/auth/s5n-login.css" 2>/dev/null || true)
+  echo "  GET https://${DOMAIN}/auth/s5n-login.css: ${login_css_code}"
+  [ "$login_css_code" = 200 ] || { echo "the s5n stylesheet did not answer 200 (${login_css_code})"; fail=1; }
+  grep -q -- '--primary: #3dd6b5' "$WORK/login.css" ||
+    { echo "the s5n stylesheet does not carry the accent"; fail=1; }
+  app_css=$(sed -n 's/.*href="[./]*\(static\/css\/[^"]*\)".*/\1/p' "$WORK/portal.html" | head -1)
+  app_css_code=$(curl -sS -o "$WORK/authelia.css" -w '%{http_code}' \
+    --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
+    "https://${DOMAIN}/auth/${app_css}" 2>/dev/null || true)
+  echo "  GET https://${DOMAIN}/auth/${app_css:-no-style-link}: ${app_css_code}"
+  grep -q -- '--primary:' "$WORK/authelia.css" ||
+    { echo "Authelia no longer declares --primary: the palette tokens moved"; fail=1; }
 
   # The digest in the node's users database is the one this password hashes to.
   login_json=$(printf '{"username":"%s","password":"%s","targetURL":"https://%s/sonarr/"}' \
@@ -2534,6 +3054,7 @@ PY
   log "the login refuses every caller but the Gateway"
   # A bare `kubectl run` is refused by Pod Security, and that refusal must not read as the timeout.
   # The pod runs as the seedbox's own user, the only one the grant's binding admits.
+  # shellcheck disable=SC2086 # $K is kubectl and its context, two words
   probe_out=$(timeout 90 $K -n "$NS" run oidc-probe --rm -i --restart=Never \
     --labels=s5n.io/probe=oidc --image="$CURL_IMAGE" --quiet \
     --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"',"runAsGroup":'"$SEEDBOX_PGID"',"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"oidc-probe","image":"'"$CURL_IMAGE"'","command":["curl","-s","-o","/dev/null","--max-time","5","-w","%{http_code}","http://authelia.s5n-system:9091/auth/api/health"],"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"runAsNonRoot":true,"runAsUser":'"$SEEDBOX_PUID"'}}]}}' \
@@ -2765,8 +3286,9 @@ PYPBH
     --resolve "${JELLYFIN_HOST}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
     "https://${JELLYFIN_HOST}/" 2>/dev/null || true)
   echo "  GET https://${JELLYFIN_HOST}/: ${jf_ui}"
-  [ "$jf_ui" = 200 ] && grep -qi '<!doctype html' "$WORK/jellyfin.html" ||
-    { echo "Jellyfin's own host did not serve its UI: ${jf_ui}"; fail=1; }
+  if [ "$jf_ui" != 200 ] || ! grep -qi '<!doctype html' "$WORK/jellyfin.html"; then
+    echo "Jellyfin's own host did not serve its UI: ${jf_ui}"; fail=1
+  fi
 
   # jf_token <user> <password>: a session token, empty when refused.
   jf_token() {
@@ -2994,8 +3516,9 @@ for r in items:
     echo "  the solver route was not observed (it exists only during the challenge)"
   fi
   echo "  certificate serial ${old_serial} -> ${new_serial}"
-  [ -n "$new_serial" ] && [ "$new_serial" != "$old_serial" ] ||
-    { echo "the renewal did not issue a new certificate"; fail=1; }
+  if [ -z "$new_serial" ] || [ "$new_serial" = "$old_serial" ]; then
+    echo "the renewal did not issue a new certificate"; fail=1
+  fi
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s ||
     { echo "the renewed Certificate never became Ready"; fail=1; }
   # Pebble generates its CA at startup; re-fetch it in case the pod restarted.
@@ -3053,7 +3576,7 @@ for r in items:
   echo "  GET /filebrowser/health with the session: ${fb_health}"
   [ "$fb_health" = 200 ] ||
     { echo "/filebrowser/health answered ${fb_health}: the chart's readiness path is not the one the app serves"; fail=1; }
-  # The index is built after start, so the poll waits for the first scan. The jar is OIDC_JAR.
+  # The index is built after start, so the poll waits for the first scan. The jar is that file.
   fb_items=""
   for _ in $(seq 1 60); do
     fb_items=$(curl -sS -b "$WORK/oidc-filebrowser-jar.txt" --resolve "${DOMAIN}:443:${gw_addr}" --cacert "$WORK/pebble-root.pem" \
@@ -3081,6 +3604,9 @@ PY
   # credential.
   log "the front door: signed in, an app under its prefix, and a header the edge ignores"
   assert_front_door "$gw_addr" "$WORK/pebble-root.pem"
+  # ---- the one public page ---------------------------------------------------
+  log "jfa-go: its admin page behind the login, its invite links public"
+  assert_jfa_go "$gw_addr" "$WORK/pebble-root.pem"
   # ---- storage: box created the claims, and they are bound ----
   for kind in data config; do
     pv=${NS}-s5n-${kind}
@@ -3384,9 +3910,11 @@ EOF
     --type=merge -p "$debug_patch" >"$WORK/ids-debug.txt" 2>&1; then
     echo "  a debug container at another uid: admitted"; fail=1
   else
-    grep -q "a container may only run as its seedbox's own uid" "$WORK/ids-debug.txt" &&
-      echo "  a debug container at another uid: denied" ||
-      { echo "  a debug container at another uid: refused for another reason"; cat "$WORK/ids-debug.txt"; fail=1; }
+    if grep -q "a container may only run as its seedbox's own uid" "$WORK/ids-debug.txt"; then
+      echo "  a debug container at another uid: denied"
+    else
+      echo "  a debug container at another uid: refused for another reason"; cat "$WORK/ids-debug.txt"; fail=1
+    fi
   fi
   $K --as="$SA" -n "$NS" delete pod e2e-ids-debug --ignore-not-found >/dev/null 2>&1 || true
 
@@ -3759,8 +4287,9 @@ EOF
   logs_lines=$(printf '%s\n' "$logs_out" | grep -c . || true)
   echo "  box logs qbittorrent exits ${logs_code}, ${logs_lines} line(s)"
   [ "$logs_code" = 0 ] || { echo "box logs qbittorrent failed:"; printf '%s\n' "$logs_out"; fail=1; }
-  [ "$logs_lines" -ge 1 ] && [ "$logs_lines" -le 5 ] ||
-    { echo "box logs qbittorrent printed ${logs_lines} lines, want 1 to 5"; fail=1; }
+  if [ "$logs_lines" -lt 1 ] || [ "$logs_lines" -gt 5 ]; then
+    echo "box logs qbittorrent printed ${logs_lines} lines, want 1 to 5"; fail=1
+  fi
   logs_unknown_code=0
   logs_unknown=$("$WORK/box" logs e2e-not-an-app --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || logs_unknown_code=$?
@@ -3807,15 +4336,16 @@ EOF
   # A resources limit, not a claim size: kind's local-path class cannot resize a PVC, so
   # a size edit would fail inside the release. A limit is mutable and lands in the
   # workload spec, so this proves a real rollout too.
-  # configure wrote qBittorrent's preset, so the file has an apps section already.
+  # configure wrote every app's switch, so the file has sonarr's block already: the
+  # limit goes under that key, never a second apps: section.
   python3 - "$WORK/values.yaml" <<'PY' || { echo "could not edit the values file"; fail=1; }
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
-block = "apps:\n  sonarr:\n    resources:\n      limits:\n        memory: 1Gi\n"
-updated, count = re.subn(r"(?m)^apps:\n", lambda m: block, text)
+block = "    resources:\n      limits:\n        memory: 1Gi\n"
+updated, count = re.subn(r"(?m)^  sonarr:\n", lambda m: m.group(0) + block, text)
 if count != 1:
-    sys.exit("the values file has %d apps sections, want the one configure wrote" % count)
+    sys.exit("the values file has %d sonarr blocks, want the one configure wrote" % count)
 open(path, "w").write(updated)
 PY
   if apply "$WORK/apply3.txt"; then
@@ -3852,16 +4382,10 @@ PY
   # apply must write the rule too: a host with a listener and a Certificate but no rule
   # answers the login's default deny, a 403 nobody gets past.
   log "turning Seerr off, then removing everything root had written for its host"
-  python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Seerr off in the grant"; fail=1; }
-import re, sys
-path = sys.argv[1]
-text = open(path).read()
-updated, count = re.subn(r"(?m)^(  seerr:\n    enabled: )true$", r"\1false", text)
-if count != 1:
-    sys.exit("the grant does not say apps.seerr.enabled: true (%d matches)" % count)
-open(path, "w").write(updated)
-PY
-  if apply "$WORK/apply-off.txt"; then
+  if "$WORK/box" remove seerr --yes --paths-in-node \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-off.txt" 2>&1; then
     cat "$WORK/apply-off.txt"
   else
     cat "$WORK/apply-off.txt"; fail=1
@@ -3903,18 +4427,12 @@ PY
   echo "  rules for ${SEERR_HOST} in the login's configuration: ${still_ruled}"
   [ "$still_ruled" = 0 ] || { echo "the login still has a rule for ${SEERR_HOST}"; fail=1; }
 
-  # Root turns the app back on in the grant: there is no `box install` yet.
-  log "box apply: an app host with none of its objects gets all three before the release moves"
-  python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Seerr on in the grant"; fail=1; }
-import re, sys
-path = sys.argv[1]
-text = open(path).read()
-updated, count = re.subn(r"(?m)^(  seerr:\n    enabled: )false$", r"\1true", text)
-if count != 1:
-    sys.exit("the grant does not say apps.seerr.enabled: false (%d matches)" % count)
-open(path, "w").write(updated)
-PY
-  if apply "$WORK/apply-seerr.txt"; then
+  # Turning the app back on is the user's, in their values.
+  log "box install: an app host with none of its objects gets all three before the release moves"
+  if "$WORK/box" install seerr --yes --paths-in-node \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-seerr.txt" 2>&1; then
     cat "$WORK/apply-seerr.txt"
   else
     cat "$WORK/apply-seerr.txt"; fail=1
@@ -3954,8 +4472,9 @@ PY
   echo "  configuration hash ${config_hash}, the login's pod template has ${pod_hash}"
   [ "$pod_hash" = "$config_hash" ] || { echo "the login's pod template hash is not its configuration's: the rule is written but not read"; fail=1; }
   authelia_uid_after=$($K -n s5n-system get pod -l app.kubernetes.io/name=authelia -o jsonpath='{.items[0].metadata.uid}' || true)
-  [ -n "$authelia_uid_after" ] && [ "$authelia_uid_after" != "$authelia_uid_before" ] ||
-    { echo "the login's pod did not restart onto its new configuration"; fail=1; }
+  if [ -z "$authelia_uid_after" ] || [ "$authelia_uid_after" = "$authelia_uid_before" ]; then
+    echo "the login's pod did not restart onto its new configuration"; fail=1
+  fi
   # And the app answers through Envoy by Host: the route the release rendered is
   # now attached to a listener that serves the name, behind a login that admits
   # it. Before the rule this was a 403 from the login, which is the whole bug.
@@ -3981,13 +4500,15 @@ cfg = json.load(sys.stdin)
 print(cfg["qui"]["url"], cfg["qui"]["urlBase"], cfg["qui"]["username"],
       cfg["autobrr"]["url"], cfg["autobrr"]["urlBase"], cfg["autobrr"]["username"],
       cfg["qbittorrent"]["url"])' 2>/dev/null || true)"
-  [ -n "$QUI_USER" ] && [ -n "$AUTOBRR_USER" ] ||
-    { echo "the wiring config names no qui/autobrr account: the render did not reach the Job"; fail=1; }
+  if [ -z "$QUI_USER" ] || [ -z "$AUTOBRR_USER" ]; then
+    echo "the wiring config names no qui/autobrr account: the render did not reach the Job"; fail=1
+  fi
   QUI_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qui-password}' 2>/dev/null | base64 -d || true)
   AUTOBRR_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' 2>/dev/null | base64 -d || true)
   QBIT_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qbittorrent-password}' 2>/dev/null | base64 -d || true)
-  [ ${#QUI_PASSWORD} -ge 8 ] && [ -n "$AUTOBRR_PASSWORD" ] ||
-    { echo "the release Secret carries no account passwords"; fail=1; }
+  if [ "${#QUI_PASSWORD}" -lt 8 ] || [ -z "$AUTOBRR_PASSWORD" ]; then
+    echo "the release Secret carries no account passwords"; fail=1
+  fi
   echo "  account ${QUI_USER} (${#QUI_PASSWORD} char password), qui ${QUI_URL}${QUI_BASE}, autobrr ${AUTOBRR_URL}${AUTOBRR_BASE}"
 
   # owned_ids: the ids are the whole identity, so a duplicate shows up here.
@@ -4017,7 +4538,9 @@ print("qui=%s" % rec["qui"]["instance"],
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   ids_after=$(owned_ids)
   echo "  second run: ${created} created, ${updated} updated; ids ${ids_before} -> ${ids_after}"
-  [ "$created" = 0 ] && [ "$updated" = 0 ] || { echo "an unchanged release wrote ${created} created / ${updated} updated"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "an unchanged release wrote ${created} created / ${updated} updated"; fail=1
+  fi
   [ "$ids_before" = "$ids_after" ] || { echo "the second run recorded different ids"; fail=1; }
 
   # ---- Seerr's row: the address it names, and the box with no to-do -----------
@@ -4031,7 +4554,7 @@ print("qui=%s" % rec["qui"]["instance"],
   echo "  receipt: seerr/plex ${seerr_row:-missing} (${seerr_detail:-no detail})"
   [ "$seerr_row" = pending ] ||
     { echo "the receipt's seerr/plex is ${seerr_row:-missing}, want pending: nothing has signed in to this Seerr"; fail=1; }
-  [ "$seerr_detail" = "Seerr has no admin account yet: sign in once at ${SEERR_HOST} with Plex to let the wiring Job take over" ] ||
+  [ "$seerr_detail" = "Seerr has no admin account yet: sign in once at ${SEERR_HOST} with Plex; the first account to sign in becomes Seerr's admin" ] ||
     { echo "the receipt's seerr/plex says ${seerr_detail:-nothing}, want the row that names ${SEERR_HOST}"; fail=1; }
   # Seerr's settings.json is the only record of an admin, so the flag is written and the app restarted.
   docker exec -i "${CLUSTER}-control-plane" cat "$CONFIG_PATH/seerr/settings.json" >"$WORK/seerr-settings.json" 2>/dev/null ||
@@ -4063,8 +4586,9 @@ PY
   created=$(status_field 'd["writes"]["created"]' 2>/dev/null || echo missing)
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   echo "  that run: ${created} created, ${updated} updated"
-  [ "$created" = 0 ] && [ "$updated" = 0 ] ||
-    { echo "a Seerr that only reports its admin made the Job write ${created} created / ${updated} updated"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "a Seerr that only reports its admin made the Job write ${created} created / ${updated} updated"; fail=1
+  fi
 
   # ---- what qui holds, through its API ---------------------------------------
   port_forward qui-0 7476 || fail=1
@@ -4249,9 +4773,10 @@ PY
   created=$(status_field 'd["writes"]["created"]' 2>/dev/null || echo missing)
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   echo "  after the rotation: ${created} created, ${updated} updated"
-  [ "$created" = 0 ] && [ "$updated" = 0 ] ||
-    { echo "the rotation wrote ${created} created / ${updated} updated: something still holds the qBittorrent password"; fail=1; }
-  for step in qui/instance autobrr/downloader/qbittorrent pbh/downloader sonarr/downloadclient radarr/downloadclient lidarr/downloadclient; do
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "the rotation wrote ${created} created / ${updated} updated: something still holds the qBittorrent password"; fail=1
+  fi
+  for step in qui/instance autobrr/downloader/qbittorrent pbh/downloader/qbittorrent sonarr/downloadclient radarr/downloadclient lidarr/downloadclient; do
     detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='$step'][0]" 2>/dev/null || echo missing)
     echo "  ${step}: ${detail}"
     [ "$detail" = unchanged ] || { echo "${step} changed after a qBittorrent password rotation: it holds a copy"; fail=1; }
@@ -4462,6 +4987,183 @@ PYSONARR
   [ "${fb_restarts_after:-unset}" = 0 ] ||
     { echo "FileBrowser restarted ${fb_restarts_after:-once} on the way back: the wait did not hold it"; fail=1; }
 
+  # ---- the host guard, written for real in the node ---------------------------
+  # box_root runs in this host's network namespace, so every other call here is
+  # plan-only: a real write would filter the machine running the test. This is the
+  # one real write, inside the kind node's namespaces, where the table belongs to
+  # the cluster's own "host" and goes away with the cluster.
+  log "the host guard: written in the node, proved, unloaded, loaded, and refused"
+  if ! node_chart_serving; then
+    echo "could not serve the chart to a box inside the node"; fail=1; return 0
+  fi
+  # The record names this file. The node's own address answers from the node and
+  # from this host; the node's hostname answers only inside the node.
+  node_addr=$($K get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  [ -n "$node_addr" ] || { echo "the node reports no address to reach the API on"; fail=1; return 0; }
+  $KIND get kubeconfig --name "$CLUSTER" >"$WORK/kubeconfig" ||
+    { echo "could not write the kubeconfig the node reaches"; fail=1; return 0; }
+  sed -i "s#https://127\.0\.0\.1:[0-9]\+#https://${node_addr}:6443#" "$WORK/kubeconfig"
+  grep -qF "server: https://${node_addr}:6443" "$WORK/kubeconfig" ||
+    { echo "the kubeconfig does not name the node's own address"; fail=1; return 0; }
+  echo "  box reaches the API at https://${node_addr}:6443, from this host and from the node"
+  guard_node="${CLUSTER}-control-plane"
+
+  # The two answers a person checks after touching the packet filter: unchanged.
+  login_before=$(https_get "$gw_addr" /auth/ "$WORK/pebble-root.pem")
+  app_before=$(https_get "$gw_addr" /sonarr/ping "$WORK/pebble-root.pem")
+  if [ "$login_before" != 200 ] || [ "$app_before" != 200 ]; then
+    echo "the Gateway answered the login ${login_before} and an app ${app_before} before the guard"; fail=1
+  fi
+
+  guard_code=0
+  node_bootstrap "$guard_node" box_node_root "$WORK/guard-live.txt" || guard_code=$?
+  cat "$WORK/guard-live.txt"
+  [ "$guard_code" = 0 ] || { echo "box bootstrap with the host guard live exited ${guard_code}"; fail=1; }
+  # The proof is a detail line, which is the run log's (say.Plain.Detail).
+  guard_log=$(box_log bootstrap)
+  [ -n "$guard_log" ] || { echo "the guard run wrote no log under ${BOX_LOG_DIR}"; fail=1; }
+  if [ -n "$guard_log" ]; then
+    grep -qE 'the host guard answers: root reaches .+, uid 65534 is refused' "$guard_log" ||
+      { echo "the guard's proof did not hold: $(grep -i 'host guard' "$guard_log" | tail -2)"; fail=1; }
+  fi
+  if grep -qE "^! .*(host guard|kernel can.t filter)" "$WORK/guard-live.txt"; then
+    echo "the guard wrote a warning on a host that can filter: $(grep -E '^! ' "$WORK/guard-live.txt")"; fail=1
+  fi
+
+  # The table itself: the address sets, the trusted uids, and the output chain that
+  # is the rule (s5n-host is hostguard.TableName, spelled here because a shell
+  # script imports no Go).
+  guard_table=$(docker exec "$guard_node" nft list table inet s5n-host 2>&1) || true
+  echo "  the node's table: $(printf '%s' "$guard_table" | tr '\n' ' ' | cut -c1-200)"
+  case "$guard_table" in *"set cluster4"*) ;; *) echo "the guard's table has no cluster4 set"; fail=1 ;; esac
+  case "$guard_table" in *"set trusted"*) ;; *) echo "the guard's table has no trusted set"; fail=1 ;; esac
+  case "$guard_table" in *"chain output"*) ;; *) echo "the guard's table has no output chain"; fail=1 ;; esac
+  if [ "$($K get node -o jsonpath='{.items[0].spec.podCIDRs[*]}' | wc -w)" -gt 1 ]; then
+    case "$guard_table" in *"set cluster6"*) ;; *) echo "the guard's table has no cluster6 set on a dual-stack cluster"; fail=1 ;; esac
+  fi
+
+  # The dial the rule decides: root reaches a pod, uid 65534 is refused, and with
+  # the table gone 65534 reaches it again. The address is the one the guard's own
+  # proof dials: the Envoy Gateway controller, which no NetworkPolicy covers, so
+  # the table is the only thing that can refuse it. The target is read before each
+  # probe: the controller moves with its pod.
+  guard_probe_target() {
+    local ip port
+    ip=$($K -n envoy-gateway-system get pod -l control-plane=envoy-gateway -o jsonpath='{.items[0].status.podIP}') || return 1
+    port=$($K -n envoy-gateway-system get svc envoy-gateway -o jsonpath='{.spec.ports[0].port}') || return 1
+    [ -n "$ip" ] && [ -n "$port" ] || return 1
+    printf '%s:%s' "$ip" "$port"
+  }
+  probe_target=$(guard_probe_target) ||
+    { echo "could not read the controller pod's address and port to dial"; fail=1; }
+  echo "  the guard's proof addresses the cluster: ${probe_target}"
+  root_code=0
+  box_node_root "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-root.txt" 2>&1 || root_code=$?
+  nobody_code=0
+  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-nobody.txt" 2>&1 || nobody_code=$?
+  echo "  box host-guard probe ${probe_target}: root ${root_code}, uid 65534 ${nobody_code}: $(head -1 "$WORK/probe-nobody.txt")"
+  [ "$root_code" = 0 ] || { echo "root did not reach the pod through the guard (${root_code})"; fail=1; }
+  [ "$nobody_code" = 3 ] || { echo "uid 65534 was not refused by the guard (${nobody_code}, want 3)"; fail=1; }
+
+  # The cluster survives a rule on its own host. A guard that stops kubelet or the
+  # control plane shows up over minutes, not at once, so the cluster runs its own
+  # traffic for two minutes before every pod is read again.
+  sleep 120
+  if ! $K -n "$NS" wait --for=condition=Ready pod -l 'app.kubernetes.io/instance=s5n,s5n.io/app' --timeout=120s >/dev/null 2>&1; then
+    echo "an app pod is not Ready two minutes after the guard was written:"; $K -n "$NS" get pods; fail=1
+  fi
+  if ! $K -n kube-system wait --for=condition=Ready pod --all --timeout=120s >/dev/null 2>&1; then
+    echo "a kube-system pod is not Ready two minutes after the guard was written:"; $K -n kube-system get pods; fail=1
+  fi
+  # A pod kubelet itself starts and probes under the guard.
+  $K -n "$NS" rollout restart statefulset/filebrowser >/dev/null || fail=1
+  $K -n "$NS" rollout status statefulset/filebrowser --timeout=300s >/dev/null 2>&1 ||
+    { echo "FileBrowser did not come back with the host guard on: kubelet's probes are being refused"; fail=1; }
+  login_after=$(https_get "$gw_addr" /auth/ "$WORK/pebble-root.pem")
+  app_after=$(https_get "$gw_addr" /sonarr/ping "$WORK/pebble-root.pem")
+  echo "  through the Gateway with the guard on: /auth/ ${login_after}, /sonarr/ping ${app_after}"
+  [ "$login_after" = "$login_before" ] ||
+    { echo "the login page answered ${login_after} with the guard, ${login_before} before it"; fail=1; }
+  [ "$app_after" = "$app_before" ] ||
+    { echo "an app route answered ${app_after} with the guard, ${app_before} before it"; fail=1; }
+
+  # A second write replaces the table, never adds a second one.
+  guard2_code=0
+  node_bootstrap "$guard_node" box_node_root "$WORK/guard-live2.txt" || guard2_code=$?
+  cat "$WORK/guard-live2.txt"
+  [ "$guard2_code" = 0 ] || { echo "the guard's second write exited ${guard2_code}"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host after the second write: ${tables}"
+  [ "$tables" = 1 ] || { echo "the second write left ${tables} s5n-host tables, want one"; fail=1; }
+
+  # Off is the table gone and the uid free again; load is the boot unit's command.
+  unload_code=0
+  box_node_root "$guard_node" host-guard unload --record "$WORK/cluster.yaml" >"$WORK/guard-unload.txt" 2>&1 || unload_code=$?
+  cat "$WORK/guard-unload.txt"
+  [ "$unload_code" = 0 ] || { echo "box host-guard unload exited ${unload_code}"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host after unload: ${tables}"
+  [ "$tables" = 0 ] || { echo "unload left ${tables} s5n-host tables"; fail=1; }
+  nobody_code=0
+  probe_target=$(guard_probe_target) || { echo "could not read the controller pod's address after unload"; fail=1; }
+  for i in $(seq 1 5); do
+    nobody_code=0
+    box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >"$WORK/probe-off.txt" 2>&1 || nobody_code=$?
+    [ "$nobody_code" = 0 ] && break
+    sleep 1
+  done
+  echo "  box host-guard probe ${probe_target} with the guard off: uid 65534 ${nobody_code}: $(head -1 "$WORK/probe-off.txt")"
+  [ "$nobody_code" = 0 ] || { echo "uid 65534 was still refused with the guard off (${nobody_code})"; fail=1; }
+  load_code=0
+  box_node_root "$guard_node" host-guard load --record "$WORK/cluster.yaml" >"$WORK/guard-load.txt" 2>&1 || load_code=$?
+  cat "$WORK/guard-load.txt"
+  [ "$load_code" = 0 ] || { echo "box host-guard load exited ${load_code}"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host after load: ${tables}"
+  [ "$tables" = 1 ] || { echo "load put back ${tables} s5n-host tables, want one"; fail=1; }
+  nobody_code=0
+  box_node_nobody "$guard_node" host-guard probe --address "$probe_target" >/dev/null 2>&1 || nobody_code=$?
+  [ "$nobody_code" = 3 ] || { echo "the loaded guard did not refuse uid 65534 (${nobody_code})"; fail=1; }
+
+  # Off again: the rest of this scenario starts from no table, as it did before.
+  box_node_root "$guard_node" host-guard unload --record "$WORK/cluster.yaml" >/dev/null 2>&1 || fail=1
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  [ "$tables" = 0 ] || { echo "the guard's last unload left ${tables} s5n-host tables"; fail=1; }
+
+  # ---- a host that cannot filter packets -------------------------------------
+  # The same bootstrap as root with no NET_ADMIN, which is what a container VPS
+  # gives box: it says so once, leaves no table, records the fact in box's own
+  # state, and touches neither root's answer nor status's truth.
+  log "the host guard: root without NET_ADMIN says so and the run carries on"
+  guard_conf_before=$(sha256sum "$WORK/box.yaml" | cut -d' ' -f1)
+  nocap_code=0
+  node_bootstrap "$guard_node" box_node_root_nocap "$WORK/guard-nocap.txt" || nocap_code=$?
+  cat "$WORK/guard-nocap.txt"
+  [ "$nocap_code" = 0 ] ||
+    { echo "box bootstrap without NET_ADMIN exited ${nocap_code}, want the run to carry on"; fail=1; }
+  grep -qF "host guard off: this kernel can't filter packets" "$WORK/guard-nocap.txt" ||
+    { echo "the screen does not say the guard is off because the kernel cannot filter"; fail=1; }
+  guard_conf_after=$(sha256sum "$WORK/box.yaml" | cut -d' ' -f1)
+  echo "  box.yaml with no NET_ADMIN: ${guard_conf_after}"
+  [ "$guard_conf_after" = "$guard_conf_before" ] ||
+    { echo "a host that cannot filter packets rewrote root's answer"; fail=1; }
+  [ -f "$WORK/guard-state" ] ||
+    { echo "the run did not record the host that cannot filter packets"; fail=1; }
+  tables=$(docker exec "$guard_node" nft list tables inet 2>/dev/null | grep -cx 'table inet s5n-host' || true)
+  echo "  tables named s5n-host with no NET_ADMIN: ${tables}"
+  [ "$tables" = 0 ] || { echo "a run without NET_ADMIN left ${tables} s5n-host tables"; fail=1; }
+  guard_status=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" --guard-state "$WORK/guard-state" 2>&1) || true
+  echo "  box status: $(printf '%s\n' "$guard_status" | sed -n 2p)"
+  case "$(printf '%s\n' "$guard_status" | sed -n 2p)" in
+    *"guard off · kernel can't filter"*) ;;
+    *) echo "box status does not lead with a guard that cannot filter: $(printf '%s\n' "$guard_status" | sed -n 2p)"; fail=1 ;;
+  esac
+
+  # A last unload: nothing of this block may filter anything after it.
+  box_node_root "$guard_node" host-guard unload --record "$WORK/cluster.yaml" >/dev/null 2>&1 || fail=1
+  box_node_stop
+
   # ---- a box with no apps at all --------------------------------------------
   # An empty box is a state box installs and reports: what `box configure --apps none`
   # writes and what migrate apply adopts into. The release must still be deployed
@@ -4474,14 +5176,14 @@ PYSONARR
   else
     cat "$WORK/configure-none.txt"; fail=1
   fi
-  apps_on=$(python3 - "$WORK/grant.yaml" <<'PY' || true
+  apps_on=$(python3 - "$WORK/values.yaml" <<'PY' || true
 import sys, yaml
-grant = yaml.safe_load(open(sys.argv[1])) or {}
-print(",".join(n for n, a in (grant.get("apps") or {}).items() if (a or {}).get("enabled")))
+values = yaml.safe_load(open(sys.argv[1])) or {}
+print(",".join(n for n, a in (values.get("apps") or {}).items() if (a or {}).get("enabled")))
 PY
   )
   echo "  apps on after --apps none: ${apps_on:-none}"
-  [ -z "$apps_on" ] || { echo "the grant still has ${apps_on} on after --apps none"; fail=1; }
+  [ -z "$apps_on" ] || { echo "the values still have ${apps_on} on after --apps none"; fail=1; }
   grep -qF "nothing runs yet" "$WORK/configure-none.txt" ||
     { echo "configure did not say what an empty box is"; fail=1; }
   # The wiring Job ran inside that apply: its receipt is the one `box apply` waits for.
@@ -4490,13 +5192,14 @@ PY
   updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
   echo "  receipt after --apps none: ${wiring_status}, created ${created}, updated ${updated}"
   [ "$wiring_status" = ok ] || { echo "the Job's receipt is ${wiring_status}, want ok: it is the release's hook"; fail=1; }
-  [ "$created" = 0 ] && [ "$updated" = 0 ] ||
-    { echo "a run with no apps created ${created} and updated ${updated} objects"; fail=1; }
+  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
+    echo "a run with no apps created ${created} and updated ${updated} objects"; fail=1
+  fi
 
   # And nothing of the apps is left running: an app-less release has no workload.
   apps_pods() {
     $K -n "$NS" get pods -o name 2>/dev/null |
-      grep -cE 'pod/(qbittorrent|sonarr|radarr|lidarr|bazarr|sabnzbd|filebrowser|prowlarr|plex|tautulli|seerr|qui|autobrr|maintainerr|pbh)(-|$)' || true
+      grep -cE 'pod/(qbittorrent|sonarr|radarr|lidarr|bazarr|sabnzbd|filebrowser|prowlarr|plex|tautulli|seerr|qui|autobrr|maintainerr|pbh|navidrome)(-|$)' || true
   }
   for i in $(seq 1 120); do
     [ "$(apps_pods)" = 0 ] && break
@@ -4816,8 +5519,9 @@ PY
     --resolve "${SEERR_HOST}:443:${gw_addr}" --cacert "$WORK/anchor.pem" \
     "https://${SEERR_HOST}/" 2>/dev/null || true)
   echo "  GET https://${SEERR_HOST}/: ${seerr_ui}"
-  [ "$seerr_ui" = 200 ] && grep -qi '<!doctype html' "$WORK/seerr.html" ||
-    { echo "Seerr's host did not serve its UI: ${seerr_ui}"; fail=1; }
+  if [ "$seerr_ui" != 200 ] || ! grep -qi '<!doctype html' "$WORK/seerr.html"; then
+    echo "Seerr's host did not serve its UI: ${seerr_ui}"; fail=1
+  fi
 
   # ---- a renamed host: the one it stopped serving is removed ---------------
   # The Seerr instance moves to requests.<domain>: its listener, Certificate and login rule
@@ -4829,8 +5533,9 @@ import sys, yaml
 path = sys.argv[1]
 grant = yaml.safe_load(open(path, encoding="utf-8"))
 # The instance list is the grant's to write as a whole: configure leaves the chart's default in
-# place, so the rename states the list it wants.
-grant["apps"]["seerr"]["instances"] = [{"suffix": "", "enabled": True, "host": "requests"}]
+# place, so the rename states the list it wants. Whether the instance runs is the values' key.
+seerr = grant.setdefault("apps", {}).setdefault("seerr", {})
+seerr["instances"] = [{"suffix": "", "host": "requests"}]
 open(path, "w", encoding="utf-8").write(yaml.safe_dump(grant, sort_keys=False))
 PY
   [ "$fail" = 0 ] || return 0
@@ -5041,6 +5746,10 @@ PY
   # ConfigMap carries the certificate and never a key.
   root_crt=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d || true)
   [ -n "$root_crt" ] || { echo "the box root's Secret cert-manager/s5n-root-ca is empty or missing"; fail=1; }
+  # Browsers are withdrawing trust from CA keys on P-256, so box writes a P-384 one.
+  printf '%s\n' "$root_crt" >"$WORK/root-ca.pem"
+  openssl x509 -in "$WORK/root-ca.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
+    { echo "the box root's key is not ECDSA P-384"; fail=1; }
   # A CA issuer over the root, not the bare self-signed one 0.3.0 shipped.
   [ "$($K get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}' || true)" = s5n-root-ca ] ||
     { echo "s5n-selfsigned is not a CA issuer over s5n-root-ca"; fail=1; }
@@ -5211,8 +5920,9 @@ print(json.dumps({"status": {"conditions": conds}}))' >"$WORK/cert-status.json"
     sleep 2
   done
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=120s || fail=1
-  [ -n "$serial_after_renewal" ] && [ "$serial_after_renewal" != "$serial_before_renewal" ] ||
-    { echo "the forced renewal did not produce a new serial (was ${serial_before_renewal})"; fail=1; }
+  if [ -z "$serial_after_renewal" ] || [ "$serial_after_renewal" = "$serial_before_renewal" ]; then
+    echo "the forced renewal did not produce a new serial (was ${serial_before_renewal})"; fail=1
+  fi
   echo "  renewal serial: ${serial_before_renewal} -> ${serial_after_renewal}"
   same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' || true)" "$anchor" ||
     { echo "the anchor's certificate changed with the renewal"; fail=1; }
@@ -5309,11 +6019,69 @@ EOF
     { echo "bootstrap did not restore s5n-selfsigned as a CA issuer"; fail=1; }
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
   serial_after_upgrade=$(tls_serial "$cert" || true)
-  [ -n "$serial_after_upgrade" ] && [ "$serial_after_upgrade" != "$serial_old_shape" ] ||
-    { echo "the host certificate was not re-issued after the upgrade (still ${serial_after_upgrade})"; fail=1; }
+  if [ -z "$serial_after_upgrade" ] || [ "$serial_after_upgrade" = "$serial_old_shape" ]; then
+    echo "the host certificate was not re-issued after the upgrade (still ${serial_after_upgrade})"; fail=1
+  fi
   same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$root_crt" ||
     { echo "the re-issued certificate does not chain to the box root"; fail=1; }
   echo "  upgraded serial: ${serial_old_shape} -> ${serial_after_upgrade}, chained to s5n-root-ca"
+
+  # ---- an upgraded box: the previous release's ECDSA P-256 root --------------
+  # box writes a P-384 root now, so a box whose root is on another key gets a new
+  # root once: this run re-issues every self-signed host from it and rewrites the
+  # anchor. Put the old key back the way the previous release left it, then let one
+  # bootstrap move the root.
+  log "the previous release's root: an ECDSA P-256 key"
+  $K -n cert-manager patch certificate s5n-root-ca --type=merge \
+    -p '{"spec":{"privateKey":{"size":256}}}' >/dev/null ||
+    { echo "could not put the root's Certificate back on P-256"; fail=1; }
+  $K -n cert-manager delete secret s5n-root-ca --ignore-not-found >/dev/null ||
+    { echo "could not delete the root's Secret to re-make it on P-256"; fail=1; }
+  p256_root=""
+  for i in $(seq 1 90); do
+    p256_root=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d || true)
+    [ -n "$p256_root" ] && break
+    sleep 2
+  done
+  [ -n "$p256_root" ] || { echo "the P-256 root never came back"; fail=1; }
+  printf '%s\n' "$p256_root" >"$WORK/root-ca-p256.pem"
+  openssl x509 -in "$WORK/root-ca-p256.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: prime256v1" ||
+    { echo "the simulated previous root is not ECDSA P-256"; fail=1; }
+  # A host issued from that root is what the upgrade has to move.
+  $K -n s5n-gateway delete secret "$cert" --ignore-not-found >/dev/null ||
+    { echo "could not delete the host's Secret to issue it from the P-256 root"; fail=1; }
+  $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s ||
+    { echo "the host certificate never came back from the P-256 root"; fail=1; }
+  same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$p256_root" ||
+    { echo "the host certificate is not a child of the P-256 root"; fail=1; }
+  echo "  a host certificate chains to the P-256 root"
+
+  log "box bootstrap: the root is re-keyed to P-384 and the host follows it"
+  if bootstrap "$WORK/bootstrap-rekey.txt"; then
+    cat "$WORK/bootstrap-rekey.txt"
+  else
+    cat "$WORK/bootstrap-rekey.txt"; fail=1
+  fi
+  grep -qF "its key was P-256" "$WORK/bootstrap-rekey.txt" ||
+    { echo "box did not report replacing the P-256 root"; fail=1; }
+  grep -qF "box's root: P-384, replacing its P-256 key" "$WORK/bootstrap-rekey.txt" ||
+    { echo "the plan did not name the root's replacement"; fail=1; }
+  rekey_root=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d || true)
+  printf '%s\n' "$rekey_root" >"$WORK/root-ca-rekeyed.pem"
+  openssl x509 -in "$WORK/root-ca-rekeyed.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
+    { echo "the root is not ECDSA P-384 after the upgrade"; fail=1; }
+  [ "$rekey_root" != "$p256_root" ] ||
+    { echo "bootstrap kept the P-256 root"; fail=1; }
+  $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
+  serial_after_rekey=$(tls_serial "$cert" || true)
+  if [ -z "$serial_after_rekey" ] || [ "$serial_after_rekey" = "$serial_after_upgrade" ]; then
+    echo "the host certificate was not re-issued after the re-key (still ${serial_after_rekey})"; fail=1
+  fi
+  same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$rekey_root" ||
+    { echo "the host certificate does not chain to the P-384 root"; fail=1; }
+  same_cert "$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' || true)" "$rekey_root" ||
+    { echo "the anchor was not rewritten to the P-384 root"; fail=1; }
+  echo "  re-keyed serial: ${serial_after_upgrade} -> ${serial_after_rekey}, chained to the P-384 root"
 
   # ---- an upgraded box: the Arr's stored qBittorrent password is cleared -----
   # The previous release's wiring wrote its own copy of the password into every Arr's
@@ -5747,6 +6515,51 @@ helm_chart_version() {
     python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["chart"].split("-",1)[1] if r else "")'
 }
 
+# platform_pins <when> <slug>: every component box manages runs this tree's pin:
+# Envoy Gateway, MetalLB and cert-manager as their Helm release's chart version, and the
+# login as the image its Deployment runs. The Gateway, its ClusterIssuers and the
+# admission policy are manifests box writes, so they carry no version of their own; the
+# login's pin moves with the release apply, and is asserted here because it is the
+# security-relevant one.
+platform_pins() {
+  local when="$1" slug="$2"
+  if ! $HELM list -A -o json >"$WORK/platform-releases-${slug}.json" 2>"$WORK/platform-releases-${slug}.err"; then
+    echo "could not list the platform's releases ${when}:"
+    sed 's/^/    /' "$WORK/platform-releases-${slug}.err"
+    fail=1
+    return 1
+  fi
+  python3 - "$WORK/platform-releases-${slug}.json" "$ENVOY_GATEWAY_VERSION" "$METALLB_CHART_VERSION" "$CERT_MANAGER_VERSION" "$when" <<'PY' || fail=1
+import json, sys
+path, envoy, metallb, certmanager, when = sys.argv[1:6]
+want = {"gateway-helm": envoy, "metallb": metallb, "cert-manager": certmanager}
+releases = json.load(open(path))
+got = {}
+for release in releases:
+    chart = release.get("chart", "")
+    for name in want:
+        if chart.startswith(name + "-"):
+            got[name] = chart[len(name) + 1:]
+bad = []
+for name, pin in want.items():
+    if name not in got:
+        bad.append(f"{name}: no release, want {pin}")
+    elif got[name] != pin:
+        bad.append(f"{name}: {got[name]}, want {pin}")
+if bad:
+    sys.exit(f"the platform is not this tree's pin {when}:\n  " + "\n  ".join(bad))
+print("  platform " + when + ": " + ", ".join(f"{name} {want[name]}" for name in sorted(want)))
+PY
+  local login_image
+  login_image=$($K -n s5n-system get deploy authelia -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  if [ "$login_image" != "$AUTHELIA_IMAGE" ]; then
+    echo "the login runs '${login_image}', want this tree's pin ${AUTHELIA_IMAGE} ${when}"
+    fail=1
+  else
+    echo "  login ${when}: ${AUTHELIA_IMAGE}"
+  fi
+}
+
 # holds_assert <config root> <app> held|gone <tag> <digest>: the box's hold file, read as box reads it.
 holds_assert() {
   python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
@@ -5790,6 +6603,62 @@ update_box() {
     { echo "box did not report a healthy receipt"; fail=1; }
   [ "$fail" = 0 ] || return 0
 
+  # ---- a granted mount: a second host directory under /data -----------------
+  # --paths-in-node is the scenario's standing switch, so the mount's point under the
+  # data root is prepared here as `box configure` makes it on a real host (its own
+  # mkdir is a unit test); the host directory a pod writes into is the subject.
+  log "box configure --mount hdd: a host directory every app sees at /data/hdd"
+  MOUNT_PATH="$WORK/hostfs/hdd"
+  mkdir -p "$MOUNT_PATH" "$DATA_PATH/hdd"
+  chmod 0777 "$MOUNT_PATH"
+  chmod 0775 "$DATA_PATH/hdd"
+  chown "$SEEDBOX_PUID:$SEEDBOX_PGID" "$DATA_PATH/hdd" 2>/dev/null || true
+  if configure "$WORK/configure-mount.txt" --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID" \
+    --mount "hdd=${MOUNT_PATH}"; then
+    cat "$WORK/configure-mount.txt"
+  else
+    cat "$WORK/configure-mount.txt"; fail=1; return 0
+  fi
+  grep -qF "+ PersistentVolume ${NS}-s5n-mount-hdd (hostPath ${MOUNT_PATH})" "$WORK/configure-mount.txt" ||
+    { echo "the plan did not name the mount's volume"; fail=1; }
+  $K get pv "${NS}-s5n-mount-hdd" >/dev/null 2>&1 ||
+    { echo "the mount has no PersistentVolume"; fail=1; }
+  $K -n "$NS" get pvc "${NS}-s5n-mount-hdd" >/dev/null 2>&1 ||
+    { echo "the mount has no claim"; fail=1; }
+  apps_ready mount "after the mount's apply" || return 0
+
+  log "the app sees /data/hdd, and what it writes there is the host directory's"
+  $K -n "$NS" exec sonarr-0 -c sonarr -- /bin/sh -c 'echo s5n-e2e > /data/hdd/from-pod.txt' ||
+    { echo "the app could not write to /data/hdd"; fail=1; }
+  [ -f "$MOUNT_PATH/from-pod.txt" ] ||
+    { echo "the pod's /data/hdd is not ${MOUNT_PATH}"; fail=1; }
+  file_owner=$(stat -c %u "$MOUNT_PATH/from-pod.txt" 2>/dev/null || true)
+  [ "$file_owner" = "$SEEDBOX_PUID" ] ||
+    { echo "the file the pod wrote is owned by ${file_owner:-nobody}, want ${SEEDBOX_PUID}"; fail=1; }
+
+  log "box configure --mount hdd=: the claim and the volume go, the files stay"
+  if configure "$WORK/configure-mount-drop.txt" --puid "$SEEDBOX_PUID" --pgid "$SEEDBOX_PGID" \
+    --mount "hdd="; then
+    cat "$WORK/configure-mount-drop.txt"
+  else
+    cat "$WORK/configure-mount-drop.txt"; fail=1; return 0
+  fi
+  grep -qF -- "- mount hdd (hostPath ${MOUNT_PATH}, and its files stay there)" "$WORK/configure-mount-drop.txt" ||
+    { echo "the plan did not say the mount's claim and volume go and its files stay"; fail=1; }
+  mount_gone=0
+  for _ in $(seq 1 60); do
+    if ! $K get pv "${NS}-s5n-mount-hdd" >/dev/null 2>&1 &&
+      ! $K -n "$NS" get pvc "${NS}-s5n-mount-hdd" >/dev/null 2>&1; then
+      mount_gone=1
+      break
+    fi
+    sleep 2
+  done
+  [ "$mount_gone" = 1 ] ||
+    { echo "the dropped mount's volume or claim is still there"; fail=1; }
+  [ -f "$MOUNT_PATH/from-pod.txt" ] ||
+    { echo "dropping the mount took the host directory's file with it"; fail=1; }
+
   # ---- an old box: no recorded peer port ------------------------------------
   # Before box recorded the port, the chart defaulted it to 31111: that is what the
   # release renders and what the peers Service is on. Dropping the key is that box,
@@ -5805,28 +6674,59 @@ PY
     ''|*[!0-9]*) echo "the grant records no torrent port before the removal, so there is nothing to keep"; fail=1; return 0 ;;
   esac
   python3 - "$WORK/grant.yaml" <<'PY' || { fail=1; return 0; }
-import sys
+import sys, yaml
 path = sys.argv[1]
-out, torrent, ports = [], None, 0
-for line in open(path):
+text = open(path).read()
+# Root assigns a port at allow, so every allowed app with a torrent block has one:
+# distinct numbers, each from the range Kubernetes gives node ports.
+ports = {}
+for name, entry in ((yaml.safe_load(text) or {}).get("apps") or {}).items():
+    torrent = (entry or {}).get("torrent") or {}
+    if "port" not in torrent:
+        continue
+    port = torrent["port"]
+    if not isinstance(port, int) or not 30000 <= port <= 32767:
+        sys.exit(f"{path}: apps.{name}.torrent.port is {port!r}, not a NodePort")
+    ports[name] = port
+if "qbittorrent" not in ports:
+    sys.exit(f"{path}: qbittorrent's torrent block records no port to keep")
+if len(set(ports.values())) != len(ports):
+    sys.exit(f"{path}: two apps share a torrent port: {ports}")
+# Drop only qbittorrent's block; the other allowed apps keep the ports root allowed.
+out, apps, app, torrent = [], False, None, None
+for line in text.splitlines(keepends=True):
     bare = line.strip()
     indent = len(line) - len(line.lstrip())
-    if torrent is not None and bare and indent <= torrent:
-        torrent = None
-    if torrent is not None:
-        if bare.startswith("port:"):
-            ports += 1
-        continue
-    if bare == "torrent:":
-        torrent = indent
-        continue
+    if indent == 0 and bare and not bare.startswith("#"):
+        apps, app, torrent = bare == "apps:", None, None
+    elif apps and indent == 2 and bare.endswith(":") and not bare.startswith("#"):
+        app, torrent = bare[:-1], None
+    elif app == "qbittorrent":
+        if torrent is None and bare == "torrent:":
+            torrent = indent
+            continue
+        if torrent is not None:
+            if bare and indent <= torrent:
+                torrent = None
+            else:
+                continue
     out.append(line)
-if torrent is not None:
-    sys.exit(f"{path}: the torrent block never ended")
-if ports != 1:
-    sys.exit(f"{path}: the torrent block held {ports} ports, want one")
+# An app key left with nothing under it is a null, which the grant refuses: drop it too,
+# as a box from before the port was recorded never wrote one.
+def indent_of(line):
+    return len(line) - len(line.lstrip())
+kept = []
+for i, line in enumerate(out):
+    if line.rstrip() == "  qbittorrent:":
+        rest = [l for l in out[i + 1:] if l.strip() and not l.strip().startswith("#")]
+        if not rest or indent_of(rest[0]) <= 2:
+            continue
+    kept.append(line)
+out = kept
+if [l for l in out if l.strip()] and out[-1].strip() == "apps:":
+    out.pop()
 open(path, "w").write("".join(out))
-print("  grant: apps.qbittorrent.torrent dropped, as a box installed before box recorded one")
+print(f"  grant: apps.qbittorrent.torrent dropped, as a box installed before box recorded one ({len(ports)} allowed apps held distinct torrent ports)")
 PY
   svc_port=$($K -n "$NS" get service qbittorrent-peers -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || true)
   [ "$svc_port" = "$old_port" ] ||
@@ -5904,7 +6804,7 @@ PY
     fail=1; return 0
   fi
   read -r sonarr_repo sonarr_tag sonarr_digest <<<"$sonarr_pin"
-  read -r prowlarr_repo prowlarr_tag prowlarr_digest <<<"$prowlarr_pin"
+  read -r prowlarr_repo _ prowlarr_digest <<<"$prowlarr_pin"
 
   # Release B's sonarr image: a shell that rewrites config.xml and exits, so the
   # kubelet restarts it until box calls it a crashloop. Pinned busybox, loaded into
@@ -5989,9 +6889,10 @@ EOF
   grep -Eq "^✓ wiring +[0-9]+ checks · [0-9]+(h[0-9]+m[0-9]+s|m[0-9]+s|s)$" "$WORK/update-b.txt" ||
     { echo "box did not fold the wiring receipt to one row:"; grep -i "wiring" "$WORK/update-b.txt" | head -5; fail=1; }
   # The run log holds what the screen folded away, each row with a timestamp.
-  update_log=$(ls -t "${BOX_LOG_DIR}"/update-[0-9]*.log 2>/dev/null | head -1)
-  [ -n "$update_log" ] && [ -f "$update_log" ] ||
-    { echo "box update wrote no run log under ${BOX_LOG_DIR}"; ls -l "${BOX_LOG_DIR}" 2>/dev/null | head; fail=1; }
+  update_log=$(box_log update)
+  if [ -z "$update_log" ] || [ ! -f "$update_log" ]; then
+    echo "box update wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1
+  fi
   grep -qE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z  wiring " "$update_log" 2>/dev/null ||
     { echo "the run log does not carry the wiring receipt's rows with a timestamp:"; head -5 "$update_log" 2>/dev/null; fail=1; }
   grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z  wiring Job log:$' "$update_log" 2>/dev/null ||
@@ -6107,8 +7008,9 @@ PY
   job_start=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.startTime}' 2>/dev/null) || true
   job_done=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.completionTime}' 2>/dev/null) || true
   pod_start=$($K -n "$NS" get pod sonarr-0 -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null) || true
-  [ -n "$job_start" ] && [ -n "$job_done" ] ||
-    { echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}'): the hooks-on apply never ran it"; fail=1; }
+  if [ -z "$job_start" ] || [ -z "$job_done" ]; then
+    echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}'): the hooks-on apply never ran it"; fail=1
+  fi
   python3 - "$job_start" "$job_done" "$pod_start" "$update_b_started" <<'PY' || fail=1
 import sys
 from datetime import datetime
@@ -6461,6 +7363,40 @@ PY
   after=$(qbit_tuning) || true
   [ "$after" = "$stock" ] || { echo "after --undo qBittorrent holds '${after}', want '${stock}'"; fail=1; }
   grep -qE 'preset: "?10g\+"?' "$WORK/values.yaml" && { echo "--undo left 10g+ in the values file"; fail=1; }
+
+  # ---- box shell -----------------------------------------------------------
+  # The chart's toolbox in a throwaway pod: a command's own exit code, the data claim as
+  # the only thing it can write, the clients' APIs, and no pod left when it ends. These
+  # roots are host directories, so what a shell wrote is read back where a person would
+  # look for it.
+  log "box shell: mkbrr, a file under /data owned by the seedbox's user, qBittorrent's API, no pod left"
+  local shell_args=(--chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES"
+    --grant "$WORK/grant.yaml" --kubeconfig "$WORK/kubeconfig")
+  if "$WORK/box" shell "${shell_args[@]}" -- mkbrr version >"$WORK/shell-version.txt" 2>&1; then
+    cat "$WORK/shell-version.txt"
+  else
+    cat "$WORK/shell-version.txt"; fail=1; return 0
+  fi
+  grep -qE '[0-9]+\.[0-9]+\.[0-9]+' "$WORK/shell-version.txt" ||
+    { echo "box shell -- mkbrr version printed no version:"; cat "$WORK/shell-version.txt"; fail=1; }
+  if "$WORK/box" shell "${shell_args[@]}" -- sh -c 'touch /data/shell-probe' >"$WORK/shell-touch.txt" 2>&1; then
+    cat "$WORK/shell-touch.txt"
+  else
+    cat "$WORK/shell-touch.txt"; fail=1
+  fi
+  owner=$(stat -c '%u:%g' "$DATA_PATH/shell-probe" 2>/dev/null || true)
+  [ "$owner" = "${SEEDBOX_PUID}:${SEEDBOX_PGID}" ] ||
+    { echo "/data/shell-probe is owned by '${owner:-nothing}', want the seedbox's ${SEEDBOX_PUID}:${SEEDBOX_PGID}"; fail=1; }
+  qbt_port=$($K -n "$NS" get svc qbittorrent -o jsonpath='{.spec.ports[0].port}')
+  api=$("$WORK/box" shell "${shell_args[@]}" -- curl -fsS "http://qbittorrent:${qbt_port}/api/v2/app/version" 2>"$WORK/shell-api.err" || true)
+  case "$api" in
+    v*) echo "  qBittorrent answered ${api} through the shell" ;;
+    *) echo "box shell reached no qBittorrent API: '${api}'"; cat "$WORK/shell-api.err" 2>/dev/null || true; fail=1 ;;
+  esac
+  left=$($K -n "$NS" get pods -l s5n.io/role=shell --no-headers 2>/dev/null | grep -c . || true)
+  [ "$left" = 0 ] ||
+    { echo "${left} shell pods are still in ${NS}:"; $K -n "$NS" get pods -l s5n.io/role=shell; fail=1; }
+
   return 0
 }
 
@@ -6971,6 +7907,22 @@ print(".".join(str(p) for p in tree))' "$CHART_VERSION"); then
   upgrade_login "before the update" "$gw_addr"
   [ "$fail" = 0 ] || return 0
 
+  # The platform the published release pins, for the report: where it differs from this
+  # tree's, the update's platform half is what moves it, and platform_pins below is what
+  # fails when it did not.
+  if tar -xzOf "$WORK/published-charts/s5n-${UPGRADE_FROM}.tgz" s5n/platform.yaml >"$WORK/published-platform.yaml" 2>/dev/null; then
+    if published_pins=$(go run ./hack/versions "$WORK/published-platform.yaml" 2>&1); then
+      if [ "$published_pins" = "$pins" ]; then
+        echo "  the published release pins the same platform as this tree"
+      else
+        echo "  the published release pins another platform (this tree's first):"
+        diff <(printf '%s\n' "$pins") <(printf '%s\n' "$published_pins") | sed 's/^/    /' || true
+      fi
+    else
+      echo "  could not read ${UPGRADE_FROM}'s platform pins: ${published_pins}"
+    fi
+  fi
+
   # ---- the update ----------------------------------------------------------
   log "box update: ${UPGRADE_FROM} -> ${tree_release}, the tree's box over the published install"
   update_started=$(date -u +%Y-%m-%dT%H:%M:%SZ) || true
@@ -7010,6 +7962,12 @@ EOF
   [ "$release_chart" = "$tree_release" ] ||
     { echo "the release is on ${release_chart}, want the tree's ${tree_release}"; fail=1; }
 
+  # The platform is this tree's: every component box manages, the login included, runs
+  # the pin the tree's charts/s5n/platform.yaml names, so an update that froze the
+  # platform on the published release's versions fails here.
+  log "the platform: every component box manages runs this tree's pin"
+  platform_pins "after the update" updated
+
   # Every app healthy, and the wiring that ran is this step's, not the install's.
   apps_ready updated "after the update"
   wiring_status=$(status_field 'd["status"]') || true
@@ -7017,8 +7975,9 @@ EOF
     { echo "the wiring receipt says ${wiring_status:-nothing}: the step's wiring did not pass"; fail=1; }
   job_start=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.startTime}' 2>/dev/null) || true
   job_done=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.completionTime}' 2>/dev/null) || true
-  [ -n "$job_start" ] && [ -n "$job_done" ] ||
-    { echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}')"; fail=1; }
+  if [ -z "$job_start" ] || [ -z "$job_done" ]; then
+    echo "the step left no completed wiring Job (start '${job_start}', completion '${job_done}')"; fail=1
+  fi
   python3 - "$job_start" "$job_done" "$update_started" <<'PY' || fail=1
 import sys
 from datetime import datetime
@@ -7107,9 +8066,9 @@ arr_facts() {
 # Plex's library database, inside the image's /config/Library/Application Support.
 MIGRATE_PLEX_DB="/config/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db"
 # The source qui's instance, deliberately not the name wiring writes, so it must be adopted.
-MIGRATE_QUI_INSTANCE=home-qbit
+MIGRATE_QUI_INSTANCE="home-qbit"
 # The source's account, deliberately not box's (s5n): the migration's job is to make it box's.
-MIGRATE_SOURCE_ACCOUNT=source-login
+MIGRATE_SOURCE_ACCOUNT="source-login"
 # The one app whose version this fixture varies: a config a v7.3.0 wrote is
 # config-version 27 with no `privacy:` block (PBH removes it in migration 22, writes
 # it back in 41), and the release's v9.5.4 has to start on it. No renovate comment: a
@@ -7118,7 +8077,7 @@ MIGRATE_PBH_IMAGE=ghostchu/peerbanhelper:v7.3.0@sha256:53b3daccaa9e1dfb929540a4a
 # The name a v7 config keys each downloader by; migration 32 re-keys it to a UUID and
 # keeps the old key as `name:`. Deliberately not the name wiring's downloader has, so
 # only the endpoint the migration pointed at box's qBittorrent still ties them.
-MIGRATE_PBH_DOWNLOADER=source-qbit
+MIGRATE_PBH_DOWNLOADER="source-qbit"
 # The chart's own autobrr and qui, for the same reason: the account name varies, not the version.
 MIGRATE_AUTOBRR_IMAGE=""
 MIGRATE_QUI_IMAGE=""
@@ -7134,7 +8093,7 @@ MIGRATE_TAUTULLI_PORT=8181
 # The token a claimed server keeps in its Preferences.xml -- the one thing on a
 # source host that says which account every Plex app should use. Synthetic, and
 # never signed in with: an unclaimed server answers any token.
-MIGRATE_PLEX_TOKEN=token-0000000000000000-synthetic
+MIGRATE_PLEX_TOKEN="token-0000000000000000-synthetic"
 
 # The image box runs in as root: the static binary on an empty base, from the one already built.
 BOX_ROOT_IMAGE=s5n-e2e-box-root
@@ -7162,6 +8121,10 @@ box_root() { # box_root <node> <box arguments...>
   # with it on exit, and the screen's folded lines are read back from there.
   local log_args=()
   [ -z "${BOX_LOG_DIR:-}" ] || log_args=(-e "BOX_LOG_DIR=${BOX_LOG_DIR}")
+  # A scenario whose plan names a host directory outside $WORK mounts it here too,
+  # at the same path: box's container must see every tree the plan names.
+  local extra_mount=()
+  [ -z "${BOX_ROOT_EXTRA_MOUNT:-}" ] || extra_mount=(-v "${BOX_ROOT_EXTRA_MOUNT}:${BOX_ROOT_EXTRA_MOUNT}")
   # A cutover records this host's machine-id beside the tree it leaves here, and a
   # run only copies that tree on the host that names itself the same: the container
   # is not another machine, so it reads the host's identity.
@@ -7170,7 +8133,7 @@ box_root() { # box_root <node> <box arguments...>
     [ -f "$candidate" ] && id_args=(-v "${candidate}:${candidate}:ro") && break
   done
   docker run --rm -u 0 --network host -w "$WORK" \
-    -v "${WORK}:${WORK}" --tmpfs /tmp:rw,size=1g \
+    -v "${WORK}:${WORK}" ${extra_mount[@]+"${extra_mount[@]}"} --tmpfs /tmp:rw,size=1g \
     --tmpfs /tmp/box-tmp:rw,size="${BOX_ROOT_TMPFS:-1g}" \
     -v "${bundle}:/etc/ssl/certs/ca-certificates.crt:ro" \
     ${id_args[@]+"${id_args[@]}"} \
@@ -7179,7 +8142,146 @@ box_root() { # box_root <node> <box arguments...>
     "$BOX_ROOT_IMAGE" /box "$@"
 }
 
-# box_migrate <box arguments...>: box as this script's user, with $TMPDIR pointed at
+# box_root_image: the image box runs in as root, built from this run's box. The
+# migrate scenarios build it for their own applies; a scenario that only writes
+# the guard builds it here.
+box_root_image() {
+  docker image inspect "$BOX_ROOT_IMAGE" >/dev/null 2>&1 && return 0
+  local dir="$WORK/boxroot"
+  mkdir -p "$dir" || return 1
+  cp "$WORK/box" "$dir/box" || return 1
+  printf 'FROM scratch\nCOPY box /box\n' >"$dir/Dockerfile"
+  docker build -q -t "$BOX_ROOT_IMAGE" "$dir" >/dev/null
+}
+
+# box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>: box in the node's
+# own network and pid namespaces, so a real guard write lands on the cluster's
+# "host" and TrustedUIDs reads the node's process table. box_root runs in this
+# host's namespaces instead: a real write there would filter the machine running
+# the e2e, which is why every other call passes --host-guard-plan-only.
+box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
+  local uid=$1 net_admin=$2 node=$3
+  shift 3
+  # The netns is the only thing between box and this machine: it may only be the
+  # node of the scenario that asked, and only while that node is up.
+  [ "$node" = "${CLUSTER}-control-plane" ] ||
+    { echo "box_node_run: ${node} is not this scenario's node (${CLUSTER}-control-plane)"; return 1; }
+  [ "$(docker inspect -f '{{.State.Running}}' "$node" 2>/dev/null || true)" = true ] ||
+    { echo "box_node_run: ${node} is not running"; return 1; }
+  box_root_image || { echo "box_node_run: could not build the image box runs in as root"; return 1; }
+  # As box_root: the host's CA bundle, the one tmpfs for Helm, and the log dir.
+  local bundle="" candidate
+  for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+    if [ -e "$candidate" ]; then bundle=$(readlink -f "$candidate"); break; fi
+  done
+  [ -n "$bundle" ] || { echo "box_node_run: this host has no CA bundle to give box"; return 1; }
+  local log_args=()
+  [ -z "${BOX_LOG_DIR:-}" ] || log_args=(-e "BOX_LOG_DIR=${BOX_LOG_DIR}")
+  local caps=()
+  [ "$net_admin" = 1 ] && caps=(--cap-add NET_ADMIN)
+  # $WORK is this run's user's, 0700: a probe as another uid needs none of it, and
+  # docker cannot even enter it as that uid.
+  local work_args=(-w /tmp)
+  [ "$uid" = 0 ] && work_args=(-w "$WORK" -v "${WORK}:${WORK}")
+  local code=0
+  docker run --rm -u "$uid" --network "container:${node}" --pid "container:${node}" \
+    ${caps[@]+"${caps[@]}"} \
+    ${work_args[@]+"${work_args[@]}"} \
+    --tmpfs /tmp:rw,size=1g --tmpfs /tmp/box-tmp:rw,size="${BOX_ROOT_TMPFS:-1g}" \
+    -v "${bundle}:/etc/ssl/certs/ca-certificates.crt:ro" \
+    ${log_args[@]+"${log_args[@]}"} \
+    -e HOME=/tmp -e DOCKER_CONFIG=/tmp/.docker -e TMPDIR=/tmp/box-tmp \
+    "$BOX_ROOT_IMAGE" /box "$@" || code=$?
+  # box as root wrote inside $WORK: hand every file back to this run's user, or the
+  # scenario's next write is another user's file.
+  docker run --rm -u 0 --network none -v "${WORK}:${WORK}" --entrypoint /bin/chown \
+    "$REGISTRY_IMAGE" -R "$(id -u):$(id -g)" "$WORK" >/dev/null ||
+    { echo "box_node_run: could not hand ${WORK} back to $(id -u):$(id -g)"; return 1; }
+  return "$code"
+}
+
+# box_node_root is box as root in the node's namespaces with NET_ADMIN: the one
+# way to write the guard for real without filtering this machine.
+box_node_root() { box_node_run 0 1 "$@"; }
+# box_node_root_nocap is the same without CAP_NET_ADMIN: a container's root.
+# shellcheck disable=SC2317 # node_bootstrap runs what it is handed as its third argument
+box_node_root_nocap() { box_node_run 0 0 "$@"; }
+# box_node_nobody is the uid the guard keeps out, inside the same namespaces.
+box_node_nobody() { box_node_run 65534 0 "$@"; }
+
+# node_chart_serving: this run's chart and release page where a box inside the
+# node reaches them. box speaks plain HTTP only to a loopback registry
+# (internal/release/oci.go, plainHTTPFor), so the registry runs in the node's own
+# namespace on 127.0.0.1 and this host's helm pushes into it from a container that
+# shares it. The chart's page is plain HTTP anywhere, so it stays on this host.
+node_chart_serving() {
+  local gateway node="${CLUSTER}-control-plane" i
+  # The kind network may be dual-stack: take its IPv4 gateway, which the node and
+  # this host both route.
+  gateway=$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' |
+    tr ' ' '\n' | grep -v ':' | head -1) || true
+  [ -n "$gateway" ] || { echo "the kind network reports no IPv4 gateway address"; return 1; }
+  NODE_REGISTRY=s5n-e2e-registry-node-${SCENARIO}-${E2E_ID}
+  docker rm -fv "$NODE_REGISTRY" >/dev/null 2>&1 || true
+  docker run -d --rm --name "$NODE_REGISTRY" --network "container:${node}" "$REGISTRY_IMAGE" >/dev/null ||
+    { echo "could not start the registry inside the node"; return 1; }
+  for i in $(seq 1 50); do
+    [ "$(docker inspect -f '{{.State.Running}}' "$NODE_REGISTRY" 2>/dev/null || true)" = true ] && break
+    [ "$i" = 50 ] &&
+      { docker logs "$NODE_REGISTRY" 2>&1 | tail -5; echo "the registry inside the node is not running"; return 1; }
+    sleep 0.2
+  done
+  # This host's helm, in the node's namespace: 127.0.0.1 there is the registry.
+  # The tarball is mounted by a fixed path, since its own may have no parent in
+  # the image, and the push is the readiness test (the image has no shell tool to
+  # ask with).
+  local pushed=0
+  for i in $(seq 1 60); do
+    if docker run --rm --network "container:${node}" -e HOME=/tmp \
+      -v "$(readlink -f "$(command -v helm)"):/helm:ro" -v "${chart_tgz}:/chart.tgz:ro" \
+      --entrypoint /helm "$REGISTRY_IMAGE" push /chart.tgz "oci://127.0.0.1:5000/charts" --plain-http \
+      >"$WORK/node-push.err" 2>&1; then
+      pushed=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ "$pushed" = 1 ] ||
+    { cat "$WORK/node-push.err"; docker logs "$NODE_REGISTRY" 2>&1 | tail -5; echo "could not push the chart into the node's registry"; return 1; }
+  NODE_RELEASES_PORT=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()')
+  python3 -m http.server "$NODE_RELEASES_PORT" --bind "$gateway" --directory "$RELEASES" >"$WORK/node-releases.log" 2>&1 &
+  NODE_RELEASES_PID=$!
+  for i in $(seq 1 50); do
+    curl -fsS -o /dev/null "http://${gateway}:${NODE_RELEASES_PORT}/" 2>/dev/null && break
+    [ "$i" = 50 ] && { echo "the release page the node reaches never answered"; return 1; }
+    sleep 0.1
+  done
+  NODE_CHART_REPO="oci://127.0.0.1:5000/charts/s5n"
+  NODE_CHART_RELEASES="http://${gateway}:${NODE_RELEASES_PORT}"
+}
+
+# node_bootstrap <node> <runner> <transcript>: the scenario's bootstrap arguments
+# minus the plan-only switch, pointed at the chart serving a box in the node reaches.
+node_bootstrap() { # node_bootstrap <node> <runner> <transcript>
+  local node=$1 runner=$2 transcript=$3 arg
+  box_bootstrap_args --chart-repo "$NODE_CHART_REPO" --chart-releases "$NODE_CHART_RELEASES"
+  local args=()
+  for arg in "${BOX_ARGS[@]}"; do
+    [ "$arg" = "--host-guard-plan-only" ] || args+=("$arg")
+  done
+  "$runner" "$node" bootstrap --yes "${args[@]}" >"$transcript" 2>&1
+}
+
+# box_node_stop: the two servers node_chart_serving started, gone.
+box_node_stop() {
+  if [ -n "${NODE_REGISTRY:-}" ]; then docker rm -fv "$NODE_REGISTRY" >/dev/null 2>&1 || true; fi
+  if [ -n "${NODE_RELEASES_PID:-}" ]; then kill "$NODE_RELEASES_PID" >/dev/null 2>&1 || true; fi
+  NODE_REGISTRY=""
+  NODE_RELEASES_PID=""
+}
+
+
 # a directory of this scenario's own, empty again afterwards. box-no-tmp is that
 # directory without a write bit: a run that refuses before it reads a chart must
 # still work, because nothing it does belongs in a temporary directory.
@@ -7274,23 +8376,29 @@ migrate_forward() { # migrate_forward <namespace> <svc/name|pod/name> <port>
   log="$WORK/pf-$(printf '%s' "${ns}-${target}" | tr '/' '-').log"
   MIGRATE_PF_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-  $K -n "$ns" port-forward "$target" "${MIGRATE_PF_PORT}:${port}" >"$log" 2>&1 &
+  # kubectl port-forward exits on the first connection the pod refuses, and an app still
+  # settling behind a Ready pod refuses some: a tunnel opened once dies mid-seed and every
+  # retry after it meets a closed local port. So the tunnel is a loop that opens it again
+  # until migrate_forward_stop, which the TERM trap turns into stopping the kubectl too.
+  (
+    trap 'kill "$pf" 2>/dev/null; exit 0' TERM
+    while :; do
+      $K -n "$ns" port-forward "$target" "${MIGRATE_PF_PORT}:${port}" >>"$log" 2>&1 &
+      pf=$!
+      wait "$pf" || true
+      sleep 1
+    done
+  ) &
   MIGRATE_PF_PID=$!
   for i in $(seq 1 60); do
     if curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:${MIGRATE_PF_PORT}/" 2>/dev/null; then
       return 0
     fi
-    # kubectl port-forward exits on the first connection the pod refuses, and an app
-    # still starting behind a Ready pod kills the tunnel; polling a dead tunnel never
-    # succeeds, so open it again on the same port.
-    if ! kill -0 "$MIGRATE_PF_PID" 2>/dev/null; then
-      $K -n "$ns" port-forward "$target" "${MIGRATE_PF_PORT}:${port}" >>"$log" 2>&1 &
-      MIGRATE_PF_PID=$!
-    fi
     sleep 1
   done
   echo "port-forward to ${ns}/${target}:${port} never answered"
   sed 's/^/    /' "$log" 2>/dev/null || true
+  migrate_forward_stop
   return 1
 }
 
@@ -8039,6 +9147,7 @@ migrate_source_qbittorrent() { # migrate_source_qbittorrent <password file>
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/app/preferences" >"$WORK/source/qbittorrent-preferences.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/categories" >"$WORK/source/qbittorrent-categories.json" 2>/dev/null || true
   migrate_forward_stop
+  # shellcheck disable=SC2086 # the categories are a list, one argument each
   python3 - "$WORK/source/qbittorrent-preferences.json" "$WORK/source/qbittorrent-categories.json" \
     $MIGRATE_DOWNLOAD_CATEGORIES <<'PY'
 import json, sys
@@ -8137,8 +9246,10 @@ PY
 # client's id are kept, because adopting both is what the migration promises. A save
 # runs the client's own /test, so the client carries a real credential; ?forceSave=true
 # is the UI's "Save Anyway", so this pinned version's warnings cannot block the fixture.
+# An empty password file seeds the root folder alone, which is a cell's Arr: its
+# download client is the groups lane's.
 migrate_source_arr() { # migrate_source_arr <app> <port> <category> <folder> <config> <key out> <pw file>
-  local app=$1 port=$2 category=$3 folder=$4 config=$5 keyout=$6 pwfile=$7 out
+  local app=$1 port=$2 category=$3 folder=$4 config=$5 keyout=$6 pwfile=${7:-} out key id
   migrate_forward "$MIGRATE_LEGACY_NS" "svc/${app}" "$port" || return 1
   out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$category" "$folder" \
     "qbittorrent.${MIGRATE_LEGACY_NS}" "$MIGRATE_QBIT_PORT" "$config" "$pwfile" <<'PY'
@@ -8164,8 +9275,10 @@ for _ in range(180):
     time.sleep(1)
 if not key:
     sys.exit(f"{config} holds no <ApiKey>: the app never wrote its config")
-with open(pwfile) as fh:
-    password = fh.read().strip()
+password = ""
+if pwfile:
+    with open(pwfile) as fh:
+        password = fh.read().strip()
 
 def api(path, body=None, method="GET"):
     headers = {"Content-Type": "application/json", "X-Api-Key": key}
@@ -8190,6 +9303,10 @@ else:
 
 if not [f for f in api("/api/v3/rootfolder") if f.get("path") == folder]:
     api("/api/v3/rootfolder", {"path": folder}, "POST")
+if not pwfile:
+    # No source download client: one Arr's root folder is all a cell's seed reads.
+    print(key)
+    raise SystemExit(0)
 
 schema = api("/api/v3/downloadclient/schema")
 impl = next((e for e in schema if (e.get("implementation") or "").lower() == "qbittorrent"), None)
@@ -8228,8 +9345,11 @@ print(f"{key} {created['id']}")
 PY
   ) || { migrate_forward_stop; return 1; }
   migrate_forward_stop
-  printf '%s\n' "${out%% *}" >"$keyout"
-  printf '%s\n' "${out##* }" >"$WORK/source/${app}.client-id"
+  read -r key id <<<"$out"
+  printf '%s\n' "$key" >"$keyout"
+  if [ -n "${id:-}" ]; then
+    printf '%s\n' "$id" >"$WORK/source/${app}.client-id"
+  fi
 }
 
 # migrate_source_account <app> <name> <password file>: the one account the source's
@@ -8661,6 +9781,7 @@ migrate_check_qbittorrent() { # migrate_check_qbittorrent <password>
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/app/preferences" >"$WORK/qbittorrent-preferences.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/categories" >"$WORK/qbittorrent-categories.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/info" >"$WORK/qbittorrent-torrents.json" 2>/dev/null || true
+  # shellcheck disable=SC2086 # the categories are a list, one argument each
   python3 - "$WORK/qbittorrent-preferences.json" "$WORK/qbittorrent-categories.json" \
     "$WORK/qbittorrent-torrents.json" $MIGRATE_DOWNLOAD_CATEGORIES <<'PY'
 import json, os, sys
@@ -9100,6 +10221,7 @@ rehearsal_box() {
     cat "$WORK/apply-rehearsal.txt"; return 1
   fi
   migrate_assert_ownership "$rcluster" "$rconfig" "$puid" "$pgid" || return 1
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   migrate_assert_ready "$ctx" qbittorrent $MIGRATE_ARRS autobrr qui pbh tautulli ||
     return 1
   box_files_back "$rcluster" "$rconfig"
@@ -9253,7 +10375,7 @@ PY
 }
 
 migrate_box() {
-  local src="$WORK/hostfs/legacy" puid pgid plan report app instance folder port category
+  local src="$WORK/hostfs/legacy" puid pgid report app instance folder port category
   local key secret code pin expected revision after plex_repo plex_tag plex_digest
   local i left
   local tautulli_conf tautulli_key tautulli_ready tautulli_plex tautulli_detail answer
@@ -9263,8 +10385,9 @@ migrate_box() {
   # never be root, or that check proves nothing.
   puid=$(id -u)
   pgid=$(id -g)
-  [ "$puid" != 0 ] && [ "$pgid" != 0 ] || {
-    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0; }
+  if [ "$puid" = 0 ] || [ "$pgid" = 0 ]; then
+    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
+  fi
   # box as root, in a container (see box_root): a static binary, so no base image.
   mkdir -p "$WORK/boxroot"
   cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
@@ -9396,6 +10519,7 @@ migrate_box() {
     fail=1; return 0
   fi
   # And one Arr row per Arr, at the source's own addresses.
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   if ! migrate_source_qui_arr_instances $MIGRATE_ARRS; then
     fail=1; return 0
   fi
@@ -9423,6 +10547,7 @@ migrate_box() {
   [ "$fail" = 0 ] || return 0
 
   # The source's autobrr clients, under names of its own.
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   if ! migrate_source_autobrr_clients $MIGRATE_ARRS; then
     echo "could not seed the source autobrr's download clients"
     fail=1; return 0
@@ -9497,7 +10622,7 @@ migrate_box() {
   if [ -e "$snapshot" ]; then
     echo "a refused cutover wrote the final snapshot ${snapshot}"; fail=1
   fi
-  survey=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | head -1) || true
+  survey=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | head -1) || true
   if [ -z "${survey:-}" ] || [ ! -f "$survey" ]; then
     echo "a refused cutover kept no survey: the next cutover would carry nothing"; fail=1
   fi
@@ -9867,6 +10992,7 @@ migrate_box() {
       grep -E "^  (\+|sonarr)" "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
   # Every path the migration left in the config root belongs to the seedbox's user.
   migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
+  # shellcheck disable=SC2086 # MIGRATE_ARRS is a list of app names, one argument each
   migrate_assert_ready "$CTX" qbittorrent $MIGRATE_ARRS autobrr qui pbh tautulli ||
     { fail=1; return 0; }
   box_files_back "$CLUSTER" "$CONFIG_PATH"
@@ -9882,8 +11008,9 @@ migrate_box() {
   done
   exec_start=$(sed -n 's/^ExecStart=//p' "$MIGRATE_UNITS/box-update.service" 2>/dev/null | sed 's/[[:space:]]*$//' || true)
   echo "  ExecStart: ${exec_start}"
+  want_exec="box update --timer --record ${WORK}/cluster.yaml --grant ${WORK}/grant.yaml --values ${WORK}/values.yaml"
   case "$exec_start" in
-    */box\ update\ --timer\ --record\ "${WORK}/cluster.yaml"\ --grant\ "${WORK}/grant.yaml"\ --values\ "${WORK}/values.yaml") : ;;
+    */"$want_exec") : ;;
     *) echo "migrate apply's box-update.service runs '${exec_start}', want box update --timer for this run's record, grant and values"; fail=1 ;;
   esac
   grep -qE "^✓ updates +on · checked every 1h$" "$WORK/apply-migrate.txt" ||
@@ -9908,14 +11035,14 @@ migrate_box() {
   # even though the migrated config says 6881: the image reads
   # QBT_TORRENTING_PORT at every start.
   log "the torrent port: the install picked one for the band, and qBittorrent announces it"
-  grep -qE '^· torrent port +picked +[0-9]+$' "$WORK/apply-migrate.txt" ||
+  grep -qE '^· qbittorrent torrent port +picked +[0-9]+$' "$WORK/apply-migrate.txt" ||
     { echo "the migrate install did not say it picked a torrent port:";
       grep -i 'torrent port' "$WORK/apply-migrate.txt" || true; fail=1; }
   assert_torrent_port "the migrate install"
   # The snapshot it read, and the chart it installed, are both in the run log.
   migrate_logs=$(box_logs migrate-apply)
   [ -n "$migrate_logs" ] ||
-    { echo "box migrate apply wrote no run log under ${BOX_LOG_DIR}"; ls -l "${BOX_LOG_DIR}" 2>/dev/null | head; fail=1; }
+    { echo "box migrate apply wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1; }
   # shellcheck disable=SC2086 # the logs are a list of files
   grep -qhF "snapshot: ${snapshot} (final)" $migrate_logs ||
     { echo "the run's log does not name the snapshot it read"; fail=1; }
@@ -9924,10 +11051,11 @@ migrate_box() {
   fi
   # The screen names the release; the log carries the repository it came from, and
   # a run that pulled another release cannot print this version.
-  grep -qE "^✓ chart +s5n ${CHART_VERSION}$" "$WORK/apply-migrate.txt" ||
+  grep -qE "^✓ chart +s5n ${CHART_VERSION}$" "$WORK/apply-migrate.txt" || {
     # shellcheck disable=SC2086 # the logs are a list of files
     grep -qhF "chart s5n ${CHART_VERSION} (${CHART_REPO}:${CHART_VERSION})" $migrate_logs ||
-    { echo "box did not pull ${CHART_REPO}:${CHART_VERSION}"; fail=1; }
+      { echo "box did not pull ${CHART_REPO}:${CHART_VERSION}"; fail=1; }
+  }
   # The report says once what Plex's snapshot carried, and -- on the host that took
   # the cutover -- that the artwork came from the directory it left it in.
   if [ -n "$host_id" ]; then
@@ -10029,8 +11157,9 @@ migrate_box() {
   qui_source_id=$(cat "$WORK/source/qui-instance-id") || true
   qui_owned=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.owned\.json}' 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["qui"]["instance"])' 2>/dev/null || true)
-  [ -n "$qui_source_id" ] && [ "$qui_owned" = "$qui_source_id" ] ||
-    { echo "owned.json records qui instance ${qui_owned:-nothing}, want the source's ${qui_source_id:-unknown}"; fail=1; }
+  if [ -z "$qui_source_id" ] || [ "$qui_owned" != "$qui_source_id" ]; then
+    echo "owned.json records qui instance ${qui_owned:-nothing}, want the source's ${qui_source_id:-unknown}"; fail=1
+  fi
   # The app's own list is the other half: one row, the release's qBittorrent,
   # still under the name the operator chose.
   QUI_BASE=/qui QUI_USER=s5n QBIT_URL=""
@@ -10252,8 +11381,9 @@ PY
       python3 -c 'import json, sys
 rec = json.load(sys.stdin)
 print(((rec.get("autobrr") or {}).get("clients") or {}).get(sys.argv[1], ""))' "$instance" 2>/dev/null || true)
-    [ -n "$want" ] && [ "$got" = "$want" ] ||
-      { echo "owned.json records autobrr's ${instance} client as ${got:-nothing}, want the source's ${want:-unknown}"; fail=1; }
+    if [ -z "$want" ] || [ "$got" != "$want" ]; then
+      echo "owned.json records autobrr's ${instance} client as ${got:-nothing}, want the source's ${want:-unknown}"; fail=1
+    fi
   done
 
   # ---- assertion 1c: the apps box's own init containers write into ---------
@@ -10372,9 +11502,9 @@ PY
   # and record the id the app really has. A second downloader for one qBittorrent is
   # what PBH refuses at the create.
   log "PeerBanHelper's downloader: adopted by endpoint, not created again"
-  pbh_result=$(status_field "[s['result'] for s in d['steps'] if s['name']=='pbh/downloader'][0]" 2>/dev/null || true)
-  pbh_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='pbh/downloader'][0]" 2>/dev/null || true)
-  echo "  receipt: pbh/downloader ${pbh_result:-missing} (${pbh_detail:-no detail})"
+  pbh_result=$(status_field "[s['result'] for s in d['steps'] if s['name']=='pbh/downloader/qbittorrent'][0]" 2>/dev/null || true)
+  pbh_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='pbh/downloader/qbittorrent'][0]" 2>/dev/null || true)
+  echo "  receipt: pbh/downloader/qbittorrent ${pbh_result:-missing} (${pbh_detail:-no detail})"
   [ "$pbh_result" = ok ] ||
     { echo "the wiring Job did not take over the source's PeerBanHelper downloader: ${pbh_result:-missing} (${pbh_detail:-no detail})"; fail=1; }
   case "$pbh_detail" in
@@ -10404,8 +11534,9 @@ PY
       echo "  PBH holds ${pbh_count:-?} downloader(s): ${pbh_id:-none} -> ${pbh_endpoint:-none} (owned.json: ${pbh_owned:-none})"
       [ "${pbh_count:-0}" = 1 ] ||
         { echo "PeerBanHelper holds ${pbh_count:-no} downloaders, want exactly the one the migration carried"; fail=1; }
-      [ -n "$pbh_id" ] && [ "$pbh_id" = "$pbh_owned" ] ||
-        { echo "the Job recorded ${pbh_owned:-no} downloader id, and PeerBanHelper's one downloader is ${pbh_id:-none}"; fail=1; }
+      if [ -z "$pbh_id" ] || [ "$pbh_id" != "$pbh_owned" ]; then
+        echo "the Job recorded ${pbh_owned:-no} downloader id, and PeerBanHelper's one downloader is ${pbh_id:-none}"; fail=1
+      fi
       [ "$pbh_id" != "$MIGRATE_PBH_DOWNLOADER" ] ||
         { echo "the downloader is still under the source's key ${MIGRATE_PBH_DOWNLOADER}: the app's own re-key did not run"; fail=1; }
       case "$pbh_endpoint" in
@@ -10612,9 +11743,9 @@ PY
 
   # ---- an app the plan did not bring: Maintainerr, and the token it cannot use
   # Maintainerr is opt-in and was not in this source, so it is switched on here by
-  # hand -- a one-key edit to the grant and an apply, the only way an app is added.
-  # This fixture's Plex is unclaimed and refuses every server token, so the receipt
-  # must say that rather than ask for a token the migration already seeded.
+  # hand -- a one-key edit to the user's values and an apply, the way a person adds
+  # an app. This fixture's Plex is unclaimed and refuses every server token, so the
+  # receipt must say that rather than ask for a token the migration already seeded.
   log "Maintainerr: switched on by hand, waiting for the Plex token this fixture cannot use"
   # `box configure` creates <config>/<instance> for an app it switches on, because a
   # kubelet making a missing subPath makes it root-owned; adding one by hand is
@@ -10623,13 +11754,13 @@ PY
     mkdir -p '$CONFIG_PATH/maintainerr'
     chown '${puid}:${pgid}' '$CONFIG_PATH/maintainerr'" ||
     { echo "could not make the config directory box configure makes for a new app"; fail=1; }
-  python3 - "$WORK/grant.yaml" <<'PY' || { echo "could not turn Maintainerr on in the grant"; fail=1; }
+  python3 - "$WORK/values.yaml" <<'PY' || { echo "could not turn Maintainerr on in the values"; fail=1; }
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
 updated, count = re.subn(r"(?m)^(  maintainerr:\n    enabled: )false$", r"\1true", text)
 if count != 1:
-    sys.exit("the grant does not say apps.maintainerr.enabled: false (%d matches)" % count)
+    sys.exit("the values do not say apps.maintainerr.enabled: false (%d matches)" % count)
 open(path, "w").write(updated)
 PY
   if apply "$WORK/apply-maintainerr.txt"; then
@@ -10815,9 +11946,10 @@ migrate_keep_box() {
   [ -e "$snapshot" ] &&
     { echo "a refused cutover wrote the final snapshot ${snapshot}"; fail=1; }
   # The kept read is what the next cutover compares against.
-  kept=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | head -1) || true
-  [ -n "${kept:-}" ] && [ -f "${kept:-}" ] ||
-    { echo "the first-read refusal kept no survey: nothing would be on record"; fail=1; return 0; }
+  kept=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | head -1) || true
+  if [ -z "${kept:-}" ] || [ ! -f "${kept:-}" ]; then
+    echo "the first-read refusal kept no survey: nothing would be on record"; fail=1; return 0
+  fi
   echo "  the read it kept: ${kept}"
 
   # ---- an app the read of record had, and this one cannot find -------------
@@ -10828,7 +11960,7 @@ migrate_keep_box() {
     { echo "could not read the source's Radarr Deployment"; fail=1; return 0; }
   $K -n "$MIGRATE_LEGACY_NS" delete deployment "$MIGRATE_RADARR_INSTANCE" >/dev/null ||
     { echo "could not delete the source's Radarr Deployment"; fail=1; return 0; }
-  before=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | wc -l) || true
+  before=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | wc -l) || true
   if keep_cutover "$snapshot" >"$WORK/keep-diff-stop.txt" 2>&1; then
     echo "cutover migrated a source that lost an app its earlier read had"; fail=1; return 0
   fi
@@ -10841,7 +11973,7 @@ migrate_keep_box() {
   done
   [ -e "$snapshot" ] &&
     { echo "the diff stop wrote the final snapshot ${snapshot}"; fail=1; }
-  after=$(ls "$WORK"/migrate-*-survey.tar.gz 2>/dev/null | wc -l) || true
+  after=$(find "$WORK" -maxdepth 1 -name 'migrate-*-survey.tar.gz' | wc -l) || true
   [ "${after:-0}" -gt "${before:-0}" ] ||
     { echo "the diff stop kept no read of its own (${before} then ${after} surveys)"; fail=1; }
   [ "$fail" = 0 ] || return 0
@@ -10860,10 +11992,12 @@ migrate_keep_box() {
   # names the Service and --replace-cluster, and changes nothing: box does not
   # repair a cluster it did not install.
   log "a Service in another namespace holding the node's port 80: the keep path stops, naming it and the other road"
-  $K create namespace frontdoor --dry-run=client -o yaml | $K apply -f - >/dev/null &&
+  if ! { $K create namespace frontdoor --dry-run=client -o yaml |
+    $K apply -f - >/dev/null &&
     $K -n frontdoor create service loadbalancer frontdoor --tcp=80:80 --dry-run=client -o yaml |
-    $K apply -f - >/dev/null ||
-    { echo "could not put a Service on the node's port 80"; fail=1; return 0; }
+    $K apply -f - >/dev/null; }; then
+    echo "could not put a Service on the node's port 80"; fail=1; return 0
+  fi
   # A Flux mark on a source workload is a second blocker: Flux would scale the
   # stopped source back up beside box.
   $K -n "$MIGRATE_LEGACY_NS" label deployment "$MIGRATE_RADARR_INSTANCE" \
@@ -10998,7 +12132,7 @@ migrate_keep_box() {
   # The torrent port is the source's own, kept: it is in this cluster's NodePort
   # range, no Service held it, so peers and any forward keep working.
   log "the torrent port: the install kept the ${MIGRATE_SOURCE_TORRENT_PORT} the source announced"
-  grep -qE "^· torrent port +kept +${MIGRATE_SOURCE_TORRENT_PORT} from the source$" "$WORK/keep-cutover.txt" ||
+  grep -qE "^· qbittorrent torrent port +kept +${MIGRATE_SOURCE_TORRENT_PORT} from the source$" "$WORK/keep-cutover.txt" ||
     { echo "the keep install did not keep the source's torrent port ${MIGRATE_SOURCE_TORRENT_PORT}:";
       grep -i 'torrent port' "$WORK/keep-cutover.txt" || true; fail=1; }
   assert_torrent_port "the keep install" "$MIGRATE_SOURCE_TORRENT_PORT"
@@ -11162,18 +12296,23 @@ PY
   fi
 }
 
-# ---- scenario: migrate-apps ----------------------------------------------------
-# The apps the `migrate` scenario does not run: Lidarr, Prowlarr, Bazarr, SABnzbd,
-# Jellyfin, FileBrowser Quantum, Seerr and Maintainerr. The source install and the
-# flow are `migrate`'s (docs/box.md "migrate"); what this adds is a seed through
-# each app's own API and a read-back through it, because a rewriter that does not do
-# what it promises is what the scenario exists to catch.
+# ---- the source install every app's cell and the cross-app group share ------
+# The apps a cell seeds through their own APIs, and the migration's source
+# Deployments: one app per file under hack/e2e/apps/, and one spec per app here, so a
+# cell's source and the cross-app group's cannot disagree about an image, a port or
+# the trees an app mounts. What each app promises is its own file's; this is only the
+# shape of a source install.
 #
-# The source's versions are the ones each rewriter reads: the chart's pins for
-# Lidarr, Bazarr, SABnzbd, Jellyfin, FileBrowser, Seerr and Maintainerr, and the
-# Sonarr and Radarr the `migrate` scenario pins, which Bazarr and Prowlarr read.
-# Prowlarr is 2.7.0.5723 -- the release internal/migrate/arr names -- so the chart's
-# 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
+# The source's versions are the ones each rewriter reads: the chart's pins for every
+# app but Prowlarr, which is 2.7.0.5723 -- the release internal/migrate/arr names -- so
+# the chart's 3.1.0.5799 runs the app's own database upgrade on a database a 2.7 wrote.
+
+# Each app's seed and check lives in hack/e2e/apps/<app>.sh, one file per catalog
+# app; hack/e2eapps keeps an app from shipping with neither.
+for app_file in hack/e2e/apps/*.sh; do
+  # shellcheck source=/dev/null # a glob, one file per app
+  . "$app_file"
+done
 
 # The source Prowlarr: the release the rewriter's schema is taken from, older than
 # the chart's. Digest-pinned with no renovate comment: a bump would stop exercising
@@ -11184,6 +12323,29 @@ MIGRATE_APPS_PROWLARR_IMAGE=ghcr.io/home-operations/prowlarr:2.7.0.5723@sha256:f
 # what the assertions read.
 MIGRATE_APPS_JF_USER=sourceuser
 MIGRATE_APPS_JF_PASSWORD=jellyfin-source-password
+# The source Emby's one account, made by its own first-run wizard: a migrated server
+# keeps the accounts it had, so the box must not name its own account on it.
+# shellcheck disable=SC2034 # read by hack/e2e/apps/emby.sh
+MIGRATE_APPS_EMBY_USER=sourceuser
+# shellcheck disable=SC2034 # read by hack/e2e/apps/emby.sh
+MIGRATE_APPS_EMBY_PASSWORD=emby-source-password
+# The source Navidrome's one account, made by its own first-run route: a migrated
+# server keeps its users, and this one's password is how the check signs in.
+# shellcheck disable=SC2034 # read by hack/e2e/apps/navidrome.sh
+MIGRATE_APPS_NAV_USER=sourceuser
+# shellcheck disable=SC2034 # read by hack/e2e/apps/navidrome.sh
+MIGRATE_APPS_NAV_PASSWORD=navidrome-source-password
+# The source Deluge's web login, written into web.conf before either process starts: the
+# seed adds its one torrent over the JSON API, as a client does.
+# shellcheck disable=SC2034 # read by hack/e2e/apps/deluge.sh
+MIGRATE_APPS_DELUGE_PASSWORD=deluge-source-password
+# The source rTorrent's first peer port, in the band box picks a node port from
+# (internal/setup/port.go:50): the number its peers learned is one this cluster can hold,
+# so the migration keeps it, and the daemon must answer on it.
+# shellcheck disable=SC2034 # read by hack/e2e/apps/rtorrent.sh
+MIGRATE_APPS_RTORRENT_PORT=30042
+# shellcheck disable=SC2034 # read by hack/e2e/apps/rtorrent.sh
+MIGRATE_APPS_RTORRENT_RANGE=30042-30051
 # The source's library mount, as an operator's install names it, and Bazarr's own
 # view of the same tree: a directory the Arr does not have, which is what makes its
 # path mapping a mapping rather than a no-op.
@@ -11222,10 +12384,50 @@ migrate_apps_source_app() { # migrate_apps_source_app <file> <name> <image> <por
       mount_lines+="            - name: library${nl}              mountPath: ${MIGRATE_APPS_LIBRARY}${nl}            - name: downloads${nl}              mountPath: /downloads${nl}"
       volume_lines+="        - name: library${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/library${nl}            type: Directory${nl}        - name: downloads${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data/Downloads${nl}            type: Directory${nl}"
       ;;
+    plex)
+      # The data root itself, which is how a real install mounts it: the plan's path
+      # rules come from this mount, so the library database's /data/library paths are
+      # the source's own.
+      mount_lines+="            - name: data${nl}              mountPath: /data${nl}            - name: transcode${nl}              mountPath: /transcode${nl}"
+      volume_lines+="        - name: data${nl}          hostPath:${nl}            path: ${MIGRATE_APPS_SRC}/var/data${nl}            type: Directory${nl}        - name: transcode${nl}          emptyDir: {}${nl}"
+      ;;
   esac
   if [ "$cache" = cache ]; then
     mount_lines+="            - name: cache${nl}              mountPath: /cache${nl}"
     volume_lines+="        - name: cache${nl}          emptyDir: {}${nl}"
+  fi
+  if [ "$cache" = tmp ]; then
+    mount_lines+="            - name: tmp${nl}              mountPath: /tmp${nl}"
+    volume_lines+="        - name: tmp${nl}          emptyDir: {}${nl}"
+  fi
+  # Deluge's image is one entry point: the daemon is its default command and the web UI is
+  # the other, over one /config. The seed drives the web API, so it gets the second
+  # container and the only listening process carries the readiness probe.
+  local primary_ports="" primary_probe="" extra_container="" primary_args=""
+  # rTorrent has no HTTP side at all: the seed and the read-back ask its XML-RPC over
+  # the SCGI socket (apps/rtorrent/README.md, "health"), so the pod gets a writable
+  # directory for it and the source's own rc instead of the image's example.
+  if [ "$name" = rtorrent ]; then
+    primary_args="          args:${nl}            - -n${nl}            - -o${nl}            - import=/config/rtorrent.rc${nl}"
+    mount_lines+="            - name: run${nl}              mountPath: /run/rtorrent${nl}"
+    volume_lines+="        - name: run${nl}          emptyDir: {}${nl}"
+  fi
+  if [ "$name" = deluge ]; then
+    extra_container="        - name: web${nl}          image: ${image}${nl}          command: [\"/usr/local/bin/deluge-web\"]${nl}          args: [\"-d\", \"-c\", \"/config\"]${nl}          ports:${nl}            - name: http${nl}              containerPort: ${port}${nl}          readinessProbe:${nl}            tcpSocket:${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}          volumeMounts:${nl}${mount_lines}"
+  else
+    primary_ports="          ports:${nl}            - name: http${nl}              containerPort: ${port}${nl}"
+    primary_probe="          # Ready means listening: the seed that follows asks the app through its own${nl}          # API, which a container still starting answers nothing to.${nl}          readinessProbe:${nl}            tcpSocket:${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}"
+  fi
+  # Plex builds its database during its first start and refuses one it did not write:
+  # /identity answers without a server token, so it is what says that start finished.
+  if [ "$name" = plex ]; then
+    primary_probe="          readinessProbe:${nl}            httpGet:${nl}              path: /identity${nl}              port: http${nl}            periodSeconds: 2${nl}            failureThreshold: 150${nl}"
+  fi
+  # PeerBanHelper's image runs a JVM on a 512Mi template: it takes 85% of whatever
+  # memory limit it finds, and without one that is the whole node.
+  local resources=""
+  if [ "$name" = pbh ]; then
+    resources="          resources:${nl}            limits:${nl}              memory: 512Mi${nl}"
   fi
   cat >>"$file" <<EOF
 ---
@@ -11255,18 +12457,8 @@ spec:
           env:
             - name: TZ
               value: UTC
-${env_lines}          ports:
-            - name: http
-              containerPort: ${port}
-          # Ready means listening: the seed that follows asks the app through its own
-          # API, which a container still starting answers nothing to.
-          readinessProbe:
-            tcpSocket:
-              port: http
-            periodSeconds: 2
-            failureThreshold: 150
-          volumeMounts:
-${mount_lines}      volumes:
+${env_lines}${primary_args}${primary_ports}${primary_probe}${resources}          volumeMounts:
+${mount_lines}${extra_container}      volumes:
 ${volume_lines}---
 apiVersion: v1
 kind: Service
@@ -11283,16 +12475,95 @@ spec:
 EOF
 }
 
-# migrate_apps_manifests <file> <src> <uid> <gid>: the source install, one
-# Deployment and Service per app over the host directories the plan will name.
-# Every pod runs as the seedbox's user, so discovery reads one owner and apply hands
-# the tree back to it.
-migrate_apps_manifests() { # migrate_apps_manifests <file> <src> <uid> <gid>
-  local file=$1 img
-  MIGRATE_APPS_SRC=$2
-  MIGRATE_APPS_UID=$3
-  MIGRATE_APPS_GID=$4
-  cat >"$file" <<EOF
+# migrate_apps_source_spec <app>: one app's source Deployment parameters -- image,
+# port, config mount, trees, cache and environment -- so the source install of a cell
+# a cell's source and the cross-app group's cannot disagree. Sets SRC_IMAGE, SRC_PORT, SRC_CFG, SRC_TREES,
+# SRC_CACHE and SRC_ENV.
+migrate_apps_source_spec() { # migrate_apps_source_spec <app>
+  local app=$1
+  SRC_CFG=/config SRC_TREES=none SRC_CACHE=no SRC_ENV=()
+  case "$app" in
+    qbittorrent) SRC_IMAGE=$MIGRATE_QBITTORRENT_IMAGE; SRC_PORT=$MIGRATE_QBIT_PORT; SRC_TREES=downloads ;;
+
+    sonarr) SRC_IMAGE=$MIGRATE_SONARR_IMAGE; SRC_PORT=8989; SRC_TREES=library ;;
+    radarr) SRC_IMAGE=$MIGRATE_RADARR_IMAGE; SRC_PORT=7878; SRC_TREES=library ;;
+    # Syncthing's official image declares /var/syncthing as its volume and keeps its
+    # home one level down it, so the config volume is mounted where the image's own
+    # Dockerfile puts it, not where the chart does.
+    syncthing) SRC_IMAGE=$(chart_image syncthing); SRC_PORT=8384; SRC_CFG=/var/syncthing; SRC_TREES=library ;;
+    # Netronome's image keeps its state under the root its Dockerfile declares, HOME
+    # and both XDG roots being /data (distrib/docker/Dockerfile:88-92 at v0.17.0), so
+    # the source mounts there rather than at the chart's /config.
+    netronome) SRC_IMAGE=$(chart_image netronome); SRC_PORT=7575; SRC_CFG=/data ;;
+    # The second torrent client, over the same downloads tree qBittorrent mounts: its
+    # settings.json is the source's own, and one torrent is added through its RPC below.
+    transmission) SRC_IMAGE=$(chart_image transmission); SRC_PORT=9091; SRC_TREES=downloads ;;
+    # The third torrent client: the daemon is the image's default command and the web UI is
+    # a second container over the same /config, which is what the seed dials.
+    deluge) SRC_IMAGE=$(chart_image deluge); SRC_PORT=8112; SRC_TREES=downloads ;;
+    # The fourth torrent client has no web server: the seed and the read-back ask its
+    # XML-RPC over the socket the rc names, on a peer range of its own.
+    rtorrent) SRC_IMAGE=$(chart_image rtorrent); SRC_PORT=$MIGRATE_APPS_RTORRENT_PORT; SRC_TREES=downloads ;;
+    lidarr) SRC_IMAGE=$(chart_image lidarr); SRC_PORT=8686; SRC_TREES=library ;;
+    prowlarr) SRC_IMAGE=$MIGRATE_APPS_PROWLARR_IMAGE; SRC_PORT=9696 ;;
+    # Jackett's state is one directory under the config mount, as the chart has it.
+    jackett) SRC_IMAGE=$(chart_image jackett); SRC_PORT=9117 ;;
+    # NZBHydra2 keeps its whole configuration and the database beside it at the
+    # data folder its image starts with.
+    nzbhydra2) SRC_IMAGE=$(chart_image nzbhydra2); SRC_PORT=5076 ;;
+    # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory of
+    # its own, so its path mapping maps.
+    bazarr) SRC_IMAGE=$(chart_image bazarr); SRC_PORT=6767; SRC_TREES=both ;;
+    sabnzbd) SRC_IMAGE=$(chart_image sabnzbd); SRC_PORT=8080; SRC_TREES=downloads ;;
+    jellyfin)
+      SRC_IMAGE=$(chart_image jellyfin); SRC_PORT=8096; SRC_TREES=library; SRC_CACHE=cache
+      SRC_ENV=(JELLYFIN_DATA_DIR=/config JELLYFIN_CONFIG_DIR=/config/config JELLYFIN_CACHE_DIR=/cache)
+      ;;
+    # Emby's program data is /config, the same directory the chart mounts.
+    emby) SRC_IMAGE=$(chart_image emby); SRC_PORT=8096; SRC_TREES=library ;;
+    filebrowser) SRC_IMAGE=$(chart_image filebrowser); SRC_PORT=8080; SRC_TREES=trees; SRC_CACHE=cache
+      SRC_ENV=(FILEBROWSER_CONFIG=/config/config.yaml) ;;
+    # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
+    seerr) SRC_IMAGE=$(chart_image seerr); SRC_PORT=5055; SRC_CFG=/app/config; SRC_ENV=(PORT=5055) ;;
+    maintainerr) SRC_IMAGE=$(chart_image maintainerr); SRC_PORT=6246
+      SRC_ENV=(UI_HOSTNAME=0.0.0.0 UI_PORT=6246 DATA_DIR=/config TELEMETRY=off) ;;
+    # The chart's own shape: app.db on the config mount and the library on the data
+    # mount, which the plan renames from library to media.
+    calibre-web) SRC_IMAGE=$(chart_image calibre-web); SRC_PORT=8083; SRC_TREES=library ;;
+    # The other usenet client: its config is /config and its downloads are the same
+    # host tree, which the plan renames onto /data/downloads.
+    nzbget) SRC_IMAGE=$(chart_image nzbget); SRC_PORT=6789; SRC_TREES=downloads ;;
+    # A Flood with its own login off, as the chart runs it, over the source's
+    # downloads: the seed writes one RSS rule into the account it reads.
+    flood) SRC_IMAGE=$(chart_image flood); SRC_PORT=3000; SRC_TREES=downloads
+      SRC_ENV=(FLOOD_OPTION_HOST=0.0.0.0 FLOOD_OPTION_PORT=3000 FLOOD_OPTION_BASEURI=/flood FLOOD_OPTION_AUTH=none FLOOD_OPTION_RUNDIR=/config FLOOD_OPTION_QBURL="http://qbittorrent.${MIGRATE_LEGACY_NS}:${MIGRATE_QBIT_PORT}" FLOOD_OPTION_QBUSER=admin FLOOD_OPTION_QBPASS="${MIGRATE_QBIT_PASSWORD:-}") ;;
+    # Navidrome's data folder is its config mount, as in the chart, and its music is
+    # the library's Music directory: the root folder Lidarr seeded.
+    navidrome) SRC_IMAGE=$(chart_image navidrome); SRC_PORT=4533; SRC_TREES=library
+      SRC_ENV=(ND_DATAFOLDER=/config ND_MUSICFOLDER="${CELL_NAV_MUSIC:-/library/Music}") ;;
+    # Plex starts once to build its own database, and the migration reads its home:
+    # the data root is mounted as a real install mounts it, and /transcode is where
+    # its entrypoint points Preferences.xml.
+    plex) SRC_IMAGE=$MIGRATE_PLEX_IMAGE; SRC_PORT=32400; SRC_TREES=plex ;;
+    autobrr) SRC_IMAGE=$MIGRATE_AUTOBRR_IMAGE; SRC_PORT=7474; SRC_CACHE=tmp ;;
+    qui) SRC_IMAGE=$MIGRATE_QUI_IMAGE; SRC_PORT=7476; SRC_CACHE=tmp ;;
+    # Its state root is a Java system property, and its image's entrypoint is a plain
+    # java command that forwards nothing but JAVA_TOOL_OPTIONS.
+    pbh) SRC_IMAGE=$MIGRATE_PBH_IMAGE; SRC_PORT=9898; SRC_CACHE=tmp
+      SRC_ENV=(JAVA_TOOL_OPTIONS=-Dpbh.datadir=/config) ;;
+    tautulli) SRC_IMAGE=$MIGRATE_TAUTULLI_IMAGE; SRC_PORT=$MIGRATE_TAUTULLI_PORT; SRC_CACHE=tmp ;;
+    jfa-go) SRC_IMAGE=$(chart_image jfa-go); SRC_PORT=8056 ;;
+    *) echo "migrate_apps_source_spec: ${app} has no source install" >&2; return 1 ;;
+  esac
+  [ -n "$SRC_IMAGE" ] || { echo "migrate_apps_source_spec: ${app} has no image pin" >&2; return 1; }
+  [ -n "$SRC_PORT" ] || { echo "migrate_apps_source_spec: ${app} has no source port" >&2; return 1; }
+  return 0
+}
+
+# migrate_source_namespace <file>: the namespace the source installs into, so a
+# source's own workloads are never held to a seedbox's rules.
+migrate_source_namespace() { # migrate_source_namespace <file>
+  cat >"$1" <<EOF
 # The source install: what box finds, not what box makes, thrown away with the cluster.
 apiVersion: v1
 kind: Namespace
@@ -11302,41 +12573,28 @@ metadata:
     # An install box has never seen. Nothing here is held to a seedbox's rules.
     pod-security.kubernetes.io/enforce: privileged
 EOF
-  # qBittorrent, Sonarr and Radarr are the three the migrate scenario already runs
-  # and every rewriter names; the rest are this scenario's.
-  migrate_apps_source_app "$file" qbittorrent "$MIGRATE_QBITTORRENT_IMAGE" "$MIGRATE_QBIT_PORT" /config downloads no
-  migrate_apps_source_app "$file" sonarr "$MIGRATE_SONARR_IMAGE" 8989 /config library no
-  migrate_apps_source_app "$file" radarr "$MIGRATE_RADARR_IMAGE" 7878 /config library no
-  for app in lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    case "$app" in
-      lidarr) port=8686; trees=library; cache=no; env=() ;;
-      prowlarr) port=9696; trees=none; cache=no; env=() ;;
-      # Bazarr reads one Sonarr and one Radarr, and sees the library at a directory
-      # of its own, so its path mapping maps.
-      bazarr) port=6767; trees=both; cache=no; env=() ;;
-      sabnzbd) port=8080; trees=downloads; cache=no; env=() ;;
-      jellyfin)
-        port=8096; trees=library; cache=cache
-        env=(JELLYFIN_DATA_DIR=/config JELLYFIN_CONFIG_DIR=/config/config JELLYFIN_CACHE_DIR=/cache)
-        ;;
-      filebrowser) port=8080; trees=trees; cache=cache; env=(FILEBROWSER_CONFIG=/config/config.yaml) ;;
-      # Seerr's images keep their state at /app/config, its own CONFIG_DIRECTORY.
-      seerr) port=5055; trees=none; cache=no; env=(PORT=5055) ;;
-      maintainerr) port=6246; trees=none; cache=no; env=(UI_HOSTNAME=0.0.0.0 UI_PORT=6246 DATA_DIR=/config TELEMETRY=off) ;;
-    esac
-    if [ "$app" = prowlarr ]; then
-      img=$MIGRATE_APPS_PROWLARR_IMAGE
-    else
-      img=$(chart_image "$app") ||
-        { echo "could not read the chart's ${app} pin from charts/s5n/variants.yaml"; return 1; }
-    fi
-    migrate_apps_source_app "$file" "$app" "$img" "$port" \
-      "$([ "$app" = seerr ] && echo /app/config || echo /config)" "$trees" "$cache" ${env[@]+"${env[@]}"}
+}
+
+# migrate_source_apps <file> <src> <uid> <gid> <app>...: one Deployment and Service per
+# app, from the spec every source install shares, over the host directories the plan
+# will name.
+migrate_source_apps() { # migrate_source_apps <file> <src> <uid> <gid> <app>...
+  local file=$1 app
+  MIGRATE_APPS_SRC=$2
+  MIGRATE_APPS_UID=$3
+  MIGRATE_APPS_GID=$4
+  shift 4
+  migrate_source_namespace "$file"
+  for app in "$@"; do
+    migrate_apps_source_spec "$app" || return 1
+    migrate_apps_source_app "$file" "$app" "$SRC_IMAGE" "$SRC_PORT" "$SRC_CFG" "$SRC_TREES" "$SRC_CACHE" \
+      ${SRC_ENV[@]+"${SRC_ENV[@]}"}
   done
 }
 
 # migrate_apps_src_read_key <config.xml>: one Arr's API key, waiting for the app to
 # write it.
+# shellcheck disable=SC2317 # called from hack/e2e/apps/*.sh
 migrate_apps_src_read_key() { # migrate_apps_src_read_key <config.xml>
   local i
   for i in $(seq 1 180); do
@@ -11347,572 +12605,6 @@ migrate_apps_src_read_key() { # migrate_apps_src_read_key <config.xml>
     sleep 1
   done
   return 1
-}
-
-# migrate_apps_source_key_ok <instance> <port> <api version> <key file>: the source
-# Arr answers the key its config holds, through the Service the migration's
-# neighbours will dial -- Prowlarr's own application test does the same call.
-migrate_apps_source_key_ok() { # migrate_apps_source_key_ok <instance> <port> <v3|v1> <key file>
-  local code
-  migrate_forward "$MIGRATE_LEGACY_NS" "svc/$1" "$2" || return 1
-  code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -H "X-Api-Key: $(cat "$4")" \
-    "http://127.0.0.1:${MIGRATE_PF_PORT}/api/$3/system/status" 2>/dev/null || true)
-  migrate_forward_stop
-  echo "  $1 answers the key its config holds through its Service (${code:-nothing})"
-  [ "$code" = 200 ]
-}
-
-# migrate_apps_source_lidarr <src> <key out> <client id out> <password file>: the
-# third Arr's state through its own API -- a root folder on the source's mount and a
-# qBittorrent client whose music category is the one Lidarr defaults to.
-migrate_apps_source_lidarr() { # migrate_apps_source_lidarr <src> <key out> <client id out>
-  local src=$1 keyout=$2 idout=$3 key out
-  key=$(migrate_apps_src_read_key "$src/var/data/lidarr/config.xml") ||
-    { echo "the source lidarr wrote no <ApiKey>: the app never started"; return 1; }
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/lidarr 8686 || return 1
-  out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api/v1" "$key" \
-    "qbittorrent.${MIGRATE_LEGACY_NS}" "$MIGRATE_QBIT_PORT" <<'PY'
-import json, sys, time, urllib.error, urllib.request
-
-base, key, qbit_host, qbit_port = sys.argv[1:5]
-
-def api(path, body=None, method="GET"):
-    headers = {"Content-Type": "application/json", "X-Api-Key": key}
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=60) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
-    return json.loads(raw) if raw.strip() else None
-
-for _ in range(120):
-    try:
-        api("/system/status")
-        break
-    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
-        time.sleep(2)
-else:
-    sys.exit("lidarr's API never answered")
-
-quality = api("/qualityprofile")
-metadata = api("/metadataprofile")
-if not quality or not metadata:
-    sys.exit("lidarr named no quality or metadata profile, and a root folder needs both")
-folder = "/library/Music"
-if not [f for f in api("/rootfolder") if f.get("path") == folder]:
-    api("/rootfolder", {
-        "name": "Music",
-        "path": folder,
-        "defaultQualityProfileId": quality[0]["id"],
-        "defaultMetadataProfileId": metadata[0]["id"],
-        "defaultMonitorOption": "all",
-        "defaultNewItemMonitorOption": "all",
-        "defaultTags": [],
-        "isCalibreLibrary": False,
-    }, "POST")
-
-schema = api("/downloadclient/schema")
-impl = next((e for e in schema if (e.get("implementation") or "").lower() == "qbittorrent"), None)
-if impl is None:
-    sys.exit("lidarr's download client schema has no qBittorrent")
-fields = []
-for field in impl.get("fields") or []:
-    item = {"name": field["name"], "value": field.get("value")}
-    name = field["name"].lower()
-    if name == "host":
-        item["value"] = qbit_host
-    elif name == "port":
-        item["value"] = int(qbit_port)
-    elif name == "usessl":
-        item["value"] = False
-    elif name == "urlbase":
-        item["value"] = ""
-    elif name in ("username", "password"):
-        # No credential, as migrate's own Arrs: the release's qBittorrent admits the
-        # private ranges without a login, so a source that matches it adopts as it is.
-        item["value"] = ""
-    elif name == "musiccategory":
-        # The one Lidarr's client defaults to (QBittorrentSettings.cs at v3.1.2.4902:
-        # MusicCategory), which is the category its torrents are already in.
-        item["value"] = "lidarr"
-    fields.append(item)
-body = {k: impl.get(k) for k in ("implementation", "implementationName", "configContract", "protocol", "priority", "enable")}
-body["enable"] = True
-body.update({"name": "qBT", "fields": fields, "tags": []})
-created = api("/downloadclient?forceSave=true", body, "POST")
-if not created or not created.get("id"):
-    sys.exit(f"lidarr did not return the download client it created: {created!r}")
-print(key, created["id"])
-PY
-  ) || { migrate_forward_stop; return 1; }
-  migrate_forward_stop
-  printf '%s\n' "${out%% *}" >"$keyout"
-  printf '%s\n' "${out##* }" >"$idout"
-}
-
-# migrate_apps_source_prowlarr <src> <key out> <sonarr key> <radarr key> <lidarr key>:
-# the source Prowlarr's applications, one per Arr at the source's own Service, each
-# saved through Prowlarr's own validation -- which dials the Arr and syncs its
-# indexers, so the rows the migration rewrites are real ones.
-migrate_apps_source_prowlarr() { # migrate_apps_source_prowlarr <src> <key out> <sonarr> <radarr> <lidarr>
-  local src=$1 keyout=$2 key out
-  key=$(migrate_apps_src_read_key "$src/var/data/prowlarr/config.xml") ||
-    { echo "the source prowlarr wrote no <ApiKey>: the app never started"; return 1; }
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/prowlarr 9696 || return 1
-  out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$key" "$WORK/source" \
-    "prowlarr.${MIGRATE_LEGACY_NS}" "$3" "$4" "$5" <<'PY'
-import json, os, sys, time, urllib.error, urllib.request
-
-base, key, work, prowlarr_host, sonarr_key, radarr_key, lidarr_key = sys.argv[1:8]
-
-def api(path, body=None, method="GET"):
-    headers = {"Content-Type": "application/json", "X-Api-Key": key}
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=60) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
-    return json.loads(raw) if raw.strip() else None
-
-for _ in range(120):
-    try:
-        api("/api/v1/system/status")
-        break
-    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
-        time.sleep(2)
-else:
-    sys.exit("prowlarr's API never answered")
-
-apps = [
-    ("Sonarr", "sonarr", 8989, sonarr_key, [5000, 5010, 5020, 5030, 5040, 5045, 5050, 5060]),
-    ("Radarr", "radarr", 7878, radarr_key, [2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]),
-    ("Lidarr", "lidarr", 8686, lidarr_key, [3000, 3010, 3020, 3030, 3040]),
-]
-schema = {row["implementation"]: row for row in api("/api/v1/applications/schema")}
-for implementation, host, port, arr_key, categories in apps:
-    if implementation not in schema:
-        sys.exit(f"prowlarr has no {implementation} application schema: {sorted(schema)}")
-    fields = []
-    for field in schema[implementation].get("fields") or []:
-        item = {"name": field["name"], "value": field.get("value")}
-        if field["name"] == "prowlarrUrl":
-            item["value"] = "http://%s:9696" % prowlarr_host
-        elif field["name"] == "baseUrl":
-            item["value"] = "http://%s:%d" % (host, port)
-        elif field["name"] == "apiKey":
-            item["value"] = arr_key
-        elif field["name"] == "syncCategories":
-            item["value"] = categories
-        fields.append(item)
-    body = {
-        "name": implementation,
-        "implementation": implementation,
-        "implementationName": schema[implementation].get("implementationName"),
-        "configContract": schema[implementation].get("configContract"),
-        "syncLevel": "fullSync",
-        "fields": fields,
-        "tags": [],
-    }
-    created = api("/api/v1/applications?forceSave=true", body, "POST")
-    if not created or not created.get("id"):
-        sys.exit(f"prowlarr did not return the {implementation} application it created: {created!r}")
-    with open(os.path.join(work, "prowlarr-%s.app-id" % implementation.lower()), "w") as fh:
-        fh.write(str(created["id"]))
-    print("  prowlarr: %s application %s at http://%s:%d" % (implementation, created["id"], host, port), file=sys.stderr)
-print(key)
-PY
-  ) || { migrate_forward_stop; return 1; }
-  migrate_forward_stop
-  printf '%s\n' "$out" >"$keyout"
-}
-
-# migrate_apps_source_bazarr <src> <key out> <sonarr key> <radarr key>: the two Arrs
-# Bazarr reads and the path mapping of each, through the settings page's own request
-# (api/system/settings, save_settings). The app writes config.yaml itself; the sync
-# the save starts is what fills its database, so the file is what the check reads.
-migrate_apps_source_bazarr() { # migrate_apps_source_bazarr <src> <key out> <sonarr> <radarr>
-  local src=$1 keyout=$2 sonarr=$3 radarr=$4 i key
-  for i in $(seq 1 180); do
-    key=$(sed -n 's/^  apikey: //p' "$src/var/data/bazarr/config/config.yaml" 2>/dev/null | head -1)
-    [ -n "$key" ] && break
-    sleep 1
-  done
-  [ -n "${key:-}" ] || { echo "the source bazarr wrote no api key: the app never started"; return 1; }
-  printf '%s\n' "$key" >"$keyout"
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/bazarr 6767 || return 1
-  # The save's own sync can outlive the request, and Bazarr writes the file before it
-  # starts one, so the answer is not trusted and the file is polled for.
-  curl -sS -o /dev/null --max-time 150 -H "X-API-KEY: ${key}" -X POST \
-    --data-urlencode "settings-sonarr-ip=sonarr.${MIGRATE_LEGACY_NS}" \
-    --data-urlencode "settings-sonarr-port=8989" \
-    --data-urlencode "settings-sonarr-apikey=${sonarr}" \
-    --data-urlencode "settings-sonarr-base_url=/" \
-    --data-urlencode "settings-general-use_sonarr=true" \
-    --data-urlencode "settings-radarr-ip=radarr.${MIGRATE_LEGACY_NS}" \
-    --data-urlencode "settings-radarr-port=7878" \
-    --data-urlencode "settings-radarr-apikey=${radarr}" \
-    --data-urlencode "settings-radarr-base_url=/" \
-    --data-urlencode "settings-general-use_radarr=true" \
-    --data-urlencode "settings-general-path_mappings=${MIGRATE_APPS_LIBRARY}/TV,${MIGRATE_APPS_BAZARR_MEDIA}/TV" \
-    --data-urlencode "settings-general-path_mappings_movie=${MIGRATE_APPS_LIBRARY}/Movies,${MIGRATE_APPS_BAZARR_MEDIA}/Movies" \
-    "http://127.0.0.1:${MIGRATE_PF_PORT}/api/system/settings" 2>/dev/null || true
-  migrate_forward_stop
-  for i in $(seq 1 60); do
-    if python3 - "$src/var/data/bazarr/config/config.yaml" <<'PY'
-import sys, yaml
-d = yaml.safe_load(open(sys.argv[1])) or {}
-sonarr, radarr = d.get("sonarr") or {}, d.get("radarr") or {}
-mappings = d.get("general") or {}
-ok = (sonarr.get("port") == 8989 and radarr.get("port") == 7878
-      and bool(sonarr.get("apikey")) and bool(radarr.get("apikey"))
-      and mappings.get("path_mappings") and mappings.get("path_mappings_movie"))
-raise SystemExit(0 if ok else 1)
-PY
-    then
-      echo "  bazarr: reads sonarr and radarr at the source's Services, with a mapping for each"
-      return 0
-    fi
-    sleep 1
-  done
-  echo "the source bazarr never wrote the two Arr connections into its config.yaml"
-  return 1
-}
-
-# migrate_apps_source_sabnzbd <src> <key out>: SABnzbd's folders, two categories, a
-# server that is never contacted and a web login, all through its own config API,
-# the only writer of sabnzbd.ini.
-migrate_apps_source_sabnzbd() { # migrate_apps_source_sabnzbd <src> <key out>
-  local src=$1 keyout=$2 i key base
-  for i in $(seq 1 180); do
-    key=$(sed -n 's/^api_key = //p' "$src/var/data/sabnzbd/sabnzbd.ini" 2>/dev/null | head -1)
-    [ -n "$key" ] && break
-    sleep 1
-  done
-  [ -n "${key:-}" ] || { echo "the source sabnzbd wrote no api_key: the app never started"; return 1; }
-  printf '%s\n' "$key" >"$keyout"
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/sabnzbd 8080 || return 1
-  base="http://127.0.0.1:${MIGRATE_PF_PORT}/api"
-  sab_set() { # sab_set <section> [<key>=<value>]...
-    local section=$1 arg
-    shift
-    local args=()
-    for arg in "$@"; do args+=(--data-urlencode "$arg"); done
-    curl -sS -o /dev/null --max-time 30 --get \
-      --data-urlencode "mode=set_config" --data-urlencode "section=${section}" \
-      --data-urlencode "apikey=${key}" ${args[@]+"${args[@]}"} "$base" || true
-  }
-  sab_set misc keyword=complete_dir value=/downloads/complete
-  sab_set misc keyword=download_dir value=/downloads/incomplete
-  sab_set misc keyword=script_dir value=/downloads/scripts
-  # A web login the migration has to switch off; the chart's own box has none.
-  sab_set misc keyword=username value=source
-  sab_set misc keyword=password value=source-password
-  # The two categories the Arrs download into, each with a directory of its own.
-  sab_set categories name=TV dir=/downloads/complete/TV
-  sab_set categories name=Movies dir=/downloads/complete/Movies
-  # A server that is never contacted: the fixture talks no NNTP, and the migration
-  # reads no server field.
-  sab_set servers name=news.example.test host=news.example.test port=119 \
-    connections=8 username=fake password=fake enable=1
-  migrate_forward_stop
-  if ! python3 - "$src/var/data/sabnzbd/sabnzbd.ini" <<'PY'
-import sys
-raw = open(sys.argv[1]).read()
-want = ["complete_dir = /downloads/complete", "download_dir = /downloads/incomplete",
-        "script_dir = /downloads/scripts", "username = source",
-        "[[tv]]", "[[movies]]", "[[news.example.test]]"]
-missing = [line for line in want if line not in raw]
-if missing:
-    sys.exit("sabnzbd.ini is missing %r" % missing)
-PY
-  then
-    echo "the source sabnzbd never wrote its folders and categories into sabnzbd.ini"
-    return 1
-  fi
-  echo "  sabnzbd: complete_dir /downloads/complete, two categories, one server, its own web login on"
-}
-
-# migrate_apps_source_jellyfin <user> <password>: the first-run wizard through the
-# app's own API, the two libraries an operator's server has, and one API key per app
-# that dials it. GET /Startup/User is what makes the default account exist
-# (UserManager.InitializeAsync at v12.4); a POST before it answers 404.
-migrate_apps_source_jellyfin() { # migrate_apps_source_jellyfin <user> <password>
-  local user=$1 password=$2 out jf_seerr_key jf_maintainerr_key jf_user_id
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/jellyfin 8096 || return 1
-  out=$(python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$user" "$password" \
-    "${MIGRATE_APPS_LIBRARY}/Movies" "${MIGRATE_APPS_LIBRARY}/TV" <<'PY'
-import json, sys, time, urllib.error, urllib.request
-
-base, user, password, movies, tv = sys.argv[1:6]
-AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
-
-def call(path, body=None, token=None, method="GET"):
-    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=60) as resp:
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as err:
-        return err.code, err.read()
-
-def as_json(raw):
-    return json.loads(raw) if raw and raw.strip() else None
-
-for _ in range(150):
-    code, raw = call("/System/Info/Public")
-    if code == 200:
-        break
-    time.sleep(2)
-else:
-    sys.exit("jellyfin never answered /System/Info/Public")
-
-for _ in range(60):
-    code, _ = call("/Startup/User")
-    if code == 200:
-        break
-    time.sleep(2)
-else:
-    sys.exit("jellyfin never offered its first user (%d)" % code)
-
-for _ in range(60):
-    code, raw = call("/Startup/User", {"Name": user, "Password": password}, method="POST")
-    if code in (200, 204, 403):
-        break
-    time.sleep(2)
-else:
-    sys.exit("jellyfin refused to name its first user (%d): %r" % (code, raw[:200]))
-call("/Startup/RemoteAccess", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False}, method="POST")
-call("/Startup/Complete", method="POST")
-
-code, raw = call("/Users/AuthenticateByName", {"Username": user, "Pw": password}, method="POST")
-if code != 200:
-    sys.exit("jellyfin refused the account its wizard made (%d): %r" % (code, raw[:200]))
-account = as_json(raw)
-token = account["AccessToken"]
-
-for name, kind, path in (("Movies", "movies", movies), ("TV", "tvshows", tv)):
-    code, raw = call("/Library/VirtualFolders?name=%s&collectionType=%s&paths=%s&refreshLibrary=true"
-                     % (name, kind, path), token=token, method="POST")
-    if code not in (200, 204):
-        sys.exit("jellyfin refused the %s library (%d): %r" % (name, code, raw[:200]))
-
-# One key per app that dials it, minted the way the chart's own Job mints one.
-for app in ("seerr", "maintainerr"):
-    call("/Auth/Keys?app=%s" % app, token=token, method="POST")
-code, raw = call("/Auth/Keys", token=token)
-items = (as_json(raw) or {}).get("Items") or []
-found = {}
-for item in items:
-    name = (item.get("AppName") or "").lower()
-    if name in ("seerr", "maintainerr") and item.get("AccessToken"):
-        found[name] = item["AccessToken"]
-if len(found) != 2:
-    sys.exit("jellyfin minted no key for %r: %r" % (sorted({"seerr", "maintainerr"} - set(found)), items))
-print(found["seerr"], found["maintainerr"], account["User"]["Id"])
-PY
-  ) || { migrate_forward_stop; return 1; }
-  migrate_forward_stop
-  read -r jf_seerr_key jf_maintainerr_key jf_user_id <<<"$out"
-  printf '%s\n' "$jf_seerr_key" >"$WORK/source/jellyfin-seerr.key"
-  printf '%s\n' "$jf_maintainerr_key" >"$WORK/source/jellyfin-maintainerr.key"
-  printf '%s\n' "$jf_user_id" >"$WORK/source/jellyfin-user-id"
-  echo "  jellyfin: the wizard is complete, ${user} is its one account, Movies and TV are libraries"
-}
-
-# migrate_apps_source_seerr <jellyfin key>: Seerr in Jellyfin mode, the way its setup
-# page makes it -- a Jellyfin sign-in (which creates its first admin), the two Arrs,
-# and an override rule over a root folder, the one row a fixture without metadata can
-# make that carries a path.
-migrate_apps_source_seerr() { # migrate_apps_source_seerr <jellyfin key>
-  local jfkey=$1 jar="$WORK/source/seerr.jar" rc
-  : >"$jar"
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/seerr 5055 || return 1
-  MIGRATE_SEERR_JAR="$jar" python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$MIGRATE_APPS_JF_USER" \
-    "$MIGRATE_APPS_JF_PASSWORD" "$jfkey" "$MIGRATE_LEGACY_NS" <<'PY'
-import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
-
-base, user, password, jfkey, ns = sys.argv[1:6]
-jar = http.cookiejar.MozillaCookieJar(os.environ["MIGRATE_SEERR_JAR"])
-opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-
-def api(path, body=None, method="GET"):
-    data, headers = None, {}
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode()
-    request = urllib.request.Request(base + "/api/v1" + path, data=data, headers=headers, method=method)
-    try:
-        with opener.open(request, timeout=120) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
-    return json.loads(raw) if raw.strip() else None
-
-for _ in range(120):
-    try:
-        api("/settings/public")
-        break
-    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
-        time.sleep(2)
-else:
-    sys.exit("seerr never answered")
-
-# The setup page's own call: it dials Jellyfin, creates the first admin and records
-# mediaServerType=2 in settings.json.
-owner = api("/auth/jellyfin", {
-    "username": user, "password": password,
-    "hostname": "jellyfin.%s" % ns, "port": 8096, "urlBase": "", "useSsl": False, "serverType": 2,
-}, "POST")
-if not owner or owner.get("id") != 1:
-    sys.exit(f"seerr did not make the first user an admin: {owner!r}")
-jar.save(ignore_discard=True, ignore_expires=True)
-
-# The Arrs at the source's own Services. Seerr keeps these bodies as its settings and
-# asks nothing of a live Arr, so the fixture needs no reachable one to save them.
-api("/settings/radarr", {
-    "name": "Radarr", "hostname": "radarr.%s" % ns, "port": 7878,
-    "apiKey": "source-radarr-key", "useSsl": False, "baseUrl": "",
-    "activeProfileId": 1, "activeProfileName": "HD", "activeDirectory": "/library/Movies",
-    "is4k": False, "minimumAvailability": "released", "isDefault": True,
-    "syncEnabled": True, "preventSearch": False, "tags": [],
-}, "POST")
-api("/settings/sonarr", {
-    "name": "Sonarr", "hostname": "sonarr.%s" % ns, "port": 8989,
-    "apiKey": "source-sonarr-key", "useSsl": False, "baseUrl": "",
-    "activeProfileId": 1, "activeProfileName": "HD", "activeDirectory": "/library/TV",
-    "is4k": False, "enableSeasonFolders": True, "isDefault": True,
-    "syncEnabled": True, "preventSearch": False, "tags": [],
-}, "POST")
-api("/overrideRule", {"users": "1", "rootFolder": "/library/Movies", "radarrServiceId": 0}, "POST")
-# The setup page's last step: a Seerr nobody finished is one the install refuses to
-# treat as the person's.
-api("/settings/initialize", {}, "POST")
-public = api("/settings/public")
-if not public or not public.get("initialized") or public.get("mediaServerType") != 2:
-    sys.exit(f"seerr is not set up against Jellyfin: {public!r}")
-PY
-  rc=$?
-  migrate_forward_stop
-  [ "$rc" = 0 ] || return 1
-  echo "  seerr: set up against the source Jellyfin, both Arrs at the source's Services, one override rule"
-}
-
-# migrate_apps_source_maintainerr <jellyfin key>: the Jellyfin connection, the two
-# Arrs and the download client, through the app's own settings API, each validated by
-# it against the thing it names.
-migrate_apps_source_maintainerr() { # migrate_apps_source_maintainerr <jellyfin key> <jellyfin user id>
-  local jfkey=$1 rc
-  migrate_forward "$MIGRATE_LEGACY_NS" svc/maintainerr 6246 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/api" "$jfkey" "$2" "$MIGRATE_LEGACY_NS" <<'PY'
-import json, sys, time, urllib.error, urllib.request
-
-base, jfkey, jf_user, ns = sys.argv[1:5]
-
-def api(path, body=None, method="GET"):
-    data, headers = None, {}
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as err:
-        sys.exit(f"{method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:400]}")
-    return json.loads(raw) if raw.strip() else None
-
-for _ in range(120):
-    try:
-        api("/settings")
-        break
-    except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
-        time.sleep(3)
-else:
-    sys.exit("maintainerr never answered")
-
-steps = [
-    ("/settings/jellyfin", {
-        "jellyfin_url": "http://jellyfin.%s:8096" % ns,
-        "jellyfin_api_key": jfkey,
-        "jellyfin_user_id": jf_user,
-        "jellyfin_server_name": "legacy",
-    }),
-    ("/settings/radarr", {"serverName": "Radarr", "url": "http://radarr.%s:7878" % ns, "apiKey": "source-radarr-key"}),
-    ("/settings/sonarr", {"serverName": "Sonarr", "url": "http://sonarr.%s:8989" % ns, "apiKey": "source-sonarr-key"}),
-    ("/settings/download-client", {
-        "download_client_type": "qbittorrent",
-        "download_client_url": "http://qbittorrent.%s:8080" % ns,
-        "download_client_username": "admin",
-        "download_client_password": "source",
-        "download_client_delete_data": True,
-        "download_client_fallback_ratio": 1,
-    }),
-]
-for path, body in steps:
-    answer = api(path, body, "POST")
-    if not answer or answer.get("status") != "OK":
-        sys.exit("%s answered %r" % (path, answer))
-print("  maintainerr: jellyfin, radarr, sonarr and the download client are connected", file=sys.stderr)
-PY
-  rc=$?
-  migrate_forward_stop
-  [ "$rc" = 0 ] || return 1
-}
-
-# ---- the assertions, one per app -------------------------------------------
-# Each reads the app's own answer after the install: the addresses and ids the
-# rewriter promised, through the same API the source was seeded with.
-
-# migrate_apps_check_lidarr <key file> <client id file>
-migrate_apps_check_lidarr() { # migrate_apps_check_lidarr <key> <client id>
-  local key rc
-  key=$(cat "$1")
-  migrate_forward "$NS" svc/lidarr 8686 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/lidarr/api/v1" "$key" "$(cat "$2")" <<'PY'
-import json, sys, urllib.request
-
-base, key, want_id = sys.argv[1:4]
-
-def api(path):
-    request = urllib.request.Request(base + path, headers={"X-Api-Key": key})
-    with urllib.request.urlopen(request, timeout=30) as resp:
-        raw = resp.read()
-    return json.loads(raw) if raw.strip() else None
-
-folders = [f.get("path") for f in api("/rootfolder")]
-if folders != ["/data/media/music"]:
-    sys.exit(f"lidarr's root folders are {folders}, want ['/data/media/music']")
-# A box that also runs SABnzbd has a second client, so this is the qBittorrent one
-# the migration adopted, never a count.
-clients = [c for c in api("/downloadclient")
-           if (c.get("implementation") or "").lower() == "qbittorrent"]
-if len(clients) != 1:
-    sys.exit(f"lidarr has {len(clients)} qBittorrent clients ({[c.get('name') for c in clients]}), want exactly the one it was migrated with")
-client = clients[0]
-if str(client.get("id")) != str(want_id):
-    sys.exit(f"lidarr's download client is id {client.get('id')}, and the source's was {want_id}: wiring created a second one instead of adopting the one the migration rewrote")
-fields = {f["name"]: f.get("value") for f in client.get("fields") or []}
-if client.get("name") != "qBT":
-    sys.exit(f"lidarr's download client is named {client.get('name')!r}, want the operator's own qBT: the name is theirs and is never rewritten")
-if fields.get("host") != "qbittorrent" or str(fields.get("port")) != "8080":
-    sys.exit(f"lidarr's download client dials {fields.get('host')}:{fields.get('port')}, want the release's qbittorrent:8080")
-if fields.get("musicCategory") != "lidarr":
-    sys.exit(f"lidarr's download client downloads into {fields.get('musicCategory')!r}, want the category its torrents are in (lidarr), not the library's (music)")
-if fields.get("useSsl") not in (False, None):
-    sys.exit(f"lidarr's download client still asks for TLS: {fields.get('useSsl')!r}")
-print(f"  lidarr: root folder /data/media/music, the source's client (id {client.get('id')}) at qbittorrent:8080, category lidarr")
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
 }
 
 # migrate_apps_check_arr <app> <port> <category> <download category> <client id> <key file>:
@@ -11938,6 +12630,10 @@ folders = [f.get("path") for f in api("/api/v3/rootfolder")]
 want_root = "/data/media/" + category
 if folders != [want_root]:
     sys.exit(f"{app}'s root folders are {folders}, want [{want_root}]")
+if not want_id:
+    # A cell's Arr has no source download client: its root folder is the seed.
+    print(f"  {app}: root folder {want_root}")
+    raise SystemExit(0)
 clients = [c for c in api("/api/v3/downloadclient")
            if (c.get("implementation") or "").lower() == "qbittorrent"]
 if len(clients) != 1:
@@ -11960,561 +12656,168 @@ PYCHECK
   return "$rc"
 }
 
-# migrate_apps_check_prowlarr <key file>
-migrate_apps_check_prowlarr() { # migrate_apps_check_prowlarr <key>
-  local key rc
-  key=$(cat "$1")
-  migrate_forward "$NS" svc/prowlarr 9696 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/prowlarr/api/v1" "$key" "$WORK/source" <<'PY'
-import json, os, sys, urllib.request
-
-base, key, work = sys.argv[1:4]
-
-def api(path):
-    request = urllib.request.Request(base + path, headers={"X-Api-Key": key})
-    with urllib.request.urlopen(request, timeout=30) as resp:
-        raw = resp.read()
-    return json.loads(raw) if raw.strip() else None
-
-rows = api("/applications")
-want = {"Sonarr": "http://sonarr:8989/sonarr", "Radarr": "http://radarr:7878/radarr", "Lidarr": "http://lidarr:8686/lidarr"}
-if len(rows) != len(want):
-    sys.exit(f"prowlarr has {len(rows)} applications ({[r.get('name') for r in rows]}), want the three it was migrated with")
-problems = []
-for row in rows:
-    fields = {f["name"]: f.get("value") for f in row.get("fields") or []}
-    name = row.get("name")
-    host = want.get(name)
-    if host is None:
-        problems.append(f"{name!r} is an application the source did not have")
-        continue
-    try:
-        with open(os.path.join(work, "prowlarr-%s.app-id" % name.lower())) as fh:
-            source_id = fh.read().strip()
-    except OSError:
-        source_id = ""
-    if source_id and str(row.get("id")) != source_id:
-        problems.append(f"{name}: id {row.get('id')}, and the source's was {source_id}: wiring created a second application")
-    if (fields.get("baseUrl") or "").rstrip("/") != host:
-        problems.append(f"{name}: baseUrl {fields.get('baseUrl')!r}, want {host!r}")
-    if (fields.get("prowlarrUrl") or "").rstrip("/") != "http://prowlarr:9696/prowlarr":
-        problems.append(f"{name}: prowlarrUrl {fields.get('prowlarrUrl')!r}, want the release's own address")
-    if row.get("syncLevel") != "fullSync":
-        problems.append(f"{name}: syncLevel {row.get('syncLevel')!r}, want fullSync as the source had it")
-    print(f"  prowlarr: {name} (id {row.get('id')}) -> {fields.get('baseUrl')}")
-if problems:
-    sys.exit("\n  ".join(["prowlarr:"] + problems))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# migrate_apps_check_bazarr <key file>: the two Arr addresses the file holds, and the
-# path mappings the rewrite collapses -- on the box both apps read one /data.
-migrate_apps_check_bazarr() { # migrate_apps_check_bazarr <key>
-  local key rc
-  key=$(cat "$1")
-  migrate_forward "$NS" svc/bazarr 6767 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/bazarr" "$key" <<'PY'
-import json, sys, urllib.request
-
-base, key = sys.argv[1:3]
-request = urllib.request.Request(base + "/api/system/settings", headers={"X-API-KEY": key})
-with urllib.request.urlopen(request, timeout=30) as resp:
-    settings = json.loads(resp.read() or b"{}")
-
-problems = []
-for side, port, host in (("sonarr", 8989, "sonarr"), ("radarr", 7878, "radarr")):
-    section = settings.get(side) or {}
-    if section.get("ip") != host:
-        problems.append(f"{side}.ip is {section.get('ip')!r}, want the release's {host!r}")
-    if int(section.get("port") or 0) != port:
-        problems.append(f"{side}.port is {section.get('port')!r}, want {port}")
-    base_url = (section.get("base_url") or "/").rstrip("/") or "/"
-    if base_url != "/" + side:
-        problems.append(f"{side}.base_url is {section.get('base_url')!r}, want the chart's /{side}")
-    if section.get("ssl") not in (False, None):
-        problems.append(f"{side}.ssl is {section.get('ssl')!r}: a pod calling a pod needs no TLS")
-    print(f"  bazarr: {side} -> {section.get('ip')}:{section.get('port')}{section.get('base_url')} (ssl {section.get('ssl')})")
-general = settings.get("general") or {}
-for key_name in ("path_mappings", "path_mappings_movie"):
-    pairs = general.get(key_name) or []
-    if pairs:
-        problems.append(f"general.{key_name} is {pairs}, want it dropped: on the box both sides read /data")
-if problems:
-    sys.exit("\n  ".join(["bazarr:"] + problems))
-print("  bazarr: both Arrs' path mappings are gone, because one filesystem needs no mapping")
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# migrate_apps_check_sabnzbd <key file>: the folders under /data/downloads, the
-# categories that follow them, and the login the migration switches off.
-migrate_apps_check_sabnzbd() { # migrate_apps_check_sabnzbd <key>
-  local key rc
-  key=$(cat "$1")
-  migrate_forward "$NS" svc/sabnzbd 8080 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/sabnzbd/api" "$key" <<'PY'
-import json, sys, urllib.parse, urllib.request
-
-base, key = sys.argv[1:3]
-
-def api(**params):
-    params.update({"apikey": key, "output": "json"})
-    with urllib.request.urlopen(base + "?" + urllib.parse.urlencode(params), timeout=30) as resp:
-        return json.loads(resp.read() or b"{}")
-
-def config(section):
-    # A section is read as a whole: a key/value one as a map, a list of categories
-    # as rows.
-    return (api(mode="get_config", section=section).get("config") or {}).get(section)
-
-problems = []
-misc = config("misc") or {}
-# script_dir is the one folder the chart does not seal, so the value the app reports
-# is the migration's own; complete_dir and download_dir are the chart's data
-# contract, sealed before the app starts, and this proves the release is coherent.
-for name, value in (("script_dir", "/data/downloads/scripts"),
-                    ("complete_dir", "/data/downloads"),
-                    ("download_dir", "/data/downloads/incomplete")):
-    if (misc.get(name) or "").rstrip("/") != value:
-        problems.append(f"misc/{name} is {misc.get(name)!r}, want {value}")
-for name in ("username", "password"):
-    if misc.get(name):
-        problems.append(f"misc/{name} is set: the box's login is the only one")
-categories = config("categories") or []
-by_name = {}
-for row in categories if isinstance(categories, list) else [categories]:
-    by_name[row.get("name")] = row
-for name in ("tv", "movies"):
-    if name not in by_name:
-        problems.append(f"SABnzbd lost the source's category {name!r}: {sorted(by_name)}")
-servers = config("servers") or []
-names = [row.get("name") for row in (servers if isinstance(servers, list) else [servers])]
-if "news.example.test" not in names:
-    problems.append(f"the source's news server is gone: {names}")
-print(f"  sabnzbd: script_dir {misc.get('script_dir')}, complete_dir {misc.get('complete_dir')}, categories {sorted(by_name)}, server {names}, own login off")
-if problems:
-    sys.exit("\n  ".join(["sabnzbd:"] + problems))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# migrate_apps_check_jellyfin <box password file>: the libraries the server adopted
-# by path (a second one is a rewrite that missed), and the account the source had.
-migrate_apps_check_jellyfin() { # migrate_apps_check_jellyfin <user> <password>
-  local rc
-  # The stored paths first, from the database the rewriter edited, then the server
-  # the account it kept signs in to.
-  python3 - "$CONFIG_PATH/jellyfin/data/jellyfin.db" <<'PYJF'
-import json, sqlite3, sys
-
-db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
-problems = []
-
-def paths_in(value):
-    """Every string in a column: a path, or the JSON blob a library keeps."""
-    if not value:
-        return []
-    if value.lstrip().startswith(("{", "[")):
-        try:
-            doc = json.loads(value)
-        except ValueError:
-            return []
-        out = []
-        stack = [doc]
-        while stack:
-            item = stack.pop()
-            if isinstance(item, str):
-                out.append(item)
-            elif isinstance(item, list):
-                stack.extend(item)
-            elif isinstance(item, dict):
-                stack.extend(item.values())
-        return out
-    return [value]
-
-rows = list(db.execute("SELECT Type, Name, Path, Data FROM BaseItems"))
-libraries = {}
-for kind, name, path, data in rows:
-    # The source kept the library at /library; /data/media is the box's.
-    for stored in paths_in(path) + paths_in(data):
-        if stored == "/library" or stored.startswith("/library/"):
-            problems.append(f"BaseItems.{name} still names the source's {stored}")
-    if (kind or "").endswith("CollectionFolder"):
-        try:
-            locations = (json.loads(data or "{}") or {}).get("PhysicalLocationsList") or []
-        except ValueError:
-            locations = []
-        # The library's own row under /config is the app's state, not media.
-        media = [p for p in locations if not p.startswith("/config")]
-        if media:
-            libraries[name] = sorted(media)
-want = {"Movies": ["/data/media/movies"], "TV": ["/data/media/tv"]}
-for name, locations in want.items():
-    got = libraries.get(name)
-    if got != locations:
-        problems.append(f"the {name} library is at {got}, want {locations}")
-print(f"  jellyfin: the database's libraries are {libraries}")
-if problems:
-    sys.exit("\n  ".join(["jellyfin:"] + problems))
-PYJF
-  rc=$?
-  [ "$rc" = 0 ] || return "$rc"
-  migrate_forward "$NS" svc/jellyfin 8096 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$1" "$2" <<'PYJFAPI'
-import json, sys, urllib.request
-
-base, source_user, password = sys.argv[1:4]
-AUTH = 'MediaBrowser Client="s5n-e2e", Device="e2e", DeviceId="e2e", Version="1.0.0"'
-
-def call(path, body=None, token=None, method="GET"):
-    headers = {"Authorization": AUTH + (', Token="%s"' % token if token else "")}
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(request, timeout=60) as resp:
-        raw = resp.read()
-    return json.loads(raw) if raw.strip() else None
-
-token = call("/Users/AuthenticateByName", {"Username": source_user, "Pw": password}, method="POST")["AccessToken"]
-users = [u.get("Name") for u in call("/Users", token=token)]
-libraries = {l.get("Name"): sorted(l.get("Locations") or []) for l in call("/Library/VirtualFolders", token=token)}
-print(f"  jellyfin: the server serves {libraries} to {users}")
-problems = []
-if source_user not in users:
-    problems.append(f"the source's account {source_user!r} is gone: the server has {users}")
-for name, want in (("Movies", ["/data/media/movies"]), ("TV", ["/data/media/tv"])):
-    if libraries.get(name) != want:
-        problems.append(f"the server serves {name} at {libraries.get(name)}, want {want}")
-if problems:
-    sys.exit("\n  ".join(["jellyfin:"] + problems))
-PYJFAPI
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# migrate_apps_check_filebrowser: the app answers on the database the migration
-# rewrote, and every source path in it is the box's one /data.
-migrate_apps_check_filebrowser() { # migrate_apps_check_filebrowser
-  local rc
-  migrate_forward "$NS" svc/filebrowser 8080 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/filebrowser" "$CONFIG_PATH/filebrowser/database.sqlite" <<'PY'
-import json, sqlite3, sys, urllib.request
-
-base, db_path = sys.argv[1:3]
-with urllib.request.urlopen(base + "/api/health", timeout=30) as resp:
-    health = json.loads(resp.read() or b"{}")
-if health.get("message") != "ok":
-    sys.exit(f"filebrowser does not answer its own health check: {health!r}")
-
-db = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True)
-problems = []
-rows = list(db.execute("SELECT username, user_data FROM users"))
-if not rows:
-    problems.append("the database holds no user row: the migration carried none")
-for username, data in rows:
-    try:
-        doc = json.loads(data)
-    except Exception:
-        problems.append(f"{username}: user_data is not JSON")
-        continue
-    scopes = doc.get("backendScopes") or doc.get("sourcePermissions") or []
-    paths = sorted({s.get("path") for s in scopes if isinstance(s, dict)})
-    if paths != ["/data"]:
-        problems.append(f"{username}: scopes {paths}, want the box's one source [/data]")
-    for path in (doc.get("backendSourcePermissions") or {}):
-        if path != "/data":
-            problems.append(f"{username}: a permission still names {path}")
-    for link in ((doc.get("settings") or {}).get("sidebarLinks") or []):
-        if link.get("category") == "source" and link.get("sourceName") not in ("data", "/data", None):
-            problems.append(f"{username}: a sidebar link still names the source {link.get('sourceName')!r}")
-    print(f"  filebrowser: {username} reads the box's one source (/data)")
-if problems:
-    sys.exit("\n  ".join(["filebrowser:"] + problems))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# migrate_apps_check_seerr: the app answers, its settings name the release's Services
-# with the chart's bases, and its root folder followed the Arr it belongs to. Seerr's
-# settings API needs a Seerr admin session and the box signs people in through its
-# Jellyfin, so the state is read from the files the app itself wrote.
-migrate_apps_check_seerr() { # migrate_apps_check_seerr
-  local rc
-  migrate_forward "$NS" svc/seerr 5055 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$CONFIG_PATH/seerr" <<'PY'
-import json, sqlite3, sys, urllib.request
-
-base, config = sys.argv[1:3]
-with urllib.request.urlopen(base + "/api/v1/status", timeout=30) as resp:
-    status = json.loads(resp.read() or b"{}")
-if not status.get("version"):
-    sys.exit(f"seerr does not answer its own status: {status!r}")
-
-settings = json.load(open(config + "/settings.json"))
-problems = []
-for name, host, port in (("radarr", "radarr", 7878), ("sonarr", "sonarr", 8989)):
-    rows = settings.get(name) or []
-    if len(rows) != 1:
-        problems.append(f"{name}: {len(rows)} entries, want the one it was migrated with")
-        continue
-    row = rows[0]
-    if row.get("hostname") != host or int(row.get("port") or 0) != port:
-        problems.append(f"{name} dials {row.get('hostname')}:{row.get('port')}, want {host}:{port}")
-    if (row.get("baseUrl") or "").rstrip("/") != "/" + name:
-        problems.append(f"{name} baseUrl is {row.get('baseUrl')!r}, want the chart's /{name}")
-    if row.get("useSsl") not in (False, None):
-        problems.append(f"{name} useSsl is {row.get('useSsl')!r}")
-    print(f"  seerr: {name} -> {row.get('hostname')}:{row.get('port')}{row.get('baseUrl') or ''}")
-jellyfin = settings.get("jellyfin") or {}
-if jellyfin.get("ip") != "jellyfin" or int(jellyfin.get("port") or 0) != 8096:
-    problems.append(f"jellyfin is {jellyfin.get('ip')}:{jellyfin.get('port')}, want the release's jellyfin:8096")
-if settings.get("main", {}).get("mediaServerType") != 2:
-    problems.append(f"mediaServerType is {settings.get('main', {}).get('mediaServerType')!r}, want 2 (Jellyfin)")
-
-db = sqlite3.connect("file:%s/db/db.sqlite3?mode=ro" % config, uri=True)
-rows = list(db.execute("SELECT id, rootFolder, radarrServiceId FROM override_rule"))
-if len(rows) != 1:
-    problems.append(f"{len(rows)} override rules, want the one the source had")
-for row in rows:
-    if row[1] != "/data/media/movies":
-        problems.append(f"override rule {row[0]} rootFolder is {row[1]!r}, want /data/media/movies (the Arr's category)")
-print(f"  seerr: mediaServerType 2 (Jellyfin), override rule {rows}")
-if problems:
-    sys.exit("\n  ".join(["seerr:"] + problems))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# migrate_apps_check_maintainerr: the Arrs and the download client point at the
-# release, and the media server the rewriter does not migrate is left and named.
-migrate_apps_check_maintainerr() { # migrate_apps_check_maintainerr
-  local rc
-  migrate_forward "$NS" svc/maintainerr 6246 || return 1
-  python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/maintainerr/api" "$MIGRATE_LEGACY_NS" <<'PY'
-import json, sys, urllib.request
-
-base, ns = sys.argv[1:3]
-
-def api(path):
-    with urllib.request.urlopen(base + path, timeout=30) as resp:
-        return json.loads(resp.read() or b"{}")
-
-problems = []
-settings = api("/settings")
-for name, want in (("radarr", "http://radarr:7878/radarr"), ("sonarr", "http://sonarr:8989/sonarr")):
-    rows = api("/settings/" + name)
-    if len(rows) != 1:
-        problems.append(f"{name}: {len(rows)} servers, want the one it was migrated with")
-        continue
-    url = (rows[0].get("url") or "").rstrip("/")
-    if url != want:
-        problems.append(f"{name} dials {url!r}, want {want!r}")
-    print(f"  maintainerr: {name} -> {url}")
-client = (settings.get("download_client_url") or "").rstrip("/")
-if client != "http://qbittorrent:8080":
-    problems.append(f"the download client is {client!r}, want the release's qbittorrent:8080")
-# The media server is settingsExternal in the rewriter: a Jellyfin it does not
-# migrate is left where it points and named on the report, never pointed at a
-# release whose own server is not what the source's Maintainerr was set up against.
-jellyfin = settings.get("jellyfin_url") or ""
-if jellyfin != "http://jellyfin.%s:8096" % ns:
-    problems.append(f"jellyfin_url is {jellyfin!r}, and the rewriter leaves a media server it does not migrate as the source had it")
-print(f"  maintainerr: download client {client}, jellyfin_url left at {jellyfin}")
-if problems:
-    sys.exit("\n  ".join(["maintainerr:"] + problems))
-PY
-  rc=$?
-  migrate_forward_stop
-  return "$rc"
-}
-
-# ---- scenario: migrate-apps, the flow -------------------------------------
-migrate_apps_box() {
-  local src="$WORK/hostfs/legacy" puid pgid instance folder app expected key snapshot revision
-  local report apply_report rc
-  # The seedbox's user is this run's user, so the source's configs stay readable to
-  # discover and cutover. box itself runs as root, as on a real host, so a file the
-  # migration fails to hand over stays root's and the assertions catch it.
+# ---- scenario: migrate-home ------------------------------------------------
+# A Syncthing whose folders live in its home, with that home on another filesystem
+# from the data root. A folder moves only by a rename, so apply refuses before it
+# moves anything and prints the mkdir and mv that do it; the run after the operator
+# follows them finishes and the box serves the folder. The home is a directory on
+# this host's tmpfs, mounted into box's container at the same path, so the scenario
+# needs no mount of root's. The source runs at 0 replicas and its configs are
+# written by hand: what a stopped source leaves is all discovery reads.
+migrate_home_box() {
+  local src="$WORK/hostfs/legacy" puid pgid folder file command snapshot revision state
+  local sync_home before after home_report
   puid=$(id -u)
   pgid=$(id -g)
-  [ "$puid" != 0 ] && [ "$pgid" != 0 ] || {
-    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0; }
-  mkdir -p "$WORK/boxroot"
-  cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
-  printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
-  docker build -q -t "$BOX_ROOT_IMAGE" "$WORK/boxroot" >/dev/null || {
-    echo "could not build the image box runs in as root"; fail=1; return 0; }
   DATA_PATH="$src/var/data"
   CONFIG_PATH="$WORK/hostfs/config"
-  mkdir -p "$WORK/source"
-  # The temporary directory box gets: a size that holds eleven configs and one
-  # chart, so a run that kept a snapshot there would still fail on the larger tree
-  # and this one is not the fixture.
+  # /dev/shm is a tmpfs on the host and on every Linux runner, and a filesystem the
+  # data root is not.
+  MIGRATE_HOME_TMP=$(mktemp -d /dev/shm/s5n-e2e-home-XXXXXX)
+  sync_home="$MIGRATE_HOME_TMP/syncthing"
+  BOX_ROOT_EXTRA_MOUNT=$MIGRATE_HOME_TMP
+
   BOX_TMP="$WORK/box-tmp"
   rm -rf "$BOX_TMP"
   mkdir -p "$BOX_TMP"
   chmod 700 "$BOX_TMP"
   BOX_ROOT_TMPFS=64m
+  mkdir -p "$WORK/boxroot"
+  cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
+  printf 'FROM scratch\nCOPY box /box\n' >"$WORK/boxroot/Dockerfile"
+  docker build -q -t "$BOX_ROOT_IMAGE" "$WORK/boxroot" >/dev/null || {
+    echo "could not build the image box runs in as root"; fail=1; return 0; }
 
-  log "the source install's host tree under ${src}"
+  log "the source install's host tree: the configs on the data root, the Syncthing home on a tmpfs"
   docker exec "${CLUSTER}-control-plane" bash -c "
     rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
     mkdir -p '$CONFIG_PATH'
     chown -R '${puid}:${pgid}' '$WORK/hostfs'"
-  mkdir -p "$src/var/data/qbittorrent" "$src/var/data/Downloads" "$src/var/data/library" \
-    "$src/var/data/sonarr" "$src/var/data/radarr" "$src/var/data/lidarr" "$src/var/data/prowlarr" \
-    "$src/var/data/bazarr" "$src/var/data/sabnzbd" "$src/var/data/jellyfin" \
-    "$src/var/data/filebrowser" "$src/var/data/seerr" "$src/var/data/maintainerr"
-  # Neither tree is box's layout: the downloads keep their capital, the library is
-  # `library`, and one hardlinked pair per Arr proves the data was adopted in place.
-  for instance in sonarr radarr lidarr; do
-    arr_facts "$instance" || { fail=1; return 0; }
-    folder=${ARR_FOLDER#/library/}
-    mkdir -p "$src/var/data/Downloads/${ARR_DOWNLOAD}" "$src/var/data/library/${folder}"
-    printf 's5n e2e: a downloaded file, and the import that is the same inode\n' \
-      >"$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv"
-    ln -f "$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv" \
-      "$src/var/data/library/${folder}/${instance}.mkv"
-  done
-  # A marker per config tree the migration carries whole.
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
-  done
-  # An operator's script is one that runs: its execute bit travels.
-  migrate_seed_script "$src/var/data/qbittorrent"
-  MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
-  printf '%s' "$MIGRATE_QBIT_PASSWORD" >"$WORK/source/qbittorrent-password"
-  chmod 600 "$WORK/source/qbittorrent-password"
-  migrate_legacy_conf "$src/var/data/qbittorrent/qBittorrent/qBittorrent.conf" "$MIGRATE_QBIT_PASSWORD" ||
-    { echo "could not write the source qBittorrent's config"; fail=1; return 0; }
-  # The categories this source's downloads are in: two Arrs' and Lidarr's own, which
-  # is the one its client defaults to.
-  MIGRATE_DOWNLOAD_CATEGORIES="TV Movies lidarr"
-  # FileBrowser Quantum's config is its installer's, not the app's: the chart writes
-  # it from a ConfigMap in box's install, so the source's is written here the same
-  # way. The app makes its admin and its scopes per source from it.
-  cat >"$src/var/data/filebrowser/config.yaml" <<'EOF'
-http:
-  port: 8080
-server:
-  cacheDir: /cache
-  database:
-    path: /config/database.sqlite
-  sources:
-    - path: /library
-      name: media
-      config:
-        defaultEnabled: true
-    - path: /downloads
-      config:
-        defaultEnabled: true
-auth:
-  methods:
-    password:
-      enabled: true
+  mkdir -p "$src/var/data/qbittorrent/qBittorrent" "$src/var/data/Downloads" \
+    "$src/var/data/library/Synced" "$sync_home/config" "$sync_home/Ace" "$sync_home/Switch Games"
+  cat >"$src/var/data/qbittorrent/qBittorrent/qBittorrent.conf" <<'EOF'
+[BitTorrent]
+Session\DefaultSavePath=/downloads
+
+[WebUI]
+Port=8080
 EOF
+  # A folder in the home, stored the way the image writes one, and a second whose
+  # name holds a space: the refusal's mv has to quote it.
+  cat >"$sync_home/config/config.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration version="52">
+    <gui enabled="true" tls="false">
+        <address>0.0.0.0:8384</address>
+        <apikey>0123456789abcdef0123456789abcdef</apikey>
+    </gui>
+    <folder id="ace" label="Ace" path="~/Ace" type="sendreceive"></folder>
+    <folder id="switch" label="Switch Games" path="/var/syncthing/Switch Games" type="sendreceive"></folder>
+</configuration>
+EOF
+  printf 'the device certificate\n' >"$sync_home/config/cert.pem"
+  printf 'the device key\n' >"$sync_home/config/key.pem"
+  printf 'a folder kept in the source home\n' >"$sync_home/Ace/ace.txt"
+  printf 'a folder whose name holds a space\n' >"$sync_home/Switch Games/switch.txt"
+  printf 'the source library\n' >"$src/var/data/library/Synced/synced.txt"
+  chown -R "${puid}:${pgid}" "$MIGRATE_HOME_TMP"
 
-  # The source cluster is the one this run made, and its volumes are this host's
-  # tree: the only way a migration can read what a pod wrote.
-  grep -qF "containerPath: ${WORK}" "$KIND_CONFIG" ||
-    { echo "the kind config has no mount for ${WORK}: the source's files would be inside the node only"; fail=1; return 0; }
-  # From here the apps own the tree, as on a host where the source created it.
-  node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
-    find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
-    find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" || {
-    echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
-
-  log "the source install: eleven apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
-  migrate_apps_manifests "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" ||
-    { fail=1; return 0; }
+  # The source install: the objects discovery reads, at 0 replicas, so no image of
+  # the source's is pulled. qBittorrent's mount beside the downloads names the
+  # library, and the Syncthing home is the tmpfs.
+  cat >"$WORK/source-manifests.yaml" <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${MIGRATE_LEGACY_NS}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qbittorrent
+  namespace: ${MIGRATE_LEGACY_NS}
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: qbittorrent
+  template:
+    metadata:
+      labels:
+        app: qbittorrent
+    spec:
+      securityContext:
+        runAsUser: ${puid}
+        runAsGroup: ${pgid}
+        fsGroup: ${pgid}
+      containers:
+        - name: qbittorrent
+          image: $(chart_image qbittorrent)
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /config
+            - name: downloads
+              mountPath: /downloads
+            - name: library
+              mountPath: /library
+      volumes:
+        - name: config
+          hostPath:
+            path: ${src}/var/data/qbittorrent
+            type: Directory
+        - name: downloads
+          hostPath:
+            path: ${src}/var/data/Downloads
+            type: Directory
+        - name: library
+          hostPath:
+            path: ${src}/var/data/library
+            type: Directory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: syncthing
+  namespace: ${MIGRATE_LEGACY_NS}
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: syncthing
+  template:
+    metadata:
+      labels:
+        app: syncthing
+    spec:
+      securityContext:
+        runAsUser: ${puid}
+        runAsGroup: ${pgid}
+        fsGroup: ${pgid}
+      containers:
+        - name: syncthing
+          image: $(chart_image syncthing)
+          ports:
+            - name: http
+              containerPort: 8384
+          volumeMounts:
+            - name: config
+              mountPath: /var/syncthing
+      volumes:
+        - name: config
+          hostPath:
+            path: ${sync_home}
+            type: Directory
+EOF
+  log "the source install: two workloads at 0 replicas, in namespace ${MIGRATE_LEGACY_NS}"
   if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
     cat "$WORK/source-apply.txt"; fail=1; return 0
   fi
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
-      echo "${app} never became ready in the source install"
-      $K -n "$MIGRATE_LEGACY_NS" get pods
-      fail=1; return 0
-    fi
-  done
 
-  # ---- the seed, each through the app's own API ---------------------------
-  log "seeding the source: qBittorrent, three Arrs and their root folders and clients"
-  if ! migrate_source_qbittorrent "$WORK/source/qbittorrent-password"; then
-    fail=1; return 0
-  fi
-  for instance in sonarr radarr; do
-    arr_facts "$instance" || { fail=1; return 0; }
-    if ! migrate_source_arr "$instance" "$ARR_PORT" "$ARR_DOWNLOAD" "$ARR_FOLDER" \
-      "$src/var/data/${instance}/config.xml" "$WORK/source/${instance}.key" \
-      "$WORK/source/qbittorrent-password"; then
-      echo "could not seed the source ${instance}"
-      fail=1; return 0
-    fi
-    echo "  ${instance}: root folder ${ARR_FOLDER}, download category ${ARR_DOWNLOAD}, download client $(cat "$WORK/source/${instance}.client-id")"
-  done
-  if ! migrate_apps_source_lidarr "$src" "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id"; then
-    echo "could not seed the source lidarr"; fail=1; return 0
-  fi
-  echo "  lidarr: root folder /library/Music, download category lidarr, download client $(cat "$WORK/source/lidarr.client-id")"
-  # The three Arrs answer their own keys before anything dials them: Prowlarr's
-  # application test is this call, and a key that only looks right fails there.
-  for instance in sonarr radarr; do
-    arr_facts "$instance" || { fail=1; return 0; }
-    migrate_apps_source_key_ok "$instance" "$ARR_PORT" v3 "$WORK/source/${instance}.key" ||
-      { echo "the source ${instance} does not answer the key its config holds"; fail=1; return 0; }
-  done
-  migrate_apps_source_key_ok lidarr 8686 v1 "$WORK/source/lidarr.key" ||
-    { echo "the source lidarr does not answer the key its config holds"; fail=1; return 0; }
-  if ! migrate_apps_source_prowlarr "$src" "$WORK/source/prowlarr.key" \
-    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")" "$(cat "$WORK/source/lidarr.key")"; then
-    echo "could not seed the source prowlarr"; fail=1; return 0
-  fi
-  if ! migrate_apps_source_bazarr "$src" "$WORK/source/bazarr.key" \
-    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")"; then
-    echo "could not seed the source bazarr"; fail=1; return 0
-  fi
-  if ! migrate_apps_source_sabnzbd "$src" "$WORK/source/sabnzbd.key"; then
-    echo "could not seed the source sabnzbd"; fail=1; return 0
-  fi
-  if ! migrate_apps_source_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
-    echo "could not seed the source jellyfin"; fail=1; return 0
-  fi
-  if ! migrate_apps_source_seerr "$(cat "$WORK/source/jellyfin-seerr.key")"; then
-    echo "could not seed the source seerr"; fail=1; return 0
-  fi
-  if ! migrate_apps_source_maintainerr "$(cat "$WORK/source/jellyfin-maintainerr.key")" \
-    "$(cat "$WORK/source/jellyfin-user-id")"; then
-    echo "could not seed the source maintainerr"; fail=1; return 0
-  fi
-  [ "$fail" = 0 ] || return 0
-  # The apps write their databases as they run, and the snapshot copies them live.
-  sleep 10
-
-  # ---- stopping the source, the way an operator cuts over ------------------
-  log "stopping the source, and taking the plan and the final snapshot"
-  $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
-  done
   snapshot="$WORK/final.tar.gz"
-  log "box migrate cutover --replace-cluster: the final snapshot, the reset recipe, the next command"
-  # --no-prior-discover: this scenario reads a source it built a minute ago, and the
-  # diff against an earlier read is migrate-keep's subject.
+  log "box migrate cutover --replace-cluster: the final snapshot with the home on the tmpfs"
   if ! box_migrate migrate cutover --replace-cluster --yes --no-prior-discover --out "$snapshot" \
     --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
     --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
@@ -12526,27 +12829,10 @@ EOF
   [ -f "$snapshot" ] || { echo "cutover took no final snapshot at ${snapshot}"; fail=1; return 0; }
   tar -xzOf "$snapshot" plan.yaml >"$WORK/plan.yaml" 2>/dev/null ||
     { echo "the snapshot holds no plan.yaml"; fail=1; return 0; }
-  tar -xzOf "$snapshot" report.txt >"$WORK/report.txt" 2>/dev/null ||
-    { echo "the snapshot holds no report.txt"; fail=1; return 0; }
-  report="$WORK/report.txt"
-  rows_of "$report" >"$WORK/report-rows.txt"
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    grep -qE "^  ${app} +from ${app} .*config " "$WORK/report-rows.txt" ||
-      { echo "the report does not name ${app}, and the source runs it:";
-        grep -E "^  ${app} " "$WORK/report-rows.txt" || true; fail=1; }
-    tar -tzf "$snapshot" "config/${app}/" >/dev/null 2>&1 ||
-      { echo "the snapshot carries no config tree for ${app}"; fail=1; }
-  done
-  grep -qE '^  renames +Downloads → downloads · library → media$' "$WORK/report-rows.txt" ||
-    { echo "the report does not name the two directories the run renames:";
-      sed -n '/^data$/,/^$/p' "$report"; fail=1; }
-  # A media server's snapshot is its state: an install with no database has
-  # nothing to rewrite, so a snapshot missing it is refused here.
-  tar -tzf "$snapshot" >"$WORK/snapshot-entries.txt" 2>/dev/null ||
-    { echo "the snapshot's entries cannot be listed"; fail=1; return 0; }
-  grep -qxF "config/jellyfin/data/jellyfin.db" "$WORK/snapshot-entries.txt" ||
-    { echo "the snapshot carries no jellyfin database:";
-      grep jellyfin "$WORK/snapshot-entries.txt" | head -20; fail=1; }
+  grep -qF "homeHost: ${sync_home}" "$WORK/plan.yaml" ||
+    { echo "the plan does not name the source's home on the tmpfs"; grep -n "home" "$WORK/plan.yaml" | head -5; fail=1; }
+  grep -qF -- "- from: /var/syncthing/Switch Games" "$WORK/plan.yaml" ||
+    { echo "the plan has no rule for the folder stored under the home"; fail=1; }
   [ "$fail" = 0 ] || return 0
 
   # ---- a fresh cluster, with box's roots bound in --------------------------
@@ -12563,8 +12849,7 @@ EOF
     chmod 700 /var/lib/s5n/authelia
     chmod 600 /var/lib/s5n/authelia/users_database.yml
   ' <"$WORK/users_database.yml"
-  # What `box configure` creates: the config root, owned by the seedbox's user. It
-  # creates no app directory -- migrate moves those in.
+  # What `box configure` creates: the config root, owned by the seedbox's user.
   node_root "$CLUSTER" "chown '$puid:$pgid' '$CONFIG_PATH'" || {
     echo "could not give the config root to ${puid}:${pgid}"; fail=1; return 0; }
   for d in "$DATA_PATH/downloads" "$DATA_PATH/media"; do
@@ -12574,197 +12859,903 @@ EOF
   done
   [ "$fail" = 0 ] || return 0
 
-  # ---- the installer: one command on a host with no box -------------------
-  log "box migrate apply: the installer on a host with no box, then the adoption"
   MIGRATE_UNITS="$WORK/migrate-units"
-  apply_migrate() { # apply_migrate <transcript> [extra flags...]
-    local transcript=$1
-    shift
+  apply_home() { # apply_home <transcript>
     box_root "$CLUSTER" migrate apply "$snapshot" --yes --host-guard-plan-only \
       --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
       --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
       --kubeconfig "$WORK/kubeconfig" --record "$WORK/cluster.yaml" \
       --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
       --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$MIGRATE_UNITS" \
-      "$@" >"$transcript" 2>&1
+      >"$1" 2>&1
   }
-  if ! apply_migrate "$WORK/apply-migrate.txt"; then
-    cat "$WORK/apply-migrate.txt"
-    $K -n "$NS" get pods >&2 || true
-    $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.summary\.txt}' >&2 2>/dev/null || true
+
+  # ---- the refusal: a folder on another filesystem than the data root -----
+  log "box migrate apply with the home on another filesystem: it stops before moving anything"
+  if apply_home "$WORK/apply-refused.txt"; then
+    cat "$WORK/apply-refused.txt"
+    echo "the migration moved a folder across filesystems instead of refusing"
     fail=1; return 0
   fi
-  cat "$WORK/apply-migrate.txt"
-  # The run's own page, beside the snapshot: every row in full, 0600 like its
-  # neighbours, and no secret in it.
-  apply_report="${snapshot%.tar.gz}-apply-report.txt"
-  [ -f "$apply_report" ] || { echo "migrate apply wrote no report beside the snapshot"; fail=1; }
-  config_read "$CLUSTER" "$apply_report" >"$WORK/apply-page.txt" 2>/dev/null ||
-    { echo "could not read the run's report"; fail=1; }
-  rows_of "$WORK/apply-page.txt" >"$WORK/apply-report-rows.txt" 2>/dev/null || true
-  rows_of "$WORK/apply-migrate.txt" >"$WORK/apply-migrate-rows.txt" 2>/dev/null || true
-  for app in sonarr radarr lidarr prowlarr sabnzbd; do
-    grep -qE "^  ${app} +.*keeps its API key$" "$WORK/apply-report-rows.txt" ||
-      { echo "the plan did not say it keeps ${app}'s API key";
-        grep -E "^  ${app} " "$WORK/apply-report-rows.txt" | head -3; fail=1; }
+  cat "$WORK/apply-refused.txt"
+  for want in 'different filesystems' \
+              "mkdir -p '${DATA_PATH}/sync'" \
+              "mv '${sync_home}/Switch Games' '${DATA_PATH}/sync/Switch Games'"; do
+    grep -qF "$want" "$WORK/apply-refused.txt" ||
+      { echo "the refusal does not print ${want}:"; grep -n 'mv \|mkdir' "$WORK/apply-refused.txt" | head -5; fail=1; }
   done
-  for app in sonarr radarr lidarr; do
-    grep -qE "^  ${app} +.*keeps download client \"qBT\"" "$WORK/apply-report-rows.txt" ||
-      { echo "the plan did not say it adopts ${app}'s download client by id";
-        grep -E "^  ${app} " "$WORK/apply-report-rows.txt" | head -3; fail=1; }
+  for pair in "Ace|ace.txt" "Switch Games|switch.txt"; do
+    IFS='|' read -r folder file <<<"$pair"
+    [ -f "${sync_home}/${folder}/${file}" ] ||
+      { echo "the refused run moved ${sync_home}/${folder}: its file is not there"; fail=1; }
   done
-  for app in Sonarr Radarr Lidarr; do
-    grep -qE "^  prowlarr +.*keeps Prowlarr application \"${app}\"" "$WORK/apply-report-rows.txt" ||
-      { echo "the plan did not say it adopts Prowlarr's ${app} application";
-        grep -E "^  prowlarr " "$WORK/apply-report-rows.txt" | head -3; fail=1; }
+  if [ -e "${DATA_PATH}/sync" ]; then
+    echo "${DATA_PATH}/sync exists after a refused run: it moved something"; fail=1
+  fi
+  [ "$(helm_revision "$NS")" = 0 ] ||
+    { echo "the refused run installed a release: it stopped after the install, not before"; fail=1; }
+  [ "$fail" = 0 ] || return 0
+
+  # ---- the operator's move, then the run that finishes --------------------
+  log "the operator runs the commands the refusal printed, then the migration again"
+  grep -E '^ *\$ (mkdir -p|mv) ' "$WORK/apply-refused.txt" | sed 's/^ *\$ //' >"$WORK/apply-commands.sh"
+  cat "$WORK/apply-commands.sh"
+  while IFS= read -r command; do eval "$command"; done <"$WORK/apply-commands.sh"
+  for folder in Ace "Switch Games"; do
+    [ -d "${DATA_PATH}/sync/${folder}" ] ||
+      { echo "the printed commands did not put ${folder} at ${DATA_PATH}/sync/${folder}"; fail=1; }
+    [ ! -e "${sync_home}/${folder}" ] ||
+      { echo "${sync_home}/${folder} is still there: the operator's mv left the source's directory"; fail=1; }
   done
-  # The thing Maintainerr's rewriter will not migrate: the media server it was set
-  # up against, named once on the page rather than pointed somewhere else.
-  grep -qE "^  maintainerr +.*store media servers box does not migrate; they are left as stored$" \
-    "$WORK/apply-report-rows.txt" ||
-    { echo "the plan does not name Maintainerr's media server as one box does not migrate:";
-      sed -n '/^notes$/,/^$/p' "$WORK/apply-page.txt" | head -6; fail=1; }
-  has_receipt "$WORK/apply-migrate.txt" ||
-    { echo "the apply the migration handed over to did not report a healthy receipt"; fail=1; }
-  # Every path the migration left in the config root belongs to the seedbox's user.
-  migrate_assert_ownership "$CLUSTER" "$CONFIG_PATH" "$puid" "$pgid" || { fail=1; return 0; }
-  migrate_assert_ready "$CTX" qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr ||
+  [ "$fail" = 0 ] || return 0
+
+  if ! apply_home "$WORK/apply-home.txt"; then
+    cat "$WORK/apply-home.txt"
+    $K -n "$NS" get pods >&2 || true
+    fail=1; return 0
+  fi
+  cat "$WORK/apply-home.txt"
+  has_receipt "$WORK/apply-home.txt" ||
+    { echo "the run after the operator's mv reported no healthy receipt"; fail=1; }
+  migrate_assert_ready "$CTX" qbittorrent syncthing || { fail=1; return 0; }
+  # The run's page names the folder it renamed out of the source's home in the
+  # source's own spelling: `~` is the source image's home, not the box's.
+  home_report="${snapshot%.tar.gz}-apply-report.txt"
+  config_read "$CLUSTER" "$home_report" >"$WORK/home-report.txt" 2>/dev/null ||
+    { echo "the run wrote no report beside ${snapshot}"; fail=1; return 0; }
+  # shellcheck disable=SC2088 # the row prints the source's own ~ path, not this host's
+  grep -qF "~/Ace → /data/sync/Ace" "$WORK/home-report.txt" ||
+    { echo "the report does not name the folder it renamed out of the source's home in the source's own spelling:";
+      grep -nE "folders|home|Ace" "$WORK/home-report.txt" | head -5; fail=1; }
+
+  log "the box serves the folders the operator moved, and a second apply renames nothing"
+  for pair in "Ace|ace.txt" "Switch Games|switch.txt"; do
+    IFS='|' read -r folder file <<<"$pair"
+    [ -f "${DATA_PATH}/sync/${folder}/${file}" ] ||
+      { echo "${DATA_PATH}/sync/${folder}/${file} is not there: the box does not have the folder"; fail=1; }
+    grep -qF "path=\"/data/sync/${folder}\"" "$CONFIG_PATH/syncthing/config.xml" ||
+      { echo "${CONFIG_PATH}/syncthing/config.xml does not name /data/sync/${folder}"; fail=1; }
+  done
+  if grep -qF 'path="~' "$CONFIG_PATH/syncthing/config.xml"; then
+    echo "${CONFIG_PATH}/syncthing/config.xml still stores a ~ path"; fail=1
+  fi
+  state=$(node_root "$CLUSTER" "cat $CONFIG_PATH/.box/migrate/*/state.json") || true
+  for key in '"sync/Ace"' '"sync/Switch Games"'; do
+    case "$state" in
+      *"$key"*) ;;
+      *) echo "the state record does not hold the rename ${key}:"; printf '%s\n' "$state" | head -20; fail=1 ;;
+    esac
+  done
+  revision=$(helm_revision "$NS") || true
+  before=$(node_root "$CLUSTER" "stat -c '%i %Y' '$DATA_PATH/sync' '$DATA_PATH/sync/Ace' '$DATA_PATH/sync/Switch Games'") || true
+  if ! apply_home "$WORK/apply-again.txt"; then
+    cat "$WORK/apply-again.txt"; fail=1; return 0
+  fi
+  grep -qF "s5n in ${NS}: the plan is already applied" "$WORK/apply-again.txt" ||
+    { echo "a second run did not say the plan was already applied:"; grep -v '^$' "$WORK/apply-again.txt" | head -8; fail=1; }
+  grep -qF "nothing to change" "$WORK/apply-again.txt" ||
+    { echo "a second run wrote the release again"; fail=1; }
+  [ "$(helm_revision "$NS")" = "$revision" ] ||
+    { echo "a second run added Helm revision $(helm_revision "$NS")"; fail=1; }
+  after=$(node_root "$CLUSTER" "stat -c '%i %Y' '$DATA_PATH/sync' '$DATA_PATH/sync/Ace' '$DATA_PATH/sync/Switch Games'") || true
+  [ "$before" = "$after" ] ||
+    { echo "a second run touched the folders the first one put in place"; fail=1; }
+  echo "  syncthing: folders at ${DATA_PATH}/sync, and a second apply renamed nothing"
+}
+
+# cell_hook <app> <kind>: the function a cell calls for one app, when its file defines
+# it (before_start, source, after_stop, check); a file that does not define it does
+# nothing for that step.
+cell_hook() { # cell_hook <app> <kind>
+  local fn
+  fn="e2e_app_$(printf '%s' "$1" | tr '-' '_')_$2"
+  declare -F "$fn" >/dev/null || return 0
+  "$fn"
+}
+
+# cell_values <app> <file>: the values block the app's own file says a cell switches it
+# on with. Every file defines it, so a missing one is the layout's failure, not the
+# driver's choice.
+cell_values() { # cell_values <app> <file>
+  local fn
+  fn="e2e_app_$(printf '%s' "$1" | tr '-' '_')_values"
+  declare -F "$fn" >/dev/null ||
+    { echo "cell: ${fn} is not defined, and every app file defines it"; return 1; }
+  "$fn" "$2"
+}
+
+# ---- scenario: cell ---------------------------------------------------------
+# One catalog app, alone in its release: the app the catalog names, plus exactly the
+# apps its `requires` bring. hack/e2ecells prints the rest of what this asserts -- how
+# the chart serves it, and the prefixes it answers without a session -- so a new app
+# needs no edit here.
+#
+# The cell is a migration, not an install: the app's source is seeded through its own
+# API on this cluster, the way an operator's old install has it, the source stops, and
+# `box migrate cutover` takes the snapshot and installs the box beside it. What the
+# cell proves is what the chart promises for that app: every pod Ready, its route
+# behind the box's login (the portal's redirect with no session, the page with one) or,
+# where the catalog says the app signs people in itself, the app's own answer; each
+# client path answering without a session; no app in the release that this cell did not
+# bring; and the app reading back what its source seeded.
+cell_box() {
+  UNIT_ARGS=(--unit-dir "$WORK/units")
+  local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
+  local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
+  local client_paths=${E2E_CELL_CLIENT_PATHS:-}
+  local src="$WORK/hostfs/legacy" puid pgid snapshot a source_apps data_args
+  local host path base addr anchor code location want_running running image prefix
+  local route_host route_facts candidate signed_in page jar="$WORK/portal-jar.txt" hdrs="$WORK/cell-headers.txt"
+
+  [ -n "$app" ] || { echo "cell: E2E_CELL_APP names no app"; fail=1; return 0; }
+  case "$exposure" in
+    path | host) ;;
+    *) echo "cell: E2E_CELL_EXPOSURE='${exposure}' is neither path nor host"; fail=1; return 0 ;;
+  esac
+  case "$login" in
+    portal | own) ;;
+    *) echo "cell: E2E_CELL_LOGIN='${login}' is neither portal nor own"; fail=1; return 0 ;;
+  esac
+  case " ${apps} " in
+    *" ${app} "*) ;;
+    *) echo "cell: E2E_CELL_APPS='${apps}' does not name ${app}"; fail=1; return 0 ;;
+  esac
+
+  puid=$(id -u)
+  pgid=$(id -g)
+  # shellcheck disable=SC2034 # read by hack/e2e/apps/*.sh and the source spec
+  CELL_SRC=$src
+  DATA_PATH="$src/var/data"
+  CONFIG_PATH="$WORK/hostfs/config"
+  # What every seed writes beside its source tree, and the temporary directory box
+  # gets: a size that holds one chart, never a snapshot.
+  mkdir -p "$WORK/source"
+  BOX_TMP="$WORK/box-tmp"
+  rm -rf "$BOX_TMP"
+  mkdir -p "$BOX_TMP"
+  chmod 700 "$BOX_TMP"
+  # A qBittorrent cell seeds the categories its own source has, not the four the
+  # source fixture names for its Arrs.
+  : "${MIGRATE_DOWNLOAD_CATEGORIES:=TV Movies}"
+  # The pins a source install names outside `migrate`: the chart's own images.
+  MIGRATE_PLEX_IMAGE=$(chart_image plex) ||
+    { echo "could not read the chart's plex pin"; fail=1; return 0; }
+  MIGRATE_AUTOBRR_IMAGE=$(chart_image autobrr) ||
+    { echo "could not read the chart's autobrr pin"; fail=1; return 0; }
+  MIGRATE_QUI_IMAGE=$(chart_image qui) ||
+    { echo "could not read the chart's qui pin"; fail=1; return 0; }
+  MIGRATE_TAUTULLI_IMAGE=$(chart_image tautulli) ||
+    { echo "could not read the chart's tautulli pin"; fail=1; return 0; }
+
+  # The source is the app and what its catalog `requires` bring, and nothing else: a
+  # download client names the data root where the catalog brings one, and a cell
+  # without one hands box the root its trees are under.
+  source_apps=$apps
+  # autobrr, qui and PBH read back the one downloader box's wiring gives them, which is
+  # the release's qBittorrent: their source runs it, so their release has it.
+  case " ${source_apps} " in
+    *" autobrr "* | *" qui "* | *" pbh "*) source_apps="qbittorrent ${source_apps}" ;;
+  esac
+  data_args=()
+  case " ${source_apps} " in
+    *" qbittorrent "* | *" transmission "* | *" rtorrent "* | *" deluge "* | *" sabnzbd "* | *" nzbget "*) ;;
+    *) data_args=(--data-path "$DATA_PATH") ;;
+  esac
+  # Navidrome reads one music folder, and the box's is the chart's category: without
+  # an Arr's root folder to rename, the source's is that name already.
+  CELL_NAV_MUSIC=/library/music
+  case " ${source_apps} " in
+    *" lidarr "*) CELL_NAV_MUSIC=/library/Music ;;
+  esac
+  log "cell ${app}: the release runs ${source_apps}"
+
+  # ---- the source install's host tree ------------------------------------
+  # The preamble's roots go: the config root starts as empty as `box configure` makes
+  # one, and the data root is the source's own, adopted in place.
+  log "the source install's host tree under ${src}"
+  docker exec "${CLUSTER}-control-plane" bash -c "
+    rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
+    mkdir -p '$CONFIG_PATH'
+    chown -R '${puid}:${pgid}' '$WORK/hostfs'" ||
+    { echo "could not clear the preamble's host roots"; fail=1; return 0; }
+  # The two trees a box's data contract names, and one file in each library directory
+  # so a media server's first scan has something to find, as an operator's has.
+  mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV" \
+    "$src/var/data/library/Music"
+  for tree in Movies TV; do
+    printf 's5n e2e: a file in the source library\n' >"$src/var/data/library/${tree}/s5n-e2e.mkv"
+  done
+  for a in $source_apps; do
+    mkdir -p "$src/var/data/${a}"
+    printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${a}/.s5n-e2e-source"
+  done
+  # Each app's own files a container has to read before its first start.
+  for a in $source_apps; do
+    cell_hook "$a" before_start || { echo "could not prepare the source ${a}"; fail=1; return 0; }
+  done
+  node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
+    find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
+    find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" ||
+    { echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
+
+  log "the source install: ${source_apps} over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  # shellcheck disable=SC2086 # one app name per word, from the matrix
+  migrate_source_apps "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" $source_apps ||
     { fail=1; return 0; }
-  box_files_back "$CLUSTER" "$CONFIG_PATH"
-  # The timer, which a real migrated box needs: bootstrap's own bytes.
-  for unit in box-update.service box-update.timer; do
-    [ -f "$MIGRATE_UNITS/$unit" ] ||
-      { echo "migrate apply wrote no ${unit}: the box it installed would never update itself"; fail=1; }
+  if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
+    cat "$WORK/source-apply.txt"; fail=1; return 0
+  fi
+  for a in $source_apps; do
+    # jfa-go exits until the Jellyfin account its seed makes exists: its own source
+    # waits for it, after Jellyfin's.
+    [ "$a" = jfa-go ] && continue
+    if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${a}" --timeout=600s; then
+      echo "${a} never became ready in the source install"
+      $K -n "$MIGRATE_LEGACY_NS" get pods
+      # The image and why it is waiting: a registry hiccup is an obvious rerun, and
+      # not this app.
+      $K -n "$MIGRATE_LEGACY_NS" get pods -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.name}: {.image} {.state.waiting.reason}{"\n"}{end}{end}' 2>/dev/null |
+        sed 's/^/    /' || true
+      fail=1; return 0
+    fi
   done
-  # The install picked the port, and qBittorrent's own preferences must report it.
-  assert_torrent_port "the migrate-apps install"
+
+  # ---- the seed, each through the app's own API ----------------------------
+  log "seeding the source: ${source_apps}"
+  for a in $source_apps; do
+    cell_hook "$a" source || { echo "could not seed the source ${a}"; fail=1; return 0; }
+  done
+  [ "$fail" = 0 ] || return 0
+  # The apps write their databases as they run, and the snapshot copies them live.
+  sleep 10
+
+  # ---- stopping the source, the way an operator cuts over ------------------
+  log "stopping the source, and installing beside it"
+  $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
+  for a in $source_apps; do
+    $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${a}" --timeout=180s >/dev/null 2>&1 || true
+  done
+  for a in $source_apps; do
+    cell_hook "$a" after_stop || { echo "could not finish the source ${a}'s seed"; fail=1; return 0; }
+  done
+  [ "$fail" = 0 ] || return 0
+  snapshot="$WORK/final.tar.gz"
+
+  # ---- the install: the snapshot, then box onto this cluster and the adoption
+  # The cell's values block is the app's own, so a cell switches on what the chart
+  # says it needs there; the migration switches on what it moved.
+  log "box migrate cutover: the snapshot, box onto this cluster, then ${app} on"
+  cell_values "$app" "$WORK/values.yaml" || { fail=1; return 0; }
+  if ! box_migrate migrate cutover --yes --out "$snapshot" --no-prior-discover \
+    --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
+    ${data_args[@]+"${data_args[@]}"} \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
+    --record "$WORK/cluster.yaml" \
+    --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
+    --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$WORK/units" \
+    >"$WORK/cutover.txt" 2>&1; then
+    cat "$WORK/cutover.txt"; fail=1
+    cell_diagnose
+    return 0
+  fi
+  cat "$WORK/cutover.txt"
+  has_receipt "$WORK/cutover.txt" ||
+    { echo "the install printed no healthy wiring receipt"; fail=1; }
+  # An app box keeps off until a run's wiring has proved its sign-in (jfa-go) needs
+  # that proof before the cell waits for it to be Ready.
+  cell_hook "$app" after_install || { echo "${app} did not finish its install"; fail=1; }
+  if ! apps_ready cell "after the migration"; then
+    cell_diagnose
+    return 0
+  fi
+
+  # The cell is this app: no pod names an app this cell did not bring.
+  want_running=$(printf '%s' "$source_apps" | tr ' ' '\n' | sort -u | tr '\n' ' ')
+  running=$($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' \
+    -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null |
+    sort -u | tr '\n' ' ') || true
+  echo "  apps running: ${running:-none}"
+  [ "$running" = "$want_running" ] ||
+    { echo "the cell runs ${running:-nothing}, want ${want_running}"; fail=1; }
   [ "$fail" = 0 ] || return 0
 
-  # ---- each app, on the chart's own image, answers what its rewriter promised
-  log "the migrated apps, on the chart's images"
-  for instance in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    app=${instance%%-*}
-    expected=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
-    wait_image_ready "${instance}-0" "$expected" ||
-      { echo "${instance}-0 is not ready on the chart's ${expected} (it runs $(pod_image "${instance}-0" || true))"; fail=1; }
-  done
-  [ "$fail" = 0 ] || return 0
+  # The app's own pod, the chart's image, and the probe that made it Ready.
+  image=$($K -n "$NS" get pods -l "s5n.io/app=${app}" -o jsonpath='{.items[0].spec.containers[0].image}' 2>/dev/null) || true
+  $K -n "$NS" wait --for=condition=Ready pod -l "s5n.io/app=${app}" --timeout=120s >/dev/null ||
+    { echo "${app} has no Ready pod (${image:-no image reported})"; fail=1; }
+  echo "  ${app}: Ready on ${image:-an unreported image}"
 
-  # The keys the source had, for the five apps whose key is the chart's from the
-  # Secret.
-  log "keys: the Arrs and SABnzbd answer the key they had before the migration"
-  for app in sonarr radarr lidarr prowlarr sabnzbd; do
-    key=$(cat "$WORK/source/${app}.key")
-    secret=$($K -n "$NS" get secret s5n-keys -o jsonpath="{.data.${app}-apikey}" 2>/dev/null | base64 -d || true)
-    [ "$secret" = "$key" ] ||
-      { echo "the release Secret's ${app}-apikey is not the key the source had"; fail=1; }
+  # The route the chart rendered, not the app's name: rTorrent's page is /rutorrent, and
+  # a hosted app answers at its own hostname. Both are the HTTPRoute's own fields.
+  $K -n "$NS" get httproute -o json >"$WORK/cell-routes.json" 2>/dev/null || true
+  route_facts=$(python3 - "$WORK/cell-routes.json" "$app" <<'PY'
+import json, sys
+
+path, app = sys.argv[1:3]
+try:
+    doc = json.load(open(path, encoding="utf-8"))
+except (OSError, ValueError):
+    doc = {}
+hosts, bases = [], []
+for route in doc.get("items") or []:
+    spec = route.get("spec") or {}
+    rules = spec.get("rules") or []
+    backends = {b.get("name") for rule in rules for b in (rule.get("backendRefs") or [])}
+    if route["metadata"]["name"] != app and app not in backends:
+        continue
+    hosts.extend(spec.get("hostnames") or [])
+    for rule in rules:
+        for match in rule.get("matches") or []:
+            value = ((match.get("path") or {}).get("value") or "").rstrip("/")
+            if value:
+                bases.append(value)
+print((hosts[0] if hosts else "-"), (min(bases, key=len) if bases else "-"))
+PY
+)
+  route_host=${route_facts%% *}
+  base=${route_facts##* }
+  [ "$route_host" = - ] && route_host=""
+  [ "$base" = - ] && base=""
+  if [ "$exposure" = host ]; then
+    host=${route_host:-${app}.${DOMAIN}}
+    base=""
+    path="/"
+  else
+    host="$DOMAIN"
+    path="${base}/"
+    [ -n "$base" ] ||
+      { echo "the release rendered no HTTPRoute for ${app}"; fail=1; return 0; }
+  fi
+  log "the route: https://${host}${path} behind the ${login} login"
+  anchor=$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null) || true
+  [ -n "$anchor" ] ||
+    { echo "the box wrote no s5n-host-ca anchor in ${NS}"; fail=1; return 0; }
+  printf '%s' "$anchor" >"$WORK/anchor.pem"
+  addr=$($K -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null) || true
+  [ -n "$addr" ] ||
+    { echo "the Gateway has no address to ask ${app} at"; fail=1; return 0; }
+
+  # The certificate and the route take a moment after the install; an answer that is a
+  # connection's own failure is asked again, and the first real one is what is checked.
+  for _ in $(seq 1 180); do
+    : >"$hdrs"
+    code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' \
+      -H 'Accept: text/html,application/xhtml+xml' \
+      --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+      "https://${host}${path}" 2>"$WORK/cell.err" || true)
+    case "$code" in
+      '' | 000 | 404 | 503) sleep 1 ;;
+      *) break ;;
+    esac
   done
-  # Bazarr's key is the chart's own (its init container seals it), so the proof is
-  # that the app answers it under the chart's prefix.
-  bazarr_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' 2>/dev/null | base64 -d || true)
-  [ -n "$bazarr_secret" ] ||
-    { echo "the release Secret holds no bazarr-apikey"; fail=1; }
-  if [ -n "$bazarr_secret" ]; then
-    printf '%s\n' "$bazarr_secret" >"$WORK/source/bazarr.secret"
+  location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+  echo "  no session: ${code} -> ${location:-none}"
+  case "$login" in
+    portal)
+      [ "$code" = 302 ] ||
+        { echo "${path} answered ${code} with no session, want the portal's redirect"; fail=1; }
+      case "$location" in
+        "https://${DOMAIN}/auth/"*) : ;;
+        *) echo "${path} sent the browser to ${location:-nowhere}, not the portal"; fail=1 ;;
+      esac
+      rm -f "$jar"
+      portal_login "$jar" "$LOGIN" "$AUTHELIA_PASSWORD" "https://${host}${path}" "$addr" "$WORK/anchor.pem"
+      echo "  portal: POST /auth/api/firstfactor: ${PORTAL_CODE}"
+      [ "$PORTAL_CODE" = 200 ] ||
+        { echo "the portal refused the box's own account (${PORTAL_CODE})"; fail=1; }
+      signed_in=$path
+      for _ in $(seq 1 60); do
+        : >"$hdrs"
+        code=$(curl -sS -o "$WORK/cell-page.html" -D "$hdrs" -w '%{http_code}' -b "$jar" -c "$jar" \
+          --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+          "https://${host}${signed_in}" 2>"$WORK/cell.err" || true)
+        location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+        echo "  signed in: ${signed_in}: ${code} -> ${location:-none}"
+        # Tautulli answers 303 to a request behind TLS (an open upstream issue): that
+        # redirect is the app's own answer, not a page a browser would reach.
+        if [ "$code" = 303 ] && [ "$app" = tautulli ]; then break; fi
+        case "$code" in
+          200) break ;;
+          # The Gateway's route and the app behind it take a moment after the release
+          # moves: an answer of the gateway's own is asked again, as the first one was.
+          000 | 404 | 503) sleep 1; continue ;;
+          301 | 302 | 303 | 307 | 308) ;;
+          *) echo "${signed_in} answered ${code} to a signed-in browser, want the app's page"; fail=1; break ;;
+        esac
+        [ -n "$location" ] || { echo "${signed_in} answered ${code} with no Location"; fail=1; break; }
+        # A browser resolves the Location against the page it came from, and follows it
+        # when it stays on the app: Jackett's cookie test is a relative one.
+        resolved=$(cell_resolve "https://${host}${signed_in}" "$location")
+        next_host=${resolved%% *}
+        page=${resolved#* }
+        if [ "$next_host" != "$host" ]; then
+          echo "${signed_in} sent the signed-in browser to ${location} on ${next_host}"
+          fail=1
+          break
+        fi
+        inside=1
+        if [ -n "$base" ]; then
+          inside=0
+          [ "$page" = "$base" ] && inside=1
+          [ "$page" = "${base}/" ] && inside=1
+          case "$page" in "${base}"/*) inside=1 ;; esac
+        fi
+        if [ "$inside" = 0 ]; then
+          echo "${signed_in} sent the signed-in browser to ${page}, outside ${app}"
+          fail=1
+          break
+        fi
+        signed_in=$page
+      done
+      if [ "$code" = 200 ]; then
+        grep -qi '<html' "$WORK/cell-page.html" ||
+          { echo "${signed_in} answered without an HTML document"; fail=1; }
+      elif [ "$code" = 303 ] && [ "$app" = tautulli ]; then
+        echo "  ${signed_in}: the app's own 303 behind TLS (open upstream issue), left as it is"
+      else
+        echo "${signed_in} never served the app's page to a signed-in browser (${code})"; fail=1
+      fi
+      ;;
+    own)
+      # The app signs people in itself: no session of the box's is what it expects, and
+      # a credential of its own refused (401, 403) is still the app's own answer.
+      case "$code:$location" in
+        302:*"/auth/"*)
+          echo "${path} sent the browser to the portal, and the catalog says ${app} signs people in itself"
+          fail=1
+          ;;
+      esac
+      case "$code" in
+        200 | 201 | 301 | 302 | 303 | 307 | 308 | 401 | 403) : ;;
+        *) echo "${path} answered ${code} with no session, want ${app}'s own page"; fail=1 ;;
+      esac
+      ;;
+  esac
+
+  # A phone or reader app sends its own credential where the box's login cannot go: each
+  # path answers without a session, and never by sending the client to the portal.
+  for prefix in $client_paths; do
+    : >"$hdrs"
+    code=$(curl -sS -o /dev/null -D "$hdrs" -w '%{http_code}' -H 'Accept: */*' \
+      --resolve "${host}:443:${addr}" --cacert "$WORK/anchor.pem" \
+      "https://${host}${path%/}${prefix}" 2>"$WORK/cell.err" || true)
+    location=$(sed -n 's/^[Ll]ocation: *//p' "$hdrs" | tr -d '\r' | head -1)
+    echo "  ${prefix} with no session: ${code} -> ${location:-none}"
+    case "$code:$location" in
+      302:*"/auth/"*)
+        echo "${prefix} sent the client to the portal, and the catalog exempts it"
+        fail=1
+        ;;
+    esac
+    [ "$code" != 000 ] ||
+      { echo "${prefix} did not answer at all"; fail=1; }
+  done
+
+  # The app's own state, read the way its source seeded it: what the migration promised
+  # is that this app, on the chart's image, serves what its old install had.
+  log "the app's own read-back: ${app}"
+  cell_hook "$app" check ||
+    { echo "${app} did not read back what its source seeded"; fail=1; }
+}
+
+# cell_resolve <url> <location>: where a browser goes next, as its host and its path, for
+# the Location a page answers with: an absolute URL, an absolute path or a relative one.
+cell_resolve() {
+  python3 -c 'import sys, urllib.parse
+parts = urllib.parse.urlsplit(urllib.parse.urljoin(sys.argv[1], sys.argv[2]))
+query = ("?" + parts.query) if parts.query else ""
+print("%s %s%s" % (parts.hostname or "", parts.path or "/", query))' "$1" "$2"
+}
+
+# cell_diagnose: what the cell's pods are doing, so a red cell says why. Each pod's
+# phase, every container's ready flag, waiting reason and image, the events of a pod
+# that never started and the last lines of its app's log. Called only after a failure:
+# a pod waiting on a pull says which image and that it was a pull, so a registry
+# hiccup is an obvious rerun.
+cell_diagnose() {
+  echo "the cell's pods:"
+  $K -n "$NS" get pods -o wide 2>&1 | sed 's/^/    /' || true
+  $K -n "$NS" get pods -o json >"$WORK/cell-pods.json" 2>/dev/null || return 0
+  python3 - "$WORK/cell-pods.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+pulled = False
+for pod in doc.get("items") or []:
+    status = pod.get("status") or {}
+    print("  %s: %s" % (pod["metadata"]["name"], status.get("phase")))
+    for cs in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or []):
+        state = cs.get("state") or {}
+        detail = next(iter(state.values()), {}) or {}
+        if "running" in state:
+            what = "running"
+        elif "terminated" in state:
+            what = "terminated %s" % detail.get("reason")
+        else:
+            what = "waiting %s" % detail.get("reason")
+        print("    %s: ready=%s %s %s" % (cs.get("name"), cs.get("ready"), what, cs.get("image")))
+        if detail.get("reason") in ("ImagePullBackOff", "ErrImagePull", "InvalidImageName"):
+            pulled = True
+if pulled:
+    print("  the cell could not pull the image above: a registry failure, not this app -- rerun the job")
+PY
+  local pod
+  for pod in $($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' -o name 2>/dev/null); do
+    echo "  ${pod}: events"
+    $K -n "$NS" describe "$pod" 2>/dev/null | sed -n '/^Events:/,$p' | tail -8 | sed 's/^/    /' || true
+    echo "  ${pod}: the app's last lines"
+    $K -n "$NS" logs "$pod" --all-containers --tail=25 2>&1 | sed 's/^/    /' || true
+  done
+}
+
+# ---- scenario: group --------------------------------------------------------
+# One wiring group: the stack hack/e2e/groups.yaml draws, its apps switched on by
+# their own values blocks, and every catalog edge inside it proved twice -- on the
+# install's receipt, and on the receipt of the wiring Job run again once every pod is
+# up. hack/e2egroups prints the matrix: the apps, the receipt rows, and whether the
+# group is the one whose references are seeded in a source install and migrated.
+#
+# What a group proves that a cell cannot is the wiring between apps: the receipt row
+# each caller writes is the Job's own test of the callee through the app's API, so a
+# row on the second run is a call that reached its callee from the running app -- and
+# an ingress rule the catalog's `calls` did not derive is a refusal here.
+
+# group_values <file> <app>...: one values file for the group, from each app's own
+# block (hack/e2e/apps/<app>.sh). Which instances exist and what the grant owns stay
+# the grant's: a group switches apps on and names no instance.
+group_values() { # group_values <file> <app>...
+  local file=$1 app tmp
+  shift
+  tmp="$WORK/group-values"
+  rm -rf "$tmp"
+  mkdir -p "$tmp"
+  for app in "$@"; do
+    : >"$tmp/$app.yaml"
+    cell_values "$app" "$tmp/$app.yaml" ||
+      { echo "group: ${app} carries no values block, and every app file has one"; return 1; }
+  done
+  python3 - "$file" "$tmp" "$@" <<'PY'
+import os, sys, yaml
+
+path, tmp = sys.argv[1:3]
+doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+apps = doc.setdefault("apps", {})
+for app in sys.argv[3:]:
+    block = yaml.safe_load(open(os.path.join(tmp, app + ".yaml"), encoding="utf-8")) or {}
+    for name, entry in (block.get("apps") or {}).items():
+        apps.setdefault(name, {}).update(entry or {})
+open(path, "w", encoding="utf-8").write(yaml.safe_dump(doc, sort_keys=False))
+PY
+}
+
+# group_receipt <row>...: the Job's word on each row the group's edges write, from the
+# install's receipt and from the run after it. A row one run writes and another reports
+# differently (Seerr's setup is the one) is the same edge either way: the row is taken
+# from the newer receipt, then from the older. A row neither has, or one that failed, is
+# the group's failure; pending and skipped carry the Job's reason and pass.
+group_receipt() { # group_receipt <row>...
+  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' >"$WORK/group-receipt-2.json" ||
+    { echo "the release published no wiring status in ${NS}"; return 1; }
+  python3 - "$WORK/group-receipt-1.json" "$WORK/group-receipt-2.json" "$@" <<'PY'
+import json, sys
+
+runs = []
+for path in sys.argv[1:3]:
+    try:
+        runs.append(json.load(open(path, encoding="utf-8")))
+    except (OSError, ValueError):
+        runs.append({})
+newest = runs[1]
+problems = []
+if newest.get("status") != "ok":
+    problems.append("the Job's receipt is %r, and a group's runs ok" % newest.get("status"))
+for want in sys.argv[3:]:
+    step = None
+    for doc in (newest, runs[0]):
+        for name in want.split("|"):
+            step = next((s for s in doc.get("steps") or [] if s.get("name") == name), None)
+            if step:
+                break
+        if step:
+            break
+    if step is None:
+        problems.append("%s: neither receipt has such a row" % want)
+        continue
+    detail = step.get("detail") or ""
+    print("  %-34s %-8s %s" % (step.get("name"), step.get("result"), detail))
+    if step.get("result") not in ("ok", "pending", "skipped"):
+        problems.append("%s: %s" % (step.get("name"), step.get("result")))
+    elif step.get("result") != "ok" and not detail:
+        problems.append("%s is %s with no reason" % (step.get("name"), step.get("result")))
+if problems:
+    print("the wiring receipt:", file=sys.stderr)
+    for problem in problems:
+        print("  " + problem, file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+# group_edge_tests <row>...: the wiring Job run again, once every pod of the group is
+# up. Each of the Job's steps proves the caller's reference through the app's own test
+# endpoint before it writes anything -- the Arr's download-client test, Prowlarr's
+# application test, autobrr's downloader test, qui's instance test -- so an `ok` row
+# from this run is a call that reached its callee from the running app, and an ingress
+# rule the catalog's `calls` did not derive is a refusal here. It is the same helpers
+# the install uses, not a second copy of them.
+group_edge_tests() { # group_edge_tests <row>...
+  log "the wiring Job again: each caller's own test of each callee, from a fresh run"
+  if ! rerun_wiring "$WORK/group-wiring.txt"; then
+    echo "the second wiring run did not finish:"
+    tail -20 "$WORK/group-wiring.txt"
+    return 1
+  fi
+  group_receipt "$@"
+}
+
+
+# group_migrate_box <app>...: the cross-app group, which is a migration: the source's
+# apps are seeded through their own APIs so every reference points at a source
+# address, the source stops, box cuts over with the group's values, and each reference
+# is read back through the app that holds it. The apps are the group's, so the
+# cross-references cells do not hold are read back here and nowhere else.
+group_migrate_box() { # group_migrate_box <app>...
+  local source_apps=("$@") src="$WORK/hostfs/legacy" puid pgid app instance folder snapshot bazarr_secret
+  puid=$(id -u)
+  pgid=$(id -g)
+  if [ "$puid" = 0 ] || [ "$pgid" = 0 ]; then
+    echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
+  fi
+  DATA_PATH="$src/var/data"
+  CONFIG_PATH="$WORK/hostfs/config"
+  mkdir -p "$WORK/source"
+  BOX_TMP="$WORK/box-tmp"
+  rm -rf "$BOX_TMP"
+  mkdir -p "$BOX_TMP"
+  chmod 700 "$BOX_TMP"
+  # The pins a source install names outside `migrate`: the chart's own images.
+  MIGRATE_QUI_IMAGE=$(chart_image qui) ||
+    { echo "could not read the chart's qui pin"; fail=1; return 0; }
+  MIGRATE_AUTOBRR_IMAGE=$(chart_image autobrr) ||
+    { echo "could not read the chart's autobrr pin"; fail=1; return 0; }
+
+  log "the source install's host tree under ${src}"
+  docker exec "${CLUSTER}-control-plane" bash -c "
+    rm -rf '$CONFIG_PATH' '$WORK/hostfs/data'
+    mkdir -p '$CONFIG_PATH'
+    chown -R '${puid}:${pgid}' '$WORK/hostfs'" ||
+    { echo "could not clear the preamble's host roots"; fail=1; return 0; }
+  mkdir -p "$src/var/data/Downloads" "$src/var/data/library/Movies" "$src/var/data/library/TV" \
+    "$src/var/data/library/Music"
+  for tree in Movies TV; do
+    printf 's5n e2e: a file in the source library\n' >"$src/var/data/library/${tree}/s5n-e2e.mkv"
+  done
+  for app in "${source_apps[@]}"; do
+    mkdir -p "$src/var/data/${app}"
+    printf 's5n e2e: this config directory was the source install\n' >"$src/var/data/${app}/.s5n-e2e-source"
+  done
+  # One hardlinked pair per Arr: the download and the import are the same inode, which
+  # is what the data contract exists to keep.
+  for instance in sonarr radarr lidarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    folder=${ARR_FOLDER#/library/}
+    mkdir -p "$src/var/data/Downloads/${ARR_DOWNLOAD}" "$src/var/data/library/${folder}"
+    printf 's5n e2e: a downloaded file, and the import that is the same inode\n' \
+      >"$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv"
+    ln -f "$src/var/data/Downloads/${ARR_DOWNLOAD}/${instance}.mkv" \
+      "$src/var/data/library/${folder}/${instance}.mkv"
+  done
+  MIGRATE_QBIT_PASSWORD=$(openssl rand -hex 16)
+  printf '%s' "$MIGRATE_QBIT_PASSWORD" >"$WORK/source/qbittorrent-password"
+  chmod 600 "$WORK/source/qbittorrent-password"
+  migrate_legacy_conf "$src/var/data/qbittorrent/qBittorrent/qBittorrent.conf" "$MIGRATE_QBIT_PASSWORD" ||
+    { echo "could not write the source qBittorrent's config"; fail=1; return 0; }
+  # The categories the Arrs' grabs are in, each with no save path of its own.
+  MIGRATE_DOWNLOAD_CATEGORIES="TV Movies lidarr"
+  node_root "$CLUSTER" "chown -R '$puid:$pgid' '$WORK/hostfs/legacy'
+    find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
+    find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" ||
+    { echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
+
+  log "the source install: ${source_apps[*]} over host directories, in namespace ${MIGRATE_LEGACY_NS}"
+  migrate_source_apps "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" "${source_apps[@]}" ||
+    { fail=1; return 0; }
+  if ! $K apply -f "$WORK/source-manifests.yaml" >"$WORK/source-apply.txt" 2>&1; then
+    cat "$WORK/source-apply.txt"; fail=1; return 0
+  fi
+  for app in "${source_apps[@]}"; do
+    if ! $K -n "$MIGRATE_LEGACY_NS" rollout status "deployment/${app}" --timeout=600s; then
+      echo "${app} never became ready in the source install"
+      $K -n "$MIGRATE_LEGACY_NS" get pods
+      fail=1; return 0
+    fi
+  done
+
+  # ---- the seed, each through the app's own API ---------------------------
+  log "seeding the source: the clients, the Arrs and one reference per app"
+  if ! migrate_source_qbittorrent "$WORK/source/qbittorrent-password"; then
+    fail=1; return 0
+  fi
+  for instance in sonarr radarr; do
+    arr_facts "$instance" || { fail=1; return 0; }
+    if ! migrate_source_arr "$instance" "$ARR_PORT" "$ARR_DOWNLOAD" "$ARR_FOLDER" \
+      "$src/var/data/${instance}/config.xml" "$WORK/source/${instance}.key" \
+      "$WORK/source/qbittorrent-password"; then
+      echo "could not seed the source ${instance}"
+      fail=1; return 0
+    fi
+    echo "  ${instance}: root folder ${ARR_FOLDER}, download category ${ARR_DOWNLOAD}, download client $(cat "$WORK/source/${instance}.client-id")"
+  done
+  if ! e2e_app_lidarr_source "$src" "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id"; then
+    echo "could not seed the source lidarr"; fail=1; return 0
+  fi
+  # The Arrs' own accounts exist before anything registers them.
+  if ! e2e_app_qui_source; then fail=1; return 0; fi
+  if ! e2e_app_autobrr_source; then fail=1; return 0; fi
+  if ! e2e_app_prowlarr_source "$src" "$WORK/source/prowlarr.key" \
+    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")" "$(cat "$WORK/source/lidarr.key")"; then
+    echo "could not seed the source prowlarr"; fail=1; return 0
+  fi
+  if ! migrate_source_qui_instance "$MIGRATE_QUI_INSTANCE" "http://qbittorrent:${MIGRATE_QBIT_PORT}"; then
+    fail=1; return 0
+  fi
+  if ! migrate_source_qui_arr_instances sonarr radarr; then
+    fail=1; return 0
+  fi
+  if ! migrate_source_autobrr_clients sonarr radarr; then
+    echo "could not seed the source autobrr's downloaders"; fail=1; return 0
+  fi
+  if ! e2e_app_bazarr_source "$src" "$WORK/source/bazarr.key" \
+    "$(cat "$WORK/source/sonarr.key")" "$(cat "$WORK/source/radarr.key")"; then
+    echo "could not seed the source bazarr"; fail=1; return 0
+  fi
+  if ! e2e_app_jellyfin_source "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD"; then
+    echo "could not seed the source jellyfin"; fail=1; return 0
+  fi
+  if ! e2e_app_seerr_source "$(cat "$WORK/source/jellyfin-seerr.key")"; then
+    echo "could not seed the source seerr"; fail=1; return 0
   fi
   [ "$fail" = 0 ] || return 0
+  # The apps write their databases as they run, and the snapshot copies them live.
+  sleep 10
 
-  log "sonarr and radarr: root folders, the adopted download client, the category"
+  # ---- stopping the source, the way an operator cuts over ------------------
+  log "stopping the source, and installing beside it"
+  $K -n "$MIGRATE_LEGACY_NS" scale deployment --all --replicas=0 >/dev/null
+  for app in "${source_apps[@]}"; do
+    $K -n "$MIGRATE_LEGACY_NS" wait --for=delete pod -l "app=${app}" --timeout=180s >/dev/null 2>&1 || true
+  done
+  snapshot="$WORK/final.tar.gz"
+
+  log "box migrate cutover: the snapshot, then ${name} onto this cluster"
+  if ! box_migrate migrate cutover --yes --out "$snapshot" --no-prior-discover \
+    --kubeconfig "$WORK/kubeconfig" --namespace "$MIGRATE_LEGACY_NS" --root / \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$CHART_VERSION" \
+    --values "$WORK/values.yaml" --grant "$WORK/grant.yaml" \
+    --record "$WORK/cluster.yaml" \
+    --domain "$DOMAIN" --login "$LOGIN" --password-file "$WORK/authelia-password" \
+    --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$WORK/units" \
+    >"$WORK/cutover.txt" 2>&1; then
+    cat "$WORK/cutover.txt"; fail=1
+    return 0
+  fi
+  cat "$WORK/cutover.txt"
+  has_receipt "$WORK/cutover.txt" ||
+    { echo "the install printed no healthy wiring receipt"; fail=1; }
+  if ! apps_ready "group-${name}" "after the migration"; then
+    $K -n "$NS" get pods
+    return 0
+  fi
+
+  # ---- every reference, read back through the app that holds it -----------
+  log "the migrated references, each read back through its own app"
   for instance in sonarr radarr; do
     arr_facts "$instance" || { fail=1; return 0; }
     migrate_apps_check_arr "$instance" "$(release_port "$instance")" "$ARR_CATEGORY" "$ARR_DOWNLOAD" \
       "$(cat "$WORK/source/${instance}.client-id")" "$WORK/source/${instance}.key" || fail=1
   done
-  migrate_apps_check_lidarr "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id" || fail=1
-  migrate_apps_check_prowlarr "$WORK/source/prowlarr.key" || fail=1
-  migrate_apps_check_bazarr "$WORK/source/bazarr.secret" || fail=1
-  migrate_apps_check_sabnzbd "$WORK/source/sabnzbd.key" || fail=1
-  migrate_apps_check_jellyfin "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
-  migrate_apps_check_filebrowser || fail=1
-  migrate_apps_check_seerr || fail=1
-  migrate_apps_check_maintainerr || fail=1
-  [ "$fail" = 0 ] || return 0
-
-  # The two apps whose first conversation is the Job's. A migrated Seerr is the
-  # person's, so it is left alone; a migrated Jellyfin keeps its own accounts, so the
-  # Job holds no password for it and says so once instead of inventing one -- the
-  # libraries the rewriter moved are the ones the server serves, which the check
-  # above read back with the account the source had.
-  seerr_setup=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='seerr/setup'][0]" 2>/dev/null || true)
-  case "$seerr_setup" in
-    "already initialized"*) ;;
-    *) echo "the receipt's seerr/setup says ${seerr_setup:-nothing}, want the migrated Seerr left as it is"; fail=1 ;;
-  esac
-  jellyfin_login=$(status_field "[s['result'] for s in d['steps'] if s['name']=='jellyfin/login'][0]" 2>/dev/null || true)
-  jellyfin_login_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='jellyfin/login'][0]" 2>/dev/null || true)
-  echo "  receipt: jellyfin/login ${jellyfin_login:-missing}"
-  [ "$jellyfin_login" = pending ] ||
-    { echo "the receipt's jellyfin/login is ${jellyfin_login:-missing}, want pending: this server's accounts are its own, and box holds no password for one"; fail=1; }
-  case "$jellyfin_login_detail" in
-    *"jellyfin-box-password"*) ;;
-    *) echo "the receipt's jellyfin/login does not name the way forward: ${jellyfin_login_detail:-nothing}"; fail=1 ;;
-  esac
-  [ "$(status_field 'd["status"]')" = ok ] ||
-    { echo "the wiring receipt is not ok: $(status_field 'd.get("error")')"; fail=1; }
-  [ "$fail" = 0 ] || return 0
-
-  # ---- paths on disk: the renames, and the hardlinks that survived them ----
-  log "paths: the two renames on disk, and one inode per Arr's pair"
-  for pair in "Downloads downloads" "library media"; do
-    read -r from to <<<"$pair"
-    [ -d "$DATA_PATH/${to}" ] ||
-      { echo "the data root has no ${to} directory: the rename of ${from} did not happen"; fail=1; }
-    if [ -e "$DATA_PATH/${from}" ]; then
-      echo "${DATA_PATH}/${from} is still there: the rename left the source's directory behind"; fail=1
-    fi
-  done
-  for instance in sonarr radarr lidarr; do
-    arr_facts "$instance" || { fail=1; return 0; }
-    links=$(stat -c '%h' "$DATA_PATH/downloads/${ARR_DOWNLOAD}/${instance}.mkv" 2>/dev/null | head -1) || true
-    [ "${links:-0}" -eq 2 ] ||
-      { echo "${DATA_PATH}/downloads/${ARR_DOWNLOAD}/${instance}.mkv: link count is ${links:-none}, want 2 -- the download and the import it was hardlinked to are not one file any more"; fail=1; }
-    [ -f "$DATA_PATH/media/${ARR_CATEGORY}/${instance}.mkv" ] ||
-      { echo "${DATA_PATH}/media/${ARR_CATEGORY}/${instance}.mkv is not there: the library directory ${ARR_FOLDER#/library/} was not renamed onto the instance's category"; fail=1; }
-  done
-  for app in qbittorrent sonarr radarr lidarr prowlarr bazarr sabnzbd jellyfin filebrowser seerr maintainerr; do
-    [ -f "$CONFIG_PATH/${app}/.s5n-e2e-source" ] ||
-      { echo "${CONFIG_PATH}/${app}/ holds no marker: migrate did not copy the whole config directory"; fail=1; }
-  done
-  migrate_check_script "$CONFIG_PATH/qbittorrent" || fail=1
-
-  # ---- the login: each Arr's API through the Gateway, its UI through the portal
-  log "the login: each migrated Arr's API is bypassed through the Gateway, and its UI is not"
-  for instance in sonarr radarr; do
-    migrate_check_login_bypass "$instance" "$WORK/source/${instance}.key" || fail=1
-  done
-  migrate_check_login_bypass lidarr "$WORK/source/lidarr.key" v1 || fail=1
-  migrate_check_login_bypass prowlarr "$WORK/source/prowlarr.key" v1 || fail=1
-  [ "$fail" = 0 ] || return 0
-
-  # ---- a second apply of the finished plan does nothing -------------------
-  log "a second box migrate apply of the finished plan: one apply, nothing else"
-  revision=$(helm_revision "$NS") || true
-  if ! apply_migrate "$WORK/apply-migrate-again.txt"; then
-    cat "$WORK/apply-migrate-again.txt"; fail=1; return 0
+  e2e_app_lidarr_check "$WORK/source/lidarr.key" "$WORK/source/lidarr.client-id" || fail=1
+  e2e_app_prowlarr_check "$WORK/source/prowlarr.key" || fail=1
+  e2e_app_qui_check || fail=1
+  # autobrr holds one downloader per edge the group runs: the release's qBittorrent
+  # and an Arr client each, which the migration seeded under names of its own.
+  e2e_app_autobrr_check QBITTORRENT SONARR RADARR LIDARR || fail=1
+  bazarr_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.bazarr-apikey}' 2>/dev/null | base64 -d || true)
+  [ -n "$bazarr_secret" ] || { echo "the release Secret holds no bazarr-apikey"; fail=1; }
+  if [ -n "$bazarr_secret" ]; then
+    printf '%s\n' "$bazarr_secret" >"$WORK/source/bazarr.secret"
+    e2e_app_bazarr_check "$WORK/source/bazarr.secret" || fail=1
   fi
-  box_files_back "$CLUSTER" "$CONFIG_PATH"
-  grep -qF "s5n in ${NS}: the plan is already applied" "$WORK/apply-migrate-again.txt" ||
-    { echo "a second run did not say the plan was already applied:"; grep -v '^$' "$WORK/apply-migrate-again.txt" | head -8; fail=1; }
-  grep -qF "nothing to change" "$WORK/apply-migrate-again.txt" ||
-    { echo "a second run wrote the release again: the apps it moved already render what it applied"; fail=1; }
-  after=$(helm_revision "$NS") || true
-  [ "$after" = "$revision" ] ||
-    { echo "a second run of the same plan added Helm revision ${after} (was ${revision})"; fail=1; }
-  echo "  the release stayed at revision ${after}"
-  # Nothing of the snapshot was made in the system's temporary directory.
-  left=$(find "$BOX_TMP" -mindepth 1 -print 2>/dev/null | head -5) || true
-  if [ -n "$left" ]; then
-    echo "box left these in \$TMPDIR, and a migrate run keeps nothing there:"
-    printf '%s\n' "$left" | sed 's/^/    /'
-    fail=1
+  e2e_app_jellyfin_check "$MIGRATE_APPS_JF_USER" "$MIGRATE_APPS_JF_PASSWORD" || fail=1
+  e2e_app_seerr_check || fail=1
+  [ "$fail" = 0 ] || return 0
+}
+
+group_box() {
+  UNIT_ARGS=(--unit-dir "$WORK/units")
+  local name=${E2E_GROUP_NAME:-} apps=${E2E_GROUP_APPS:-} receipts=${E2E_GROUP_RECEIPTS:-}
+  local migrate=${E2E_GROUP_MIGRATE:-false}
+  # The final lines name the group, as a cell's name their app.
+  SCENARIO_LABEL="group ${name}"
+  case "${E2E_GROUP_NAME:-}" in
+    [a-z0-9] | [a-z0-9][a-z0-9-]*) ;;
+    *)
+      echo "group: E2E_GROUP_NAME='${E2E_GROUP_NAME:-}' is not a group name; hack/e2egroups prints the matrix" >&2
+      exit 2
+      ;;
+  esac
+  [ -n "$apps" ] || { echo "group: E2E_GROUP_APPS names no apps; hack/e2egroups prints the matrix"; fail=1; return 0; }
+  [ -n "$receipts" ] || { echo "group: E2E_GROUP_RECEIPTS names no row; hack/e2egroups prints the matrix"; fail=1; return 0; }
+  # box's --apps is the grant's allow list; the values file is the apps' own switches.
+  APPS=$(printf '%s' "$apps" | tr ' ' ',')
+  log "group ${name}: the release runs ${apps}"
+  # shellcheck disable=SC2086 # one app name per word, from the matrix
+  group_values "$WORK/values.yaml" $apps || { fail=1; return 0; }
+  if [ "$migrate" = true ]; then
+    # shellcheck disable=SC2086 # one app name per word, from the matrix
+    group_migrate_box $apps
   else
-    echo "  \$TMPDIR (${BOX_TMP}) held nothing of the snapshot"
+    # shellcheck disable=SC2086 # one app name per word, from the matrix
+    group_install_box $apps
   fi
+  [ "$fail" = 0 ] || return 0
+  # The install's receipt is kept: the run after it replaces rows that say something
+  # different the second time (Seerr's setup), and both are the Job's word on an edge.
+  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' >"$WORK/group-receipt-1.json" ||
+    { echo "the release published no wiring status in ${NS}"; fail=1; return 0; }
+  # The group's own proof, whichever way it installed.
+  # shellcheck disable=SC2086 # one row per word, from the matrix
+  group_receipt $receipts || fail=1
+  # shellcheck disable=SC2086 # one row per word, from the matrix
+  group_edge_tests $receipts || fail=1
+}
+
+# group_install_box <app>...: the group switched on by a fresh install: the platform
+# layer, the box's release with every app in the group, and the app set and image the
+# release reports.
+group_install_box() { # group_install_box <app>...
+  local app image running want
+  log "box bootstrap: the platform layer, then the ${name} group"
+  if bootstrap "$WORK/bootstrap1.txt"; then
+    cat "$WORK/bootstrap1.txt"
+  else
+    cat "$WORK/bootstrap1.txt"; fail=1; return 0
+  fi
+  has_receipt "$WORK/bootstrap1.txt" ||
+    { echo "the install printed no wiring receipt row"; fail=1; }
+  apps_ready "group-${name}" "after the install" || return 0
+  # The app set is the group's, and each app runs the image the chart blessed for it.
+  want=$(printf '%s\n' "$@" | sort -u | tr '\n' ' ')
+  running=$($K -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' \
+    -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null |
+    sort -u | tr '\n' ' ') || true
+  echo "  apps running: ${running:-none}"
+  [ "$running" = "$want" ] ||
+    { echo "the group runs ${running:-nothing}, want ${want}"; fail=1; }
+  for app in "$@"; do
+    image=$(chart_image "$app") || { echo "could not read the chart's ${app} pin"; fail=1; return 0; }
+    wait_image_ready "${app}-0" "$image" ||
+      { echo "${app}-0 is not ready on the chart's ${image} (it runs $(pod_image "${app}-0" || true))"; fail=1; }
+  done
 }
 
 no_klog() {
@@ -12818,8 +13809,12 @@ elif [ "$SCENARIO" = migrate ]; then
   migrate_box
 elif [ "$SCENARIO" = migrate-keep ]; then
   migrate_keep_box
-elif [ "$SCENARIO" = migrate-apps ]; then
-  migrate_apps_box
+elif [ "$SCENARIO" = migrate-home ]; then
+  migrate_home_box
+elif [ "$SCENARIO" = cell ]; then
+  cell_box
+elif [ "$SCENARIO" = group ]; then
+  group_box
 else
   foreign_gateway
 fi
@@ -12829,17 +13824,24 @@ no_dev_notice
 if [ "$fail" != 0 ]; then
   log "wiring Job logs"
   $K -n "$NS" logs job/s5n-wiring --tail=80 || true
-  log "box bootstrap"
-  cat "$WORK/bootstrap1.txt" 2>/dev/null || true
+  if [ "$SCENARIO" = cell ]; then
+    log "box migrate cutover"
+    cat "$WORK/cutover.txt" 2>/dev/null || true
+  else
+    log "box bootstrap"
+    cat "$WORK/bootstrap1.txt" 2>/dev/null || true
+  fi
 fi
 
 elapsed=$SECONDS
-if [ "$fail" = 0 ]; then log "PASS (${SCENARIO})"; else log "FAIL (${SCENARIO})"; fi
-echo "wall time (${SCENARIO}): ${elapsed}s"
+# A scenario that is one of several (a cell, a group) says which in its own lines.
+LABEL=${SCENARIO_LABEL:-$SCENARIO}
+if [ "$fail" = 0 ]; then log "PASS (${LABEL})"; else log "FAIL (${LABEL})"; fi
+echo "wall time (${LABEL}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-apps ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"

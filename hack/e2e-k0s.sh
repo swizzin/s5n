@@ -1,0 +1,853 @@
+#!/usr/bin/env bash
+# The guard and the cluster on a real host, not kind: a CI runner that is thrown away.
+#
+# `box bootstrap --yes` installs k0s from the pinned, checksummed release, the platform
+# and three apps; this script then proves what a person gets on such a host: the host
+# guard's table in the runner's own netns and its boot unit, a restart that puts the
+# table back, a k0s hop to the tree's pin with every app container left running, the
+# release's own s5n image running its wiring Job, the login and an app route over the
+# box's address, a clean `box status`, and `box update` against the same tree as a no-op.
+#
+# It refuses to run anywhere but CI, because the packet filter and the systemd units it
+# writes and asserts are the runner's own. Usage: sudo GITHUB_ACTIONS=true hack/e2e-k0s.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+  echo "e2e-k0s: this writes the host's packet filter and systemd units; it runs on a CI runner (GITHUB_ACTIONS=true), never on a machine anyone keeps" >&2
+  exit 2
+fi
+if [ "$(id -u)" != "0" ]; then
+  echo "e2e-k0s: run it as root: box writes the host's packet filter" >&2
+  exit 2
+fi
+
+NS=seedbox
+# A reserved TLD, in /etc/hosts below: the runner has no public name, so the box's own
+# certificate is self-signed (the values file) and box's root CA is what curl trusts.
+DOMAIN=box.example.test
+LOGIN=alice
+DATA_PATH=/srv/s5n/data
+CONFIG_PATH=/srv/s5n/config
+# The box a host runs: bootstrap installs the running binary here, and the units name it.
+BOX=/usr/local/bin/box
+K0S_KUBECONFIG=/var/lib/k0s/pki/admin.conf
+# internal/hostconf/units.go:27 (GuardFile) and internal/hostguard/spec.go (TableName).
+GUARD_UNIT=box-host-guard.service
+GUARD_TABLE=s5n-host
+# The version this tree packages, which box is built as and asks for.
+CHART_VERSION=$(awk '$1 == "version:" { print $2; exit }' charts/s5n/Chart.yaml)
+[ -n "$CHART_VERSION" ] || {
+  echo "e2e-k0s: charts/s5n/Chart.yaml declares no version" >&2
+  exit 1
+}
+# The release runs s5n itself -- the wiring Job, the credential init containers and the
+# network-policy proof pods -- so it runs this tree's build, named by the values file below
+# the way every other e2e names its own. The tag is one no registry serves, so a pod that
+# starts before the import cannot pull a published image in its place.
+IMAGE_TAG="e2e-${CHART_VERSION}"
+WIRING_IMAGE="ghcr.io/swizzin/s5n:${IMAGE_TAG}"
+
+WORK=$(mktemp -d)
+REGISTRY="s5n-e2e-k0s-$$"
+RELEASES_PID=""
+FIXTURE_PID=""
+IMAGE_IMPORT_PID=""
+fail=0
+
+log() { printf '\n==> %s  [+%ss]\n' "$*" "$SECONDS"; }
+fatal() {
+  echo "e2e-k0s: $*" >&2
+  exit 1
+}
+
+# k is the cluster's client: k0s carries kubectl, so the runner installs no second one.
+k() { k0s kubectl --kubeconfig "$K0S_KUBECONFIG" "$@"; }
+
+# boxlog is the newest run log the command named by the prefix wrote: box's Detail
+# lines (the guard's proof among them) go only there.
+boxlog() {
+  # shellcheck disable=SC2012 # box's own log names: no spaces or glob characters
+  ls -t /var/log/box/"$1"*.log 2>/dev/null | head -1 || true
+}
+
+# shellcheck disable=SC2317,SC2329 # called from the EXIT trap, which shellcheck cannot see
+dump() {
+  echo "==> failure: box status"
+  if [ -x "$BOX" ]; then "$BOX" status 2>&1 || true; fi
+  echo "==> failure: the newest box run log"
+  newest=$(boxlog "")
+  [ -z "$newest" ] || tail -n 200 "$newest"
+  echo "==> failure: k0scontroller journal"
+  journalctl -u k0scontroller --no-pager -n 300 2>&1 || true
+  if command -v k0s >/dev/null 2>&1 && [ -r "$K0S_KUBECONFIG" ]; then
+    echo "==> failure: pods"
+    k get pods -A -o wide 2>&1 || true
+    echo "==> failure: recent events"
+    k get events -A --sort-by=.lastTimestamp 2>&1 | tail -n 40 || true
+  fi
+}
+
+# shellcheck disable=SC2317,SC2329 # called from the EXIT trap, which shellcheck cannot see
+cleanup() {
+  code=$?
+  if [ "$code" -ne 0 ]; then dump; fi
+  if [ -n "$RELEASES_PID" ]; then kill "$RELEASES_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "$FIXTURE_PID" ]; then kill "$FIXTURE_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "$IMAGE_IMPORT_PID" ]; then kill "$IMAGE_IMPORT_PID" >/dev/null 2>&1 || true; fi
+  docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
+  printf '\nE2E EXIT: %s\n' "$code"
+}
+trap cleanup EXIT
+
+# ---- the chart a user would get ---------------------------------------------
+# box installs only a chart whose manifest digest a signature covers, so this run
+# publishes the tree's chart to a registry on 127.0.0.1, signs it into a release page of
+# its own, and compiles a throwaway key into box. The runner's disk is thrown away with
+# the key, and nothing in the tree is written.
+log "the chart: helm package ${CHART_VERSION}, push to a registry on 127.0.0.1, sign it"
+docker info >/dev/null 2>&1 || fatal "docker is not usable on this runner: the chart's registry runs on it"
+REGISTRY_IMAGE=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c  # renovate: datasource=docker
+docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
+docker run -d --rm --name "$REGISTRY" -p 127.0.0.1::5000 "$REGISTRY_IMAGE" >/dev/null
+REGISTRY_PORT=$(docker port "$REGISTRY" 5000/tcp | head -1 | sed 's/.*://' || true)
+[ -n "$REGISTRY_PORT" ] || fatal "the local registry published no port"
+for i in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:${REGISTRY_PORT}/v2/" >/dev/null 2>&1; then break; fi
+  [ "$i" = 30 ] && fatal "the local registry never answered on 127.0.0.1:${REGISTRY_PORT}"
+  sleep 1
+done
+CHART_REPO="oci://127.0.0.1:${REGISTRY_PORT}/charts/s5n"
+
+# The key box checks a chart against: compiled in with -overlay, so the committed public
+# key is untouched. hack/sign reads internal/selfupdate/signing.pub under its working
+# directory, so the signer runs from the directory holding this run's key.
+SIGN_DIR="$WORK/signing"
+mkdir -p "$SIGN_DIR/internal/selfupdate"
+go run ./hack/sign keygen "$SIGN_DIR/box-signing.key" >/dev/null
+go run ./hack/sign public "$SIGN_DIR/box-signing.key" >"$SIGN_DIR/internal/selfupdate/signing.pub"
+python3 - "$PWD/internal/selfupdate/signing.pub" "$SIGN_DIR/internal/selfupdate/signing.pub" "$SIGN_DIR/overlay.json" <<'PY'
+import json, sys
+json.dump({"Replace": {sys.argv[1]: sys.argv[2]}}, open(sys.argv[3], "w"))
+PY
+go build -o "$SIGN_DIR/sign" ./hack/sign
+
+RELEASES="$WORK/releases"
+mkdir -p "$WORK/charts" "$RELEASES/releases/download/s5n-v${CHART_VERSION}"
+helm package charts/s5n --destination "$WORK/charts" >/dev/null
+helm push "$WORK/charts/s5n-${CHART_VERSION}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
+chart_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${CHART_VERSION}" 2>/dev/null |
+  tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
+[ -n "$chart_digest" ] || fatal "the registry serves no manifest digest for s5n ${CHART_VERSION}"
+(cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
+  "$SIGN_DIR/sign" sign-chart "$CHART_VERSION" "$chart_digest" "$RELEASES/releases/download/s5n-v${CHART_VERSION}" >/dev/null) ||
+  fatal "could not sign s5n ${CHART_VERSION} (${chart_digest})"
+
+# ---- the s5n image this run installs ----------------------------------------
+# The Dockerfile's VERSION is the binary's, the same build flag a release passes, so the
+# image's `s5n version` names this tag. `docker save` then holds the one artifact k0s's
+# containerd is given; nothing publishes it.
+log "the s5n image: docker build ${WIRING_IMAGE}, then save it for the node's containerd"
+docker build -q --build-arg "VERSION=${IMAGE_TAG}" -t "$WIRING_IMAGE" . >/dev/null ||
+  fatal "could not build ${WIRING_IMAGE}"
+docker save "$WIRING_IMAGE" -o "$WORK/s5n-image.tar"
+chmod 0644 "$WORK/s5n-image.tar"
+
+# ---- the k0s a hop starts from ----------------------------------------------
+# A hop is only proven from a release that runs another k0s, so this run installs a release
+# built from this tree with one pin moved back, then updates to the tree: the same images,
+# one k0s. Which pin is moved back depends on the tree:
+#   - a new Kubernetes minor here (the Renovate minor pull request): the previous published
+#     release's own k0s pin, read from that release's platform.yaml on ghcr;
+#   - otherwise the k0s patch below this tree's patch, in the same minor, whose sums come
+#     from the k0s release's own sha256sums.txt. The published releases pin the k0s this
+#     tree still pins, so that patch is the only other release a patch hop can start from.
+CUR_K0S=$(go run ./hack/versions | sed -n 's/^k0s=//p')
+[ -n "$CUR_K0S" ] || fatal "the tree pins no k0s"
+PREHOP_VERSION="${CHART_VERSION}-k0sprev"
+INSTALL_CHART="$CHART_VERSION"
+HOP=0
+
+# k0s_minor <tag>: the Kubernetes minor a k0s release tag names.
+k0s_minor() {
+  python3 -c 'import sys
+v = sys.argv[1].split("+")[0].lstrip("v").split(".")
+print(v[1])' "$1"
+}
+
+# k0s_sums <tag> <arch>: the sha256 the k0s release publishes for that asset, which is what
+# box's downloader will hash. One line, empty when the release has no such asset.
+k0s_sums() {
+  local tag=$1 arch=$2 sums
+  sums=$(curl -fsSL --max-time 120 \
+    "https://github.com/k0sproject/k0s/releases/download/${tag}/sha256sums.txt") || return 1
+  printf '%s\n' "$sums" | awk -v want="*k0s-${tag}-${arch}" '$2 == want { print $1; exit }'
+}
+
+# published_k0s: the newest published chart's k0s pin, read from its platform.yaml. It is
+# the release the minor pull request's tree follows.
+published_k0s() {
+  local token newest
+  token=$(curl -fsS --max-time 30 "https://ghcr.io/token?scope=repository:swizzin/charts/s5n:pull" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])') || return 1
+  newest=$(curl -fsS --max-time 30 -H "Authorization: Bearer ${token}" \
+    "https://ghcr.io/v2/swizzin/charts/s5n/tags/list" |
+    python3 -c 'import json, re, sys
+tags = [t for t in json.load(sys.stdin)["tags"] if re.fullmatch(r"[0-9]+(\.[0-9]+)*", t)]
+tags.sort(key=lambda t: [int(p) for p in t.split(".")])
+print(tags[-1] if tags else "")') || return 1
+  [ -n "$newest" ] || return 1
+  mkdir -p "$WORK/published-charts"
+  helm pull oci://ghcr.io/swizzin/charts/s5n --version "$newest" \
+    --destination "$WORK/published-charts" >/dev/null || return 1
+  tar -xzOf "$WORK/published-charts/s5n-${newest}.tgz" s5n/platform.yaml |
+    go run ./hack/versions /dev/stdin | sed -n 's/^k0s=//p'
+}
+
+# app_pods: one line per app pod, the three things a k0s restart would change.
+app_pods() {
+  k -n "$NS" get pods -l 'app.kubernetes.io/instance=s5n,s5n.io/app' -o json |
+    python3 -c 'import json,sys
+rows = []
+for p in json.load(sys.stdin)["items"]:
+    containers = (p.get("status") or {}).get("containerStatuses") or []
+    rows.append("%s %s %s %d" % (p["metadata"]["name"], p["metadata"]["uid"],
+        ",".join(c.get("containerID", "") for c in containers),
+        sum(c.get("restartCount", 0) for c in containers)))
+print("\n".join(sorted(rows)))'
+}
+
+# kubelet_version: what the node reports, which is the Kubernetes a hop moved.
+kubelet_version() {
+  k get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true
+}
+
+START_K0S=""
+LEG="patch hop"
+if published=$(published_k0s 2>/dev/null) && [ -n "$published" ]; then
+  echo "  the newest published release pins k0s ${published}"
+  if [ "$(k0s_minor "$published")" -lt "$(k0s_minor "$CUR_K0S")" ]; then
+    LEG="minor hop"
+    START_K0S=$published
+  fi
+else
+  echo "  the newest published chart could not be read: the start pin comes from this tree alone"
+fi
+if [ -z "$START_K0S" ]; then
+  START_K0S=$(python3 - "$CUR_K0S" <<'PY'
+import sys
+base, _, _ = sys.argv[1].partition("+")
+nums = base.lstrip("v").split(".")
+if int(nums[2]) == 0:
+    sys.exit(0)  # no patch below this one: the start is the previous minor, if any
+nums[2] = str(int(nums[2]) - 1)
+print("v" + ".".join(nums) + "+k0s.0")
+PY
+  ) || true
+fi
+
+if [ -n "$START_K0S" ]; then
+  amd_sum=$(k0s_sums "$START_K0S" amd64 || true)
+  arm_sum=$(k0s_sums "$START_K0S" arm64 || true)
+  if [ -z "$amd_sum" ] || [ -z "$arm_sum" ]; then
+    echo "  k0s ${START_K0S} publishes an asset for neither architecture box verifies: no hop leg this run"
+    START_K0S=""
+  fi
+fi
+
+if [ -n "$START_K0S" ]; then
+  log "the ${LEG}: install on k0s ${START_K0S}, then box update to ${CUR_K0S}"
+  cp -a charts/s5n "$WORK/prehop"
+  sed -i "s/^version: .*/version: ${PREHOP_VERSION}/" "$WORK/prehop/Chart.yaml"
+  python3 - "$WORK/prehop/platform.yaml" "$START_K0S" "$amd_sum" "$arm_sum" <<'PY'
+import re, sys
+path, version, amd, arm = sys.argv[1:5]
+text = open(path).read()
+text = re.sub(r"(?m)^k0s: .*$", 'k0s: "%s"' % version, text)
+text = re.sub(r"(?m)^k0sSHA256amd64: .*$", 'k0sSHA256amd64: "%s"' % amd, text)
+text = re.sub(r"(?m)^k0sSHA256arm64: .*$", 'k0sSHA256arm64: "%s"' % arm, text)
+open(path, "w").write(text)
+PY
+  helm package "$WORK/prehop" --destination "$WORK/charts" >/dev/null ||
+    fatal "could not package the pre-hop chart"
+  helm push "$WORK/charts/s5n-${PREHOP_VERSION}.tgz" \
+    "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null ||
+    fatal "could not push the pre-hop chart"
+  prehop_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+    "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${PREHOP_VERSION}" 2>/dev/null |
+    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
+  [ -n "$prehop_digest" ] || fatal "the registry serves no manifest digest for s5n ${PREHOP_VERSION}"
+  mkdir -p "$RELEASES/releases/download/s5n-v${PREHOP_VERSION}"
+  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
+    "$SIGN_DIR/sign" sign-chart "$PREHOP_VERSION" "$prehop_digest" "$RELEASES/releases/download/s5n-v${PREHOP_VERSION}" >/dev/null) ||
+    fatal "could not sign s5n ${PREHOP_VERSION} (${prehop_digest})"
+  INSTALL_CHART="$PREHOP_VERSION"
+  HOP=1
+fi
+RELEASES_PORT=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+python3 -m http.server "$RELEASES_PORT" --bind 127.0.0.1 --directory "$RELEASES" >"$WORK/releases.log" 2>&1 &
+RELEASES_PID=$!
+CHART_RELEASES="http://127.0.0.1:${RELEASES_PORT}"
+for i in $(seq 1 100); do
+  if curl -fsS -o /dev/null "${CHART_RELEASES}/" 2>/dev/null; then break; fi
+  [ "$i" = 100 ] && fatal "the release page never answered on ${CHART_RELEASES}"
+  sleep 0.1
+done
+
+log "box ${CHART_VERSION} for $(uname -m)"
+CGO_ENABLED=0 go build -overlay "$SIGN_DIR/overlay.json" \
+  -ldflags "-X main.version=${CHART_VERSION}" -o "$WORK/box" ./cmd/box
+built=$("$WORK/box" version)
+[ "$built" = "$CHART_VERSION" ] || fatal "box reports version '${built}', want the chart's ${CHART_VERSION}"
+
+# ---- the name the box answers on --------------------------------------------
+# box decides the certificate from what its own DNS answers, and the apps that sign in
+# through the login reach the box by that name: /etc/hosts is the record, pointing at
+# the address k0s will pin as the node's. The values file forces the self-signed issuer
+# so a runner with a public address does not wait on an ACME validation it cannot pass.
+log "the box's name: ${DOMAIN} resolves to this runner"
+ADDRESS=$(ip -4 route get 1.1.1.1 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')
+[ -n "$ADDRESS" ] || fatal "cannot read the address the default route sources"
+if ! grep -qE "^[^#]*[[:space:]]${DOMAIN}([[:space:]]|$)" /etc/hosts; then
+  printf '%s %s\n' "$ADDRESS" "$DOMAIN" >>/etc/hosts
+fi
+getent hosts "$DOMAIN" >/dev/null || fatal "${DOMAIN} does not resolve after the /etc/hosts entry"
+echo "  $(getent hosts "$DOMAIN" | head -1)"
+mkdir -p /root/.config/box
+# The operator's own values file: the issuer, and the image this run built. Every s5n pod
+# in the release reads the second key -- the wiring Job, the init containers and the
+# network-policy proof -- so one line names the tree's build for all of them.
+printf 'tls:\n  issuer: selfsigned\nwiring:\n  image:\n    tag: %s\n' "$IMAGE_TAG" >/root/.config/box/values.yaml
+
+openssl rand -hex 16 >"$WORK/password"
+chmod 600 "$WORK/password"
+
+# The roots an operator makes after mounting the disk: an unattended run refuses a
+# missing data path, because an unmounted disk leaves an empty directory on /. The
+# categories under them stay the wiring Job's.
+log "the data and config roots, owned by the box's user"
+mkdir -p "$DATA_PATH" "$CONFIG_PATH"
+chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
+
+# There is no containerd until box's k0s install has started it, and box applies the
+# release straight after the node is Ready. So the import retries until k0s's containerd
+# answers, and it lands long before the platform layer is done. A pod that starts first
+# waits in ImagePullBackOff: the tag is one no registry serves, so nothing else can be
+# pulled in its place.
+log "importing ${WIRING_IMAGE} into k0s's containerd as soon as k0s starts it"
+( until /usr/local/bin/k0s ctr -n k8s.io images import "$WORK/s5n-image.tar" >/dev/null 2>&1; do sleep 5; done ) &
+IMAGE_IMPORT_PID=$!
+
+# ---- the install -------------------------------------------------------------
+# A fresh host: box installs k0s, the platform (Envoy Gateway, MetalLB, cert-manager,
+# the login, the admission policy) and the guard, then hands over to configure, which
+# writes the grant and values and applies the three apps. No plan-only switch: the table
+# and the boot unit are this job's subject.
+bootstrap_args=(bootstrap --yes
+  --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$INSTALL_CHART"
+  --domain "$DOMAIN" --namespace "$NS"
+  --data-path "$DATA_PATH" --config-path "$CONFIG_PATH"
+  --apps "qbittorrent,sonarr,filebrowser"
+  --puid 1000 --pgid 1000
+  --login "$LOGIN" --password-file "$WORK/password")
+
+# Another tool's network config on the runner is what a fresh install refuses: CNI
+# takes the first file by name, so the first pods would join that network. The move box
+# asks an operator for is this script's, after the refusal is asserted.
+foreign_cni=""
+for candidate in /etc/cni/net.d/*; do
+  [ -f "$candidate" ] || continue
+  case "${candidate##*/}" in
+    10-kuberouter.conflist) : ;;
+    *) foreign_cni="$candidate" ;;
+  esac
+done
+if [ -n "$foreign_cni" ]; then
+  log "box bootstrap refuses ${foreign_cni}: another network config"
+  refusal_code=0
+  "$WORK/box" "${bootstrap_args[@]}" >"$WORK/cni-refusal.txt" 2>&1 || refusal_code=$?
+  [ "$refusal_code" != 0 ] || {
+    echo "box bootstrap installed k0s beside ${foreign_cni}"
+    fail=1
+  }
+  grep -qF "${foreign_cni}: another network config; move it aside, then run box bootstrap again" "$WORK/cni-refusal.txt" || {
+    echo "the refusal does not name ${foreign_cni} and the move:"
+    tail -n 5 "$WORK/cni-refusal.txt" | sed 's/^/    /'
+    fail=1
+  }
+  mkdir -p "$WORK/cni-aside"
+  mv "$foreign_cni" "$WORK/cni-aside/" || {
+    echo "could not move ${foreign_cni} aside"
+    fail=1
+  }
+fi
+
+log "box bootstrap --yes: k0s, the platform, and qbittorrent, sonarr, filebrowser"
+if ! "$WORK/box" "${bootstrap_args[@]}" 2>&1 | tee "$WORK/bootstrap.txt"; then
+  fatal "box bootstrap failed"
+fi
+grep -m1 -i 'k0s v' "$WORK/bootstrap.txt" || true
+[ -x "$BOX" ] || fatal "bootstrap did not install box at ${BOX}"
+installed=$("$BOX" version)
+[ "$installed" = "$CHART_VERSION" ] || fatal "${BOX} reports '${installed}', want ${CHART_VERSION}"
+if [ "$HOP" = 1 ]; then
+  # The release this run installs and the k0s it pinned, from the run log's own statement
+  # of the chart it pulled: the screen pads a column, the log is the record.
+  boot_log=$(boxlog bootstrap)
+  [ -n "$boot_log" ] || fatal "box wrote no bootstrap run log under /var/log/box"
+  grep -qF "chart s5n ${INSTALL_CHART} (" "$boot_log" ||
+    fatal "bootstrap did not install ${INSTALL_CHART}: ${boot_log} has no chart line for it"
+  bootstrapped_k0s=$(/usr/local/bin/k0s version 2>/dev/null | head -1 || true)
+  [ "$bootstrapped_k0s" = "$START_K0S" ] ||
+    fatal "the host runs k0s '${bootstrapped_k0s}', want the pre-hop ${START_K0S}"
+  echo "  the box is on chart ${INSTALL_CHART}, k0s ${bootstrapped_k0s}"
+fi
+
+# ---- the tree's own s5n image -----------------------------------------------
+# The wiring Job is the release's only s5n container, so its pod is where the image shows.
+# The values file named this run's tag, the import put that build in the node's containerd,
+# and the pod ran it: the tag names no registry, so nothing else could have been pulled.
+log "the wiring Job runs this tree's s5n image"
+images=$(/usr/local/bin/k0s ctr -n k8s.io images ls 2>/dev/null || true)
+printf '%s\n' "$images" | awk -v ref="$WIRING_IMAGE" '$1 == ref { found = 1 } END { exit !found }' ||
+  fatal "k0s's containerd has no ${WIRING_IMAGE}: the import did not land"
+imported=$(printf '%s\n' "$images" | awk -v ref="$WIRING_IMAGE" '$1 == ref { print $3; exit }')
+wire_pod=$(k -n "$NS" get pods -l s5n.io/role=wiring \
+  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+[ -n "$wire_pod" ] || fatal "the wiring Job left no pod to read the image from"
+wire_image=$(k -n "$NS" get pod "$wire_pod" -o jsonpath='{.spec.containers[0].image}')
+wire_image_id=$(k -n "$NS" get pod "$wire_pod" \
+  -o jsonpath='{.status.containerStatuses[0].imageID}' 2>/dev/null || true)
+echo "  ${wire_pod} ran ${wire_image} (${wire_image_id}); containerd lists ${imported:-no digest} for it"
+[ "$wire_image" = "$WIRING_IMAGE" ] || {
+  echo "the wiring Job does not name this run's image: the values file's tag did not reach the release"
+  fail=1
+}
+# A pod the kubelet could not resolve waits in ImagePullBackOff, so the pod's own end is
+# the proof it ran the tag: three tools name one imported archive under three digests
+# (containerd's, the container's imageID and the node's), so no comparison of them holds.
+wire_phase=$(k -n "$NS" get pod "$wire_pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+[ "$wire_phase" = "Succeeded" ] || {
+  echo "the wiring pod ended ${wire_phase:-unknown}, not Succeeded: the image was not in the node"
+  fail=1
+}
+
+# ---- the guard in this runner's netns ---------------------------------------
+log "the host guard: the proof box ran, and the table it wrote"
+guard_log=$(boxlog bootstrap)
+[ -n "$guard_log" ] || fatal "box wrote no bootstrap run log under /var/log/box"
+guard_line=$(grep -h "the host guard answers: root reaches" "$guard_log" | tail -1 || true)
+if [ -z "$guard_line" ]; then
+  echo "no host-guard proof line in ${guard_log}"
+  fail=1
+else
+  echo "  ${guard_line}"
+  case "$guard_line" in
+    *"uid 65534 is refused"*) : ;;
+    *) echo "the guard's proof line does not say uid 65534 is refused"; fail=1 ;;
+  esac
+fi
+if grep -Eq "host guard not written|the host guard is not scheduled|the host guard is written but not proven|an unprivileged process still reached" "$guard_log"; then
+  echo "bootstrap carried a host-guard warning:"
+  grep -E "host guard not written|the host guard is not scheduled|the host guard is written but not proven|an unprivileged process still reached" "$guard_log"
+  fail=1
+fi
+
+if nft list table inet "$GUARD_TABLE" >"$WORK/nft.txt" 2>&1; then
+  sed -n '1,40p' "$WORK/nft.txt"
+  for want in "set cluster4" "set trusted" "chain output"; do
+    grep -q "$want" "$WORK/nft.txt" || {
+      echo "the guard's table has no '${want}'"
+      fail=1
+    }
+  done
+  grep -q "reject" "$WORK/nft.txt" || {
+    echo "the guard's chain rejects nothing"
+    fail=1
+  }
+else
+  echo "nft has no inet ${GUARD_TABLE} table"
+  fail=1
+fi
+
+# Every live pod's address is inside the networks the table was written for: a set
+# that misses one address refuses nothing for it. hostNetwork pods are the host.
+guard_networks=$(sed -n 's/.*elements = { \(.*\) }/\1/p' "$WORK/nft.txt" 2>/dev/null | grep / | head -1 | tr ',' ' ')
+read -r -a networks <<<"$guard_networks"
+pod_addresses=0
+outside_pods=0
+while read -r pod ip; do
+  [ -n "$ip" ] || continue
+  pod_addresses=$((pod_addresses + 1))
+  if ! python3 -c 'import ipaddress, sys
+ip = ipaddress.ip_address(sys.argv[1])
+nets = [ipaddress.ip_network(n) for n in sys.argv[2:]]
+sys.exit(0 if any(ip in n for n in nets) else 1)' "$ip" "${networks[@]}"; then
+    echo "  ${pod} is at ${ip}, outside ${guard_networks}"
+    outside_pods=$((outside_pods + 1))
+  fi
+done <<<"$(k get pods -A -o 'custom-columns=NS:.metadata.namespace,P:.metadata.name,HOSTNET:.spec.hostNetwork,IP:.status.podIP,PHASE:.status.phase' --no-headers 2>/dev/null |
+  awk '$3 != "true" && $4 != "<none>" && $5 == "Running" { print $1 "/" $2 " " $4 }' || true)"
+[ "$pod_addresses" != 0 ] || {
+  echo "no live pod reports an address, so the table's coverage is not proven"
+  fail=1
+}
+[ "$outside_pods" = 0 ] || {
+  echo "${outside_pods} live pod address(es) are outside the table"
+  fail=1
+}
+[ "$outside_pods" -gt 0 ] || [ "$pod_addresses" = 0 ] ||
+  echo "  all ${pod_addresses} live pod addresses are inside ${guard_networks}"
+
+log "the boot unit and a restart, the stand-in for a reboot"
+if ! systemctl is-enabled "$GUARD_UNIT" >/dev/null 2>&1; then
+  echo "${GUARD_UNIT} is not enabled: the table will not survive a reboot"
+  fail=1
+fi
+grep -qF "ExecStart=${BOX} host-guard load --record /etc/s5n/cluster.yaml" "/etc/systemd/system/${GUARD_UNIT}" || {
+  echo "${GUARD_UNIT} does not run the installed box to load the record"
+  fail=1
+}
+nft delete table inet "$GUARD_TABLE" || {
+  echo "could not delete the guard's table"
+  fail=1
+}
+if nft list table inet "$GUARD_TABLE" >/dev/null 2>&1; then
+  echo "the table is still there after nft delete"
+  fail=1
+fi
+systemctl restart "$GUARD_UNIT"
+for i in $(seq 1 30); do
+  if nft list table inet "$GUARD_TABLE" >/dev/null 2>&1; then break; fi
+  [ "$i" = 30 ] && {
+    echo "${GUARD_UNIT} did not put the table back"
+    fail=1
+  }
+  sleep 1
+done
+if nft list table inet "$GUARD_TABLE" >"$WORK/nft-after-restart.txt" 2>&1 &&
+  grep -q "chain output" "$WORK/nft-after-restart.txt"; then
+  echo "  the table is back after the restart"
+else
+  echo "the reloaded table has no output chain"
+  fail=1
+fi
+
+# ---- the k0s hop -------------------------------------------------------------
+# A k0s restart does not take the containers down: containerd's shims keep them running
+# while k0s and the kubelet restart. That is asserted, not assumed -- every app pod must
+# keep its UID, its container IDs and its restart count -- and so is the way back, the
+# backup, the guard and the chart.
+if [ "$HOP" = 1 ]; then
+  log "the ${LEG}: k0s ${START_K0S} -> ${CUR_K0S}, and the box it was serving"
+  before_pods=$(app_pods) || fatal "could not read the app pods before the hop"
+  before_kubelet=$(kubelet_version)
+  [ -n "$before_pods" ] || fatal "no app pod to prove continuity with"
+  echo "  before: node kubelet ${before_kubelet}, $(printf '%s\n' "$before_pods" | grep -c .) app pods"
+
+  hop_check=$("$BOX" update --check --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" 2>&1) || true
+  if ! printf '%s\n' "$hop_check" | grep -Fq "${START_K0S} → ${CUR_K0S}"; then
+    echo "box update --check does not plan the k0s move:"
+    printf '%s\n' "$hop_check" | sed 's/^/    /'
+    fail=1
+  fi
+
+  hop_started=$SECONDS
+  hop_out="$WORK/update-hop.txt"
+  if "$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" >"$hop_out" 2>&1; then
+    cat "$hop_out"
+  else
+    cat "$hop_out"
+    fail=1
+  fi
+  hop_time=$((SECONDS - hop_started))
+  echo "  the hop took ${hop_time}s"
+
+  after_kubelet=$(kubelet_version)
+  echo "  after: node kubelet ${after_kubelet}"
+  case "$after_kubelet" in
+    *"+k0s"*) : ;;
+    *)
+      echo "the node is not a k0s node after the hop"
+      fail=1
+      ;;
+  esac
+  [ "$after_kubelet" != "$before_kubelet" ] ||
+    { echo "the node's kubelet did not move from ${before_kubelet}"; fail=1; }
+  want_kubelet=${CUR_K0S%%+*}
+  case "$after_kubelet" in
+    "${want_kubelet}"*) : ;;
+    *)
+      echo "the node runs ${after_kubelet}, not ${want_kubelet}, the release's pin"
+      fail=1
+      ;;
+  esac
+
+  after_pods=$(app_pods) || fatal "could not read the app pods after the hop"
+  if [ "$before_pods" = "$after_pods" ]; then
+    echo "  every app pod kept its UID, its container IDs and its restart count"
+  else
+    echo "a container restarted on the k0s hop:"
+    diff <(printf '%s\n' "$before_pods") <(printf '%s\n' "$after_pods") | sed 's/^/    /' || true
+    fail=1
+  fi
+
+  backups=$(find /var/lib/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
+  [ "${backups:-0}" -ge 1 ] ||
+    { echo "the hop left no k0s backup under /var/lib/s5n/k0s-backups"; fail=1; }
+  echo "  ${backups:-0} k0s backup(s) under /var/lib/s5n/k0s-backups"
+  nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
+    { echo "the host guard's table is gone after the hop"; fail=1; }
+  if ! grep -qF "k0s" "$hop_out" || ! grep -qF "${START_K0S} → ${CUR_K0S}" "$hop_out"; then
+    echo "the update has no row for the k0s move"; fail=1
+  fi
+  grep -qF "✓ ${INSTALL_CHART} → ${CHART_VERSION}" "$hop_out" ||
+    { echo "the update did not move the release to ${CHART_VERSION}"; fail=1; }
+else
+  log "the k0s hop: skipped, this tree has no earlier k0s release to hop from"
+fi
+
+# ---- the two dials -----------------------------------------------------------
+# One pod's own address, port read from the pod: root connects and uid 65534 is refused.
+log "box host-guard probe as root, then as uid 65534"
+qbt_pod=""
+qbt_ip=""
+qbt_port=""
+for i in $(seq 1 60); do
+  qbt_pod=$(k -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+  qbt_ip=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+  qbt_port=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.spec.containers[0].ports[?(@.name=="http")].containerPort}' 2>/dev/null || true)
+  if [ -n "$qbt_ip" ] && [ -n "$qbt_port" ]; then break; fi
+  [ "$i" = 60 ] && fatal "the qbittorrent pod reports no address and port"
+  sleep 2
+done
+target="${qbt_ip}:${qbt_port}"
+root_code=0
+"$BOX" host-guard probe --address "$target" --timeout 5s || root_code=$?
+echo "  root -> ${target}: exit ${root_code} (0 is connected)"
+[ "$root_code" = 0 ] || {
+  echo "root could not reach a pod, so the guard is refusing more than it should"
+  fail=1
+}
+nobody_code=0
+setpriv --reuid=65534 --regid=65534 --clear-groups \
+  "$BOX" host-guard probe --address "$target" --timeout 5s || nobody_code=$?
+echo "  uid 65534 -> ${target}: exit ${nobody_code} (3 is refused)"
+[ "$nobody_code" = 3 ] || {
+  echo "uid 65534 was not refused: exit ${nobody_code}"
+  fail=1
+}
+
+# ---- the box a person reaches -------------------------------------------------
+log "the login and an app route over the box's address"
+gw=$(k -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)
+[ -n "$gw" ] || fatal "the Gateway reports no address"
+echo "  ${DOMAIN} is ${ADDRESS} in /etc/hosts; the Gateway serves ${gw}"
+k -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
+  base64 -d >"$WORK/root-ca.pem" || true
+grep -q "BEGIN CERTIFICATE" "$WORK/root-ca.pem" || fatal "cert-manager/s5n-root-ca carries no certificate"
+
+curl_gw() { curl -sS --max-time 15 --resolve "${DOMAIN}:443:${gw}" --cacert "$WORK/root-ca.pem" "$@"; }
+# Sonarr's page, not /sonarr/ping: the login bypasses an Arr's ping and api so integrations
+# reach it, so the page is what proves the edge asks for a person.
+code=$(curl_gw -o /dev/null -D "$WORK/app.hdrs" -w '%{http_code}' "https://${DOMAIN}/sonarr/" 2>"$WORK/app.err" || true)
+location=$(sed -n 's/^[Ll]ocation: *//p' "$WORK/app.hdrs" 2>/dev/null | tr -d '\r' | head -1) || true
+echo "  GET https://${DOMAIN}/sonarr/: ${code} -> ${location}"
+[ "$code" = 302 ] || {
+  echo "an unauthenticated app route did not answer 302"
+  cat "$WORK/app.err" 2>/dev/null || true
+  fail=1
+}
+case "$location" in
+  "https://${DOMAIN}/auth/"*) : ;;
+  *)
+    echo "the app route does not send the browser to the box's login"
+    fail=1
+    ;;
+esac
+code=$(curl_gw -o "$WORK/portal.html" -w '%{http_code}' "https://${DOMAIN}/auth/" 2>"$WORK/portal.err" || true)
+echo "  GET https://${DOMAIN}/auth/: ${code}"
+[ "$code" = 200 ] || {
+  echo "the login page did not answer 200"
+  cat "$WORK/portal.err" 2>/dev/null || true
+  fail=1
+}
+body=$(python3 -c 'import json, sys
+print(json.dumps({"username": sys.argv[1], "password": sys.argv[2]}))' "$LOGIN" "$(cat "$WORK/password")")
+code=$(curl_gw -o "$WORK/firstfactor.json" -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' --data "$body" "https://${DOMAIN}/auth/api/firstfactor" 2>"$WORK/firstfactor.err" || true)
+echo "  POST https://${DOMAIN}/auth/api/firstfactor: ${code}"
+if [ "$code" != 200 ] ||
+  ! python3 -c 'import json, sys
+sys.exit(0 if json.load(open(sys.argv[1])).get("status") == "OK" else 1)' "$WORK/firstfactor.json" 2>/dev/null; then
+  echo "the login refused the box's own account"
+  fail=1
+fi
+
+log "box status"
+status_code=0
+"$BOX" status >"$WORK/status.txt" 2>&1 || status_code=$?
+cat "$WORK/status.txt"
+[ "$status_code" = 0 ] || {
+  echo "box status exited ${status_code}"
+  fail=1
+}
+grep -q "guard on" "$WORK/status.txt" || {
+  echo "box status does not report the guard on"
+  fail=1
+}
+grep -qF "s5n ${CHART_VERSION}" "$WORK/status.txt" || {
+  echo "box status does not report release ${CHART_VERSION}"
+  fail=1
+}
+for app in qbittorrent sonarr filebrowser; do
+  grep -Eq "${app} +.*ready" "$WORK/status.txt" || {
+    echo "box status has no ready row for ${app}"
+    fail=1
+  }
+done
+kubelet=$(k get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true)
+echo "  node kubelet ${kubelet}"
+case "$kubelet" in
+  *"+k0s"*) : ;;
+  *)
+    echo "the node is not a k0s node"
+    fail=1
+    ;;
+esac
+
+# ---- the update path, once on k0s -------------------------------------------
+log "box update --yes against the same tree: current, so nothing moves"
+release_secrets_before=$(k -n "$NS" get secret -l owner=helm,name=s5n -o name | sort)
+update_code=0
+"$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+  >"$WORK/update.txt" 2>&1 || update_code=$?
+cat "$WORK/update.txt"
+[ "$update_code" = 0 ] || {
+  echo "box update exited ${update_code}"
+  fail=1
+}
+grep -qF "s5n ${CHART_VERSION} is current" "$WORK/update.txt" || {
+  echo "box update did not report ${CHART_VERSION} current"
+  fail=1
+}
+release_secrets_after=$(k -n "$NS" get secret -l owner=helm,name=s5n -o name | sort)
+[ "$release_secrets_before" = "$release_secrets_after" ] || {
+  echo "box update wrote a Helm revision for a box that was already current"
+  fail=1
+}
+
+# ---- the hop that fails ------------------------------------------------------
+# A k0s release whose bytes are verified and will not run. The fixture is a script that
+# exits 1, the chart pins its sum, and box downloads it from a server of its own
+# (--k0s-release-base, a dev switch). What a person gets is the version they had: the
+# archive, the row with the log, the chart where it was, and the apps still serving.
+log "the failure hop: a k0s that downloads, verifies and never starts"
+BROKEN_K0S=$(python3 - "$CUR_K0S" <<'PY'
+import sys
+base, _, _ = sys.argv[1].partition("+")
+nums = base.lstrip("v").split(".")
+nums[2] = str(int(nums[2]) + 1)
+print("v" + ".".join(nums) + "+k0s.0")
+PY
+)
+BROKEN_CHART=$(python3 - "$CHART_VERSION" <<'PY'
+import sys
+parts = sys.argv[1].split(".")
+parts[2] = str(int(parts[2]) + 1)
+print(".".join(parts))
+PY
+)
+fixture_arch=$(uname -m)
+case "$fixture_arch" in
+  x86_64 | amd64) fixture_arch=amd64 ;;
+  aarch64 | arm64) fixture_arch=arm64 ;;
+esac
+mkdir -p "$WORK/fixture/${BROKEN_K0S}"
+fixture="$WORK/fixture/${BROKEN_K0S}/k0s-${BROKEN_K0S}-${fixture_arch}"
+printf '#!/bin/sh\necho "k0s: a test fixture, and it never starts" >&2\nexit 1\n' >"$fixture"
+chmod 755 "$fixture"
+broken_sum=$(sha256sum "$fixture" | awk '{ print $1 }')
+
+FIXTURE_PORT=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+python3 -m http.server "$FIXTURE_PORT" --bind 127.0.0.1 --directory "$WORK/fixture" >"$WORK/fixture.log" 2>&1 &
+FIXTURE_PID=$!
+for i in $(seq 1 100); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:${FIXTURE_PORT}/" 2>/dev/null; then break; fi
+  [ "$i" = 100 ] && fatal "the fixture server never answered on 127.0.0.1:${FIXTURE_PORT}"
+  sleep 0.1
+done
+
+cp -a charts/s5n "$WORK/broken"
+sed -i "s/^version: .*/version: ${BROKEN_CHART}/" "$WORK/broken/Chart.yaml"
+python3 - "$WORK/broken/platform.yaml" "$BROKEN_K0S" "$broken_sum" <<'PY'
+import re, sys
+path, version, sum = sys.argv[1:4]
+text = open(path).read()
+text = re.sub(r"(?m)^k0s: .*$", 'k0s: "%s"' % version, text)
+text = re.sub(r"(?m)^k0sSHA256amd64: .*$", 'k0sSHA256amd64: "%s"' % sum, text)
+text = re.sub(r"(?m)^k0sSHA256arm64: .*$", 'k0sSHA256arm64: "%s"' % sum, text)
+open(path, "w").write(text)
+PY
+helm package "$WORK/broken" --destination "$WORK/charts" >/dev/null ||
+  fatal "could not package the failure-hop chart"
+helm push "$WORK/charts/s5n-${BROKEN_CHART}.tgz" \
+  "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null ||
+  fatal "could not push the failure-hop chart"
+broken_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${BROKEN_CHART}" 2>/dev/null |
+  tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
+[ -n "$broken_digest" ] || fatal "the registry serves no manifest digest for s5n ${BROKEN_CHART}"
+mkdir -p "$RELEASES/releases/download/s5n-v${BROKEN_CHART}"
+(cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
+  "$SIGN_DIR/sign" sign-chart "$BROKEN_CHART" "$broken_digest" "$RELEASES/releases/download/s5n-v${BROKEN_CHART}" >/dev/null) ||
+  fatal "could not sign s5n ${BROKEN_CHART} (${broken_digest})"
+
+broken_pods=$(app_pods) || fatal "could not read the app pods before the failure hop"
+broken_kubelet=$(kubelet_version)
+broken_code=0
+"$BOX" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+  --k0s-release-base "http://127.0.0.1:${FIXTURE_PORT}" >"$WORK/update-broken.txt" 2>&1 || broken_code=$?
+cat "$WORK/update-broken.txt"
+[ "$broken_code" != 0 ] ||
+  { echo "the update reported success over a k0s that never started"; fail=1; }
+grep -qF "back on ${CUR_K0S}" "$WORK/update-broken.txt" ||
+  { echo "the failed hop does not name the version it is back on"; fail=1; }
+grep -qF "the log is " "$WORK/update-broken.txt" ||
+  { echo "the failed hop does not name the log a person reads"; fail=1; }
+# What the box is on, from status's own line: the failure note wraps, and the
+# release is data.
+"$BOX" status >"$WORK/status-after-broken.txt" 2>&1 || true
+grep -qF "s5n ${CHART_VERSION}" "$WORK/status-after-broken.txt" ||
+  {
+    echo "the release moved over a k0s that never started:"
+    head -3 "$WORK/status-after-broken.txt"
+    fail=1
+  }
+broken_version=$(/usr/local/bin/k0s version 2>/dev/null | head -1 || true)
+[ "$broken_version" = "$CUR_K0S" ] ||
+  { echo "the host runs k0s '${broken_version}' after a failed hop, want ${CUR_K0S}"; fail=1; }
+[ "$(kubelet_version)" = "$broken_kubelet" ] ||
+  { echo "the node's kubelet moved on a hop that failed"; fail=1; }
+broken_after=$(app_pods) || fatal "could not read the app pods after the failure hop"
+if [ "$broken_after" = "$broken_pods" ]; then
+  echo "  the apps kept running through the failed hop"
+else
+  echo "a container restarted on a hop that failed:"
+  diff <(printf '%s\n' "$broken_pods") <(printf '%s\n' "$broken_after") | sed 's/^/    /' || true
+  fail=1
+fi
+nft list table inet "$GUARD_TABLE" >/dev/null 2>&1 ||
+  { echo "the host guard's table is gone after a failed hop"; fail=1; }
+backups=$(find /var/lib/s5n/k0s-backups -maxdepth 1 -name 'k0s_backup_*.tar.gz' 2>/dev/null | grep -c . || true)
+[ "${backups:-0}" -ge 1 ] ||
+  { echo "a hop that failed left no archive to restore"; fail=1; }
+kill "$FIXTURE_PID" >/dev/null 2>&1 || true
+FIXTURE_PID=""
+
+if [ "$fail" = 0 ]; then log "PASS (k0s, $(uname -m))"; else log "FAIL (k0s, $(uname -m))"; fi
+echo "wall time (k0s, $(uname -m)): ${SECONDS}s"
+exit "$fail"

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Every tracked file the shell lint covers, one path per line: a script whose shebang
+# names a shell, and a fragment a script sources, which carries `# shellcheck shell=`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+git ls-files | while IFS= read -r file; do
+  [ -f "$file" ] || continue
+  # Two bytes first: a binary's first line is not text, and reading one floods stderr.
+  case "$(head -c 2 -- "$file" 2>/dev/null || true)" in
+  '#!')
+    first=$(head -1 -- "$file" 2>/dev/null || true)
+    interp=${first#\#!}
+    interp=${interp##*[/ ]}
+    case "$interp" in
+    sh | bash | dash | ksh) printf '%s\n' "$file" ;;
+    esac
+    ;;
+  *)
+    if grep -qxE '# shellcheck shell=(sh|bash|dash|ksh)' -- "$file" 2>/dev/null; then
+      printf '%s\n' "$file"
+    fi
+    ;;
+  esac
+done

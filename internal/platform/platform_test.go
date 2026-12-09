@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,23 +61,39 @@ func (f *fakeReleases) Install(_ context.Context, spec Release) error {
 }
 
 type fakeCluster struct {
+	// mu is Denied's concurrency: the access questions go out together.
+	mu            sync.Mutex
 	deny          string
 	denyNamespace string
 	ip            string
-	writes        [][]map[string]any
-	awaits        []Wait
-	allowed       []Access
-	applyErrs     []error
-	tr            *trace
+	// lua is the running Envoy Gateway configuration's answer; box's own install
+	// writes it, so a fixture without a release at its pin never reads it.
+	lua       bool
+	writes    [][]map[string]any
+	awaits    []Wait
+	allowed   []Access
+	applyErrs []error
+	tr        *trace
 	// certNotReady is how many Certificate reads still answer "not ready".
 	certNotReady int
 	// certReason is what a not-ready Certificate says; certReads counts the polls.
 	certReason string
 	certReads  int
+	// objects is what Get answers, by kind/namespace/name: an object the test did
+	// not put there is absent.
+	objects map[string]map[string]any
+}
+
+// Get answers from the objects the test put there.
+func (f *fakeCluster) Get(_ context.Context, _, _, kind, namespace, name string) (map[string]any, bool, error) {
+	obj, ok := f.objects[kind+"/"+namespace+"/"+name]
+	return obj, ok, nil
 }
 
 func (f *fakeCluster) Allowed(_ context.Context, a Access) (bool, error) {
+	f.mu.Lock()
 	f.allowed = append(f.allowed, a)
+	f.mu.Unlock()
 	if a.Resource == f.deny && (f.denyNamespace == "" || a.Namespace == f.denyNamespace) {
 		return false, nil
 	}
@@ -109,6 +126,8 @@ func (f *fakeCluster) Await(_ context.Context, w Wait) error {
 	f.tr.add("await:" + w.String())
 	return nil
 }
+
+func (f *fakeCluster) LuaEnabled(context.Context) (bool, error) { return f.lua, nil }
 
 func (f *fakeCluster) CertificateReady(_ context.Context, _, _ string) (bool, string, error) {
 	f.tr.add("certificate-ready")
@@ -199,7 +218,7 @@ func newFixture() *fixture {
 	f := &fixture{
 		tr:      &trace{},
 		log:     &bytes.Buffer{},
-		cl:      &fakeCluster{},
+		cl:      &fakeCluster{lua: true, objects: map[string]map[string]any{}},
 		rel:     &fakeReleases{},
 		confirm: &fakeConfirm{answer: true},
 		probe:   &fakeProbe{reachCode: 404},
@@ -1021,6 +1040,90 @@ func TestApplyVerifiesBoxMetalLBWithoutAsking(t *testing.T) {
 	}
 }
 
+// The controller box installs carries the Lua extension on: the login's filter
+// needs it, and a controller without it fails every /auth request with a 500.
+func TestEnvoyGatewayInstallsWithLuaEnabled(t *testing.T) {
+	plan, err := BuildPlan(pins, allInstall, "eg", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec Release
+	for _, s := range plan.Steps {
+		if s.Kind == StepRelease && s.Release.Name == EnvoyGatewayRelease {
+			spec = s.Release
+		}
+	}
+	if spec.Name == "" {
+		t.Fatal("the plan installs no Envoy Gateway")
+	}
+	config, _ := spec.Values["config"].(map[string]any)
+	gateway, _ := config["envoyGateway"].(map[string]any)
+	apis, _ := gateway["extensionApis"].(map[string]any)
+	if on, _ := apis["enableLua"].(bool); !on {
+		t.Fatalf("Envoy Gateway values = %v, want extensionApis.enableLua true", spec.Values)
+	}
+	// The chart puts no checksum of its configuration on the controller's pod, so a
+	// flag change alone leaves the running controller on the old file until the
+	// kubelet syncs the mount. The annotation changes the pod template, Helm rolls the
+	// controller and waits for it, and the filter is written only after.
+	deployment, _ := spec.Values["deployment"].(map[string]any)
+	pod, _ := deployment["pod"].(map[string]any)
+	annotations, _ := pod["annotations"].(map[string]any)
+	if annotations[LuaAnnotation] != "on" {
+		t.Fatalf("Envoy Gateway values = %v, want the controller's pod annotated %s: on", spec.Values, LuaAnnotation)
+	}
+}
+
+// A release at its pin can still lack a value box writes today: a box installed
+// before the Lua flag existed gets the Helm call that adds it, once.
+func TestApplyRefreshesAPinnedEnvoyGatewayWithoutLua(t *testing.T) {
+	f := newFixture()
+	f.cl.lua = false
+	f.rel.versions = map[string]string{
+		"envoy-gateway-system/envoy-gateway": pins.EnvoyGateway,
+		"cert-manager/cert-manager":          pins.CertManager,
+		"metallb-system/metallb":             pins.MetalLB,
+	}
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	var envoy *Release
+	for i := range f.rel.installed {
+		if f.rel.installed[i].Name == EnvoyGatewayRelease {
+			envoy = &f.rel.installed[i]
+		}
+	}
+	if envoy == nil {
+		t.Fatalf("Helm was not called for a pinned Envoy Gateway whose configuration has Lua off: %+v", f.rel.installed)
+	}
+	config, _ := envoy.Values["config"].(map[string]any)
+	gateway, _ := config["envoyGateway"].(map[string]any)
+	apis, _ := gateway["extensionApis"].(map[string]any)
+	if on, _ := apis["enableLua"].(bool); !on {
+		t.Fatalf("the refresh values = %v, want extensionApis.enableLua true", envoy.Values)
+	}
+}
+
+// The controller's configuration is a YAML document in a ConfigMap; only its
+// extensionApis.enableLua says the Lua extension is on, and a document box cannot
+// read says no.
+func TestLuaEnabledReadsTheExtensionApis(t *testing.T) {
+	cases := map[string]bool{
+		"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis:\n  enableLua: true\n":  true,
+		"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis:\n  enableLua: false\n": false,
+		"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\n":                                     false,
+		"not: [valid\n": false,
+		"":              false,
+	}
+	for configuration, want := range cases {
+		if got := LuaEnabled(configuration); got != want {
+			t.Errorf("LuaEnabled(%q) = %v, want %v", configuration, got, want)
+		}
+	}
+}
+
 // A release already at the pinned version is verified, not sent to Helm: a
 // second bootstrap must do no writes, and piling up Helm revisions is a write.
 func TestApplyVerifiesPinnedReleases(t *testing.T) {
@@ -1109,14 +1212,53 @@ func TestApplyInstallsCertManager(t *testing.T) {
 	}
 }
 
+// TestTheGatewayPinsPathNormalisation: the login's bypass regexes and an app's
+// own routes must read the same path, so the policy that travels with the Gateway
+// refuses escaped slashes and keeps merging adjacent ones. Envoy normalises dot
+// segments on the way in whatever this says; the other two are the fields that can
+// otherwise be a default, and a default is not a pin.
+func TestTheGatewayPinsPathNormalisation(t *testing.T) {
+	docs, err := gatewayObjects("eg", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy map[string]any
+	for _, doc := range docs {
+		if kind, _, _ := objectMeta(doc); kind == "ClientTrafficPolicy" {
+			policy = doc
+		}
+	}
+	if policy == nil {
+		t.Fatal("the Gateway manifest carries no ClientTrafficPolicy: the path the login judges is Envoy Gateway's default, not a pin")
+	}
+	if kind, ns, name := objectMeta(policy); ns != GatewayNamespace || name != "s5n-paths" {
+		t.Fatalf("policy = %s %s/%s, want %s/s5n-paths", kind, ns, name, GatewayNamespace)
+	}
+	spec, _ := policy["spec"].(map[string]any)
+	ref, _ := spec["targetRef"].(map[string]any)
+	if ref == nil || ref["group"] != "gateway.networking.k8s.io" || ref["kind"] != "Gateway" || ref["name"] != GatewayName {
+		t.Fatalf("targetRef = %v, want Gateway %s", ref, GatewayName)
+	}
+	path, _ := spec["path"].(map[string]any)
+	if path == nil {
+		t.Fatal("the policy sets no path: every field is still the implementation's default")
+	}
+	if got := path["escapedSlashesAction"]; got != "RejectRequest" {
+		t.Errorf("escapedSlashesAction = %v, want RejectRequest", got)
+	}
+	if got, ok := path["disableMergeSlashes"].(bool); !ok || got {
+		t.Errorf("disableMergeSlashes = %v (set %v), want false pinned: adjacent slashes merge", got, ok)
+	}
+}
+
 // The embedded manifests are what the e2e applies with kubectl.
 func TestEmbeddedManifests(t *testing.T) {
 	docs, err := ParseManifests(gatewayManifest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(docs) != 3 {
-		t.Fatalf("gateway manifest has %d documents, want namespace + GatewayClass + Gateway", len(docs))
+	if len(docs) != 4 {
+		t.Fatalf("gateway manifest has %d documents, want namespace + GatewayClass + Gateway + ClientTrafficPolicy", len(docs))
 	}
 	if kind, _, name := objectMeta(docs[0]); kind != "Namespace" || name != GatewayNamespace {
 		t.Fatalf("first document = %s %s", kind, name)
@@ -1126,6 +1268,9 @@ func TestEmbeddedManifests(t *testing.T) {
 	}
 	if kind, ns, name := objectMeta(docs[2]); kind != "Gateway" || ns != GatewayNamespace || name != GatewayName {
 		t.Fatalf("third document = %s %s/%s", kind, ns, name)
+	}
+	if kind, ns, name := objectMeta(docs[3]); kind != "ClientTrafficPolicy" || ns != GatewayNamespace || name != "s5n-paths" {
+		t.Fatalf("fourth document = %s %s/%s", kind, ns, name)
 	}
 
 	docs, err = ParseManifests(admissionPolicy)
@@ -1293,7 +1438,7 @@ func TestEmbeddedIssuers(t *testing.T) {
 
 	// The root is a CA Certificate in cert-manager -- the namespace a
 	// ClusterIssuer's ca.secretName is read from -- with a long life and a
-	// year's renewal margin, ECDSA P-256, and no key anywhere in this file.
+	// year's renewal margin, ECDSA P-384, and no key anywhere in this file.
 	root := byName[RootCertificateName]
 	if root == nil {
 		t.Fatalf("no %s", RootCertificateName)
@@ -1312,8 +1457,8 @@ func TestEmbeddedIssuers(t *testing.T) {
 		t.Fatalf("the root lives %v and renews %v before expiry, want ten years and one", spec["duration"], spec["renewBefore"])
 	}
 	key, _ := spec["privateKey"].(map[string]any)
-	if key["algorithm"] != "ECDSA" || key["size"] != float64(256) {
-		t.Fatalf("the root's key = %v, want ECDSA P-256", spec["privateKey"])
+	if key["algorithm"] != "ECDSA" || key["size"] != float64(384) {
+		t.Fatalf("the root's key = %v, want ECDSA P-384", spec["privateKey"])
 	}
 	// A rotated root key would orphan every anchor copied into a seedbox
 	// namespace the moment the root renews.
@@ -1517,6 +1662,56 @@ func TestApplyStopsWhenTheFirewallRefuses(t *testing.T) {
 	}
 }
 
+// A plan whose every step is already there changes nothing, so a re-run asks no
+// question and proceeds; one step that moves keeps the question.
+func TestAPlanWithNothingToChangeIsNotAsked(t *testing.T) {
+	policy := []map[string]any{{
+		"apiVersion": "admissionregistration.k8s.io/v1",
+		"kind":       "ValidatingAdmissionPolicy",
+		"metadata":   map[string]any{"name": "s5n-grant"},
+	}}
+	cases := []struct {
+		name  string
+		steps []Step
+		asks  int
+	}{
+		{
+			name: "every step is already there",
+			steps: []Step{
+				{Kind: StepRelease, Release: Release{Name: EnvoyGatewayRelease, Version: pins.EnvoyGateway}, InstalledVersion: pins.EnvoyGateway},
+				{Kind: StepManifests, Already: true, What: "admission policies", Documents: policy},
+			},
+			asks: 0,
+		},
+		{
+			name: "a release to install",
+			steps: []Step{
+				{Kind: StepManifests, Already: true, What: "admission policies", Documents: policy},
+				{Kind: StepRelease, Release: Release{Name: EnvoyGatewayRelease, Version: pins.EnvoyGateway}},
+			},
+			asks: 1,
+		},
+		{
+			name: "objects that are not there",
+			steps: []Step{
+				{Kind: StepManifests, What: "admission policies", Documents: policy},
+			},
+			asks: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			if _, err := f.d.ApplyPlan(context.Background(), Plan{Steps: tc.steps}); err != nil {
+				t.Fatalf("ApplyPlan: %v", err)
+			}
+			if f.confirm.asked != tc.asks {
+				t.Fatalf("asked %d questions, want %d:\n%s", f.confirm.asked, tc.asks, f.log)
+			}
+		})
+	}
+}
+
 // TestACallerThatShowsThePlanIsNotAsked: a migration asks once for the whole
 // run, and shows the platform plan inside that question. This package then both
 // stays quiet about the plan and takes no answer of its own -- the contrast is
@@ -1644,5 +1839,71 @@ func TestAReachableCheckWithNoAddressSaysNothingIsLeft(t *testing.T) {
 	want := "Gateway " + GatewayNamespace + "/" + GatewayName + " still has no address after another 1m0s (" + gatewayAddressNotAssigned + "): its Service got no LoadBalancer address and box has nothing left to install"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+// A run over a platform box already has the admission policies: the plan says box
+// re-asserts what is there, rather than that this run installs the tenancy contract
+// for the first time.
+func TestThePlanSaysWhichObjectsAreAlreadyThere(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Address: "192.0.2.10"}}
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.log.String(); !strings.Contains(out, "plan: + admission policies") {
+		t.Fatalf("a fresh cluster's plan does not install the policies:\n%s", out)
+	}
+	// What the first run applied is there now, as a cluster would have it.
+	for _, docs := range f.cl.writes {
+		for _, doc := range docs {
+			kind, namespace, name := objectMeta(doc)
+			f.cl.objects[kind+"/"+namespace+"/"+name] = doc
+		}
+	}
+	f.log.Reset()
+	if _, err := f.d.Apply(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	out := f.log.String()
+	if !strings.Contains(out, "plan: = admission policies") {
+		t.Fatalf("a box that has the policies does not read them as already there:\n%s", out)
+	}
+	if strings.Contains(out, "plan: + admission policies") {
+		t.Fatalf("the plan says it installs policies that are there:\n%s", out)
+	}
+}
+
+// stepRecorder keeps every step a run starts: a live-only line writes nothing to
+// the transcript, so this is the seam that sees it.
+type stepRecorder struct {
+	say.Reporter
+	started []string
+}
+
+func (r *stepRecorder) Start(op say.Op) say.Handle {
+	r.started = append(r.started, op.StartLine())
+	return r.Reporter.Start(op)
+}
+
+// The plan is the first thing the platform prints, and the releases it reads are a
+// Helm round trip each: the screen says what it is reading, and the transcript keeps
+// the plan's own lines.
+func TestThePlatformSaysWhatItIsReading(t *testing.T) {
+	f := newFixture()
+	rec := &stepRecorder{Reporter: f.d.Say}
+	f.d.Say = rec
+
+	if _, err := f.d.PlanFor(context.Background(), allInstall); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.started) == 0 {
+		t.Fatal("the plan started no step")
+	}
+	if got := rec.started[0]; !strings.Contains(got, "reading the platform's releases") {
+		t.Fatalf("the first step is %q, want the read the plan makes", got)
+	}
+	if got := strings.TrimSpace(f.log.String()); got != "" {
+		t.Fatalf("the read wrote a transcript line: %q", got)
 	}
 }

@@ -39,7 +39,7 @@ func TestLogsArgs(t *testing.T) {
 		{name: "flags before the app", args: []string{"--lines", "5", "--follow", "sonarr"}, wantApp: "sonarr", wantLines: 5, wantFollow: true},
 		{name: "flags after the app", args: []string{"sonarr", "--lines", "5", "-f"}, wantApp: "sonarr", wantLines: 5, wantFollow: true},
 		{name: "the short follow after the app", args: []string{"sonarr", "-f"}, wantApp: "sonarr", wantLines: logsLines, wantFollow: true},
-		{name: "no app", args: nil, wantErr: "box logs takes the app"},
+		{name: "no app", args: nil, wantErr: "logs takes the app"},
 		{name: "two apps", args: []string{"sonarr", "radarr"}, wantErr: `"radarr" is not a flag`},
 		{name: "negative lines", args: []string{"sonarr", "--lines", "-1"}, wantErr: "--lines takes 0 or more"},
 		{name: "follow and previous", args: []string{"sonarr", "--follow", "--previous"}, wantErr: "--previous is a run that has ended"},
@@ -87,8 +87,8 @@ func TestLogsBadUsageExitsTwo(t *testing.T) {
 			if code != 2 {
 				t.Fatalf("box %s exited %d, want 2\nstderr:\n%s", args, code, errOut)
 			}
-			if !strings.Contains(errOut, "box: ") {
-				t.Fatalf("box %s does not say what was wrong:\n%s", args, errOut)
+			if !strings.Contains(errOut, "✗ ") {
+				t.Fatalf("box %s does not say what was wrong in the run's own gutter:\n%s", args, errOut)
 			}
 		})
 	}

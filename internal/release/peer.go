@@ -4,49 +4,70 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
-// peerPortKey is the peer port, a node port shared with other boxes: a grant
-// key (internal/seedbox/grant.go), never a values key.
+// peerPortKey is qBittorrent's peer port, a node port shared with other boxes: a
+// grant key (internal/seedbox/grant.go), never a values key.
 const peerPortKey = "apps.qbittorrent.torrent.port"
 
-// peerPortApp is the app that holds it. Nothing else in the catalog exposes a
-// port on the node.
+// peerPortApp is the app that holds the port a chart from before the catalog
+// declared node ports exposes.
 const peerPortApp = "qbittorrent"
 
 // legacyPeerPort is the chart's old default; a box from then has no port in
 // either file and its release renders this one.
 const legacyPeerPort = 31111
 
-// keepPeerPort keeps a box's running peer port when neither file records one,
+// keepPeerPort keeps a box's running node ports when neither file records them,
 // and validates the result. Moving a port peers already announce would drop
-// connections until the next announce, so the stored value (or the chart's old
-// 31111 default) is written instead. A first install with no port is refused:
-// init picks it. A chart without the key is left alone.
-func keepPeerPort(values, deployed map[string]any, exists bool, schema []byte, r say.Reporter) error {
-	if !appEnabled(values, peerPortApp) {
-		return nil
+// connections until the next announce, so the stored value (or, for qBittorrent,
+// the chart's old 31111 default) is written instead. A first install with no port
+// is refused: configure picks it. A chart without the key is left alone.
+func keepPeerPort(values, deployed map[string]any, exists bool, cat *catalog.Catalog, schema []byte, r say.Reporter) error {
+	for _, p := range declaredPorts(cat) {
+		if !appEnabled(values, p.App) {
+			continue
+		}
+		if _, recorded := portAt(values, p.Key); recorded {
+			continue
+		}
+		if _, declared := valueAt(values, "apps."+p.App+"."+p.Block); !declared {
+			// The chart does not carry the block: an older release has no port.
+			continue
+		}
+		if !exists {
+			// A first install has nothing to keep; picking needs configure.
+			return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", p.Key)
+		}
+		switch port, ok := portAt(deployed, p.Key); {
+		case ok:
+			setValue(values, p.Key, port)
+			r.Line(fmt.Sprintf("%s: %d (already this box's; kept)", p.Row, port))
+		case p.App == peerPortApp:
+			setValue(values, p.Key, legacyPeerPort)
+			r.Line(fmt.Sprintf("%s: %d (the chart's old default, which this box's release runs; kept)", p.Row, legacyPeerPort))
+		default:
+			return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", p.Key)
+		}
+		if err := seedbox.Validate(schema, values); err != nil {
+			return err
+		}
 	}
-	if _, recorded := portAt(values); recorded {
-		return nil
+	return nil
+}
+
+// declaredPorts is the catalog's node ports. A chart from before the catalog
+// declared them had one, qBittorrent's torrent port.
+func declaredPorts(cat *catalog.Catalog) []catalog.NodePort {
+	if cat != nil {
+		if ports := cat.NodePorts(); len(ports) > 0 {
+			return ports
+		}
 	}
-	if _, declared := valueAt(values, "apps."+peerPortApp+".torrent"); !declared {
-		return nil
-	}
-	if !exists {
-		// A first install has nothing to keep; picking needs init, not apply.
-		return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", peerPortKey)
-	}
-	if port, ok := portAt(deployed); ok {
-		setValue(values, peerPortKey, port)
-		r.Line(fmt.Sprintf("torrent port: %d (already this box's; kept)", port))
-		return seedbox.Validate(schema, values)
-	}
-	setValue(values, peerPortKey, legacyPeerPort)
-	r.Line(fmt.Sprintf("torrent port: %d (the chart's old default, which this box's release runs; kept)", legacyPeerPort))
-	return seedbox.Validate(schema, values)
+	return []catalog.NodePort{{App: peerPortApp, Block: "torrent", Key: peerPortKey, Row: "torrent port"}}
 }
 
 // valueAt reads one dotted values path, if it is there.
@@ -83,9 +104,9 @@ func setValue(values map[string]any, path string, value any) {
 	}
 }
 
-// portAt is the peer port; YAML gives an int, Helm a float64, so both count.
-func portAt(values map[string]any) (int, bool) {
-	raw, ok := valueAt(values, peerPortKey)
+// portAt is a node port; YAML gives an int, Helm a float64, so both count.
+func portAt(values map[string]any, path string) (int, bool) {
+	raw, ok := valueAt(values, path)
 	if !ok {
 		return 0, false
 	}

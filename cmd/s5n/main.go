@@ -9,12 +9,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/swizzin/s5n/internal/apps"
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/bazconf"
+	"github.com/swizzin/s5n/internal/jackconf"
 	"github.com/swizzin/s5n/internal/jellyconf"
+	"github.com/swizzin/s5n/internal/jfaconf"
+	"github.com/swizzin/s5n/internal/netconf"
+	"github.com/swizzin/s5n/internal/nzbconf"
+	"github.com/swizzin/s5n/internal/nzhconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
+	"github.com/swizzin/s5n/internal/rtconf"
 	"github.com/swizzin/s5n/internal/sabconf"
+	"github.com/swizzin/s5n/internal/stconf"
+	"github.com/swizzin/s5n/internal/trconf"
 	"github.com/swizzin/s5n/internal/ttlconf"
 	"github.com/swizzin/s5n/internal/wiring"
 )
@@ -38,10 +48,30 @@ func main() {
 		err = runBazarrConfig(os.Args[2:])
 	case "sabnzbd-config":
 		err = runSabnzbdConfig(os.Args[2:])
+	case "nzbget-config":
+		err = runNzbgetConfig(os.Args[2:])
 	case "jellyfin-config":
 		err = runJellyfinConfig(os.Args[2:])
+	case "jfa-config":
+		err = runJfaConfig(os.Args[2:])
+	case "syncthing-config":
+		err = runSyncthingConfig(os.Args[2:])
+	case "netronome-config":
+		err = runNetronomeConfig(os.Args[2:])
+	case "jackett-config":
+		err = runJackettConfig(os.Args[2:])
+	case "nzbhydra2-config":
+		err = runNzbhydra2Config(os.Args[2:])
+	case "transmission-config":
+		err = runTransmissionConfig(os.Args[2:])
+	case "rtorrent-config":
+		err = runRtorrentConfig(os.Args[2:])
+	case "deluge-config":
+		err = runDelugeConfig(os.Args[2:])
 	case "wait-login":
 		err = runWaitLogin(os.Args[2:])
+	case "rpc-filter":
+		err = runRPCFilter(os.Args[2:])
 	case "probe":
 		err = runProbe(os.Args[2:])
 	case "version":
@@ -64,7 +94,17 @@ commands:
   tautulli-config  seed Tautulli's api_key into config.ini
   bazarr-config    seed Bazarr's api key and URL base into config/config.yaml
   sabnzbd-config   seed SABnzbd's URL base, download paths and API key into sabnzbd.ini
+  nzbget-config    seed NZBGet's download paths, login and authorized addresses into nzbget.conf
   jellyfin-config  set the interfaces Jellyfin binds and the proxies it trusts in config/network.xml
+  jfa-config       make the Jellyfin account jfa-go signs in as, and seed its config.ini
+  syncthing-config write the listen addresses, GUI address and folder default into config.xml
+  netronome-config write the listen address, URL base, database path and login whitelist into config.toml
+  jackett-config   write the port, URL base, listen bind, update switch and empty dashboard password into ServerConfig.json
+  nzbhydra2-config write the port, URL base, own login and update check into nzbhydra.yml
+  transmission-config write the RPC prefix, peer port and download paths into settings.json
+  rpc-filter       forward rTorrent's XML-RPC requests, allowing only the methods a profile's clients send
+  rtorrent-config  seed the person's rc, the tuning preset and ruTorrent's config.local.php
+  deluge-config    write the web prefix and login, the daemon's account and the download paths into Deluge's config
   wait-login       wait until the box's login answers its discovery document before an app starts
   probe            dial an address and report whether it opened, or listen on a port, for box's network proofs
   version          print the build version
@@ -266,6 +306,378 @@ func runJellyfinConfig(args []string) error {
 	return nil
 }
 
+// runJfaConfig is the jfa-go init container: it makes the Jellyfin administrator
+// jfa-go creates users with, then writes the config.ini that names it. The account
+// comes first because the app exits when its Jellyfin sign-in is refused, and the
+// account is the wiring Job's, which runs only after this pod is ready
+// (internal/jfaconf).
+func runJfaConfig(args []string) error {
+	fs := flag.NewFlagSet("jfa-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/config.ini", "path to jfa-go's config.ini")
+	port := fs.Int("port", 8056, "the port the app listens on")
+	urlBase := fs.String("url-base", "/jfa-go", "the URL prefix the app is served under")
+	publicURL := fs.String("public-url", "", "the URL a person opens, which invite links are built from")
+	jellyfinURL := fs.String("jellyfin-url", "", "Jellyfin's in-cluster address")
+	jellyfinPublicURL := fs.String("jellyfin-public-url", "", "Jellyfin's address in a browser")
+	user := fs.String("jellyfin-user", "s5n", "the Jellyfin administrator jfa-go signs in as")
+	passwordFile := fs.String("jellyfin-password-file", "", "file holding that administrator's password")
+	person := fs.String("person-user", "", "Jellyfin's first account, an administrator the box's wizard made")
+	personFile := fs.String("person-password-file", "", "file holding that account's password")
+	timeout := fs.Duration("timeout", 10*time.Minute, "how long to wait for Jellyfin and its administrator")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *jellyfinURL == "" || *passwordFile == "" || *personFile == "" || *person == "" {
+		return fmt.Errorf("--jellyfin-url, --jellyfin-password-file, --person-user and --person-password-file are required")
+	}
+	password, err := wiring.ReadSecret(*passwordFile)
+	if err != nil {
+		return err
+	}
+	personPassword, err := wiring.ReadSecret(*personFile)
+	if err != nil {
+		return err
+	}
+	settings := jfaconf.Settings{
+		URLBase:          *urlBase,
+		Port:             *port,
+		PublicURL:        *publicURL,
+		JellyfinServer:   *jellyfinURL,
+		JellyfinPublic:   *jellyfinPublicURL,
+		JellyfinUser:     *user,
+		JellyfinPassword: password,
+	}
+	if err := settings.Validate(); err != nil {
+		return err
+	}
+	jf := apps.NewJellyfin(*jellyfinURL)
+	account := jfaconf.Account{User: *user, Password: password, PersonUser: *person, PersonPassword: personPassword}
+	deadline := time.Now().Add(*timeout)
+	for {
+		change, err := jfaconf.EnsureAccount(context.Background(), jf, account)
+		if err == nil {
+			fmt.Printf("jfa-config: Jellyfin account %q %s\n", *user, change)
+			break
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		fmt.Printf("jfa-config: waiting for Jellyfin: %v\n", err)
+		time.Sleep(5 * time.Second)
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changes := jfaconf.Seal(existing, settings)
+	if len(changes) == 0 {
+		fmt.Printf("jfa-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("jfa-config: %s serves at %s on %d and signs in to %s\n", *conf, *urlBase, *port, *jellyfinURL)
+	return nil
+}
+
+// runSyncthingConfig is the Syncthing init container. Syncthing has no flag or
+// environment variable for the addresses it listens on, its announce and NAT switches or
+// where its GUI binds: they are config.xml elements, so this writes them before the app
+// reads the file (internal/stconf). It also makes the directory a folder the person adds
+// starts in: the wiring Job's data step walks Arr instances, and this app has none.
+func runSyncthingConfig(args []string) error {
+	fs := flag.NewFlagSet("syncthing-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/config.xml", "path to Syncthing's config.xml")
+	guiPort := fs.Int("gui-port", 0, "the port the GUI listens on")
+	syncPort := fs.Int("sync-port", 0, "the port peers reach this box on, TCP and QUIC together")
+	folder := fs.String("folder", "/data/sync", "where a folder the person adds starts, created when missing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed, err := stconf.Ensure(existing, stconf.Settings{
+		GUIPort:  *guiPort,
+		SyncPort: *syncPort,
+		Folder:   *folder,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if changed {
+		if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+			return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+		}
+		if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("syncthing-config: %s listens on %d for TCP and QUIC, GUI on %d\n", *conf, *syncPort, *guiPort)
+	} else {
+		fmt.Printf("syncthing-config: %s already holds the settings\n", *conf)
+	}
+	if err := os.MkdirAll(*folder, 0o775); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --folder is under the data claim that user owns
+		return fmt.Errorf("create %s: %w", *folder, err)
+	}
+	return nil
+}
+
+// runTransmissionConfig seals the RPC prefix, the granted peer port and the download
+// directory into settings.json before the daemon reads it. Its own login is off because
+// the NetworkPolicy admits only the Gateway, whose login is already in front.
+func runTransmissionConfig(args []string) error {
+	fs := flag.NewFlagSet("transmission-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/settings.json", "path to Transmission's settings.json")
+	port := fs.Int("port", 9091, "the port the RPC server and web client listen on")
+	rpcURL := fs.String("rpc-url", "/transmission/", "the prefix the RPC server mounts under, e.g. /transmission/")
+	peerPort := fs.Int("peer-port", 0, "the port peers reach this box on, from the grant")
+	downloadDir := fs.String("download-dir", "/data/downloads", "where finished torrents wait for an Arr to import")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *peerPort <= 0 {
+		return fmt.Errorf("--peer-port is required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed, err := trconf.Seal(existing, trconf.Settings{
+		RPCURL:      *rpcURL,
+		RPCPort:     *port,
+		PeerPort:    *peerPort,
+		DownloadDir: *downloadDir,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if !changed {
+		fmt.Printf("transmission-config: %s already holds the sealed settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("transmission-config: sealed %s (rpc-url %s, peer port %d, downloads under %s)\n", *conf, *rpcURL, *peerPort, *downloadDir)
+	return nil
+}
+
+// runRtorrentConfig seeds rTorrent's rc files and writes ruTorrent's config.local.php.
+// It runs after the tree init container, which is what puts conf/plugins.ini in place.
+func runRtorrentConfig(args []string) error {
+	fs := flag.NewFlagSet("rtorrent-config", flag.ExitOnError)
+	configDir := fs.String("config-dir", "/config", "rTorrent's config directory")
+	srv := fs.String("srv", "/srv/rutorrent", "the shared ruTorrent tree the web tier serves")
+	login := fs.String("login", "", "the box login, which ruTorrent reads as REMOTE_USER")
+	preset := fs.String("preset", "", "tuning preset to seed once into rtorrent.preset.rc ("+strings.Join(rtconf.Presets(), ", ")+"; empty: seed nothing)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *preset != "" {
+		if err := rtconf.ValidatePreset(*preset); err != nil {
+			return err
+		}
+	}
+	if err := rtorrentDirs(*configDir); err != nil {
+		return err
+	}
+	if err := rtorrentSeed(*configDir, *srv, *preset); err != nil {
+		return err
+	}
+	if err := rtorrentPlugins(*configDir, *srv, *login); err != nil {
+		return err
+	}
+	fmt.Printf("rtorrent-config: %s seeded; ruTorrent's config.local.php written\n", *configDir)
+	return nil
+}
+
+// rtorrentDirs makes the profile, temp and per-user directories config.local.php names:
+// ruTorrent creates only what a request asks for, and the first start has no request.
+func rtorrentDirs(configDir string) error {
+	for _, dir := range []string{
+		filepath.Join(configDir, "sessions"),
+		filepath.Join(configDir, "rutorrent", "share"),
+		filepath.Join(configDir, "rutorrent", "tmp"),
+		filepath.Join(configDir, "rutorrent", "users"),
+	} {
+		if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --config-dir is the app's own tree
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// rtorrentSeed writes the person's rc (only when it is absent), the preset's rc (only
+// when that is absent and a preset was chosen), and the chart-owned config.local.php.
+func rtorrentSeed(configDir, srv, preset string) error {
+	rc := filepath.Join(configDir, "rtorrent.rc")
+	existing, err := os.ReadFile(rc)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", rc, err)
+	}
+	if out, seeded := rtconf.SeedRC(existing); seeded {
+		if err := atomicfile.Write(rc, out, 0o600); err != nil {
+			return err
+		}
+	}
+	presetPath := filepath.Join(configDir, "rtorrent.preset.rc")
+	if _, err := os.Stat(presetPath); err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("read %s: %w", presetPath, err)
+		}
+		if preset != "" {
+			data, err := rtconf.PresetRC(preset)
+			if err != nil {
+				return err
+			}
+			if err := atomicfile.Write(presetPath, data, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	php := filepath.Join(srv, "conf", "config.local.php")
+	return atomicfile.Write(php, []byte(rtconf.LocalPHP), 0o640)
+}
+
+// rtorrentPlugins seeds a user's plugins.ini from the image's defaults. ruTorrent reads
+// conf/users/<user>/plugins.ini once REMOTE_USER is set
+// (php/utility/fileutil.php:63-77,120-129 at v5.3.28), and conf/users is the image's
+// symlink to /config/rutorrent/users.
+func rtorrentPlugins(configDir, srv, login string) error {
+	if login == "" {
+		return nil
+	}
+	userDir := filepath.Join(configDir, "rutorrent", "users", login)
+	if err := os.MkdirAll(userDir, 0o750); err != nil { //nolint:forbidigo // the pod's own config tree
+		return fmt.Errorf("create %s: %w", userDir, err)
+	}
+	dest := filepath.Join(userDir, "plugins.ini")
+	if _, err := os.Stat(dest); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", dest, err)
+	}
+	defaults, err := os.ReadFile(filepath.Join(srv, "conf", "plugins.ini"))
+	if err != nil {
+		return fmt.Errorf("read the image's plugins.ini: %w", err)
+	}
+	return atomicfile.Write(dest, defaults, 0o640)
+}
+
+// runNetronomeConfig writes Netronome's whole configuration before the app starts:
+// the chart owns the file, and the app reads it once (internal/netconf).
+func runNetronomeConfig(args []string) error {
+	fs := flag.NewFlagSet("netronome-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/config.toml", "path to Netronome's config.toml")
+	port := fs.Int("port", 0, "the port the app listens on")
+	baseURL := fs.String("base-url", "", "the URL prefix the app is served under")
+	database := fs.String("database", "", "the database file on the config claim")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *port == 0 || *database == "" {
+		return fmt.Errorf("--port and --database are required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed := netconf.Write(existing, netconf.Config{Port: *port, BaseURL: *baseURL, Database: *database})
+	if !changed {
+		fmt.Printf("netronome-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("netronome-config: wrote %s (port %d, base URL %s)\n", *conf, *port, *baseURL)
+	return nil
+}
+
+// runJackettConfig writes the settings the chart owns into ServerConfig.json before
+// the app reads them (internal/jackconf). Every other key in the file is the
+// operator's and is left exactly as it is.
+func runJackettConfig(args []string) error {
+	fs := flag.NewFlagSet("jackett-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/"+jackconf.ServerConfig, "path to Jackett's ServerConfig.json")
+	port := fs.Int("port", 0, "the port the app listens on")
+	basePath := fs.String("base-path", "", "the URL prefix the app is served under, e.g. /jackett")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *port == 0 {
+		return fmt.Errorf("--port is required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	out, changed, err := jackconf.Ensure(existing, jackconf.Settings{Port: *port, BasePath: *basePath})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if !changed {
+		fmt.Printf("jackett-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(*conf), 0o750); err != nil { //nolint:forbidigo // cmd/s5n runs in the pod as puid: --conf is the app's own file
+		return fmt.Errorf("create %s: %w", filepath.Dir(*conf), err)
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("jackett-config: wrote %s (port %d, base path %q, no dashboard password)\n", *conf, *port, *basePath)
+	return nil
+}
+
+// runNzbhydra2Config writes the settings the chart owns into nzbhydra.yml before
+// the app reads them (internal/nzhconf). Every other key in the file is the
+// operator's and is left exactly as it is.
+func runNzbhydra2Config(args []string) error {
+	fs := flag.NewFlagSet("nzbhydra2-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/"+nzhconf.Config, "path to NZBHydra2's nzbhydra.yml")
+	port := fs.Int("port", 0, "the port the app listens on")
+	basePath := fs.String("base-path", "", "the URL prefix the app is served under, e.g. /nzbhydra2")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *port == 0 {
+		return fmt.Errorf("--port is required")
+	}
+	existing, err := os.ReadFile(*conf)
+	if err != nil {
+		return fmt.Errorf("read %s: %w (the image writes its base config there on a first start; the chart's defaults step fills it before this one)", *conf, err)
+	}
+	info, err := os.Stat(*conf)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", *conf, err)
+	}
+	out, changes, err := nzhconf.Ensure(existing, nzhconf.Settings{Port: *port, URLBase: *basePath})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if len(changes) == 0 {
+		fmt.Printf("nzbhydra2-config: %s already holds the chart's settings\n", *conf)
+		return nil
+	}
+	if err := atomicfile.Write(*conf, out, info.Mode()); err != nil {
+		return err
+	}
+	fmt.Printf("nzbhydra2-config: wrote %s (port %d, URL base %q, own login off, update check off)\n", *conf, *port, *basePath)
+	return nil
+}
+
 // trustList renders the proxy list the file now holds: the app reads an empty
 // element as "honour no X-Forwarded-For at all", which is worth saying out loud.
 func trustList(proxies stringList) string {
@@ -376,5 +788,56 @@ func runSabnzbdConfig(args []string) error {
 		return err
 	}
 	fmt.Printf("sabnzbd-config: sealed %s (url_base %s, downloads under %s)\n", *conf, *urlBase, *completeDir)
+	return nil
+}
+
+// runNzbgetConfig seals the download paths, the control login and the authorized
+// addresses into nzbget.conf, and leaves each Arr's category in a directory of its
+// own: the image's template puts the downloads under /config, where no import can be
+// a hardlink, and its login on.
+func runNzbgetConfig(args []string) error {
+	fs := flag.NewFlagSet("nzbget-config", flag.ExitOnError)
+	conf := fs.String("conf", "/config/nzbget.conf", "path to NZBGet's nzbget.conf")
+	authorizedIP := fs.String("authorized-ip", "", "comma-separated addresses or masks NZBGet lets in without a password")
+	mainDir := fs.String("main-dir", "/config", "where NZBGet keeps its queue, incoming nzbs, scripts and log")
+	destDir := fs.String("dest-dir", "/data/downloads", "where a finished download waits for an Arr to import")
+	interDir := fs.String("inter-dir", "/data/downloads/incomplete", "where a download is unpacked while it runs")
+	var categories stringList
+	fs.Var(&categories, "category", "an Arr's category, left in a directory of that name under --dest-dir (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	existing, err := os.ReadFile(*conf)
+	if os.IsNotExist(err) {
+		return fmt.Errorf("%s: %w (the pod's defaults step writes it from the image's template first)", *conf, err)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", *conf, err)
+	}
+	var authorized []string
+	for _, part := range strings.Split(*authorizedIP, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			authorized = append(authorized, part)
+		}
+	}
+	out, changed, err := nzbconf.Seal(existing, nzbconf.Settings{
+		AuthorizedIP: authorized,
+		MainDir:      *mainDir,
+		DestDir:      *destDir,
+		InterDir:     *interDir,
+		Categories:   categories,
+	})
+	if err != nil {
+		return fmt.Errorf("%s: %w", *conf, err)
+	}
+	if !changed {
+		fmt.Printf("nzbget-config: %s already holds the sealed settings\n", *conf)
+		return nil
+	}
+	if err := atomicfile.Write(*conf, out, 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("nzbget-config: sealed %s (downloads under %s, %d categories)\n", *conf, *destDir, len(categories))
 	return nil
 }

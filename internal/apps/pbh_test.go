@@ -76,8 +76,12 @@ func (f *fakePbh) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, id := range f.order {
 			c := f.cfg[id]
 			// The list reports the API endpoint, not the configured one.
+			endpoint := c.Str("endpoint")
+			if c.Str("type") == "qbittorrent" {
+				endpoint += "/api/v2"
+			}
 			out = append(out, map[string]any{
-				"id": id, "name": c.Str("name"), "endpoint": c.Str("endpoint") + "/api/v2",
+				"id": id, "name": c.Str("name"), "endpoint": endpoint,
 				"type": c.Str("type"), "paused": c.Bool("paused"),
 			})
 		}
@@ -90,7 +94,11 @@ func (f *fakePbh) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Config Item   `json:"config"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if _, ok := body.Config["basicAuth"]; !ok || f.saveFails {
+		missingBasicAuth := false
+		if _, ok := body.Config["basicAuth"]; !ok && body.Config.Str("type") == "qbittorrent" {
+			missingBasicAuth = true
+		}
+		if missingBasicAuth || f.saveFails {
 			// saveToYaml dereferences basicAuth with no nil check
 			// (QBittorrentConfigImpl.saveToYaml:60); the exception handler turns
 			// it into a 500 after the downloader is already registered.
@@ -160,8 +168,16 @@ func (f *fakePbh) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // pbhSpec is the downloader the Job describes: no trailing slash, no /api/v2.
 func pbhSpec(password string) PbhDownloaderSpec {
 	return PbhDownloaderSpec{
-		ID: "qbittorrent", Name: "qBittorrent",
+		ID: "qbittorrent", Type: PbhQbittorrent, Name: "qBittorrent",
 		Endpoint: "http://qbittorrent:8080", Username: "admin", Password: password,
+	}
+}
+
+// pbhTransmissionSpec is the second downloader: the daemon's RPC path, no login.
+func pbhTransmissionSpec() PbhDownloaderSpec {
+	return PbhDownloaderSpec{
+		ID: "transmission", Type: PbhTransmission, Name: "Transmission",
+		Endpoint: "http://transmission:9091", RPCURL: "/transmission/rpc",
 	}
 }
 
@@ -548,5 +564,117 @@ func TestPbhVersion(t *testing.T) {
 	}
 	if v != "9.5.4" {
 		t.Fatalf("version = %q", v)
+	}
+}
+
+// The second client's config is its own: the daemon has no basicAuth, so a create
+// that wrote qBittorrent's shape would make PBH's own save throw, and the RPC path is
+// the full one because PBH concatenates it with the endpoint.
+func TestPbhCreatesTransmissionDownloader(t *testing.T) {
+	f, srv := newFakePbh(t)
+	p := NewPbh(srv.URL, "pbh-token")
+
+	res, err := p.EnsureDownloader(context.Background(), pbhTransmissionSpec(), "")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if res.Change != Created || res.StringID != "transmission" {
+		t.Fatalf("result = %+v, want created under id transmission", res)
+	}
+	stored := f.cfg["transmission"]
+	if stored == nil {
+		t.Fatal("nothing was stored")
+	}
+	if stored.Str("type") != "transmission" || stored.Str("endpoint") != "http://transmission:9091" ||
+		stored.Str("rpcUrl") != "/transmission/rpc" {
+		t.Fatalf("stored config = %+v", stored)
+	}
+	if stored.Str("username") != "" || stored.Str("password") != "" {
+		t.Fatalf("stored a credential the daemon has no login for: %+v", stored)
+	}
+	if _, ok := stored["basicAuth"]; ok {
+		t.Fatal("the create carried qBittorrent's basicAuth into Transmission's config")
+	}
+}
+
+// The owned fields are restored, and PBH's own settings (here ignore-private) survive
+// an update.
+func TestPbhTransmissionUpdateKeepsFieldsItDoesNotOwn(t *testing.T) {
+	f, srv := newFakePbh(t)
+	p := NewPbh(srv.URL, "pbh-token")
+	ctx := context.Background()
+
+	spec := pbhTransmissionSpec()
+	if _, err := p.EnsureDownloader(ctx, spec, ""); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	edited := f.cfg["transmission"].Clone()
+	edited["name"] = "TR (mine)"
+	edited["ignorePrivate"] = true
+	edited["rpcUrl"] = "/wrong/rpc"
+	f.cfg["transmission"] = edited
+
+	res, err := p.EnsureDownloader(ctx, spec, "transmission")
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if res.Change != Updated || len(res.Drift) != 1 || res.Drift[0].Field != "rpcUrl" {
+		t.Fatalf("result = %+v, want one drifted rpcUrl restored", res)
+	}
+	stored := f.cfg["transmission"]
+	if stored.Str("name") != "TR (mine)" || !stored.Bool("ignorePrivate") {
+		t.Fatalf("the update overwrote fields s5n does not own: %+v", stored)
+	}
+	if stored.Str("rpcUrl") != "/transmission/rpc" {
+		t.Fatalf("rpcUrl = %q, want the daemon's RPC path", stored.Str("rpcUrl"))
+	}
+
+	again, err := p.EnsureDownloader(ctx, spec, "transmission")
+	if err != nil {
+		t.Fatalf("second ensure: %v", err)
+	}
+	if again.Change != Unchanged {
+		t.Fatalf("second ensure = %+v, want unchanged", again)
+	}
+}
+
+// An adopted Transmission downloader keeps its id, so a config that migration 32
+// re-keyed is not created a second time.
+func TestPbhAdoptsTransmissionByEndpoint(t *testing.T) {
+	f, srv := newFakePbh(t)
+	p := NewPbh(srv.URL, "pbh-token")
+	ctx := context.Background()
+
+	const uuid = "9f1b7c00-0000-4000-8000-000000000000"
+	migrated := pbhCreateConfig(pbhTransmissionSpec())
+	migrated["name"] = "source-tr"
+	f.cfg[uuid] = migrated
+	f.order = append(f.order, uuid)
+	f.status[uuid] = "HEALTHY"
+
+	res, err := p.EnsureDownloader(ctx, pbhTransmissionSpec(), "stale-id")
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if res.Change != Unchanged || res.StringID != uuid || res.Recreated {
+		t.Fatalf("result = %+v, want the downloader under %s untouched", res, uuid)
+	}
+	if f.puts != 0 || f.patches != 0 {
+		t.Fatalf("adoption made %d PUTs and %d PATCHes, want 0 and 0", f.puts, f.patches)
+	}
+}
+
+// A type this client does not write is refused before it touches PBH.
+func TestPbhRefusesAnUnknownDownloaderType(t *testing.T) {
+	f, srv := newFakePbh(t)
+	p := NewPbh(srv.URL, "pbh-token")
+	spec := pbhTransmissionSpec()
+	spec.Type = "deluge"
+
+	if _, err := p.EnsureDownloader(context.Background(), spec, ""); err == nil {
+		t.Fatal("ensure accepted a downloader type it does not implement")
+	}
+	if f.puts != 0 || f.listCalls != 0 {
+		t.Fatalf("the refusal called PBH: %d lists, %d PUTs", f.listCalls, f.puts)
 	}
 }

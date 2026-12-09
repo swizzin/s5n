@@ -41,7 +41,7 @@ func doc() Doc {
 			{"addresses", []Row{
 				{"qbittorrent.legacy:8080", []string{"→ qbittorrent", "a Service of the source cluster"}},
 				{"10.244.0.94:32400", []string{"→ plex", "Maintainerr's Plex connection"}},
-				{"172.17.0.1:10365", []string{"left as it is", "a Deluge client, and this box runs qBittorrent"}},
+				{"172.17.0.1:10365", []string{"left as it is", "an RTorrent client, and this box runs the clients its release installs"}},
 			}},
 			{"checks", []Row{
 				{"plex", []string{"checked at apply", "its database is only readable through its own image"}},
@@ -88,8 +88,8 @@ data
 addresses
   qbittorrent.legacy:8080  → qbittorrent · a Service of the source cluster
   10.244.0.94:32400        → plex · Maintainerr's Plex connection
-  172.17.0.1:10365         left as it is · a Deluge client, and this box runs
-                           qBittorrent
+  172.17.0.1:10365         left as it is · an RTorrent client, and this box runs
+                           the clients its release installs
 
 checks
   plex        checked at apply · its database is only readable through its own

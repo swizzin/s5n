@@ -42,7 +42,7 @@ func TestInputTakesTheAnswerAndShowsTheChrome(t *testing.T) {
 	text := stripANSI(out.String())
 	// huh's line mode prints titles but not descriptions, so a description is
 	// checked on the themed field, not here.
-	for _, want := range []string{"box · s5n · seedbox setup · 1/3", "what domain will this box answer on?", "domain"} {
+	for _, want := range []string{"box · s5n · seedbox setup", "what domain will this box answer on?", "domain"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the output is missing %q:\n%s", want, text)
 		}
@@ -109,7 +109,7 @@ func TestARecordLineWrapsAndNeverDrawsOneGlyphPerLine(t *testing.T) {
 		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
 			var out bytes.Buffer
 			u := New(Options{Out: &out, Width: width})
-			u.recordSecret("Where should box post notices? A URL, or Enter to skip")
+			u.recordSecret("Where should box post notices? A URL, or Enter to skip", "", true)
 			u.record("login name", "example")
 			text := stripANSI(out.String())
 
@@ -143,13 +143,36 @@ func TestARecordLineWrapsAndNeverDrawsOneGlyphPerLine(t *testing.T) {
 func TestAnsweredRecordNeverShowsASecret(t *testing.T) {
 	var out bytes.Buffer
 	u := New(Options{Out: &out})
-	u.recordSecret("claim token")
+	u.recordSecret("claim token", "", true)
 	text := stripANSI(out.String())
 	if !strings.Contains(text, "✓ claim token  •••• (hidden)") {
 		t.Fatalf("the secret's record is missing the mask:\n%s", text)
 	}
 	if strings.Contains(text, "claim-") {
 		t.Fatalf("a secret value reached the record:\n%s", text)
+	}
+}
+
+// An optional secret answered with nothing is no secret at all: the record says the
+// word the question offered ("none"), never a hidden value the person did not give.
+func TestAnEmptyOptionalSecretRecordsItsWord(t *testing.T) {
+	var out bytes.Buffer
+	u := New(Options{Out: &out})
+	u.in = strings.NewReader("\n")
+	u.accessible = true
+	answer, err := u.Secret(setup.Secret{Key: "notices.url", Prompt: "notice URL", Optional: true, Empty: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer != "" {
+		t.Fatalf("answer = %q, want none", answer)
+	}
+	text := stripANSI(out.String())
+	if !strings.Contains(text, "✓ notice URL  none") {
+		t.Fatalf("a blank optional answer does not read as none:\n%s", text)
+	}
+	if strings.Contains(text, hidden) {
+		t.Fatalf("a blank optional answer is recorded as hidden:\n%s", text)
 	}
 }
 
@@ -348,7 +371,7 @@ func TestStepMovesTheMasthead(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := stripANSI(out.String())
-	if !strings.Contains(text, "2/4") || !strings.Contains(text, "second") {
+	if !strings.Contains(text, "box · s5n · seedbox setup") || !strings.Contains(text, "second") {
 		t.Fatalf("the second masthead is wrong:\n%s", text)
 	}
 	if !strings.Contains(text, "→ x") {
@@ -388,10 +411,11 @@ func TestPathCheckIsTheTranscriptsTable(t *testing.T) {
 	text := stripANSI(out.String())
 	// One row per path, the columns the transcript prints (rule 13).
 	for _, want := range []string{
-		"2/4",
+		"box · s5n · seedbox setup",
 		"where things live",
-		"  data    /srv/s5n/data    new     8:1     ext4  900.0 GiB free",
-		"  config  /srv/s5n/config  exists  8:2     btrfs  400.0 GiB free",
+		"  kind    path             state   device     fs     free",
+		"  data    /srv/s5n/data    new     /dev/sda1  ext4   900.0 GiB free",
+		"  config  /srv/s5n/config  exists  /dev/sdb1  btrfs  400.0 GiB free",
 		"⚠ mount point is / — writing here grows the system disk",
 		"holds 2 entries at the top level: appdata, media",
 		"note: owned 0:0, not the box's 1000:1000; the apps cannot write there as it is",
@@ -567,6 +591,7 @@ func TestPathCheckIsTheSameTableAsTheTranscript(t *testing.T) {
 		{
 			Kind:  "data",
 			Path:  "/srv/s5n/data",
+			Link:  "/srv/data",
 			Mount: setup.Mount{Major: 8, Minor: 2, Point: "/srv", FSType: "btrfs", Source: "/dev/sdb1"},
 			Free:  900 * 1024 * 1024 * 1024,
 		},
@@ -590,7 +615,7 @@ func TestPathCheckIsTheSameTableAsTheTranscript(t *testing.T) {
 	// The masthead, its blank line, then the report.
 	var got []string
 	for _, line := range lines {
-		if strings.HasPrefix(line, "  where things live") || strings.HasPrefix(line, "  data") || strings.HasPrefix(line, "  config") || strings.HasPrefix(line, "          ") {
+		if strings.HasPrefix(line, "  where things live") || strings.HasPrefix(line, "  kind") || strings.HasPrefix(line, "  data") || strings.HasPrefix(line, "  config") || strings.HasPrefix(line, "          ") {
 			got = append(got, strings.TrimPrefix(line, "  "))
 		}
 	}

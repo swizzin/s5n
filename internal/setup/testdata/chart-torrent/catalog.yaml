@@ -4,6 +4,7 @@
 apps:
   alpha:
     description: the first app
+    group: library
     instances: false
     default: true
     questions:
@@ -14,6 +15,7 @@ apps:
         default: hello
   beta:
     description: the second app
+    group: media
     instances: true
     default: true
     questions:
@@ -24,6 +26,7 @@ apps:
   # certifies it, and its rules are about the name rather than a path.
   gamma:
     description: the app with its own host
+    group: tools
     instances: false
     default: false
     exposure: host
@@ -32,6 +35,21 @@ apps:
   # init decides about it is the port itself.
   qbittorrent:
     description: the app with the peer port
+    group: torrent
     instances: false
     default: false
+    ports:
+      - block: torrent
+        row: qbittorrent torrent port
+    questions: []
+  # A second app with a port on the node: configure decides every port in catalog
+  # order, and this one is how the tests tell one decision from two.
+  transmission:
+    description: the app with a second node port
+    group: indexers
+    instances: false
+    default: false
+    ports:
+      - block: torrent
+        row: sync port
     questions: []

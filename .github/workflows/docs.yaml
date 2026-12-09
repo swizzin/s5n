@@ -5,9 +5,9 @@
 #
 # The paths are the site's own and the files it reads from outside site/: the logo
 # (docs/brand, written by hack/brand), the chart's catalog.yaml and variants.yaml (each app
-# page's facts), and its values.yaml and Chart.yaml (the values reference, the apps' ports
-# and the helm page's --version). A release bumps Chart.yaml, so every chart
-# release redeploys the site.
+# page's facts), its values.yaml and Chart.yaml (the values reference, the apps' ports and
+# the helm page's --version), and cmd/box/testdata/help (the command reference). A release
+# bumps Chart.yaml, so every chart release redeploys the site.
 #
 # Actions are pinned by commit; the comment names the tag the commit belongs to.
 name: docs
@@ -21,6 +21,7 @@ on:
       - charts/s5n/variants.yaml
       - charts/s5n/values.yaml
       - charts/s5n/Chart.yaml
+      - cmd/box/testdata/help/**
       - .github/workflows/docs.yaml
   push:
     branches: [main]
@@ -31,6 +32,7 @@ on:
       - charts/s5n/variants.yaml
       - charts/s5n/values.yaml
       - charts/s5n/Chart.yaml
+      - cmd/box/testdata/help/**
       - .github/workflows/docs.yaml
   workflow_dispatch:
 

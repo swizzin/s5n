@@ -18,6 +18,9 @@ import (
 const (
 	titleApps    = "apps"
 	titleLibrary = "library"
+	// titleFolders is the folders a run moves out of an app's home into the data
+	// root, which a Syncthing source keeps there.
+	titleFolders = "folders"
 	// stateKept is what a row says about a value this run leaves alone: one
 	// word in the state column, never a phrase (rule 1).
 	stateKept = "kept"
@@ -286,6 +289,9 @@ func (s Summary) dataRows() []say.TableRow {
 		// The library reads as one line: these are the directories a person
 		// sees in every app, and they all become box's own names together.
 		rows = append(rows, say.TableRow{Glyph: "✓", Name: titleLibrary, Facts: []string{facts}})
+	}
+	if facts := renameFacts(s.HomeRenames, s.Rehearsal); facts != "" {
+		rows = append(rows, say.TableRow{Glyph: "✓", Name: titleFolders, Facts: []string{facts}})
 	}
 	return rows
 }

@@ -49,7 +49,7 @@ func (t Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp = got
 			return Attempt{}
 		}
-		retryAfter := retryAfterAt(got.Header, t.Policy.now())
+		retryAfter := RetryAfter(got.Header, t.Policy.now())
 		discard(got.Body)
 		return Attempt{
 			Err:        fmt.Errorf("%s: %s", req.URL, got.Status),

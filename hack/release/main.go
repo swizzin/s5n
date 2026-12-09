@@ -19,9 +19,11 @@
 //	release notes --all REF     every app image and platform pin a ref ships
 //	release images BASE HEAD    whether a pull request only bumps those files
 //	release overlay REF         merge those files from REF into the working tree
+//	release floors              check the chart's min-box and upgrade-from
 //
 // The last two are what a pull request into main runs when it may be an image bump (see
-// docs/box.md, "Automatic chart releases").
+// docs/box.md, "Automatic chart releases"); floors is what a cut and every pull request
+// run against the chart's two stated floors (docs/box.md, "A minimum box version").
 package main
 
 import (
@@ -51,6 +53,11 @@ func main() {
 		err = imagesCmd(os.Args[2:])
 	case "overlay":
 		err = overlayCmd(os.Args[2:])
+	case "floors":
+		if len(os.Args) != 2 {
+			usage()
+		}
+		err = floorsCmd()
 	default:
 		usage()
 	}
@@ -61,7 +68,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: release decide | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release overlay <ref>")
+	fmt.Fprintln(os.Stderr, "usage: release decide | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release overlay <ref> | release floors")
 	os.Exit(2)
 }
 

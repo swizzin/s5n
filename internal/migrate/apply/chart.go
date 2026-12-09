@@ -20,22 +20,35 @@ import (
 // The catalog app names, constants because urlBase and apiKeys key on them; a typo
 // would silently stop a rewrite, so TestTargetsCoverEveryCatalogApp checks them.
 const (
-	appSonarr      = "sonarr"
-	appRadarr      = "radarr"
-	appLidarr      = "lidarr"
-	appBazarr      = "bazarr"
-	appProwlarr    = "prowlarr"
-	appQBittorrent = "qbittorrent"
-	appPlex        = "plex"
-	appTautulli    = "tautulli"
-	appSeerr       = "seerr"
-	appQui         = "qui"
-	appAutobrr     = "autobrr"
-	appPBH         = "pbh"
-	appMaintainerr = "maintainerr"
-	appSabnzbd     = "sabnzbd"
-	appFilebrowser = "filebrowser"
-	appJellyfin    = "jellyfin"
+	appSonarr       = "sonarr"
+	appRadarr       = "radarr"
+	appLidarr       = "lidarr"
+	appBazarr       = "bazarr"
+	appCalibreWeb   = "calibre-web"
+	appProwlarr     = "prowlarr"
+	appJackett      = "jackett"
+	appNzbhydra2    = "nzbhydra2"
+	appQBittorrent  = "qbittorrent"
+	appTransmission = "transmission"
+	appRtorrent     = "rtorrent"
+	appDeluge       = "deluge"
+	appPlex         = "plex"
+	appTautulli     = "tautulli"
+	appSeerr        = "seerr"
+	appQui          = "qui"
+	appAutobrr      = "autobrr"
+	appFlood        = "flood"
+	appPBH          = "pbh"
+	appMaintainerr  = "maintainerr"
+	appSabnzbd      = "sabnzbd"
+	appNzbget       = "nzbget"
+	appFilebrowser  = "filebrowser"
+	appJellyfin     = "jellyfin"
+	appEmby         = "emby"
+	appNavidrome    = "navidrome"
+	appNetronome    = "netronome"
+	appSyncthing    = "syncthing"
+	appJfaGo        = "jfa-go"
 )
 
 // CatalogApp is an instance's app ("sonarr-4k" is sonarr), discovery's naming read
@@ -161,13 +174,21 @@ func EnabledIn(values map[string]any, instance string) bool {
 // would answer at the wrong path.
 func urlBase(app, instance string) (string, bool) {
 	switch app {
-	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appQui, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser:
+	case appSonarr, appRadarr, appLidarr, appBazarr, appProwlarr, appJackett, appNzbhydra2, appQui, appFlood, appMaintainerr, appTautulli, appSabnzbd, appFilebrowser, appNavidrome, appNetronome, appCalibreWeb, appDeluge, appJfaGo:
 		return "/" + instance, true
 	case appAutobrr:
 		return "/" + instance + "/", true
-	// The apps the chart serves at a host of their own: their route matches the
-	// site root, so an address that points at one has no path to it.
-	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin:
+	// Transmission's rpc-url is the route's prefix with the slash its web client
+	// follows (libtransmission/rpc-server.cc:590 at 4.1.4).
+	case appTransmission:
+		return "/" + instance + "/", true
+	// ruTorrent is served at /rutorrent whatever the instance is called: the app is
+	// rtorrent, and the page's tree is /srv/rutorrent.
+	case appRtorrent:
+		return "/rutorrent", true
+	// The apps the chart serves at a host of their own, and the one whose route strips
+	// its prefix: an address that points at one has no path to it.
+	case appQBittorrent, appPlex, appSeerr, appPBH, appJellyfin, appEmby, appSyncthing, appNzbget:
 		return "", true
 	}
 	return "", false
@@ -186,6 +207,11 @@ func Targets(values map[string]any, catalog, names []string) (map[string]rewrite
 		port, ok := intValue(entry["port"])
 		if !ok {
 			return nil, fmt.Errorf("%s: the chart's values name no port for %s", name, app)
+		}
+		// The Arrs dial rTorrent's method filter, not the web tier: its client's stored
+		// port is the filter's arrs listener (charts/s5n/templates/workloads.yaml).
+		if app == appRtorrent {
+			port = 5000
 		}
 		base, ok := urlBase(app, name)
 		if !ok {

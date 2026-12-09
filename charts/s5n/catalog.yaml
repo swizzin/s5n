@@ -6,7 +6,14 @@
 #
 # Every app under `apps:` has exactly one entry here, and internal/catalog refuses a
 # manifest that disagrees, or a question whose key is not a chart value or is a grant key:
-# the grant (domain, paths, uid, app list) is box's own question.
+# the grant (domain, paths, uid, allowlist) is box's own question.
+#
+# `group` is the catalog group the app belongs to, named for the job rather than the app
+# family so a replacement lands in the group of what it replaces. A grant's `allow:` names
+# apps and groups in one list, so a group is never an app's own name and never `all`,
+# the grant's word for every app; internal/catalog refuses an entry that has no group,
+# and one whose repository another app also blesses (the admission policy narrows by
+# repository).
 #
 # A question is `key` (the values path it writes), `prompt`, `help` (one optional line),
 # `kind` (`string`, `secret`, `bool`, or `transient` -- a secret that outlives no file:
@@ -33,11 +40,30 @@
 # database a migration moves forward, the settings file a new version rewrites and the
 # SQLite companions; never a cache, a log or Plex's metadata bundles.
 #
+# `clientPaths` are the request prefixes a phone or reader app reaches with its own
+# credential, under the app's own prefix (`/rest`, `/opds`). The chart exempts exactly
+# these from the box's login and strips the login's forwarding headers on them: on a
+# bypassed path the login adds none, so removing them removes only what a client sent.
+#
+# `ports` is the node ports an app exposes: `block` is the values key under the app
+# holding `port`, `service.type`, `service.annotations` and the user's `enabled`
+# switch, and `row` is the label `box configure` prints for the port it decides. A node
+# port is shared with every other box, so the grant owns the number and the Service's
+# type; `enabled` is the values', never a grant key, because the user is the one who
+# opens or closes it.
+#
+# `groups` is the order `box configure` shows the apps in: one line per group, the apps
+# of a group in the order they appear below. A group an app names and this list leaves
+# out has no place in it, and a listed group with no app is a hole.
+#
 # A new *kind* of question is the only catalog change that needs a box release
 # (docs/box.md, "The catalog and box").
+groups: [torrent, usenet, library, indexers, media, tools]
+
 apps:
   qbittorrent:
     description: the download client; it seeds what the Arrs grab
+    group: torrent
     instances: false
     default: true
     # The download client is called, and calls nothing inside the release: its trackers and
@@ -51,10 +77,81 @@ apps:
     # (src/app/upgrade.cpp at release-5.3.0: MIGRATION_VERSION and handleSettingKeys), so an
     # older qBittorrent cannot read a file a newer one has opened.
     snapshot: [qBittorrent/qBittorrent.conf]
+    # The peer port is a port on the node, so the grant owns it and box configure picks
+    # it (docs/box.md, "Root assigns the node ports apps declare").
+    ports:
+      - block: torrent
+        row: qbittorrent torrent port
+    questions: []
+
+  transmission:
+    description: a second torrent client, beside qBittorrent
+    group: torrent
+    instances: false
+    default: false
+    # Its trackers and peers are outside the release. Every Arr, Prowlarr, autobrr,
+    # Maintainerr and PeerBanHelper call it, and the wiring Job adds it to each Arr
+    # beside qBittorrent. It calls PeerBanHelper back for its blocklist: PBH sets
+    # blocklist-url to its own /blocklist/p2p-plain-format and the daemon fetches it
+    # (Transmission.java:56-62,124-152 at v9.5.4).
+    calls: [pbh]
+    # Snapshot: the session settings, each torrent's destination and progress, its metadata.
+    snapshot: [settings.json, resume/*.resume, torrents/*]
+    # One peer port on the node, as qBittorrent's: the grant owns it and configure picks it.
+    ports:
+      - block: torrent
+        row: transmission torrent port
+    questions: []
+
+  rtorrent:
+    description: a third torrent client, with ruTorrent's own page
+    group: torrent
+    instances: false
+    default: false
+    # The Arrs, autobrr and PeerBanHelper dial its XML-RPC, never the daemon directly: the
+    # chart's rpc-filter sidecar admits only the methods a client sends (rpc-filter lane).
+    # A Flood that drives it is the same filter in the daemon's framing: its client speaks
+    # SCGI, so the filter's SCGI listener answers it and the policy admits Flood alone.
+    # It calls nothing inside the release; trackers and DHT are on the internet.
+    # Session files, the two rc files the init container seeds and the app's own ruTorrent
+    # profile: settings, uploaded torrents and per-user plugin choices (README of
+    # github.com/swizzin/containers apps/rutorrent, "Everything this image writes").
+    snapshot: [sessions/*, rtorrent.rc, rtorrent.preset.rc,
+               rutorrent/share/users/*/settings/*, rutorrent/share/users/*/torrents/*,
+               rutorrent/users/*/plugins.ini, rutorrent/users/*/plugins/*/conf.php]
+    # One peer port on the node, as qBittorrent's and Transmission's: the grant owns it.
+    ports:
+      - block: torrent
+        row: rtorrent torrent port
+    questions: []
+
+  # Opt-in: a torrent client with a daemon and a web UI of its own, for a person who came
+  # from a Deluge source. Its trackers and peers are outside the release.
+  deluge:
+    description: a torrent client with its own daemon and web UI
+    group: torrent
+    instances: false
+    default: false
+    # Nothing inside the release: its trackers and peers are outside it, and its web API is
+    # what the Arrs' own Deluge client dials.
+    #
+    # Snapshot: the four config files the daemon and the web UI read, each torrent's place
+    # in the queue with the save path it was added under (torrentmanager.py:977 at 2.2.0
+    # pickles TorrentManagerState, and its TorrentState carries save_path), the resume data
+    # libtorrent writes, and the plugins' own state.
+    snapshot: [core.conf, web.conf, auth, hostlist.conf, state/*, plugins/*]
+    # Two ports on the node: the peer port, and the daemon's RPC port when the desktop
+    # client is switched on. Both are the grant's, as qBittorrent's is.
+    ports:
+      - block: torrent
+        row: deluge torrent port
+      - block: thinClient
+        row: deluge daemon port
     questions: []
 
   sonarr:
     description: TV, from the tracker to the library
+    group: library
     instances: true
     default: true
     # Its download clients, and Prowlarr: Prowlarr syncs each indexer into the Arr with its base
@@ -63,7 +160,7 @@ apps:
     # too, through its qBittorrent proxy (docs/features/reverse-proxy.md at v1.37.0). Plex and
     # Jellyfin are its Connect notifications, the library refresh after an import, which the
     # operator adds by hand.
-    calls: [qbittorrent, sabnzbd, qui, prowlarr, plex, jellyfin]
+    calls: [qbittorrent, transmission, rtorrent, deluge, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
     # An Arr's database and the config.xml that points at it, with the SQLite companions a
     # migration writes beside them (PathExtensions.cs at v5.0.0.2907: the DB constant,
     # GetDatabase and GetConfigPath). The log database and MediaCover are not state a migration
@@ -75,28 +172,70 @@ apps:
 
   radarr:
     description: films, from the tracker to the library
+    group: library
     instances: true
     default: true
     # The same as Sonarr, for the same reasons
     # (src/NzbDrone.Core/Applications/Radarr/Radarr.cs).
-    calls: [qbittorrent, sabnzbd, qui, prowlarr, plex, jellyfin]
+    calls: [qbittorrent, transmission, rtorrent, deluge, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
     # The same as Sonarr (PathExtensions.cs at v7.0.0.10815: radarr.db, config.xml).
     snapshot: [radarr.db, radarr.db-wal, radarr.db-shm, config.xml]
     questions: []
 
   prowlarr:
     description: one indexer list, kept in sync with the Arrs
+    group: indexers
     instances: false
     default: true
     # It pushes indexers to the Arrs and tests each application it registers. The wiring gives
     # it no download client, but its search page grabs a release into one the operator adds.
-    calls: [sonarr, radarr, lidarr, qbittorrent, sabnzbd]
+    calls: [sonarr, radarr, lidarr, qbittorrent, transmission, rtorrent, deluge, sabnzbd, nzbget, jackett, nzbhydra2]
     # The same again (PathExtensions.cs at v2.7.0.5723: prowlarr.db, config.xml).
     snapshot: [prowlarr.db, prowlarr.db-wal, prowlarr.db-shm, config.xml]
     questions: []
 
+  # Opt-in: a second indexer tool beside Prowlarr, for a person whose indexer list is a
+  # Jackett one. Nothing here wires it into an Arr: a person adds each indexer's Torznab
+  # feed by hand, with the key the app minted, as on the source.
+  jackett:
+    description: an indexer proxy the Arrs read over Torznab
+    group: indexers
+    instances: false
+    default: false
+    # It calls nothing inside the release: its indexers are sites on the internet. The
+    # Arrs reach its API on the pod network, where a feed URL's own key is the
+    # credential, and the edge's login is in front of the UI (login: portal).
+    login: portal
+    # The settings file, whose port, URL base and empty dashboard password the chart
+    # seals, and one JSON per indexer with the credential or cookie it signs in with
+    # (ConfigurationService.GetIndexerConfigDir at v0.25.97). log.txt and the data
+    # protection keys are rebuilt, and the API key lives in the settings file.
+    snapshot: [Jackett/ServerConfig.json, Jackett/Indexers/*.json]
+    questions: []
+
+  # Opt-in: a usenet indexer proxy beside Prowlarr and Jackett, for a box whose
+  # indexer list already is an NZBHydra2 one. Nothing here wires its indexers into
+  # an Arr: a person adds each Newznab feed by hand, with the key the app minted.
+  nzbhydra2:
+    description: a usenet indexer proxy the Arrs read over Newznab
+    group: usenet
+    instances: false
+    default: false
+    # It calls nothing inside the release: its indexers are sites on the internet.
+    # The Arrs and Prowlarr reach its Newznab API on the pod network, where a feed
+    # URL's own key is the credential, and the edge's login is in front of the UI
+    # (login: portal).
+    login: portal
+    # Its whole configuration: the port, URL base and login type the chart seals,
+    # the API key, the users and one entry per indexer with its credential
+    # (internal/nzhconf, internal/migrate/nzbhydra2). The database beside it holds
+    # the search history and stats.
+    snapshot: [nzbhydra.yml, database/nzbhydra.mv.db]
+    questions: []
+
   plex:
     description: the media server your players talk to
+    group: media
     instances: false
     default: true
     # Plex calls nothing in the release: players are outside it, and the apps that dial it are
@@ -128,6 +267,7 @@ apps:
 
   tautulli:
     description: watch history and stats for Plex
+    group: media
     instances: false
     default: true
     # Its PMS link and its history both come from Plex's own API.
@@ -135,10 +275,9 @@ apps:
     # A Plex server to read: Tautulli has nothing to show without one.
     requires:
       - [plex]
-    # `login: portal` is written out because the name is in box's frozen legacy set, where an
-    # absent value means "own" for a chart that predates the key. Its own web login is switched
-    # off by the init container (internal/ttlconf), and it is served under /tautulli rather
-    # than at a name of its own.
+    # `login: portal` is written out rather than left to the default. Its own web login is
+    # switched off by the init container (internal/ttlconf), and it is served under
+    # /tautulli rather than at a name of its own.
     login: portal
     # Watch history and the config.ini that points at the database (plexpy/database.py at
     # v2.18.2: FILENAME = "tautulli.db"; plexpy/config.py: FILENAME = "config.ini").
@@ -147,6 +286,7 @@ apps:
 
   seerr:
     description: a request page for the people you share with
+    group: media
     # One Seerr per media server: it talks to exactly one, so a box with Plex and Jellyfin
     # runs `seerr` and `seerr-jellyfin`, each at a name of its own.
     instances: true
@@ -157,6 +297,11 @@ apps:
     # Plex runs it against Jellyfin -- and Tautulli feeds its watch history
     # (server/api/jellyfin.ts and tautulli.ts at v3.5.2).
     calls: [plex, jellyfin, tautulli, sonarr, radarr]
+    # It is set up against one media server, and its first administrator is a sign-in to
+    # that server: a release with neither has no way to finish its setup (the chart
+    # refuses the same render, templates/_helpers.tpl "s5n.seerrs").
+    requires:
+      - [plex, jellyfin]
     # As Plex: Seerr's bundle loads its assets from the site root, so the path route broke the
     # page and it is served at seerr.<domain>.
     exposure: host
@@ -174,6 +319,7 @@ apps:
   # software until a GPU is a platform feature.
   jellyfin:
     description: a media server your players talk to, with its own accounts
+    group: media
     instances: false
     default: false
     # It calls nothing in the release: its players are outside it. Seerr, Maintainerr, Bazarr
@@ -200,10 +346,59 @@ apps:
       - data/jellyfin.db-shm
     questions: []
 
+  # Opt-in: a third media server, served at emby.<domain> because its players are configured
+  # with a server address and its web client and API are rooted at / (`/web`, `/emby`) with no
+  # base-URL setting. It transcodes in software until a GPU is a platform feature.
+  emby:
+    description: a media server your players talk to, with its own accounts
+    group: media
+    instances: false
+    default: false
+    # It calls nothing in the release: its players are outside it, and nothing here is wired
+    # to it. Every Emby client signs in with a token of its own, so a login page in front of it
+    # is a form no player can answer; its host bypasses the edge login as Plex's does, and the
+    # NetworkPolicy keeps the cluster out. The first-run window that comes with that is closed
+    # inside the pod (templates/workloads.yaml).
+    exposure: host
+    login: own
+    # The configuration files a version rewrites (system.xml holds the wizard flag and the
+    # network settings) and the library database with its SQLite companions. Program data is
+    # /config (apps/emby/entrypoint.sh:19 at 7af34cc1): settings under config/, databases
+    # under data/. data/metadata and data/cache are artwork the server rebuilds.
+    snapshot:
+      - config/*.xml
+      - data/library.db
+      - data/library.db-wal
+      - data/library.db-shm
+    questions: []
+
+  # Opt-in: a music server for the library the Arrs keep. A box that installs the
+  # defaults has no music tree, and the server reads what is already there.
+  navidrome:
+    description: a music server your players talk to, in a browser
+    group: media
+    instances: false
+    default: false
+    # It calls nothing inside the release: its players are outside it, and it reads the
+    # music tree without writing it. The box's login forwards Remote-User, so the person
+    # the portal admits is the server's own administrator (the first account a header
+    # creates is an admin). A Subsonic client reaches /rest with its own password: the
+    # path is exempt from the login because such a client can send no session, and the
+    # route removes the forwarding headers there so a client cannot forge one.
+    login: portal
+    clientPaths: [/rest]
+    # The database and its SQLite companions under the data folder, and navidrome.toml
+    # when one was written there (consts/consts.go:14 at v0.65.0:
+    # navidrome.db?cache=shared&_journal_mode=WAL). The cache/ tree beside them is
+    # artwork and transcodes the server rebuilds.
+    snapshot: [navidrome.db, navidrome.db-wal, navidrome.db-shm, navidrome.toml]
+    questions: []
+
   # Opt-in: a second UI for the same qBittorrent, not something a box should have because it
   # installed the defaults.
   qui:
     description: cross-seed and automation for qBittorrent, in one page
+    group: torrent
     instances: false
     default: false
     # qui speaks OIDC, so it signs in through the login's own provider rather than behind a
@@ -226,6 +421,7 @@ apps:
   # client, and it is idle until the operator configures indexers by hand.
   autobrr:
     description: grabs a release when it is announced, before the feed catches up
+    group: torrent
     instances: false
     default: false
     # autobrr speaks OIDC too, and only OIDC: at v1.90.0 it has no way to run without a login of
@@ -237,21 +433,54 @@ apps:
     # its qBittorrent proxy is a download client autobrr can be pointed at. SABnzbd is an action
     # type, and Prowlarr's Torznab and Newznab endpoints are feeds (internal/domain/action.go and
     # feed.go at v1.91.1). A missing edge is a policy that drops the connection without a word.
-    calls: [qbittorrent, qui, sabnzbd, sonarr, radarr, lidarr, prowlarr]
+    #
+    # Deluge is its torrent downloader too, and that is the one call not over http: the daemon's
+    # own RPC port, which the chart's policy admits to autobrr's pods alone (templates/
+    # networkpolicy.yaml), so this list gives it Deluge's web port and Deluge's pod gives it 58846.
+    calls: [qbittorrent, transmission, rtorrent, deluge, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
     # Its SQLite database and config.toml (internal/database/database.go at v1.90.0:
     # dataSourceName(cfg.ConfigPath, "autobrr.db"); internal/config/config.go: config.toml).
     snapshot: [config.toml, autobrr.db, autobrr.db-wal, autobrr.db-shm]
     questions: []
 
-  # Opt-in: an anti-leech firewall for the download client. It reads qBittorrent's peer list
-  # and tells it to drop the peers its rules reject, so it acts the moment it is connected.
-  pbh:
-    description: drops the peers that cheat, leech or misbehave
+  # Opt-in: a second UI over the same qBittorrent, for its RSS rules and its torrent list. It
+  # is a UI over the client rather than a client, so a box with no qBittorrent has nothing it
+  # can show.
+  flood:
+    description: a second web UI for the torrent client, with its own RSS rules
+    group: torrent
     instances: false
     default: false
-    # Its whole job: read the downloader's peers and drop what its rules ban. Its GeoIP
-    # database and rule subscriptions come from the public internet, which needs no entry here.
-    calls: [qbittorrent]
+    # One client per Flood, named by apps.flood.client: rtorrent, qbittorrent,
+    # transmission or deluge. Whichever one is on satisfies the requirement; a value
+    # that names a client this release does not run is the chart's refusal.
+    requires:
+      - [rtorrent, qbittorrent, transmission, deluge]
+    # Flood's own login is off with `auth=none` (config.ts:45-49 at v4.16.4): the edge is the
+    # only login, and the client it drives is the one apps.flood.client names, by the flags
+    # the chart sets. Every client it can drive is here because the NetworkPolicy is derived
+    # from this list, and the chart narrows it to that one client: Flood is admitted by the
+    # client it drives and by no other.
+    calls: [rtorrent, qbittorrent, transmission, deluge]
+    # Its NeDB database, a directory of JSON-lines files: users, then one set of settings and
+    # RSS feeds per account (server/services/settingService.ts:21, feedService.ts:19 and
+    # server/models/Users.ts:30 at v4.16.4), and the secret its cookies are signed with.
+    snapshot: [db/*.db, db/*/*.db, db/*/settings/*.db, flood.secret]
+    questions: []
+
+  # Opt-in: an anti-leech firewall for the torrent clients. It reads qBittorrent's and
+  # Transmission's peer lists and tells each to drop the peers its rules reject, so it acts
+  # the moment it is connected.
+  pbh:
+    description: drops the peers that cheat, leech or misbehave
+    group: torrent
+    instances: false
+    default: false
+    # Its whole job: read each downloader's peers and drop what its rules ban. The
+    # downloaders also call it for their blocklists, and Transmission's fetch is the
+    # edge its entry lists. Its GeoIP database and rule subscriptions come from the
+    # public internet, which needs no entry here.
+    calls: [qbittorrent, transmission]
     # Its WebUI fetches /api/... from the site root and builds asset URLs relative to it, so it
     # needs a host name of its own: pbh.<domain>.
     exposure: host
@@ -265,13 +494,14 @@ apps:
   # music library and its root folder needs profiles the operator tunes.
   lidarr:
     description: music, from the tracker to the library
+    group: library
     instances: true
     default: false
     # The same as Sonarr and Radarr: its download clients, Prowlarr, which syncs each indexer
     # over Lidarr's /api/v1 (prowlarr@v3.1.0.5799:
     # src/NzbDrone.Core/Applications/Lidarr/Lidarr.cs, LidarrSettings.cs and ILidarrV1Proxy),
     # and the media servers its Connect refreshes.
-    calls: [qbittorrent, sabnzbd, qui, prowlarr, plex, jellyfin]
+    calls: [qbittorrent, transmission, rtorrent, deluge, sabnzbd, nzbget, qui, prowlarr, plex, jellyfin, jackett, nzbhydra2]
     # Its database, the config.xml that points at it, and the SQLite companions
     # (PathExtensions.cs at v3.1.2.4902: APP_CONFIG_FILE and DB).
     snapshot: [lidarr.db, lidarr.db-wal, lidarr.db-shm, config.xml]
@@ -282,12 +512,18 @@ apps:
   # runs bazarr-4k beside bazarr.
   bazarr:
     description: subtitles for the TV and films the Arrs already have
+    group: library
     instances: true
     default: false
     # The two it reads, and the media servers it refreshes after a subtitle download
     # (bazarr/app/config.py at v1.6.2: the plex and jellyfin sections). Nothing inside the
     # release calls it: the Arrs do not know it exists.
     calls: [sonarr, radarr, plex, jellyfin]
+    # It reads one Sonarr and one Radarr, and a release with neither leaves it with
+    # nothing to fetch subtitles for (the chart refuses the same render,
+    # templates/_helpers.tpl "s5n.bazarrs").
+    requires:
+      - [sonarr, radarr]
     # Its settings file and its SQLite database, with the WAL companions a running instance
     # writes (bazarr/app/config.py:519 at v1.6.2: config/config.yaml relative to the config
     # directory; bazarr/app/database.py:82-97: db/bazarr.db, journal_mode=WAL).
@@ -303,12 +539,32 @@ apps:
   # Arrs call it, which is the `calls: [sabnzbd]` they carry.
   sabnzbd:
     description: the usenet download client; it fetches what the Arrs grab
+    group: usenet
     instances: false
     default: false
     # Everything SABnzbd knows -- servers, categories, folders, switches -- is this one INI
     # file, which its own config writer rewrites as versions add keys. The history database and
     # the queue are not state a new image rewrites.
     snapshot: [sabnzbd.ini]
+    questions: []
+
+  # Opt-in: a second usenet client, for a box that wants the other one or both. Its own login
+  # is off (the image's entrypoint empties ControlUsername and ControlPassword,
+  # apps/nzbget/entrypoint.sh:20-21 at 26.3.0), which is the state the chart seals: the edge is
+  # the only login.
+  #
+  # It calls nothing inside the release: its news servers and indexers are outside it. The Arrs
+  # and Prowlarr call it, which is the `calls: [nzbget]` they carry.
+  nzbget:
+    description: the other usenet download client; it fetches what the Arrs grab
+    group: usenet
+    instances: false
+    default: false
+    login: portal
+    # The one file: servers, categories, folders and switches, which its own config writer
+    # rewrites as versions add keys. The queue and the history database are not state a new
+    # image rewrites.
+    snapshot: [nzbget.conf]
     questions: []
 
   # Opt-in: a file manager over the same downloads and library, which a box does not need to
@@ -320,6 +576,7 @@ apps:
   # front, and the app's round trip reaches the same person, so a visit looks like one login.
   filebrowser:
     description: a file manager for the downloads and the library, in a browser
+    group: tools
     instances: false
     default: false
     oidc: true
@@ -331,10 +588,33 @@ apps:
     snapshot: [database.sqlite, database.sqlite-wal, database.sqlite-shm]
     questions: []
 
+  # Opt-in: it measures the line and keeps the history, and nothing here starts a test.
+  #
+  # It serves itself under /netronome, from its own `server.base_url`: every asset and API
+  # URL in its bundle is built from the base the index it serves carries
+  # (web/src/utils/baseUrl.ts, web/build.go at v0.17.0), so the route keeps the prefix.
+  netronome:
+    description: measures the line's speed and keeps the history
+    group: tools
+    instances: false
+    default: false
+    # Its own login is off, in the way its own config file documents for a reverse proxy: a
+    # whitelist that covers every address (internal/config/config.go:726-732 at v0.17.0).
+    # Only the Gateway reaches its port, and the edge's login is in front of it, so the
+    # second password would be the only one anybody saw.
+    login: portal
+    # It calls nothing inside the release: its speed-test servers are on the internet, which
+    # needs no entry here. config.toml, which the chart owns and the app never writes back,
+    # and the SQLite database it names beside it with the WAL companions it opens
+    # (internal/config/config.go:348 at v0.17.0; internal/database/database.go:253).
+    snapshot: [config.toml, netronome.db, netronome.db-wal, netronome.db-shm]
+    questions: []
+
   # Opt-in, and louder so: it deletes media and torrents on rules the operator writes.
   # Nothing here configures it; it is set up in its own UI.
   maintainerr:
     description: deletes what nobody watched, once your rules say so
+    group: media
     instances: false
     default: false
     # Everything it acts on and every place a rule is written: Plex or Jellyfin, and Tautulli,
@@ -343,7 +623,7 @@ apps:
     # download-client API modules) except Plex, which the wiring Job connects with the release
     # Secret's plex-token (internal/apps/maintainerr). One it cannot reach is a rule that
     # silently never runs.
-    calls: [plex, jellyfin, sonarr, radarr, seerr, tautulli, qbittorrent]
+    calls: [plex, jellyfin, sonarr, radarr, seerr, tautulli, qbittorrent, transmission]
     # One media server to act on, Plex or Jellyfin. The Job connects Plex; a Jellyfin
     # box's is set up in its own UI, so the requirement is a server, not Plex.
     requires:
@@ -352,4 +632,80 @@ apps:
     # to /config (apps/server/src/app/config/dataDir.ts and typeOrmConfig.ts at v3.32.0). The UI
     # bundle it stages there on every boot and its overlays are rebuilt, not state.
     snapshot: [maintainerr.sqlite, maintainerr.sqlite-wal, maintainerr.sqlite-shm]
+    questions: []
+
+  # Opt-in: a shelf for the ebooks on the box, and a box with no library has nothing for it
+  # to show. Its page is served under /calibre-web, and the box's login is its sign-in.
+  calibre-web:
+    description: reads the ebooks the box keeps, in a browser
+    group: media
+    instances: false
+    default: false
+    # The init step turns on its reverse-proxy header and names the one the login forwards
+    # (cps/config_sql.py:156-161 and cps/reverse_proxy_auth.py:136-151 at 0.6.27). Its page
+    # builds its URLs from X-Script-Name (cps/reverseproxy.py:68-77), which the route sets.
+    # OPDS is what an e-reader reads, and it authenticates with HTTP basic auth instead of
+    # the header (cps/opds.py:46 and cps/usermanagement.py:61 at 0.6.27), so /opds is
+    # exempt and the route strips the forwarding headers there.
+    login: portal
+    clientPaths: [/opds]
+    # app.db is its settings and users, and .key decrypts the settings stored encrypted
+    # (cps/config_sql.py:583-604), so losing it orphans an SMTP or LDAP password. The cache and
+    # the log are rebuilt, and the library is the data claim's own /data/media/books.
+    snapshot: [app.db, app.db-wal, app.db-shm, .key]
+    questions: []
+
+  # Opt-in: a page that invites people onto the box's Jellyfin, for a box whose media
+  # server is Jellyfin. Its admin page is behind the box's login like every app; the
+  # invite page it hands out is public, because the person opening it has no box login.
+  jfa-go:
+    description: invites people onto the box's Jellyfin, with a link
+    group: media
+    instances: false
+    default: false
+    # Jellyfin's accounts are what it makes, so it signs in to Jellyfin as the
+    # administrator the release Secret holds (jellyfin-box-password). Its own admin page
+    # signs in through Jellyfin too (ui.jellyfin_login and admin_only, which the init
+    # container writes): the box's person has one credential, not a second.
+    #
+    # The invite page is the one public path. An invite code is the only credential
+    # there: an unknown code answers 404 (views.go:719-731 at v0.6.0), an expired one is
+    # deleted by the app's own housekeeping every 60s (main.go:511, api-invites.go:63-72)
+    # and account creation re-checks it (api-users.go:119-124). What it loads besides the
+    # page is its own static bundle, which every page uses: /css, /fonts, and the
+    # page-relative js under /invite (html/header.html:1, html/form-base.html:43). The
+    # language list the form asks for is /lang/form (ts/modules/lang.ts:76); /lang/admin
+    # is not exempt. The login's headers are stripped on all of these
+    # (templates/workloads.yaml).
+    login: portal
+    clientPaths: [/invite, /user/invite, /lang/form, /css, /fonts]
+    # It creates accounts on one Jellyfin; a box without it has nothing to invite onto.
+    calls: [jellyfin]
+    requires:
+      - [jellyfin]
+    # config.ini (the chart's keys, the person's settings) and the one database the app
+    # keeps its invites, users and profiles in: <data>/db, a badger store
+    # (storage.go:108-113 and main.go:316 at v0.6.0). The older JSON files are read
+    # once and migrated into it.
+    snapshot: [config.ini, db/*, "*.json"]
+    questions: []
+
+  # Opt-in: a box with no other machine to sync with has nothing for it to do.
+  syncthing:
+    description: keeps a folder the same on your other devices
+    group: tools
+    instances: false
+    default: false
+    # Its GUI writes relative asset and API URLs (gui/default/index.html's script tags and
+    # gui/default/syncthing/app.js:18, `var urlbase = 'rest'`, at v2.1.7), so the route strips
+    # the prefix and the GUI needs no account of its own.
+    login: portal
+    # config.xml, and not cert.pem and key.pem beside it: those are this box's identity to every
+    # peer, and an update never rewrites them. The index database is a cache.
+    snapshot: [config.xml]
+    # The sync port is a port on the node, so the grant owns it and box configure picks it
+    # (docs/box.md, "Root assigns the node ports apps declare").
+    ports:
+      - block: sync
+        row: sync port
     questions: []

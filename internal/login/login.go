@@ -68,6 +68,9 @@ type Cluster interface {
 	ApplyWith(ctx context.Context, manager string, docs []map[string]any) error
 	Create(ctx context.Context, doc map[string]any) error
 	Get(ctx context.Context, group, version, kind, namespace, name string) (map[string]any, bool, error)
+	// Delete removes one object; a missing one is not an error, which is what a
+	// filter this run must not leave behind needs.
+	Delete(ctx context.Context, group, version, kind, namespace, name string) error
 	NamespaceExists(ctx context.Context, name string) (bool, error)
 	Await(ctx context.Context, w platform.Wait) error
 	Accepted(ctx context.Context, group, version, kind, namespace, name string, target platform.PolicyTarget) (bool, string, error)
@@ -160,6 +163,9 @@ type Options struct {
 	Hosted []string
 	// OwnLogin are the apps whose own sign-in bypasses the login.
 	OwnLogin []string
+	// ClientPaths are the apps' phone and reader paths: exactly these bypass the
+	// login, and the chart's route strips the login's headers on them.
+	ClientPaths map[string][]string
 	// Namespace is the seedbox's namespace: the per-app Secrets' home and half of
 	// every client id, so an empty one is a refusal.
 	Namespace string
@@ -177,6 +183,10 @@ type Decision struct {
 	Storage func() (release.StorageClient, error)
 	Host    Host
 	Say     say.Reporter
+	// Kubectl is how this cluster's kubectl is spelled in a command box prints for a
+	// person to run, e.g. "sudo k0s kubectl" on a box whose k0s box installed. Empty
+	// is "sudo kubectl".
+	Kubectl string
 
 	// DeployTimeout, PolicyTimeout and Poll override the defaults.
 	DeployTimeout time.Duration
@@ -203,6 +213,13 @@ type Result struct {
 }
 
 func (d *Decision) report() say.Reporter { return say.Or(d.Say, nil) }
+
+func (d *Decision) kubectl() string {
+	if d.Kubectl != "" {
+		return d.Kubectl
+	}
+	return "sudo kubectl"
+}
 
 func (d *Decision) poll() time.Duration {
 	if d.Poll > 0 {
@@ -354,11 +371,15 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 	// is not that decision -- a box whose last OIDC app was turned off keeps the
 	// signing material and has no provider.
 	clients := oidcClients(opts.Host, opts.Namespace, opts.Login, apps, sec.digests)
-	config, assets, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, clients)
+	config, assets, lua, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, opts.ClientPaths, clients)
 	if err != nil {
 		return res, undo(err)
 	}
-	res.ConfigurationChanged, err = d.configurationChanged(ctx, cl, config, assets)
+	// The page's filter is written only where the controller can serve it: a Lua
+	// policy that reaches an Envoy Gateway with the extension off fails every /auth
+	// request with a 500, and the login's own probe never sees it.
+	luaOn := d.luaEnabled(ctx, cl)
+	res.ConfigurationChanged, err = d.configurationChanged(ctx, cl, config, assets, lua, luaOn)
 	if err != nil {
 		return res, undo(err)
 	}
@@ -366,7 +387,7 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 	// The provider is mounted exactly when the configuration renders it: Authelia
 	// refuses the block with no clients, and a first install has none yet, so the
 	// signing material sits unused in its Secret until the anchor step writes them.
-	manifests, err := authelia.RenderManifests(manifestsFor(opts.Host, opts.Image, authelia.ConfigHash(config), providerEnabled(clients)))
+	manifests, err := authelia.RenderManifests(manifestsFor(opts.Host, opts.Image, authelia.ConfigHash(config), providerEnabled(clients), lua, luaOn))
 	if err != nil {
 		return res, undo(err)
 	}
@@ -394,6 +415,10 @@ func (d *Decision) Apply(ctx context.Context, opts Options) (Result, error) {
 		step.Failed(err)
 		return res, keepAll(err)
 	}
+	if err := d.applyLua(ctx, cl, luaOn); err != nil {
+		step.Failed(err)
+		return res, keepAll(err)
+	}
 	step.Done("Authelia")
 	r.Detail(fmt.Sprintf("login ready: %s/%s, SecurityPolicy %s/%s accepted", Namespace, authelia.ServiceName, platform.GatewayNamespace, authelia.PolicyName))
 	return res, nil
@@ -418,6 +443,9 @@ type RulesOptions struct {
 	Hosted []string
 	// OwnLogin is the whole list for the same reason.
 	OwnLogin []string
+	// ClientPaths are the apps' phone and reader paths, which the login exempts; the
+	// same whole list again, so a rewrite keeps every exemption.
+	ClientPaths map[string][]string
 	// Namespace and OIDC are the provider's half of the same configuration; a client
 	// left out would be one Authelia stopped answering for.
 	Namespace string
@@ -530,11 +558,12 @@ func (d *Decision) prepare(ctx context.Context, opts RulesOptions, ensure bool) 
 	// and the Deployment's mount come from.
 	clients := oidcClients(opts.Host, opts.Namespace, opts.Login, apps, sec.digests)
 	provider := providerEnabled(clients)
-	config, assets, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, clients)
+	config, assets, lua, err := renderLogin(opts.Values, opts.Host, opts.Login, key, opts.Hosted, opts.OwnLogin, opts.ClientPaths, clients)
 	if err != nil {
 		return nil, none, false, err
 	}
-	changed, err := d.configurationChanged(ctx, cl, config, assets)
+	luaOn := d.luaEnabled(ctx, cl)
+	changed, err := d.configurationChanged(ctx, cl, config, assets, lua, luaOn)
 	if err != nil {
 		return nil, none, false, err
 	}
@@ -559,15 +588,15 @@ func (d *Decision) prepare(ctx context.Context, opts RulesOptions, ensure bool) 
 		}
 		changed = len(planned) > 0
 	}
-	return cl, loginFiles{config: config, assets: assets, provider: provider}, changed, nil
+	return cl, loginFiles{config: config, assets: assets, lua: lua, provider: provider}, changed, nil
 }
 
 // manifestsFor is the login's objects for one host, from the constants this package
 // and the platform own: init's install and every later rule write apply the same set,
 // because a second rendering could downgrade the Deployment or drop the
 // NetworkPolicy that keeps every pod but the Gateway off the login.
-func manifestsFor(host, image, configHash string, oidc bool) authelia.Manifests {
-	return authelia.Manifests{
+func manifestsFor(host, image, configHash string, oidc bool, lua string, luaOn bool) authelia.Manifests {
+	m := authelia.Manifests{
 		Namespace:        Namespace,
 		GatewayNamespace: platform.GatewayNamespace,
 		Gateway:          platform.GatewayName,
@@ -586,6 +615,10 @@ func manifestsFor(host, image, configHash string, oidc bool) authelia.Manifests 
 		GID:            authelia.GID,
 		ConfigHash:     configHash,
 	}
+	if luaOn {
+		m.Lua = lua
+	}
+	return m
 }
 
 // loginFiles is the login's rendering: the configuration Authelia starts with, and
@@ -593,6 +626,9 @@ func manifestsFor(host, image, configHash string, oidc bool) authelia.Manifests 
 type loginFiles struct {
 	config []byte
 	assets authelia.Assets
+	// lua is the page's filter for this theme; written only when the installed
+	// Envoy Gateway serves the Lua extension.
+	lua string
 	// provider is the rendering's own answer to "is there an identity provider",
 	// never read from the digests the Secret holds.
 	provider bool
@@ -604,7 +640,8 @@ func (d *Decision) write(ctx context.Context, cl Cluster, opts RulesOptions, fil
 	if err := kube.Preflight(ctx, cl, rulesAccess()); err != nil {
 		return false, fmt.Errorf("login: %w", err)
 	}
-	manifests, err := authelia.RenderManifests(manifestsFor(opts.Host, opts.Image, authelia.ConfigHash(files.config), files.provider))
+	luaOn := d.luaEnabled(ctx, cl)
+	manifests, err := authelia.RenderManifests(manifestsFor(opts.Host, opts.Image, authelia.ConfigHash(files.config), files.provider, files.lua, luaOn))
 	if err != nil {
 		return false, err
 	}
@@ -623,6 +660,10 @@ func (d *Decision) write(ctx context.Context, cl Cluster, opts RulesOptions, fil
 	// The pod still has the old file: the hash is what rolls it, and a rule or page
 	// the running login has not read is not the login that is answering.
 	if err := d.awaitDeployment(ctx, cl); err != nil {
+		step.Failed(err)
+		return true, err
+	}
+	if err := d.applyLua(ctx, cl, luaOn); err != nil {
 		step.Failed(err)
 		return true, err
 	}
@@ -711,6 +752,7 @@ func accessList() []kube.Access {
 		{Verb: kube.VerbApply, Group: GatewayGroup, Resource: "referencegrants", Namespace: Namespace, What: "ReferenceGrants in " + Namespace},
 		{Verb: kube.VerbApply, Group: GatewayGroup, Resource: "httproutes", Namespace: Namespace, What: "the portal's HTTPRoute in " + Namespace},
 		{Verb: kube.VerbApply, Group: PolicyGroup, Resource: "securitypolicies", Namespace: platform.GatewayNamespace, What: "SecurityPolicies in " + platform.GatewayNamespace},
+		{Verb: kube.VerbApply, Group: PolicyGroup, Resource: "envoyextensionpolicies", Namespace: Namespace, What: "the login page's Lua filter in " + Namespace},
 	}
 }
 
@@ -741,6 +783,7 @@ func rulesAccess() []kube.Access {
 		{Verb: kube.VerbApply, Group: GatewayGroup, Resource: "referencegrants", Namespace: Namespace, What: "ReferenceGrants in " + Namespace},
 		{Verb: kube.VerbApply, Group: GatewayGroup, Resource: "httproutes", Namespace: Namespace, What: "the portal's HTTPRoute in " + Namespace},
 		{Verb: kube.VerbApply, Group: PolicyGroup, Resource: "securitypolicies", Namespace: platform.GatewayNamespace, What: "SecurityPolicies in " + platform.GatewayNamespace},
+		{Verb: kube.VerbApply, Group: PolicyGroup, Resource: "envoyextensionpolicies", Namespace: Namespace, What: "the login page's Lua filter in " + Namespace},
 	}
 }
 
@@ -773,7 +816,7 @@ func configMapDoc(configuration []byte, assets authelia.Assets) map[string]any {
 // request (internal/server/template.go:47,
 // internal/middlewares/asset_override.go:24), so a new logo reaches the browser once
 // the kubelet updates the mount.
-func (d *Decision) configurationChanged(ctx context.Context, cl Cluster, configuration []byte, assets authelia.Assets) (bool, error) {
+func (d *Decision) configurationChanged(ctx context.Context, cl Cluster, configuration []byte, assets authelia.Assets, lua string, luaOn bool) (bool, error) {
 	doc, found, err := cl.Get(ctx, CoreGroup, "v1", "ConfigMap", Namespace, authelia.ConfigMapName)
 	if err != nil {
 		return false, err
@@ -788,6 +831,22 @@ func (d *Decision) configurationChanged(ctx context.Context, cl Cluster, configu
 	binary, _, _ := unstructured.NestedStringMap(doc, "binaryData")
 	for name, want := range assets.BinaryData() {
 		if binary[name] != want {
+			return true, nil
+		}
+	}
+	// The filter is a rendered file too: a new script with an unchanged palette is
+	// still a page that should change, and only this comparison notices a box
+	// upgrade that shipped one.
+	if luaOn {
+		filter, found, err := cl.Get(ctx, CoreGroup, "v1", "ConfigMap", Namespace, authelia.LuaConfigMapName)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return true, nil
+		}
+		data, _, _ := unstructured.NestedStringMap(filter, "data")
+		if data["lua"] != lua {
 			return true, nil
 		}
 	}
@@ -865,10 +924,10 @@ func anyMap(in map[string]string) map[string]any {
 // renderLogin is the login's one rendering, from the inputs init and the per-host
 // step both hold: the same inputs must produce the same files, or the login has two
 // faces.
-func renderLogin(values map[string]any, host, name, key string, hosted, ownLogin []string, oidc *authelia.OIDC) ([]byte, authelia.Assets, error) {
+func renderLogin(values map[string]any, host, name, key string, hosted, ownLogin []string, clientPaths map[string][]string, oidc *authelia.OIDC) ([]byte, authelia.Assets, string, error) {
 	lt, err := authelia.ResolveTheme(themeName(values))
 	if err != nil {
-		return nil, authelia.Assets{}, err
+		return nil, authelia.Assets{}, "", err
 	}
 	config, err := authelia.RenderConfiguration(authelia.Configuration{
 		Host:          host,
@@ -876,17 +935,21 @@ func renderLogin(values map[string]any, host, name, key string, hosted, ownLogin
 		EncryptionKey: key,
 		Theme:         lt.Base,
 		AssetPath:     authelia.AssetPath,
-		Rules:         authelia.Rules(host, name, seedbox.Instances(values), hosted, ownLogin),
+		Rules:         authelia.Rules(host, name, seedbox.Instances(values), hosted, ownLogin, clientPaths),
 		OIDC:          oidc,
 	})
 	if err != nil {
-		return nil, authelia.Assets{}, err
+		return nil, authelia.Assets{}, "", err
 	}
 	assets, err := authelia.RenderAssets(lt)
 	if err != nil {
-		return nil, authelia.Assets{}, err
+		return nil, authelia.Assets{}, "", err
 	}
-	return config, assets, nil
+	lua, err := authelia.LoginLua(lt)
+	if err != nil {
+		return nil, authelia.Assets{}, "", err
+	}
+	return config, assets, lua, nil
 }
 
 // themeName is the values file's top-level `theme:`; the chart defaults it to s5n,
@@ -962,6 +1025,81 @@ func (d *Decision) awaitPolicy(ctx context.Context, cl Cluster, res *Result) err
 	}
 	return fmt.Errorf("SecurityPolicy %s/%s was not Accepted within %s (%s): the login is not in front of the Gateway, so the release is not installed",
 		platform.GatewayNamespace, authelia.PolicyName, timeout, reason)
+}
+
+// luaEnabled reads the running Envoy Gateway controller's configuration, which is
+// what decides whether the page's filter may be written. A read that fails or a
+// document that cannot be parsed says no: a stock page is fine, a 500 login is not.
+func (d *Decision) luaEnabled(ctx context.Context, cl Cluster) bool {
+	doc, found, err := cl.Get(ctx, CoreGroup, "v1", "ConfigMap", platform.EnvoyGatewayNamespace, platform.EnvoyGatewayConfigMap)
+	if err != nil || !found {
+		return false
+	}
+	data, _, _ := unstructured.NestedStringMap(doc, "data")
+	return platform.LuaEnabled(data[platform.EnvoyGatewayConfigKey])
+}
+
+// luaTarget is where the filter's status is reported. The filter targets the
+// portal's HTTPRoute, but Envoy Gateway reports a route's policy against the route's
+// parent Gateway (envoyproxy/gateway internal/gatewayapi/envoyextensionpolicy.go,
+// getAncestorRefForPolicy), so the wait reads the Gateway's entry.
+func luaTarget() platform.PolicyTarget {
+	return policyTarget()
+}
+
+// applyLua proves the filter the controller reads, after the login's own objects
+// are there. A controller that refuses it gets the filter deleted: Envoy Gateway
+// fails the route with a direct 500 on a Lua error, and the login's probe talks to
+// the pod, so nothing else would notice. The page is then stock-coloured.
+func (d *Decision) applyLua(ctx context.Context, cl Cluster, on bool) error {
+	r := d.report()
+	if !on {
+		if err := cl.Delete(ctx, PolicyGroup, PolicyVersion, "EnvoyExtensionPolicy", Namespace, authelia.LuaPolicyName); err != nil {
+			return fmt.Errorf("login page: Envoy Gateway has the Lua extension off, and a filter left by an earlier run could not be removed: %w", err)
+		}
+		r.Detail("login page: Envoy Gateway has the Lua extension off, so the page keeps its stock colours")
+		return nil
+	}
+	timeout := d.PolicyTimeout
+	if timeout <= 0 {
+		timeout = PolicyTimeout
+	}
+	r.Detail(fmt.Sprintf("waiting up to %s for EnvoyExtensionPolicy %s/%s to be Accepted", timeout, Namespace, authelia.LuaPolicyName))
+	var reason string
+	waited, err := wait.Until(ctx, timeout, d.poll(), func(ctx context.Context) (bool, error) {
+		ok, why, err := cl.Accepted(ctx, PolicyGroup, PolicyVersion, "EnvoyExtensionPolicy", Namespace, authelia.LuaPolicyName, luaTarget())
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+		reason = why
+		// A refusal is final for this script, and every /auth request answers 500
+		// while it stands: stop at once rather than when the wait runs out.
+		return refused(why), nil
+	})
+	if err != nil {
+		return err
+	}
+	if waited.Done && !refused(reason) {
+		r.Detail("login page: styled through EnvoyExtensionPolicy " + Namespace + "/" + authelia.LuaPolicyName)
+		return nil
+	}
+	if reason == "" {
+		reason = "Envoy Gateway has not marked it Accepted"
+	}
+	if err := cl.Delete(ctx, PolicyGroup, PolicyVersion, "EnvoyExtensionPolicy", Namespace, authelia.LuaPolicyName); err != nil {
+		return fmt.Errorf("login page: Envoy Gateway refused the Lua filter (%s), and it could not be removed, so every /auth request may answer 500: %w", reason, err)
+	}
+	r.Warn("login page: Envoy Gateway refused the Lua filter (" + reason + "), so box removed it; the page keeps its stock colours")
+	return nil
+}
+
+// refused says a policy's reason is Envoy Gateway's verdict, not a policy it has
+// yet to read.
+func refused(why string) bool {
+	return why != "" && why != platform.PolicyPending && !strings.HasSuffix(why, platform.PolicyNotWritten)
 }
 
 // keepAll is the failure once the login's objects exist: nothing is removed, and the

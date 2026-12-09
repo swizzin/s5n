@@ -95,12 +95,17 @@ func WithRequestTimeout(flags *genericclioptions.ConfigFlags, timeout time.Durat
 	return flags
 }
 
-// quiet installs box's warning policy on one config: client-go writes the API
-// server's deprecation and admission warnings through klog, a line nobody can
-// act on in the run log, and box is the whole interface (docs/box.md). It goes
-// on the config, never through rest.SetDefaultWarningHandler: a process-wide
-// switch is only correct if the first client to run installs it.
+// quiet installs box's client policy on one config: client-go writes the API
+// server's deprecation and admission warnings through klog, a line nobody can act
+// on in the run log, and box is the whole interface (docs/box.md). It goes on the
+// config, never through rest.SetDefaultWarningHandler: a process-wide switch is
+// only correct if the first client to run installs it.
 func quiet(cfg *rest.Config) *rest.Config {
 	cfg.WarningHandler = rest.NoWarnings{}
+	// kubectl's discovery numbers (k8s.io/kubectl v0.37.2 pkg/cmd/cmd.go:92), not
+	// client-go's 5/10 controller default: box is a CLI with one burst of reads, and
+	// the platform's preflight alone asks 56 questions before its first write.
+	cfg.QPS = 50
+	cfg.Burst = 300
 	return cfg
 }

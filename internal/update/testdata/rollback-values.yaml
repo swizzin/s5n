@@ -1,3 +1,9 @@
+apps:
+  qbittorrent:
+    enabled: true
+  sonarr:
+    enabled: true
+
 # The user's file: only keys the grant does not own. This one has been tuned by
 # hand, and the comments are the half of it box must not lose.
 wiring:

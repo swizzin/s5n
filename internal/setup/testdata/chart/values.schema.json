@@ -45,6 +45,12 @@
         },
         "config": {
           "$ref": "#/definitions/claim"
+        },
+        "mounts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/claim"
+          }
         }
       }
     },
@@ -94,6 +100,9 @@
             },
             "port": {
               "type": "integer"
+            },
+            "route": {
+              "type": "boolean"
             }
           }
         },
@@ -112,6 +121,9 @@
             },
             "port": {
               "type": "integer"
+            },
+            "route": {
+              "type": "boolean"
             },
             "instances": {
               "type": "array",
@@ -150,6 +162,12 @@
             },
             "port": {
               "type": "integer"
+            },
+            "route": {
+              "type": "boolean"
+            },
+            "host": {
+              "type": "string"
             }
           }
         }

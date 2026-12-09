@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/swizzin/s5n/internal/settingsdirs"
 )
@@ -30,9 +31,16 @@ type PathReport struct {
 	Mount   Mount
 	Free    int64
 	Summary string
+	// Link is the name the answer used, when Path is where that name really is: a
+	// directory given through a symbolic link shows both, so the answer stays
+	// recognisable and the filesystem is the one the files land on.
+	Link string
 	// OnRoot says the path (or the ancestor a missing one lands under) is on the root
 	// filesystem: the unmounted-disk case.
 	OnRoot bool
+	// Anchor is the nearest directory that is there: the path itself, or the one a
+	// missing path would be made under, which is what must allow the write.
+	Anchor string
 	// SameDevice says the path is on the root filesystem's device without being on
 	// its mount point: a separate partition of the system disk, whose filling takes
 	// the host down just the same. Only the live renderer warns about it; the line
@@ -64,6 +72,11 @@ type PathRow struct {
 	Notes []string
 }
 
+// PathHeading is the table's first row: what the columns are. The device is the
+// kernel's major:minor when the mount table has no name for it, which reads as an
+// owner without a heading over it.
+var PathHeading = PathRow{Kind: "kind", Path: "path", State: "state", Device: "device", FSType: "fs", Free: "free"}
+
 // Rows is the report as rows: the same columns Text prints, so a prompter
 // draws the terminal's version of the transcript's table.
 func (c PathCheck) Rows() []PathRow {
@@ -71,9 +84,9 @@ func (c PathCheck) Rows() []PathRow {
 	for _, r := range c.Reports {
 		rows = append(rows, PathRow{
 			Kind:   r.Kind,
-			Path:   r.Path,
+			Path:   r.name(),
 			State:  r.state(),
-			Device: r.Mount.MajorMinor(),
+			Device: r.Device(),
 			FSType: r.Mount.FSType,
 			Free:   humanBytes(r.Free) + " free",
 			Notes:  r.notes(),
@@ -82,26 +95,73 @@ func (c PathCheck) Rows() []PathRow {
 	return rows
 }
 
+// Device is what the table's device column says: the disk's own name when the mount
+// table has one, else the major:minor a container or a network mount offers, so the
+// two renderers never disagree about what the disk is called.
+func (r PathReport) Device() string {
+	if src := r.Mount.Source; src != "" {
+		// mountinfo names a btrfs subvolume as /dev/sda1[/@srv]: the disk matters,
+		// not the subvolume.
+		if i := strings.Index(src, "["); i > 0 {
+			src = src[:i]
+		}
+		return src
+	}
+	if r.Mount.Point != "" {
+		return r.Mount.MajorMinor()
+	}
+	return unknown
+}
+
+// unknown is what a row says when the host could not report the fact.
+const unknown = "unknown"
+
+// name is the path as the table shows it: the name the answer gave, an arrow, and
+// where that name really is, when the answer passed through a link.
+func (r PathReport) name() string {
+	if r.Link == "" || r.Link == r.Path {
+		return r.Path
+	}
+	return r.Link + " → " + r.Path
+}
+
 // Text renders the check as the line prompt prints it: one row per path with the
 // device, filesystem and free space in columns, then what is already there. Values
 // are columns, not sentences (rule 13).
 func (c PathCheck) Text() string {
 	var b strings.Builder
 	b.WriteString(PathTitle + "\n")
-	rows := c.Rows()
-	kindW, pathW := 0, 0
+	rows := append([]PathRow{PathHeading}, c.Rows()...)
+	w := ColumnWidths(rows)
 	for _, r := range rows {
-		kindW = max(kindW, len(r.Kind))
-		pathW = max(pathW, len(r.Path))
-	}
-	for _, r := range rows {
-		fmt.Fprintf(&b, "  %-*s  %-*s  %-6s  %-6s  %-4s  %s\n",
-			kindW, r.Kind, pathW, r.Path, r.State, r.Device, r.FSType, r.Free)
+		fmt.Fprintf(&b, "  %s  %s  %s  %s  %s  %s\n",
+			cell(r.Kind, w[0]), cell(r.Path, w[1]), cell(r.State, w[2]), cell(r.Device, w[3]), cell(r.FSType, w[4]), r.Free)
 		for _, line := range r.Notes {
-			fmt.Fprintf(&b, "  %-*s  %s\n", kindW, "", line)
+			fmt.Fprintf(&b, "  %s  %s\n", strings.Repeat(" ", w[0]), line)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// ColumnWidths is the width of each column, the heading included, so a prompter lines
+// the same cells up as the transcript. A cell is measured in runes, which is how the
+// padding counts the arrow a resolved path is shown with.
+func ColumnWidths(rows []PathRow) [5]int {
+	var w [5]int
+	for _, r := range rows {
+		for i, text := range []string{r.Kind, r.Path, r.State, r.Device, r.FSType} {
+			w[i] = max(w[i], utf8.RuneCountInString(text))
+		}
+	}
+	return w
+}
+
+// cell is one value with the spaces that line the next column up.
+func cell(text string, width int) string {
+	if n := utf8.RuneCountInString(text); n < width {
+		return text + strings.Repeat(" ", width-n)
+	}
+	return text
 }
 
 // state is the state column's word: `new` or `exists`.
@@ -151,6 +211,9 @@ func (d *Decision) inspect(kind, path string, uid, gid int) (PathReport, error) 
 		if kind == dataKind {
 			access, _ := writableDirs(d.Host, path, uid, gid)
 			rep.Summary += dataWriteNote(info.UID, info.GID, uid, gid, access)
+		} else if strings.HasPrefix(kind, mountKind) {
+			access := d.Host.CanWrite(path, "", uid, gid)
+			rep.Summary += dataWriteNote(info.UID, info.GID, uid, gid, access)
 		} else if info.UID != uid || info.GID != gid {
 			rep.Summary += fmt.Sprintf("\n          note: owned %d:%d, not this box's %d:%d; the apps cannot write there as it is", info.UID, info.GID, uid, gid)
 		}
@@ -162,6 +225,7 @@ func (d *Decision) inspect(kind, path string, uid, gid int) (PathReport, error) 
 	default:
 		return rep, fmt.Errorf("read %s: %w", path, err)
 	}
+	rep.Anchor = anchor
 
 	mounts, err := d.Host.MountInfo()
 	if err != nil {

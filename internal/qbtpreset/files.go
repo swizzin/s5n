@@ -139,7 +139,17 @@ func (l *Local) Load(grantPath, valuesPath string) (Seedbox, error) {
 	if err != nil {
 		return Seedbox{}, err
 	}
+	// A box from before the allowlist keeps `enabled` in the grant: the app's
+	// switch is the values' where they name it, and the grant's where they do not.
 	values := sb.Values.Map()
+	enabled := appEnabled(values)
+	if apps, ok := values["apps"].(map[string]any); !ok {
+		enabled = grantEnabled(sb)
+	} else if entry, ok := apps[App].(map[string]any); !ok {
+		enabled = grantEnabled(sb)
+	} else if _, ok := entry["enabled"]; !ok {
+		enabled = grantEnabled(sb)
+	}
 	dirs := settingsdirs.SettingsDirs(root, []string{App}, values)
 	switch len(dirs) {
 	case 1:
@@ -147,10 +157,6 @@ func (l *Local) Load(grantPath, valuesPath string) (Seedbox, error) {
 		return Seedbox{}, fmt.Errorf("%s is off in your values: turn it on and run box apply first", App)
 	default:
 		return Seedbox{}, fmt.Errorf("%s runs %d config directories (%s), and a preset writes one qBittorrent.conf", App, len(dirs), strings.Join(dirs, ", "))
-	}
-	merged, err := sb.Merge()
-	if err != nil {
-		return Seedbox{}, err
 	}
 	uid, _ := sb.Owner()
 	if os.Geteuid() != 0 {
@@ -165,8 +171,17 @@ func (l *Local) Load(grantPath, valuesPath string) (Seedbox, error) {
 		ConfigRoot: root,
 		Dir:        dirs[0],
 		Preset:     strings.TrimSpace(preset),
-		Enabled:    appEnabled(merged),
+		Enabled:    enabled,
 	}, nil
+}
+
+// grantEnabled is an app's old `apps.<app>.enabled`, for a grant written before
+// the allowlist; the values hold it now, and the caller prefers them.
+func grantEnabled(sb *seedbox.Seedbox) bool {
+	apps, _ := sb.Grant.Map()["apps"].(map[string]any)
+	entry, _ := apps[App].(map[string]any)
+	on, _ := entry["enabled"].(bool)
+	return on
 }
 
 // ReadConf reads the conf the app runs with.
@@ -519,7 +534,7 @@ func configRoot(sb *seedbox.Seedbox) (string, error) {
 	return "", errors.New("the grant names no config volume, so there is no qBittorrent.conf to rewrite")
 }
 
-// appEnabled is the grant's apps.qbittorrent.enabled: an app it does not name is off.
+// appEnabled is the values' apps.qbittorrent.enabled: an app they do not name is off.
 func appEnabled(values map[string]any) bool {
 	entry, _ := values["apps"].(map[string]any)
 	cfg, _ := entry[App].(map[string]any)

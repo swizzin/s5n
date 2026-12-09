@@ -13,7 +13,7 @@ import (
 // A Seerr nobody has signed in to yet has no admin, and the only way to make one
 // is an interactive Plex sign-in through a browser. The row asks for that once,
 // at the address the chart serves Seerr on: its own host, because its bundle
-// loads its assets from the site root.
+// loads its assets from the site root. It says who the sign-in makes admin.
 func TestWiringSeerrRowNamesTheAddressPeopleUse(t *testing.T) {
 	r, f := newMediaHarness(t, true)
 	res, err := r.Run(context.Background())
@@ -27,12 +27,39 @@ func TestWiringSeerrRowNamesTheAddressPeopleUse(t *testing.T) {
 	if s == nil || s.Result != "pending" {
 		t.Fatalf("seerr/plex = %+v, want pending", s)
 	}
-	const want = "Seerr has no admin account yet: sign in once at " + mediaSeerrPublicURL + " with Plex to let the wiring Job take over"
+	const want = "Seerr has no admin account yet: sign in once at " + mediaSeerrPublicURL + " with Plex; the first account to sign in becomes Seerr's admin"
 	if s.Detail != want {
 		t.Fatalf("seerr/plex detail = %q, want %q", s.Detail, want)
 	}
 	if strings.Contains(s.Detail, "/seerr") {
 		t.Fatalf("seerr/plex detail = %q: it names a path, and Seerr is served at its own host", s.Detail)
+	}
+}
+
+// A Plex-mode Seerr with no admin can have no Arr server written, so each row says
+// where the person adds it after signing in.
+func TestWiringSeerrArrRowsNameWhereToAddTheServer(t *testing.T) {
+	r, f := newMediaHarness(t, true)
+	r.Config.Instances = []Instance{
+		{Name: "sonarr", Kind: "sonarr"},
+		{Name: "radarr", Kind: "radarr"},
+	}
+	res := &Result{}
+	err := r.wireSeerr(context.Background(), res, NewOwnedRecord(), &r.Config, r.Config.Seerrs[0], map[string]string{})
+	if err != nil {
+		t.Fatalf("wireSeerr: %v\n%s", err, Summary(res))
+	}
+	if f.initialized {
+		t.Fatal("the harness's Seerr is initialized: this test is about a box with no admin")
+	}
+	for _, name := range []string{"seerr/sonarr", "seerr/radarr"} {
+		s := step(res, name)
+		if s == nil || s.Result != stepPending {
+			t.Fatalf("%s = %+v, want pending", name, s)
+		}
+		if !strings.Contains(s.Detail, "add it in Seerr's settings (Settings → Services)") {
+			t.Fatalf("%s detail = %q, want it to name where in Seerr", name, s.Detail)
+		}
 	}
 }
 
@@ -111,5 +138,31 @@ func TestSeerrConfigValidationRequiresThePublicAddress(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "publicUrl") {
 		t.Fatalf("the refusal does not name publicUrl: %v", err)
+	}
+}
+
+// A Seerr the Gateway does not publish has no address through the box, so the row
+// names the route to turn on instead of a URL that answers 404 (#226). The Job
+// leaves Seerr's own Application URL alone either way: it is the person's setting.
+func TestWiringSeerrRowNamesNoAddressWhenUnpublished(t *testing.T) {
+	r, f := newMediaHarness(t, true)
+	r.Config.Routes = map[string]bool{appSeerr: false}
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if f.initialized {
+		t.Fatal("the harness's Seerr is initialized: this test is about a box with no admin")
+	}
+	s := step(res, "seerr/plex")
+	if s == nil || s.Result != stepPending {
+		t.Fatalf("seerr/plex = %+v, want pending", s)
+	}
+	const want = "Seerr has no admin account yet: turn its route on (apps.seerr.route) and sign in once with Plex; the first account to sign in becomes Seerr's admin"
+	if s.Detail != want {
+		t.Fatalf("seerr/plex detail = %q, want %q", s.Detail, want)
+	}
+	if strings.Contains(s.Detail, mediaSeerrPublicURL) {
+		t.Fatalf("seerr/plex detail = %q: it names an address apps.seerr.route keeps off the Gateway", s.Detail)
 	}
 }

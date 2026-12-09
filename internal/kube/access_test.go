@@ -4,18 +4,23 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
 // fakeReviewer answers a scripted verdict per verb and records what it was asked.
+// The mutex is the concurrency Denied asks with: two accesses are two goroutines.
 type fakeReviewer struct {
+	mu    sync.Mutex
 	allow map[string]bool // verb -> allowed; a missing verb is allowed
 	err   error
 	asked []Access
 }
 
 func (f *fakeReviewer) Allowed(_ context.Context, a Access) (bool, error) {
+	f.mu.Lock()
 	f.asked = append(f.asked, a)
+	f.mu.Unlock()
 	if f.err != nil {
 		return false, f.err
 	}
@@ -23,6 +28,12 @@ func (f *fakeReviewer) Allowed(_ context.Context, a Access) (bool, error) {
 		return allowed, nil
 	}
 	return true, nil
+}
+
+func (f *fakeReviewer) questions() []Access {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Access(nil), f.asked...)
 }
 
 // An apply is authorized as create on a new object and patch on an existing one,
@@ -78,8 +89,8 @@ func TestPreflightRefusesWhenPatchIsDenied(t *testing.T) {
 	if !strings.Contains(msg, "box needs cluster admin") || !strings.Contains(msg, "box bootstrap") {
 		t.Fatalf("refusal lost its operator-facing wording: %v", err)
 	}
-	if len(r.asked) != 2 || r.asked[0].Verb != VerbCreate || r.asked[1].Verb != VerbPatch {
-		t.Fatalf("questions asked = %+v, want create then patch", r.asked)
+	if asked := r.questions(); len(asked) != 2 || asked[0].Verb != VerbCreate || asked[1].Verb != VerbPatch {
+		t.Fatalf("questions asked = %+v, want create then patch", asked)
 	}
 }
 
@@ -91,8 +102,8 @@ func TestPreflightAllowsWhenBothVerbsAreAllowed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Preflight = %v, want nil", err)
 	}
-	if len(r.asked) != 2 {
-		t.Fatalf("questions asked = %d, want create and patch", len(r.asked))
+	if asked := r.questions(); len(asked) != 2 {
+		t.Fatalf("questions asked = %d, want create and patch", len(asked))
 	}
 }
 

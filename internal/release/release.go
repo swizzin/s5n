@@ -1,7 +1,7 @@
 // Package release is `box apply`: it turns one seedbox's two files into the
 // release that runs it. Every refusal happens before the first write; a volume
 // this run wrote is removed if the run leaves no release behind. The Helm SDK
-// is the client (PLAN.md), so `helm` can read and roll back what box installs.
+// is the client (docs/architecture.md), so `helm` can read and roll back what box installs.
 package release
 
 import (
@@ -24,12 +24,36 @@ import (
 // hack/e2e-kind.sh installs under, so the receipt is the same object.
 const ReleaseName = "s5n"
 
-// The app whose person-facing password the chart generates, and its Secret key
-// (charts/s5n/templates/secret.yaml); box reads it once and never writes it.
-const (
-	jellyfinApp             = "jellyfin"
-	jellyfinUserPasswordKey = "jellyfin-user-password"
-)
+// appPassword is one app whose person-facing account password the chart generates
+// into the release Secret (charts/s5n/templates/secret.yaml), with the key it is
+// under: box reads it once and never writes it.
+type appPassword struct {
+	app, name, key string
+	// when is a boolean values path under the app that must be on for the key to exist:
+	// Deluge's desktop-client account is generated with the switch that opens its port.
+	when string
+}
+
+// appPasswords are the apps box shows a generated password for, in the order it
+// prints them.
+var appPasswords = []appPassword{
+	{app: "jellyfin", name: "Jellyfin", key: "jellyfin-user-password"},
+	{app: "emby", name: "Emby", key: "emby-user-password"},
+	{app: "calibre-web", name: "Calibre-Web", key: "calibre-web-user-password"},
+	{app: "navidrome", name: "Navidrome", key: "navidrome-user-password"},
+	{app: "deluge", name: "Deluge (desktop client)", key: "deluge-thin-client-password", when: "apps.deluge.thinClient.enabled"},
+}
+
+// AppPassword is one app's own account as the run that generated it left it: who to
+// sign in as, and the password shown once.
+type AppPassword struct {
+	// App is the catalog app and Name the word box prints for it.
+	App, Name string
+	// Login is the box login the account is named after.
+	Login string
+	// Password is what the Secret held after the release.
+	Password string
+}
 
 // ErrCancelled says the operator answered no; nothing was written.
 var ErrCancelled = errors.New("cancelled")
@@ -71,13 +95,6 @@ type Receipt struct {
 	Steps     []Step
 }
 
-// Step is one row of the receipt.
-type Step struct {
-	Name   string
-	Result string
-	Detail string
-}
-
 // Confirmer asks the one question; def is a bare enter's answer, and these
 // flows ask with no because every one changes a serving box.
 type Confirmer interface {
@@ -112,7 +129,10 @@ type HostRule struct {
 	// OwnLogin are apps that sign users in themselves and bypass the login; the
 	// whole list, so a rewrite never puts the login back in front of them.
 	OwnLogin []string
-	Values   map[string]any
+	// ClientPaths are the apps' phone and reader paths: exactly these bypass the
+	// login, and the chart's route removes the login's headers on them.
+	ClientPaths map[string][]string
+	Values      map[string]any
 	// Namespace is half of every OIDC client id; OIDC are the apps that sign in
 	// through the login. Both halves need init's inputs.
 	Namespace string
@@ -401,6 +421,9 @@ type Result struct {
 	Login bool
 	// Storage is what box found it had to create, as Plan returned it.
 	Storage []StorageObject
+	// StorageRemovals are the mounts the grant no longer names: this run deletes their
+	// claims and volumes, and their host directories stay.
+	StorageRemovals []Removal
 	// AnchorWrote says this run wrote or removed the host CA ConfigMap.
 	AnchorWrote bool
 	// PlexToken says this run wrote Plex's token (plextoken.go).
@@ -409,14 +432,15 @@ type Result struct {
 	NamespaceCreated bool
 	// StorageCreated is how many of those it wrote.
 	StorageCreated int
-	// JellyfinPassword and JellyfinLogin are set only on the apply that created
-	// the key: the chart generates and keeps it, so a later run would print a
-	// credential the person already has.
-	JellyfinPassword string
-	JellyfinLogin    string
-	Applied          bool
-	Revision         int
-	Receipt          Receipt
+	// StorageRemoved is how many mounts' claims and volumes it deleted.
+	StorageRemoved int
+	// Passwords are the app accounts this apply generated, in appPasswords' order.
+	// They are set only on the run that made each key: the chart generates and
+	// keeps it, so a later run would print a credential the person already has.
+	Passwords []AppPassword
+	Applied   bool
+	Revision  int
+	Receipt   Receipt
 }
 
 // NetworkProof proves the cluster's CNI enforces NetworkPolicy. It runs after the
@@ -483,13 +507,37 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			return res, err
 		}
 	}
-	chart, err := a.loadChart(ctx, opts)
-	if err != nil {
-		return res, err
+	// A bare apply pulls the release here, the one network read before anything
+	// prints: a slow registry is otherwise a phase header and nothing under it.
+	var chart Chart
+	if opts.Chart != nil {
+		chart = *opts.Chart
+	} else {
+		pulling := r.Start(say.Op{Label: "reading the release from the registry"})
+		chart, err = a.loadChart(ctx, opts)
+		if err != nil {
+			pulling.Failed(err)
+			return res, err
+		}
+		pulling.Done("")
 	}
 	// A bare apply has not shown which release it installs; init prints its own.
 	if opts.Chart == nil && chart.Version != "" {
 		r.Chart(chart.Name, chart.Version, chart.Ref)
+	}
+	// The catalog is read before the files are checked: the grant's allow list names
+	// groups, and a grant from before the allowlist is moved to it here, on the run
+	// that first reads it.
+	var cat *catalog.Catalog
+	if len(chart.Catalog) > 0 {
+		cat, err = catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+		if err != nil {
+			return res, err
+		}
+		sb.Groups = cat.AppGroups()
+	}
+	if _, err := sb.MigrateGrant(); err != nil {
+		return res, err
 	}
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
@@ -497,11 +545,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 	// The catalog's `requires`, before any cluster client: a release the wiring Job would
 	// refuse is never installed, and configure already refused the same selection.
-	if len(chart.Catalog) > 0 {
-		cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
-		if err != nil {
-			return res, err
-		}
+	if cat != nil {
 		if unmet := cat.Unmet(EnabledApps(values)); len(unmet) > 0 {
 			return res, errors.New(strings.Join(unmet, "\n"))
 		}
@@ -632,9 +676,18 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		// Install only to run the wiring again, now that it can read a token.
 		hooksWait = true
 	}
-	// Write the running peer port before the diff: a box from when the chart
-	// defaulted it has none in either file, and it must not read as a change.
-	if err := keepPeerPort(values, deployed, exists, chart.Schema, r); err != nil {
+	// An app whose sign-in box cannot prove stays out of this release: the wiring Job
+	// that proves it runs from this one, and the next apply switches it on.
+	heldOff, err := deferSignIn(ctx, client, deployed, values, exists, r)
+	if err != nil {
+		return res, err
+	}
+	if len(heldOff) > 0 {
+		hooksWait = true
+	}
+	// Write the running node ports before the diff: a box from when the chart
+	// defaulted one has none in either file, and it must not read as a change.
+	if err := keepPeerPort(values, deployed, exists, cat, chart.Schema, r); err != nil {
 		return res, err
 	}
 	if exists {
@@ -651,6 +704,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.Storage = plan
+	// A mount the grant no longer names is one the release will stop mounting: its
+	// claim and volume go with that apply, and its host directory stays.
+	removals, err := store.PlanRemovals(ctx, namespace, vols)
+	if err != nil {
+		return res, err
+	}
+	res.StorageRemovals = removals
 
 	// Read per-host TLS with the diff: a host with no listener is a route
 	// nothing answers on (docs/box.md, "No run leaves an app host without its
@@ -687,7 +747,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && !dirs.plan.Work() {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && len(hostPlan.Hosts) == 0 && !res.Login && anchorLine == "" && !chartMoved && !hooksWait && !dirs.plan.Work() {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Name: ReleaseName, Facts: []string{"nothing to change", namespace}}})
 		return res, nil
 	}
@@ -732,7 +792,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			r.List("", details)
 		}
 	}
-	a.printPlan(r, nsp, plan)
+	a.printPlan(r, nsp, plan, removals)
 	if len(hostPlan.Hosts) > 0 {
 		lines := make([]string, 0, len(hostPlan.Hosts))
 		for _, host := range hostPlan.Hosts {
@@ -845,7 +905,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// Only steps outside the release had work, so make no Helm revision: a
 	// certificate or login page must not churn what users roll back to.
-	if exists && len(res.Changes) == 0 && len(plan) == 0 && nsp.Exists && !chartMoved && !hooksWait {
+	if exists && len(res.Changes) == 0 && len(plan) == 0 && len(removals) == 0 && nsp.Exists && !chartMoved && !hooksWait {
 		return res, nil
 	}
 
@@ -878,7 +938,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	if len(plan) > 0 {
+	if len(plan) > 0 || len(removals) > 0 {
 		step := r.Start(say.Op{Name: "storage", Label: "writing the storage", Plain: "writing the storage"})
 		r.Detail(fmt.Sprintf("writing the storage for %s", namespace))
 		for _, obj := range plan {
@@ -891,7 +951,15 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 				created = append(created, obj)
 			}
 		}
-		step.Done(fmt.Sprintf("%d object%s", len(plan), plural(len(plan), "", "s")))
+		for _, r := range removals {
+			if err := store.Remove(ctx, r); err != nil {
+				step.Failed(err)
+				return res, a.undo(ctx, store, created, err)
+			}
+			res.StorageRemoved++
+		}
+		written := len(plan) + 2*len(removals)
+		step.Done(fmt.Sprintf("%d object%s", written, plural(written, "", "s")))
 	}
 
 	// Stop the apps immediately before the release: everything else has already
@@ -909,14 +977,25 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		res.PlexToken = a.writePlexToken(ctx, r, plexToken)
 	}
 
-	// The chart generates jellyfin-user-password once and keeps it. Read before
-	// the release: absent means this apply creates it. A failed read shows
-	// nothing, because printing a stored password later is the failure to avoid.
-	var jellyfinPasswordNew bool
-	if a.OpenSecret != nil && appEnabled(values, jellyfinApp) {
+	// The chart generates each app's account password once and keeps it by
+	// lookup. Read before the release: an absent key means this apply creates it.
+	// A failed read shows nothing, because printing a stored password later is the
+	// failure to avoid.
+	var passwordNew []appPassword
+	if a.OpenSecret != nil {
 		if store, err := a.OpenSecret(namespace); err == nil {
-			if pw, err := store.Get(ctx, jellyfinUserPasswordKey); err == nil && pw == "" {
-				jellyfinPasswordNew = true
+			for _, pw := range appPasswords {
+				if !appEnabled(values, pw.app) {
+					continue
+				}
+				if pw.when != "" {
+					if on, _ := valueAt(values, pw.when); on != true {
+						continue
+					}
+				}
+				if got, err := store.Get(ctx, pw.key); err == nil && got == "" {
+					passwordNew = append(passwordNew, pw)
+				}
 			}
 		}
 	}
@@ -950,11 +1029,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	// The key is new; a still-absent one is an older chart, so print nothing.
-	if jellyfinPasswordNew {
+	if len(passwordNew) > 0 {
 		if store, err := a.OpenSecret(namespace); err == nil {
-			if pw, err := store.Get(ctx, jellyfinUserPasswordKey); err == nil && pw != "" {
-				res.JellyfinPassword = pw
-				res.JellyfinLogin, _ = values["login"].(string)
+			login, _ := values["login"].(string)
+			for _, pw := range passwordNew {
+				if got, err := store.Get(ctx, pw.key); err == nil && got != "" {
+					res.Passwords = append(res.Passwords, AppPassword{App: pw.app, Name: pw.name, Login: login, Password: got})
+				}
 			}
 		}
 	}
@@ -973,6 +1054,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	res.Receipt = receipt
 	if !a.ReceiptByCaller {
 		ReportReceipt(r, receipt, rehearsalOf(values))
+	}
+	// This run's wiring signed in to an app it held off: the next apply switches it on.
+	for _, hold := range heldOff {
+		if hold.proved(receipt) {
+			r.Rows([]say.Row{{Mark: say.MarkNeeds, Name: hold.app, State: "waiting",
+				Facts: []string{"ready to switch on: " + hold.step + " is ok"}, Command: applyCommand}})
+		}
 	}
 	if receipt.Status != "ok" {
 		// The receipt's rows say what failed: drawn here, or kept for the caller
@@ -1128,13 +1216,14 @@ func loginRule(sb *seedbox.Seedbox, chart Chart, values map[string]any, hosts []
 		return HostRule{}, err
 	}
 	return HostRule{
-		Login:     login,
-		Hosted:    hosts,
-		OwnLogin:  cat.SelfAuthenticating(),
-		Values:    values,
-		Image:     chart.Pins.Authelia,
-		Namespace: namespace,
-		OIDC:      cat.OIDCApps(EnabledApps(values)),
+		Login:       login,
+		Hosted:      hosts,
+		OwnLogin:    cat.SelfAuthenticating(),
+		ClientPaths: cat.ClientPaths(),
+		Values:      values,
+		Image:       chart.Pins.Authelia,
+		Namespace:   namespace,
+		OIDC:        cat.OIDCApps(EnabledApps(values)),
 	}, nil
 }
 
@@ -1201,7 +1290,7 @@ func oidcGatewayIP(values map[string]any) string {
 
 // hostedHosts is <instance>.<domain> for every enabled instance of an `exposure: host`
 // app: the name is the instance's, because a second instance of one app is reached under
-// a name of its own.
+// a name of its own. An app whose route is off is served at no name at all.
 func hostedHosts(chart Chart, values map[string]any, domain string) ([]string, error) {
 	if len(chart.Catalog) == 0 || domain == "" {
 		return nil, nil
@@ -1213,7 +1302,7 @@ func hostedHosts(chart Chart, values map[string]any, domain string) ([]string, e
 	var hosted []seedbox.Instance
 	for _, inst := range seedbox.Instances(values) {
 		app, ok := cat.App(inst.App)
-		if !ok || app.Exposure != catalog.ExposureHost {
+		if !ok || app.Exposure != catalog.ExposureHost || inst.NoRoute {
 			continue
 		}
 		hosted = append(hosted, inst)
@@ -1361,10 +1450,10 @@ func (a *Applier) undo(ctx context.Context, store StorageClient, created []Stora
 	return errors.Join(errs...)
 }
 
-// printPlan shows the namespace and claims this run creates; Helm never sees
-// them.
-func (a *Applier) printPlan(r say.Reporter, nsp NamespacePlan, objs []StorageObject) {
-	if nsp.Exists && len(objs) == 0 {
+// printPlan shows the namespace, claims and mounts this run writes or removes; Helm
+// never sees them.
+func (a *Applier) printPlan(r say.Reporter, nsp NamespacePlan, objs []StorageObject, removals []Removal) {
+	if nsp.Exists && len(objs) == 0 && len(removals) == 0 {
 		return
 	}
 	var items []say.Item
@@ -1373,6 +1462,13 @@ func (a *Applier) printPlan(r say.Reporter, nsp NamespacePlan, objs []StorageObj
 	}
 	for _, o := range objs {
 		items = append(items, say.Item{Mark: say.Install, Text: fmt.Sprintf("%s %s (%s)", o.Kind, o.Name, o.Detail)})
+	}
+	for _, r := range removals {
+		text := fmt.Sprintf("mount %s (its claim and volume, and its files stay where they are)", r.Mount)
+		if r.Path != "" {
+			text = fmt.Sprintf("mount %s (hostPath %s, and its files stay there)", r.Mount, r.Path)
+		}
+		items = append(items, say.Item{Mark: say.Remove, Text: text})
 	}
 	r.Plan("plan", items)
 }
@@ -1574,7 +1670,7 @@ func releaseFacts(values map[string]any, first, moved bool, from string) []strin
 	if apps := EnabledApps(values); len(apps) > 0 {
 		facts = append(facts, fmt.Sprintf("%d apps", len(apps)))
 	}
-	if port, ok := portAt(values); ok && port > 0 {
+	if port, ok := portAt(values, peerPortKey); ok && port > 0 {
 		facts = append(facts, fmt.Sprintf("torrent port %d", port))
 	}
 	return facts

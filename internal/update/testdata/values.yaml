@@ -1,3 +1,11 @@
+apps:
+  qbittorrent:
+    enabled: true
+  sonarr:
+    enabled: true
+  radarr:
+    enabled: true
+
 # The user's file: only keys the grant does not own. Nothing under `storage`:
 # box creates the claims, and a static claim has no size to set.
 wiring:

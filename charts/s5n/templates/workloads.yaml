@@ -14,7 +14,14 @@
 {{- $cfg := $inst.cfg }}
 {{- $ctx := dict "root" $root "inst" $inst }}
 {{- $urlBase := printf "/%s" $inst.name }}
+{{- /* ruTorrent is the page, at a name of its own: the app is rtorrent, and the tree the
+       web tier serves is /srv/rutorrent (apps/rutorrent/README.md, "The shared tree"). */}}
+{{- if eq $inst.app "rtorrent" }}{{ $urlBase = default "/rutorrent" $cfg.urlBase }}{{ end }}
 {{- $exposure := include "s5n.exposure" (dict "root" $root "app" $inst.app) | trim }}
+{{- /* apps.<app>.route: false is an app the Gateway does not publish. Its pods, Service
+       and callers inside the release are unchanged: a second UI (qui over qBittorrent)
+       replaces its page, and nothing outside the release reaches it. */}}
+{{- $published := eq (include "s5n.appRoute" (dict "root" $root "app" $inst.app) | trim) "true" }}
 {{- /* An app that signs in through the login's OIDC provider: the catalog's `oidc: true`,
        the same flag box reads to register the client.
 
@@ -31,13 +38,19 @@
 {{- end }}
 {{- $oidc := and (eq (include "s5n.oidc" (dict "root" $root "app" $inst.app) | trim) "true") (ne (toString $root.Values.gateway.host) "") (ne $oidcIP "") }}
 {{- $appHost := "" }}
-{{- if eq $exposure "host" }}{{ $appHost = include "s5n.appHost" (dict "root" $root "app" $inst.app "name" $inst.name "host" $inst.host) | trim }}{{ end }}
-{{- /* The peer port qBittorrent's Service and container take. The chart ships no default: a
-       fixed number in the upper NodePort band is one the API server may hand to another
-       Service first. box picks a free one from the lower band and records it in the grant. */}}
+{{- if and $published (eq $exposure "host") }}{{ $appHost = include "s5n.appHost" (dict "root" $root "app" $inst.app "name" $inst.name "host" $inst.host) | trim }}{{ end }}
+{{- /* The peer port a torrent client's Service and container take. The chart ships no
+       default: a fixed number in the upper NodePort band is one the API server may hand to
+       another Service first. box picks a free one from the lower band and records it. */}}
 {{- $torrentPort := "" }}
-{{- if eq $inst.app "qbittorrent" }}
-{{- $torrentPort = required "apps.qbittorrent.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" (($cfg.torrent | default dict).port) }}
+{{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
+{{- $torrentPort = required (printf "apps.%s.torrent.port: set the peer port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" $inst.app) (($cfg.torrent | default dict).port) }}
+{{- end }}
+{{- /* The sync port, on TCP and QUIC together: a peer is told the one number it dials, and
+       the Service holds it on both protocols. No chart default, as the peer port. */}}
+{{- $syncPort := "" }}
+{{- if eq $inst.app "syncthing" }}
+{{- $syncPort = required "apps.syncthing.sync.port: set the port peers reach this box on (box records one at init, from the lower band of the NodePort range, 30000-30085 by default)" (($cfg.sync | default dict).port) }}
 {{- end }}
 {{- /* FileBrowser Quantum's whole configuration is this file: it never writes it back (every
        UI setting is a database row), mounted at the app's own config path so a migrated
@@ -148,6 +161,69 @@ data:
         noauth: true
         {{- end }}
 {{- end }}
+{{- if eq $inst.app "rtorrent" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $inst.name }}-rc
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+data:
+  rtorrent.rc: |
+    {{- /* The imports run first, so a person's own line survives; the keys below are box's
+           and are the last word. try_import does not fail on a missing file, which is how a
+           box with no preset runs. */}}
+    try_import = /config/rtorrent.preset.rc
+    try_import = /config/rtorrent.rc
+    system.daemon.set = true
+    network.scgi.open_local = /run/rtorrent/rpc.sock
+    execute.nothrow = chmod,0660,/run/rtorrent/rpc.sock
+    execute.nothrow = mkdir,-p,/config/sessions
+    session.path.set = /config/sessions
+    directory.default.set = /data/downloads
+    network.listen.port.range.set = {{ $torrentPort }}-{{ $torrentPort }}
+    network.listen.port.random.set = no
+    {{- /* swizzin's own rc: PEX off, UDP trackers on, and rTorrent's default DHT ("auto"). */}}
+    protocol.pex.set = no
+    trackers.use_udp.set = yes
+    dht.mode.set = auto
+    encryption = allow_incoming,try_outgoing,enable_retry
+    pieces.hash.on_completion.set = no
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $inst.name }}-web
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+data:
+  default.conf: |
+    {{- /* The README's fixture: the tree under /srv, PHP over the pod's FPM socket, and no
+           /RPC2 location at all. The Arrs reach the daemon's RPC through the method filter's
+           own Service ports, never through this server. */}}
+    server {
+        listen {{ $cfg.port }};
+        server_name _;
+        root /srv;
+        index index.html;
+
+        location /rutorrent/ {
+            try_files $uri $uri/ =404;
+        }
+        location ~ ^/rutorrent/(conf|share|tests)/ {
+            deny all;
+        }
+        location ~ ^/rutorrent/.*\.php$ {
+            include /etc/nginx/fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+            fastcgi_param REMOTE_USER "{{ $root.Values.login }}";
+            fastcgi_pass unix:/run/php/fpm.sock;
+        }
+    }
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -182,9 +258,12 @@ spec:
       {{- end }}
       securityContext:
         {{- include "s5n.podSecurity" $root | nindent 8 }}
-      {{- $credentialInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") }}
+      {{- $appInit := or (eq $inst.app "qbittorrent") (eq $inst.app "tautulli") (eq $inst.app "qui") (eq $inst.app "autobrr") (eq $inst.app "pbh") (eq $inst.app "bazarr") (eq $inst.app "sabnzbd") (eq $inst.app "jellyfin") (eq $inst.app "emby") (eq $inst.app "syncthing") (eq $inst.app "navidrome") (eq $inst.app "netronome") (eq $inst.app "jackett") (eq $inst.app "nzbhydra2") (eq $inst.app "transmission") (eq $inst.app "nzbget") (eq $inst.app "jfa-go") (eq $inst.app "rtorrent") (eq $inst.app "deluge") }}
       {{- $loginWait := and $oidc (eq $inst.app "filebrowser") }}
-      {{- if or $root.Values.rehearsal $credentialInit $loginWait }}
+      {{- /* Calibre-Web's init is neither a credential nor a wait: it makes the library and
+             the first app.db, and hands the app the box's login as its sign-in. */}}
+      {{- $cwInit := eq $inst.app "calibre-web" }}
+      {{- if or $root.Values.rehearsal $appInit $loginWait $cwInit }}
       initContainers:
         {{- if $root.Values.rehearsal }}
         {{- /* A rehearsal box's app starts only once its own pod's egress is closed: a CNI programs
@@ -224,11 +303,129 @@ spec:
               mountPath: /etc/s5n-host-ca
               readOnly: true
         {{- end }}
-        {{- if $credentialInit }}
-        {{- /* qBittorrent and Tautulli generate their own WebUI/API credential on first start, and
-               qui and autobrr hand out a key only to a signed-in session: none can be given
-               credentials from the environment, so each gets an init container that seals a known
-               value into its own config or user table first, on the app's own config subPath. */}}
+        {{- if $appInit }}
+        {{- /* Each app here needs a file written before it reads one: a credential no image can
+               take from the environment (qBittorrent, Tautulli, qui, autobrr), a config the chart
+               owns (Netronome, Jackett), a first-run wizard to close (Jellyfin, Emby), a folder nothing
+               else makes (Navidrome). */}}
+        {{- if eq $inst.app "deluge" }}
+        {{- /* A fresh Deluge is not connected to its own daemon: the web UI waits for a
+               person to press Connect (apps/deluge/README.md, "A first start"). This writes
+               both files before either starts, with the login skip, the route's prefix, the
+               peer port and the data claim's downloads. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - deluge-config
+            - --config-dir=/config
+            - --base={{ $urlBase }}
+            - --port={{ $cfg.port }}
+            - --peer-port={{ $torrentPort }}
+            - --download-dir=/data/downloads
+            - --torrentfiles-dir=/config/torrentfiles
+            - --web-password-file=/etc/s5n/keys/deluge-web-password
+            - --daemon-password-file=/etc/s5n/keys/deluge-daemon-password
+            {{- /* The desktop client's account is named after the box login on every
+                   start, so a release that turned the switch off loses it; the port
+                   itself is the Service's on either switch. */}}
+            - --thin-user={{ required "login: Deluge's thin client account is named after the box login; box writes it into the release values" $root.Values.login }}
+            {{- if $cfg.thinClient.enabled }}
+            - --thin-client
+            - --thin-password-file=/etc/s5n/keys/deluge-thin-client-password
+            {{- end }}
+            {{- if and $root.Values.apps.autobrr $root.Values.apps.autobrr.enabled }}
+            {{- /* autobrr's Deluge downloader dials the daemon's own RPC port with this
+                   account, which is NORMAL: adding a torrent and setting a label need no
+                   more. */}}
+            - --autobrr
+            - --autobrr-password-file=/etc/s5n/keys/deluge-autobrr-password
+            {{- end }}
+            {{- with $cfg.preset }}
+            - {{ printf "--preset=%s" . | quote }}
+            - --libtorrent={{ include "s5n.delugeLibtorrent" (dict "root" $root "image" $cfg.image) }}
+            {{- end }}
+            {{- with $root.Values.apps.qbittorrent }}
+            {{- with .authBypass }}
+          env:
+            - name: S5N_DELUGE_AUTH_BYPASS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
+        {{- end }}
+        {{- if eq $inst.app "transmission" }}
+        {{- /* Transmission reads settings.json at start, and the keys box owns are the ones
+               that make it answer behind the edge: its own login off, the route's prefix as
+               rpc-url, the granted peer port, and downloads on the data claim. Paths a person
+               or a migration set stay. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - transmission-config
+            - --conf=/config/settings.json
+            - --port={{ $cfg.port }}
+            - --rpc-url={{ printf "%s/" $urlBase }}
+            - --peer-port={{ $torrentPort }}
+            - --download-dir=/data/downloads
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        {{- end }}
+        {{- if eq $inst.app "rtorrent" }}
+        {{- /* The tree the web tier and rTorrent's event handlers share: the image's copy on
+               the pod's emptyDir, with the person's plugins-extra and themes-extra overlaid
+               (apps/rutorrent/README.md, "The shared tree"). */}}
+        - name: rutorrent-tree
+          image: {{ include "s5n.image" (dict "root" $root "app" "rutorrent" "path" "apps.rtorrent.rutorrent.image" "image" (($cfg.rutorrent | default dict).image | default dict)) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/rutorrent-tree"]
+          args: ["/srv/rutorrent"]
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: srv
+              mountPath: /srv/rutorrent
+            - name: tmp
+              mountPath: /tmp
+        {{- /* The rc files, the session directory, config.local.php's owned keys and the
+               person's first plugins.ini: every one seeds only what is absent, except the
+               config.local.php, which the chart owns on every start. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - rtorrent-config
+            - --config-dir=/config
+            - --srv=/srv/rutorrent
+            - --login={{ $root.Values.login }}
+            {{- with $cfg.preset }}
+            - --preset={{ . }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: srv
+              mountPath: /srv/rutorrent
+        {{- end }}
         {{- if eq $inst.app "sabnzbd" }}
         {{- /* SABnzbd's image copies /defaults/sabnzbd.ini into /config and rewrites api_key,
                nzb_key and host_whitelist from SABNZBD__* on every start. Three settings cannot be
@@ -272,6 +469,70 @@ spec:
             - name: keys
               mountPath: /etc/s5n/keys
               readOnly: true
+        {{- else if eq $inst.app "nzbget" }}
+        {{- /* The image's entrypoint writes /app/nzbget.conf into /config on first start and
+               rewrites the paths that must not stay there (apps/nzbget/entrypoint.sh:5-26 at
+               26.3.0). This step creates that file before the app can, so it applies the same
+               fixups: the unpackers the Dockerfile installed outside /app, the web UI's
+               directory, and the update check and log file this box does not want. The config
+               step then seals the keys box owns over it. */}}
+        - name: defaults
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if [ ! -f /config/nzbget.conf ]; then
+                cp /app/nzbget.conf /config/nzbget.conf
+                sed -i \
+                  -e "s|^MainDir=.*|MainDir=/config|g" \
+                  -e "s|^ScriptDir=.*|ScriptDir=\${MainDir}/scripts|g" \
+                  -e "s|^WebDir=.*|WebDir=\${AppDir}/webui|g" \
+                  -e "s|^ConfigTemplate=.*|ConfigTemplate=\${AppDir}/webui/nzbget.conf.template|g" \
+                  -e "s|^UnrarCmd=.*|UnrarCmd=unrar|g" \
+                  -e "s|^SevenZipCmd=.*|SevenZipCmd=7z|g" \
+                  -e "s|^DestDir=.*|DestDir=\${MainDir}/completed|g" \
+                  -e "s|^InterDir=.*|InterDir=\${MainDir}/intermediate|g" \
+                  -e "s|^LogFile=.*|LogFile=\${MainDir}/nzbget.log|g" \
+                  -e "s|^AuthorizedIP=.*|AuthorizedIP=127.0.0.1|g" \
+                  -e "s|^UpdateCheck=.*|UpdateCheck=none|g" \
+                  -e "s|^ControlUsername=.*|ControlUsername=|g" \
+                  -e "s|^ControlPassword=.*|ControlPassword=|g" \
+                  -e "s|^WriteLog=.*|WriteLog=none|g" \
+                  /config/nzbget.conf
+              fi
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - nzbget-config
+            - --conf=/config/nzbget.conf
+            - --main-dir=/config
+            - --dest-dir=/data/downloads
+            - --inter-dir=/data/downloads/incomplete
+            {{- with $cfg.authorizedIP }}
+            - --authorized-ip={{ join "," . }}
+            {{- end }}
+            {{- /* One category per Arr instance, with a directory of its own under
+                   DestDir: the same list the wiring Job gives the Arrs. */}}
+            {{- range $i := include "s5n.instances" $root | fromJsonArray }}
+            {{- if and $i.arr (ne $i.app "prowlarr") }}
+            - --category={{ $i.downloadCategory }}
+            {{- end }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
         {{- else if eq $inst.app "qbittorrent" }}
         - name: webui-credentials
           image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
@@ -577,16 +838,111 @@ spec:
             - name: config
               mountPath: /config
               subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "emby" }}
+        {{- /* The first-run wizard, closed before the server the Gateway reaches ever starts: until
+               it completes, /emby/Startup answers anyone and names the administrator. The app's own
+               image finishes the wizard against the same /config and stops that server again, while
+               the pod is not Ready, so the Service has no endpoint to serve it through. */}}
+        - name: startup-wizard
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              system=/config/config/system.xml
+              serverlog=/tmp/.s5n-startup.log
+              port={{ $cfg.port }}
+              pid=
+              # stop the server this container started and wait for it: that is what
+              # flushes library.db and its WAL. The trap runs on every exit of this
+              # shell; a SIGKILL is the runtime's, and it kills every process in this
+              # container with it, so no server outlives this container either way.
+              stop() {
+                if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                  kill -TERM "$pid" 2>/dev/null || true
+                  n=0
+                  while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 60 ]; do
+                    n=$((n + 1))
+                    sleep 1
+                  done
+                  kill -KILL "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                fi
+              }
+              trap stop EXIT
+              if [ -f "$system" ] && grep -q '<IsStartupWizardCompleted>true<' "$system"; then
+                echo "startup wizard: already complete"
+                exit 0
+              fi
+              mkdir -p /config/config
+              # The image's own entrypoint, so the server starts with its environment and
+              # its ffmpeg paths. It execs EmbyServer, so $pid is the server itself and
+              # SIGTERM reaches it.
+              /entrypoint.sh >"$serverlog" 2>&1 &
+              pid=$!
+              login="${S5N_LOGIN:?S5N_LOGIN is the person's account name}"
+              password="$(cat /etc/s5n/keys/emby-user-password)"
+              # The wizard's own read: it answers with the first account's name once the
+              # server is up. Anything else is retried, and the log is the reason it failed.
+              n=0
+              while :; do
+                body="$(curl -sS "http://127.0.0.1:$port/emby/Startup/User" 2>/dev/null || true)"
+                case "$body" in
+                *'"Name"'*) break ;;
+                esac
+                n=$((n + 1))
+                if [ "$n" -gt 180 ]; then
+                  echo "startup wizard: the server did not answer in 180s:" >&2
+                  tail -n 20 "$serverlog" >&2 || true
+                  exit 1
+                fi
+                sleep 1
+              done
+              # post <path> <json>: one wizard step. -f turns a refusal into this
+              # container's failure rather than a half-opened server.
+              post() {
+                curl -fsS -o /dev/null -H 'Content-Type: application/json' \
+                  -d "$2" "http://127.0.0.1:$port/emby/$1"
+              }
+              settings="$(curl -fsS "http://127.0.0.1:$port/emby/Startup/Configuration")"
+              post Startup/Configuration "$settings"
+              post Startup/User "$(printf '{"Name":"%s","Password":"%s"}' "$login" "$password")"
+              # No UPnP: nothing here asks the router to open a port.
+              post Startup/RemoteAccess '{"EnableAutomaticPortMapping":false}'
+              # Complete takes no body, which is what its own wizard page posts.
+              curl -fsS -o /dev/null -X POST "http://127.0.0.1:$port/emby/Startup/Complete"
+              sleep 1
+              grep -q '<IsStartupWizardCompleted>true<' "$system" || {
+                echo "startup wizard: the server still reports it incomplete" >&2
+                exit 1
+              }
+              echo "startup wizard: complete"
+          env:
+            - name: S5N_LOGIN
+              value: {{ required "login: Emby's first account is named after the box login, so the chart needs it (box writes it from the grant)" $root.Values.login | quote }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: tmp
+              mountPath: /tmp
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
         {{- else if eq $inst.app "pbh" }}
-        {{- /* PeerBanHelper's config file, prepared before the app reads it. The token comes from the
-               environment, so the one thing this file must say without a person is that this box
-               asked for no analytics. Step 2 runs on every start because PBH's own config migrations
-               rewrite blocks of the file as versions move. Step 3 is one of them: the script that
-               reaches config-version 41 sets privacy.analytics from the jar's template, which says
-               true (MainConfigUpdateScript.java at v9.5.4), so a v7 or v8 config would run one start
-               with analytics on -- and skipping past 41 would skip eleven real migrations. So a copy
-               of the image's own template, one value changed, goes on the boot class path, where
-               every migration reads this box's answer. */}}
+        {{- /* PeerBanHelper's config file, prepared before the app reads it. Two keys must be this
+               box's without a person: the blocklist prefix it hands a downloader (the release's own
+               Service, because 127.0.0.1 in another pod is that pod), and no analytics. Step 2 runs
+               on every start because PBH's own config migrations rewrite blocks of the file as
+               versions move. Step 3 is one of them: the script that reaches config-version 41 sets
+               privacy.analytics from the jar's template, which says true
+               (MainConfigUpdateScript.java at v9.5.4), so a v7 or v8 config would run one start with
+               analytics on -- and skipping past 41 would skip eleven real migrations. So a copy of
+               the image's own template, one value changed, goes on the boot class path, where every
+               migration reads this box's answer. */}}
         - name: config
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
@@ -617,12 +973,33 @@ spec:
                   printf '\nprivacy:\n  analytics: false\n' >> "$1"
                 fi
               }
+              # with_prefix <file> <url>: the address PBH gives a downloader as
+              # its blocklist URL (Transmission.java:56-62 at v9.5.4). It must be
+              # a Service in this release: another pod's 127.0.0.1 is itself.
+              with_prefix() {
+                if grep -q '^  prefix:' "$1"; then
+                  awk -v url="$2" '
+                    /^server:/ { block = 1; print; next }
+                    block && /^[^ #]/ { block = 0 }
+                    block && /^  prefix:/ { print "  prefix: \"" url "\""; next }
+                    { print }
+                  ' "$1" > "$1.new"
+                else
+                  awk -v url="$2" '
+                    /^server:/ { print; print "  prefix: \"" url "\""; next }
+                    { print }
+                  ' "$1" > "$1.new"
+                fi
+                mv "$1.new" "$1"
+              }
+              prefix="http://{{ $inst.name }}:{{ $cfg.port }}"
               mkdir -p "$dir" "$template"
               if [ ! -f "$file" ]; then
                 unzip -p /app/PeerBanHelper.jar config.yml > "$file"
               fi
               with_privacy "$file"
               off_analytics "$file"
+              with_prefix "$file" "$prefix"
               unzip -p /app/PeerBanHelper.jar config.yml > "$template/config.yml"
               with_privacy "$template/config.yml"
               off_analytics "$template/config.yml"
@@ -634,6 +1011,10 @@ spec:
                   exit 1
                 fi
               done
+              if ! grep -qx "  prefix: \"$prefix\"" "$file"; then
+                echo "$file does not hand downloaders $prefix" >&2
+                exit 1
+              fi
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
           volumeMounts:
@@ -642,13 +1023,483 @@ spec:
               subPath: {{ $inst.name }}
             - name: tmp
               mountPath: /tmp
+        {{- else if eq $inst.app "navidrome" }}
+        {{- /* Navidrome reads its music folder and never makes it, and it must be ready
+               before the wiring Job's hook runs (Helm runs a post-install hook only once
+               the release is ready), so the app's own pod makes the folder: waiting for
+               the Job would leave every pod unready and the hook never run. The data claim
+               is writable here only; the container that serves the Gateway mounts it
+               read-only. The Job's own row for it then reads exists. */}}
+        - name: music-folder
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              mkdir -p /data/media/music
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+        {{- else if eq $inst.app "syncthing" }}
+        {{- /* Syncthing's listen addresses, announce and NAT switches and its GUI address are
+               config.xml elements with no flag, so this writes those and nothing else before the
+               app reads the file (internal/stconf). The GUI gets no account: only the edge's login. */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - syncthing-config
+            - --conf=/config/config.xml
+            - --gui-port={{ $cfg.port }}
+            - --sync-port={{ $syncPort }}
+            {{- /* The data contract's directory for this app. The wiring Job's data step walks
+                   Arr instances, and Syncthing has none, so the step that runs for every start
+                   makes it. */}}
+            - --folder=/data/sync
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
+        {{- else if eq $inst.app "netronome" }}
+        {{- /* The chart owns its config.toml, and only `generate-config` and `update` write it:
+               every setting a person changes in its UI is a database row. An init container
+               writes it as the app's own user, because a ConfigMap's mount point on the config
+               claim is created root's (internal/netconf). */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - netronome-config
+            - --conf=/config/config.toml
+            - --port={{ $cfg.port }}
+            - --base-url={{ $urlBase }}
+            - --database=/config/netronome.db
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "jackett" }}
+        {{- /* The chart owns the port, the URL base, the listen bind, the update switch and an
+               empty dashboard password in the app's settings file; the API key and Indexers/
+               are the operator's and are left alone (internal/jackconf). */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - jackett-config
+            - --conf=/config/Jackett/ServerConfig.json
+            - --port={{ $cfg.port }}
+            - --base-path={{ $urlBase }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "nzbhydra2" }}
+        {{- /* NZBHydra2 loads its whole settings file and writes the whole object back at
+               every start (BaseConfigHandler.java:60-65 at v9.4.0), so the chart edits the
+               file the operator's indexers live in rather than owning it: the port, URL
+               base, login type and update check, and no other key (internal/nzhconf). Its
+               image copies /defaults/nzbhydra.yml onto an empty claim only when its own
+               entrypoint runs (apps/nzbhydra2/entrypoint.sh:5-7), which is after the init
+               containers, so this step copies it first: the config step needs the app's
+               full config, not a fragment of one. */}}
+        - name: defaults
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if [ ! -f /config/nzbhydra.yml ]; then
+                cp /defaults/nzbhydra.yml /config/nzbhydra.yml
+              fi
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - nzbhydra2-config
+            - --conf=/config/nzbhydra.yml
+            - --port={{ $cfg.port }}
+            - --base-path={{ $urlBase }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+        {{- else if eq $inst.app "jfa-go" }}
+        {{- /* jfa-go signs in to Jellyfin at startup and exits when that is refused
+               (main.go:454-456 at v0.6.0), so the account and the file both come before
+               the process. The account is the Job's own, made here as well because the
+               Job is a post-install hook, which Helm runs only once the release is
+               ready: an app that waited for it would keep the release unready
+               (internal/jfaconf). */}}
+        - name: config
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - jfa-config
+            - --conf=/config/config.ini
+            - --port={{ $cfg.port }}
+            - --url-base={{ $urlBase }}
+            {{- with $root.Values.gateway.host }}
+            {{- /* Invite links are built from jfa_url, and the invite page's continue
+                   button points at the Jellyfin host (catalog.yaml's `exposure: host`). */}}
+            - --public-url={{ printf "https://%s%s" . $urlBase }}
+            - --jellyfin-public-url={{ printf "https://jellyfin.%s" . }}
+            {{- end }}
+            - --jellyfin-url={{ printf "http://jellyfin:%v" $root.Values.apps.jellyfin.port }}
+            - --jellyfin-user={{ include "s5n.wiringAccount" $root }}
+            - --jellyfin-password-file=/etc/s5n/keys/jellyfin-box-password
+            - --person-user={{ required "login: jfa-go signs in as Jellyfin's first account, which the box names after its login (box writes it from the grant)" $root.Values.login }}
+            - --person-password-file=/etc/s5n/keys/jellyfin-user-password
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
         {{- end }}
+        {{- end }}
+        {{- if $cwInit }}
+        {{- /* The library and the first app.db, made only when they are not there: an existing
+               library is never touched, and a migrated app.db is the source's own, which the app
+               migrates on its start. A fresh app.db is made by the app itself (`cps -d`, which
+               creates its schema, its settings row and its admin) because that is the only place
+               its schema is written; the settings and the account are then set here.
+
+               The header is trusted from every address: the NetworkPolicy admits only the
+               Gateway's proxy pods, and Envoy replaces a client's own copy of a header ext-auth
+               returns (allowed_upstream_headers is applied with setCopy). */}}
+        - name: library-and-login
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              if [ ! -f /config/app.db ]; then
+                /usr/local/bin/cps -d
+              fi
+              python3 - <<'PY'
+              import os, shutil, sqlite3, uuid
+              from werkzeug.security import generate_password_hash
+
+              con = sqlite3.connect("/config/app.db")
+              row = con.execute("SELECT config_calibre_dir FROM settings").fetchone()
+              stored = (row[0] or "").strip() if row else ""
+              # The chart's own library: seeded when it is missing, for a fresh app.db or one
+              # already pointed at it. A library the plan or the person put elsewhere is theirs.
+              library = "/data/media/books"
+              if stored in ("", library):
+                  os.makedirs(library, exist_ok=True)
+                  metadata = os.path.join(library, "metadata.db")
+                  if not os.path.exists(metadata):
+                      shutil.copyfile("/usr/share/calibre-web/empty-library/metadata.db", metadata)
+                      lib = sqlite3.connect(metadata)
+                      # Calibre's library id (resources/metadata_sqlite.sql at v9.20.0); the
+                      # image bakes one, and a fresh library gets this box's own.
+                      row = lib.execute("SELECT count(*) FROM library_id").fetchone()[0]
+                      sql = "UPDATE library_id SET uuid = ?" if row else "INSERT INTO library_id (uuid) VALUES (?)"
+                      lib.execute(sql, (str(uuid.uuid4()),))
+                      lib.commit()
+                      lib.close()
+                  if stored != library:
+                      con.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+
+              cur = con.execute(
+                  "UPDATE settings SET config_port = ?,"
+                  " config_allow_reverse_proxy_header_login = 1,"
+                  " config_reverse_proxy_login_header_name = 'Remote-User',"
+                  " config_reverse_proxy_trusted_ips = '0.0.0.0/0,::/0'",
+                  (int(os.environ["S5N_PORT"]),),
+              )
+              if cur.rowcount != 1:
+                  raise SystemExit("settings has %d rows, want the one the app made" % cur.rowcount)
+              login = os.environ["S5N_LOGIN"]
+              with open(os.environ["S5N_PASSWORD_FILE"], encoding="utf-8") as fh:
+                  password = fh.read().strip()
+              if not password:
+                  raise SystemExit("the release Secret's calibre-web-user-password is empty")
+              # OPDS authenticates with this account's password (cps/opds.py:46 at 0.6.27),
+              # so the row the box makes gets the Secret's, not one nobody can read.
+              marker = "/config/.s5n-user-password"
+              try:
+                  with open(marker, encoding="utf-8") as fh:
+                      written = fh.read().strip()
+              except FileNotFoundError:
+                  written = ""
+              row = con.execute("SELECT id, password FROM \"user\" WHERE lower(name) = lower(?)", (login,)).fetchone()
+              # A password the person set in the app is theirs: only a row box made, or one
+              # still carrying the hash box wrote last, is reset.
+              mine = row is None or written in ("", row[1])
+              hashed = generate_password_hash(password)
+              if mine:
+                  if row is None:
+                      admin = con.execute("SELECT id FROM \"user\" WHERE lower(name) = 'admin'").fetchone()
+                      if admin is None:
+                          # constants.py at 0.6.27: ADMIN_USER_ROLES is every role but anonymous
+                          # (479) and ADMIN_USER_SIDEBAR is (SIDEBAR_LIST << 1) - 1 (262143).
+                          con.execute(
+                              "INSERT INTO \"user\" (name, email, password, role, sidebar_view)"
+                              " VALUES (?, ?, ?, 479, 262143)",
+                              (login, login + "@s5n.invalid", hashed),
+                          )
+                      else:
+                          con.execute("UPDATE \"user\" SET name = ?, password = ? WHERE id = ?",
+                                      (login, hashed, admin[0]))
+                  else:
+                      con.execute("UPDATE \"user\" SET password = ? WHERE id = ?", (hashed, row[0]))
+                  with open(marker, "w", encoding="utf-8") as fh:
+                      fh.write(hashed)
+              con.commit()
+              con.close()
+              PY
+          env:
+            - name: S5N_LOGIN
+              value: {{ required "login: apps.calibre-web signs people in as the box's login, so set login to that account's name" $root.Values.login | quote }}
+            - name: S5N_PASSWORD_FILE
+              value: /etc/s5n/keys/calibre-web-user-password
+            - name: S5N_PORT
+              value: {{ $cfg.port | quote }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: keys
+              mountPath: /etc/s5n/keys
+              readOnly: true
+            - name: data
+              mountPath: /data
         {{- end }}
       {{- end }}
       containers:
+        {{- if eq $inst.app "rtorrent" }}
+        {{- /* Four processes, one uid:gid: the daemon, php-fpm serving ruTorrent's tree,
+               the web server in front of it, and the method filter that is every caller's
+               door to the daemon's XML-RPC: HTTP at /RPC2, and the daemon's own SCGI
+               framing for a Flood that drives it. rTorrent's XML-RPC is never through the
+               web tier, which is why it has no /RPC2 location. */}}
+        - name: rtorrent
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          {{- /* The image's entrypoint passes these to rtorrent: no -D, which 0.16.18+
+                 aborts on, and the chart's rc as the only import (apps/rtorrent/README.md). */}}
+          args:
+            - -n
+            - -o
+            - import=/etc/rtorrent/rtorrent.rc
+          env:
+            - name: TZ
+              value: {{ $root.Values.global.tz | quote }}
+          {{- range $k, $v := $cfg.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+          {{- end }}
+          ports:
+            - name: bt-tcp
+              containerPort: {{ $torrentPort }}
+              protocol: TCP
+            - name: bt-udp
+              containerPort: {{ $torrentPort }}
+              protocol: UDP
+          {{- /* A probe has no shell to ask: the daemon has no HTTP server, and its own
+                 health is an XML-RPC call over the socket (apps/rtorrent/README.md, "health").
+                 The filter's /healthz makes that call's connection, and this TCP connect is
+                 the daemon's own listen port. */}}
+          startupProbe:
+            tcpSocket:
+              port: bt-tcp
+            periodSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            tcpSocket:
+              port: bt-tcp
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: bt-tcp
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          {{- with $cfg.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
+              mountPropagation: HostToContainer
+            {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
+            - name: srv
+              mountPath: /srv/rutorrent
+              readOnly: true
+            - name: run-rtorrent
+              mountPath: /run/rtorrent
+            - name: rc
+              mountPath: /etc/rtorrent
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        - name: rutorrent
+          image: {{ include "s5n.image" (dict "root" $root "app" "rutorrent" "path" "apps.rtorrent.rutorrent.image" "image" (($cfg.rutorrent | default dict).image | default dict)) }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TZ
+              value: {{ $root.Values.global.tz | quote }}
+            {{- /* The feeds plugin's public URL, for a proxy that keeps the prefix. */}}
+            {{- with $root.Values.gateway.host }}
+            - name: RU_PUBLIC_URL
+              value: {{ printf "https://%s%s/" . $urlBase | quote }}
+            {{- end }}
+            {{- range $k, $v := $cfg.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: data
+              mountPath: /data
+              mountPropagation: HostToContainer
+            {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
+            - name: srv
+              mountPath: /srv/rutorrent
+              readOnly: true
+            - name: run-rtorrent
+              mountPath: /run/rtorrent
+              readOnly: true
+            - name: run-php
+              mountPath: /run/php
+            - name: tmp
+              mountPath: /tmp
+        - name: web
+          image: {{ include "s5n.image" (dict "root" $root "app" "nginx" "path" "apps.rtorrent.web.image" "image" (($cfg.web | default dict).image | default dict)) }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ $cfg.port }}
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            httpGet:
+              path: /rutorrent/
+              port: http
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            {{- /* The same path PHP-FPM sees: nginx serves /rutorrent/ from root /srv, and
+                   SCRIPT_FILENAME is that path, so both must find the tree there. */}}
+            - name: srv
+              mountPath: /srv/rutorrent
+              readOnly: true
+            - name: run-php
+              mountPath: /run/php
+              readOnly: true
+            - name: web-config
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        - name: rpc-filter
+          {{- /* The chart's own binary: every method a client sends is checked before it
+                 reaches the socket, and the two listeners are told apart by the port the
+                 NetworkPolicy decides (rpc-filter's contract). */}}
+          image: {{ include "s5n.image" (dict "root" $root "app" "s5n" "path" "wiring.image" "image" $root.Values.wiring.image) }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - rpc-filter
+            - --socket=/run/rtorrent/rpc.sock
+            - --listen=arrs=:5000
+            - --listen=toolbox=:5001
+            {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+            {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+            {{- /* Flood's client speaks the daemon's own SCGI framing, which /RPC2 does
+                   not: the same policy answers it on its own port (profiles in
+                   internal/rpcfilter), so Flood's door is the filter's too. */}}
+            - --listen-scgi=flood=:{{ include "s5n.rtorrentScgiPort" $root }}
+            {{- end }}
+            {{- end }}
+          ports:
+            - name: rpc
+              containerPort: 5000
+            - name: rpc-toolbox
+              containerPort: 5001
+            {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+            {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+            - name: rpc-flood
+              containerPort: {{ include "s5n.rtorrentScgiPort" $root | int }}
+            {{- end }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: rpc
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: rpc
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: run-rtorrent
+              mountPath: /run/rtorrent
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        {{- else }}
         - name: {{ $inst.app }}
           image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
           imagePullPolicy: IfNotPresent
+          {{- if eq $inst.app "netronome" }}
+          {{- /* The image's command is `serve` behind tini; args replaces the command and keeps
+                 the entrypoint, so the config path reaches the binary. */}}
+          args:
+            - serve
+            - --config=/config/config.toml
+          {{- end }}
           env:
             - name: TZ
               value: {{ $root.Values.global.tz | quote }}
@@ -672,6 +1523,38 @@ spec:
               value: {{ $cfg.port | quote }}
             - name: QBT_TORRENTING_PORT
               value: {{ $torrentPort | quote }}
+            {{- else if eq $inst.app "syncthing" }}
+            {{- /* Its home is the claim's syncthing/ directory, which the subPath mount makes
+                   /config: config.xml, the identity beside it and the index the app rebuilds.
+                   The image's own STHOMEDIR is /var/syncthing, on the read-only root. */}}
+            - name: STHOMEDIR
+              value: /config
+            {{- else if eq $inst.app "navidrome" }}
+            {{- /* Its data folder is the config claim, where the database, navidrome.toml and
+                   the cache live: the image's own ND_DATAFOLDER is /data, which the data
+                   contract gives to the library. The music is that contract's music tree,
+                   mounted read-only. */}}
+            - name: ND_DATAFOLDER
+              value: /config
+            - name: ND_MUSICFOLDER
+              value: /data/media/music
+            - name: ND_PORT
+              value: {{ $cfg.port | quote }}
+            {{- /* Its own base path, so the bundle's relative asset URLs resolve under the
+                   route's prefix and nothing is stripped (values.yaml, rewritePath). */}}
+            - name: ND_BASEURL
+              value: {{ $urlBase | quote }}
+            {{- /* The box's login forwards the account it admitted as Remote-User; the app
+                   creates that person on first sight, and the first account it creates is
+                   the administrator (server/auth.go:handleLoginFromHeaders at v0.65.0). It
+                   is believed only from the addresses below: the header is otherwise one
+                   any client could send. */}}
+            - name: ND_EXTAUTH_USERHEADER
+              value: Remote-User
+            {{- with $cfg.trustedProxies }}
+            - name: ND_EXTAUTH_TRUSTEDSOURCES
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- else if eq $inst.app "bazarr" }}
             {{- /* The image's own port variable, passed to `bazarr.py --port`
                    (apps/bazarr/entrypoint.sh in home-operations/containers): the flag wins over the
@@ -701,6 +1584,11 @@ spec:
             - name: SABNZBD__HOST_WHITELIST_ENTRIES
               value: {{ $inst.name | quote }}
             {{- end }}
+            {{- else if eq $inst.app "nzbget" }}
+            {{- /* The image's own variable: its entrypoint passes the port to `--server` as
+                   -o ControlPort, which wins over the file. */}}
+            - name: NZBGET__PORT
+              value: {{ $cfg.port | quote }}
             {{- else if eq $inst.app "plex" }}
             {{- /* Absent when no claim token was supplied, or once it is consumed: the entrypoint only
                    exchanges it for a server token while PlexOnlineToken is empty. */}}
@@ -767,6 +1655,72 @@ spec:
             - name: AUTOBRR__CORS_ALLOWED_ORIGINS
               value: {{ printf "https://%s" . | quote }}
             {{- end }}
+            {{- else if eq $inst.app "flood" }}
+            {{- /* Flood takes every option from FLOOD_OPTION_<NAME> (config.ts at v4.16.4: yargs'
+                   .env('FLOOD_OPTION_')), and a flag is a value in its environment, not a file.
+                   auth=none is its own switch for "the edge signs people in" (config.ts:45-49),
+                   and with it Flood drives the one client its flags name instead of a stored
+                   account (config.ts:53-121). */}}
+            - name: FLOOD_OPTION_RUNDIR
+              value: /config
+            - name: FLOOD_OPTION_HOST
+              value: 0.0.0.0
+            - name: FLOOD_OPTION_PORT
+              value: {{ $cfg.port | quote }}
+            {{- /* Its baseuri, not a stripped prefix: every route and asset URL is built under
+                   it (server/routes/index.ts:26 at v4.16.4), so the route keeps the path and
+                   rewritePath stays false. */}}
+            - name: FLOOD_OPTION_BASEURI
+              value: {{ $urlBase | quote }}
+            - name: FLOOD_OPTION_AUTH
+              value: none
+            {{- $floodClient := include "s5n.floodClient" $root | trim }}
+            {{- if eq $floodClient "rtorrent" }}
+            {{- /* Flood's rTorrent client speaks the daemon's SCGI framing (scgiUtil.ts at
+                   v4.16.4), so it dials the filter's SCGI listener: the same policy as
+                   /RPC2, in the protocol Flood writes. */}}
+            - name: FLOOD_OPTION_RTHOST
+              value: rtorrent
+            - name: FLOOD_OPTION_RTPORT
+              value: {{ include "s5n.rtorrentScgiPort" $root | quote }}
+            {{- else if eq $floodClient "qbittorrent" }}
+            {{- /* qBittorrent skips its login for the release's addresses, so the user is
+                   whatever an older install stored and the password is the Secret's. */}}
+            - name: FLOOD_OPTION_QBURL
+              value: {{ printf "http://qbittorrent:%v" (required "apps.flood.client: Flood drives qbittorrent, so apps.qbittorrent.port must be set" $root.Values.apps.qbittorrent.port) | quote }}
+            - name: FLOOD_OPTION_QBUSER
+              value: {{ default "admin" $root.Values.apps.qbittorrent.webuiUsername | quote }}
+            - name: FLOOD_OPTION_QBPASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "s5n.secretName" $root }}
+                  key: qbittorrent-password
+            {{- else if eq $floodClient "transmission" }}
+            {{- /* The RPC endpoint, path included: Flood posts to the url as given, and the
+                   chart keeps /transmission as the daemon's rpc-url. */}}
+            - name: FLOOD_OPTION_TRURL
+              value: {{ printf "http://transmission:%v/transmission/rpc" $root.Values.apps.transmission.port | quote }}
+            {{- /* Its RPC login is off (the chart seals it), but Flood's schema wants the
+                   two strings: an absent one is an invalid configuration. */}}
+            - name: FLOOD_OPTION_TRUSER
+              value: ""
+            - name: FLOOD_OPTION_TRPASS
+              value: ""
+            {{- else if eq $floodClient "deluge" }}
+            {{- /* The daemon's own protocol, and its local client account: the one delconf
+                   always writes with the Secret's deluge-daemon-password. */}}
+            - name: FLOOD_OPTION_DEHOST
+              value: deluge
+            - name: FLOOD_OPTION_DEPORT
+              value: {{ include "s5n.delugeDaemonPort" $root | quote }}
+            - name: FLOOD_OPTION_DEUSER
+              value: localclient
+            - name: FLOOD_OPTION_DEPASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "s5n.secretName" $root }}
+                  key: deluge-daemon-password
+            {{- end }}
             {{- else if eq $inst.app "pbh" }}
             {{- /* PeerBanHelper keeps its whole state under `data` in its working directory (/app/data),
                    and that root is a Java system property, not a setting: the image's entrypoint is a
@@ -795,6 +1749,16 @@ spec:
                    filesystem. This is the file the ConfigMap above writes. */}}
             - name: FILEBROWSER_CONFIG
               value: /config/config.yaml
+            {{- else if eq $inst.app "netronome" }}
+            {{- /* The image's HOME and both XDG roots are /data, the release's media claim, so
+                   anything they reached would be app state on the media volume
+                   (distrib/docker/Dockerfile:88-92 at v0.17.0). */}}
+            - name: HOME
+              value: /config
+            - name: XDG_CONFIG_HOME
+              value: /config
+            - name: XDG_DATA_HOME
+              value: /config
             {{- else if eq $inst.app "maintainerr" }}
             - name: UI_HOSTNAME
               value: 0.0.0.0
@@ -886,19 +1850,44 @@ spec:
               value: {{ $v | quote }}
             {{- end }}
           ports:
+            {{- /* Deluge's daemon listens on the peer port; its web UI is the other
+                   container below, which is where the Service's http port lands. */}}
+            {{- if ne $inst.app "deluge" }}
             - name: http
               containerPort: {{ $cfg.port }}
-            {{- if eq $inst.app "qbittorrent" }}
+            {{- end }}
+            {{- if or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "deluge") }}
             - name: bt-tcp
               containerPort: {{ $torrentPort }}
               protocol: TCP
             - name: bt-udp
               containerPort: {{ $torrentPort }}
               protocol: UDP
+            {{- if eq $inst.app "deluge" }}
+            {{- /* The daemon's RPC port on the pod network: autobrr's Deluge downloader
+                   dials it, the policy admits no other caller, and a desktop client
+                   reaches it through the switch's node port. */}}
+            - name: daemon
+              containerPort: {{ include "s5n.delugeDaemonPort" $root | int }}
+              protocol: TCP
+            {{- end }}
+            {{- else if eq $inst.app "syncthing" }}
+            {{- /* The container listens on the node port itself, so the port it announces to
+                   global discovery is the one a peer reaches through the Service. */}}
+            - name: sync-tcp
+              containerPort: {{ $syncPort }}
+              protocol: TCP
+            - name: sync-udp
+              containerPort: {{ $syncPort }}
+              protocol: UDP
             {{- end }}
           {{- /* Thirty minutes to open the port, for every app: an app migrates its database before it
                  listens, and a migration that outlasted the probe would be restarted mid-way. A crash
-                 still shows at once, because the container exits on its own. */}}
+                 still shows at once, because the container exits on its own.
+
+                 Deluge's probes are on its web container: this one is the daemon, which
+                 answers no HTTP at all. */}}
+          {{- if ne $inst.app "deluge" }}
           startupProbe:
             tcpSocket:
               port: http
@@ -923,6 +1912,7 @@ spec:
               port: http
             periodSeconds: 30
             failureThreshold: 5
+          {{- end }}
           securityContext:
             {{- include "s5n.containerSecurity" $root | nindent 12 }}
           {{- with $cfg.resources }}
@@ -936,6 +1926,13 @@ spec:
                      disk for incomplete downloads) must reach the running app, not leave it writing
                      to the directory underneath. Only Bidirectional needs a privileged container. */}}
               mountPropagation: HostToContainer
+              {{- /* Navidrome only reads the music tree, and its own writes are under ND_DATAFOLDER
+                     on the config claim: the data claim is read-only to the app, and the init
+                     container above is the one that makes its folder. */}}
+              {{- if eq $inst.app "navidrome" }}
+              readOnly: true
+              {{- end }}
+            {{- include "s5n.mountMounts" $root | trim | nindent 12 }}
             - name: config
               {{- if eq $inst.app "seerr" }}
               {{- /* Seerr keeps its database, settings and rotated logs in CONFIG_DIRECTORY, which its
@@ -979,15 +1976,79 @@ spec:
             - name: cache
               mountPath: /cache
             {{- end }}
+        {{- end }}
+        {{- if eq $inst.app "deluge" }}
+        {{- /* The image's second entry point: `deluge-web -d -c /config` (apps/deluge/README.md,
+               "Running it"). It shares the pod's network with the daemon, which is why it
+               reaches 127.0.0.1:58846, and it is the process that serves the Service. */}}
+        - name: web
+          image: {{ include "s5n.image" (dict "root" $root "app" $inst.app "path" (printf "apps.%s.image" $inst.app) "image" $cfg.image) }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/deluge-web"]
+          args: ["-d", "-c", "/config"]
+          env:
+            - name: TZ
+              value: {{ $root.Values.global.tz | quote }}
+          ports:
+            - name: http
+              containerPort: {{ $cfg.port }}
+          {{- /* The web server's index answers 200 as soon as it is up
+                 (apps/deluge/README.md: GET / -> 200). Under base it is served at
+                 /<name>/, and it also accepts the bare first segment
+                 (deluge/ui/web/server.py:616-628 at 2.2.0). */}}
+          startupProbe:
+            httpGet:
+              path: {{ printf "%s/" $urlBase }}
+              port: http
+            periodSeconds: 5
+            failureThreshold: 360
+          readinessProbe:
+            httpGet:
+              path: {{ printf "%s/" $urlBase }}
+              port: http
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: {{ printf "%s/" $urlBase }}
+              port: http
+            periodSeconds: 30
+            failureThreshold: 5
+          securityContext:
+            {{- include "s5n.containerSecurity" $root | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              subPath: {{ $inst.name }}
+            - name: tmp
+              mountPath: /tmp
+        {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "s5n.dataClaim" $root }}
+        {{- include "s5n.mountVolumes" $root | trim | nindent 8 }}
         - name: config
           persistentVolumeClaim:
             claimName: {{ include "s5n.configClaim" $root }}
         - name: tmp
           emptyDir: {}
+        {{- if eq $inst.app "rtorrent" }}
+        {{- /* The tree is regenerated from the image on every start, so an image update is
+               a fresh copy plus the person's overlays. The two socket directories are the
+               only channels between the pod's four containers. */}}
+        - name: srv
+          emptyDir: {}
+        - name: run-rtorrent
+          emptyDir: {}
+        - name: run-php
+          emptyDir: {}
+        - name: rc
+          configMap:
+            name: {{ $inst.name }}-rc
+        - name: web-config
+          configMap:
+            name: {{ $inst.name }}-web
+        {{- end }}
         {{- if eq $inst.app "filebrowser" }}
         {{- /* The index of a large library and 1 GiB of previews fit here, and the app's own archive
                limit is 20 GB: a resumable download larger than the free space fails, while a plain
@@ -1029,7 +2090,28 @@ spec:
         - name: cache
           emptyDir: {}
         {{- end }}
-        {{- if eq $inst.app "qbittorrent" }}
+        {{- if eq $inst.app "deluge" }}
+        {{- /* Two generated credentials the init container seals: the web login the Arrs
+               sign in with, and the daemon's own, which never leaves the pod unless the
+               thin client is on. */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: deluge-web-password
+                path: deluge-web-password
+              - key: deluge-daemon-password
+                path: deluge-daemon-password
+              {{- if $cfg.thinClient.enabled }}
+              - key: deluge-thin-client-password
+                path: deluge-thin-client-password
+              {{- end }}
+              {{- if and $root.Values.apps.autobrr $root.Values.apps.autobrr.enabled }}
+              - key: deluge-autobrr-password
+                path: deluge-autobrr-password
+              {{- end }}
+        {{- else if eq $inst.app "qbittorrent" }}
         - name: keys
           secret:
             secretName: {{ include "s5n.secretName" $root }}
@@ -1081,6 +2163,26 @@ spec:
             items:
               - key: jellyfin-user-password
                 path: jellyfin-user-password
+        {{- else if eq $inst.app "emby" }}
+        {{- /* The person's password, mounted only for the wizard: the container that serves the
+               Gateway never sees the credential its player uses. */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: emby-user-password
+                path: emby-user-password
+        {{- else if eq $inst.app "calibre-web" }}
+        {{- /* The OPDS password: the init container hashes it into app.db, and the app sees
+               only the hash. */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: calibre-web-user-password
+                path: calibre-web-user-password
         {{- else if eq $inst.app "sabnzbd" }}
         {{- /* The key the init container seals and the entrypoint re-applies, so the file, the app and
                the wiring Job all answer to the release Secret's one value. */}}
@@ -1091,6 +2193,19 @@ spec:
             items:
               - key: {{ printf "%s-apikey" $inst.name }}
                 path: {{ printf "%s-apikey" $inst.name }}
+        {{- else if eq $inst.app "jfa-go" }}
+        {{- /* The automation account's password and the person's: the seeder makes the
+               first with the second on a box whose Jellyfin box installed first
+               (internal/jfaconf). */}}
+        - name: keys
+          secret:
+            secretName: {{ include "s5n.secretName" $root }}
+            defaultMode: 0440
+            items:
+              - key: jellyfin-box-password
+                path: jellyfin-box-password
+              - key: jellyfin-user-password
+                path: jellyfin-user-password
         {{- end }}
 ---
 apiVersion: v1
@@ -1108,7 +2223,37 @@ spec:
     - name: http
       port: {{ $cfg.port }}
       targetPort: http
-{{- if eq $inst.app "qbittorrent" }}
+    {{- if eq $inst.app "rtorrent" }}
+    {{- /* The method filter's doors: 5000 for the Arrs and the other grabbing apps, 5001
+           for the toolbox pod, and 5002 for a Flood that drives this daemon, whose client
+           speaks the daemon's SCGI framing and is answered by the filter's SCGI
+           listener. */}}
+    - name: rpc
+      port: 5000
+      targetPort: rpc
+    - name: rpc-toolbox
+      port: 5001
+      targetPort: rpc-toolbox
+    {{- if and $root.Values.apps.flood $root.Values.apps.flood.enabled }}
+    {{- if eq (include "s5n.floodClient" $root | trim) "rtorrent" }}
+    - name: rpc-flood
+      port: {{ include "s5n.rtorrentScgiPort" $root | int }}
+      targetPort: rpc-flood
+    {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- if eq $inst.app "deluge" }}
+    {{- /* The daemon's RPC port inside the release: autobrr's Deluge downloader dials
+           deluge:58846. It is a ClusterIP port on either switch; the desktop client's
+           own node port is the separate Service below. */}}
+    - name: daemon
+      port: {{ include "s5n.delugeDaemonPort" $root | int }}
+      targetPort: daemon
+    {{- end }}
+{{- /* A torrent client's peer port is a Service of its own on the node; a closed port
+       (apps.<app>.torrent.enabled false) renders none, which is the only caller it has:
+       peers are outside the release, and nothing in it dials this Service. */}}
+{{- if and (or (eq $inst.app "qbittorrent") (eq $inst.app "transmission") (eq $inst.app "rtorrent") (eq $inst.app "deluge")) $cfg.torrent.enabled }}
 ---
 apiVersion: v1
 kind: Service
@@ -1144,7 +2289,75 @@ spec:
       nodePort: {{ $torrentPort }}
       {{- end }}
 {{- end }}
-{{- if $root.Values.gateway.enabled }}
+{{- if and (eq $inst.app "deluge") $cfg.thinClient.enabled }}
+{{- $daemonPort := required "apps.deluge.thinClient.port: set the daemon port a desktop client dials (box records one at init, from the lower band of the NodePort range)" $cfg.thinClient.port }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $inst.name }}-daemon
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+  {{- with $cfg.thinClient.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $cfg.thinClient.service.type }}
+  {{- if ne $cfg.thinClient.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ $cfg.thinClient.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "s5n.selector" $ctx | nindent 4 }}
+  ports:
+    - name: daemon
+      port: {{ $daemonPort }}
+      targetPort: daemon
+      protocol: TCP
+      {{- if eq $cfg.thinClient.service.type "NodePort" }}
+      nodePort: {{ $daemonPort }}
+      {{- end }}
+{{- end }}
+{{- /* A closed sync port (apps.syncthing.sync.enabled false) renders no Service: the peers
+       that dial it are outside the release, and the app listens on the number either way. */}}
+{{- if and (eq $inst.app "syncthing") $cfg.sync.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $inst.name }}-sync
+  labels:
+    {{- include "s5n.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $inst.name }}
+  {{- with $cfg.sync.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $cfg.sync.service.type }}
+  {{- if ne $cfg.sync.service.type "ClusterIP" }}
+  externalTrafficPolicy: {{ $cfg.sync.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "s5n.selector" $ctx | nindent 4 }}
+  ports:
+    - name: sync-tcp
+      port: {{ $syncPort }}
+      targetPort: sync-tcp
+      protocol: TCP
+      {{- if eq $cfg.sync.service.type "NodePort" }}
+      nodePort: {{ $syncPort }}
+      {{- end }}
+    - name: sync-udp
+      port: {{ $syncPort }}
+      targetPort: sync-udp
+      protocol: UDP
+      {{- if eq $cfg.sync.service.type "NodePort" }}
+      nodePort: {{ $syncPort }}
+      {{- end }}
+{{- end }}
+{{- if and $root.Values.gateway.enabled $published }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -1173,11 +2386,16 @@ spec:
   {{- end }}
   {{- end }}
   rules:
-    {{- if eq $exposure "path" }}
+    {{- if and (eq $exposure "path") (ne $inst.app "jfa-go") }}
     {{- /* The prefix without its slash redirects to the prefix with it: an app that mounts under
            its base URL as a string (autobrr's `r.Mount(routeBaseURL, ...)`) answers nothing at
            "/autobrr", so a link that dropped the slash would be a dead end. Exact outranks the
-           PathPrefix rule below. */}}
+           PathPrefix rule below.
+
+           jfa-go is the exception: its admin page is its base without the slash, and it answers
+           "/jfa-go/" with a 301 back to "/jfa-go" (gin's trailing-slash redirect), so this rule
+           would be a loop. The PathPrefix rule below serves "/jfa-go" and the app redirects the
+           slash itself. */}}
     - matches:
         - path:
             type: Exact
@@ -1189,6 +2407,43 @@ spec:
               type: ReplaceFullPath
               replaceFullPath: {{ printf "%s/" $urlBase }}
             statusCode: 301
+    {{- end }}
+    {{- range $clientPath := include "s5n.clientPaths" (dict "root" $root "app" $inst.app) | fromJsonArray }}
+    {{- /* A phone or reader client sends its own credential and no portal session, so this
+           path bypasses the login (internal/authelia). On a bypassed path the login forwards
+           no header, so removing the login's headers here takes only a client's own copy:
+           without it, a client's Remote-User would reach an app that trusts it. Envoy
+           Gateway applies the removal to the upstream request (RequestHeadersToRemove,
+           internal/xds/translator/route.go:60 at v1.9.3). No request timeout: a stream or
+           a book download is not a 15-second request. */}}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ printf "%s%s" (ternary "" $urlBase (eq $exposure "host")) $clientPath }}
+      timeouts:
+        request: 0s
+      filters:
+        {{- if and (eq $exposure "path") $cfg.rewritePath }}
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+        {{- end }}
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            {{- if eq $inst.app "calibre-web" }}
+            {{- /* Its URLs and session cookie's path come from X-Script-Name, and this
+                   rule outranks the general one that sets it. */}}
+            set:
+              - name: X-Script-Name
+                value: {{ $urlBase | quote }}
+            {{- end }}
+            remove:
+              {{- include "s5n.loginForwardedHeaders" $root | nindent 14 }}
+      backendRefs:
+        - name: {{ $inst.name }}
+          port: {{ $cfg.port }}
     {{- end }}
     {{- /* The live task stream is a Server-Sent Events connection that has to stay
            open, and Envoy's route timeout defaults to 15s: the UI's log and task views
@@ -1227,6 +2482,16 @@ spec:
             path:
               type: ReplacePrefixMatch
               replacePrefixMatch: /
+      {{- else if eq $inst.app "calibre-web" }}
+      {{- /* It builds its URLs and its session cookie's path from X-Script-Name
+             (cps/reverseproxy.py:68-77 and cps/__init__.py:119-126 at 0.6.27), so the route keeps
+             the prefix and sets the header; `set` replaces a client's own copy. */}}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: X-Script-Name
+                value: {{ $urlBase | quote }}
       {{- end }}
       backendRefs:
         - name: {{ $inst.name }}

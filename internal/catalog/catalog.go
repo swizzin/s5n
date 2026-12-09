@@ -19,16 +19,22 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/internal/admission"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/snapshot"
 )
 
 // FileName is the manifest inside a chart directory, next to values.yaml.
 const FileName = "catalog.yaml"
+
+// variantsFile is the chart's blessed image list, the file the repository check
+// reads beside the manifest.
+const variantsFile = "variants.yaml"
 
 // MaxManifest bounds the manifest box will read: the real one is a few KB, and
 // "read whatever this file says" needs a limit.
@@ -99,14 +105,13 @@ const (
 	LoginOwn Login = "own"
 )
 
-// legacyOwnLogin are the apps chart releases published before `login:` carried
-// which bypassed the login, and a newer box must keep giving them that under
-// those charts. The set is frozen; it goes when box's floor passes the first
-// chart release that carries the key.
-var legacyOwnLogin = map[string]bool{
-	"plex":     true,
-	"seerr":    true,
-	"tautulli": true,
+// Port is one node port an app declares.
+type Port struct {
+	// Block is the key under `apps.<app>` holding `port`, `service.type` and
+	// `service.annotations`.
+	Block string `yaml:"block"`
+	// Row is the label `box configure` prints for the port it decides.
+	Row string `yaml:"row"`
 }
 
 // App is one catalog entry.
@@ -116,6 +121,10 @@ type App struct {
 	// Description is one line, shown beside the app when init asks which apps
 	// the box should have.
 	Description string `yaml:"description"`
+	// Group is the catalog group the app belongs to, named for the job rather
+	// than the app family so a replacement lands in the group of what it
+	// replaces. A grant's `allow` names apps and groups in one list.
+	Group string `yaml:"group"`
 	// Instances says the app takes more than one instance (the Arrs do); the
 	// instances are the grant's.
 	Instances bool `yaml:"instances"`
@@ -123,8 +132,7 @@ type App struct {
 	Default bool `yaml:"default"`
 	// Exposure is how the chart serves it; empty means ExposurePath.
 	Exposure Exposure `yaml:"exposure"`
-	// Login is how a person gets in. Empty means LoginPortal, or LoginOwn for the
-	// few apps a chart older than this key shipped.
+	// Login is how a person gets in. Empty means LoginPortal.
 	Login Login `yaml:"login"`
 	// OIDC says the app signs in through the login's OIDC provider: the chart
 	// gives it the issuer and a client secret, and the login registers a client
@@ -138,12 +146,20 @@ type App struct {
 	// apps, at least one of which must be enabled. configure, apply and the chart
 	// all refuse a selection that leaves one unmet, so the rule is this file's.
 	Requires [][]string `yaml:"requires"`
+	// ClientPaths are the request prefixes a phone or reader app reaches with
+	// its own credential, under the app's own prefix: `/rest` for a Subsonic
+	// client, `/opds` for an e-reader. The chart exempts exactly these from the
+	// login and strips the login's forwarding headers on them, because such a
+	// client can send neither a portal session nor a trustworthy `Remote-User`.
+	ClientPaths []string `yaml:"clientPaths"`
 	// Snapshot lists the globs, relative to the app's config directory, whose
 	// files an image upgrade can rewrite beyond going back: a migrated database
 	// and its SQLite companions. box copies what they match before an update and
 	// restores it if the update fails; an app without an entry has nothing to
 	// restore.
 	Snapshot []string `yaml:"snapshot"`
+	// Ports are the node ports the app exposes, in the order they are decided.
+	Ports []Port `yaml:"ports"`
 	// Questions are asked in this order, after the app is selected.
 	Questions []Question `yaml:"questions"`
 }
@@ -174,6 +190,8 @@ func (a App) Stored() []Question {
 type Catalog struct {
 	apps   []App // manifest order
 	byName map[string]int
+	// groups is the manifest's `groups:` order, empty for a chart that lists none.
+	groups []string
 }
 
 // Apps returns every entry in the order the manifest declares, which is the
@@ -182,6 +200,44 @@ func (c *Catalog) Apps() []App {
 	out := make([]App, len(c.apps))
 	copy(out, c.apps)
 	return out
+}
+
+// PickerApps returns every app in the order the app picker shows them: the
+// catalog's groups in the order it lists them, and each group's apps in manifest
+// order. A chart that lists no groups has them in the order their first app
+// appears, so a picker never keeps a list of its own.
+func (c *Catalog) PickerApps() []App {
+	out := c.Apps()
+	index := c.groupOrder()
+	// A group the manifest does not name sorts last, so a chart missing the list
+	// still reads in role order rather than putting one group first by accident.
+	pos := func(group string) int {
+		if i, ok := index[group]; ok {
+			return i
+		}
+		return len(index)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return pos(out[i].Group) < pos(out[j].Group)
+	})
+	return out
+}
+
+// groupOrder is each group's place in the picker. A chart that names no order takes
+// the groups in the order their first app appears.
+func (c *Catalog) groupOrder() map[string]int {
+	index := make(map[string]int, len(c.groups))
+	for i, group := range c.groups {
+		index[group] = i
+	}
+	if len(index) == 0 {
+		for _, app := range c.apps {
+			if _, ok := index[app.Group]; !ok {
+				index[app.Group] = len(index)
+			}
+		}
+	}
+	return index
 }
 
 // OIDCApps is the enabled apps that sign in through the login, in manifest order:
@@ -273,10 +329,15 @@ func (c *Catalog) Defaults() []string {
 // error instead of a silently missing question.
 type manifest struct {
 	Apps map[string]manifestApp `yaml:"apps"`
+	// Groups is the order the app picker shows the groups in, so the order a
+	// person reads is the catalog's and not a list in box. A chart that names none
+	// is read in the order each group's first app appears.
+	Groups []string `yaml:"groups"`
 }
 
 type manifestApp struct {
 	Description string     `yaml:"description"`
+	Group       string     `yaml:"group"`
 	Instances   bool       `yaml:"instances"`
 	Default     bool       `yaml:"default"`
 	Exposure    Exposure   `yaml:"exposure"`
@@ -284,7 +345,9 @@ type manifestApp struct {
 	OIDC        bool       `yaml:"oidc"`
 	Calls       []string   `yaml:"calls"`
 	Requires    [][]string `yaml:"requires"`
+	ClientPaths []string   `yaml:"clientPaths"`
 	Snapshot    []string   `yaml:"snapshot"`
+	Ports       []Port     `yaml:"ports"`
 	Questions   []Question `yaml:"questions"`
 }
 
@@ -306,9 +369,44 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
+// CheckRepositories refuses one blessed repository under two catalog apps: the
+// admission policy narrows a grant by repository (docs/box.md), so a shared one
+// could not say which app a namespace may run.
+func (c *Catalog) CheckRepositories(variants []byte) error {
+	images, err := admission.Images(variants)
+	if err != nil {
+		return err
+	}
+	owners := map[string][]string{}
+	for _, app := range c.apps {
+		for _, image := range images[app.Name] {
+			repo := strings.TrimSpace(image.Repository)
+			if repo == "" {
+				continue
+			}
+			if n := len(owners[repo]); n == 0 || owners[repo][n-1] != app.Name {
+				owners[repo] = append(owners[repo], app.Name)
+			}
+		}
+	}
+	var problems []string
+	for repo, apps := range owners {
+		if len(apps) < 2 {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("variants.yaml: %s is the image of %s; one repository belongs to one app, because the admission policy narrows a grant by repository",
+			repo, strings.Join(apps, " and ")))
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return errors.New(strings.Join(problems, "\n"))
+}
+
 // Load reads and validates the catalog manifest in a chart directory, with the
-// values.yaml and values.schema.json it shipped with. `box configure` reads a chart
-// release instead and calls Parse with exactly those three files.
+// values.yaml, values.schema.json and variants.yaml it shipped with. `box
+// configure` reads a chart release instead and calls Parse with the first three.
 func Load(dir string) (*Catalog, error) {
 	raw, err := readCapped(filepath.Join(dir, FileName))
 	if err != nil {
@@ -325,7 +423,18 @@ func Load(dir string) (*Catalog, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chart %s: values.schema.json: %w", dir, err)
 	}
-	return Parse(filepath.Join(dir, FileName), raw, values, schema)
+	variants, err := readCapped(filepath.Join(dir, variantsFile))
+	if err != nil {
+		return nil, fmt.Errorf("chart %s: %s: %w", dir, variantsFile, err)
+	}
+	cat, err := Parse(filepath.Join(dir, FileName), raw, values, schema)
+	if err != nil {
+		return nil, err
+	}
+	if err := cat.CheckRepositories(variants); err != nil {
+		return nil, fmt.Errorf("chart %s: %w", dir, err)
+	}
+	return cat, nil
 }
 
 // Parse builds a catalog from the manifest bytes and the chart's values and
@@ -351,10 +460,48 @@ func Parse(path string, raw, values, schema []byte) (*Catalog, error) {
 	problems := appSetProblems(m, order, chartApps)
 	cat, appProblems := buildApps(m, order, chartApps, sch)
 	problems = append(problems, appProblems...)
+	problems = append(problems, cat.setGroups(m.Groups)...)
 	if len(problems) > 0 {
 		return nil, &Error{Path: path, Problems: problems}
 	}
 	return cat, nil
+}
+
+// setGroups records the picker's group order and checks it against the apps: a
+// group an app names and the list leaves out has no place in the order, and a
+// listed group with no app is a hole in it.
+func (c *Catalog) setGroups(groups []string) []string {
+	at := make(map[string]int, len(groups))
+	var problems []string
+	for i, group := range groups {
+		group = strings.TrimSpace(group)
+		if group == "" {
+			problems = append(problems, fmt.Sprintf("groups[%d]: is empty; name the catalog group it orders", i))
+			continue
+		}
+		if j, dup := at[group]; dup {
+			problems = append(problems, fmt.Sprintf("groups[%d]: %s is listed twice (also groups[%d])", i, group, j))
+			continue
+		}
+		at[group] = i
+		c.groups = append(c.groups, group)
+	}
+	if len(c.groups) == 0 {
+		return problems
+	}
+	holds := make(map[string]bool, len(c.apps))
+	for _, app := range c.apps {
+		holds[app.Group] = true
+		if _, ok := at[app.Group]; !ok {
+			problems = append(problems, fmt.Sprintf("apps.%s.group: %s is not in the manifest's groups: list, so the picker has no place for it", app.Name, app.Group))
+		}
+	}
+	for i, group := range c.groups {
+		if !holds[group] {
+			problems = append(problems, fmt.Sprintf("groups[%d]: %s is the group of no app; every listed group holds at least one", i, group))
+		}
+	}
+	return problems
 }
 
 // decodeManifest decodes the manifest's first document. Unknown fields are a typo
@@ -414,6 +561,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 	cat := &Catalog{byName: make(map[string]int, len(order))}
 	var problems []string
 	seen := map[string]bool{}
+	ports := map[string]string{}
 	for _, name := range order {
 		entry, ok := m.Apps[name]
 		if !ok || seen[name] {
@@ -423,6 +571,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 		app := App{
 			Name:        name,
 			Description: strings.TrimSpace(entry.Description),
+			Group:       strings.TrimSpace(entry.Group),
 			Instances:   entry.Instances,
 			Default:     entry.Default,
 			Exposure:    entry.Exposure,
@@ -430,12 +579,14 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			OIDC:        entry.OIDC,
 			Calls:       entry.Calls,
 			Requires:    entry.Requires,
+			ClientPaths: entry.ClientPaths,
 			Snapshot:    entry.Snapshot,
+			Ports:       entry.Ports,
 			Questions:   entry.Questions,
 		}
 		problems = append(problems, validateExposure(&app)...)
 		problems = append(problems, validateLogin(&app)...)
-		problems = append(problems, validateApp(&app, chartApps[name], chartApps, sch)...)
+		problems = append(problems, validateApp(&app, chartApps[name], chartApps, sch, ports)...)
 		cat.byName[name] = len(cat.apps)
 		cat.apps = append(cat.apps, app)
 	}
@@ -470,17 +621,49 @@ func (c *Catalog) Hosted() []string {
 	return out
 }
 
+// AppGroups maps every app to its catalog group: what a grant's `allow` list is
+// expanded against, so a grant names groups and box knows which apps they hold.
+func (c *Catalog) AppGroups() seedbox.AppGroups {
+	out := make(seedbox.AppGroups, len(c.apps))
+	for _, app := range c.apps {
+		out[app.Name] = app.Group
+	}
+	return out
+}
+
+// NodePort is one node port the catalog declares: the app that exposes it, the
+// values block beneath the app, the dotted path of the port itself and the row
+// box prints for it.
+type NodePort struct {
+	App   string
+	Block string
+	Key   string
+	Row   string
+}
+
+// NodePorts returns every declared node port in catalog order, which is the order
+// `box configure` decides them in.
+func (c *Catalog) NodePorts() []NodePort {
+	var out []NodePort
+	for _, a := range c.apps {
+		for _, p := range a.Ports {
+			out = append(out, NodePort{
+				App:   a.Name,
+				Block: p.Block,
+				Key:   "apps." + a.Name + "." + p.Block + ".port",
+				Row:   p.Row,
+			})
+		}
+	}
+	return out
+}
+
 // validateLogin checks how a person gets into the app, resolving an absent key so
-// every caller has an answer. An explicit value wins over legacyOwnLogin, which is
-// how a chart stops marking one of them.
+// every caller has an answer.
 func validateLogin(app *App) []string {
 	switch app.Login {
 	case "":
-		if legacyOwnLogin[app.Name] {
-			app.Login = LoginOwn
-		} else {
-			app.Login = LoginPortal
-		}
+		app.Login = LoginPortal
 		return nil
 	case LoginPortal, LoginOwn:
 		return nil
@@ -502,12 +685,29 @@ func (c *Catalog) SelfAuthenticating() []string {
 	return out
 }
 
+// validateGroup checks an entry's catalog group: every app names one, it is never
+// an app's own name (a grant names apps and groups in one list, so one word cannot
+// mean both) and never `all`, which the grant reserves for every app.
+func validateGroup(app *App, chartApps map[string]chartApp) []string {
+	switch app.Group {
+	case "":
+		return []string{fmt.Sprintf("apps.%s.group: is missing; every app names one of the catalog's groups", app.Name)}
+	case "all":
+		return []string{fmt.Sprintf("apps.%s.group: \"all\" is the grant's word for every app; name the group %s belongs to", app.Name, app.Name)}
+	}
+	if _, ok := chartApps[app.Group]; ok {
+		return []string{fmt.Sprintf("apps.%s.group: %q is an app's name; a grant names apps and groups in one list, so a group cannot be one", app.Name, app.Group)}
+	}
+	return nil
+}
+
 // validateApp checks one manifest entry: its description (init shows it), the
 // instances flag against the shape values.yaml gives the app, the apps it says
 // it dials, and every question. The messages name the entry, because that is
 // what a contributor edits.
-func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *schema) []string {
+func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *schema, portRows map[string]string) []string {
 	var problems []string
+	problems = append(problems, validateGroup(app, chartApps)...)
 	if app.Description == "" {
 		problems = append(problems, fmt.Sprintf("apps.%s.description: is empty; configure shows it when it asks which apps the box has", app.Name))
 	} else if strings.ContainsAny(app.Description, "\n\r") {
@@ -522,8 +722,89 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 	}
 	problems = append(problems, validateCalls(app, chartApps)...)
 	problems = append(problems, validateRequires(app, chartApps)...)
+	problems = append(problems, validateClientPaths(app)...)
 	problems = append(problems, validateSnapshot(app)...)
+	problems = append(problems, validatePorts(app, sch, portRows)...)
 	return append(problems, validateQuestions(app, sch)...)
+}
+
+// validatePorts checks an entry's `ports` list against the chart's schema: each
+// block must be one key under the app and hold the integer `port` the grant writes.
+// Two entries sharing a block would decide one port twice, and two sharing a row
+// would print two ports as one.
+func validatePorts(app *App, sch *schema, portRows map[string]string) []string {
+	var problems []string
+	blocks := map[string]int{}
+	for i := range app.Ports {
+		p := &app.Ports[i]
+		where := fmt.Sprintf("apps.%s.ports[%d]", app.Name, i)
+		p.Block = strings.TrimSpace(p.Block)
+		p.Row = strings.TrimSpace(p.Row)
+		switch {
+		case p.Block == "":
+			problems = append(problems, fmt.Sprintf("%s.block: is empty; name the values block holding port, service.type and service.annotations", where))
+		case strings.ContainsAny(p.Block, ".[]"):
+			problems = append(problems, fmt.Sprintf("%s.block: %q is not one key under apps.%s", where, p.Block, app.Name))
+		default:
+			if j, dup := blocks[p.Block]; dup {
+				problems = append(problems, fmt.Sprintf("%s.block: %s is declared twice (also ports[%d])", where, p.Block, j))
+			} else {
+				blocks[p.Block] = i
+			}
+			problems = append(problems, validateBlockKeys(app, p, sch, where)...)
+		}
+		switch {
+		case p.Row == "":
+			problems = append(problems, fmt.Sprintf("%s.row: is empty; it is the label box prints for this port", where))
+		case strings.ContainsAny(p.Row, "\n\r"):
+			problems = append(problems, fmt.Sprintf("%s.row: must be one line", where))
+		default:
+			if at, dup := portRows[p.Row]; dup {
+				problems = append(problems, fmt.Sprintf("%s.row: %s is printed twice (also %s)", where, p.Row, at))
+			} else {
+				portRows[p.Row] = where
+			}
+		}
+	}
+	return problems
+}
+
+// validateBlockKeys checks the two keys one port block needs in the chart's schema:
+// the integer `port` the grant writes, and the boolean `enabled` the user writes. The
+// switch is never a grant key, or the user could not close a port root allowed.
+func validateBlockKeys(app *App, p *Port, sch *schema, where string) []string {
+	var problems []string
+	portKey := "apps." + app.Name + "." + p.Block + ".port"
+	node, err := sch.at(strings.Split(portKey, "."))
+	switch {
+	case err != nil:
+		return append(problems, fmt.Sprintf("%s.block: %s: %v", where, portKey, err))
+	case node == nil:
+		return append(problems, fmt.Sprintf("%s.block: %s is not a key in values.schema.json", where, portKey))
+	case nodeType(node) != "" && nodeType(node) != "integer":
+		return append(problems, fmt.Sprintf("%s.block: %s is a %s in values.schema.json, so it holds no port", where, portKey, nodeType(node)))
+	}
+	switchKey := "apps." + app.Name + "." + p.Block + ".enabled"
+	if rule, ok := seedbox.GrantRule(strings.Split(switchKey, ".")); ok {
+		problems = append(problems, fmt.Sprintf("%s.block: %s is a grant key (%s); the grant owns the port and its Service, and the user opens or closes it",
+			where, switchKey, rule.Path))
+	}
+	node, err = sch.at(strings.Split(switchKey, "."))
+	switch {
+	case err != nil:
+		problems = append(problems, fmt.Sprintf("%s.block: %s: %v", where, switchKey, err))
+	case node == nil:
+		problems = append(problems, fmt.Sprintf("%s.block: %s is not a key in values.schema.json, so a helm install cannot close this port", where, switchKey))
+	case nodeType(node) != "" && nodeType(node) != "boolean":
+		problems = append(problems, fmt.Sprintf("%s.block: %s is a %s in values.schema.json, so it is no switch", where, switchKey, nodeType(node)))
+	}
+	return problems
+}
+
+// nodeType is a schema node's JSON type, "" when it names none.
+func nodeType(node map[string]any) string {
+	got, _ := node["type"].(string)
+	return got
 }
 
 // validateCalls checks an entry's `calls` list, which the chart inverts for the
@@ -593,6 +874,87 @@ func validateRequires(app *App, chartApps map[string]chartApp) []string {
 		}
 	}
 	return problems
+}
+
+// ClientPaths returns each app's client-API paths by app name, in manifest order:
+// the login bypasses exactly these, and no other app path.
+func (c *Catalog) ClientPaths() map[string][]string {
+	out := make(map[string][]string, len(c.apps))
+	for _, a := range c.apps {
+		if len(a.ClientPaths) > 0 {
+			out[a.Name] = append([]string(nil), a.ClientPaths...)
+		}
+	}
+	return out
+}
+
+// validateClientPaths checks the prefixes a phone or reader app reaches directly.
+// Each is one literal path under the app's prefix: the login's bypass is anchored
+// to it and the route strips the login's headers on it, so a wildcard, a query or a
+// trailing slash would exempt or strip something the contributor did not name. An
+// app with its own sign-in already bypasses everything, so a path there would be a
+// second, narrower statement of the same rule.
+func validateClientPaths(app *App) []string {
+	var problems []string
+	seen := map[string]int{}
+	for i, p := range app.ClientPaths {
+		where := fmt.Sprintf("apps.%s.clientPaths[%d]", app.Name, i)
+		p = strings.TrimSpace(p)
+		app.ClientPaths[i] = p
+		switch {
+		case p == "":
+			problems = append(problems, fmt.Sprintf("%s: is empty; name the path a client app reaches, or drop the entry", where))
+			continue
+		case !strings.HasPrefix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q does not start with /", where, p))
+			continue
+		case p == "/":
+			problems = append(problems, fmt.Sprintf("%s: / is the whole app; name the one path its clients use", where))
+			continue
+		case strings.HasSuffix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q ends with /; the route and the login match the path and everything under it", where, p))
+			continue
+		case strings.Contains(p, "//"):
+			problems = append(problems, fmt.Sprintf("%s: %q has an empty path segment", where, p))
+			continue
+		}
+		if app.Exposure == ExposureHost {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s is served at a host of its own, where this prefix is the host's whole path; drop the entry", where, app.Name))
+			continue
+		}
+		if !clientPath(p) {
+			problems = append(problems, fmt.Sprintf("%s: %q holds a character a path has no business having (letters, digits, . _ ~ - and / only)", where, p))
+			continue
+		}
+		if j, dup := seen[p]; dup {
+			problems = append(problems, fmt.Sprintf("%s: %s is listed twice (also clientPaths[%d])", where, p, j))
+			continue
+		}
+		seen[p] = i
+		if app.Login == LoginOwn {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s signs its users in itself, so its whole path already bypasses the login; drop the entry", where, app.Name))
+		}
+	}
+	return problems
+}
+
+// clientPath reports whether p is a literal URL path this manifest may exempt:
+// segments of unreserved characters, with no dot segment to walk out of the app.
+func clientPath(p string) bool {
+	for _, seg := range strings.Split(strings.TrimPrefix(p, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, r := range seg {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			case r == '.', r == '_', r == '~', r == '-':
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // validateSnapshot checks an entry's `snapshot` list: the globs that decide what

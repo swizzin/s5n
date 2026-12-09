@@ -1,0 +1,42 @@
+Turn an app, or one of its instances, off in your values, then apply. Its config
+is kept unless --purge.
+
+Usage:
+  box remove <app> [flags]
+
+Arguments:
+  <app>
+        the app, by its catalog name, e.g. sonarr
+
+Options:
+  --instance <name>
+        one instance of the app, by its suffix (e.g. 4k); empty means the app
+        itself
+  --purge
+        delete the app's config directory after the apply has taken it down
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # turn Sonarr off and keep its settings
+  box remove sonarr
+
+  # turn it off and delete its settings
+  box remove sonarr --purge
+
+Docs: https://s5n.swizzin.ltd/guides/configure/

@@ -33,6 +33,11 @@ type fixture struct {
 	// the variants. Nil is a read that could not ask the chart what box would
 	// call a library directory.
 	categories map[string]string
+	// dataPath is --data-path: the root the person named for a source with no
+	// download client to name it.
+	dataPath string
+	// askDataRoot answers that question; nil is a run with no terminal to ask.
+	askDataRoot func(defaultRoot string) (string, error)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -301,10 +306,12 @@ func (f *fixture) discoverErr(t *testing.T) error {
 func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 	t.Helper()
 	return Discover(context.Background(), NewDirectory(f.manifests), Options{
-		Variants:   f.variants,
-		Categories: f.categories,
-		Config:     f.host(),
-		TempDir:    t.TempDir(),
+		Variants:    f.variants,
+		Categories:  f.categories,
+		Config:      f.host(),
+		TempDir:     t.TempDir(),
+		DataPath:    f.dataPath,
+		AskDataRoot: f.askDataRoot,
 		// The plan records when the source was read; a whole-plan comparison
 		// needs the clock to be the test's, not the wall's.
 		Now: func() time.Time { return readAt },
@@ -345,6 +352,11 @@ func (c mapConfig) ReadTo(name string, w io.Writer) error {
 
 func (c mapConfig) Close() error { return nil }
 
+// ReadDir lists one directory of the app's, as the MapFS holds it.
+func (c mapConfig) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(c.files, c.name(name))
+}
+
 // name is one file of the directory as the MapFS holds it.
 func (c mapConfig) name(name string) string {
 	return strings.TrimPrefix(path.Join(c.dir, name), "/")
@@ -365,6 +377,35 @@ var readAt = time.Date(2026, time.November, 16, 12, 0, 0, 0, time.UTC)
 func arrDB(t *testing.T, folders ...string) []byte {
 	t.Helper()
 	return arrDBWith(t, folders, nil)
+}
+
+// calibreWebDB is one app.db with the settings row the port reader queries: a real
+// SQLite file, because discovery copies it and opens the copy.
+func calibreWebDB(t *testing.T, port int) []byte {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "app.db")
+	if err := os.WriteFile(name, nil, 0o600); err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	ctx := context.Background()
+	db, err := sqlitedb.OpenReadWrite(ctx, name)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE settings (id INTEGER PRIMARY KEY, config_port INTEGER)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO settings (id, config_port) VALUES (1, ?)`, port); err != nil {
+		t.Fatalf("insert settings: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read database: %v", err)
+	}
+	return raw
 }
 
 func arrDBWith(t *testing.T, folders []string, clients []clientRow) []byte {

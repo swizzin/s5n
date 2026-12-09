@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"syscall"
 	"testing"
 
 	"github.com/google/nftables"
@@ -223,6 +224,79 @@ func TestLoadReplacesAnExistingTable(t *testing.T) {
 	}
 	if len(kinds) == 0 || kinds[0] != unix.NFT_MSG_DELTABLE {
 		t.Fatalf("first message = %v, want the delete", kinds)
+	}
+}
+
+// A kernel with no nf_tables answers with an errno of its own, and a container's
+// root without CAP_NET_ADMIN answers EPERM exactly as a refused write does. Both
+// are the host's to fix, never box's to retry, so both carry ErrNoPacketFilter.
+func TestNetlinkErrorsNameAHostThatCannotFilterPackets(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		errno  error
+		rights func() (int, bool)
+		want   bool
+	}{
+		{"no nf_tables subsystem", syscall.EOPNOTSUPP, func() (int, bool) { return 0, true }, true},
+		{"no subsystem registered", syscall.EINVAL, func() (int, bool) { return 0, true }, true},
+		{"no inet family", syscall.EAFNOSUPPORT, func() (int, bool) { return 0, true }, true},
+		{"no netfilter netlink protocol", syscall.EPROTONOSUPPORT, func() (int, bool) { return 0, true }, true},
+		{"no subsystem to load", syscall.ENOENT, func() (int, bool) { return 0, true }, true},
+		{"root without NET_ADMIN", syscall.EPERM, func() (int, bool) { return 0, false }, true},
+		{"root with NET_ADMIN", syscall.EPERM, func() (int, bool) { return 0, true }, false},
+		{"not root", syscall.EPERM, func() (int, bool) { return 1000, false }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := processRights
+			processRights = tc.rights
+			t.Cleanup(func() { processRights = old })
+			w := Writer{
+				Dial: func() (*nftables.Conn, error) {
+					return nftables.New(nftables.WithTestDial(func([]netlink.Message) ([]netlink.Message, error) {
+						return nil, tc.errno
+					}))
+				},
+			}
+			err := w.Load(context.Background(), testSpec(t))
+			if err == nil {
+				t.Fatal("Load succeeded on a host that cannot filter packets")
+			}
+			if got := errors.Is(err, hostguard.ErrNoPacketFilter); got != tc.want {
+				t.Errorf("errors.Is(ErrNoPacketFilter) = %v, want %v: %v", got, tc.want, err)
+			}
+		})
+	}
+}
+
+// A socket the kernel will not open at all is the same answer as a refused
+// batch: the host cannot filter packets.
+func TestADialThatCannotOpenNetlinkIsAHostThatCannotFilter(t *testing.T) {
+	w := Writer{Dial: func() (*nftables.Conn, error) { return nil, syscall.EPROTONOSUPPORT }}
+	if err := w.Load(context.Background(), testSpec(t)); !errors.Is(err, hostguard.ErrNoPacketFilter) {
+		t.Errorf("Load = %v, want ErrNoPacketFilter", err)
+	}
+	if err := w.Remove(context.Background()); !errors.Is(err, hostguard.ErrNoPacketFilter) {
+		t.Errorf("Remove = %v, want ErrNoPacketFilter", err)
+	}
+}
+
+// EINVAL on a write is a malformed rule, not a host that cannot filter: only
+// the first read reads it as the kernel's missing subsystem.
+func TestAnInvalidWriteIsNotAHostThatCannotFilter(t *testing.T) {
+	w := Writer{
+		Dial: func() (*nftables.Conn, error) {
+			return nftables.New(nftables.WithTestDial(func([]netlink.Message) ([]netlink.Message, error) {
+				return nil, syscall.EINVAL
+			}))
+		},
+		List: func(*nftables.Conn) ([]*nftables.Table, error) { return nil, nil },
+	}
+	err := w.Load(context.Background(), testSpec(t))
+	if err == nil {
+		t.Fatal("Load succeeded with a rule the kernel refused")
+	}
+	if errors.Is(err, hostguard.ErrNoPacketFilter) {
+		t.Errorf("Load = %v, want a plain failure, not ErrNoPacketFilter", err)
 	}
 }
 

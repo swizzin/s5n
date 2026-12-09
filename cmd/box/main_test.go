@@ -95,7 +95,7 @@ func TestBootstrapAndInitPassTheirChartFlagsToTheSource(t *testing.T) {
 	for _, name := range []string{"bootstrap", "init"} {
 		t.Run(name, func(t *testing.T) {
 			var flags *initFlags
-			parse(t, name, func(fs *flag.FlagSet) { flags = addInitFlags(fs) },
+			parse(t, name, func(fs *flag.FlagSet) { flags = addInitFlags(fs, chartVersionInstalls) },
 				"--chart-repo", testChartRepo, "--chart-version", testChartVersion)
 
 			src := &recordingCharts{}
@@ -190,7 +190,7 @@ func TestUpdateKeepsItsRecordBesideTheClusterRecord(t *testing.T) {
 
 func TestChartFlagsDefaultToTheNewestRelease(t *testing.T) {
 	var initF *initFlags
-	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs) })
+	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs, chartVersionInstalls) })
 	if got, want := initF.chart.ref(), (release.ChartRef{Repo: release.DefaultChartRepo}); got != want {
 		t.Fatalf("init default = %+v, want %+v", got, want)
 	}
@@ -273,7 +273,7 @@ func TestDevFlagsAreNotInAnyHelp(t *testing.T) {
 		name string
 		add  func(*flag.FlagSet)
 	}{
-		{"bootstrap and init", func(fs *flag.FlagSet) { addInitFlags(fs) }},
+		{"bootstrap and init", func(fs *flag.FlagSet) { addInitFlags(fs, chartVersionInstalls) }},
 		{"apply", func(fs *flag.FlagSet) { addApplyFlags(fs) }},
 		{"rollback", func(fs *flag.FlagSet) { addRollbackFlags(fs) }},
 	}
@@ -350,7 +350,7 @@ func TestPathsInNodeReachesTheDecisions(t *testing.T) {
 				t.Fatalf("takeInitDevFlags: %v", err)
 			}
 			var initF *initFlags
-			parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs) }, rest...)
+			parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs, chartVersionInstalls) }, rest...)
 			initF.takeDev(dev)
 			if !loginOptions(chart, login, initF.pathsInNode).PathsInNode {
 				t.Errorf("init: %v did not reach the login decision", args)
@@ -374,7 +374,7 @@ func TestPathsInNodeReachesTheDecisions(t *testing.T) {
 	// Without the switch both decisions stay false: an operator's apply must
 	// still stat the directories it is about to write into.
 	var initF *initFlags
-	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs) }, "--domain", "box.example.com")
+	parse(t, "init", func(fs *flag.FlagSet) { initF = addInitFlags(fs, chartVersionInstalls) }, "--domain", "box.example.com")
 	if loginOptions(chart, login, initF.pathsInNode).PathsInNode {
 		t.Error("init skipped the login's storage without being asked to")
 	}
@@ -477,7 +477,7 @@ func TestLoginImageComesFromTheChartRelease(t *testing.T) {
 
 func TestOneCommandPullsOneRelease(t *testing.T) {
 	var f *initFlags
-	parse(t, "bootstrap", func(fs *flag.FlagSet) { f = addInitFlags(fs) },
+	parse(t, "bootstrap", func(fs *flag.FlagSet) { f = addInitFlags(fs, chartVersionInstalls) },
 		"--chart-repo", testChartRepo, "--chart-version", testChartVersion)
 	src := &recordingCharts{}
 	charts := &chartRelease{flags: f.chart, out: &say.Plain{W: io.Discard}, source: src}
@@ -530,6 +530,38 @@ func TestEveryVersionSpellingPrintsTheVersion(t *testing.T) {
 	for _, arg := range []string{"bootstrap", "init", "apply", "-version", "--v", ""} {
 		if versionFlag(arg) {
 			t.Fatalf("box %s was read as a version question", arg)
+		}
+	}
+}
+
+// The one file bootstrap writes before the questions is named where a person can
+// find it, and the row says what it holds: "updates and notices" alone leaves a
+// stranger guessing which file was made.
+func TestTheConfigRowNamesTheFile(t *testing.T) {
+	row := boxConfigRow("/etc/s5n/box.yaml")
+	if row.Name != "config" || row.State != "new" {
+		t.Fatalf("row = %+v, want the config row", row)
+	}
+	if len(row.Facts) < 2 || row.Facts[0] != "/etc/s5n/box.yaml" {
+		t.Fatalf("the row does not name the file: %+v", row.Facts)
+	}
+	if facts := strings.Join(row.Facts, " "); !strings.Contains(facts, "update timer") || !strings.Contains(facts, "notice") {
+		t.Fatalf("the row does not say what the file holds: %q", facts)
+	}
+}
+
+// A dry run that stops after the cluster says so: the platform and the seedbox are
+// planned against a cluster, and a run that ended without a word looked like it had
+// done the whole install.
+func TestADryRunSaysWhereItStops(t *testing.T) {
+	row := dryRunRow()
+	if row.Mark != say.MarkNote || row.Name != "dry run" {
+		t.Fatalf("row = %+v, want the dry-run note", row)
+	}
+	facts := strings.Join(row.Facts, " ")
+	for _, want := range []string{"the cluster", "platform", "seedbox", "stops"} {
+		if !strings.Contains(facts, want) {
+			t.Fatalf("the note %q does not say %q", facts, want)
 		}
 	}
 }

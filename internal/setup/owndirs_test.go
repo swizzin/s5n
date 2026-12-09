@@ -82,7 +82,7 @@ func TestConfigureDoesNotMakeSettingsDirectoriesItself(t *testing.T) {
 // host's own step runs, with the sentence settingsdirs gives it.
 func TestConfigureRefusesALinkedSettingsDirectory(t *testing.T) {
 	h := newHarness(t)
-	h.host.links["/srv/s5n/config/alpha"] = true
+	h.host.links["/srv/s5n/config/alpha"] = "/srv/elsewhere"
 	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
 	h.prompt.multis = [][]string{{"alpha"}}
 

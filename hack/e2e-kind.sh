@@ -3,8 +3,10 @@
 # chart. Asserts pods Ready, routes Accepted, every app answering through the Gateway's
 # LoadBalancer address (and Plex refusing an unauthenticated library call there), the
 # peers NodePort accepting a TCP connect, the hardlink invariant on /data, a filesystem
-# mounted under /data after the pods started reaching them, and the wiring Job twice:
-# the first run connects everything, the second changes nothing.
+# mounted under /data after the pods started reaching them, Jackett's Torznab and
+# NZBHydra2's Newznab feeds answering an Arr in the release with their keys, and the
+# wiring Job twice: the first run
+# connects everything, the second changes nothing.
 # Usage: hack/e2e-kind.sh [--keep]
 #
 # It takes one of the machine-wide slots hack/e2e-box.sh's scenarios take, for its
@@ -32,6 +34,8 @@ PBH_HOST="pbh.${DOMAIN}"
 # APP_LOGIN is the account its first user is named after: this script installs with
 # Helm, so the value is hack/e2e-values.yaml's.
 JELLYFIN_HOST="jellyfin.${DOMAIN}"
+# Emby's players are given a server address too, so it has a name of its own.
+EMBY_HOST="emby.${DOMAIN}"
 APP_LOGIN="e2e"
 # Envoy Gateway's chart ships its own Gateway API CRDs (crds.enabled), the exact set
 # the pinned version supports, so nothing applies the standard channel separately.
@@ -135,7 +139,6 @@ take_slot() {
     for i in $(seq 1 "$E2E_SLOTS"); do
       exec {fd}>"$SLOT_DIR/slot-${i}.lock"
       if flock -n "$fd"; then
-        SLOT_FD=$fd
         [ -z "$waited" ] || SECONDS=$started
         return 0
       fi
@@ -202,7 +205,7 @@ $KIND load docker-image --name "$CLUSTER" "$IMAGE"
 log "preparing host paths inside the node (what box configure creates on real hosts)"
 docker exec "${CLUSTER}-control-plane" bash -c '
   mkdir -p /srv/s5n/data \
-           /srv/s5n/config/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,qui,autobrr,maintainerr,pbh}
+           /srv/s5n/config/{qbittorrent,prowlarr,jackett,nzbhydra2,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,nzbget,filebrowser,netronome,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,syncthing,calibre-web,navidrome,transmission,rtorrent,deluge}
   chown -R 1000:1000 /srv/s5n'
 
 # Nothing below may prepare the data categories: the wiring Job owns them, and a first
@@ -339,7 +342,7 @@ $K -n "$NS" wait --for=condition=Available deploy/unblessed --timeout=180s || fa
 log "bind the policy to ${NS} with the grant as params (root-owned s5n-system)"
 # The renderer is Go and reads the chart's variants.yaml, the same file the templates use.
 # The ids are the chart's default puid:pgid, which is what these pods run as.
-go run ./hack/render-grant charts/s5n "$NS" 30080 NodePort 1000 1000 | $K apply -f - >/dev/null
+go run ./hack/render-grant charts/s5n "$NS" 30079,30080,30081,30082,30083 NodePort 1000 1000 | $K apply -f - >/dev/null
 
 # A binding takes effect a moment after it is created, and each of the two on its own, so
 # this waits for a denial from each. A dry-run create is a real admission request that
@@ -418,7 +421,7 @@ sed 's/name: unblessed/name: user-unblessed/; s/app: unblessed/app: user-unbless
 if $K --as="$SA" -n "$NS" create -f "$WORK/user-unblessed.yaml" >"$WORK/allow-image.txt" 2>&1; then
   echo "user created an unblessed Deployment"; cat "$WORK/allow-image.txt"; fail=1
 else
-  echo "$(cat "$WORK/allow-image.txt")"
+  cat "$WORK/allow-image.txt"
   grep -q "not blessed by the chart" "$WORK/allow-image.txt" || fail=1
 fi
 
@@ -432,7 +435,7 @@ sed -e 's/name: unblessed/name: blessed-qbittorrent/' -e 's/app: unblessed/app: 
 if $K --as="$SA" -n "$NS" create --dry-run=server -f "$WORK/blessed-qbittorrent.yaml" >"$WORK/allow-qbittorrent.txt" 2>&1; then
   echo "the lt1.2 qBittorrent image is admitted"
 else
-  echo "$(cat "$WORK/allow-qbittorrent.txt")"; fail=1
+  cat "$WORK/allow-qbittorrent.txt"; fail=1
 fi
 
 log "admission: the user can only use the granted nodePort"
@@ -453,8 +456,8 @@ EOF
 if $K --as="$SA" -n "$NS" create -f "$WORK/unblessed-svc.yaml" >"$WORK/allow-svc.txt" 2>&1; then
   echo "user created a Service on a nodePort the grant did not assign"; fail=1
 else
-  echo "$(cat "$WORK/allow-svc.txt")"
-  grep -q "nodePort may only be the peer port" "$WORK/allow-svc.txt" || fail=1
+  cat "$WORK/allow-svc.txt"
+  grep -q "nodePort may only be one the grant assigns" "$WORK/allow-svc.txt" || fail=1
 fi
 
 log "admission: the user cannot attach externalIPs to a Service"
@@ -478,7 +481,7 @@ EOF
 if $K --as="$SA" -n "$NS" create -f "$WORK/external-ips-svc.yaml" >"$WORK/deny-external-ips.txt" 2>&1; then
   echo "user created a ClusterIP Service with externalIPs"; fail=1
 else
-  echo "$(cat "$WORK/deny-external-ips.txt")"
+  cat "$WORK/deny-external-ips.txt"
   grep -q "may not set externalIPs" "$WORK/deny-external-ips.txt" || fail=1
 fi
 
@@ -500,7 +503,7 @@ EOF
 if $K --as="$SA" -n "$NS" create -f "$WORK/plain-svc.yaml" >"$WORK/allow-plain-svc.txt" 2>&1; then
   echo "plain ClusterIP Service admitted"
 else
-  echo "$(cat "$WORK/allow-plain-svc.txt")"; fail=1
+  cat "$WORK/allow-plain-svc.txt"; fail=1
 fi
 $K -n "$NS" delete svc clusterip-probe --ignore-not-found >/dev/null
 
@@ -513,7 +516,7 @@ if $K --as="$SA" -n s5n-system patch cm "s5n-grant-${NS}" --type merge \
   -p '{"data":{"blessedRepositories":"docker.io/library/evil"}}' >"$WORK/patch.txt" 2>&1; then
   echo "user patched the params"; fail=1
 else
-  echo "$(cat "$WORK/patch.txt")"
+  cat "$WORK/patch.txt"
   grep -q "Forbidden" "$WORK/patch.txt" || fail=1
 fi
 for res in validatingadmissionpolicies validatingadmissionpolicybindings; do
@@ -538,7 +541,7 @@ echo "pod admitted before the binding: ${phase}"
 if $K -n "$NS" rollout restart deploy/unblessed >"$WORK/restart.txt" 2>&1; then
   echo "rollout restart of an unblessed Deployment was admitted"; fail=1
 else
-  echo "$(cat "$WORK/restart.txt")"
+  cat "$WORK/restart.txt"
   grep -q "not blessed by the chart" "$WORK/restart.txt" || fail=1
 fi
 # A terminating pod still counts, and the ReplicaSet's replacement attempt is what must fail.
@@ -555,8 +558,9 @@ $K -n "$NS" delete deploy unblessed --ignore-not-found >/dev/null
 # Before the claims exist, a render that can see the cluster must refuse the release by
 # name rather than install pods that wait for storage forever.
 log "asserting a release without its claims is refused at render"
-noclaim=$($HELM install s5n charts/s5n -n "$NS" -f hack/e2e-values.yaml --set gateway.host="$DOMAIN" --set wiring.image.tag="$IMAGE_TAG" --dry-run=server 2>&1) && {
-  echo "a release whose claims do not exist rendered"; fail=1; } || true
+if noclaim=$($HELM install s5n charts/s5n -n "$NS" -f hack/e2e-values.yaml --set gateway.host="$DOMAIN" --set wiring.image.tag="$IMAGE_TAG" --dry-run=server 2>&1); then
+  echo "a release whose claims do not exist rendered"; fail=1
+fi
 if grep -qF 'storage.data.existingClaim: PersistentVolumeClaim "s5n-data" does not exist in namespace "seedbox"' <<<"$noclaim"; then
   echo "  refused: missing claim s5n-data"
 else
@@ -641,14 +645,76 @@ apps:
     enabled: true
   autobrr:
     enabled: true
+  flood:
+    enabled: true
   maintainerr:
     enabled: true
   pbh:
     enabled: true
   sabnzbd:
     enabled: true
+  # The second usenet client: the addresses box writes are the cluster's own pod
+  # network, as for the apps that believe a forwarded address.
+  nzbget:
+    enabled: true
+    authorizedIP:
+      - 10.244.0.0/16
   filebrowser:
     enabled: true
+  # The third media server: its own host name and accounts, and the first-run wizard its
+  # init container closes before the app starts.
+  emby:
+    enabled: true
+  # Its whole configuration is the chart's config.toml, written by the pod's init container, and
+  # its database lands on the config claim beside it: the app's own default would be a path under
+  # its /data workdir.
+  netronome:
+    enabled: true
+  # Its sync Service is a NodePort like the peers Service, and the chart ships no
+  # default for the number: this install names the one the grant below assigns.
+  syncthing:
+    enabled: true
+    sync:
+      port: 30081
+  # Its page keeps the prefix and the route sets X-Script-Name for it; the init step
+  # seeds the library and hands it APP_LOGIN as the account the login's header names.
+  calibre-web:
+    enabled: true
+  # A second indexer tool: its page under /jackett, at its own base path, with the
+  # empty dashboard password the chart writes, and its Torznab feed answering an Arr
+  # in the release with the key it minted.
+  jackett:
+    enabled: true
+  # A third indexer tool: its page under /nzbhydra2, its own login off, and its
+  # Newznab feed answering an Arr in the release with the key it minted.
+  nzbhydra2:
+    enabled: true
+  # The music server: its page under /navidrome, and the proxies whose Remote-User
+  # header it believes (box writes this from the cluster's pod network).
+  navidrome:
+    enabled: true
+    trustedProxies:
+      - 10.244.0.0/16
+  # The second torrent client: on for this install, and its peer Service is the same shape
+  # with its own granted port.
+  transmission:
+    enabled: true
+    torrent:
+      port: 30082
+  # The third torrent client: one pod with the daemon, ruTorrent's php-fpm, the web
+  # server and the method filter, and a peer Service of the same shape.
+  rtorrent:
+    enabled: true
+    torrent:
+      port: 30083
+  # The fourth torrent client, with the tuning preset its SessionSettings plugin applies
+  # and its own granted peer port; the thin-client switch stays off, and validate-chart
+  # renders that half. 30083 is rTorrent's and Pebble takes the top of the band.
+  deluge:
+    enabled: true
+    preset: 10g+
+    torrent:
+      port: 30079
 EOF
 
 # The chart under test, with the locally built image instead of the published one.
@@ -666,7 +732,35 @@ install_release() {
 }
 
 log "installing s5n (the wiring Job runs as the post-install hook)"
-install_release
+if ! install_release; then
+  # Helm says only that the hook failed; the Job's own log names the step.
+  echo "the install failed; the wiring Job's pods and their logs:"
+  $K -n "$NS" get pods -l job-name=s5n-wiring 2>&1 | sed 's/^/  /' || true
+  for pod in $($K -n "$NS" get pods -l job-name=s5n-wiring -o name 2>/dev/null | tail -1); do
+    $K -n "$NS" logs "$pod" 2>&1 | tail -40 | sed 's/^/    /' || true
+  done
+  # Helm names a workload that never became ready, not which container held it back.
+  echo "pods that are not ready, their containers' state and last log lines:"
+  $K -n "$NS" get pods -o json 2>/dev/null | python3 -c '
+import json, sys
+for p in json.load(sys.stdin)["items"]:
+    st = p.get("status", {})
+    ready = [c for c in st.get("conditions", []) if c["type"] == "Ready"]
+    if st.get("phase") == "Succeeded" or (ready and ready[0]["status"] == "True"):
+        continue
+    print(p["metadata"]["name"])
+    for c in st.get("initContainerStatuses", []) + st.get("containerStatuses", []):
+        print("  ", c["name"], "ready=%s" % c.get("ready"), "restarts=%s" % c.get("restartCount"), json.dumps(c.get("state")), json.dumps(c.get("lastState")))
+' 2>&1 | sed 's/^/  /' || true
+  for pod in $($K -n "$NS" get pods -o jsonpath='{range .items[?(@.status.phase!="Succeeded")]}{.metadata.name}{" "}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"\n"}{end}' 2>/dev/null | awk '$2 != "True" {print $1}'); do
+    $K -n "$NS" get events --field-selector "involvedObject.name=$pod" 2>&1 | tail -15 | sed 's/^/    /' || true
+    for c in $($K -n "$NS" get pod "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null); do
+      echo "  -- $pod/$c"
+      $K -n "$NS" logs "$pod" -c "$c" 2>&1 | tail -25 | sed 's/^/    /' || true
+    done
+  done
+  exit 1
+fi
 # The claims are not release objects: a PV or PVC in the manifest would make `helm
 # uninstall` a data-loss command.
 $HELM get manifest s5n -n "$NS" >"$WORK/manifest.yaml"
@@ -703,7 +797,7 @@ esac
 # every container. sonarr-0 is, and a pod admitted before the binding could not be
 # debugged at all. Strategic merge appends by name, so a --keep re-run is a no-op.
 log "admission: the user cannot add an unblessed image as an ephemeral container"
-pod=sonarr-0
+pod="sonarr-0"
 echo "ephemeral container target: ${pod} ($($K -n "$NS" get pod "$pod" -o jsonpath='{.status.phase}'))"
 cat >"$WORK/ephemeral-unblessed.json" <<EOF
 {"spec":{"ephemeralContainers":[{"name":"debugger-deny","image":"${BUSYBOX_IMAGE}","command":["sleep","3600"],"securityContext":{"allowPrivilegeEscalation":false,"runAsNonRoot":true,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}}}]}}
@@ -712,7 +806,7 @@ if $K --as="$SA" -n "$NS" patch pod "$pod" --subresource=ephemeralcontainers --t
   -p "$(cat "$WORK/ephemeral-unblessed.json")" >"$WORK/deny-ephemeral.txt" 2>&1; then
   echo "user added an unblessed ephemeral container"; fail=1
 else
-  echo "$(cat "$WORK/deny-ephemeral.txt")"
+  cat "$WORK/deny-ephemeral.txt"
   grep -q "not blessed by the chart" "$WORK/deny-ephemeral.txt" || fail=1
   # The denial must name the ephemeral image, which proves this path was evaluated.
   grep -qF "${BUSYBOX_IMAGE%%@*}" "$WORK/deny-ephemeral.txt" || fail=1
@@ -731,7 +825,7 @@ if $K --as="$SA" -n "$NS" patch pod "$pod" --subresource=ephemeralcontainers --t
   echo "ephemeral image admitted: ${got}"
   [ "$got" = "debugger-allow=${IMAGE}" ] || fail=1
 else
-  echo "$(cat "$WORK/allow-ephemeral.txt")"; fail=1
+  cat "$WORK/allow-ephemeral.txt"; fail=1
 fi
 
 for r in $($K -n "$NS" get httproute -o name); do
@@ -1018,7 +1112,7 @@ EOF
 log "Pebble and CoreDNS: the box's names answer where the Gateway is"
 install_pebble
 [ "$fail" = 0 ] || { log "FAIL"; exit 1; }
-patch_coredns "$GW_ADDR" "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" ||
+patch_coredns "$GW_ADDR" "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" "$EMBY_HOST" ||
   { echo "could not patch CoreDNS for the box's names"; fail=1; }
 
 log "cert-manager ${CERT_MANAGER_VERSION} and root's issuers, pointed at Pebble"
@@ -1033,7 +1127,7 @@ $K patch clusterissuer s5n-letsencrypt --type=merge \
 
 # The box's own name first: every app path is reached through it and the routes are
 # host-matched, so there is no plain-HTTP rendering to fall back on.
-for spec in "box:${DOMAIN}" "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}"; do
+for spec in "box:${DOMAIN}" "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}" "emby:${EMBY_HOST}"; do
   app=${spec%%:*}; host=${spec##*:}
   log "the ${app} host: certificate and listeners for ${host}"
   go run ./hack/issue-cert --kubeconfig "$KUBECONFIG" --host "$host" --issuer letsencrypt || fail=1
@@ -1078,6 +1172,13 @@ code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/sonarr/initia
 echo "GET /sonarr/initialize.json via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/qbittorrent/")
 echo "GET /qbittorrent/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# Transmission's web client is served under the rpc-url prefix, and its RPC answers 409
+# until a request carries the session id it returned; a plain GET proves the first.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/transmission/web/" || true)
+echo "GET /transmission/web/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# ruTorrent is the rtorrent app's page, at the name of its tool rather than its app.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/rutorrent/" || true)
+echo "GET /rutorrent/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
 
 # qBittorrent's WebUI skips its login for the private ranges and loopback (docs/box.md,
 # "Logins"), which is what lets every app that calls it hold no credential. A 403 here
@@ -1128,6 +1229,200 @@ printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelistEnabled=true" ||
   { echo "qBittorrent.conf does not enable the subnet whitelist"; fail=1; }
 printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelist=10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7" ||
   { echo "qBittorrent.conf does not carry the five private ranges in QSettings' list form"; fail=1; }
+
+# Transmission's RPC answers only to a request carrying the session id it hands out with
+# its 409, so the first call is the shape a client uses. The settings it reports are the
+# chart's: its own login and whitelists off, the route's prefix, the granted peer port and
+# the data claim's download directory. Its blocklist is PeerBanHelper's, and the update
+# below is the daemon's own fetch of it.
+port_forward transmission-0 9091 || { echo "could not reach Transmission"; fail=1; }
+tr_headers="$WORK/transmission-rpc-headers.txt"
+tr_first=$(curl -s -D "$tr_headers" -o /dev/null -w '%{http_code}' \
+  "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+tr_sid=$(awk 'tolower($1) == "x-transmission-session-id:" {print $2}' "$tr_headers" 2>/dev/null | tr -d '\r' | tail -1)
+tr_body=$(curl -s -H "X-Transmission-Session-Id: ${tr_sid}" \
+  -d '{"method":"session-get","arguments":{"fields":["download-dir","peer-port","blocklist-url","blocklist-enabled","blocklist-size"]}}' \
+  "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+tr_update=$(curl -s -H "X-Transmission-Session-Id: ${tr_sid}" \
+  -d '{"method":"blocklist-update"}' "http://127.0.0.1:${PF_PORT}/transmission/rpc" 2>/dev/null || true)
+port_forward_stop
+echo "  transmission RPC: first call ${tr_first}, session id ${tr_sid:+set}"
+[ "$tr_first" = 409 ] || { echo "Transmission's RPC answered ${tr_first} to a call with no session id, want 409"; fail=1; }
+[ -n "$tr_sid" ] || { echo "Transmission's 409 carried no session id"; fail=1; }
+printf '%s' "$tr_body" >"$WORK/transmission-session.json"
+printf '%s' "$tr_update" >"$WORK/transmission-blocklist-update.json"
+# The RPC reports the session's download directory and peer port; the RPC server's own
+# keys (its URL, login and whitelists) are not session arguments, so they are read from
+# settings.json, where the chart's init wrote them. The RPC answering at /transmission/rpc
+# above is rpc-url working.
+$K -n "$NS" exec transmission-0 -c transmission -- cat /config/settings.json \
+  >"$WORK/transmission-settings.json" 2>/dev/null || true
+if python3 - "$WORK/transmission-session.json" "$WORK/transmission-settings.json" "$WORK/transmission-blocklist-update.json" <<'PYTR'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+args = doc.get("arguments") or {}
+try:
+    settings = json.load(open(sys.argv[2], encoding="utf-8"))
+except (OSError, ValueError) as err:
+    settings = {}
+    print("  transmission settings.json unreadable: %s" % err)
+try:
+    update = json.load(open(sys.argv[3], encoding="utf-8"))
+except (OSError, ValueError) as err:
+    update = {}
+    print("  transmission blocklist-update unreadable: %s" % err)
+problems = []
+if doc.get("result") != "success":
+    problems.append("result is %r" % (doc.get("result"),))
+for source, got, want in (
+    ("session-get", args, {"download-dir": "/data/downloads", "peer-port": 30082}),
+    ("settings.json", settings, {
+        "rpc-url": "/transmission/",
+        "rpc-authentication-required": False,
+        "rpc-whitelist-enabled": False,
+        "rpc-host-whitelist-enabled": False,
+    }),
+):
+    print("  transmission %s: %s" % (source, ", ".join("%s=%r" % (k, got.get(k)) for k in want)))
+    for key, value in want.items():
+        if got.get(key) != value:
+            problems.append("%s %s = %r, want %r" % (source, key, got.get(key), value))
+# PeerBanHelper writes both keys over the RPC, then tells the daemon to fetch; the URL
+# carries PBH's cache-busting timestamp, so only its prefix is fixed.
+blocklist_url = args.get("blocklist-url") or ""
+print("  transmission blocklist: enabled=%r url=%r" % (args.get("blocklist-enabled"), blocklist_url))
+if args.get("blocklist-enabled") is not True:
+    problems.append("blocklist-enabled = %r, want true: PeerBanHelper sets it" % (args.get("blocklist-enabled"),))
+if not blocklist_url.startswith("http://pbh:9898/blocklist/p2p-plain-format"):
+    problems.append("blocklist-url = %r, want PeerBanHelper's own /blocklist/p2p-plain-format" % (blocklist_url,))
+update_args = update.get("arguments") or {}
+print("  transmission blocklist-update: result=%r size=%r" % (update.get("result"), update_args.get("blocklist-size")))
+if update.get("result") != "success":
+    problems.append("blocklist-update = %r: the daemon could not fetch PeerBanHelper's blocklist" % (update.get("result"),))
+if not isinstance(update_args.get("blocklist-size"), int):
+    problems.append("blocklist-update answered no blocklist-size")
+if problems:
+    sys.exit("\n  ".join(["transmission:"] + problems))
+PYTR
+then :; else fail=1; fi
+# ---- Deluge, the third torrent client -----------------------------------------
+# Its page is served under web.conf's base, which the route keeps, and its index answers
+# 200 with no login: the chart writes the release's addresses into auth_bypass_subnets.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/deluge/" || true)
+echo "GET /deluge/ via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+
+# The JSON API is what an Arr's Deluge client signs in to. A request through the Gateway
+# comes from the proxy's pod, which the login skip admits as an admin session: every one
+# of these answers with no cookie at all. auth.login with the release Secret's password
+# still succeeds, and a wrong one does not.
+dl_json() { # dl_json <body> [extra curl args]
+  local body=$1
+  shift
+  gw_get -s -H 'Content-Type: application/json' -d "$body" "$@" "https://${DOMAIN}/deluge/json" 2>/dev/null || true
+}
+dl_connected=$(dl_json '{"method":"web.connected","params":[],"id":1}')
+dl_version=$(dl_json '{"method":"core.get_libtorrent_version","params":[],"id":1}')
+dl_password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.deluge-web-password}' | base64 -d || true)
+dl_login=$(dl_json "{\"method\":\"auth.login\",\"params\":[\"${dl_password}\"],\"id\":1}" -c "$WORK/deluge-cookies")
+dl_preset=$(dl_json '{"method":"sessionsettings.get_session_settings","params":[["max_queued_disk_bytes"]],"id":1}' -b "$WORK/deluge-cookies")
+dl_wrong=$(dl_json '{"method":"auth.login","params":["not-the-password"],"id":1}')
+printf '%s\n' "$dl_connected" >"$WORK/deluge-connected.json"
+printf '%s\n' "$dl_version" >"$WORK/deluge-version.json"
+printf '%s\n' "$dl_preset" >"$WORK/deluge-preset.json"
+printf '%s\n' "$dl_login" >"$WORK/deluge-login.json"
+printf '%s\n' "$dl_wrong" >"$WORK/deluge-wrong-login.json"
+if python3 - "$WORK/deluge-connected.json" "$WORK/deluge-version.json" "$WORK/deluge-preset.json" \
+  "$WORK/deluge-login.json" "$WORK/deluge-wrong-login.json" <<'PYDL'
+import json, sys
+def load(path):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+connected, version, preset, login, wrong = (load(p) for p in sys.argv[1:6])
+problems = []
+print("  deluge web.connected=%r libtorrent=%r preset=%r"
+      % (connected.get("result"), version.get("result"), preset.get("result")))
+if connected.get("result") is not True:
+    problems.append("web.connected is %r: the web UI is not connected to its daemon" % (connected.get("result"),))
+# libtorrent spells its version with four parts, the image's tag with three.
+if not str(version.get("result") or "").startswith("2.1.3"):
+    problems.append("core.get_libtorrent_version = %r, want 2.1.3.x" % (version.get("result"),))
+applied = (preset.get("result") or {}).get("max_queued_disk_bytes")
+print("  deluge max_queued_disk_bytes=%r" % (applied,))
+if applied != 512 * 1024 * 1024:
+    problems.append("the 10g+ preset's queue is %r, want %d: the SessionSettings plugin did not apply it" % (applied, 512 * 1024 * 1024))
+if login.get("result") is not True:
+    problems.append("auth.login with the release Secret's password answered %r" % (login.get("result"),))
+if wrong.get("result") is not False:
+    problems.append("auth.login with a wrong password answered %r, want false" % (wrong.get("result"),))
+if problems:
+    sys.exit("\n  ".join(["deluge:"] + problems))
+PYDL
+then :; else fail=1; fi
+
+# The daemon's own RPC port is on the release's network: autobrr's Deluge downloader
+# signs in there with the account the init container wrote, not with the web password.
+dl_daemon=$($K -n "$NS" get svc deluge -o jsonpath='{range .spec.ports[*]}{.name}={.port} {end}')
+echo "  deluge Service ports: ${dl_daemon}"
+case " $dl_daemon " in
+  *" daemon=58846 "*) : ;;
+  *) echo "the deluge Service has no daemon port: autobrr could not dial the daemon"; fail=1 ;;
+esac
+dl_wiring=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}' 2>/dev/null || true)
+dl_autobrr_user=$(printf '%s' "$dl_wiring" | python3 -c 'import json,sys
+print(json.load(sys.stdin)["autobrr"]["username"])' 2>/dev/null || true)
+dl_autobrr_password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' | base64 -d || true)
+if port_forward autobrr-0 "$($K -n "$NS" get svc autobrr -o jsonpath='{.spec.ports[0].port}')"; then
+  dl_jar="$WORK/autobrr-deluge-jar.txt"
+  curl -sS -c "$dl_jar" -o /dev/null -X POST \
+    "http://127.0.0.1:${PF_PORT}/autobrr/api/auth/login" -H 'Content-Type: application/json' \
+    --data "{\"username\":\"${dl_autobrr_user}\",\"password\":\"${dl_autobrr_password}\"}" 2>/dev/null || true
+  curl -sS -b "$dl_jar" "http://127.0.0.1:${PF_PORT}/autobrr/api/downloaders" >"$WORK/autobrr-downloaders.json" 2>/dev/null || true
+  # The row as autobrr holds it, with its own test endpoint: the stored password is
+  # redacted in the reply and autobrr fills it back in from the client it knows
+  # (internal/downloader/service.go at v1.92.0: IsRedactedString), so the test is the
+  # daemon login plus its version.
+  dl_row=$(python3 -c 'import json,sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit("autobrr answered no downloader list")
+rows = [r for r in rows if r.get("type") == "DELUGE_V2"]
+if len(rows) != 1:
+    sys.exit("autobrr holds %d Deluge clients, want the one the Job made" % len(rows))
+row = rows[0]
+problems = []
+if row.get("host") != "deluge":
+    problems.append("host is %r, want the daemon Service" % (row.get("host"),))
+if row.get("port") != 58846:
+    problems.append("port is %r, want the daemon own port" % (row.get("port"),))
+if row.get("username") != "autobrr":
+    problems.append("username is %r, want the daemon account" % (row.get("username"),))
+if not row.get("enabled"):
+    problems.append("the client is disabled")
+print("  autobrr Deluge client: host=%r port=%r user=%r"
+      % (row.get("host"), row.get("port"), row.get("username")), file=sys.stderr)
+if problems:
+    sys.exit("; ".join(["autobrr deluge:"] + problems))
+print(json.dumps(row))' "$WORK/autobrr-downloaders.json" 2>"$WORK/autobrr-deluge-row.txt") || { cat "$WORK/autobrr-deluge-row.txt"; fail=1; }
+cat "$WORK/autobrr-deluge-row.txt" 2>/dev/null || true
+if [ -n "$dl_row" ]; then
+  dl_test=$(curl -sS -o "$WORK/autobrr-deluge-test.json" -w '%{http_code}' -b "$dl_jar" \
+    -H 'Content-Type: application/json' -X POST --data "$dl_row" \
+    "http://127.0.0.1:${PF_PORT}/autobrr/api/downloaders/test" 2>/dev/null || true)
+  echo "  autobrr -> Deluge daemon: test answered ${dl_test:-nothing}"
+  case "$dl_test" in
+    200|204) : ;;
+    *) echo "autobrr's Deluge test-connection failed: $(head -c 400 "$WORK/autobrr-deluge-test.json" 2>/dev/null)"; fail=1 ;;
+  esac
+fi
+  port_forward_stop
+  rm -f "$dl_jar"
+else
+  echo "could not reach autobrr to read its downloaders"; fail=1
+fi
+
 # ---- apps with a host of their own ------------------------------------------
 # Plex and Seerr are not under a path: their route is <app>.<domain>, their own listener
 # serves the certificate Pebble issued, and their UI's absolute asset paths resolve from
@@ -1136,7 +1431,7 @@ host_get() { # host_get <host> <path> <output-file-or-/dev/null>
   curl -sS --resolve "${1}:443:${GW_ADDR}" --cacert "$WORK/pebble-root.pem" \
     -o "$3" -w '%{http_code}' "https://${1}${2}" || true
 }
-for spec in "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}"; do
+for spec in "plex:${PLEX_HOST}" "seerr:${SEERR_HOST}" "pbh:${PBH_HOST}" "jellyfin:${JELLYFIN_HOST}" "emby:${EMBY_HOST}"; do
   app=${spec%%:*}; host=${spec##*:}
   label=${host//./-}
   cert="s5n-tls-${label}"
@@ -1199,7 +1494,7 @@ echo "GET https://${DOMAIN}/seerr/ -> ${code} (want 404)"
 
 # Port 80 for the box's own name is a redirect; each app host's port-80 listener exists
 # for the challenge and the redirect.
-for host in "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST"; do
+for host in "$DOMAIN" "$PLEX_HOST" "$SEERR_HOST" "$PBH_HOST" "$JELLYFIN_HOST" "$EMBY_HOST"; do
   code=$(curl -s -o /dev/null -w '%{http_code}' --resolve "${host}:80:${GW_ADDR}" "http://${host}/" || true)
   echo "GET http://${host}/ -> ${code} (want 301)"
   [ "$code" = 301 ] || { echo "${host} is not redirecting port 80 to HTTPS"; fail=1; }
@@ -1416,8 +1711,9 @@ done
 $K -n "$NS" wait --for=condition=Ready pod/jellyfin-0 --timeout=300s >/dev/null ||
   { echo "jellyfin-0 did not come back Ready after the seeded loopback: the app is bound where nothing can reach it"; fail=1; }
 jf_after=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{.metadata.uid}')
-[ -n "$jf_after" ] && [ "$jf_after" != "$jf_before" ] ||
-  { echo "jellyfin-0 was not replaced: the restart this check needs did not happen"; fail=1; }
+if [ -z "$jf_after" ] || [ "$jf_after" = "$jf_before" ]; then
+  echo "jellyfin-0 was not replaced: the restart this check needs did not happen"; fail=1
+fi
 jf_wiz_again=$($K -n "$NS" logs jellyfin-0 -c startup-wizard 2>/dev/null || true)
 printf '%s\n' "$jf_wiz_again" | grep -q 'startup wizard: already complete' ||
   { echo "the restarted pod did not skip a complete wizard"; fail=1; }
@@ -1441,7 +1737,51 @@ grep -q '"StartupWizardCompleted":true' "$WORK/jf-info-restart.json" ||
 [ -n "$(jf_signin "$APP_LOGIN" "$jf_user_pw")" ] ||
   { echo "the person cannot sign in after the restart: the repaired start is not the same server"; fail=1; }
 
-# ---- PeerBanHelper: one login, and a downloader PBH itself proved ------------
+# ---- Emby: its own accounts, a first-run wizard closed before it serves ------
+# Emby keeps its accounts in data/users.db, so nothing can seed it before it starts: the
+# chart's startup-wizard init container completes the first-run wizard inside the pod, while
+# the pod is not Ready and the Service has no endpoint, and its password is the one the
+# release Secret holds.
+emby_pw=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.emby-user-password}' | base64 -d || true)
+[ -n "$emby_pw" ] || { echo "the release Secret has no emby-user-password: the chart did not make one"; fail=1; }
+emby_init_exit=$($K -n "$NS" get pod emby-0 -o jsonpath='{.status.initContainerStatuses[?(@.name=="startup-wizard")].state.terminated.exitCode}' || true)
+echo "startup-wizard init container exit: ${emby_init_exit}"
+[ "$emby_init_exit" = 0 ] || { echo "Emby's wizard init container did not succeed (${emby_init_exit}): the app should not be serving"; fail=1; }
+emby_init_log=$($K -n "$NS" logs emby-0 -c startup-wizard 2>/dev/null || true)
+printf '%s\n' "$emby_init_log" | grep -q 'startup wizard: complete' ||
+  { echo "the init container has no 'startup wizard: complete' line: the wizard was not closed in the pod"; fail=1; }
+emby_main_mounts=$($K -n "$NS" get pod emby-0 -o jsonpath='{range .spec.containers[?(@.name=="emby")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
+if printf '%s\n' "$emby_main_mounts" | grep -qxF keys; then
+  echo "the app container mounts the person's Emby password"; fail=1
+fi
+emby_init_mounts=$($K -n "$NS" get pod emby-0 -o jsonpath='{range .spec.initContainers[?(@.name=="startup-wizard")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
+printf '%s\n' "$emby_init_mounts" | grep -qxF keys ||
+  { echo "the wizard's init container does not mount the person's password"; fail=1; }
+
+# The API is mounted under /emby, and its public info is what a client reads before it holds
+# a token: it is the readiness probe and this run's proof that the app answers.
+code=$(host_get "$EMBY_HOST" /emby/System/Info/Public "$WORK/emby-info.json")
+echo "GET https://${EMBY_HOST}/emby/System/Info/Public -> ${code}"
+[ "$code" = 200 ] || fail=1
+code=$(curl -sS -L --resolve "${EMBY_HOST}:443:${GW_ADDR}" --cacert "$WORK/pebble-root.pem" \
+  -o "$WORK/emby.html" -w '%{http_code}' "https://${EMBY_HOST}/" || true)
+echo "GET https://${EMBY_HOST}/ -> ${code}"
+[ "$code" = 200 ] || { echo "Emby's own host did not serve its UI: ${code}"; fail=1; }
+grep -qi '<!doctype html' "$WORK/emby.html" || { echo "${EMBY_HOST} answered without an HTML document"; fail=1; }
+
+# The account the wizard made, signed in with the Secret's password: a token is the only
+# proof that a person can use it.
+emby_client='MediaBrowser Client="s5n", Device="e2e", DeviceId="e2e-emby", Version="1.0"'
+code=$(curl -sS --max-time 30 --resolve "${EMBY_HOST}:443:${GW_ADDR}" --cacert "$WORK/pebble-root.pem" \
+  -H "X-Emby-Authorization: ${emby_client}" -H 'Content-Type: application/json' \
+  -d "{\"Username\":\"${APP_LOGIN}\",\"Pw\":\"${emby_pw}\"}" \
+  -o "$WORK/emby-token.json" -w '%{http_code}' "https://${EMBY_HOST}/emby/Users/AuthenticateByName" || true)
+echo "POST /emby/Users/AuthenticateByName as ${APP_LOGIN} -> ${code}"
+[ "$code" = 200 ] || { echo "the account the wizard made cannot sign in: ${code}"; fail=1; }
+grep -q '"AccessToken"' "$WORK/emby-token.json" ||
+  { echo "Emby answered the sign-in without a token"; fail=1; }
+
+# ---- PeerBanHelper: one login, and a downloader per client PBH itself proved --
 # The app is served from its own host, and its own WebUI login is switched off:
 # the page calls /api/... with a token it holds in the browser, which the edge
 # cannot supply, so the chart turns the app's login off and the edge's is the
@@ -1466,8 +1806,9 @@ code=$(host_get "$PBH_HOST" /api/downloaders /dev/null)
 echo "GET https://${PBH_HOST}/api/downloaders with no token -> ${code}"
 [ "$code" = 200 ] || { echo "PBH refused the request its own page makes: the app is asking for a second password"; fail=1; }
 
-# The Job's downloader, read back with the Secret's token: HEALTHY is PBH's own verdict
-# that it logged in with the password written, which nothing s5n does can fake.
+# The Job's downloaders, read back with the Secret's token: HEALTHY is PBH's own
+# verdict that each one logged in with what was written, which nothing s5n does can
+# fake. For Transmission it also covers its blocklist, proven where the daemon reads.
 code=$(curl -sS -o "$WORK/pbh-status.json" -w '%{http_code}' \
   -H "Authorization: Bearer ${pbh_token}" --resolve "${PBH_HOST}:443:${GW_ADDR}" \
   --cacert "$WORK/pebble-root.pem" "https://${PBH_HOST}/api/downloaders/qbittorrent/status" || true)
@@ -1499,6 +1840,53 @@ else
   sed 's/^/  /' "$WORK/pbh-status.txt"; fail=1
 fi
 
+# The second downloader, and both in PBH's own list: a second client's row is not
+# enough if the first one lost its own.
+code=$(curl -sS -o "$WORK/pbh-transmission-status.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${pbh_token}" --resolve "${PBH_HOST}:443:${GW_ADDR}" \
+  --cacert "$WORK/pebble-root.pem" "https://${PBH_HOST}/api/downloaders/transmission/status" || true)
+echo "GET https://${PBH_HOST}/api/downloaders/transmission/status -> ${code}"
+[ "$code" = 200 ] || fail=1
+code=$(curl -sS -o "$WORK/pbh-downloaders.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${pbh_token}" --resolve "${PBH_HOST}:443:${GW_ADDR}" \
+  --cacert "$WORK/pebble-root.pem" "https://${PBH_HOST}/api/downloaders" || true)
+echo "GET https://${PBH_HOST}/api/downloaders -> ${code}"
+[ "$code" = 200 ] || fail=1
+if python3 - "$WORK/pbh-transmission-status.json" "$WORK/pbh-downloaders.json" >"$WORK/pbh-transmission.txt" <<'PYTR'
+import json, sys
+status = json.load(open(sys.argv[1], encoding="utf-8"))["data"]
+cfg = status.get("config") or {}
+rows = json.load(open(sys.argv[2], encoding="utf-8")).get("data") or []
+ok = True
+print("  lastStatus %s, endpoint %s, rpcUrl %r, username %r, password %d characters"
+      % (status.get("lastStatus"), cfg.get("endpoint"), cfg.get("rpcUrl"),
+         cfg.get("username"), len(cfg.get("password") or "")))
+if status.get("lastStatus") != "HEALTHY":
+    print("  PBH is not healthy on its Transmission: %s" % status.get("lastStatusMessage"))
+    ok = False
+if cfg.get("endpoint") != "http://transmission:9091":
+    print("  PBH dials %r, want the release's own Transmission" % (cfg.get("endpoint"),))
+    ok = False
+# The full RPC path, not the prefix the daemon mounts it under: PBH concatenates the two.
+if cfg.get("rpcUrl") != "/transmission/rpc":
+    print("  PBH's rpcUrl is %r, want /transmission/rpc" % (cfg.get("rpcUrl"),))
+    ok = False
+if cfg.get("username") or cfg.get("password"):
+    print("  PBH holds a Transmission credential: the daemon has no login behind the edge")
+    ok = False
+got = sorted((row.get("id"), row.get("type")) for row in rows)
+print("  downloaders: %s" % (got,))
+if got != [("qbittorrent", "qbittorrent"), ("transmission", "transmission")]:
+    print("  PBH holds %r, want the release's qBittorrent and Transmission" % (got,))
+    ok = False
+sys.exit(0 if ok else 1)
+PYTR
+then
+  sed 's/^/  /' "$WORK/pbh-transmission.txt"
+else
+  sed 's/^/  /' "$WORK/pbh-transmission.txt"; fail=1
+fi
+
 # The token is a Secret key the app reads through its environment, never the pod spec.
 if $K -n "$NS" get statefulset pbh -o json | grep -qF "$pbh_token"; then
   echo "PBH's WebUI token is in the pod spec"; fail=1
@@ -1509,11 +1897,13 @@ fi
 # peer matching depends on, so a seed that flipped it on would be the chart's fault. One
 # session over a port-forward, the image having no curl.
 port_forward qbittorrent-0 8080 || { echo "could not reach qBittorrent"; fail=1; }
-multi=$(curl -s -c "$WORK/qbittorrent-multi-jar" -o /dev/null -X POST \
+multi=""
+if curl -s -c "$WORK/qbittorrent-multi-jar" -o /dev/null -X POST \
   --data-urlencode 'username=admin' --data-urlencode "password=${qbit_pw}" \
-  "http://127.0.0.1:${PF_PORT}/api/v2/auth/login" &&
-  curl -s -b "$WORK/qbittorrent-multi-jar" "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
-  python3 -c 'import json,sys; print(json.load(sys.stdin).get("enable_multi_connections_from_same_ip"))' 2>/dev/null || true)
+  "http://127.0.0.1:${PF_PORT}/api/v2/auth/login"; then
+  multi=$(curl -s -b "$WORK/qbittorrent-multi-jar" "http://127.0.0.1:${PF_PORT}/api/v2/app/preferences" 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get("enable_multi_connections_from_same_ip"))' 2>/dev/null || true)
+fi
 port_forward_stop
 echo "qBittorrent enable_multi_connections_from_same_ip = ${multi} (PBH turns it off)"
 [ "$multi" = False ] || { echo "qBittorrent still accepts several connections from one IP: PBH cannot tell peers from its own connections"; fail=1; }
@@ -1523,7 +1913,7 @@ echo "qBittorrent enable_multi_connections_from_same_ip = ${multi} (PBH turns it
 # no login here -- the edge is the login, as the Arrs run External -- while autobrr does,
 # because this install gives the release no provider. So the HTML must arrive without a
 # redirect, and the asset URLs it builds must resolve through the same prefix.
-for app in qui autobrr maintainerr lidarr bazarr filebrowser; do
+for app in qui autobrr flood maintainerr lidarr bazarr filebrowser netronome; do
   : >"$WORK/${app}-headers"
   code=$(gw_get -s -D "$WORK/${app}-headers" -o "$WORK/${app}.html" -w '%{http_code}' \
     "https://${DOMAIN}/${app}/" || true)
@@ -1561,6 +1951,32 @@ for app in qui autobrr maintainerr lidarr bazarr filebrowser; do
       # never ran configure has. Its base path covers every route.
       code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/healthz/readiness" || true)
       echo "GET /${app}/api/healthz/readiness via gateway -> ${code}"; [ "$code" = 200 ] || fail=1 ;;
+    flood)
+      # Its own login is off (FLOOD_OPTION_AUTH=none), so the edge is the only one; its
+      # API still wants the cookie its authenticate route hands out unconditionally.
+      # With the client connected, the torrent list is the box's qBittorrent's.
+      code=$(gw_get -s -c "$WORK/${app}-jar" -X POST -H 'content-type: application/json' -d '{}' \
+        -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/auth/authenticate" || true)
+      echo "POST /${app}/api/auth/authenticate via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+      connected=$(gw_get -s -b "$WORK/${app}-jar" "https://${DOMAIN}/${app}/api/client/connection-test" || true)
+      echo "  connection-test: ${connected}"
+      case "$connected" in
+        *'"isConnected":true'*) ;;
+        *) echo "Flood is not connected to the box's qBittorrent"; fail=1 ;;
+      esac
+      code=$(gw_get -s -b "$WORK/${app}-jar" -o "$WORK/${app}-torrents.json" -w '%{http_code}' \
+        "https://${DOMAIN}/${app}/api/torrents" || true)
+      echo "GET /${app}/api/torrents via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+      python3 - "$WORK/${app}-torrents.json" <<'PY' || fail=1
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+# A snapshot keyed by hash: {"id": <revision>, "torrents": {<hash>: {...}}}.
+torrents = d.get("torrents") if isinstance(d, dict) else None
+if not isinstance(torrents, dict):
+    sys.exit(f"Flood's torrent list has no torrents map: {d!r}")
+print(f"  Flood lists {len(torrents)} torrent(s) from the box's qBittorrent")
+PY
+      ;;
     lidarr)
       # An Arr's health endpoint is /ping at its URL base, unauthenticated.
       code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/ping" || true)
@@ -1628,9 +2044,286 @@ if missing:
 print(f"FileBrowser Quantum lists /data: {sorted(folders)}")
 PY
       ;;
+    netronome)
+      # The public route that reads its users table, so a 200 is the app's own answer and
+      # not the bundle's index: the app has no health route of its own.
+      code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/${app}/api/auth/status" || true)
+      echo "GET /${app}/api/auth/status via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+      # Its state is the config claim: the config file the chart owns and the database it
+      # names beside it, never the data claim the app mounts for the contract's sake.
+      state=$($K -n "$NS" exec netronome-0 -- ls -1 /config || true)
+      echo "  /config holds: $(echo "$state" | tr '\n' ' ')"
+      grep -qx "netronome.db" <<<"$state" ||
+        { echo "netronome's database is not on the config mount"; fail=1; }
+      if $K -n "$NS" exec netronome-0 -- test -e /data/netronome.db; then
+        echo "netronome wrote its database on the data claim"; fail=1
+      fi ;;
   esac
 done
 
+# ---- Jackett: no password of its own, and a Torznab feed an Arr can read ----------
+# The dashboard's own gate signs a person in when the AdminPassword it reads is empty
+# (SecurityService.CheckAuthorised at v0.25.97), which is what the chart writes. The
+# redirects below are the app's own cookie check; a password form would end the chain
+# somewhere else.
+jar="$WORK/jackett-cookies"
+landed=$(gw_get -s -L -c "$jar" -b "$jar" -o "$WORK/jackett-dashboard.html" \
+  -w '%{http_code} %{url_effective}' "https://${DOMAIN}/jackett/UI/Dashboard" || true)
+code=${landed%% *}; url=${landed##* }
+echo "GET /jackett/UI/Dashboard via gateway with no password -> ${code} ${url}"
+[ "$code" = 200 ] || { echo "Jackett's dashboard answered ${code}, so it is asking for a password the chart left empty"; fail=1; }
+[ "$url" = "https://${DOMAIN}/jackett/UI/Dashboard" ] ||
+  { echo "the dashboard ended at ${url}, not under /jackett: its base path did not reach it"; fail=1; }
+grep -qi '<!doctype html' "$WORK/jackett-dashboard.html" ||
+  { echo "the dashboard answered ${code} without an HTML document"; fail=1; }
+
+# Its settings file is the config claim's, one level down the /config mount, and it
+# holds what the chart sealed: the port, the base path, no dashboard password, the
+# listen bind every interface. Nothing of it is on the data claim.
+# "|", not @tsv: read collapses a run of tabs, and the empty password is an empty field.
+jackett_config=$($K -n "$NS" exec jackett-0 -- jq -r '[.Port, .BasePathOverride, (.AdminPassword // ""), .AllowExternal, .UpdateDisabled] | map(tostring) | join("|")' /config/Jackett/ServerConfig.json || true)
+IFS='|' read -r jackett_port jackett_base jackett_password jackett_external jackett_updates <<<"$jackett_config"
+echo "  ServerConfig.json: port=${jackett_port} base=${jackett_base} password='${jackett_password}' external=${jackett_external} updatesDisabled=${jackett_updates}"
+if [ "$jackett_port" != 9117 ] || [ "$jackett_base" != /jackett ]; then
+  echo "Jackett did not keep the port and base path the init container wrote"; fail=1
+fi
+[ -z "$jackett_password" ] ||
+  { echo "Jackett's settings file holds a dashboard password: its page would ask for one behind the edge's"; fail=1; }
+if [ "$jackett_external" != true ] || [ "$jackett_updates" != true ]; then
+  echo "Jackett is not on every interface, or checks for updates the image cannot take"; fail=1
+fi
+if $K -n "$NS" exec jackett-0 -- test -e /data/Jackett; then
+  echo "Jackett wrote its state on the data claim"; fail=1
+fi
+
+# A Torznab feed is read from inside the release, never through the Gateway: the URL
+# carries the app's own key, which is the credential, and the callee's ingress admits
+# the Arrs. The key is read from the file the app minted it in.
+jackett_key=$($K -n "$NS" exec jackett-0 -- jq -r .APIKey /config/Jackett/ServerConfig.json || true)
+if [ -z "$jackett_key" ] || [ "$jackett_key" = null ]; then
+  echo "Jackett's settings file holds no API key"; fail=1
+fi
+torznab="http://jackett:9117/jackett/api/v2.0/indexers/all/results/torznab/api"
+# Torznab answers a refusal as HTTP 200 with <error code="100" .../> in the body, so the
+# body decides, not the status.
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${torznab}?apikey=${jackett_key}&t=caps" || true)
+echo "prowlarr -> ${torznab}?t=caps -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<caps>'*) ;;
+  *) echo "the Torznab caps endpoint refused an Arr with Jackett's own key: ${body:0:200}"; fail=1 ;;
+esac
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${torznab}?t=caps" || true)
+echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '<caps>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<error code="100"'*) ;;
+  *) echo "the Torznab feed served a caller with no key: the key is not the credential: ${body:0:200}"; fail=1 ;;
+esac
+
+
+# ---- NZBHydra2: no login of its own, and a Newznab feed an Arr can read ------------
+# The chart seals auth.authType NONE and the app keeps it when it writes its whole
+# settings file back at start, so the page opens behind the edge's login. The
+# trailing-slash filter answers /nzbhydra2/ without a redirect, but the app's own
+# URL base is what decides where the page ends, so the final URL is checked.
+: >"$WORK/nzbhydra2-headers"
+landed=$(gw_get -s -L -D "$WORK/nzbhydra2-headers" -o "$WORK/nzbhydra2.html" \
+  -w '%{http_code} %{url_effective}' "https://${DOMAIN}/nzbhydra2/" || true)
+code=${landed%% *}; url=${landed##* }
+echo "GET /nzbhydra2/ via gateway with no login -> ${code} ${url}"
+[ "$code" = 200 ] || { echo "NZBHydra2's page answered ${code}, so it is asking for a login of its own"; fail=1; }
+case "$url" in
+  "https://${DOMAIN}/nzbhydra2" | "https://${DOMAIN}/nzbhydra2/") ;;
+  *) echo "the page ended at ${url}, not under /nzbhydra2: its URL base did not reach it"; fail=1 ;;
+esac
+grep -qi '<!doctype html' "$WORK/nzbhydra2.html" ||
+  { echo "the page answered ${code} without an HTML document"; fail=1; }
+# Its assets are built from the app's own URL base, so a prefix that never reached
+# the bundle is a page whose script 404s in a browser while the HTML looked fine.
+# The template writes them relative to <base href>, which is the page's own URL
+# base, so a relative path is under /nzbhydra2/ by the final URL above.
+asset=$(grep -oE '(src|href)="[^"]+\.(js|css)"' "$WORK/nzbhydra2.html" | head -1 |
+  sed 's/^[a-z]*="//; s/"$//' || true)
+echo "  asset the page references: ${asset}"
+case "$asset" in
+  "/nzbhydra2/"*) ;;
+  "") echo "/nzbhydra2/ referenced no script or stylesheet"; fail=1 ;;
+  /* | *://*) echo "the asset ${asset} is outside /nzbhydra2/: the base path did not reach the bundle"; fail=1 ;;
+esac
+
+# Its settings file is the config claim's, and the app rewrote it at start: the four
+# keys below survived that rewrite, which is the yml-merge proof. The database it
+# keeps beside the file is state on the same claim, never the data claim.
+nzb_config=$($K -n "$NS" exec nzbhydra2-0 -- cat /config/nzbhydra.yml || true)
+printf '%s' "$nzb_config" >"$WORK/nzbhydra2.yml"
+nzb_value() { # nzb_value <top-level block> <key>
+  sed -n "/^$1:/,/^[^ ]/p" "$WORK/nzbhydra2.yml" | sed -n "s/^ *$2: *//p" | head -1 | tr -d '"'
+}
+nzb_port=$(nzb_value main port)
+nzb_base=$(nzb_value main urlBase)
+nzb_auth=$(nzb_value auth authType)
+nzb_update=$(nzb_value main updateCheckEnabled)
+echo "  nzbhydra.yml: port=${nzb_port} base=${nzb_base} auth=${nzb_auth} updates=${nzb_update}"
+if [ "$nzb_port" != 5076 ] || [ "$nzb_base" != /nzbhydra2 ]; then
+  echo "NZBHydra2 did not keep the port and URL base the init container wrote"; fail=1
+fi
+[ "$nzb_auth" = NONE ] ||
+  { echo "NZBHydra2's settings file holds a login type: its page would ask for one behind the edge's"; fail=1; }
+[ "$nzb_update" = false ] ||
+  { echo "NZBHydra2 checks for updates the image cannot take"; fail=1; }
+$K -n "$NS" exec nzbhydra2-0 -- test -e /config/database/nzbhydra.mv.db ||
+  { echo "NZBHydra2's database is not on the config claim"; fail=1; }
+if $K -n "$NS" exec nzbhydra2-0 -- test -e /data/nzbhydra.yml; then
+  echo "NZBHydra2 wrote its state on the data claim"; fail=1
+fi
+
+# Its Newznab API is read from inside the release, never through the Gateway: the URL
+# carries the app's own key, which is the credential, and the callee's ingress admits
+# the Arrs. The key comes from the app's own API help, which the UI shows a person;
+# the file holds it obfuscated (SensitiveDataObfuscator at v9.4.0).
+nzb_key=$($K -n "$NS" exec nzbhydra2-0 -- curl -s http://127.0.0.1:5076/nzbhydra2/internalapi/config/apiHelp |
+  python3 -c 'import json,sys; print(json.load(sys.stdin).get("apiKey") or "")' 2>/dev/null || true)
+[ -n "$nzb_key" ] || { echo "NZBHydra2's settings file holds no API key"; fail=1; }
+newznab="http://nzbhydra2:5076/nzbhydra2/api"
+# Newznab answers a refusal as HTTP 200 with <error code="100" .../> in the body, so
+# the body decides, not the status.
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${newznab}?apikey=${nzb_key}&t=caps" || true)
+echo "prowlarr -> ${newznab}?t=caps -> $(printf '%s' "$body" | grep -o '<caps[^>]*>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<caps'*) ;;
+  *) echo "the Newznab caps endpoint refused an Arr with NZBHydra2's own key: ${body:0:200}"; fail=1 ;;
+esac
+body=$($K -n "$NS" exec prowlarr-0 -- curl -s --max-time 10 "${newznab}?t=caps" || true)
+echo "prowlarr -> the same feed with no key -> $(printf '%s' "$body" | grep -o '<caps[^>]*>\|<error[^>]*>' | head -1)"
+case "$body" in
+  *'<error'*'code="100"'*) ;;
+  *) echo "the Newznab feed served a caller with no key: the key is not the credential: ${body:0:200}"; fail=1 ;;
+esac
+
+# Syncthing's GUI is served at the box's root once the route strips /syncthing, and the
+# bundle writes every asset and API URL relative to the page it was served: at
+# https://<box>/syncthing/ the same page's `vendor/...` and `rest/...` land back under the
+# prefix, which is the whole reason rewritePath is true for it.
+: >"$WORK/syncthing-headers"
+code=$(gw_get -s -D "$WORK/syncthing-headers" -o "$WORK/syncthing.html" -w '%{http_code}' \
+  "https://${DOMAIN}/syncthing/" || true)
+loc=$(grep -i '^location:' "$WORK/syncthing-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /syncthing/ via gateway -> ${code} ${loc}"
+[ "$code" = 200 ] || { echo "/syncthing/ did not serve its UI: ${code}"; fail=1; }
+[ -z "$loc" ] || { echo "/syncthing/ redirected to ${loc}: the GUI is asking for a login of its own"; fail=1; }
+grep -qi '<!doctype html' "$WORK/syncthing.html" || { echo "/syncthing/ answered ${code} without an HTML document"; fail=1; }
+sasset=$(grep -oE '(src|href)="[^"]+\.(js|css)"' "$WORK/syncthing.html" | head -1 | sed 's/^[a-z]*="//; s/"$//' || true)
+echo "  asset the page references: ${sasset}"
+case "$sasset" in
+  "" | /*) echo "the asset ${sasset:-none} is absolute or missing: the GUI's relative URLs did not survive the stripped prefix"; fail=1 ;;
+  *) code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/syncthing/${sasset}" || true)
+     echo "GET /syncthing/${sasset} via gateway -> ${code}"; [ "$code" = 200 ] || fail=1 ;;
+esac
+# Its own health route answers without a key, which is the readiness probe too.
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/syncthing/rest/noauth/health" || true)
+echo "GET /syncthing/rest/noauth/health via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# The chart's init step, read back from the config the app is running on: one number for
+# TCP and QUIC, the GUI on every interface, and no folder Syncthing made for itself.
+slisten=$($K -n "$NS" exec syncthing-0 -- sed -n 's|.*<listenAddress>\(.*\)</listenAddress>.*|\1|p' /config/config.xml | tr '\n' ' ' || true)
+sgui_direct=$($K -n "$NS" exec syncthing-0 -- sed -n '/<gui /,/<\/gui>/s|.*<address>\(.*\)</address>.*|\1|p' /config/config.xml || true)
+sfolders=$($K -n "$NS" exec syncthing-0 -- grep -c '<folder ' /config/config.xml || true)
+echo "  config.xml listens on '${slisten}', GUI '${sgui_direct}', ${sfolders} folder element(s)"
+[ "$slisten" = "tcp://:30081 quic://:30081 " ] ||
+  { echo "config.xml does not listen on the node port on both protocols"; fail=1; }
+[ "$sgui_direct" = "0.0.0.0:8384" ] ||
+  { echo "the GUI is bound to '${sgui_direct}', not every interface: nothing but a port-forward could reach it"; fail=1; }
+# Only the defaults template, which is what a folder the person adds starts from: no
+# folder the image made for itself.
+[ "${sfolders:-0}" = 1 ] ||
+  { echo "config.xml carries ${sfolders} folder elements: the app made one for itself"; fail=1; }
+# The folder a new one starts in is the data contract's, and the app runs as the box's uid.
+$K -n "$NS" exec syncthing-0 -- test -d /data/sync ||
+  { echo "/data/sync is not a directory in the app's pod"; fail=1; }
+
+# Calibre-Web keeps its prefix and reads it from X-Script-Name, which the route sets, and
+# it signs a request in by the header the box's login forwards. A helm install has no login
+# at the edge, so the header is sent here: it is what proves the account the init made and
+# the setting that trusts the header. Without one the app's own login page is the answer.
+: >"$WORK/calibre-web-headers"
+code=$(gw_get -s -D "$WORK/calibre-web-headers" -o /dev/null -w '%{http_code}' \
+  "https://${DOMAIN}/calibre-web/" || true)
+cloc=$(grep -i '^location:' "$WORK/calibre-web-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /calibre-web/ via gateway -> ${code} ${cloc}"
+[ "$code" = 302 ] || { echo "/calibre-web/ answered ${code}, want a redirect to its login"; fail=1; }
+case "$cloc" in
+  */calibre-web/login*) ;;
+  *) echo "/calibre-web/ redirected to ${cloc}, which is not its login under the prefix: X-Script-Name did not reach it"; fail=1 ;;
+esac
+code=$(gw_get -s -o "$WORK/calibre-web-login.html" -w '%{http_code}' "https://${DOMAIN}/calibre-web/login" || true)
+echo "GET /calibre-web/login via gateway -> ${code}"
+[ "$code" = 200 ] || fail=1
+grep -qi '<!doctype html' "$WORK/calibre-web-login.html" ||
+  { echo "/calibre-web/login answered ${code} without an HTML document"; fail=1; }
+code=$(gw_get -s -o "$WORK/calibre-web-in.html" -w '%{http_code}' -H "Remote-User: ${APP_LOGIN}" \
+  "https://${DOMAIN}/calibre-web/")
+echo "GET /calibre-web/ with Remote-User ${APP_LOGIN} -> ${code}"
+[ "$code" = 200 ] ||
+  { echo "the box login's header did not sign ${APP_LOGIN} in: the init step's account or its reverse-proxy settings are missing"; fail=1; }
+code=$(gw_get -s -o /dev/null -w '%{http_code}' -H "Remote-User: nobody-on-this-box" \
+  "https://${DOMAIN}/calibre-web/" || true)
+echo "GET /calibre-web/ with an unknown Remote-User -> ${code}"
+[ "$code" = 302 ] || { echo "an unknown header name was served ${code}: the app takes any name for a user"; fail=1; }
+# The chart's init step, read back from the database the app is running on: the library is
+# on the data claim, the header login is on, and APP_LOGIN is an administrator.
+csettings=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+c = sqlite3.connect("/config/app.db")
+print(*c.execute("SELECT config_calibre_dir, config_allow_reverse_proxy_header_login, config_reverse_proxy_login_header_name, config_reverse_proxy_trusted_ips FROM settings").fetchone(), sep="|")' || true)
+echo "  app.db settings: ${csettings}"
+[ "$csettings" = "/data/media/books|1|Remote-User|0.0.0.0/0,::/0" ] ||
+  { echo "app.db does not carry the library and the header sign-in the init step writes"; fail=1; }
+cuser=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+c = sqlite3.connect("/config/app.db")
+print(*c.execute("SELECT name, role FROM \"user\" WHERE (role & 1) = 1").fetchone(), sep="|")' || true)
+echo "  app.db administrator: ${cuser}"
+[ "${cuser%%|*}" = "$APP_LOGIN" ] ||
+  { echo "the app's administrator is ${cuser}, not the box's login ${APP_LOGIN}"; fail=1; }
+# A library the init made from the image's empty one, with a library id of its own.
+clib=$($K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+print(sqlite3.connect("/data/media/books/metadata.db").execute("SELECT uuid FROM library_id").fetchone()[0])' || true)
+echo "  library uuid: ${clib:-none}"
+[ -n "$clib" ] || { echo "no library was seeded at /data/media/books"; fail=1; }
+
+# Navidrome keeps its prefix (ND_BASEURL=/navidrome) and redirects its own root to the
+# UI's directory, where the bundle's relative asset paths resolve. This install has no
+# login in front of the box, so the app's own page answers: what is proven here is that
+# it serves, not who it admits -- hack/e2e-box.sh proves the login's header.
+: >"$WORK/navidrome-headers"
+code=$(gw_get -s -D "$WORK/navidrome-headers" -o /dev/null -w '%{http_code}' \
+  "https://${DOMAIN}/navidrome/" || true)
+loc=$(grep -i '^location:' "$WORK/navidrome-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /navidrome/ via gateway -> ${code} ${loc}"
+[ "$code" = 302 ] || { echo "/navidrome/ did not redirect to its own UI: ${code}"; fail=1; }
+case "$loc" in
+  /navidrome/*) : ;;
+  *) echo "/navidrome/ sent the browser to ${loc}, outside its prefix: ND_BASEURL did not reach the app"; fail=1 ;;
+esac
+code=$(gw_get -s -o "$WORK/navidrome.html" -w '%{http_code}' "https://${DOMAIN}/navidrome/app/" || true)
+echo "GET /navidrome/app/ via gateway -> ${code}"
+[ "$code" = 200 ] || { echo "/navidrome/app/ did not serve its UI: ${code}"; fail=1; }
+grep -qi '<!doctype html' "$WORK/navidrome.html" || { echo "/navidrome/app/ answered ${code} without an HTML document"; fail=1; }
+grep -q 'id="root"' "$WORK/navidrome.html" || { echo "/navidrome/app/ served a page with no app mount"; fail=1; }
+nasset=$(grep -oE '(src|href)="\./assets/[^"]+"' "$WORK/navidrome.html" | head -1 | sed 's/^[a-z]*="//; s/"$//' || true)
+nasset="/navidrome/app/${nasset#./}"
+echo "  asset the page references: ${nasset}"
+[ "$nasset" != "/navidrome/app/" ] || { echo "/navidrome/app/ referenced no script or stylesheet"; fail=1; }
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}${nasset}" || true)
+echo "GET ${nasset} via gateway -> ${code}"; [ "$code" = 200 ] || fail=1
+# The readiness probe's route, asked on the pod: chi's heartbeat is on the root router,
+# not under the app's base URL, so the probe dials the pod rather than the route.
+code=$($K -n "$NS" exec navidrome-0 -- curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4533/ping || true)
+echo "GET /ping in-pod -> ${code}"; [ "$code" = 200 ] || fail=1
+# The music folder the init container makes, and a data mount the app cannot write.
+$K -n "$NS" exec navidrome-0 -- test -d /data/media/music ||
+  { echo "/data/media/music is not a directory in the app's pod"; fail=1; }
+$K -n "$NS" exec navidrome-0 -- sh -c ': >/data/media/music/.s5n-write-test' 2>/dev/null &&
+  { echo "the app can write the data claim, which it only reads"; $K -n "$NS" exec navidrome-0 -- rm -f /data/media/music/.s5n-write-test; fail=1; }
+# The database is on the config claim, not the read-only root.
+$K -n "$NS" exec navidrome-0 -- test -f /config/navidrome.db ||
+  { echo "Navidrome's database is not on the config mount"; fail=1; }
 # Tautulli's prefix is its own setting: the init container seals http_root to /tautulli
 # on every start because the app builds absolute redirects and asset URLs from it. Its
 # index is a redirect that must stay inside the prefix, and the page it lands on must
@@ -1708,7 +2401,60 @@ else
   echo "TCP ${PEER_ADDR}:30080 -> REFUSED/TIMEOUT"; fail=1
 fi
 
+# Transmission's peer Service is the same shape on the port the grant gave it.
+rt_peer_type=$($K -n "$NS" get svc rtorrent-peers \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[0].port}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}' 2>/dev/null || true)
+echo "rtorrent peers Service: ${rt_peer_type}"; [ "$rt_peer_type" = NodePort/30083/30083/TCP/UDP ] || fail=1
+tr_peer_type=$($K -n "$NS" get svc transmission-peers \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
+echo "transmission peers Service: ${tr_peer_type}"; [ "$tr_peer_type" = NodePort/30082/30082/TCP/UDP ] || fail=1
+if python3 - "$PEER_ADDR" <<'PY'
+import socket, sys
+s = socket.create_connection((sys.argv[1], 30082), timeout=10)
+s.close()
+print("TCP", sys.argv[1], "30082 -> connected")
+PY
+then
+  :
+else
+  echo "TCP ${PEER_ADDR}:30082 -> REFUSED/TIMEOUT"; fail=1
+fi
+
+# Deluge's peer Service is the same shape again, on the port the grant assigned.
+dl_peer_type=$($K -n "$NS" get svc deluge-peers \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
+echo "deluge peers Service: ${dl_peer_type}"; [ "$dl_peer_type" = NodePort/30079/30079/TCP/UDP ] || fail=1
+if python3 - "$PEER_ADDR" <<'PYDLPEER'
+import socket, sys
+s = socket.create_connection((sys.argv[1], 30079), timeout=10)
+s.close()
+print("TCP", sys.argv[1], "30079 -> connected")
+PYDLPEER
+then
+  :
+else
+  echo "TCP ${PEER_ADDR}:30079 -> REFUSED/TIMEOUT"; fail=1
+fi
+
+# Syncthing's sync Service is the same shape on the number its own config listens on, so a
+# peer that read the port off global discovery reaches the app through the node.
+sync_type=$($K -n "$NS" get svc syncthing-sync \
+  -o jsonpath='{.spec.type}/{.spec.ports[0].nodePort}/{.spec.ports[1].nodePort}/{.spec.ports[0].protocol}/{.spec.ports[1].protocol}')
+echo "sync Service: ${sync_type}"; [ "$sync_type" = NodePort/30081/30081/TCP/UDP ] || fail=1
+if python3 - "$PEER_ADDR" <<'PY'
+import socket, sys
+s = socket.create_connection((sys.argv[1], 30081), timeout=10)
+s.close()
+print("TCP", sys.argv[1], "30081 -> connected")
+PY
+then
+  :
+else
+  echo "TCP ${PEER_ADDR}:30081 -> REFUSED/TIMEOUT"; fail=1
+fi
+
 # Hardlink invariant: downloads/ and media/ are one filesystem, as an Arr pod sees them.
+# shellcheck disable=SC2016 # the script runs in the pod, so its $f and $l expand there
 $K -n "$NS" exec sonarr-0 -- sh -c '
   set -e
   f=/data/downloads/tv/.s5n-linkcheck; l=/data/media/tv/.s5n-linkcheck
@@ -1794,24 +2540,29 @@ fi
 # only its own namespace; that puts it behind Pod Security restricted and the image
 # policy, so its image is the release's blessed Sonarr image (which has curl). It carries
 # the caller's labels and nothing else: the callee's ingress decides.
-enabled_apps=$($K -n "$NS" get pods -l 's5n.io/app' \
-  -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null | sort -u | tr '\n' ' ' || true)
-[ -n "${enabled_apps// /}" ] || { echo "no app pods found: the release's edges cannot be derived"; fail=1; }
+mapfile -t enabled_apps < <($K -n "$NS" get pods -l 's5n.io/app' \
+  -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{"\n"}{end}' 2>/dev/null | sort -u || true)
+[ "${#enabled_apps[@]}" -gt 0 ] || { echo "no app pods found: the release's edges cannot be derived"; fail=1; }
 PROBE_IMAGE=$($K -n "$NS" get statefulset sonarr -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
 [ -n "$PROBE_IMAGE" ] || { echo "no Sonarr image to run the probes with"; fail=1; }
-pairs=$(go run ./hack/appcalls charts/s5n $enabled_apps 2>"$WORK/appcalls.err" || true)
+pairs=$(go run ./hack/appcalls charts/s5n "${enabled_apps[@]}" 2>"$WORK/appcalls.err" || true)
 [ -n "$pairs" ] || { echo "appcalls printed no edges: $(sed 's/^/    /' "$WORK/appcalls.err")"; fail=1; }
-echo "apps with pods: ${enabled_apps}"
+echo "apps with pods: ${enabled_apps[*]}"
 echo "declared edges ($(grep -c . <<<"$pairs")):"
-sed 's/^/  /' <<<"$pairs"
+printf '%s\n' "$pairs" | sed 's/^/  /'
 
 # probe_pod <name> <caller> <callee>...: one pod per caller, dialling each callee and
 # printing "<callee> <http code>"; 000 is the timeout the policy produces.
 probe_pod() {
   local name=$1 caller=$2 entries="" callee url
   shift 2
+  local port
   for callee in "$@"; do
-    url="http://${callee}.${NS}:$($K -n "$NS" get svc "$callee" -o jsonpath='{.spec.ports[0].port}')/"
+    # A callee whose API is a port of its own (rTorrent's method filter, `rpc`) is
+    # called there; every other app's API is its first port.
+    port=$($K -n "$NS" get svc "$callee" -o jsonpath='{.spec.ports[?(@.name=="rpc")].port}')
+    [ -n "$port" ] || port=$($K -n "$NS" get svc "$callee" -o jsonpath='{.spec.ports[0].port}')
+    url="http://${callee}.${NS}:${port}/"
     entries="${entries} ${callee}=${url}"
   done
   $K -n "$NS" delete pod "$name" --ignore-not-found >/dev/null 2>&1
@@ -1848,14 +2599,14 @@ EOF
 }
 
 probe_wait_read() { # probe_wait_read <name> <log file>
-  local name=$1 out=$2 phase=""
+  local name=$1 logfile=$2 phase=""
   for _ in $(seq 1 90); do
     phase=$($K -n "$NS" get pod "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
     case "$phase" in Succeeded|Failed) break ;; esac
     sleep 1
   done
-  $K -n "$NS" logs "$name" >"$out" 2>/dev/null || true
-  [ -s "$out" ] || { echo "${name}: printed nothing (phase ${phase:-unknown})"; fail=1; }
+  $K -n "$NS" logs "$name" >"$logfile" 2>/dev/null || true
+  [ -s "$logfile" ] || { echo "${name}: printed nothing (phase ${phase:-unknown})"; fail=1; }
 }
 
 # One pod per caller, all at once: a caller with six callees costs the same wall time.
@@ -1867,6 +2618,7 @@ while read -r caller callee; do
   callees[$caller]="${callees[$caller]:-} ${callee}"
 done <<<"$pairs"
 for caller in $order; do
+  # shellcheck disable=SC2086 # one argument per callee the caller declares
   probe_pod "np-${caller}" "$caller" ${callees[$caller]}
 done
 for caller in $order; do
@@ -1895,6 +2647,53 @@ else
   $K -n "$NS" delete pod np-undeclared --ignore-not-found >/dev/null 2>&1
 fi
 
+# ---- NetworkPolicy: Deluge's daemon port belongs to autobrr ------------------
+# Not the http API `calls` derives: two pods with the same image and different caller
+# labels dial the daemon, and only autobrr's connects. The pair is the control, since a
+# tool that could not connect at all fails the first half.
+daemon_probe() { # daemon_probe <name> <app-label> <open|closed>
+  local name=$1 app=$2 want=$3 phase=""
+  $K -n "$NS" delete pod "$name" --ignore-not-found >/dev/null 2>&1
+  $K -n "$NS" create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${name}
+  labels:
+    app.kubernetes.io/instance: s5n
+    s5n.io/app: ${app}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: ${IMAGE}
+      args: ["probe", "tcp", "--address=deluge:58846", "--want=${want}", "--timeout=3s", "--settle=30s"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+EOF
+  for _ in $(seq 1 90); do
+    phase=$($K -n "$NS" get pod "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    case "$phase" in Succeeded|Failed) break ;; esac
+    sleep 1
+  done
+  echo "  deluge:58846 from a ${app} pod: ${phase:-unknown} (want ${want})"
+  $K -n "$NS" logs "$name" 2>/dev/null | tail -2 | sed 's/^/    /' || true
+  $K -n "$NS" delete pod "$name" --ignore-not-found >/dev/null 2>&1
+  [ "$phase" = Succeeded ]
+}
+daemon_probe np-deluge-autobrr autobrr open ||
+  { echo "autobrr's pod cannot open the daemon's RPC port: its Deluge downloader would time out"; fail=1; }
+daemon_probe np-deluge-other tautulli closed ||
+  { echo "a pod that is not autobrr opened the daemon's RPC port"; fail=1; }
+
 # ---- wiring -------------------------------------------------------------------
 status_field() { # status_field <python expression over `d`>
   $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' |
@@ -1903,6 +2702,22 @@ status_field() { # status_field <python expression over `d`>
 
 arr_port() { $K -n "$NS" get svc "$1" -o jsonpath='{.spec.ports[0].port}'; }
 arr_key() { $K -n "$NS" get secret s5n-keys -o jsonpath="{.data.$1-apikey}" | base64 -d; }
+
+# Every Arr instance that took Deluge holds the client, and the Job's row is the Arr's own
+# test endpoint passing before the write (internal/wiring).
+for app in sonarr radarr lidarr; do
+  got=$(status_field "\"\".join(s['result'] + ' ' + s.get('detail','') for s in d['steps'] if s['name'] == '${app}/deluge')" || true)
+  echo "  wiring ${app}/deluge: ${got}"
+  case "$got" in *created*|*unchanged*) : ;; *) echo "${app} has no Deluge client"; fail=1 ;; esac
+  key=$(arr_key "$app")
+  api=api/v3; [ "$app" = lidarr ] && api=api/v1
+  names=$(gw_get -s -H "X-Api-Key: ${key}" "https://${DOMAIN}/${app}/${api}/downloadclient" |
+    python3 -c 'import json,sys
+print(",".join(c.get("implementation","") for c in json.load(sys.stdin)))' 2>/dev/null || true)
+  echo "  ${app} download clients: ${names}"
+  case ",${names}," in *,Deluge,*) : ;; *) echo "${app} does not list Deluge"; fail=1 ;; esac
+done
+
 
 # ---- qui and autobrr: the account the chart owns -----------------------------
 # Both hand an API key only to a signed-in session, so the chart generates a password and
@@ -2040,14 +2855,21 @@ for expected in \
   sabnzbd/ready sabnzbd/data-contract \
   sabnzbd/category/tv sabnzbd/category/movies sabnzbd/category/4K/Movies sabnzbd/category/music \
   sonarr/sabnzbd radarr/sabnzbd radarr-4k/sabnzbd lidarr/sabnzbd \
+  nzbget/ready \
+  sonarr/nzbget radarr/nzbget radarr-4k/nzbget lidarr/nzbget \
+  transmission/ready \
+  sonarr/transmission radarr/transmission radarr-4k/transmission lidarr/transmission \
+  rtorrent/ready sonarr/rtorrent radarr/rtorrent radarr-4k/rtorrent lidarr/rtorrent \
   qbittorrent/data-contract qbittorrent/category/tv qbittorrent/category/movies \
   qbittorrent/category/4K/Movies qbittorrent/category/music \
   data/hardlink/tv data/hardlink/movies data/hardlink/4K/Movies data/hardlink/music \
   qui/ready qui/login qui/instance \
   autobrr/ready autobrr/login autobrr/downloader/qbittorrent \
+  autobrr/downloader/transmission \
+  autobrr/downloader/rtorrent \
   autobrr/downloader/sonarr autobrr/downloader/radarr autobrr/downloader/radarr-4k \
   autobrr/downloader/lidarr \
-  pbh/ready pbh/downloader \
+  pbh/ready pbh/downloader/qbittorrent pbh/downloader/transmission \
   plex/ready tautulli/ready seerr/ready; do
   res=$(status_field "[s['result'] for s in d['steps'] if s['name']=='$expected'][0]" 2>/dev/null || echo missing)
   echo "  ${expected}: ${res}"; [ "$res" = ok ] || fail=1
@@ -2176,6 +2998,144 @@ print(f"{app}: SABnzbd client, category {category}")
 PY
 done
 
+# NZBGet's page and JSON-RPC through the Gateway. The route strips /nzbget, which the
+# app's relative assets and calls need; the UI answers with no login, and a GET to
+# /jsonrpc/version is the app's own version command.
+: >"$WORK/nzbget-headers"
+nzb_code=$(gw_get -s -L -D "$WORK/nzbget-headers" -o "$WORK/nzbget.html" -w '%{http_code}' \
+  "https://${DOMAIN}/nzbget/" || true)
+nzb_loc=$(grep -i '^location:' "$WORK/nzbget-headers" | tr -d '\r' | sed 's/^[Ll]ocation: *//' || true)
+echo "GET /nzbget/ via gateway -> ${nzb_code} ${nzb_loc}"
+[ "$nzb_code" = 200 ] || { echo "NZBGet's UI did not serve through the Gateway (${nzb_code})"; fail=1; }
+case "$nzb_loc" in
+  "" | /nzbget/* | "https://${DOMAIN}/nzbget/"*) ;;
+  *) echo "/nzbget/ redirected to ${nzb_loc}, which is outside the prefix: the app is asking for a login of its own"; fail=1 ;;
+esac
+grep -qi '<html' "$WORK/nzbget.html" || { echo "/nzbget/ answered without an HTML document"; fail=1; }
+nzb_version=$(gw_get -s "https://${DOMAIN}/nzbget/jsonrpc/version" || true)
+nzb_config=$($K -n "$NS" exec nzbget-0 -- curl -s -X POST -H 'Content-Type: application/json' \
+  --data '{"method":"config","params":[],"id":1}' http://localhost:6789/jsonrpc || true)
+printf '%s' "$nzb_version" >"$WORK/nzbget-version.json"
+printf '%s' "$nzb_config" >"$WORK/nzbget-config.json"
+python3 - "$WORK/nzbget-version.json" "$WORK/nzbget-config.json" <<'PY' || fail=1
+import json, sys
+version = json.load(open(sys.argv[1], encoding="utf-8"))
+if not version.get("result"):
+    print(f"jsonrpc version answered {version!r}")
+    sys.exit(1)
+options = {o["Name"]: o["Value"] for o in json.load(open(sys.argv[2], encoding="utf-8"))["result"]}
+want = {"MainDir": "/config", "DestDir": "/data/downloads",
+        "InterDir": "/data/downloads/incomplete", "ControlUsername": "", "ControlPassword": ""}
+problems = [f"{k} = {options.get(k)!r}, want {v!r}" for k, v in want.items() if options.get(k) != v]
+cats = {}
+for n in range(1, 100):
+    name = options.get(f"Category{n}.Name")
+    if name is None:
+        break
+    cats[name] = options.get(f"Category{n}.DestDir")
+# Names exactly as each Arr spells its category, because the Arr's own client test
+# compares them exactly. The config RPC reports a relative DestDir resolved against
+# DestDir, so either spelling of the same directory is the init's.
+for name in ("tv", "movies", "4K/Movies", "music"):
+    if cats.get(name) not in (name, f"{options.get('DestDir')}/{name}"):
+        problems.append(f"category {name}: destdir {cats.get(name)!r}, want {name!r} under DestDir (categories {sorted(cats)})")
+if problems:
+    print("; ".join(problems))
+    sys.exit(1)
+print(f"NZBGet {version['result']}: downloads under {options['DestDir']}, categories {sorted(cats)}")
+PY
+
+# Each Arr holds the release's NZBGet too, with that instance's category and no
+# credential or URL base: the app matches a category without case, so the 4K Radarr's
+# client carries 4K/Movies, the directory's own spelling.
+for app in sonarr radarr radarr-4k lidarr; do
+  case "$app" in
+    sonarr) category=tv ;;
+    radarr) category=movies ;;
+    radarr-4k) category=4K/Movies ;;
+    lidarr) category=music ;;
+  esac
+  key=$(arr_key "$app"); port=$(arr_port "$app"); api=api/v3
+  [ "$app" = lidarr ] && api=api/v1
+  $K -n "$NS" exec "${app}-0" -- curl -s -H "X-Api-Key: $key" \
+    "http://localhost:${port}/${app}/${api}/downloadclient" >"$WORK/${app}-clients-nzb.json"
+  python3 - "$WORK/${app}-clients-nzb.json" "$app" "$category" <<'PY' || fail=1
+import json, sys
+clients = json.load(open(sys.argv[1], encoding="utf-8"))
+app, category = sys.argv[2], sys.argv[3]
+found = [c for c in clients if c.get("implementation") == "Nzbget"]
+if len(found) != 1:
+    print(f"{app}: {len(found)} NZBGet clients, want exactly one")
+    sys.exit(1)
+c = found[0]
+fields = {f["name"]: f.get("value") for f in c.get("fields", [])}
+field = "movieCategory" if app.startswith("radarr") else {"sonarr": "tvCategory", "lidarr": "musicCategory"}[app]
+problems = []
+if fields.get("host") != "nzbget":
+    problems.append(f"host = {fields.get('host')!r}, want nzbget")
+if fields.get("port") != 6789:
+    problems.append(f"port = {fields.get('port')!r}, want 6789")
+if (fields.get("urlBase") or "") != "":
+    problems.append(f"urlBase = {fields.get('urlBase')!r}, want none")
+if fields.get("username") or fields.get("password"):
+    problems.append("a credential is stored where the app has no login")
+if fields.get(field) != category:
+    problems.append(f"{field} = {fields.get(field)!r}, want {category!r}")
+if problems:
+    print(f"{app}: " + "; ".join(problems))
+    sys.exit(1)
+print(f"{app}: NZBGet client, category {category}")
+PY
+done
+
+# Each Arr holds the release's Transmission too. It carries no category: an Arr's
+# Transmission category is a label it restricts to letters and hyphens, which the 4K
+# Radarr's 4K/Movies cannot be, so the client holds that instance's download directory
+# instead, the same /data/downloads/<category> the data step makes.
+for app in sonarr radarr radarr-4k lidarr; do
+  case "$app" in
+    sonarr) directory=/data/downloads/tv; field=tvDirectory ;;
+    radarr) directory=/data/downloads/movies; field=movieDirectory ;;
+    radarr-4k) directory=/data/downloads/4K/Movies; field=movieDirectory ;;
+    lidarr) directory=/data/downloads/music; field=musicDirectory ;;
+  esac
+  key=$(arr_key "$app"); port=$(arr_port "$app"); api=api/v3
+  [ "$app" = lidarr ] && api=api/v1
+  $K -n "$NS" exec "${app}-0" -- curl -s -H "X-Api-Key: $key" \
+    "http://localhost:${port}/${app}/${api}/downloadclient" >"$WORK/${app}-clients-tr.json"
+  python3 - "$WORK/${app}-clients-tr.json" "$app" "$directory" "$field" <<'PY' || fail=1
+import json, sys
+clients = json.load(open(sys.argv[1], encoding="utf-8"))
+app, directory, field = sys.argv[2], sys.argv[3], sys.argv[4]
+found = [c for c in clients if c.get("implementation") == "Transmission"]
+if len(found) != 1:
+    print(f"{app}: {len(found)} Transmission clients, want exactly one")
+    sys.exit(1)
+c = found[0]
+fields = {f["name"]: f.get("value") for f in c.get("fields", [])}
+problems = []
+if fields.get("host") != "transmission":
+    problems.append(f"host = {fields.get('host')!r}, want transmission")
+if fields.get("port") != 9091:
+    problems.append(f"port = {fields.get('port')!r}, want 9091")
+if (fields.get("urlBase") or "") != "/transmission/":
+    problems.append(f"urlBase = {fields.get('urlBase')!r}, want /transmission/")
+if fields.get("username") or fields.get("password"):
+    problems.append("a credential is stored where the daemon has no login")
+for name, value in fields.items():
+    if name.endswith("Category") and value:
+        problems.append(f"{name} = {value!r}, want none: Transmission's category is a label")
+if fields.get(field) != directory:
+    problems.append(f"{field} = {fields.get(field)!r}, want {directory!r}")
+if c.get("priority") != 50:
+    problems.append(f"priority = {c.get('priority')!r}, want 50: qBittorrent keeps its grabs")
+if problems:
+    print(f"{app}: " + "; ".join(problems))
+    sys.exit(1)
+print(f"{app}: Transmission client, downloads into {directory}")
+PY
+done
+
 # Read back through the apps: exactly one qui instance pointed at qBittorrent with local
 # filesystem access, and one autobrr client per Arr instance (the 4K one's host carries
 # its base path) plus qBittorrent.
@@ -2229,8 +3189,25 @@ qbit = [c for c in clients if c.get("type") == "QBITTORRENT"]
 if len(qbit) != 1 or qbit[0].get("host") != want_qbit:
     print("  qBittorrent: %r, want exactly one client at %r" % (qbit, want_qbit))
     ok = False
-if len(clients) != len(want) + 1:
-    print("  %d clients in total, want %d (qBittorrent + one per Arr instance)" % (len(clients), len(want) + 1))
+want_tr = cfg["transmission"]["url"].rstrip("/") + cfg["transmission"]["urlBase"]
+tr = [c for c in clients if c.get("type") == "TRANSMISSION"]
+if len(tr) != 1 or tr[0].get("host") != want_tr:
+    print("  Transmission: %r, want exactly one client at %r (autobrr appends /rpc)" % (tr, want_tr))
+    ok = False
+want_rt = cfg["rtorrent"]["url"].rstrip("/") + "/RPC2"
+rt = [c for c in clients if c.get("type") == "RTORRENT"]
+if len(rt) != 1 or rt[0].get("host") != want_rt:
+    print("  rTorrent: %r, want exactly one client at %r (the method filter's Arrs listener)" % (rt, want_rt))
+    ok = False
+# Deluge is the daemon's own protocol: a bare host and its port, not a prefix the client
+# appends to.
+want_dl = cfg["deluge"]["daemonHost"]
+dl = [c for c in clients if c.get("type") == "DELUGE_V2"]
+if len(dl) != 1 or dl[0].get("host") != want_dl or dl[0].get("port") != cfg["deluge"]["daemonPort"]:
+    print("  Deluge: %r, want exactly one client at %s:%s" % (dl, want_dl, cfg["deluge"]["daemonPort"]))
+    ok = False
+if len(clients) != len(want) + 4:
+    print("  %d clients in total, want %d (qBittorrent, Transmission, rTorrent, Deluge and one per Arr instance)" % (len(clients), len(want) + 4))
     ok = False
 sys.exit(0 if ok else 1)
 PY
@@ -2303,6 +3280,49 @@ echo "wiring status = ${third_status}"
 if ! python3 hack/e2e-run3.py assert "$CTX" "$NS" "$WORK"; then
   fail=1
 fi
+
+# ---- apps.<app>.route: false ------------------------------------------------
+# qBittorrent's own WebUI is the door nobody uses once qui is installed, so its route
+# comes off from the values file. Nothing inside the release changes: qui, the Arrs and
+# the wiring Job reach qBittorrent by its Service, and the Job's own test still dials it.
+log "route 4: apps.qbittorrent.route=false, with qui still on the same qBittorrent"
+$HELM upgrade s5n charts/s5n -n "$NS" --reuse-values \
+  --set apps.qbittorrent.route=false --wait --timeout 15m
+$K -n "$NS" wait --for=condition=complete job/s5n-wiring --timeout=600s || fail=1
+route_status=$(status_field 'd["status"]')
+echo "wiring status = ${route_status}"
+[ "$route_status" = ok ] || fail=1
+qui_instance=$(status_field "[s['result'] for s in d['steps'] if s['name']=='qui/instance'][0]" 2>/dev/null || echo missing)
+echo "  qui/instance: ${qui_instance} (expected ok: its dial is unchanged)"
+[ "$qui_instance" = ok ] || fail=1
+if $K -n "$NS" get httproute qbittorrent >/dev/null 2>&1; then
+  echo "apps.qbittorrent.route=false left its HTTPRoute behind"; fail=1
+fi
+code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/qbittorrent/" || true)
+echo "GET /qbittorrent/ via gateway -> ${code} (want 404: no route carries it)"
+[ "$code" = 404 ] || { echo "an unpublished app still answers through the Gateway: ${code}"; fail=1; }
+# The workload is untouched, and qui's own page still serves the instance it lists.
+ready=$($K -n "$NS" get statefulset qbittorrent -o jsonpath='{.status.readyReplicas}' || true)
+echo "  qBittorrent ready replicas: ${ready}"
+[ "$ready" = 1 ] || { echo "the route came off and the app went with it"; fail=1; }
+code=$(gw_get -s -o "$WORK/qui-after-route.json" -w '%{http_code}' "https://${DOMAIN}/qui/api/instances/" || true)
+echo "GET /qui/api/instances/ via gateway -> ${code}"
+[ "$code" = 200 ] || fail=1
+route_cfg=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}')
+python3 - "$WORK/qui-after-route.json" "$route_cfg" <<'PY' || fail=1
+import json, sys
+rows = json.load(open(sys.argv[1], encoding="utf-8"))
+want = json.loads(sys.argv[2])["qbittorrent"]["url"]
+if len(rows) != 1:
+    sys.exit("qui holds %d instances, want the one on this box" % len(rows))
+row = rows[0]
+print("qui instance: %s -> %s (local filesystem access %s)"
+      % (row.get("name"), row.get("host"), row.get("hasLocalFilesystemAccess")))
+if row.get("host") != want:
+    sys.exit("qui points at %r, want %r: qBittorrent's Service is unaffected by its route" % (row.get("host"), want))
+if not row.get("hasLocalFilesystemAccess"):
+    sys.exit("qui lost local filesystem access: /data is the same mount in both apps")
+PY
 
 if [ "$fail" != 0 ]; then
   log "wiring Job logs"

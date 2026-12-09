@@ -19,7 +19,7 @@ func TestTheInitScreenIsOneRowPerFact(t *testing.T) {
 		"· box.example.com  self-signed",
 		"owner: uid 1000, gid 1000",
 		"✓ grant",
-		"· values",
+		"✓ values         3 keys",
 		"✓ directories",
 	}
 	// The path block is the prompt's note; a terminal draws the same table.
@@ -35,7 +35,7 @@ func TestTheInitScreenIsOneRowPerFact(t *testing.T) {
 		}
 	}
 	// The two files are rows: a count of keys or the word for nothing to do.
-	if !strings.Contains(h.out.String(), "✓ grant          10 keys") {
+	if !strings.Contains(h.out.String(), "✓ grant          8 keys") {
 		t.Fatalf("the grant is not one row:\n%s", h.out)
 	}
 	// No line is a bare sentence about plumbing: paths and directories are the log's.

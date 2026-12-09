@@ -217,3 +217,43 @@ func TestRootLinkReportsAPathThatIsNoLink(t *testing.T) {
 		t.Fatalf("RootLink(a directory) = %v, want ErrNotLink", err)
 	}
 }
+
+// CheckOwned is the same rule without the handle: a caller that refuses a question
+// now and writes after the last answer asks it about the directory it would make the
+// root under. It refuses what OpenOwned refuses, and holds nothing open.
+func TestCheckOwnedIsTheRuleWithoutTheHandle(t *testing.T) {
+	me := os.Geteuid()
+	base := t.TempDir()
+	mine := filepath.Join(base, "mine")
+	if err := os.Mkdir(mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOwned(mine, me); err != nil {
+		t.Fatalf("%s, the user's own directory, was refused: %v", mine, err)
+	}
+	// Nothing is held: the directory can go straight away.
+	if err := os.Remove(mine); err != nil {
+		t.Fatalf("a checked directory is still held open: %v", err)
+	}
+
+	if err := os.Symlink(base, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOwned(filepath.Join(base, "link"), me); err == nil || !strings.Contains(err.Error(), "link") {
+		t.Fatalf("a link was accepted as the directory to make a root under: %v", err)
+	}
+
+	if me != 0 {
+		return
+	}
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(other, 4310, 4311); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOwned(other, 4311); err == nil {
+		t.Fatalf("%s, owned by 4310, was accepted for 4311", other)
+	}
+}

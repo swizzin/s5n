@@ -1,7 +1,8 @@
-# The test jobs: Go, lint, chart, the release rehearsal, and the two e2e suites (the
-# chart's own install, and box's), for one ref. ci.yaml calls this for every PR and
-# push, and again for develop after a release's back-merge. A push to develop or a
-# pull request into develop whose whole change is documentation runs the first four
+# The test jobs: Go, lint, chart, the release rehearsal, and the three e2e suites (the
+# chart's own install, box's, and a real box on k0s) plus the app cells (box's install
+# of one catalog app at a time), for one ref. ci.yaml calls this for
+# every PR and push, and again for develop after a release's back-merge. A push to develop
+# or a pull request into develop whose whole change is documentation runs the first four
 # and skips the e2e. It is its own file because GitHub resolves called workflows
 # before evaluating any `if:`, so a workflow that called itself would recurse to the
 # depth limit.
@@ -47,6 +48,10 @@ env:
   # (kindest/node is 1.37).
   KUBECTL_VERSION: v1.37.2
   KUBECTL_SHA256: c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4 # kubectl-linux-amd64
+  # shellcheck runs from its release image: a tag and a digest are one pin, and the only
+  # form Renovate moves whole (its docker datasource writes both in one pull request). A
+  # tarball's sha256 it cannot write, which is what hack/k0s-sums exists for.
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb # renovate: datasource=docker
 
 jobs:
   # ---- the compiler cache: one key per family, and why -----------------------
@@ -146,6 +151,27 @@ jobs:
           # and works on both.
           args: --new-from-merge-base=origin/develop
 
+  # Every script this tree ships, at the pinned shellcheck: a finding that changes what a
+  # script does is silent otherwise. The listing is hack/shell-files, so a new script is
+  # linted without anyone adding it to a list here.
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: shellcheck every script
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(hack/shell-files)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "hack/shell-files named no script: the listing is broken"
+            exit 1
+          fi
+          docker run --rm "$SHELLCHECK_IMAGE" --version
+          docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE" "${files[@]}"
+
   chart:
     runs-on: ubuntu-latest
     strategy:
@@ -216,7 +242,7 @@ jobs:
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - run: hack/release-rehearsal.sh
 
-  # ---- whether an e2e is worth a runner --------------------------------------
+  # ---- whether an e2e is worth a runner, and which apps it proves -------------
   #
   # A run whose whole change is documentation skips both e2e jobs, because such a
   # change cannot alter what they assert and on develop that is the common case:
@@ -224,6 +250,17 @@ jobs:
   # a push to main may be cutting a release, a pull request into main tests main's
   # own tree, and the back-merge's call passes a ref and is a job inside main's
   # run.
+  #
+  # A change that names the apps it touches runs those apps' cells and the groups
+  # that wire them, and skips the platform scenarios unless a path outside that
+  # allowlist changed too. `apps` is the selection the two matrix jobs filter by,
+  # and `platform` is whether e2e-box and e2e-k0s run; an empty `apps` is every
+  # app. hack/changes owns the allowlist and prints its reasoning, one line per
+  # changed path, so a review reads why a run was scoped.
+  #
+  # Only a pull request is scoped. A push to develop runs everything even when it
+  # is one app's file: develop is what a release ships, and a scoping miss belongs
+  # on develop's own run rather than after the cut.
   #
   # A push diffs against develop's last green run, not github.event.before: a
   # push to develop cancels the run before it, so the commit it replaced may
@@ -247,8 +284,8 @@ jobs:
   # seconds.
   #
   # When the command cannot decide -- the base is not an object here, go run
-  # failed -- the step warns and answers e2e=true. A skipped e2e is an assertion
-  # not held; a wasted runner is minutes.
+  # failed -- the step warns and answers e2e=true with every app. A skipped e2e
+  # is an assertion not held; a wasted runner is minutes.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -257,6 +294,8 @@ jobs:
       actions: read # a push's base: develop's last green run
     outputs:
       e2e: ${{ steps.changes.outputs.e2e }}
+      apps: ${{ steps.changes.outputs.apps }}
+      platform: ${{ steps.changes.outputs.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -279,6 +318,8 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
+          # Every way of not knowing answers "every app": one KEY=VALUE line per output.
+          everything() { printf 'e2e=true\napps=\nplatform=true\n' >> "$GITHUB_OUTPUT"; }
           mode=""
           base=""
           head=""
@@ -296,7 +337,7 @@ jobs:
             if ! base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?branch=develop&event=push&status=success&per_page=1" \
                   --jq '.workflow_runs[0].head_sha // empty') || [ -z "$base" ]; then
               echo "::warning::no green run on develop to diff against; running the e2e"
-              echo "e2e=true" >> "$GITHUB_OUTPUT"
+              everything
               exit 0
             fi
             echo "base: ${base}, develop's last green run" >&2
@@ -305,7 +346,7 @@ jobs:
           fi
           if [ -z "$mode" ]; then
             echo "${reason}: everything runs" >&2
-            echo "e2e=true" >> "$GITHUB_OUTPUT"
+            everything
             exit 0
           fi
           # stdout is KEY=VALUE for $GITHUB_OUTPUT; the reason on stderr is this
@@ -313,7 +354,7 @@ jobs:
           if ! verdict=$(go run ./hack/changes "$mode" "$base" "$head" 2>"${RUNNER_TEMP}/changes.err"); then
             sed 's/^/changes: /' "${RUNNER_TEMP}/changes.err" >&2
             echo "::warning::hack/changes could not decide; running the e2e"
-            echo "e2e=true" >> "$GITHUB_OUTPUT"
+            everything
             exit 0
           fi
           sed 's/^/changes: /' "${RUNNER_TEMP}/changes.err" >&2
@@ -325,6 +366,11 @@ jobs:
   # runner idle for the 7.4 minutes go takes. They wait for `changes` alone,
   # which is seconds. A failure in either job still fails the run, so no
   # assertion is let through.
+  #
+  # e2e-kind is the all-apps smoke -- the port band, the resource pressure, the
+  # NetworkPolicy across everything -- so it runs for every change the e2e runs
+  # for, scoped or not. The platform scenarios below it do not: they prove box,
+  # and a change that names only apps cannot reach them.
   e2e-kind:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
@@ -357,7 +403,80 @@ jobs:
       - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # kind's node containerd cannot see AppArmor, so it starts every pod unconfined, and an
+      # unconfined process is taken by any profile that attaches to its binary's path. The
+      # runner's distro profile for /usr/bin/transmission-daemon then denies the daemon /config
+      # and /downloads. A real host's containerd gives each pod its own default profile, which
+      # no path profile can take over, so the runner's profile is a property of this VM, not of
+      # a box: unload it.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-kind.sh
+
+  # The host as users get it, on a runner that is thrown away: `box bootstrap` installs the
+  # pinned, checksummed k0s itself, the platform and three apps, so this is the one job that
+  # exercises the host guard's write, its proof, its boot unit and `box update` on a real
+  # k0s, where every other e2e passes --host-guard-plan-only. It also hops k0s on that host:
+  # it installs a release built from this tree with the k0s pin moved back, updates to the
+  # tree and asserts every app container kept running, then points a hop at bytes that
+  # verify and never start. The release runs the tree's own s5n image, built here and
+  # imported into k0s's containerd, so a wiring change is proven before the image publishes.
+  # The runner is why writing the packet filter and systemd is the point and not a hazard:
+  # hack/e2e-k0s.sh refuses to run unless GITHUB_ACTIONS=true. arm64 runs beside amd64
+  # because the platform and every image a box installs must have an arm64 manifest, which
+  # only a run there proves.
+  #
+  # Each timeout is twice the slowest green job time with both hop legs, rounded up to five
+  # minutes, and covers the checkout, the tool installs, the cold k0s boot, the s5n image
+  # build and the hops: amd64 4.6 min + 2 for the image -> 15, arm64 4.2 + 2 -> 15.
+  e2e-k0s:
+    needs: [changes]
+    if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.platform == 'true'
+    name: e2e-k0s (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            timeout: 15
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            timeout: 15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false # the step below
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The arch is in the key: an arm64 job restores nothing from an amd64 build,
+          # and this job's box is built for the runner it runs on.
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ matrix.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ matrix.arch }}-${{ steps.go.outputs.go-version }}-
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: nft is on the runner
+        run: command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+      - name: merge the pull request's release files into this ref
+        if: inputs.overlay-ref != ''
+        run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # box runs as root and builds itself first; the caches are the runner user's, so root
+      # is given them instead of compiling client-go and the Helm SDK from zero.
+      - run: sudo env GITHUB_ACTIONS=true PATH="$PATH" GOCACHE="$HOME/.cache/go-build" GOMODCACHE="$HOME/go/pkg/mod" hack/e2e-k0s.sh
 
   # The other half of the acceptance test: the same install done through
   # `box bootstrap` instead of Helm, on four kind clusters -- fresh (box
@@ -369,7 +488,7 @@ jobs:
   # that pins).
   # It is the only test that installs cert-manager and Authelia, and the
   # platform pins' patch automerge rests on it. It never installs k0s: kind
-  # stands in for the cluster, so k0s bumps are not automerged.
+  # stands in for the cluster, and e2e-k0s is what a k0s patch's automerge rests on.
   #
   # Beside e2e-kind, not after it: each job gets its own runner, so nothing here
   # shares a resource. On one machine the scenarios can also run beside each
@@ -388,9 +507,10 @@ jobs:
   # the checkout, the tool installs and the cluster it builds before asserting:
   # fresh 10.3 min -> 25, jellyfin 3.2 -> 20 (six apps: the platform layer, the
   # install and the Job), preinstalled 11.1 -> 25, foreign-gateway 1.0 -> 15,
-  # update 5.3 -> 15 (three install-and-update rounds of the same stack --
+  # update 12.5 -> 25 (three install-and-update rounds of the same stack --
   # bootstrap, then two releases -- one of them spent waiting for a crashloop
-  # box has to see three exits of), migrate 5.0 -> 30 (three clusters: a source
+  # box has to see three exits of -- then pin, rollback, preset and shell on
+  # the result), migrate 5.0 -> 30 (three clusters: a source
   # install that runs Plex once to build its library database, a plan, and a
   # whole bootstrap between them, then the release's Plex on the database a Job
   # rewrote -- plus the rehearsal's own cluster and its bootstrap, which the
@@ -398,16 +518,15 @@ jobs:
   # three times, by the source node, the release node and this host),
   # migrate-keep 13.0 -> 30 (the same source install,
   # then the whole platform layer and an install onto the cluster it runs on, and
-  # two rows of cutover refusals before that), migrate-apps 6.7 -> 30 (eleven apps
-  # in the source and in the release: the two clusters, a seed through each app's
-  # own API, the plan, and a bootstrap between them; the 6.7 is a warm-cache
-  # measurement and the runner pulls eleven images), upgrade 4.1 -> 15 (the
+  # two rows of cutover refusals before that), migrate-home 4 -> 25 (a
+  # stopped two-app source read off the host, then one install and the rerun after
+  # the operator's mv), upgrade 4.1 -> 15 (the
   # platform layer and one install, then the steps a published box's update takes:
   # the whole stack moving under it, after the charts are mirrored and the
   # published binary downloaded).
   e2e-box:
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.platform == 'true'
     name: e2e-box (${{ matrix.scenario }})
     strategy:
       fail-fast: false
@@ -422,15 +541,15 @@ jobs:
           - scenario: foreign-gateway
             timeout: 15
           - scenario: update
-            timeout: 15
+            timeout: 25
           - scenario: upgrade
             timeout: 15
           - scenario: migrate
             timeout: 30
           - scenario: migrate-keep
             timeout: 30
-          - scenario: migrate-apps
-            timeout: 30
+          - scenario: migrate-home
+            timeout: 25
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -471,4 +590,245 @@ jobs:
       - name: merge the pull request's release files into this ref
         if: inputs.overlay-ref != ''
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # kind's node containerd cannot see AppArmor, so it starts every pod unconfined, and an
+      # unconfined process is taken by any profile that attaches to its binary's path. The
+      # runner's distro profile for /usr/bin/transmission-daemon then denies the daemon /config
+      # and /downloads. A real host's containerd gives each pod its own default profile, which
+      # no path profile can take over, so the runner's profile is a property of this VM, not of
+      # a box: unload it.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-box.sh ${{ matrix.scenario }}
+
+  # ---- one cell per catalog app ---------------------------------------------
+  # The app cells are the catalog's, not this file's: hack/e2ecells prints one cell
+  # per app with the apps its `requires` bring (jfa-go brings Jellyfin, Tautulli Plex),
+  # how the chart serves it and the paths it leaves out of the login. A new catalog app
+  # gets a cell with no edit here, and the completeness test keeps its
+  # hack/e2e/apps file beside it.
+  #
+  # The setup job exists because `strategy.matrix` cannot run a program: it prints the
+  # JSON once and the cells read it through fromJSON. It is also the one job that
+  # needs the Go toolchain and nothing else, so a broken matrix fails in seconds.
+  #
+  # `-apps` is the changes job's selection, space-separated: those apps' cells and no
+  # others. An empty one prints every app's cell, which is a push to develop and a run
+  # on main.
+  e2e-cells:
+    needs: [changes]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-cells
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.cells.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: cells
+        name: the cells, from the catalog
+        env:
+          E2E_APPS: ${{ needs.changes.outputs.apps }}
+        run: |
+          go run ./hack/e2ecells -apps "$E2E_APPS" > cells.json
+          {
+            echo 'matrix<<EOF'
+            cat cells.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          python3 -c 'import json,sys; print(len(json.load(open("cells.json"))["include"]), "cells")'
+
+  # One kind cluster per app: the platform layer, box's install of that app alone (and
+  # the apps the catalog says it needs), then Ready, the route behind the login (or the
+  # app's own, where the catalog says so), its client paths without a session, and the
+  # image the pod reports. One job per cell, fail-fast off: a cell that reds is that
+  # app, and the rest still report. Each cell names its cluster after its app, so two
+  # cells never share a node; they are separate runners, so nothing else is shared.
+  #
+  # The timeout is hack/e2ecells's: twice the slowest measured job (6m, nzbget), the
+  # round trip included. A cell's own log ends with the `wall time (cell)` it took.
+  e2e-cell:
+    needs: [changes, e2e-cells]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-cell (${{ matrix.app }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.e2e-cells.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      # The cell's own facts, printed by hack/e2ecells from the catalog: the app under
+      # test, the apps its release runs, and how the chart serves it.
+      E2E_CELL_APP: ${{ matrix.app }}
+      E2E_CELL_APPS: ${{ matrix.apps }}
+      E2E_CELL_EXPOSURE: ${{ matrix.exposure }}
+      E2E_CELL_LOGIN: ${{ matrix.login }}
+      E2E_CELL_CLIENT_PATHS: ${{ matrix.clientPaths }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: install kind
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kind"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: install kubectl
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kubectl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: merge the pull request's release files into this ref
+        if: inputs.overlay-ref != ''
+        run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # The same runner's AppArmor profile e2e-box unloads: the transmission cell's
+      # daemon is the one /usr/bin/transmission-daemon profile denies.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
+      - run: hack/e2e-box.sh cell
+
+  # ---- one kind cluster per wiring group ------------------------------------
+  # The groups are hack/e2e/groups.yaml's, not this file's: hack/e2egroups prints one
+  # entry per group with its apps, the wiring Job's receipt rows its catalog edges
+  # write, and whether it is the one whose references are migrated. A new `calls:` edge
+  # in the catalog fails hack/e2egroups' own test until a group runs both ends, so the
+  # matrix cannot fall behind the chart.
+  #
+  # The setup job is the same one the cells use, because `strategy.matrix` cannot run a
+  # program: it prints the JSON once and the group jobs read it through fromJSON.
+  #
+  # `-apps` is the changes job's selection: every group that runs one of those apps. A
+  # selection in no group prints the one row named `none`, whose scenario step the job
+  # skips below -- `strategy.matrix` may not be empty, and an app in no group is proved
+  # by its cell alone.
+  e2e-groups:
+    needs: [changes]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-groups
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.groups.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: groups
+        name: the groups, from the catalog
+        env:
+          E2E_APPS: ${{ needs.changes.outputs.apps }}
+        run: |
+          go run ./hack/e2egroups -apps "$E2E_APPS" > groups.json
+          {
+            echo 'matrix<<EOF'
+            cat groups.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          python3 -c 'import json,sys; print(len(json.load(open("groups.json"))["include"]), "groups")'
+
+  # One cluster per group: the group's apps in one release, the wiring Job's receipt
+  # rows, and each caller's own test of each callee. fail-fast off, so one stack's
+  # wiring red does not hide the other three. Each timeout is twice the group's
+  # measured job time, in hack/e2e/groups.yaml: torrent 6m4s -> 13, usenet 5m32s -> 12,
+  # media 5m43s -> 12, cross-app 6m59s -> 14. A group's own log ends with its
+  # `wall time (group <name>)`, which is the scenario's time without the checkout.
+  #
+  # The row named `none` is a selection that runs no group (hack/e2egroups): it names
+  # nothing, and only the scenario step is skipped, because a matrix cannot be empty.
+  e2e-group:
+    needs: [changes, e2e-groups]
+    if: needs.changes.outputs.e2e == 'true'
+    name: e2e-group (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.e2e-groups.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      # The group's own facts, printed by hack/e2egroups: its apps, the receipt rows
+      # its edges write, and whether its references are seeded and migrated.
+      E2E_GROUP_NAME: ${{ matrix.group }}
+      E2E_GROUP_APPS: ${{ matrix.apps }}
+      E2E_GROUP_RECEIPTS: ${{ matrix.receipts }}
+      E2E_GROUP_MIGRATE: ${{ matrix.migrate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: install kind
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kind"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: install kubectl
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSLo "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
+          chmod +x "$HOME/.local/bin/kubectl"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: merge the pull request's release files into this ref
+        if: inputs.overlay-ref != ''
+        run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
+      # The same runner's AppArmor profile e2e-box unloads: the torrent group runs the
+      # daemon, and /usr/bin/transmission-daemon's profile denies it /config.
+      - name: unload the runner's own transmission-daemon AppArmor profile
+        run: |
+          if sudo test -r /sys/kernel/security/apparmor/profiles &&
+            sudo grep -q '^transmission-daemon ' /sys/kernel/security/apparmor/profiles; then
+            sudo apparmor_parser -R /etc/apparmor.d/transmission
+          fi
+          sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
+      - run: hack/e2e-box.sh group
+        if: matrix.group != 'none'

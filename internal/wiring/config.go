@@ -36,24 +36,42 @@ type Config struct {
 	ConfigMap string `json:"configMap"`
 	// Domain is the box's public domain (gateway.host), which a pending row names in
 	// a URL a person can open; empty is a plain install that matches any host.
-	Domain         string             `json:"domain,omitempty"`
-	TimeoutSeconds int                `json:"timeoutSeconds"`
-	Qbittorrent    *QbitConfig        `json:"qbittorrent,omitempty"`
-	Prowlarr       *ProwlarrConfig    `json:"prowlarr,omitempty"`
-	Plex           *PlexConfig        `json:"plex,omitempty"`
-	Tautulli       *TautulliConfig    `json:"tautulli,omitempty"`
-	Seerrs         []SeerrConfig      `json:"seerrs,omitempty"`
-	Maintainerr    *MaintainerrConfig `json:"maintainerr,omitempty"`
-	Qui            *QuiConfig         `json:"qui,omitempty"`
-	Sabnzbd        *SabnzbdConfig     `json:"sabnzbd,omitempty"`
-	Autobrr        *AutobrrConfig     `json:"autobrr,omitempty"`
-	Pbh            *PbhConfig         `json:"pbh,omitempty"`
-	Jellyfin       *JellyfinConfig    `json:"jellyfin,omitempty"`
-	Instances      []Instance         `json:"instances"`
-	Bazarrs        []BazarrConfig     `json:"bazarrs,omitempty"`
+	Domain         string              `json:"domain,omitempty"`
+	TimeoutSeconds int                 `json:"timeoutSeconds"`
+	Qbittorrent    *QbitConfig         `json:"qbittorrent,omitempty"`
+	Prowlarr       *ProwlarrConfig     `json:"prowlarr,omitempty"`
+	Plex           *PlexConfig         `json:"plex,omitempty"`
+	Tautulli       *TautulliConfig     `json:"tautulli,omitempty"`
+	Seerrs         []SeerrConfig       `json:"seerrs,omitempty"`
+	Maintainerr    *MaintainerrConfig  `json:"maintainerr,omitempty"`
+	Qui            *QuiConfig          `json:"qui,omitempty"`
+	Sabnzbd        *SabnzbdConfig      `json:"sabnzbd,omitempty"`
+	Nzbget         *NzbgetConfig       `json:"nzbget,omitempty"`
+	Transmission   *TransmissionConfig `json:"transmission,omitempty"`
+	Rtorrent       *RtorrentConfig     `json:"rtorrent,omitempty"`
+	Deluge         *DelugeConfig       `json:"deluge,omitempty"`
+	Autobrr        *AutobrrConfig      `json:"autobrr,omitempty"`
+	Pbh            *PbhConfig          `json:"pbh,omitempty"`
+	Jellyfin       *JellyfinConfig     `json:"jellyfin,omitempty"`
+	Navidrome      *NavidromeConfig    `json:"navidrome,omitempty"`
+	Instances      []Instance          `json:"instances"`
+	Bazarrs        []BazarrConfig      `json:"bazarrs,omitempty"`
+	// Routes is the web route state of the apps whose public address this Job can
+	// print, by catalog name: false is an app the Gateway does not publish
+	// (apps.<app>.route), so no address is given out for it. An app missing here is
+	// either published or one this Job names no address for.
+	Routes map[string]bool `json:"routes,omitempty"`
 	// Rehearsal is a box rehearsing a migration, which has no internet: a Plex claim
 	// cannot happen there, so its rows wait for the real run.
 	Rehearsal bool `json:"rehearsal,omitempty"`
+}
+
+// published reports whether people reach one app through the box. An address the
+// Job would hand out for an app whose route is off is a 404: Seerr's own links and
+// the receipt name it only when the app is published.
+func (c *Config) published(app string) bool {
+	published, ok := c.Routes[app]
+	return !ok || published
 }
 
 // JellyfinConfig carries what the Job needs to make the server usable: the
@@ -88,6 +106,15 @@ type JellyfinLibrary struct {
 // QuiConfig points at qui's API. PasswordFile is the release Secret's qui-password,
 // which qui's init container writes into the app's user table on every start. No API
 // key is minted: qui issues one only to a session, and the Job can open one.
+
+// NavidromeConfig points at the music server. The account is the box login's; its
+// password is the release Secret's navidrome-user-password, which a header-made account
+// does not have until the Job writes it (see internal/apps.Navidrome).
+type NavidromeConfig struct {
+	URL          string `json:"url"`
+	Username     string `json:"username"`
+	PasswordFile string `json:"passwordFile"`
+}
 type QuiConfig struct {
 	URL          string `json:"url"`
 	URLBase      string `json:"urlBase"`
@@ -149,6 +176,13 @@ const (
 	mediaServerJellyfin = "jellyfin"
 )
 
+// The catalog names the chart keys Routes by, for the addresses this package prints.
+const (
+	appSeerr    = "seerr"
+	appJellyfin = "jellyfin"
+	appSabnzbd  = "sabnzbd"
+)
+
 // SeerrConfig is one Seerr instance and the media server it is set up against. There is
 // no API key: every settings endpoint needs an authenticated admin session.
 //
@@ -200,6 +234,43 @@ type SabnzbdConfig struct {
 	DownloadDir string `json:"downloadDir"`
 }
 
+// NzbgetConfig points at NZBGet. It carries no credential: the chart seals the
+// control login empty, and the app asks for one only when a password is set.
+type NzbgetConfig struct {
+	URL string `json:"url"`
+}
+
+// TransmissionConfig points at Transmission. It carries no credential: the chart
+// seals rpc-authentication-required false. URLBase is the prefix the route keeps,
+// which the init container writes as the daemon's rpc-url.
+type TransmissionConfig struct {
+	URL     string `json:"url"`
+	URLBase string `json:"urlBase"`
+}
+
+// RtorrentConfig points at the filter's arrs listener for rTorrent. It carries no
+// credential: the daemon's XML-RPC has none, and the filter is what bounds the methods
+// the Arrs may call.
+type RtorrentConfig struct {
+	URL string `json:"url"`
+}
+
+// DelugeConfig points at Deluge's web UI and the release Secret's password for it. The
+// JSON API is what every Arr's own Deluge client signs in to, and the route keeps
+// /deluge, which the init container writes as web.conf's base.
+//
+// The daemon fields are the same app's RPC endpoint: autobrr's Deluge downloader speaks
+// that protocol with the account named in autobrrPasswordFile, and a release without
+// autobrr has no such file and no such downloader.
+type DelugeConfig struct {
+	URL                 string `json:"url"`
+	URLBase             string `json:"urlBase"`
+	PasswordFile        string `json:"passwordFile"`
+	DaemonHost          string `json:"daemonHost,omitempty"`
+	DaemonPort          int    `json:"daemonPort,omitempty"`
+	AutobrrPasswordFile string `json:"autobrrPasswordFile,omitempty"`
+}
+
 // BazarrConfig is one Bazarr instance and the Arr pair it reads: upstream keeps one
 // Sonarr and one Radarr per instance (bazarr/app/config.py at v1.6.2: the sonarr.*
 // and radarr.* sections), so a 4K pair is a second pod. A side with no Arr is nil
@@ -244,6 +315,9 @@ type Instance struct {
 	DownloadCategory string `json:"downloadCategory"`
 	SavePath         string `json:"savePath"`
 	RootFolder       string `json:"rootFolder"`
+	// Is4K is the instance's library in the chart's 4K suffix, which Seerr needs to
+	// tell a 4K server from the HD one it sits beside.
+	Is4K bool `json:"is4k,omitempty"`
 }
 
 // Load reads and validates the rendered config.
@@ -315,6 +389,29 @@ func (c *Config) validate() error {
 			return err
 		}
 	}
+	if c.Nzbget != nil && c.Nzbget.URL == "" {
+		return fmt.Errorf("nzbget: url is empty")
+	}
+	if c.Transmission != nil {
+		if err := requireFields("transmission", map[string]string{
+			fieldURL: c.Transmission.URL, fieldURLBase: c.Transmission.URLBase,
+		}); err != nil {
+			return err
+		}
+	}
+	if c.Rtorrent != nil && c.Rtorrent.URL == "" {
+		return fmt.Errorf("rtorrent: url is empty")
+	}
+	if c.Deluge != nil {
+		if err := requireFields("deluge", map[string]string{
+			fieldURL: c.Deluge.URL, fieldURLBase: c.Deluge.URLBase, fieldPasswordFile: c.Deluge.PasswordFile,
+		}); err != nil {
+			return err
+		}
+		if c.Deluge.AutobrrPasswordFile != "" && (c.Deluge.DaemonHost == "" || c.Deluge.DaemonPort == 0) {
+			return fmt.Errorf("deluge: autobrrPasswordFile needs the daemonHost and daemonPort its account is written for")
+		}
+	}
 	if c.Prowlarr != nil {
 		if err := requireFields("prowlarr", map[string]string{
 			fieldURL: c.Prowlarr.URL, "selfUrl": c.Prowlarr.SelfURL, fieldAPIKeyFile: c.Prowlarr.APIKeyFile,
@@ -366,6 +463,13 @@ func (c *Config) validate() error {
 	if c.Pbh != nil {
 		if err := requireFields("pbh", map[string]string{
 			fieldURL: c.Pbh.URL, fieldTokenFile: c.Pbh.TokenFile,
+		}); err != nil {
+			return err
+		}
+	}
+	if c.Navidrome != nil {
+		if err := requireFields("navidrome", map[string]string{
+			fieldURL: c.Navidrome.URL, "username": c.Navidrome.Username, "passwordFile": c.Navidrome.PasswordFile,
 		}); err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,6 +70,10 @@ var chartReleases string
 // so a call that would reach bootstrap cannot fail on it.
 var hostGuardPlanOnly bool
 
+// guardStateFile is --guard-state: where a host that cannot filter packets is
+// recorded on another host. A dev switch, taken out of argv for every command.
+var guardStateFile string
+
 func main() {
 	// A signal cancels the step in flight, instead of killing box between a
 	// volume and its claim.
@@ -96,25 +101,32 @@ func main() {
 	// is taken here rather than in each of them.
 	page, args, err := takeDevFlag(os.Args[2:], "chart-releases")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	chartReleases = page
+	state, args, err := takeDevFlag(args, "guard-state")
+	if err != nil {
+		fatal(err, 2)
+	}
+	guardStateFile = state
 	planOnly, args, err := takeGuardPlanOnly(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	hostGuardPlanOnly = planOnly
 	// The commands that write hold the lock until the process ends; a busy one says
 	// which command has it and stops. A timer's wake exits 0: the next one retries.
 	lock, busy, code, err := takeCommandLock(ctx, os.Args[1], args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(1)
+		fatal(err, 1)
 	}
 	if busy != "" {
-		fmt.Fprintln(os.Stderr, busy)
+		// A line in the gutter like every other: a mark, then the fact.
+		mark := say.MarkNote
+		if code != 0 {
+			mark = say.MarkNeeds
+		}
+		errOut().Rows([]say.Row{{Mark: mark, Facts: []string{busy}}})
 		os.Exit(code)
 	}
 	heldLock = lock
@@ -145,6 +157,16 @@ func main() {
 		runUnpin(ctx, args)
 	case presetCommand:
 		runPreset(ctx, args)
+	case shellCommand:
+		runShell(ctx, args)
+	case installCmd:
+		runAppCommand(ctx, installCmd, args, true)
+	case removeCmd:
+		runAppCommand(ctx, removeCmd, args, false)
+	case allowCmd:
+		runAllowCommand(ctx, allowCmd, args, true)
+	case disallowCmd:
+		runAllowCommand(ctx, disallowCmd, args, false)
 	case migrateCmd:
 		runMigrate(ctx, args)
 	case "host-guard":
@@ -183,7 +205,7 @@ func signalContext(parent context.Context, signals ...os.Signal) (context.Contex
 // usage is a bad or missing command: the list, on stderr.
 func usage() {
 	if len(os.Args) > 1 {
-		fmt.Fprintf(os.Stderr, "box: no command %q\n\n", os.Args[1])
+		usageError(fmt.Errorf("no command %q", os.Args[1]), topUsage)
 	}
 	fmt.Fprint(os.Stderr, topUsage)
 	os.Exit(2)
@@ -265,12 +287,16 @@ type chartFlags struct {
 	version *string
 }
 
-// --chart-version means install for bootstrap/init/update and apply for apply,
-// so one flag set serves all of them and a second copy cannot drift.
+// --chart-version means install for bootstrap and update, and apply for apply,
+// configure and migrate apply, so one flag set serves all of them and a second
+// copy cannot drift.
 const (
-	// chartVersionInstalls is bootstrap's, init's and update's.
+	// chartVersionInstalls is update's: it is the command that moves a release.
 	chartVersionInstalls = "the chart release to install (default: the newest this box supports)"
-	// chartVersionApplies is apply's: the release is the box's to choose.
+	// chartVersionBootstraps is bootstrap's: a re-run keeps the installed release.
+	chartVersionBootstraps = "the chart release to install (default: the installed one, else the newest this box supports)"
+	// chartVersionApplies is apply's, configure's and migrate apply's: the
+	// release is the box's to choose.
 	chartVersionApplies = "the chart release to apply (default: the installed one, else the newest this box supports)"
 )
 
@@ -325,28 +351,42 @@ func (c *chartRelease) pins(ctx context.Context) (release.Versions, error) {
 	return chart.Pins, nil
 }
 
+// bootstrapCharts is bootstrap's one release: the installed one when this host
+// has a box, else the newest. Reading it before the chart is loaded is what
+// keeps a re-run at the release `box update` left, for the k0s pin, the platform
+// and the inner configure.
+func bootstrapCharts(ctx context.Context, flags *chartFlags, read releaseReader, out say.Reporter) (*chartRelease, error) {
+	if err := keepInstalled(ctx, bootstrapCmd, flags, read); err != nil {
+		return nil, err
+	}
+	return &chartRelease{flags: flags, out: out}, nil
+}
+
 func runBootstrap(ctx context.Context, args []string) {
 	// --acme-server is a dev switch: taking it out before parsing is what keeps
 	// it off --help, which lists every registered flag.
 	acmeServer, args, err := takeDevFlag(args, "acme-server")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --unit-dir writes the units and runs no systemctl; a test host sees what
 	// bootstrap would install.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
+	}
+	// --k0s-release-base serves k0s's assets from somewhere else: the e2e proves the
+	// hop's rollback with a fixture it can hash and box can download.
+	k0sReleaseBase, args, err := takeDevFlag(args, "k0s-release-base")
+	if err != nil {
+		fatal(err, 2)
 	}
 	// init's dev switches come out too: bootstrap runs init in this process, and
 	// the DNS override lets a certificate test move a name from no record to a
 	// public one.
 	dev, args, err := takeInitDevFlags(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("bootstrap", flag.ExitOnError)
 	usageFor(fs, bootstrapHelp)
@@ -356,25 +396,20 @@ func runBootstrap(ctx context.Context, args []string) {
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	gatewayClass := fs.String("gateway-class", "", "the GatewayClass to use")
-	initFlags := addInitFlags(fs)
+	initFlags := addInitFlags(fs, chartVersionBootstraps)
 	if err := parseNoArgs(fs, "bootstrap", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 
 	initFlags.takeDev(dev)
 	// Hand init the record path, so root's config beside it is read and asked.
 	initFlags.recordPath = *recordPath
+	initFlags.command = "bootstrap"
 
 	palette := startupTheme(*initFlags.valuesPath)
 	term := terminalSet(*plain)
 	out := newOutput(term, *yes, palette)
 	defer out.Close()
-	if err := hostFiles(out, *recordPath, *initFlags.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	// Parse root's config before any probe: a bad key stops the run naming file,
 	// line and key. Missing is the defaults; a dry run reports it too.
 	if _, _, err := hostconf.Load(hostconf.Path(*recordPath)); err != nil {
@@ -382,8 +417,18 @@ func runBootstrap(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	// One release for k0s, the platform and root's seedbox.
-	charts := &chartRelease{flags: initFlags.chart, out: out}
+	// One release for k0s, the platform and root's seedbox: the installed one on a
+	// re-run, so bootstrap never moves what only `box update` may move.
+	read, err := thisBoxRelease(*kubeconfig, *recordPath, *initFlags.grantPath, *initFlags.valuesPath)
+	if err != nil {
+		out.Error(err)
+		os.Exit(1)
+	}
+	charts, err := bootstrapCharts(ctx, initFlags.chart, read, out)
+	if err != nil {
+		out.Error(err)
+		os.Exit(1)
+	}
 	initFlags.charts = charts
 
 	var records bootstrap.RecordStore = bootstrap.FilesystemRecords{Path: *recordPath}
@@ -395,11 +440,11 @@ func runBootstrap(ctx context.Context, args []string) {
 	// the decision names the setting.
 	var chooser bootstrap.ClassChooser
 	if !*dryRun && !*yes && isTerminal(os.Stdin) {
-		chooser = classChooser{prompt: newPrompt(term, palette)}
+		chooser = classChooser{prompt: newPrompt(out, term, palette)}
 	}
 
 	// A dry run uses an installer that only says what it would do.
-	var install bootstrap.Installer = bootstrap.K0sInstaller{Say: out}
+	var install bootstrap.Installer = bootstrap.K0sInstaller{Say: out, ReleaseBase: k0sReleaseBase}
 	if *dryRun {
 		install = bootstrap.DryRunInstaller{Say: out}
 	}
@@ -428,6 +473,7 @@ func runBootstrap(ctx context.Context, args []string) {
 		PGID:      *initFlags.pgid,
 		PUIDSet:   initFlags.given("puid"),
 		PGIDSet:   initFlags.given("pgid"),
+		Command:   "bootstrap",
 	}, out)
 	res, err := preflightThenBootstrap(preflight, func() (bootstrap.Result, error) {
 		return d.Bootstrap(ctx, bootstrap.Options{
@@ -450,6 +496,9 @@ func runBootstrap(ctx context.Context, args []string) {
 		// A fresh k0s host now has a cluster: fall through to platform and init.
 	}
 	if *dryRun {
+		// The platform's plan is read from the cluster, so a dry run says what it
+		// decided and where it stops rather than ending in silence.
+		out.Rows([]say.Row{dryRunRow()})
 		return
 	}
 
@@ -479,7 +528,7 @@ func runBootstrap(ctx context.Context, args []string) {
 		// terminal: the guard's if a host box did not install needs one, then the
 		// one that installs both halves.
 		ask := confirmer(out, false)
-		pd := platformDecision(res.Kubeconfig, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, ask, true, guard, out)
+		pd := platformDecision(res.Kubeconfig, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, ask, true, &guard, out)
 		plan, err := pd.PlanFor(ctx, res.Platform)
 		if err != nil {
 			out.Error(err)
@@ -522,7 +571,17 @@ func runBootstrap(ctx context.Context, args []string) {
 			os.Exit(1)
 		}
 		out.Phase("platform")
-		if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, acmeServer, chart.Pins, res.Firewall, confirmer(out, *yes || !isTerminal(os.Stdin)), false, guard, out); err != nil {
+		conv := converge{
+			record:  *recordPath,
+			unitDir: unitDir,
+			pins:    chart.Pins,
+			acme:    acmeServer,
+			out:     out,
+			confirm: confirmer(out, *yes || !isTerminal(os.Stdin)),
+			guard:   &guard,
+			cluster: func(context.Context) (bootstrap.Result, error) { return res, nil },
+		}
+		if err := conv.run(ctx); err != nil {
 			if errors.Is(err, platform.ErrCancelled) {
 				os.Exit(1)
 			}
@@ -531,8 +590,8 @@ func runBootstrap(ctx context.Context, args []string) {
 		}
 	}
 	if wroteBoxConf {
-		// A row for the file, its path in the log (rule 5).
-		out.Rows([]say.Row{{Mark: say.MarkNote, Name: "config", State: "new", Facts: []string{"updates and notices"}}})
+		// The file, and what a person would otherwise have to guess it holds.
+		out.Rows([]say.Row{boxConfigRow(hostconf.Path(*recordPath))})
 		out.Detail("wrote " + hostconf.Path(*recordPath))
 	}
 
@@ -564,7 +623,7 @@ func runBootstrap(ctx context.Context, args []string) {
 // block (one name column), and the things a person still has to do, each with the
 // command that clears it.
 func finalRows(ctx context.Context, host timerHost, record, grant, values string, followUps []say.Row, out say.Reporter) (block, finish []say.Row) {
-	if rows, ok := guardSummary(hostconf.Path(record)); ok {
+	if rows, ok := guardSummary(hostconf.Path(record), guardStatePath()); ok {
 		block = append(block, rows...)
 	}
 	timer, missed := host.schedule(ctx, record, grant, values, out)
@@ -572,23 +631,13 @@ func finalRows(ctx context.Context, host timerHost, record, grant, values string
 	return block, append(followUps, missed...)
 }
 
-// applyPlatform applies the platform layer. holdPlan means the caller showed the
-// plan in its own confirm -- a migration asks once for platform and apps -- so
-// this package stays quiet and the caller places the heading.
-func applyPlatform(ctx context.Context, kubeconfig string, components []bootstrap.ComponentResult, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) error {
-	p := platformDecision(kubeconfig, gatewayClass, acmeServer, pins, firewall, confirm, holdPlan, guard, out)
-	res, err := p.Apply(ctx, components)
-	if err != nil {
-		return err
-	}
-	afterPlatform(ctx, res, guard, out)
-	return nil
-}
-
-// platformDecision is one bootstrap run's platform half: a guided fresh install
-// builds it before its plan, since the guard's question is asked there.
-func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard guardRun, out say.Reporter) *platform.Decision {
-	return &platform.Decision{
+// platformDecision is one run's platform half: a guided fresh install builds it
+// before its plan, since the guard's question is asked there. holdPlan means the
+// caller showed the plan in its own confirm -- a migration asks once for platform
+// and apps -- so this package stays quiet and the caller places the heading. A nil
+// guard plans no guard step: update's is its own, after the platform.
+func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.Versions, firewall bootstrap.FirewallState, confirm platform.Confirmer, holdPlan bool, guard *guardRun, out say.Reporter) *platform.Decision {
+	d := &platform.Decision{
 		GatewayClass: gatewayClass,
 		ACMEServer:   acmeServer,
 		Pins:         pins,
@@ -598,16 +647,25 @@ func platformDecision(kubeconfig, gatewayClass, acmeServer string, pins release.
 		Probe:   func() (platform.GatewayProbe, error) { return platform.NewGatewayProbe(kubeconfig) },
 		Confirm: confirm,
 		Say:     out,
+		// The root's Secret is read on every run; its key is replaced when it is not
+		// the P-384 one a current box writes.
+		Root: &platform.RootKey{
+			Open: func() (platform.RootKeyCluster, error) { return platform.NewCluster(kubeconfig) },
+			Say:  out,
+		},
 		// The packet filter is bootstrap's host finding, not a cluster object.
 		Firewall:       firewall,
 		HostFirewall:   bootstrap.Firewalld{},
 		CallerConfirms: holdPlan,
-		// The guard reads the cluster it protects, and writes the host with the
-		// same record bootstrap wrote.
-		Guard:      guard.state,
-		GuardReads: func() (platform.GuardCluster, error) { return platform.NewGuardCluster(kubeconfig) },
-		HostGuard:  guard.host(),
 	}
+	if guard != nil {
+		// The guard reads the cluster it protects, and writes the host with the same
+		// record bootstrap wrote.
+		d.Guard = guard.state
+		d.GuardReads = func() (platform.GuardCluster, error) { return platform.NewGuardCluster(kubeconfig) }
+		d.HostGuard = guard.host()
+	}
+	return d
 }
 
 // afterPlatform puts the guard's boot unit where this host reads it, for the answer
@@ -695,9 +753,29 @@ func (c classChooser) ChooseGatewayClass(classes []bootstrap.GatewayClass) (stri
 }
 
 // newPrompt is huh on a form-capable terminal, the line prompt otherwise.
-func newPrompt(t tui.Terminal, palette string) setup.Prompter {
+// dryRunRow says where a dry run stops: both plans it cannot make are read from the
+// cluster, which a dry run does not write.
+func dryRunRow() say.Row {
+	return say.Row{Mark: say.MarkNote, Name: "dry run",
+		Facts: []string{"the cluster is decided: the platform and the seedbox are planned against one, so this run stops here"}}
+}
+
+// boxConfigRow is the one row for root's file when this run made it: where it is,
+// and what a person would otherwise have to guess it holds.
+func boxConfigRow(path string) say.Row {
+	return say.Row{Mark: say.MarkNote, Name: "config", State: "new",
+		Facts: []string{path, "the update timer and the notice address"}}
+}
+
+// newPrompt is the questions' UI: the reporter's own when it drew this run's
+// sections, so the gap before a masthead is counted once and a confirm does not
+// repeat its section. A caller with no reporter asks on a UI of its own.
+func newPrompt(out say.Reporter, t tui.Terminal, palette string) setup.Prompter {
 	plan := tui.Decide(t)
 	if plan.Mode == tui.ModeHuh {
+		if tr, ok := live(out); ok {
+			return tr.Prompter()
+		}
 		return tui.New(tui.Options{In: os.Stdin, Out: os.Stdout, NoColor: plan.NoColor, Width: terminalWidth(os.Stdout), Theme: palette})
 	}
 	line := &setup.LinePrompt{In: os.Stdin, Out: os.Stdout}
@@ -718,6 +796,9 @@ type applyFlags struct {
 	// pathsInNode is the dev switch, taken out before parsing.
 	pathsInNode bool
 	yes         *bool
+	// trustNetworkPolicy is --trust-network-policy: registered on apply and migrate
+	// apply, and false on every other flow that reaches the same apply.
+	trustNetworkPolicy bool
 }
 
 func addApplyFlags(fs *flag.FlagSet) *applyFlags {
@@ -751,15 +832,13 @@ func runApply(ctx context.Context, args []string) {
 	// --paths-in-node is the e2e's switch, out of --help. See takePathsInNode.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --dns-file overrides the resolver the per-host step checks names with; the
 	// anchor follows the Certificate, not DNS.
 	dnsFile, args, err := takeDevFlag(args, "dns-file")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	var resolver setup.Resolver = setup.NetResolver{}
 	if dnsFile != "" {
@@ -768,26 +847,21 @@ func runApply(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
 	usageFor(fs, applyHelp)
 	o := addApplyFlags(fs)
+	fs.BoolVar(&o.trustNetworkPolicy, "trust-network-policy", false,
+		"install even when the cluster cannot be proved to enforce NetworkPolicy")
 	// bootstrap's record, so an apply reads the cluster decision it wrote and keeps
 	// what it learns about the cluster there. The non-root e2e is why it is a flag.
 	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
 	if err := parseNoArgs(fs, "apply", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 
 	out := newOutput(terminalSet(false), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *recordPath, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	res, err := applyRoot(ctx, o, *recordPath, resolver, *o.yes, out, nil)
 	if err != nil {
 		if errors.Is(err, release.ErrCancelled) {
@@ -799,7 +873,7 @@ func runApply(ctx context.Context, args []string) {
 	if res.Host != "" {
 		out.Banner("seedbox ready", res.Host)
 	}
-	showJellyfinPassword(out, res)
+	showAppPasswords(out, res)
 }
 
 // applyRoot is the one apply over the record's cluster: `box apply`, and the one a
@@ -807,6 +881,11 @@ func runApply(ctx context.Context, args []string) {
 // release hands it in, so it is never pulled twice.
 func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver setup.Resolver, yes bool, out say.Reporter, chart *release.Chart) (release.Result, error) {
 	var res release.Result
+	// Nothing prints until the Applier's own first step, and everything before it
+	// reads: the deployed release, the cluster-derived values, a tag pin's registry
+	// answer. On a slow API server that is a screen that says nothing, so the reads
+	// are one line, and the transcript gets the line without a row of its own.
+	reads := out.Start(say.Op{Label: "reading this box's release"})
 	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: recordPath})
 	if err != nil {
 		return res, err
@@ -852,7 +931,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	opts.BoxValues = boxValues(kc)
 	// A cluster box did not install is proved to enforce NetworkPolicy once, here:
 	// no app is installed behind a policy the CNI ignores.
-	opts.NetworkProof = networkPolicyProof(kc, recordPath, out)
+	opts.NetworkProof = networkPolicyProof(kc, recordPath, o.trustNetworkPolicy, "box apply", out)
 	// Per-host TLS writes a listener before the release moves, so no apply
 	// leaves an app host unreachable (docs/box.md).
 	opts.Hosts = applyHosts{kubeconfig: kc, out: out, resolver: resolver}
@@ -867,6 +946,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	opts.Snapshots = applySnapshots(kc)
 	// No host-CA step: this run writes no Certificate and must not read
 	// cert-manager's namespace. init keeps the anchor right.
+	reads.Done("")
 	return applyThenSettle(ctx, app.Apply, opts, holds, pins)
 }
 
@@ -874,21 +954,22 @@ func runConfigure(ctx context.Context, args []string) {
 	// configure's dev switches are e2e-only and stripped before parsing.
 	dev, args, err := takeInitDevFlags(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet(configureCmd, flag.ExitOnError)
 	usageFor(fs, configureHelp)
-	initFlags := addInitFlags(fs)
+	initFlags := addInitFlags(fs, chartVersionApplies)
+	initFlags.mounts = &mountFlag{}
+	fs.Var(initFlags.mounts, "mount", "a host directory this box serves at /data/<name>, as <name>=<dir> (repeatable); <name>= drops it (default: the grant's mounts)")
 	kubeconfig := fs.String("kubeconfig", "", "use this kubeconfig and no other")
 	yes := fs.Bool("yes", false, "ask nothing: the flags answer")
 	plain := fs.Bool("plain", false, "ask with plain line prompts, not forms")
 	if err := parseNoArgs(fs, configureCmd, args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	initFlags.takeDev(dev)
 	initFlags.recordPath = bootstrap.RecordPath
+	initFlags.command = configureCmd
 	out := newOutput(terminalSet(*plain), *yes, startupTheme(*initFlags.valuesPath))
 	defer out.Close()
 	if err := initFlags.run(ctx, *kubeconfig, *yes, *plain, out); err != nil {
@@ -899,6 +980,61 @@ func runConfigure(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 	out.ToFinish(initFlags.followUps)
+}
+
+// mountFlag is --mount <name>=<host directory>, repeatable: an empty directory drops
+// the mount, and a run without the flag keeps the grant's.
+type mountFlag struct {
+	values map[string]string
+}
+
+func (m *mountFlag) String() string {
+	if m == nil || len(m.values) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(m.values))
+	for name := range m.values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	pairs := make([]string, 0, len(names))
+	for _, name := range names {
+		pairs = append(pairs, name+"="+m.values[name])
+	}
+	return strings.Join(pairs, ",")
+}
+
+func (m *mountFlag) Set(v string) error {
+	name, path, ok := strings.Cut(v, "=")
+	if !ok {
+		return errors.New("--mount takes <name>=<host directory>, or <name>= to drop it")
+	}
+	if err := seedbox.ValidMountName(name); err != nil {
+		return fmt.Errorf("--mount %q: %w", name, err)
+	}
+	if path != "" {
+		if !strings.HasPrefix(path, "/") {
+			return fmt.Errorf("--mount %s %q: give an absolute path, e.g. /mnt/array/media", name, path)
+		}
+		path = filepath.Clean(path)
+	}
+	if m.values == nil {
+		m.values = map[string]string{}
+	}
+	m.values[name] = path
+	return nil
+}
+
+// given reports whether the flag was passed, so a run without it keeps the grant's
+// mounts rather than clearing them.
+func (m *mountFlag) given() bool { return m != nil && len(m.values) > 0 }
+
+// runConfigure's copy of the flag's answers, for the run's options.
+func (o *initFlags) mountOptions() (map[string]string, bool) {
+	if o.mounts == nil {
+		return nil, false
+	}
+	return o.mounts.values, o.mounts.given()
 }
 
 // initFlags are init's questions as flags; bootstrap accepts the same ones.
@@ -930,11 +1066,17 @@ type initFlags struct {
 	adopting bool
 	// switchesOn are the apps migrate turns on afterwards, by instance name.
 	switchesOn []string
-	// sourceTorrentPort is the port a migration read; zero means none.
-	sourceTorrentPort int
+	// sourcePorts are the peer ports a migration read, by values path; nil means
+	// none, and configure picks each.
+	sourcePorts map[string]int
+	// mounts is --mount's answers; bootstrap has no such flag.
+	mounts *mountFlag
 	// recordPath is bootstrap's record; init has no --record flag, so each
 	// caller sets it. Root's config sits beside it.
 	recordPath string
+	// command is what this flow runs as, for a refusal that names what to run
+	// again: bootstrap sets "bootstrap", configure sets its own name.
+	command string
 	// followUps are what the run leaves a person, each with its command.
 	followUps []say.Row
 	// charts is bootstrap's already-loaded release, so init asks for no second.
@@ -945,12 +1087,14 @@ type initFlags struct {
 	confirmed bool
 }
 
-func addInitFlags(fs *flag.FlagSet) *initFlags {
+// addInitFlags is init's questions as flags, under the wording its command gives
+// --chart-version: bootstrap installs a release, configure applies the box's.
+func addInitFlags(fs *flag.FlagSet, versionUsage string) *initFlags {
 	valuesDefault := ""
 	if home, err := os.UserHomeDir(); err == nil {
 		valuesDefault = seedbox.ValuesPath(home)
 	}
-	o := &initFlags{fs: fs, chart: addChartFlags(fs, chartVersionInstalls)}
+	o := &initFlags{fs: fs, chart: addChartFlags(fs, versionUsage)}
 	o.grantPath = fs.String("grant", seedbox.GrantPath("root"), "the grant file (default: "+seedbox.GrantPath("root")+")")
 	o.valuesPath = fs.String("values", valuesDefault, valuesUsage)
 	o.namespace = fs.String("namespace", "", "the seedbox's namespace (default: s5n-<login>, or the grant's)")
@@ -999,16 +1143,20 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		return errors.New("no values file: pass --values")
 	}
 	// Check box's old file locations before the chart or the first question.
-	if err := hostFiles(out, o.recordPath, *o.grantPath); err != nil {
-		return err
-	}
-
 	// Read the chart before asking: its catalog is the questions and its values
 	// the defaults. The same value goes to the apply, so one release is asked
-	// about and installed.
+	// about and installed. An existing box's release is read first: its catalog
+	// is what this run asks, and its release is the one it applies.
 	source := chartSource(out)
 	charts := o.charts
 	if charts == nil {
+		read, err := thisBoxRelease(kubeconfig, o.recordPath, *o.grantPath, *o.valuesPath)
+		if err != nil {
+			return err
+		}
+		if err := keepInstalled(ctx, configureCmd, o.chart, read); err != nil {
+			return err
+		}
 		charts = &chartRelease{flags: o.chart, out: out}
 	}
 	chart, err := charts.load(ctx)
@@ -1027,7 +1175,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	// accessible mode: it returns an empty secret without a terminal, which
 	// would install a box with an empty claim token.
 	unattended := yes || !isTerminal(os.Stdin)
-	prompt := newPrompt(terminalSet(plain), startupTheme(*o.valuesPath))
+	prompt := newPrompt(out, terminalSet(plain), startupTheme(*o.valuesPath))
 
 	set := map[string]bool{}
 	o.fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -1036,8 +1184,9 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	if o.dnsFile != "" {
 		resolver = setup.FileResolver{Path: o.dnsFile}
 	}
-	// applied carries the one Jellyfin password when this run made it.
+	// applied carries the app passwords this run generated.
 	var applied release.Result
+	mounts, mountsSet := o.mountOptions()
 	d := &setup.Decision{
 		Host:     setup.LinuxPathHost{},
 		Prompt:   prompt,
@@ -1090,7 +1239,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				BoxValues:     boxValues(kc),
 				// init's apply proves the cluster too: `box bootstrap` on a cluster
 				// box did not install reaches no other apply.
-				NetworkProof: networkPolicyProof(kc, o.recordPath, out),
+				NetworkProof: networkPolicyProof(kc, o.recordPath, false, "box apply", out),
 				// Without the hold, a re-run would move a rolled-back app onto
 				// the image it avoided.
 				Holds:  holds.values,
@@ -1132,6 +1281,9 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 
 		QbittorrentPreset: o.qbtPreset,
 
+		Mounts:    mounts,
+		MountsSet: mountsSet,
+
 		Login:        *o.loginName,
 		LoginSet:     set["login"],
 		DefaultLogin: defaultLogin(),
@@ -1139,9 +1291,10 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		Unattended:   unattended,
 		Adopting:     o.adopting,
 		SwitchesOn:   o.switchesOn,
-		TorrentPort:  o.sourceTorrentPort,
+		SourcePorts:  o.sourcePorts,
 		PathsInNode:  o.pathsInNode,
 		NoticePath:   hostconf.Path(o.recordPath),
+		Command:      o.command,
 		BeforeWrite:  o.beforeWrite,
 	})
 	if err != nil {
@@ -1160,7 +1313,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		out.Line("password: " + res.GeneratedPassword + "  (shown once; box keeps only the hash)")
 	}
 	// The second credential, only on the run that made it.
-	showJellyfinPassword(out, applied)
+	showAppPasswords(out, applied)
 	// A name with no DNS record leaves the records to add and the command that
 	// moves the certificates, in the run's final block.
 	if row, ok := noDNSFollowUp(res.Hosts); ok {
@@ -1172,14 +1325,16 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 	return nil
 }
 
-// showJellyfinPassword prints the password only on the run that made it; the log
+// showAppPasswords prints each app password only on the run that made it; the log
 // keeps the fact, not the value, because a terminal may be scrolled back.
-func showJellyfinPassword(out say.Reporter, res release.Result) {
-	if res.JellyfinPassword == "" {
-		return
+func showAppPasswords(out say.Reporter, res release.Result) {
+	for _, p := range res.Passwords {
+		if p.Password == "" {
+			continue
+		}
+		redact(p.Password)
+		out.Line(p.App + " password: " + p.Password + "  (shown once; sign in to " + p.Name + " as " + p.Login + ", and change it there if you like)")
 	}
-	redact(res.JellyfinPassword)
-	out.Line("jellyfin password: " + res.JellyfinPassword + "  (shown once; sign in to Jellyfin as " + res.JellyfinLogin + ", and change it there if you like)")
 }
 
 // noDNSFollowUp names the hosts without records and the command that moves them
@@ -1290,11 +1445,20 @@ func loginStep(kubeconfig string, pathsInNode bool, out say.Reporter, chart rele
 		if err != nil {
 			return err
 		}
+		// The page's look is an Envoy Gateway Lua filter. A box installed before the
+		// flag existed gets it here, on the path that already owns the controller; a
+		// controller box does not own is left alone and the page stays stock.
+		if on, err := platform.EnsureLua(ctx, kc, chart.Pins.EnvoyGateway); err != nil {
+			out.Warn("the login page: Envoy Gateway's Lua extension could not be turned on (" + err.Error() + "), so the page keeps its stock colours")
+		} else if !on {
+			out.Detail("login page: Envoy Gateway's Lua extension is off, so the page keeps its stock colours")
+		}
 		d := &login.Decision{
 			Open:    func() (login.Cluster, error) { return platform.NewCluster(kc) },
 			Storage: func() (release.StorageClient, error) { return release.NewStorage(kc, login.Namespace) },
 			Host:    login.LinuxHost{},
 			Say:     out,
+			Kubectl: kubectlFor(kc),
 		}
 		_, err = d.Apply(ctx, loginOptions(chart, l, pathsInNode))
 		return err
@@ -1314,6 +1478,7 @@ func loginOptions(chart release.Chart, l setup.Login, pathsInNode bool) login.Op
 		Values:      l.Values,
 		Hosted:      l.Hosted,
 		OwnLogin:    l.OwnLogin,
+		ClientPaths: l.ClientPaths,
 		Namespace:   l.Namespace,
 		OIDC:        l.OIDC,
 	}

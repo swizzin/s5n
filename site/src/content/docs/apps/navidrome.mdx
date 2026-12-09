@@ -1,0 +1,58 @@
+---
+title: Navidrome
+description: A music server for the library the Arrs keep, in a browser and to your phone.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="navidrome" />
+
+Navidrome is a music server for the tree under `/data/media/music`. It reads the files
+your music Arr keeps and streams them to a browser or a phone. Its page is served under
+`/navidrome` behind box's login.
+
+## Having a library first
+
+Navidrome plays; it does not fetch. The music has to be there, which on this box means
+Lidarr has imported it into `/data/media/music`. Switch Lidarr on, add an artist, and let
+its import finish before the page has anything to show. If the library was already on
+this box, Navidrome reads it as it is, and its first scan is the one that fills the page.
+
+## Signing in
+
+The box's login is the app's login. The login tells Navidrome which account it admitted,
+and the first account it sees becomes Navidrome's administrator, so the person box knows
+is the one who can change its settings. There is no second password for the browser.
+
+## Phone apps
+
+A player that speaks Subsonic (Symfonium, DSub and the rest) signs in with a username and a
+password, not with a browser session. The address is:
+
+```
+https://<domain>/navidrome
+```
+
+The username is the box login's name and the password is the one box prints on the run that
+installs Navidrome: the wiring Job gives the administrator that password, because the header
+login creates it with one nobody can type. The printed password is shown once, so keep it;
+changing it in Navidrome's own account page replaces it.
+
+`/navidrome/rest` is the only part of Navidrome served without the login, and the Gateway
+removes the login's forwarding headers on it, so a player cannot present itself as someone
+it is not. The browser page under `/navidrome/` still asks the portal first.
+
+## What box sets up
+
+- **The music folder**, `/data/media/music`, read-only to the app: it reads the library
+  and writes nothing there. Its database and cache live on the config claim.
+- **The base path**, `/navidrome`, so its pages and assets resolve under the route.
+- **The proxies it believes**, the cluster's own pod network: a `Remote-User` header from
+  any other address is ignored, so the login's word cannot be forged from outside.
+
+## What's yours
+
+- **The scan**, when you add music by hand rather than through Lidarr.
+- **Users and sharing**, on the app's own settings page, after the first account.
+- **Playlists**, stars and play counts, which are the app's own state and travel with a
+  migration.

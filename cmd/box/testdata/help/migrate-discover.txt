@@ -8,6 +8,9 @@ Options:
   --out <file>
         write the snapshot here (default:
         /var/lib/s5n/migrate/migrate-<time>-survey.tar.gz)
+  --data-path <dir>
+        the source's data root, for a source running no download client
+        (default: asked)
   --namespace <namespace>
         read only this namespace (repeatable; default: every namespace)
   --from-dir <dir>
@@ -32,6 +35,9 @@ Advanced:
 Examples:
   # read the cluster and plan the move
   sudo box migrate discover
+
+  # name the data root of a source that runs no download client
+  sudo box migrate discover --data-path /srv/library
 
   # plan from saved manifests
   sudo box migrate discover --from-dir ./manifests

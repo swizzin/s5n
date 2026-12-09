@@ -80,7 +80,7 @@ func TestRenderOIDCNoClientsIsNoProvider(t *testing.T) {
 		EncryptionKey: testKey,
 		Theme:         BaseDark,
 		AssetPath:     AssetPath,
-		Rules:         Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin),
+		Rules:         Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil),
 		OIDC:          &OIDC{},
 	})
 	if err != nil {

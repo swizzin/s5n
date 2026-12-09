@@ -35,14 +35,32 @@ type BazarrOwned struct {
 // that this Job initialized that instance. Seerr's own initialized flag says a Seerr is
 // set up, not who did it, and a person who deletes the admin it made must not have a
 // whole setup written under them on the next run.
+//
+// Servers records the Arr entries this Job created or adopted, keyed by the Arr
+// instance's name, with the sha256 of the key last written: Seerr answers the key
+// itself, and the fingerprint keeps the record a fact about a rotation rather than a
+// copy of the Secret. A recorded id of 0 is Seerr's first entry, so presence in the map
+// is what says the id is ours.
 type SeerrOwned struct {
-	Initialized bool `json:"initialized,omitempty"`
+	Initialized bool                        `json:"initialized,omitempty"`
+	Servers     map[string]SeerrServerOwned `json:"servers,omitempty"`
 }
 
-// PbhOwned is what the Job owns in PeerBanHelper: one downloader, recorded by the
-// string id in PBH's own config. No fingerprint: it holds no secret.
+// SeerrServerOwned is one Arr server entry in a Seerr instance.
+type SeerrServerOwned struct {
+	ID          int    `json:"id"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// PbhOwned is what the Job owns in PeerBanHelper: one downloader per torrent client
+// the release runs, recorded by the string id in PBH's own config. No fingerprint:
+// neither holds a secret.
+//
+// Downloader is qBittorrent's id and is the key a recorded box already carries;
+// renaming it would forget an owned downloader on upgrade.
 type PbhOwned struct {
-	Downloader string `json:"downloader,omitempty"`
+	Downloader   string `json:"downloader,omitempty"`
+	Transmission string `json:"transmission,omitempty"`
 }
 
 // QuiOwned is what the Job owns in qui, whose instance is registered with the account
@@ -81,11 +99,15 @@ type MaintainerrOwned struct {
 }
 
 // ArrOwned is what the Job owns on one Arr instance: the qBittorrent client and,
-// when the release runs it, the SABnzbd one. Neither stores a credential the Job can
-// read back, so there is no fingerprint.
+// when the release runs them, the SABnzbd, NZBGet, Transmission and rTorrent ones.
+// None stores a credential the Job can read back, so there is no fingerprint.
 type ArrOwned struct {
 	DownloadClient int `json:"downloadClient,omitempty"`
 	Sabnzbd        int `json:"sabnzbd,omitempty"`
+	Nzbget         int `json:"nzbget,omitempty"`
+	Transmission   int `json:"transmission,omitempty"`
+	Rtorrent       int `json:"rtorrent,omitempty"`
+	Deluge         int `json:"deluge,omitempty"`
 }
 
 // ProwlarrOwned is what the Job owns in Prowlarr: one application per Arr instance,
@@ -177,6 +199,74 @@ func (o *OwnedRecord) SetArrSabnzbdClientID(instance string, id int) {
 	}
 	rec := o.Arr[instance]
 	rec.Sabnzbd = id
+	o.Arr[instance] = rec
+}
+
+// ArrNzbgetClientID returns the recorded id for an Arr instance's NZBGet
+// download client, or 0 when nothing is recorded.
+func (o *OwnedRecord) ArrNzbgetClientID(instance string) int {
+	return o.Arr[instance].Nzbget
+}
+
+// SetArrNzbgetClientID records the id of the NZBGet client the Job created or
+// adopted for an Arr instance.
+func (o *OwnedRecord) SetArrNzbgetClientID(instance string, id int) {
+	if o.Arr == nil {
+		o.Arr = map[string]ArrOwned{}
+	}
+	rec := o.Arr[instance]
+	rec.Nzbget = id
+	o.Arr[instance] = rec
+}
+
+// ArrTransmissionClientID returns the recorded id for an Arr instance's
+// Transmission download client, or 0 when nothing is recorded.
+func (o *OwnedRecord) ArrTransmissionClientID(instance string) int {
+	return o.Arr[instance].Transmission
+}
+
+// SetArrTransmissionClientID records the id of the Transmission client the Job
+// created or adopted for an Arr instance.
+func (o *OwnedRecord) SetArrTransmissionClientID(instance string, id int) {
+	if o.Arr == nil {
+		o.Arr = map[string]ArrOwned{}
+	}
+	rec := o.Arr[instance]
+	rec.Transmission = id
+	o.Arr[instance] = rec
+}
+
+// ArrRtorrentClientID returns the recorded id for an Arr instance's rTorrent
+// download client, or 0 when nothing is recorded.
+func (o *OwnedRecord) ArrRtorrentClientID(instance string) int {
+	return o.Arr[instance].Rtorrent
+}
+
+// SetArrRtorrentClientID records the id of the rTorrent client the Job created or
+// adopted for an Arr instance.
+func (o *OwnedRecord) SetArrRtorrentClientID(instance string, id int) {
+	if o.Arr == nil {
+		o.Arr = map[string]ArrOwned{}
+	}
+	rec := o.Arr[instance]
+	rec.Rtorrent = id
+	o.Arr[instance] = rec
+}
+
+// ArrDelugeClientID returns the recorded id for an Arr instance's Deluge download
+// client, or 0 when nothing is recorded.
+func (o *OwnedRecord) ArrDelugeClientID(instance string) int {
+	return o.Arr[instance].Deluge
+}
+
+// SetArrDelugeClientID records the id of the Deluge client the Job created or adopted
+// for an Arr instance.
+func (o *OwnedRecord) SetArrDelugeClientID(instance string, id int) {
+	if o.Arr == nil {
+		o.Arr = map[string]ArrOwned{}
+	}
+	rec := o.Arr[instance]
+	rec.Deluge = id
 	o.Arr[instance] = rec
 }
 
@@ -413,6 +503,27 @@ func (o *OwnedRecord) SetSeerrInitialized(instance string) {
 	o.Seerr[instance] = rec
 }
 
+// SeerrServer returns the recorded Arr server entry for one Seerr instance, its id, its
+// fingerprint, and whether it is on record at all (Seerr's first id is 0).
+func (o *OwnedRecord) SeerrServer(instance, arr string) (id int, fingerprint string, recorded bool) {
+	rec, ok := o.Seerr[instance].Servers[arr]
+	return rec.ID, rec.Fingerprint, ok
+}
+
+// SetSeerrServer records the Arr server entry the Job created or adopted, with the
+// fingerprint of the key just proven. Call it only after the write succeeded.
+func (o *OwnedRecord) SetSeerrServer(instance, arr string, id int, fingerprint string) {
+	if o.Seerr == nil {
+		o.Seerr = map[string]SeerrOwned{}
+	}
+	rec := o.Seerr[instance]
+	if rec.Servers == nil {
+		rec.Servers = map[string]SeerrServerOwned{}
+	}
+	rec.Servers[arr] = SeerrServerOwned{ID: id, Fingerprint: fingerprint}
+	o.Seerr[instance] = rec
+}
+
 // PbhDownloaderID returns the recorded downloader id, or "" when nothing is
 // recorded (a first run, or an install predating this record).
 func (o *OwnedRecord) PbhDownloaderID() string {
@@ -428,4 +539,22 @@ func (o *OwnedRecord) SetPbhDownloaderID(id string) {
 		o.Pbh = &PbhOwned{}
 	}
 	o.Pbh.Downloader = id
+}
+
+// PbhTransmissionID returns the recorded Transmission downloader id, or "" when
+// nothing is recorded.
+func (o *OwnedRecord) PbhTransmissionID() string {
+	if o.Pbh == nil {
+		return ""
+	}
+	return o.Pbh.Transmission
+}
+
+// SetPbhTransmissionID records the Transmission downloader the Job created or
+// adopted.
+func (o *OwnedRecord) SetPbhTransmissionID(id string) {
+	if o.Pbh == nil {
+		o.Pbh = &PbhOwned{}
+	}
+	o.Pbh.Transmission = id
 }

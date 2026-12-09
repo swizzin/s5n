@@ -26,7 +26,9 @@ global:
 # The data contract. Every app mounts the same claim at /data:
 #   /data/downloads/<category>   qBittorrent save paths
 #   /data/media/<category>      Arr root folders
-# One filesystem, one path, so hardlinks always work.
+#   /data/sync                  Syncthing's folders (its default; any /data path works)
+# One filesystem, one path, so hardlinks always work. A granted mount is one more
+# directory under /data, and its name may not be one of these three.
 #
 # The chart creates no storage: both settings name claims that already exist in the
 # release namespace, and a render that can see the cluster refuses a name no object has.
@@ -41,6 +43,10 @@ storage:
     # /config/sonarr. Those subdirectories must already exist and be owned by
     # puid:pgid.
     existingClaim: s5n-config
+  # Directories root granted besides the data root, one entry per name: box creates
+  # each claim and every app mounts it at /data/<name>, so a second disk stays where
+  # it is. A name may not be one of the contract directories above.
+  mounts: {}
 
 # TLS. Nothing in this chart renders from this key: `box configure` picks Let's Encrypt when the
 # box has a public address and a self-signed certificate when it does not, and setting
@@ -116,6 +122,9 @@ secrets:
   plexClaimToken: ""
 
 apps:
+  # `route` (every app, on unless false) takes the app's web route off the Gateway: its
+  # pods, Service and login stay and apps inside the release still call it, but nothing on
+  # the box opens its page, phone and desktop clients included. Instances share it.
   qbittorrent:
     enabled: true
     image:
@@ -137,6 +146,9 @@ apps:
     # qBittorrent has no URL base setting; the route strips the prefix.
     rewritePath: true
     torrent:
+      # The port's switch is the user's: off renders no peers Service, so nothing off this
+      # box answers on the port. The number and the Service's type stay the grant's.
+      enabled: true
       # The peer port: peers must be told the one they can reach, and with a NodePort Service it
       # must sit in the cluster's NodePort range.
       #
@@ -154,6 +166,93 @@ apps:
         externalTrafficPolicy: Local
         # Optional annotations for the peers Service, e.g. metallb.io/loadBalancerIPs
         # when type is LoadBalancer.
+        annotations: {}
+    resources: {}
+    env: {}
+
+  transmission:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 9091
+    # Its RPC URL is the route's prefix (rpc-url, set by the init container), so the
+    # route keeps the path rather than stripping it.
+    torrent:
+      # The port's switch is the user's: off renders no peers Service on the node.
+      enabled: true
+      # The peer port, as qBittorrent's: peers must reach the one number the grant holds.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    resources: {}
+    env: {}
+
+  rtorrent:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml: the daemon only, rTorrent 0.16.29.
+      variant: default
+    # The web tier is two images beside the daemon: php-fpm serving ruTorrent's tree, and
+    # the unprivileged nginx in front of it. `default` is the slim ruTorrent build;
+    # `full` adds ffmpeg and sox for the screenshot and spectrogram plugins.
+    rutorrent:
+      image:
+        variant: default
+    web:
+      image:
+        variant: default
+    # nginx listens here; ruTorrent builds its links from the page's own location, so
+    # the route keeps this prefix and never strips it (apps/rutorrent/README.md,
+    # "Under a path prefix").
+    port: 8080
+    urlBase: /rutorrent
+    rewritePath: false
+    # The tuning preset the init container seeds into rtorrent.preset.rc once: light, 1g
+    # or 10g+. Empty seeds nothing.
+    preset: ""
+    torrent:
+      # The port's switch is the user's: off renders no peers Service on the node.
+      enabled: true
+      # The peer port, as qBittorrent's and Transmission's: the grant owns it.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    resources: {}
+    env: {}
+
+  deluge:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 8112
+    # Its web UI builds its links and its session cookie from web.conf's base, so the
+    # route keeps the path rather than stripping it.
+    rewritePath: false
+    # The tuning preset the init container seeds into session-settings.json once, where the
+    # file is empty: light, 1g or 10g+. Empty seeds nothing.
+    preset: ""
+    # Deluge's desktop client talks to the daemon's own RPC port, 58846, which is on the
+    # pod network on either switch (autobrr's downloader dials it). This switch is the
+    # outside and starts closed; the port on the node is the grant's either way.
+    thinClient:
+      enabled: false
+      # The daemon port on the node, as the peer port is: a NodePort is a port on the node,
+      # shared with every other box, so the grant owns it and box picks it.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
+        annotations: {}
+    torrent:
+      # The port's switch is the user's: off renders no peers Service on the node.
+      enabled: true
+      # The peer port, as qBittorrent's: peers must reach the one number the grant holds.
+      service:
+        type: NodePort
+        externalTrafficPolicy: Local
         annotations: {}
     resources: {}
     env: {}
@@ -203,6 +302,44 @@ apps:
     port: 9696
     envPrefix: PROWLARR
     resources: {}
+    env: {}
+
+  # Jackett is opt-in: a second indexer tool beside Prowlarr, for a person whose indexer
+  # list is a Jackett one. Nothing here wires its indexers into an Arr: each one's
+  # Torznab feed is added by hand, with the key the app minted.
+  jackett:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 9117
+    # Its prefix is its own BasePathOverride, which the init container seals before every
+    # start, so the app builds its URLs under /jackett and the route keeps the path.
+    rewritePath: false
+    resources: {}
+    env: {}
+
+  # NZBHydra2 is opt-in: a Newznab indexer proxy beside Prowlarr and Jackett, for a
+  # box whose indexer list already is an NZBHydra2 one. Nothing here wires its
+  # indexers into an Arr: each one's Newznab feed is added by hand, with the key
+  # the app minted.
+  nzbhydra2:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 5076
+    # Its prefix is its own main.urlBase, which the init container seals before every
+    # start, so the app builds its URLs under /nzbhydra2 and the route keeps the path.
+    rewritePath: false
+    resources:
+      # The image sets -Xmx256M in JAVA_TOOL_OPTIONS (apps/nzbhydra2/Dockerfile:9 at
+      # 9.4.0), so the heap has its own ceiling and the limit only has to hold the
+      # JVM and its metaspace.
+      requests:
+        memory: 192Mi
+      limits:
+        memory: 512Mi
     env: {}
 
   # Plex first: Tautulli and Seerr both attach to it. A missing or expired claim token leaves
@@ -280,6 +417,43 @@ apps:
     resources: {}
     env: {}
 
+  # Opt-in: a third media server, software-transcoding until a GPU is a platform feature.
+  # Served at emby.<domain>: its web client and API are rooted at / (/web, /emby) and it has no
+  # base-URL setting, so no prefix can serve it. It signs its players in itself, so that host
+  # bypasses the box's login (catalog.yaml), and its first-run wizard is closed inside the pod
+  # by an init container (templates/workloads.yaml).
+  emby:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 8096
+    # No prefix is used: the catalog serves this app at its own host name, so the route
+    # matches its whole site root.
+    rewritePath: true
+    resources: {}
+    env: {}
+
+  # Navidrome is opt-in: a music server for the library the Arrs keep, and a box that
+  # installs the defaults has no music tree. Its page is served under /navidrome by its
+  # own ND_BASEURL, behind the box's login, which signs the person in by header.
+  navidrome:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 4533
+    # ND_BASEURL is set from the instance name, so the app builds its own asset URLs
+    # under it and the route keeps the prefix.
+    rewritePath: false
+    # The proxies whose Remote-User header Navidrome believes: the Gateway's pods, as the
+    # cluster's pod network. box writes the Nodes' podCIDRs here at init, as it does for
+    # Jellyfin's knownProxies; empty means the header is ignored and the app's own login
+    # page answers.
+    trustedProxies: []
+    resources: {}
+    env: {}
+
   # qui is opt-in: a second UI for the same qBittorrent, for its cross-seed and automation.
   # It serves itself under /qui (its own baseUrl), so the route keeps the prefix.
   qui:
@@ -305,6 +479,24 @@ apps:
     port: 7474
     # autobrr's baseUrl is set by the chart from the instance name; nothing is
     # stripped, because the app builds its own asset URLs under the prefix.
+    rewritePath: false
+    resources: {}
+    env: {}
+
+  # flood is opt-in: a second UI over the same qBittorrent, and an idle one until it is pointed
+  # at a client. It serves itself under /flood (its own baseuri).
+  flood:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 3000
+    # The one client Flood drives: rtorrent, qbittorrent, transmission or deluge. Empty
+    # is rtorrent when it is on and qbittorrent otherwise; a client that is not enabled
+    # is refused, because Flood's only network edge is the client it names.
+    client: ""
+    # Flood's baseuri is set by the chart from the instance name; nothing is stripped,
+    # because the app builds its own asset URLs under the prefix.
     rewritePath: false
     resources: {}
     env: {}
@@ -375,6 +567,30 @@ apps:
     resources: {}
     env: {}
 
+  # NZBGet is opt-in: a second usenet client, beside SABnzbd or instead of it. Its web UI
+  # writes relative asset and API URLs (webui/index.html, webui/index.js at v26.3), so it is
+  # served under /nzbget by stripping the prefix rather than by a base-URL key, which its
+  # configuration does not have. Its own login is off: the edge is the only login.
+  #
+  # The init containers move its downloads from the image's /config to the data contract, and
+  # write the Arrs' categories; box writes the addresses NZBGet lets in without a password,
+  # the cluster's pod network, as it does for the other apps that trust a forwarded address.
+  nzbget:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 6789
+    # Nothing is kept, so the route strips /nzbget: the UI's assets and its JSON-RPC calls are
+    # relative, and a prefix it knew nothing about would never be in them.
+    rewritePath: true
+    # The addresses NZBGet lets in without a password, as a comma-separated list of addresses
+    # or masks. box writes the cluster's pod network here at init; empty is a plain install,
+    # where the app's login is already off and the NetworkPolicy is the limit.
+    authorizedIP: []
+    resources: {}
+    env: {}
+
   # PeerBanHelper is opt-in: once connected it bans peers on the rules it ships, and it wants
   # a host name of its own (its WebUI calls /api/... from the site root). Its memory limit is
   # load-bearing: the JVM sizes its heap at 85% of it, and at 85% of the node's without one.
@@ -411,6 +627,22 @@ apps:
     resources: {}
     env: {}
 
+  # Netronome is opt-in: it measures the connection and keeps the history, and nothing here
+  # starts a test. Its own configuration is a config.toml the chart writes, through the pod's
+  # init container, on the config claim, and it serves itself under /netronome by its own base
+  # URL.
+  netronome:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    port: 7575
+    # The app builds its asset and API URLs from server.base_url, which the chart writes as
+    # this instance's path, so the route keeps the prefix.
+    rewritePath: false
+    resources: {}
+    env: {}
+
   # Maintainerr is opt-in: it deletes media, torrents and leftover folders on rules the
   # operator writes. It has no login of its own, so the edge is the only thing between it and
   # the network.
@@ -422,5 +654,68 @@ apps:
     port: 6246
     # BASE_PATH is set by the chart from the instance name; nothing is stripped.
     rewritePath: false
+    resources: {}
+    env: {}
+
+  # Calibre-Web is opt-in: it reads the ebooks a box keeps, and a box with no library has
+  # nothing for it to show. Its page is served under /calibre-web behind the box's login, and
+  # the login is its sign-in: the init step names the header the edge forwards.
+  calibre-web:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    # The image's own listening port (CALIBRE_PORT).
+    port: 8083
+    # The page builds its URLs from X-Script-Name, which the route sets to the instance's
+    # path, so nothing is stripped.
+    rewritePath: false
+    resources: {}
+    env: {}
+
+  # jfa-go is opt-in: it hands out Jellyfin accounts, and a box whose media server is
+  # Plex has nothing for it to invite people onto. Its page is behind the box's login;
+  # the invite page an invited person opens is the one public page (catalog.yaml).
+  jfa-go:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    # The image's own listening port.
+    port: 8056
+    # Every URL comes from ui.url_base, which the init container writes, so the route
+    # keeps /jfa-go and nothing is stripped.
+    rewritePath: false
+    resources: {}
+    env: {}
+
+  # Syncthing is opt-in: a box with no other machine to sync with has nothing for it to do.
+  # Its GUI is served under /syncthing behind the box's login; its sync port is on the node.
+  syncthing:
+    enabled: false
+    image:
+      # A blessed variant from variants.yaml; a tag or digest pin stays in its repository.
+      variant: default
+    # The GUI port, on the pod only: the Gateway is the one caller the NetworkPolicy admits.
+    port: 8384
+    # The GUI builds its asset and API URLs relative to the page it was served (its own
+    # app.js sets `urlbase = 'rest'`), so the route strips the prefix.
+    rewritePath: true
+    sync:
+      # The port's switch is the user's: off renders no sync Service, so no peer off this
+      # box can dial it. The number and the Service's type stay the grant's.
+      enabled: true
+      # The sync port: a peer is told the one it can reach, so with a NodePort Service it must
+      # sit in the cluster's NodePort range. No chart default, as qBittorrent's peer port: a
+      # fixed number is what collides, and `box configure` picks one in the lower band and
+      # records it in the grant. A helm install must set this key, and is refused without it.
+      service:
+        # NodePort on the node's own address, with TCP and QUIC on that one number: the port
+        # Syncthing announces is the one a peer dials. Local keeps each peer's real address.
+        type: NodePort
+        externalTrafficPolicy: Local
+        # Optional annotations for the sync Service, e.g. metallb.io/loadBalancerIPs
+        # when type is LoadBalancer.
+        annotations: {}
     resources: {}
     env: {}

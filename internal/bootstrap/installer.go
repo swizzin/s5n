@@ -66,6 +66,9 @@ type K0sInstaller struct {
 	// BinPath, StateDir and ConfPath are the install target, k0s's state and the admin
 	// kubeconfig it writes. Empty means the constants.
 	BinPath, StateDir, ConfPath string
+	// ReleaseBase is where k0s's assets are served; empty is its own release page. The
+	// e2e reads a fixture from a server of its own.
+	ReleaseBase string
 	// Timeout and Interval bound the readiness wait. Zero means the defaults.
 	Timeout, Interval time.Duration
 	// Now and Sleep are the clock, so the wait is testable without waiting.
@@ -92,7 +95,7 @@ func (k K0sInstaller) Install(ctx context.Context, plan InstallPlan) error {
 	if plan.SHA256 == "" {
 		return fmt.Errorf("no checksum for k0s %s on %q: the chart pins one per architecture, and box installs nothing it cannot verify", plan.Version, arch)
 	}
-	rel := k0sRelease{Version: plan.Version, Arch: arch, SHA256: plan.SHA256}
+	rel := k0sRelease{Version: plan.Version, Arch: arch, SHA256: plan.SHA256, Base: k.ReleaseBase}
 	if why := installRefusal(plan, k.root(), k.evidence()); why != "" {
 		return errors.New(why)
 	}

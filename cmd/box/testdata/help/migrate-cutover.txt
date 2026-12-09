@@ -24,6 +24,9 @@ Options:
   --out <file>
         the final snapshot to write (default:
         /var/lib/s5n/migrate/migrate-<time>-final.tar.gz)
+  --data-path <dir>
+        the source's data root, for a source running no download client
+        (default: asked)
   --namespace <namespace>
         read only this namespace (repeatable; default: every namespace)
   --from-dir <dir>

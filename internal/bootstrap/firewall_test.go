@@ -275,6 +275,14 @@ func TestWithFirewallTellsTheOperatorAboutAHostBoxDoesNotOwn(t *testing.T) {
 	if got.Firewall.Warning != "" {
 		t.Errorf("box warned about a firewall it can change: %s", got.Firewall.Warning)
 	}
+	// The zone was read: with nothing missing, the plan re-asserts what is there.
+	if !got.Firewall.Trusted {
+		t.Errorf("a zone holding both networks was read as this run's install")
+	}
+	got = (&Decision{Firewall: staticFirewall{running: true, missing: []string{k0sServiceCIDR}}, K0sConfigFile: file}).withFirewall(ctx, managed)
+	if got.Firewall.Trusted {
+		t.Errorf("a zone missing a network was read as trusted: %v", got.Firewall)
+	}
 
 	// No firewalld: nothing to read and nothing to change.
 	got = (&Decision{Firewall: staticFirewall{}}).withFirewall(ctx, managed)
@@ -292,9 +300,64 @@ func TestWithFirewallTellsTheOperatorAboutAHostBoxDoesNotOwn(t *testing.T) {
 	}
 }
 
-// staticFirewall is a Firewall that only answers "is one running".
-type staticFirewall struct{ running bool }
+// staticFirewall is a Firewall that answers whether one is running and which
+// networks its trusted zone lacks.
+type staticFirewall struct {
+	running bool
+	missing []string
+}
 
 func (f staticFirewall) Running(context.Context) bool { return f.running }
 
 func (f staticFirewall) Trust(context.Context, []string) error { return nil }
+
+func (f staticFirewall) Missing(context.Context, []string) ([]string, error) {
+	return f.missing, nil
+}
+
+// The plan's read: a network is missing until the zone holds it in both halves, so
+// a zone whose permanent half was edited but not reloaded is still this run's work.
+func TestMissingIsANetworkTheZoneDoesNotHoldInBothHalves(t *testing.T) {
+	pod, service := k0sPodCIDR, k0sServiceCIDR
+	cases := []struct {
+		name    string
+		trusted []string
+		want    []string
+	}{
+		{
+			name: "nothing trusted",
+			want: []string{pod, service},
+		},
+		{
+			name:    "everything trusted",
+			trusted: []string{"permanent|" + pod, "permanent|" + service, "runtime|" + pod, "runtime|" + service},
+			want:    nil,
+		},
+		{
+			name:    "permanent only",
+			trusted: []string{"permanent|" + pod, "permanent|" + service},
+			want:    []string{pod, service},
+		},
+		{
+			name:    "one running half missing",
+			trusted: []string{"permanent|" + pod, "permanent|" + service, "runtime|" + service},
+			want:    []string{pod},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := map[string]bool{}
+			for _, entry := range tc.trusted {
+				tr[entry] = true
+			}
+			f := Firewalld{Run: &fakeFirewallCmd{running: true, trusted: tr}}
+			got, err := f.Missing(context.Background(), []string{pod, service})
+			if err != nil {
+				t.Fatalf("Missing: %v", err)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("Missing = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

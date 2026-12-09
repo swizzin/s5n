@@ -35,7 +35,9 @@ sudo box bootstrap
    network access from the host, the plan says so, and the answer is kept in
    `/etc/s5n/box.yaml` so no later run asks. A server that already runs a cluster box did not
    install gets one question about it instead, default yes. Either way `guard.host: off` in
-   `/etc/s5n/box.yaml` and another `sudo box bootstrap` turn it off.
+   `/etc/s5n/box.yaml` and another `sudo box bootstrap` turn it off. A host whose kernel
+   can't filter packets says `host guard off: this kernel can't filter packets` once and
+   carries on; `box status` shows `guard off · kernel can't filter`.
 
 ## After the install
 

@@ -1,0 +1,33 @@
+---
+title: NZBHydra2
+description: A usenet indexer proxy the Arrs read over Newznab.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="nzbhydra2" />
+
+NZBHydra2 runs the usenet indexers you add and answers them as one Newznab
+feed. It is another indexer tool on the box: [Prowlarr](/apps/prowlarr/) is the
+one the Arrs are set up with, and [Jackett](/apps/jackett/) is the one for a
+tracker list; NZBHydra2 is here for a box whose indexer list already is an
+NZBHydra2 one. It has no login of its own: box's login is in front of its page.
+
+## What box sets up
+
+- **Its page under `/nzbhydra2`,** at the address box serves the box's other apps
+  on. NZBHydra2's own URL base is set for it, so the page and its API answer under
+  that path.
+- **Its own login off,** so the page opens behind box's login and not a second
+  form. Only the box's gateway and the apps it calls reach its port.
+- **An update check that is off,** because the image is pinned and box moves it.
+- **Its heap bounded.** The image caps the JVM's heap itself, so the pod's memory
+  limit does not have to guess for it.
+
+## What's yours
+
+- **Your indexers.** Add them on its page, as on any NZBHydra2.
+- **One Newznab feed, added to an Arr or Prowlarr by hand.** Its page shows the
+  API address inside the box, and the key it minted is what a caller needs.
+  Nothing here copies NZBHydra2's indexers into an Arr, and Prowlarr does not
+  either: the lists stay separate, so pick one tool to be the list the Arrs read.

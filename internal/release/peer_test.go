@@ -37,6 +37,10 @@ func deployedFor(t *testing.T, f *fakes, chart Chart) map[string]any {
 	if err != nil {
 		t.Fatalf("load the fixture files: %v", err)
 	}
+	sb.Groups = chartGroups(t, chart)
+	if _, err := sb.MigrateGrant(); err != nil {
+		t.Fatal(err)
+	}
 	effective, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		t.Fatalf("effective values: %v", err)
@@ -93,9 +97,7 @@ func TestABoxWithNoRecordedPortKeepsThePortItsReleaseHas(t *testing.T) {
 
 func TestARecordedPortIsNotMovedByTheAdoption(t *testing.T) {
 	f, chart := peerFakes(t)
-	rewrite(t, f.grantPath, map[string]string{
-		"  qbittorrent:\n    enabled: true": "  qbittorrent:\n    enabled: true\n    torrent:\n      port: 30042",
-	})
+	appendFile(t, f.grantPath)
 	deployed := deployedFor(t, f, chart)
 	qbt := deployed["apps"].(map[string]any)["qbittorrent"].(map[string]any)
 	qbt["torrent"].(map[string]any)["port"] = legacyPeerPort
@@ -140,5 +142,55 @@ func TestAChartWithoutThePeerPortIsNotGivenOne(t *testing.T) {
 	}
 	if strings.Contains(f.out.String(), "torrent port:") {
 		t.Fatalf("box reported a port decision for a chart that has none:\n%s", f.out)
+	}
+}
+
+// sonarrTorrentValues declares a second app's port block, the shape a chart gives
+// an app that exposes one.
+const sonarrTorrentValues = `apps:
+  sonarr:
+    torrent:
+      service:
+        type: NodePort
+`
+
+// A second app with a declared port is refused when a first install has none: the
+// chart's old default is qBittorrent's history, not a number to give another app.
+func TestASecondAppsPortIsRefusedWithoutOne(t *testing.T) {
+	f, _ := peerFakes(t)
+	f.writeValues(t, "apps:\n  qbittorrent:\n    enabled: false\n")
+	f.writeValues(t, sonarrTorrentValues)
+	f.rel.exists = false
+
+	_, err := f.apply(t)
+	if err == nil || !strings.Contains(err.Error(), "apps.sonarr.torrent.port") || !strings.Contains(err.Error(), "box configure") {
+		t.Fatalf("apply = %v, want a refusal naming apps.sonarr.torrent.port and box configure\n%s", err, f.out)
+	}
+	if len(f.rel.upgraded) != 0 {
+		t.Fatalf("a first install with no second app port was installed: %v", f.rel.upgraded)
+	}
+}
+
+// A second app's port that the running release has is kept, like qBittorrent's:
+// moving it would drop the connections already dialling it.
+func TestASecondAppsPortTheReleaseHasIsKept(t *testing.T) {
+	f, chart := peerFakes(t)
+	f.writeValues(t, "apps:\n  qbittorrent:\n    enabled: false\n")
+	f.writeValues(t, sonarrTorrentValues)
+	deployed := deployedFor(t, f, chart)
+	sonarr := deployed["apps"].(map[string]any)["sonarr"].(map[string]any)
+	sonarr["torrent"].(map[string]any)["port"] = 30047
+	f.rel.values = deployed
+	f.rel.exists = true
+
+	if _, err := f.apply(t); err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	installed := f.rel.upgraded[0]["apps"].(map[string]any)["sonarr"].(map[string]any)
+	if got := installed["torrent"].(map[string]any)["port"]; got != 30047 {
+		t.Fatalf("the second app's port this apply installed = %v, want the release's 30047", got)
+	}
+	if got := f.out.String(); !strings.Contains(got, "listing port: 30047 (already this box's; kept)") {
+		t.Fatalf("box did not say it kept the second app's port:\n%s", got)
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 	"time"
 
 	"github.com/swizzin/s5n/internal/say"
@@ -37,6 +39,9 @@ type fakeRelease struct {
 
 	receipt    Receipt
 	receiptErr error
+	// receiptAfterUpgrade is what this run's wiring writes: the plan read sees the
+	// previous run's receipt, the wait sees this one.
+	receiptAfterUpgrade *Receipt
 
 	// job is the Job's log; jobHang keeps it open and empty, a quiet pod.
 	job     []string
@@ -80,6 +85,9 @@ func (f *fakeRelease) Upgrade(_ context.Context, chart Chart, values map[string]
 	f.values, f.exists = values, true
 	f.releaseRecord = true
 	f.chartVersion = chart.Version
+	if f.receiptAfterUpgrade != nil {
+		f.receipt = *f.receiptAfterUpgrade
+	}
 	if f.events != nil {
 		*f.events = append(*f.events, "helm")
 	}
@@ -138,6 +146,13 @@ type fakeStorage struct {
 	planErr  error
 	plans    int
 	applied  []StorageObject
+	// mountClaims are the mounts the fake's cluster holds, by claim name, and removed
+	// is what a run asked it to delete.
+	mountClaims []string
+	// mountPaths is where each mount's volume points; a name with none is /mnt/<name>.
+	mountPaths map[string]string
+	removalErr error
+	removed    []Removal
 	// applyErr fails applyErrOn ("Kind/Name"), or any write when empty.
 	applyErr   error
 	applyErrOn string
@@ -185,6 +200,42 @@ func (f *fakeStorage) Plan(_ context.Context, _ string, vols []seedbox.Volume) (
 		out = append(out, StorageObject{Kind: "PersistentVolumeClaim", Name: v.Claim, Detail: "volume " + v.Claim})
 	}
 	return out, nil
+}
+
+// PlanRemovals reports the mount claims the fake holds and the grant no longer names;
+// the fake records the grant's own mounts, so a test can remove one between applies.
+func (f *fakeStorage) PlanRemovals(_ context.Context, _ string, vols []seedbox.Volume) ([]Removal, error) {
+	if f.removalErr != nil {
+		return nil, f.removalErr
+	}
+	wanted := map[string]bool{}
+	for _, v := range vols {
+		wanted[v.Claim] = true
+	}
+	var out []Removal
+	for _, claim := range f.mountClaims {
+		if wanted[claim] {
+			continue
+		}
+		name := strings.TrimPrefix(claim, "testbox-s5n-mount-")
+		path := "/mnt/" + name
+		if p, ok := f.mountPaths[claim]; ok {
+			path = p
+		}
+		out = append(out, Removal{Mount: name, Claim: claim, Path: path})
+	}
+	return out, nil
+}
+
+func (f *fakeStorage) Remove(ctx context.Context, r Removal) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.removed = append(f.removed, r)
+	if f.events != nil {
+		*f.events = append(*f.events, "removed:"+r.Claim)
+	}
+	return nil
 }
 
 func (f *fakeStorage) Backed(_ context.Context, vols []seedbox.Volume) (bool, error) {
@@ -381,7 +432,57 @@ func rewrite(t *testing.T, path string, repl map[string]string) {
 
 func (f *fakes) writeValues(t *testing.T, content string) {
 	t.Helper()
-	if err := os.WriteFile(f.values, []byte(content), 0o600); err != nil {
+	// The values decide which apps run, so a rewrite merges into the file rather
+	// than replacing it: a test that changes a setting keeps the fixture's two
+	// apps on.
+	var add map[string]any
+	if err := yaml.Unmarshal([]byte(content), &add); err != nil {
+		t.Fatal(err)
+	}
+	base := map[string]any{}
+	if data, err := os.ReadFile(f.values); err == nil {
+		if err := yaml.Unmarshal(data, &base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mergeValues(base, add)
+	data, err := yaml.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.values, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mergeValues merges src into dst the way a values document layers: a mapping
+// merges key by key, anything else replaces.
+func mergeValues(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			dm, ok := dst[k].(map[string]any)
+			if !ok {
+				dm = map[string]any{}
+				dst[k] = dm
+			}
+			mergeValues(dm, sm)
+			continue
+		}
+		dst[k] = v
+	}
+}
+
+// appendFile adds a section to one of box's files; the fixture's grant has no
+// `apps:` section, so a test's port gets one at the end.
+func appendFile(t *testing.T, path string) {
+	text := "apps:\n  qbittorrent:\n    torrent:\n      port: 30042\n"
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -798,6 +899,69 @@ func TestTheReceiptIsOneRowAndTheRestIsTheLog(t *testing.T) {
 	if strings.Contains(out, "sonarr/downloadclient") {
 		t.Fatalf("a check is still a row of the screen:\n%s", out)
 	}
+}
+
+// A mount the grant no longer names is a claim and a volume this apply deletes, its
+// host directory and the files in it untouched: the plan says so before the question.
+func TestAMountTheGrantDropsLosesItsVolumeAndKeepsItsFiles(t *testing.T) {
+	f := newFakes(t)
+	mount := filepath.Join(t.TempDir(), "hdd")
+	if err := os.MkdirAll(mount, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(mount, "keep.mkv")
+	if err := os.WriteFile(kept, []byte("media\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grant := f.grantText(t)
+	configBlock := "  config:\n    path: " + f.configPath + "\n"
+	mountBlock := "  mounts:\n    hdd:\n      path: " + mount + "\n"
+	withMount := strings.Replace(grant, configBlock, configBlock+mountBlock, 1)
+	if withMount == grant {
+		t.Fatalf("the fixture grant has no config block to add the mount after:\n%s", grant)
+	}
+	if err := os.WriteFile(f.grantPath, []byte(withMount), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.apply(t); err != nil {
+		t.Fatalf("first apply: %v\n%s", err, f.out)
+	}
+
+	// The cluster holds the mount, and the grant stops naming it.
+	f.store.mountClaims = []string{"testbox-s5n-mount-hdd"}
+	f.store.mountPaths = map[string]string{"testbox-s5n-mount-hdd": mount}
+	f.store.existing["testbox-s5n-mount-hdd"] = true
+	if err := os.WriteFile(f.grantPath, []byte(grant), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	res, err := f.apply(t)
+	if err != nil {
+		t.Fatalf("second apply: %v\n%s", err, f.out)
+	}
+	if len(f.store.removed) != 1 || f.store.removed[0].Mount != "hdd" || f.store.removed[0].Claim != "testbox-s5n-mount-hdd" {
+		t.Fatalf("removed = %+v, want the dropped mount's claim and volume", f.store.removed)
+	}
+	if res.StorageRemoved != 1 {
+		t.Errorf("StorageRemoved = %d, want 1", res.StorageRemoved)
+	}
+	want := "- mount hdd (hostPath " + mount + ", and its files stay there)"
+	if out := f.out.String(); !strings.Contains(out, want) {
+		t.Errorf("the plan does not say %q:\n%s", want, out)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("the drop touched the host directory: %v", err)
+	}
+}
+
+// grantText is the fixture grant as the test has it on disk.
+func (f *fakes) grantText(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(f.grantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 // A caller that draws the receipt itself (a flow folding it under its own step)
@@ -1297,5 +1461,46 @@ func TestUndoRunsAfterCancellation(t *testing.T) {
 	// carry its own, or a silent API server holds the failed run open.
 	if len(f.store.deleteBounded) != 1 || !f.store.deleteBounded[0] {
 		t.Fatalf("undo's Delete had no deadline: %v", f.store.deleteBounded)
+	}
+}
+
+// stepRecorder keeps every step a run starts: a live-only line writes nothing to
+// the transcript, so this is the seam that sees it.
+type stepRecorder struct {
+	say.Reporter
+	started []string
+}
+
+func (r *stepRecorder) Start(op say.Op) say.Handle {
+	r.started = append(r.started, op.StartLine())
+	return r.Reporter.Start(op)
+}
+
+// A bare apply pulls the release before it prints the chart's own row, and a
+// registry is not instant: the screen says it is reading while it waits.
+func TestABareApplySaysItIsReadingTheRelease(t *testing.T) {
+	f := newFakes(t)
+	src := &recordingChartSource{chart: testChart(t)}
+	f.app.Charts = src
+	rec := &stepRecorder{Reporter: f.app.Say}
+	f.app.Say = rec
+
+	if _, err := f.app.Apply(context.Background(), Options{
+		ChartRepo:   "oci://127.0.0.1:5000/charts/s5n",
+		GrantPath:   f.grantPath,
+		ValuesPath:  f.values,
+		PathsInNode: f.pathsInNode,
+		Dirs:        f.host,
+	}); err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	if len(rec.started) == 0 {
+		t.Fatal("the apply started no step")
+	}
+	if got := rec.started[0]; !strings.Contains(got, "reading the release from the registry") {
+		t.Fatalf("the first step is %q, want the chart read", got)
+	}
+	if !strings.Contains(f.out.String(), "s5n "+testChart(t).Version) {
+		t.Fatalf("the chart row is not after the read:\n%s", f.out)
 	}
 }

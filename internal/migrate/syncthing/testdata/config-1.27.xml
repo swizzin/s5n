@@ -1,0 +1,77 @@
+<configuration version="37">
+    <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6" name="laptop" compression="metadata" introducer="false" skipIntroductionRemovals="false" introducedBy="">
+        <address>dynamic</address>
+        <paused>false</paused>
+        <autoAcceptFolders>false</autoAcceptFolders>
+        <maxSendKbps>0</maxSendKbps>
+        <maxRecvKbps>0</maxRecvKbps>
+        <maxRequestKiB>0</maxRequestKiB>
+        <untrusted>false</untrusted>
+        <remoteGUIPort>0</remoteGUIPort>
+    </device>
+    <gui enabled="true" tls="true" debugging="false">
+        <address>0.0.0.0:8384</address>
+        <user>operator</user>
+        <password>$2a$10$abcdefghijklmnopqrstuvwxyz</password>
+        <apikey>0123456789abcdef0123456789abcdef</apikey>
+        <theme>default</theme>
+    </gui>
+    <options>
+        <listenAddress>tcp://0.0.0.0:22000</listenAddress>
+        <listenAddress>quic://0.0.0.0:22000</listenAddress>
+        <globalAnnounceServer>default</globalAnnounceServer>
+        <globalAnnounceEnabled>true</globalAnnounceEnabled>
+        <localAnnounceEnabled>true</localAnnounceEnabled>
+        <localAnnouncePort>21027</localAnnouncePort>
+        <relaysEnabled>true</relaysEnabled>
+        <startBrowser>true</startBrowser>
+        <natEnabled>true</natEnabled>
+        <urAccepted>-1</urAccepted>
+        <autoUpgradeIntervalH>12</autoUpgradeIntervalH>
+        <unackedNotificationID>authenticationUserAndPassword</unackedNotificationID>
+        <minHomeDiskFree unit="%">1</minHomeDiskFree>
+    </options>
+    <defaults>
+        <folder id="" label="" path="~/Sync" type="sendreceive" rescanIntervalS="3600" fsWatcherEnabled="true" fsWatcherDelayS="10" ignorePerms="false" autoNormalize="true">
+            <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6" introducedBy=""></device>
+            <minDiskFree unit="%">1</minDiskFree>
+            <versioning></versioning>
+            <copiers>0</copiers>
+            <pullerMaxPendingKiB>0</pullerMaxPendingKiB>
+            <hashers>0</hashers>
+            <order>random</order>
+            <ignorePerms>false</ignorePerms>
+            <autoNormalize>true</autoNormalize>
+        </folder>
+        <device id="" name="" compression="metadata" introducer="false" skipIntroductionRemovals="false" introducedBy=""></device>
+    </defaults>
+    <folder id="sync" label="Sync" path="/var/syncthing/config/Sync" type="sendreceive" rescanIntervalS="3600" fsWatcherEnabled="true" fsWatcherDelayS="10" ignorePerms="false" autoNormalize="true">
+        <filesystemType>basic</filesystemType>
+        <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6" introducedBy=""></device>
+        <minDiskFree unit="%">1</minDiskFree>
+        <versioning type="simple">
+            <param key="keep" val="5"></param>
+            <param key="cleanoutDays" val="0"></param>
+        </versioning>
+        <copiers>0</copiers>
+        <pullerMaxPendingKiB>0</pullerMaxPendingKiB>
+        <hashers>0</hashers>
+        <order>random</order>
+        <ignorePerms>false</ignorePerms>
+        <autoNormalize>true</autoNormalize>
+    </folder>
+    <folder id="shared" label="Shared" path="/library/Shared" type="sendreceive" rescanIntervalS="3600" fsWatcherEnabled="true" fsWatcherDelayS="10" ignorePerms="false" autoNormalize="true">
+        <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6" introducedBy=""></device>
+        <minDiskFree unit="%">1</minDiskFree>
+        <versioning></versioning>
+        <copiers>0</copiers>
+        <pullerMaxPendingKiB>0</pullerMaxPendingKiB>
+        <hashers>0</hashers>
+        <order>random</order>
+        <ignorePerms>false</ignorePerms>
+        <autoNormalize>true</autoNormalize>
+        <ignore>
+            <line>/.stversions</line>
+        </ignore>
+    </folder>
+</configuration>

@@ -211,8 +211,8 @@ func (d *decision) downloaders(in rewrite.Input, rep *rewrite.Report) error {
 			d.edits = append(d.edits, edit)
 			d.tally.add(configRel, where, "host")
 		}
-		// Wiring manages only the qBittorrent types, and only a downloader the
-		// source already had, filed under the string id `client:` uses
+		// Wiring adopts whichever client's downloader the source had. This pass
+		// records the qBittorrent one, filed under the string id `client:` uses
 		// (docs/box.md, "Migrated connections are adopted by ID"). That id is
 		// stale for configs older than PBH's migration 32, which re-keys each
 		// downloader to a UUID and keeps the old key as `name:`

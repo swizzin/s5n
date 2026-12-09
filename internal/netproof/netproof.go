@@ -34,7 +34,7 @@ const (
 
 // ErrNoProbe means the release's image predates `s5n probe listen`: a newer box
 // running an older chart. Nothing about the cluster was learned, so a caller
-// warns and installs rather than refusing it.
+// refuses unless the operator says to trust it.
 var ErrNoProbe = errors.New("this chart's image predates the network policy proof")
 
 // probeArg is the subcommand every probe pod runs, and the name of the container

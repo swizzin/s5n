@@ -50,10 +50,11 @@ const plexPrefs = "table-token-abc123"
 func plexBox(t *testing.T) (*fakes, *fakeSecret) {
 	t.Helper()
 	f := newFakes(t)
-	rewrite(t, f.grantPath, map[string]string{
-		"  sonarr:\n    enabled: true": "  sonarr:\n    enabled: true\n  plex:\n    enabled: true",
-	})
-	chart := testChart(t)
+	f.writeValues(t, "apps:\n  plex:\n    enabled: true\n")
+	appendFile(t, f.grantPath)
+	chart := realChart(t)
+	f.chart = &chart
+	f.rel.chartVersion = chart.Version
 	f.rel.values = deployedFor(t, f, chart)
 	f.rel.exists = true
 	// An earlier run installed it: namespace, claims and release all exist.
@@ -189,7 +190,10 @@ func TestAFirstInstallSeedsNoPlexToken(t *testing.T) {
 
 func TestApplySkipsTheTokenWhenPlexIsOff(t *testing.T) {
 	f := newFakes(t)
-	chart := testChart(t)
+	chart := realChart(t)
+	f.chart = &chart
+	f.rel.chartVersion = chart.Version
+	appendFile(t, f.grantPath)
 	f.rel.values = deployedFor(t, f, chart)
 	f.rel.exists = true
 	sec := &fakeSecret{data: map[string]string{}}

@@ -102,9 +102,27 @@ func cannotWrite(dataPath string, failed []string, uid, gid int, access Access) 
 }
 
 // missingPathRefusal is the one refusal of a root that is not there yet, shared by
-// configure and bootstrap's preflight.
-func missingPathRefusal(flag, path string) error {
-	return fmt.Errorf("%s %s does not exist: create it (or mount its disk), then run configure again", flag, path)
+// configure and bootstrap's preflight. command is the one the person ran, which is
+// the one that continues the run once the directory is there.
+func missingPathRefusal(command, flag, path string) error {
+	return fmt.Errorf("%s %s does not exist: create it (or mount its disk), then run box %s again", flag, path, command)
+}
+
+// creationRefusal is the one refusal of a root box cannot make, asked at the
+// question: the nearest directory it would be made under is on a read-only
+// filesystem, or it is one box cannot anchor a write on (safefs.OpenOwned's rule).
+// Unknown is never a refusal, as everywhere else.
+func (d *Decision) creationRefusal(path, anchor string, uid, gid int) error {
+	if anchor == "" || anchor == path {
+		return nil
+	}
+	if access := d.Host.CanWrite(anchor, "", uid, gid); access == AccessReadOnly {
+		return fmt.Errorf("box cannot make %s: %s is on a read-only filesystem, and the box's user (%d:%d) cannot write there", path, anchor, uid, gid)
+	}
+	if err := d.Host.Owned(anchor, uid); err != nil {
+		return fmt.Errorf("box cannot make %s: %w", path, err)
+	}
+	return nil
 }
 
 // dataWriteNote is the report's note for the data path: the "cannot write" claim

@@ -4,13 +4,26 @@
 apps:
   qbittorrent:
     description: the download client
+    group: torrent
+    # The port a box records: the grant owns it, and apply keeps the release's number
+    # for a box that records none (peer.go).
+    ports:
+      - block: torrent
+        row: torrent port
   sonarr:
     description: the television library
+    group: library
+    # A second declared node port: apply refuses an enabled app with none in the
+    # grant, because only the app that had the chart's old default may keep it.
+    ports:
+      - block: torrent
+        row: listing port
     # An app that signs in through the login's OIDC provider: apply has to
     # register its client, in a Secret that lives in the seedbox's namespace.
     oidc: true
   radarr:
     description: the film library, served at a name of its own
+    group: library
     exposure: host
     # It signs its own users in, so its host bypasses the login: the rule
     # write carries this list from the catalog, not from a name in box.

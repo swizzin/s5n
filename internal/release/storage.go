@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -105,15 +107,29 @@ const (
 	KindPersistentVolumeClaim = "PersistentVolumeClaim"
 )
 
+// Removal is a mount the grant no longer names: box deletes its claim and its
+// PersistentVolume, never the host directory, and says so before it writes.
+type Removal struct {
+	Mount string
+	Claim string
+	// Path is the host directory the volume recorded, when the volume is still there.
+	Path   string
+	remove func(ctx context.Context) error
+}
+
 // StorageClient is box's handle on the namespace and storage. Plan and
 // PlanNamespace only read, so every conflict is refused before a write; a claim
 // written into a missing namespace would fail after its cluster-scoped PV
 // exists. Apply and CreateNamespace write one planned object each.
 type StorageClient interface {
 	Plan(ctx context.Context, namespace string, vols []seedbox.Volume) ([]StorageObject, error)
+	// PlanRemovals reports the mount volumes of this box the grant no longer names.
+	PlanRemovals(ctx context.Context, namespace string, vols []seedbox.Volume) ([]Removal, error)
 	PlanNamespace(ctx context.Context) (NamespacePlan, error)
 	CreateNamespace(ctx context.Context) error
 	Apply(ctx context.Context, obj StorageObject) error
+	// Remove deletes one planned removal: its claim, then its volume.
+	Remove(ctx context.Context, r Removal) error
 	// Delete removes a volume this run created when it cannot finish.
 	Delete(ctx context.Context, obj StorageObject) error
 	// Backed reports whether a volume of this seedbox is already in the cluster: its
@@ -222,17 +238,105 @@ func (s *KubeStorage) checkPersistentVolume(live *corev1.PersistentVolume, v see
 		return fmt.Errorf("PersistentVolume %s already exists and is not a hostPath volume: box will not take it over; delete or rename it first", live.Name)
 	}
 	if live.Spec.HostPath.Path != v.Path {
-		return fmt.Errorf("PersistentVolume %s already backs %s, but storage.%s.path is %s: box never changes a volume's path in place; delete or rename the PV first",
-			live.Name, live.Spec.HostPath.Path, v.Kind, v.Path)
+		return fmt.Errorf("PersistentVolume %s already backs %s, but %s is %s: box never changes a volume's path in place; delete or rename the PV first",
+			live.Name, live.Spec.HostPath.Path, v.Key(), v.Path)
 	}
 	ref := live.Spec.ClaimRef
 	if ref == nil {
-		return fmt.Errorf("PersistentVolume %s backs %s but names no claim (storage.%s.path is %s): box binds it to one claim only; delete or rename the PV first",
-			live.Name, v.Path, v.Kind, v.Path)
+		return fmt.Errorf("PersistentVolume %s backs %s but names no claim (%s is %s): box binds it to one claim only; delete or rename the PV first",
+			live.Name, v.Path, v.Key(), v.Path)
 	}
 	if ref.Namespace != s.namespace || ref.Name != v.Claim {
 		return fmt.Errorf("PersistentVolume %s backs %s for claim %s/%s, but this box's claim is %s/%s: box names the claim it creates and never shares a volume between boxes; delete or rename the PV first",
 			live.Name, v.Path, ref.Namespace, ref.Name, s.namespace, v.Claim)
+	}
+	return nil
+}
+
+// PlanRemovals reports the mount volumes of this box that its claim or volume is still
+// in the cluster for and the grant no longer names. Only names box derives carry box's
+// label, so a claim an operator made by hand is never a candidate.
+func (s *KubeStorage) PlanRemovals(ctx context.Context, namespace string, vols []seedbox.Volume) ([]Removal, error) {
+	wanted := make(map[string]bool, len(vols))
+	for _, v := range vols {
+		if v.Mount != "" {
+			wanted[v.Claim] = true
+		}
+	}
+	prefix := seedbox.ClaimName(namespace, seedbox.MountPrefix)
+	selector := metav1.ListOptions{LabelSelector: kube.ManagedByLabel + "=" + kube.FieldManager}
+
+	found := map[string]*Removal{}
+	claims, err := s.cs.CoreV1().PersistentVolumeClaims(namespace).List(ctx, selector)
+	if err != nil {
+		return nil, fmt.Errorf("list PersistentVolumeClaims in %s: %w", namespace, err)
+	}
+	for _, claim := range claims.Items {
+		if !strings.HasPrefix(claim.Name, prefix) || wanted[claim.Name] {
+			continue
+		}
+		found[claim.Name] = &Removal{Mount: strings.TrimPrefix(claim.Name, prefix), Claim: claim.Name}
+	}
+	volumes, err := s.cs.CoreV1().PersistentVolumes().List(ctx, selector)
+	if err != nil {
+		return nil, fmt.Errorf("list PersistentVolumes: %w", err)
+	}
+	for i := range volumes.Items {
+		pv := &volumes.Items[i]
+		if !strings.HasPrefix(pv.Name, prefix) || wanted[pv.Name] {
+			continue
+		}
+		if pv.Spec.HostPath == nil {
+			continue
+		}
+		if ref := pv.Spec.ClaimRef; ref == nil || ref.Namespace != namespace || ref.Name != pv.Name {
+			return nil, fmt.Errorf("PersistentVolume %s carries box's label but names another claim (not %s/%s): box does not delete a volume it did not bind; delete or rename it first",
+				pv.Name, namespace, pv.Name)
+		}
+		r := found[pv.Name]
+		if r == nil {
+			r = &Removal{Mount: strings.TrimPrefix(pv.Name, prefix), Claim: pv.Name}
+			found[pv.Name] = r
+		}
+		r.Path = pv.Spec.HostPath.Path
+	}
+
+	names := make([]string, 0, len(found))
+	for name := range found {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]Removal, 0, len(names))
+	for _, name := range names {
+		r := found[name]
+		r.remove = s.removeMount(namespace, name)
+		out = append(out, *r)
+	}
+	return out, nil
+}
+
+// removeMount deletes one mount's claim and then its volume. A claim in use by a
+// running pod goes once the release's upgrade has replaced the pod; the volume is
+// Retain, so the host directory's files are never touched.
+func (s *KubeStorage) removeMount(namespace, name string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := s.cs.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete PersistentVolumeClaim %s/%s: %w", namespace, name, err)
+		}
+		if err := s.cs.CoreV1().PersistentVolumes().Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete PersistentVolume %s: %w", name, err)
+		}
+		return nil
+	}
+}
+
+// Remove deletes one planned removal.
+func (s *KubeStorage) Remove(ctx context.Context, r Removal) error {
+	if r.remove == nil {
+		return fmt.Errorf("nothing to remove for mount %s", r.Mount)
+	}
+	if err := r.remove(ctx); err != nil {
+		return fmt.Errorf("remove mount %s: %w", r.Mount, err)
 	}
 	return nil
 }
@@ -279,15 +383,22 @@ func (s *KubeStorage) Backed(ctx context.Context, vols []seedbox.Volume) (bool, 
 
 // checkHostPaths refuses missing host directories: box does not create them
 // (`box configure` does), and an empty volume under a path meant to be filled is
-// worse. Skipped under --paths-in-node.
+// worse. A granted mount is refused when it is a link: the grant names the directory
+// itself, and the kubelet would follow a link to anywhere on the host. Skipped under
+// --paths-in-node.
 func checkHostPaths(vols []seedbox.Volume) error {
 	for _, v := range vols {
+		if v.Mount != "" {
+			if link, err := os.Lstat(v.Path); err == nil && link.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s %s is a symlink: a granted mount is the directory root named, never a link to another", v.Key(), v.Path)
+			}
+		}
 		info, err := os.Stat(v.Path)
 		if err != nil {
-			return fmt.Errorf("storage.%s.path %s: %w; run `box configure` to create the host directories, then apply again", v.Kind, v.Path, err)
+			return fmt.Errorf("%s %s: %w; run `box configure` to create the host directories, then apply again", v.Key(), v.Path, err)
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("storage.%s.path %s is not a directory", v.Kind, v.Path)
+			return fmt.Errorf("%s %s is not a directory", v.Key(), v.Path)
 		}
 	}
 	return nil

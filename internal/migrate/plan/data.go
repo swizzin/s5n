@@ -18,13 +18,19 @@ const (
 // directories under it are renamed to the contract's names. `folders` maps each
 // library directory onto the category an instance's media lives in; downloads
 // are never renamed. See docs/box.md "migrate" for the full shape.
+//
+// Downloads and Media are each optional: a source with no download client has
+// nothing to download into, and one that mounts no library has none to adopt, so
+// a plan may name one, or neither, and adopts the root alone.
 type Data struct {
 	// Root is the host directory that becomes the seedbox's data path.
 	Root string `yaml:"root"`
-	// Downloads is the directory under Root the source downloaded into.
-	Downloads string `yaml:"downloads"`
-	// Media is the directory under Root the source kept its library in.
-	Media string `yaml:"media"`
+	// Downloads is the directory under Root the source downloaded into, empty
+	// when the source ran no download client.
+	Downloads string `yaml:"downloads,omitempty"`
+	// Media is the directory under Root the source kept its library in, empty
+	// when the source mounted no library.
+	Media string `yaml:"media,omitempty"`
 	// Folders maps each library directory onto a category; one already named as
 	// its category changes nothing.
 	Folders []MediaFolder `yaml:"folders,omitempty"`
@@ -47,13 +53,14 @@ type MediaFolder struct {
 }
 
 // Renames is what apply renames under Root, in a fixed order; a directory already
-// named as the contract wants is not listed.
+// named as the contract wants, and one the source did not have, is not listed.
 func (d *Data) Renames() [][2]string {
 	var out [][2]string
 	for _, r := range [][2]string{{d.Downloads, DownloadsDir}, {d.Media, MediaDir}} {
-		if r[0] != r[1] {
-			out = append(out, r)
+		if r[0] == "" || r[0] == r[1] {
+			continue
 		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -91,7 +98,8 @@ func (p *Plan) checkData() []string {
 	for _, f := range []struct{ key, val string }{{"downloads", d.Downloads}, {"media", d.Media}} {
 		switch {
 		case f.val == "":
-			problems = append(problems, fmt.Sprintf("data: %s is missing; name the directory under root", f.key))
+			// Optional: a source with no download client, or no library, has
+			// nothing to name for that one.
 		case f.val == "." || f.val == ".." || strings.Contains(f.val, "/"):
 			problems = append(problems, fmt.Sprintf("data: %s %q must be one directory directly under root", f.key, f.val))
 		}
@@ -100,7 +108,7 @@ func (p *Plan) checkData() []string {
 		problems = append(problems, fmt.Sprintf("data: downloads and media are both %q", d.Downloads))
 	}
 	// Otherwise the first rename lands on the second's source.
-	if d.Downloads == MediaDir || d.Media == DownloadsDir {
+	if d.Downloads != "" && d.Media != "" && (d.Downloads == MediaDir || d.Media == DownloadsDir) {
 		problems = append(problems, "data: downloads and media are swapped relative to box's names; rename one by hand first")
 	}
 	return append(problems, p.checkFolders()...)

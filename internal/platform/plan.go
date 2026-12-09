@@ -77,7 +77,7 @@ func componentLine(c planComponent, s Step) say.Item {
 			text += ", " + string(s.Unless)
 		}
 		return say.Item{Mark: say.Question, Text: text + " (a release box did not install is already there, and box will not upgrade it)"}
-	case AtPin(s.InstalledVersion, s.Release.Version):
+	case AtPin(s.InstalledVersion, s.Release.Version) && !s.Refresh:
 		return say.Item{Mark: say.Verify, Text: base}
 	case s.Unless != "":
 		// A conditional release is never an upgrade: resolve() drops the condition as
@@ -129,7 +129,32 @@ func planItems(plan Plan) []say.Item {
 	for _, s := range plan.Steps {
 		b.add(s)
 	}
-	return b.items(plan.Warnings, plan.NotHandled)
+	return b.items(plan.Notes, plan.Warnings, plan.NotHandled)
+}
+
+// planChanges reports whether any step adds or moves something. A release at its
+// pin, an object box finds as it would write it and a host rule already recorded
+// are not changes, so a re-run over a box that has the layer asks nothing.
+func planChanges(plan Plan) bool {
+	for _, s := range plan.Steps {
+		switch s.Kind {
+		case StepRelease:
+			if s.Foreign || s.Refresh || !AtPin(s.InstalledVersion, s.Release.Version) {
+				return true
+			}
+		case StepManifests, StepFirewall, StepGuard:
+			if !s.Already {
+				return true
+			}
+		case StepIssuers:
+			if s.Rekey {
+				return true
+			}
+		case StepGuardRemove:
+			return true
+		}
+	}
+	return false
 }
 
 // printPlan is the plan's own printer: one line for the installs, one per open
@@ -152,9 +177,10 @@ func printPlan(r say.Reporter, plan Plan) {
 func PrintPlan(r say.Reporter, plan Plan) { printPlan(r, plan) }
 
 // summaryItems is the plan as the screen shows it: installs on one line, verifies on
-// another, each conditional install on its own (it is a question), then the warnings.
+// another, each conditional install on its own (it is a question), then the notes
+// and the warnings.
 func summaryItems(plan Plan) []say.Item {
-	var installs, changes, verifies, questions, warnings []string
+	var installs, changes, verifies, questions, notes, warnings []string
 	for _, it := range planItems(plan) {
 		switch it.Mark {
 		case say.Install:
@@ -165,6 +191,8 @@ func summaryItems(plan Plan) []say.Item {
 			verifies = append(verifies, it.Text)
 		case say.Question:
 			questions = append(questions, it.Text)
+		case say.MarkNote:
+			notes = append(notes, it.Text)
 		default:
 			warnings = append(warnings, it.Text)
 		}
@@ -181,6 +209,9 @@ func summaryItems(plan Plan) []say.Item {
 	}
 	for _, text := range questions {
 		items = append(items, say.Item{Mark: say.Question, Text: text})
+	}
+	for _, text := range notes {
+		items = append(items, say.Item{Mark: say.MarkNote, Text: text})
 	}
 	for _, text := range warnings {
 		items = append(items, say.Item{Mark: say.Warning, Text: text})
@@ -255,8 +286,12 @@ func (b *planBuilder) add(s Step) {
 }
 
 // conditionMark is a sub-step's mark and words: `?` alone under a component whose line
-// already carries the condition, elsewhere with the words.
+// already carries the condition, elsewhere with the words. A step whose objects box
+// finds as it would write them is a verify: the write repairs, it adds nothing.
 func conditionMark(s Step, g *planGroup) (say.Mark, string) {
+	if s.Unless == "" && s.Already {
+		return say.Verify, planText(s)
+	}
 	if s.Unless == "" {
 		return say.Install, planText(s)
 	}
@@ -268,8 +303,8 @@ func conditionMark(s Step, g *planGroup) (say.Mark, string) {
 }
 
 // items finishes the plan: components in narrative order with their sub-steps, the
-// plan's own lines, the warnings, then what box will not handle.
-func (b *planBuilder) items(warnings, notHandled []string) []say.Item {
+// plan's own lines, the notes, the warnings, then what box will not handle.
+func (b *planBuilder) items(notes, warnings, notHandled []string) []say.Item {
 	var items []say.Item
 	for _, c := range planComponents {
 		g, ok := b.groups[c.key]
@@ -292,6 +327,9 @@ func (b *planBuilder) items(warnings, notHandled []string) []say.Item {
 		items = append(items, parent)
 	}
 	items = append(items, b.loose...)
+	for _, line := range notes {
+		items = append(items, say.Item{Mark: say.MarkNote, Text: line})
+	}
 	for _, line := range warnings {
 		items = append(items, say.Item{Mark: say.Warning, Text: line})
 	}

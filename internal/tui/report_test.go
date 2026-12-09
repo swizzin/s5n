@@ -518,3 +518,100 @@ func TestReporterToFinishIsOneBlock(t *testing.T) {
 		}
 	}
 }
+
+// The questions a command asks after its sections are the same run: they draw on the
+// reporter's UI, so the masthead's blank line is counted against the rows already
+// printed instead of opening the transcript with one.
+func TestThePrompterIsTheReportersOwnUI(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true})
+	r.Chart("s5n", "0.5.0", "oci://example.com/charts/s5n:0.5.0")
+	ui := r.Prompter()
+	ui.accessible = true
+	ui.in = strings.NewReader("box.example.com\n")
+	ui.Step(1, 4, "what domain will this box answer on?")
+	if _, err := ui.Input(setup.Input{Key: "gateway.host", Prompt: "domain"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+
+	lines := strip(buf.String())
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "box · s5n · seedbox setup") {
+			continue
+		}
+		if i == 0 || lines[i-1] != "" {
+			t.Fatalf("the question's masthead has no empty line above it:\n%s", strings.Join(lines, "\n"))
+		}
+		return
+	}
+	t.Fatalf("the question drew no masthead:\n%s", strings.Join(lines, "\n"))
+}
+
+// A confirm belongs to the section it follows: the header is on screen already, so
+// the question is drawn without printing "box · s5n · apply" a second time.
+func TestAConfirmDoesNotRepeatItsSectionHeader(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true})
+	r.Phase("apply")
+	r.Diff([]say.Item{{Mark: say.Change, Text: "wiring.timeoutSeconds: 300 -> 600"}})
+	r.ui.accessible = true
+	r.ui.in = strings.NewReader("y\n")
+	if _, err := r.Confirm("apply s5n in s5n-alice?", true); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+
+	text := stripANSI(buf.String())
+	if got := strings.Count(text, "box · s5n · apply"); got != 1 {
+		t.Fatalf("the section header is printed %d times, want once:\n%s", got, text)
+	}
+	if !strings.Contains(text, "apply s5n in s5n-alice?") {
+		t.Fatalf("the confirm is missing:\n%s", text)
+	}
+}
+
+// A step that finishes while another one is drawing ends on its own line: its row
+// is written under the live line, never run into the spinner's counter.
+func TestAStepFinishingUnderAnotherGetsItsOwnLine(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Sample: time.Hour})
+	first := r.Start(say.Op{Name: "first", Label: "the first step"})
+	second := r.Start(say.Op{Name: "second", Label: "the second step"})
+	// The first handle is finished after the second started: a slow step whose row
+	// lands while the next is already counting.
+	first.Done("late")
+	second.Done("")
+	r.Close()
+
+	lines := strip(buf.String())
+	found := false
+	for _, line := range lines {
+		if !strings.Contains(line, "first") {
+			continue
+		}
+		found = true
+		if strings.Contains(line, "second") {
+			t.Fatalf("the finished row runs into the live line: %q\n%s", line, strings.Join(lines, "\n"))
+		}
+	}
+	if !found {
+		t.Fatalf("the first step left no row:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// A section's header is drawn once: the confirm that ends a re-run's platform plan
+// asks its question under the same header rather than printing it again.
+func TestASectionsConfirmDoesNotRepeatItsHeader(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{In: strings.NewReader("\n"), Out: &buf, Width: 100, NoColor: true})
+	r.ui.accessible = true
+	r.Phase("platform")
+	if _, err := r.Confirm("install the platform layer?", false); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	if got := strings.Count(buf.String(), "box · s5n · platform"); got != 1 {
+		t.Fatalf("the platform header is drawn %d times, want once:\n%s", got, buf.String())
+	}
+}

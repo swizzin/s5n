@@ -1,0 +1,29 @@
+---
+// The command reference: one screen per command, from box's help goldens (src/lib/commands.ts).
+import { Code } from '@astrojs/starlight/components';
+import { commandScreens } from '../lib/commands';
+
+const screens = commandScreens();
+---
+
+<ul>
+	{
+		screens.map((screen) => (
+			<li>
+				<a href={`#${screen.slug}`}>{screen.title}</a>
+			</li>
+		))
+	}
+</ul>
+
+{
+	screens.map((screen) => (
+		<section>
+			<h2 id={screen.slug}>{screen.title}</h2>
+			<p>
+				The screen <code>{screen.help}</code> prints.
+			</p>
+			<Code code={screen.text} lang="plaintext" />
+		</section>
+	))
+}

@@ -554,6 +554,20 @@ func TestStatusStorage(t *testing.T) {
 			},
 			want: "· storage        data /srv/s5n/data ? (no such file or directory)",
 		},
+		{
+			name: "a granted mount has a row of its own",
+			edit: func(f *statusFacts) {
+				f.Storage = append(f.Storage, statusStorage{Kind: "mount-hdd", Mount: "hdd", Path: "/mnt/hdd", Used: 10 * gib, Total: 100 * gib, Free: 90 * gib})
+			},
+			want: "· mount hdd      /mnt/hdd",
+		},
+		{
+			name: "a mount at the threshold is a problem",
+			edit: func(f *statusFacts) {
+				f.Storage = append(f.Storage, statusStorage{Kind: "mount-hdd", Mount: "hdd", Path: "/mnt/hdd", Used: 95 * gib, Total: 100 * gib, Free: 5 * gib})
+			},
+			want: "! mount hdd      /mnt/hdd 95.0 GiB of 100.0 GiB (95%)",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := statusTest()
@@ -563,6 +577,9 @@ func TestStatusStorage(t *testing.T) {
 			got := statusScreenText(f)
 			if !strings.Contains(got, c.want+"\n") {
 				t.Fatalf("the storage row is not %q:\n%s", c.want, got)
+			}
+			if c.name == "a granted mount has a row of its own" && strings.Contains(strings.SplitN(got, "\n· storage", 2)[0], "mount hdd") {
+				t.Fatalf("the mount is on the roots' line:\n%s", got)
 			}
 		})
 	}
@@ -870,6 +887,9 @@ func TestStatusGuardIsOnOffOrTheQuestion(t *testing.T) {
 			"guard not set (box bootstrap sets it)"},
 		{"off", func(f *statusFacts) { f.GuardSet, f.Guard = true, false }, "guard off"},
 		{"on", func(f *statusFacts) { f.GuardSet, f.Guard = true, true }, "guard on"},
+		{"on, kernel cannot filter", func(f *statusFacts) { f.GuardSet, f.Guard, f.GuardCannot = true, true, true },
+			"guard off · kernel can't filter"},
+		{"off beats the record", func(f *statusFacts) { f.GuardSet, f.Guard, f.GuardCannot = true, false, true }, "guard off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := statusTest()
@@ -904,5 +924,18 @@ func TestStatusNeverSaysOkWithoutAnAnswer(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Fatalf("the screen does not have %q:\n%s", want, buf.String())
 		}
+	}
+}
+
+func TestStatusRootRowNamesAnOutdatedKey(t *testing.T) {
+	if rows := statusRootRows(statusFacts{}); rows != nil {
+		t.Fatalf("a P-384 root printed %v", rows)
+	}
+	rows := statusRootRows(statusFacts{RootKey: "P-256"})
+	if len(rows) != 1 || rows[0].State != "P-256 key" || rows[0].Command != sudoBootstrap {
+		t.Fatalf("a P-256 root's row = %+v", rows)
+	}
+	if n := statusProblemCount(statusFacts{RootKey: "P-256"}); n != 0 {
+		t.Fatalf("an outdated root counted as %d problems", n)
 	}
 }

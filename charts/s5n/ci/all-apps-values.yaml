@@ -16,6 +16,10 @@ storage:
     existingClaim: box-all-data
   config:
     existingClaim: box-all-config
+  # A granted mount: one more directory under /data, its own claim.
+  mounts:
+    hdd:
+      existingClaim: box-all-hdd
 
 apps:
   qbittorrent:
@@ -23,6 +27,23 @@ apps:
       # No chart default: a helm install chooses its peer port, in the band Kubernetes does
       # not assign by itself.
       port: 30080
+  transmission:
+    enabled: true
+    torrent:
+      port: 30082
+  rtorrent:
+    enabled: true
+    torrent:
+      port: 30083
+  # Both libtorrent lines render somewhere: this file takes the default, and
+  # catalog-values.yaml the 1.2 variant.
+  deluge:
+    enabled: true
+    torrent:
+      port: 30079
+    thinClient:
+      enabled: true
+      port: 30084
   sonarr:
     instances:
       - { suffix: "", category: tv, enabled: true }
@@ -42,13 +63,33 @@ apps:
     enabled: true
   autobrr:
     enabled: true
+  flood:
+    enabled: true
   maintainerr:
     enabled: true
   pbh:
     enabled: true
   sabnzbd:
     enabled: true
+  nzbget:
+    enabled: true
+    authorizedIP:
+      - 10.244.0.0/16
   filebrowser:
+    enabled: true
+  netronome:
+    enabled: true
+  # Its prefix is its own BasePathOverride, sealed by the init container, so the route
+  # keeps /jackett and its Torznab API answers there.
+  jackett:
+    enabled: true
+  # Its prefix is its own main.urlBase, sealed in nzbhydra.yml by the init container,
+  # so the route keeps /nzbhydra2 and its Newznab API answers there.
+  nzbhydra2:
+    enabled: true
+  # Its library is /data/media/books, made by its init on the data claim; the box's login
+  # signs people in through the header.
+  calibre-web:
     enabled: true
   # The second media server: its own host name and accounts, and the /cache emptyDir
   # its transcodes need on a read-only root filesystem.
@@ -56,6 +97,27 @@ apps:
     enabled: true
     knownProxies:
       - 10.244.0.0/16
+  # The third media server: its own host name and accounts, and the first-run wizard its
+  # init container closes before the app starts.
+  emby:
+    enabled: true
+  # The music server: its page under /navidrome behind the login, and the proxies whose
+  # Remote-User header it believes (box writes this from the cluster's pod network).
+  navidrome:
+    enabled: true
+    trustedProxies:
+      - 10.244.0.0/16
+  # The invite page for the second media server: its admin page behind the login, and the
+  # invite links it hands out public.
+  jfa-go:
+    enabled: true
+
+  # The sync port is on the node like qBittorrent's peer port, and the chart ships no
+  # default for it.
+  syncthing:
+    enabled: true
+    sync:
+      port: 30081
 
 # Plex and Seerr are served at plex.<domain> and seerr.<domain>, so a render needs
 # the domain.

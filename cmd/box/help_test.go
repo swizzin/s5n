@@ -44,23 +44,31 @@ func runHelp(t *testing.T, args string) (string, string, int) {
 	return stdout.String(), stderr.String(), code
 }
 
+// helpPages is every command's page, by the words that show it: the list the
+// command table and the outputs are checked against.
+var helpPages = map[string]helpPage{
+	"bootstrap":        bootstrapHelp,
+	"configure":        configureHelp,
+	"apply":            applyHelp,
+	"update":           updateHelp,
+	"status":           statusHelp,
+	"logs":             logsHelp,
+	"rollback":         rollbackHelp,
+	"pin":              pinHelp,
+	"unpin":            unpinHelp,
+	"preset":           presetHelp,
+	"shell":            shellHelp,
+	"install":          installHelp,
+	"remove":           removeHelp,
+	"allow":            allowHelp,
+	"disallow":         disallowHelp,
+	"migrate discover": migrateDiscoverHelp,
+	"migrate cutover":  migrateCutoverHelp,
+	"migrate apply":    migrateApplyHelp,
+}
+
 func TestHelp(t *testing.T) {
-	pages := map[string]helpPage{
-		"bootstrap":        bootstrapHelp,
-		"configure":        configureHelp,
-		"apply":            applyHelp,
-		"update":           updateHelp,
-		"status":           statusHelp,
-		"logs":             logsHelp,
-		"rollback":         rollbackHelp,
-		"pin":              pinHelp,
-		"unpin":            unpinHelp,
-		"preset":           presetHelp,
-		"migrate discover": migrateDiscoverHelp,
-		"migrate cutover":  migrateCutoverHelp,
-		"migrate apply":    migrateApplyHelp,
-	}
-	for command, page := range pages {
+	for command, page := range helpPages {
 		t.Run(command, func(t *testing.T) {
 			out, errOut, code := runHelp(t, command+" -h")
 			if code != 0 {
@@ -100,6 +108,11 @@ var helpScreens = []struct{ args, file string }{
 	{"pin -h", "pin.txt"},
 	{"unpin -h", "unpin.txt"},
 	{"preset -h", "preset.txt"},
+	{"shell -h", "shell.txt"},
+	{"install -h", "install.txt"},
+	{"remove -h", "remove.txt"},
+	{"allow -h", "allow.txt"},
+	{"disallow -h", "disallow.txt"},
 	{"migrate --help", "migrate.txt"},
 	{"migrate discover -h", "migrate-discover.txt"},
 	{"migrate cutover -h", "migrate-cutover.txt"},
@@ -161,13 +174,13 @@ func TestHelpFlagArgs(t *testing.T) {
 
 // switchFlags are the flags that take no value.
 var switchFlags = map[string]bool{
-	"yes": true, "plain": true, "dry-run": true, "check": true, "hold-box": true,
+	"yes": true, "plain": true, "dry-run": true, "check": true, "retry": true, "hold-box": true,
 	"rollback-box": true, "timer": true, "pin": true, "rehearsal": true, "minimal": true,
 	"follow": true, "previous": true,
 	"undo":         true,
 	"plex-minimal": true,
 	"details":      true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
-	"export": true,
+	"export": true, "trust-network-policy": true,
 }
 
 func TestHelpEntryPoints(t *testing.T) {
@@ -184,7 +197,7 @@ func TestHelpEntryPoints(t *testing.T) {
 		{"help rollback", 0, "box rollback <app> [flags]", ""},
 		{"init -h", 0, "sudo box configure [flags]", ""},
 		{"help init", 0, "sudo box configure [flags]", ""},
-		{"nope", 2, "", `box: no command "nope"`},
+		{"nope", 2, "", `✗ no command "nope"`},
 		{"migrate", 2, "", "box migrate <command> [flags]"},
 		{"migrate --help", 0, "box migrate <command> [flags]", ""},
 		{"migrate help cutover", 0, "sudo box migrate cutover [flags]", ""},

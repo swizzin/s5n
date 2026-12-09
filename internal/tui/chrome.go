@@ -29,10 +29,17 @@ type chrome struct {
 	// last is the step already printed, so a step with several fields (the two
 	// paths, then the confirm) gets one masthead.
 	last string
+	// opened is a section whose header is already drawn: a confirm inside it asks
+	// its question without printing the section again. A step clears it, since a
+	// question of the flow carries its own masthead.
+	opened bool
 }
 
 // pending is the header to print for this step, or false when it is already on screen.
 func (c *chrome) pending() (string, bool) {
+	if c.opened {
+		return "", false
+	}
 	key := fmt.Sprintf("%d/%d\x00%s\x00%s", c.step, c.total, c.phase, c.question)
 	if key == c.last {
 		return "", false
@@ -174,15 +181,12 @@ func elidePath(v string) string {
 	return "/" + parts[1] + "/…/" + parts[len(parts)-1]
 }
 
-// header is one line, no frame: box's name, the section, and where this question
-// sits in the run. A bordered header breaks on a narrow terminal, so the line is
-// clipped to the width instead.
+// header is one line, no frame: box's name and the section this question belongs to.
+// The step counter is not drawn: the flow's total is only known once the apps answer,
+// so an n/m would change mid-run, and the section and the question already say where
+// the person is (docs/output.md rule 9).
 func (c *chrome) header(section string) string {
-	line := "box · s5n · " + section
-	if c.total > 0 {
-		line += fmt.Sprintf(" · %d/%d", c.step, c.total)
-	}
-	line = clip(line, c.room())
+	line := clip("box · s5n · "+section, c.room())
 	return c.paint(line, accentStyle.Bold(true).Render(line))
 }
 

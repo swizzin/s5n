@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -24,6 +25,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/swizzin/s5n/internal/fetch"
 )
 
 // kubeconfigFixtureToken is a token kubeconfig for the read-only prober, served over
@@ -439,6 +442,113 @@ func TestHTTPProberLocalOnlyRefusesBeforeAnyRequest(t *testing.T) {
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("requests = %d, want 0: a refused server was contacted", got)
 	}
+}
+
+// soonAfterRestart is the answer a k0s restart leaves behind for a moment: the
+// apiserver serves, /readyz passes, and a LIST of a resource whose watch cache is
+// still filling is refused with 429 (pkg/storage/cacher/cacher.go:768 at v0.37.2).
+const soonAfterRestart = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"storage is (re)initializing","reason":"TooManyRequests","details":{"retryAfterSeconds":1},"code":429}`
+
+// A LIST refused because a watch cache is warming is answered by asking again: the
+// platform gate runs a moment after the hop's readiness wait returns, and /readyz does
+// not carry the caches' own readiness.
+func TestHTTPProberRetriesAWatchCacheThatIsStillWarming(t *testing.T) {
+	var calls atomic.Int64
+	var waits []time.Duration
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apis/gateway.networking.k8s.io/v1/gatewayclasses" {
+			http.NotFound(w, r)
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, soonAfterRestart)
+			return
+		}
+		_, _ = io.WriteString(w, `{"items":[]}`)
+	}))
+	defer srv.Close()
+	prober := newTestProber(t, srv.URL)
+	prober.Retry = fetch.Policy{Sleep: func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}}
+
+	if _, err := prober.gatewayClasses(context.Background()); err != nil {
+		t.Fatalf("a warming watch cache must be waited out: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Errorf("requests = %d, want 2: the 429 was not asked again", got)
+	}
+	if len(waits) != 1 || waits[0] != time.Second {
+		t.Errorf("waits = %v, want one of the server's 1s Retry-After", waits)
+	}
+}
+
+// The bound is what makes the retry safe: a 429 that outlasts it fails the run with the
+// API's own sentence, which is what a person acts on.
+func TestHTTPProberGivesUpOnA429WithTheAPIsOwnMessage(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, soonAfterRestart)
+	}))
+	defer srv.Close()
+	prober := newTestProber(t, srv.URL)
+	prober.Retry = instant()
+
+	_, err := prober.Version(context.Background())
+	if err == nil {
+		t.Fatal("a 429 that never clears must fail the probe")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "kubernetes API: 429:") || !strings.Contains(msg, "storage is (re)initializing") {
+		t.Errorf("error = %q, want the API's own 429 and message", msg)
+	}
+	if strings.Contains(msg, "fetching") {
+		t.Errorf("error = %q, want the prober's sentence, not the downloader's", msg)
+	}
+	if got := calls.Load(); got != int64(fetch.DefaultAttempts) {
+		t.Errorf("requests = %d, want %d: the retry is bounded", got, fetch.DefaultAttempts)
+	}
+}
+
+// An answer no retry can fix is the answer on the first try: a refused identity or a
+// missing path is not a server that is restarting.
+func TestHTTPProberDoesNotRetryARefusalItCannotFix(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	prober := newTestProber(t, srv.URL)
+	prober.Retry = instant()
+
+	if _, err := prober.Version(context.Background()); err == nil {
+		t.Fatal("a 403 must fail the probe")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("requests = %d, want 1: a 403 was asked again", got)
+	}
+}
+
+// newTestProber builds the HTTP prober over a plain httptest server, which needs no TLS
+// because clientcmd sends a token to any server it is given.
+func newTestProber(t *testing.T, server string) *HTTPProber {
+	t.Helper()
+	p, err := NewHTTPProber(kubeconfigFixtureToken(t, server), false)
+	if err != nil {
+		t.Fatalf("NewHTTPProber: %v", err)
+	}
+	prober, ok := p.(*HTTPProber)
+	if !ok {
+		t.Fatalf("NewHTTPProber returned %T, want *HTTPProber", p)
+	}
+	return prober
 }
 
 func TestHTTPProberAgainstLoopbackServer(t *testing.T) {

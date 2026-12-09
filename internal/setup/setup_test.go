@@ -29,13 +29,16 @@ type fakeHost struct {
 	mounts  []Mount
 	free    int64
 
-	// links are paths that are a symlink of their own: Lstat reports them and never
-	// looks at what they point to.
-	links map[string]bool
+	// links are paths that are a symlink of their own, and what each names: Lstat
+	// reports the link and never looks at what it points to.
+	links map[string]string
 
 	// access overrides what CanWrite says; a path it does not name is writable when
 	// uid:gid owns it and denied otherwise.
 	access map[string]Access
+	// unowned is what Owned says for a directory the test marks: everything else is
+	// a directory box could anchor its writes on.
+	unowned map[string]error
 
 	mkdirs []string
 	chowns []string
@@ -62,8 +65,9 @@ func newFakeHost() *fakeHost {
 		files:   map[string]int64{},
 		owners:  map[string]owner{},
 		listing: map[string][]DirEntry{},
-		links:   map[string]bool{},
+		links:   map[string]string{},
 		access:  map[string]Access{},
+		unowned: map[string]error{},
 		mounts:  []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}},
 		free:    1600 * 1024 * 1024 * 1024,
 	}
@@ -88,11 +92,24 @@ func (h *fakeHost) Stat(path string) (FileInfo, error) {
 // Lstat is Stat with the link check: a link is reported as itself, with no
 // contents.
 func (h *fakeHost) Lstat(path string) (FileInfo, error) {
-	if h.links[path] {
+	if _, ok := h.links[path]; ok {
 		return FileInfo{Symlink: true, Mode: 0o777}, nil
 	}
 	return h.Stat(path)
 }
+
+// Readlink is the target the fixture recorded for a link.
+func (h *fakeHost) Readlink(path string) (string, error) {
+	target, ok := h.links[path]
+	if !ok {
+		return "", fs.ErrInvalid
+	}
+	return target, nil
+}
+
+// Resolve is the fixture's links followed by the one rule: what a link names, and the
+// part below it that is not there yet.
+func (h *fakeHost) Resolve(path string) (string, error) { return resolveLinks(h, path) }
 
 func (h *fakeHost) StatFS(string) (FSInfo, error) { return FSInfo{Free: h.free}, nil }
 
@@ -103,7 +120,7 @@ func (h *fakeHost) CanWrite(root, name string, uid, gid int) Access {
 	if access, ok := h.access[path]; ok {
 		return access
 	}
-	if h.links[path] || !h.dirs[path] {
+	if _, link := h.links[path]; link || !h.dirs[path] {
 		return AccessUnknown
 	}
 	o, ok := h.owners[path]
@@ -132,11 +149,15 @@ func (h *fakeHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 	return entries, more, nil
 }
 
+// Owned is the fake host's rule for the directory a root would be made under: the
+// test marks the ones box must refuse, and everything else passes.
+func (h *fakeHost) Owned(dir string, uid int) error { return h.unowned[dir] }
+
 // MakeRoot is the fake host's rule for a root that is not there: a link or a file at
 // the path is refused by name, a directory already there is left alone, and anything
 // else is made with the box's owner.
 func (h *fakeHost) MakeRoot(path string, uid, gid int) (bool, error) {
-	if h.links[path] {
+	if _, link := h.links[path]; link {
 		return false, fmt.Errorf("%s is a symlink: box makes a root as a plain directory and does not follow a link", path)
 	}
 	if _, ok := h.files[path]; ok {
@@ -189,8 +210,17 @@ type fakePrompt struct {
 	events []string
 	asked  []string // "key=default" for every Input, in order
 	notes  []string
+	// secretsAsked is every Secret field, in order, for the questions whose label
+	// and hint are part of what a person reads.
+	secretsAsked []Secret
+	// stepsAsked is each step's question line, so a test can say the masthead does
+	// not repeat a field's own label.
+	stepsAsked []string
 	// confirmDefaults is the starting answer of every Confirm, in order.
 	confirmDefaults []bool
+	// pickers is every MultiSelect field, in order, so a test can read the order
+	// the apps are shown in.
+	pickers []MultiSelect
 }
 
 func (p *fakePrompt) pop(list *[]string) (string, bool) {
@@ -222,6 +252,7 @@ func (p *fakePrompt) Input(f Input) (string, error) {
 
 func (p *fakePrompt) Secret(f Secret) (string, error) {
 	p.events = append(p.events, "secret:"+f.Key)
+	p.secretsAsked = append(p.secretsAsked, f)
 	if p.cancelAt == "secret" {
 		return "", ErrCancelled
 	}
@@ -256,6 +287,7 @@ func (p *fakePrompt) Select(f Select) (string, error) {
 
 func (p *fakePrompt) MultiSelect(f MultiSelect) ([]string, error) {
 	p.events = append(p.events, "multi:"+f.Key)
+	p.pickers = append(p.pickers, f)
 	if p.cancelAt == "multi" {
 		return nil, ErrCancelled
 	}
@@ -265,6 +297,12 @@ func (p *fakePrompt) MultiSelect(f MultiSelect) ([]string, error) {
 		return v, nil
 	}
 	return f.Selected, nil
+}
+
+// Step is the chrome's question line: recorded, since a field's label and its
+// step's question are what a person reads.
+func (p *fakePrompt) Step(n, total int, question string) {
+	p.stepsAsked = append(p.stepsAsked, question)
 }
 
 func (p *fakePrompt) Note(text string) error {
@@ -444,22 +482,50 @@ func TestFirstRunAsksTheQuestionsInOrder(t *testing.T) {
 		"path: /srv/s5n/data",
 		"path: /srv/s5n/config",
 		"host: box.example.com",
-		"alpha:\n    enabled: true",
-		"beta:\n    enabled: false",
+		"allow:\n  - all",
 	} {
 		if !strings.Contains(grant, want) {
 			t.Fatalf("the grant is missing %q:\n%s", want, grant)
 		}
 	}
-	// The greeting's answer is the chart's default: nothing to write, no file.
-	if h.exists(h.valuesPath) {
-		t.Fatalf("the values file was written with only defaults:\n%s", h.read(h.valuesPath))
+	values := h.read(h.valuesPath)
+	for _, want := range []string{"alpha:\n    enabled: true", "beta:\n    enabled: false"} {
+		if !strings.Contains(values, want) {
+			t.Fatalf("the values are missing %q:\n%s", want, values)
+		}
+	}
+	// The greeting's answer is the chart's default: only the app flags are written.
+	if strings.Contains(values, "greeting") {
+		t.Fatalf("the values file was written with a default:\n%s", values)
 	}
 	if len(res.Created) != 1 || res.Created[0] != "/srv/s5n/config/alpha" {
 		t.Fatalf("created = %v, want the one selected app's config directory", res.Created)
 	}
 	if len(h.host.chowns) == 0 {
 		t.Fatal("nothing was chowned")
+	}
+}
+
+// The picker shows one role at a time: the catalog's groups in the order it lists
+// them, and each group's apps in the order the catalog has them in.
+func TestTheAppPickerFollowsTheCatalogsGroups(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.pickers) != 1 {
+		t.Fatalf("asked %d pickers, want one app list", len(h.prompt.pickers))
+	}
+	var got []string
+	for _, option := range h.prompt.pickers[0].Options {
+		got = append(got, option.Value)
+	}
+	// testdata/chart's catalog lists its groups tools, library, media.
+	if want := "gamma,alpha,beta"; strings.Join(got, ",") != want {
+		t.Fatalf("picker = %s, want the catalog's order %s", strings.Join(got, ","), want)
 	}
 }
 
@@ -667,8 +733,8 @@ func TestThePickerRefusesARequirementLeftOff(t *testing.T) {
 	if pickers != 2 {
 		t.Fatalf("the picker was shown %d times, want 2: the refused selection and the fixed one", pickers)
 	}
-	if !strings.Contains(h.read(h.grantPath), "gamma:\n    enabled: true") {
-		t.Fatalf("the fixed selection is not in the grant:\n%s", h.read(h.grantPath))
+	if !strings.Contains(h.read(h.valuesPath), "gamma:\n    enabled: true") {
+		t.Fatalf("the fixed selection is not in the values:\n%s", h.read(h.valuesPath))
 	}
 	if !res.Applied {
 		t.Fatal("the fixed selection did not reach apply")
@@ -1001,7 +1067,7 @@ func TestTransientAnswerReachesApplyAndNoFile(t *testing.T) {
 	if h.exists(h.valuesPath) && strings.Contains(h.read(h.valuesPath), "tok-do-not-write") {
 		t.Fatal("the transient answer is in the values file")
 	}
-	if len(res.ValuesChanged) != 0 {
+	if contains(res.ValuesChanged, "apps.beta.token") {
 		t.Fatalf("the transient answer was spliced: %v", res.ValuesChanged)
 	}
 	// The transient question is asked after the hand-over, not with the others.
@@ -1114,25 +1180,6 @@ func TestTheGatewayAddressIsWrittenWithEveryAppOff(t *testing.T) {
 	}
 	if !strings.Contains(h2.read(h2.grantPath), "gatewayIP: 10.96.0.10") {
 		t.Fatalf("the re-run lost the Gateway address:\n%s", h2.read(h2.grantPath))
-	}
-}
-
-// A chart without the key is never given it.
-func TestNoGatewayAddressWithoutTheKey(t *testing.T) {
-	h := newHarness(t)
-	called := false
-	h.decision.GatewayIP = func(context.Context) (string, error) { called = true; return "10.96.0.10", nil }
-	h.decision.Schema = []byte(`{"type":"object","properties":{}}`)
-	opts := h.unattended()
-	opts.SetTransient = map[string]string{"apps.beta.token": "tok"}
-	if _, err := h.run(opts); err != nil {
-		t.Fatalf("init: %v\n%s", err, h.out)
-	}
-	if called {
-		t.Fatal("the Gateway was read for a chart that has no auth.oidc.gatewayIP")
-	}
-	if strings.Contains(h.read(h.grantPath), "gatewayIP") {
-		t.Fatalf("a key the chart does not declare was written:\n%s", h.read(h.grantPath))
 	}
 }
 
@@ -1260,13 +1307,8 @@ gateway:
   # the name this box answers to
   host: old.example.com
 
-apps:
-  alpha:
-    enabled: true
-  beta:
-    enabled: false
-  gamma:
-    enabled: false
+allow:
+  - all
 `
 
 // reRunValues is the user's own file: comments and an indent a splice must not
@@ -1274,8 +1316,13 @@ apps:
 const reRunValues = `# my tuning, not root's
 apps:
     alpha:
+        enabled: true
         # it says this when it starts
         greeting: "hi"
+    beta:
+        enabled: false
+    gamma:
+        enabled: false
 `
 
 // stubResolver answers a fixed map, so init's issuer decision never depends on the
@@ -1374,7 +1421,7 @@ func TestAnUnattendedMissingPathIsOneRefusal(t *testing.T) {
 	h := newHarness(t)
 	delete(h.host.dirs, "/srv/s5n/data")
 	_, err := h.run(h.unattended())
-	want := "--data-path /srv/s5n/data does not exist: create it (or mount its disk), then run configure again"
+	want := "--data-path /srv/s5n/data does not exist: create it (or mount its disk), then run box configure again"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
@@ -1394,5 +1441,84 @@ func TestAGatewayWithNoProxyAddressSaysWhatToRun(t *testing.T) {
 	want := "! no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway"
 	if !strings.Contains(h.out.String(), want) {
 		t.Fatalf("the screen does not carry the warning %q:\n%s", want, h.out)
+	}
+}
+
+// A migrate install answers with every app off and switches the plan's on afterwards,
+// so the pod network has to be in the grant for an app this run does not enable: the
+// app switched on later still has to believe the login's header.
+func TestThePodNetworkIsWrittenForAnAppThisRunSwitchesOff(t *testing.T) {
+	h := newHarness(t)
+	h.decision.Schema = chartAt(t, "../../charts/s5n").Schema
+	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
+		return []string{"10.244.0.0/16"}, nil
+	}
+	got, err := h.decision.podNetworkAnswers(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("pod network answers: %v", err)
+	}
+	want := map[string]bool{
+		"apps.jellyfin.knownProxies":    false,
+		"apps.navidrome.trustedProxies": false,
+	}
+	for _, a := range got {
+		if _, ok := want[a.key]; !ok {
+			continue
+		}
+		list, _ := a.value.([]any)
+		if len(list) != 1 || list[0] != "10.244.0.0/16" {
+			t.Fatalf("%s = %v, want the cluster's pod network", a.key, a.value)
+		}
+		want[a.key] = true
+	}
+	for key, found := range want {
+		if !found {
+			t.Fatalf("the grant has no %s, so an app a later apply switches on cannot trust the login's header", key)
+		}
+	}
+}
+
+// The two path questions offer the tree docs/box.md names, as an editable default:
+// a person on a fresh host should not have to know /srv/s5n from memory, and the
+// answer is still theirs to change.
+func TestThePathQuestionsOfferTheDefaultTree(t *testing.T) {
+	h := newHarness(t)
+	// The domain is answered; the two paths take the offered default (a bare enter).
+	h.prompt.inputs = []string{"box.example.com"}
+	h.prompt.multis = [][]string{{"alpha"}}
+
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	want := map[string]bool{
+		"storage.data.path=/srv/s5n/data":     true,
+		"storage.config.path=/srv/s5n/config": true,
+	}
+	for _, asked := range h.prompt.asked {
+		delete(want, asked)
+	}
+	if len(want) != 0 {
+		t.Fatalf("the questions offered %v, want the default tree; asked: %v", want, h.prompt.asked)
+	}
+	grant := h.read(h.grantPath)
+	for _, path := range []string{"/srv/s5n/data", "/srv/s5n/config"} {
+		if !strings.Contains(grant, "path: "+path) {
+			t.Fatalf("the grant does not hold %s:\n%s", path, grant)
+		}
+	}
+}
+
+// --yes is answered by the flags, never by a suggestion: a default only a person can
+// change is not an answer, and the refusal names the flag.
+func TestAnUnattendedRunStillNeedsItsPaths(t *testing.T) {
+	h := newHarness(t)
+	opts := h.options()
+	opts.Unattended = true
+	opts.Domain = "box.example.com"
+	opts.Apps = []string{"alpha"}
+
+	_, err := h.run(opts)
+	if err == nil || !strings.Contains(err.Error(), "storage.data.path is needed: pass --data-path") {
+		t.Fatalf("init = %v, want a refusal naming --data-path", err)
 	}
 }

@@ -29,6 +29,10 @@ every supported app it found, the paths and addresses they use, and what it woul
 can only guess (an address that was a pod's, a library directory two apps saw differently) it proposes
 a value, says why, and asks how to resolve.
 
+Where a source runs no download client, nothing in it names the data root, so box asks for the
+directory its downloads and its library are under and offers the parent its library mounts share;
+`--data-path` answers the same question unattended.
+
 Nothing is stopped at this stage, and only the snapshot is written.
 
 ## 2. Prepare for the cut over
@@ -135,19 +139,28 @@ snapshot on a clean host.
   behind the caches, logs and other files the server rebuilds or downloads again. On a disk
   without the room (`--minimal`, or a snapshot that will not fit beside the config) it
   carries only the state which cannot be rebuilt and the server builds the rest again.
+  Emby is the exception for now: its config directory travels whole, caches and artwork
+  included, so `--minimal` does not apply to it. Its settings, users and libraries are in
+  `data/library.db` and `data/users.db`, and a migrated one serves the libraries the plan
+  moved to the accounts the source had.
 - **Your torrents, where they are.** qBittorrent's torrents and the categories they are in
-  are kept, and downloads are not moved, so seeding carries on from the same files and
-  every import is still a hardlink.
+  are kept, and a Transmission source's resume store travels too, with every torrent's
+  destination moved onto `/data/downloads`. Downloads are not moved, so seeding carries on
+  from the same files and every import is still a hardlink.
 - **Your library, in box's layout.** The source's library directories become box's own
   (`Movies` becomes `media/movies`, `4K/TV` becomes `tv-4k`), renamed in place so hardlinks
   survive, with the Arrs' root folders, Plex's libraries and Seerr's root folders following
   them.
 - **Your apps' own accounts.** autobrr's and qui's single account becomes box's own, so you
-  sign in through the box's login rather than the password you had.
+  sign in through the box's login rather than the password you had. Jellyfin and Emby keep
+  the accounts they had, so you sign in to those with the password you already used.
 
-qBittorrent, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, Prowlarr, Plex, Seerr, Tautulli,
-autobrr, qui, PeerBanHelper and Maintainerr are all covered. Anything else the source runs is
-left alone and listed in the report.
+qBittorrent, Transmission, Flood, Sonarr, Radarr, Lidarr, Bazarr, SABnzbd, NZBGet,
+Prowlarr, Jackett, NZBHydra2, Plex, Jellyfin, Emby, Navidrome, Seerr, Tautulli, autobrr, qui,
+PeerBanHelper, Maintainerr, FileBrowser Quantum, Syncthing, Netronome and Calibre-Web are
+all covered. Syncthing keeps its device ID, so its peers need no new pairing. Netronome
+keeps its account, its results and the schedules and saved servers it measured with.
+Anything else the source runs is left alone and listed in the report.
 
 :::note
 Migrating from a Docker (i.e. saltbox) or bare-metal swizzin install is on the

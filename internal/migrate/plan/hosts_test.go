@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -188,12 +189,37 @@ func TestDataRenames(t *testing.T) {
 	}
 }
 
+// A source with no download client has no downloads directory and one with no
+// library has no media directory: each is optional, and a plan that adopts one
+// or neither renames what it has.
+func TestDataDirectoriesAreOptional(t *testing.T) {
+	const apps = "apps:\n  prowlarr:\n    kind: kubernetes\n    source: prowlarr\n    config: /srv/apps/prowlarr\n"
+	for _, tt := range []struct {
+		name string
+		data string
+		want [][2]string
+	}{
+		{"downloads only", "  root: /srv/library\n  downloads: Downloads\n", [][2]string{{"Downloads", "downloads"}}},
+		{"media only", "  root: /srv/library\n  media: library\n", [][2]string{{"library", "media"}}},
+		{"neither", "  root: /srv/library\n", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := Parse([]byte("version: 2\ndata:\n" + tt.data + apps))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if got := p.Data.Renames(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Renames() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseRefusesBadDataAndHosts(t *testing.T) {
 	base := "version: 2\napps:\n  q:\n    kind: kubernetes\n    source: q\n    config: /srv/q\n"
 	tests := []struct{ name, extra, want string }{
 		{"relative root", "data: {root: srv, downloads: d, media: m}\n", `root "srv" is not an absolute path`},
 		{"root is /", "data: {root: /, downloads: d, media: m}\n", "root is /"},
-		{"missing media", "data: {root: /srv, downloads: d}\n", "media is missing"},
 		{"nested downloads", "data: {root: /srv, downloads: a/b, media: m}\n", `downloads "a/b" must be one directory`},
 		{"dotdot", "data: {root: /srv, downloads: .., media: m}\n", `downloads ".." must be one directory`},
 		{"same dir twice", "data: {root: /srv, downloads: x, media: x}\n", `downloads and media are both "x"`},

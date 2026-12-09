@@ -30,6 +30,9 @@ type FirewallState struct {
 	// CIDRs are the cluster's pod and service networks, read back from the config box
 	// wrote for a cluster it installed. It does not guess at another operator's.
 	CIDRs []string
+	// Trusted says the trusted zone already holds every CIDR, in both its running and
+	// its permanent configuration: the plan's step then re-asserts what is there.
+	Trusted bool
 	// Warning is what box says about a firewall it will not change, with the two
 	// commands that would. Set instead of CIDRs, and only when Active.
 	Warning string
@@ -44,6 +47,9 @@ type Firewall interface {
 	// Trust admits the CIDRs in the trusted zone, permanently and now, changing nothing
 	// already there.
 	Trust(ctx context.Context, cidrs []string) error
+	// Missing returns the CIDRs the trusted zone does not hold in both its running
+	// and its permanent configuration.
+	Missing(ctx context.Context, cidrs []string) ([]string, error)
 }
 
 // Firewalld is the real Firewall: firewall-cmd, as bootstrap runs its other host
@@ -95,6 +101,30 @@ func (f Firewalld) Trust(ctx context.Context, cidrs []string) error {
 		}
 	}
 	return nil
+}
+
+// Missing is the plan's read: which networks the trusted zone does not have yet, in
+// either half. Trusting them again is what the step does, and a zone that already
+// holds them all is nothing for the plan to install.
+func (f Firewalld) Missing(ctx context.Context, cidrs []string) ([]string, error) {
+	run := f.runner()
+	var missing []string
+	for _, cidr := range cidrs {
+		complete := true
+		for _, permanent := range []bool{true, false} {
+			present, err := querySource(ctx, run, cidr, permanent)
+			if err != nil {
+				return nil, err
+			}
+			if !present {
+				complete = false
+			}
+		}
+		if !complete {
+			missing = append(missing, cidr)
+		}
+	}
+	return missing, nil
 }
 
 // querySource asks whether one source is in the zone, permanent or running. --query

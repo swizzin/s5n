@@ -1,10 +1,11 @@
 // Package tautulli rewrites the paths, the Plex connection and the login Tautulli
 // stored in config.ini, which is the whole job: its database holds no absolute
 // path (plexpy/config.py at v2.18.2). The path keys are the ones Tautulli itself
-// rewrites when DATA_DIR moves (plexpy/__init__.py:160-170) plus the three
-// declared paths (config.py:108, :163, :53), each in the section
-// _CONFIG_DEFINITIONS gives it, since ConfigObj reads the same name in another
-// section as a different setting.
+// rewrites when DATA_DIR moves (plexpy/__init__.py:160-170) plus the declared paths
+// (config.py:108, :163, :53), each in the section _CONFIG_DEFINITIONS gives it, since
+// ConfigObj reads the same name in another section as a different setting. The one
+// path that is the image's own, the update checker's git, is emptied: the chart's
+// image ships none.
 //
 // The spelling is lower case: Config._define folds every name (config.py:473),
 // Config.write() builds the file from those keys (:528-556), and ConfigObj is
@@ -86,7 +87,6 @@ var pathKeys = []key{
 	{sectionWeb, "cache_dir"},
 	{sectionWeb, "export_dir"},
 	{sectionWeb, "log_dir"},
-	{sectionWeb, "git_path"},
 	{sectionWeb, "https_cert"},
 	{sectionWeb, "https_cert_chain"},
 	{sectionWeb, "https_key"},
@@ -94,6 +94,11 @@ var pathKeys = []key{
 	{"Newsletter", "newsletter_custom_dir"},
 	{sectionPMS, "pms_logs_folder"},
 }
+
+// gitPath is the image's own, and it is empty: the update checker shells out to a git
+// binary, and the chart's image ships none and no checkout -- its /app is the release
+// tarball (apps/tautulli/Dockerfile at 2.19.1; plexpy/config.py's GIT_PATH default is empty).
+const gitPath = ""
 
 type key struct{ section, name string }
 
@@ -204,6 +209,14 @@ func planEdits(in rewrite.Input, f *iniFile, rep *rewrite.Report) ([]edit, error
 		return nil, err
 	}
 	edits = append(edits, plexEdits...)
+
+	// The one path that is the image's own: its update checker's git, which this
+	// image does not carry.
+	if line, ok := f.get(sectionWeb, "git_path"); ok && strings.TrimSpace(line.value) != gitPath {
+		edits = append(edits, edit{line: line.n, value: gitPath, where: at(line), what: "the image's own"})
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%s is the image's own, and the chart's image ships no git: %s → empty; a Tautulli update is a new image",
+			at(line), line.value))
+	}
 
 	// Listen settings become the chart's.
 	for _, e := range []struct {

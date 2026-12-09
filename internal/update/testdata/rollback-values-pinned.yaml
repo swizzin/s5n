@@ -1,7 +1,10 @@
 # The user's file, with sonarr held at an image by hand: the rollback has to
 # refuse this until the operator either drops the pin or asks box to replace it.
 apps:
+  qbittorrent:
+    enabled: true
   sonarr:
+    enabled: true
     image:
       tag: "5.0.0"
 

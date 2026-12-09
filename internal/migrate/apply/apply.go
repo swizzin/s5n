@@ -83,10 +83,10 @@ type Env struct {
 	deferred bool
 }
 
-// ValuesEditor turns one instance on in the seedbox's files, only when the values
-// do not already enable it. It edits apps.<app>.enabled or adds an
-// apps.<app>.instances entry -- both grant keys (internal/seedbox/grant.go) -- the
-// way `box configure` does. From the plan's entry it carries DownloadCategory, the
+// ValuesEditor turns one instance on in the seedbox's files. It writes
+// apps.<app>.enabled and the instance's name under apps.<app>.run -- the values'
+// keys (internal/seedbox) -- and adds the grant's instance entry, since what runs
+// is the user's and which instances exist is root's. From the plan's entry it carries DownloadCategory, the
 // torrents' existing category (empty when the source said nothing and the
 // instance gets its own), and MediaServer, the server a Seerr signs in to.
 type ValuesEditor interface {
@@ -100,6 +100,9 @@ type Summary struct {
 	// Renames and MediaRenames are the data and library renames (plan.Data).
 	Renames      []string
 	MediaRenames []string
+	// HomeRenames are the folders the run moves out of an app's home into the
+	// data root, as `~/Ace to /data/sync/Ace`.
+	HomeRenames []string
 	// Defaults are the plan's own decisions (plan.Defaults), never silent: the
 	// confirm names every one.
 	Defaults []string
@@ -196,6 +199,9 @@ func (s Summary) Lines() []string {
 	}
 	for _, r := range s.MediaRenames {
 		rows = append(rows, "data: rename media/"+r)
+	}
+	for _, r := range s.HomeRenames {
+		rows = append(rows, "folders: rename "+r)
 	}
 	if s.Stopped > 0 {
 		rows = append(rows, fmt.Sprintf("%d torrents written stopped", s.Stopped))
@@ -363,6 +369,9 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	if err := m.renameData(); err != nil {
 		return m.res, err
 	}
+	if err := m.renameHome(); err != nil {
+		return m.res, err
+	}
 	if err := m.move(); err != nil {
 		return m.res, err
 	}
@@ -440,6 +449,7 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 		defer data.Close()
 	}
 	items = append(items, preflightData(p, env, st, data)...)
+	items = append(items, preflightHome(p, env, st, data)...)
 	for _, name := range planApps(p) {
 		items = append(items, preflightApp(p, env, st, config, name)...)
 	}
@@ -452,7 +462,7 @@ func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
 	if p.Data == nil || env.Rehearsal {
 		return nil, nil
 	}
-	if path.Clean(env.DataRoot) != path.Clean(p.Data.Root) {
+	if !sameRoot(env.DataRoot, p.Data.Root) {
 		return nil, fmt.Errorf("data.root is %s and this seedbox's storage.data.path is %s: a migration adopts the data where it is, so the plan's root has to be the grant's path", p.Data.Root, env.DataRoot)
 	}
 	data, err := openRoot(env.DataRoot, env)
@@ -460,6 +470,21 @@ func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
 		return nil, fmt.Errorf("storage.data.path %s is not a directory migrate can rename in: %w", env.DataRoot, err)
 	}
 	return data, nil
+}
+
+// sameRoot reports whether two names are one directory: the install answers a host path
+// through a link with the directory it really names, and a plan carries the source's
+// name for the same data.
+func sameRoot(a, b string) bool {
+	if path.Clean(a) == path.Clean(b) {
+		return true
+	}
+	at, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	other, err := filepath.EvalSymlinks(b)
+	return err == nil && at == other
 }
 
 // preflightData checks the two directories a rename moves, and the library's own,
@@ -473,6 +498,10 @@ func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []stri
 	var items []string
 	for _, pair := range [][2]string{{d.Downloads, plan.DownloadsDir}, {d.Media, plan.MediaDir}} {
 		from, to := pair[0], pair[1]
+		if from == "" {
+			// The source had no such directory: nothing to rename.
+			continue
+		}
 		if has(st.Renamed, from) {
 			// An earlier run made the rename; the source name is gone by design.
 			continue
@@ -793,6 +822,12 @@ func (m *migration) summary() Summary {
 			}
 			s.MediaRenames = append(s.MediaRenames, pair[0]+" to "+pair[1])
 		}
+	}
+	for _, r := range homeRenames(m.p) {
+		if has(m.st.Renamed, r.Key) {
+			continue
+		}
+		s.HomeRenames = append(s.HomeRenames, "~/"+r.Name+" to "+r.InBox)
 	}
 	for _, name := range planApps(m.p) {
 		rep := m.checks[name]

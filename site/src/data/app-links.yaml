@@ -13,6 +13,21 @@ qbittorrent:
   github: "https://github.com/qbittorrent/qBittorrent/"
   docs: "https://github.com/qbittorrent/qBittorrent/wiki/"
 
+transmission:
+  home: "https://transmissionbt.com/"
+  github: "https://github.com/transmission/transmission"
+  docs: "https://github.com/transmission/transmission/tree/4.1.4/docs"
+
+rtorrent:
+  home: "https://rakshasa.github.io/rtorrent/"
+  github: "https://github.com/rakshasa/rtorrent"
+  docs: "https://github.com/rakshasa/rtorrent/wiki"
+
+deluge:
+  home: "https://deluge-torrent.org/"
+  github: "https://github.com/deluge-torrent/deluge"
+  docs: "https://dev.deluge-torrent.org/wiki"
+
 sonarr:
   home: "https://sonarr.tv/"
   github: "https://github.com/Sonarr/Sonarr"
@@ -27,6 +42,16 @@ prowlarr:
   home: "https://prowlarr.com/"
   github: "https://github.com/Prowlarr/Prowlarr"
   docs: "https://wiki.servarr.com/en/prowlarr"
+
+jackett:
+  home: "https://jackett.github.io/"
+  github: "https://github.com/Jackett/Jackett"
+  docs: "https://github.com/Jackett/Jackett/wiki"
+
+nzbhydra2:
+  home: ""
+  github: "https://github.com/theotherp/nzbhydra2"
+  docs: "https://github.com/theotherp/nzbhydra2/wiki"
 
 plex:
   home: "https://plex.tv"
@@ -48,6 +73,16 @@ jellyfin:
   github: "https://github.com/jellyfin/jellyfin"
   docs: "https://jellyfin.org/docs"
 
+jfa-go:
+  home: "https://jfa-go.com/"
+  github: "https://github.com/hrfee/jfa-go"
+  docs: "https://wiki.jfa-go.com/"
+
+emby:
+  home: "https://emby.media/"
+  github: ""
+  docs: "https://emby.media/support/articles/Home.html"
+
 qui:
   lightIcon: true
   home: "https://getqui.com/"
@@ -58,6 +93,11 @@ autobrr:
   home: "https://autobrr.com/"
   github: "https://github.com/autobrr/autobrr"
   docs: "https://autobrr.com/introduction"
+
+flood:
+  home: "https://flood.js.org/"
+  github: "https://github.com/jesec/flood"
+  docs: "https://flood.js.org/"
 
 pbh:
   home: "https://docs.pbh-btn.com/en/"
@@ -79,6 +119,16 @@ sabnzbd:
   github: "https://github.com/sabnzbd/sabnzbd"
   docs: "https://sabnzbd.org/wiki/"
 
+nzbget:
+  home: "https://nzbget.com/"
+  github: "https://github.com/nzbgetcom/nzbget"
+  docs: "https://nzbget.com/documentation/"
+
+calibre-web:
+  home: ""
+  github: "https://github.com/janeczku/calibre-web"
+  docs: "https://github.com/janeczku/calibre-web/wiki"
+
 filebrowser:
   home: "https://filebrowserquantum.com/en/"
   github: "https://github.com/gtsteffaniak/filebrowser"
@@ -88,3 +138,18 @@ maintainerr:
   home: "https://maintainerr.info/"
   github: "https://github.com/maintainerr/maintainerr"
   docs: "https://docs.maintainerr.info/"
+
+netronome:
+  home: "https://netrono.me/"
+  github: "https://github.com/autobrr/netronome"
+  docs: "https://netrono.me/docs/"
+
+syncthing:
+  home: "https://syncthing.net/"
+  github: "https://github.com/syncthing/syncthing"
+  docs: "https://docs.syncthing.net/"
+
+navidrome:
+  home: "https://www.navidrome.org/"
+  github: "https://github.com/navidrome/navidrome"
+  docs: "https://www.navidrome.org/docs/"

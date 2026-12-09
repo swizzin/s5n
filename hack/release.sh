@@ -152,6 +152,7 @@ step_verify_version() {
 step_image_inputs() {
   local work
   work=$(mktemp -d)
+  # shellcheck disable=SC2064 # expanded now: $work is local and gone by EXIT
   trap "rm -rf '$work'" EXIT
 
   # Each package's directory and embedded files, from the one list go itself resolves. The
@@ -414,6 +415,7 @@ step_notes() {
   fi
   local notes
   notes=$(mktemp)
+  # shellcheck disable=SC2064 # expanded now: $notes is local and gone by EXIT
   trap "rm -f '$notes'" EXIT
   mkdir -p "$(dirname "$out")"
   if [[ -n "$prev" ]]; then

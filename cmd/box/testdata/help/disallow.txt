@@ -1,0 +1,39 @@
+Take an app or a catalog group back, turning it off, then apply; --purge deletes
+the config.
+
+Usage:
+  sudo box disallow <app|group> [flags]
+
+Arguments:
+  <app|group>
+        an app, or a catalog group such as torrent or media
+
+Options:
+  --purge
+        delete the app's config directory after the apply has taken it down
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # stop this box running Plex and free its port
+  sudo box disallow plex
+
+  # do that, and delete Plex's settings
+  sudo box disallow plex --purge
+
+Docs: https://s5n.swizzin.ltd/guides/configure/

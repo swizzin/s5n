@@ -15,9 +15,22 @@ func TestEffectiveCarriesTheGrantsLoginAndPodNetwork(t *testing.T) {
 	// The fixture grant has no login; the one this box was made for does.
 	s.Grant.data["login"] = "alice"
 	s.Grant.data["apps"] = map[string]any{
+		"sonarr": map[string]any{
+			"instances": []any{
+				map[string]any{"suffix": "", "category": "tv"},
+				map[string]any{"suffix": "4k", "category": "tv-4k"},
+			},
+		},
+		"radarr": map[string]any{
+			"instances": []any{map[string]any{"suffix": "", "category": "movies"}},
+		},
 		"jellyfin": map[string]any{
 			"enabled":      true,
 			"knownProxies": []any{"10.244.1.0/24", "10.244.0.0/24"},
+		},
+		"nzbget": map[string]any{
+			"enabled":      true,
+			"authorizedIP": []any{"10.244.0.0/24"},
 		},
 	}
 	values, err := s.Effective(realChart(t))
@@ -35,12 +48,19 @@ func TestEffectiveCarriesTheGrantsLoginAndPodNetwork(t *testing.T) {
 	if !reflect.DeepEqual(jellyfin["knownProxies"], want) {
 		t.Fatalf("apps.jellyfin.knownProxies = %v, want %v", jellyfin["knownProxies"], want)
 	}
+	nzbget, _ := values["apps"].(map[string]any)["nzbget"].(map[string]any)
+	if nzbget == nil {
+		t.Fatal("apps.nzbget is not in the effective values")
+	}
+	if got := nzbget["authorizedIP"]; !reflect.DeepEqual(got, []any{"10.244.0.0/24"}) {
+		t.Fatalf("apps.nzbget.authorizedIP = %v, want the grant's list", got)
+	}
 }
 
 // Both keys are root's, so a user editing their own file is refused by name.
 func TestAValuesFileMayNotNameTheGrantsLoginOrPodNetwork(t *testing.T) {
 	s := loadFixture(t, "values.yaml")
-	for _, key := range []string{"login", "apps.jellyfin.knownProxies"} {
+	for _, key := range []string{"login", "apps.jellyfin.knownProxies", "apps.nzbget.authorizedIP"} {
 		err := s.SetValue(key, "x")
 		if err == nil {
 			t.Fatalf("%s was written into the user's file", key)

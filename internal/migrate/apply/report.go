@@ -52,7 +52,7 @@ func (s Summary) reportCounts() []report.Count {
 		{Label: "apps", Value: strconv.Itoa(len(s.Instances))},
 		{Label: "carried", Value: bytesText(bytes)},
 	}
-	if n := len(s.Renames) + len(s.MediaRenames); n > 0 {
+	if n := len(s.Renames) + len(s.MediaRenames) + len(s.HomeRenames); n > 0 {
 		counts = append(counts, report.Count{Label: "renamed", Value: counted(n, "directory", "directories")})
 	}
 	if kept > 0 {
@@ -88,6 +88,14 @@ func (s Summary) reportLibrary() []report.Row {
 	}
 	if facts := renameFacts(s.MediaRenames, s.Rehearsal); facts != "" {
 		rows = append(rows, report.Row{Name: titleLibrary, Facts: []string{facts}})
+	}
+	if facts := renameFacts(s.HomeRenames, s.Rehearsal); facts != "" {
+		row := report.Row{Name: titleFolders, Facts: []string{facts}}
+		if !s.Rehearsal {
+			// The state the folder is left in: moved there by one rename.
+			row.Facts = append(row.Facts, "renamed")
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }

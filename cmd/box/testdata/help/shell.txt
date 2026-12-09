@@ -1,0 +1,29 @@
+Run a command in a throwaway toolbox pod on the box, or open a shell in one.
+
+Usage:
+  sudo box shell [flags]
+  sudo box shell [flags] -- <cmd> [args...]
+
+Arguments:
+  <cmd> [args...]
+        the command to run; without one, box opens a shell
+
+Advanced:
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # open a shell on /data, running as the seedbox's own user
+  sudo box shell
+
+  # run one command, and exit with the code it answered
+  sudo box shell -- mkbrr version
+
+  # look at what a directory of downloads takes
+  sudo box shell -- ncdu /data/downloads
+
+Docs: https://s5n.swizzin.ltd/reference/data-layout/

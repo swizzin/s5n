@@ -34,6 +34,9 @@ type ConfigReader interface {
 	// database is copied without being held in memory. A file that is not there is
 	// the open's own error.
 	ReadTo(name string, w io.Writer) error
+	// ReadDir lists one directory, named relative to the directory: what a home
+	// holds beside the config is a fact only a listing can say.
+	ReadDir(name string) ([]fs.DirEntry, error)
 	// Close releases the handle.
 	Close() error
 }
@@ -103,6 +106,16 @@ func (c *hostConfig) ReadTo(name string, w io.Writer) error {
 		return fmt.Errorf("read %s: %w", c.path(name), err)
 	}
 	return nil
+}
+
+// ReadDir lists one directory of the directory.
+func (c *hostConfig) ReadDir(name string) ([]fs.DirEntry, error) {
+	f, err := c.tree.Root().Open(path.Clean(name))
+	if err != nil {
+		return nil, c.refused(name, err)
+	}
+	defer f.Close()
+	return f.ReadDir(-1)
 }
 
 // Close releases the handle on the directory.

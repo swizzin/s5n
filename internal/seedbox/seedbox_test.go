@@ -38,18 +38,48 @@ func writeTemp(t *testing.T, name, content string) string {
 	return path
 }
 
+// testGroups is the catalog the seedbox fixtures are checked against: every app
+// they name, with the group the chart gives it.
+func testGroups() AppGroups {
+	return AppGroups{
+		"qbittorrent":  "torrent",
+		"transmission": "torrent",
+		"sonarr":       "library",
+		"radarr":       "library",
+		"bazarr":       "library",
+		"prowlarr":     "indexers",
+		"plex":         "media",
+		"tautulli":     "media",
+		"seerr":        "media",
+		"jellyfin":     "media",
+		"sabnzbd":      "usenet",
+		"syncthing":    "tools",
+	}
+}
+
+func loadForTest(t *testing.T, grantPath, valuesPath string) (*Seedbox, error) {
+	t.Helper()
+	s, err := Load(grantPath, valuesPath)
+	if err != nil {
+		return nil, err
+	}
+	s.Groups = testGroups()
+	return s, nil
+}
+
 func loadFixture(t *testing.T, values string) *Seedbox {
 	t.Helper()
 	s, err := Load(fixture(t, "grant.yaml"), fixture(t, values))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
+	s.Groups = testGroups()
 	return s
 }
 
 func TestLoad(t *testing.T) {
 	t.Run("missing values file is an empty document", func(t *testing.T) {
-		s, err := Load(fixture(t, "grant.yaml"), filepath.Join(t.TempDir(), "absent.yaml"))
+		s, err := loadForTest(t, fixture(t, "grant.yaml"), filepath.Join(t.TempDir(), "absent.yaml"))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -65,7 +95,7 @@ func TestLoad(t *testing.T) {
 	})
 
 	t.Run("missing grant is an error", func(t *testing.T) {
-		_, err := Load(filepath.Join(t.TempDir(), "alice.yaml"), "")
+		_, err := loadForTest(t, filepath.Join(t.TempDir(), "alice.yaml"), "")
 		if err == nil {
 			t.Fatal("Load succeeded with no grant")
 		}
@@ -75,14 +105,31 @@ func TestLoad(t *testing.T) {
 	})
 
 	t.Run("empty grant path is an error", func(t *testing.T) {
-		if _, err := Load("", fixture(t, "values.yaml")); err == nil {
+		if _, err := loadForTest(t, "", fixture(t, "values.yaml")); err == nil {
 			t.Fatal("Load succeeded with no grant path")
+		}
+	})
+
+	t.Run("a file only root can read says sudo", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads a file whatever its mode says")
+		}
+		path := writeTemp(t, "grant.yaml", "namespace: alice\n")
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadForTest(t, path, "")
+		if err == nil {
+			t.Fatal("Load read a file its mode forbids")
+		}
+		if !strings.Contains(err.Error(), "sudo") || strings.Contains(err.Error(), "permission denied:") {
+			t.Errorf("error = %q, want what to do instead of the kernel's word", err)
 		}
 	})
 
 	t.Run("unparsable values names the file", func(t *testing.T) {
 		path := writeTemp(t, "values.yaml", "global:\n  tz: [\n")
-		_, err := Load(fixture(t, "grant.yaml"), path)
+		_, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 		if err == nil {
 			t.Fatal("Load accepted broken YAML")
 		}
@@ -93,7 +140,7 @@ func TestLoad(t *testing.T) {
 
 	t.Run("a duplicate key is refused", func(t *testing.T) {
 		path := writeTemp(t, "values.yaml", "global:\n  tz: a\n  tz: b\n")
-		_, err := Load(fixture(t, "grant.yaml"), path)
+		_, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 		if err == nil || !strings.Contains(err.Error(), "twice") {
 			t.Fatalf("error = %v, want a duplicate-key error", err)
 		}
@@ -101,7 +148,7 @@ func TestLoad(t *testing.T) {
 
 	t.Run("an alias is refused rather than followed", func(t *testing.T) {
 		path := writeTemp(t, "values.yaml", "global: &g\n  tz: a\nother: *g\n")
-		_, err := Load(fixture(t, "grant.yaml"), path)
+		_, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 		if err == nil || !strings.Contains(err.Error(), "anchors and aliases") {
 			t.Fatalf("error = %v, want an alias error", err)
 		}
@@ -109,7 +156,7 @@ func TestLoad(t *testing.T) {
 
 	t.Run("a timestamp stays the text that was written", func(t *testing.T) {
 		path := writeTemp(t, "values.yaml", "apps:\n  plex:\n    env:\n      RELEASE: 2020-01-01\n")
-		s, err := Load(fixture(t, "grant.yaml"), path)
+		s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -121,7 +168,7 @@ func TestLoad(t *testing.T) {
 
 	t.Run("top level must be a mapping", func(t *testing.T) {
 		path := writeTemp(t, "values.yaml", "- a\n- b\n")
-		_, err := Load(fixture(t, "grant.yaml"), path)
+		_, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 		if err == nil || !strings.Contains(err.Error(), "mapping") {
 			t.Fatalf("error = %v, want a mapping error", err)
 		}

@@ -17,6 +17,13 @@ Edit the values file by hand, then run `box apply`. box shows the diff and asks 
 changing anything. Running `box configure` again asks the same questions, with your current
 answers filled in. Refer to the [values reference](/reference/values/) for more information.
 
+On a cluster box did not install, the first apply proves the cluster enforces
+`NetworkPolicy` before any app starts: the apps behind the login answer any pod that
+reaches them. That proof runs the release's own `s5n` image, so a chart older than box
+cannot make it, and the apply stops with a row naming `--trust-network-policy`. Pass that
+flag when you know the cluster enforces policy; box installs, says it proved nothing, and
+the first chart whose image can run the proof makes it.
+
 `box apply` also makes what an app needs on the host: one directory per instance under the
 config path, owned by the box's uid and gid. Switching an app on in the values is enough;
 box names the directory in the plan, makes it after you answer yes, and does it before
@@ -29,6 +36,11 @@ or `--config-path` is refused. Moving one is manual: stop the apps, move the fil
 grant, remove the claim and its volume, then `box apply`. The five steps, with the commands,
 are in [box's architecture notes](https://github.com/swizzin/s5n/blob/main/docs/box.md)
 under "Storage".
+
+A grant can carry more than the data root: `storage.mounts.<name>.path` is one host
+directory root granted, served at `/data/<name>` in every app, so a second disk stays where
+it is. `box configure --mount <name>=<dir>` grants one and `--mount <name>=` drops it; the
+next apply deletes a dropped mount's claim and volume and leaves its files where they are.
 
 ## A release that failed
 

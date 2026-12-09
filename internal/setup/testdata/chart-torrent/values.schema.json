@@ -161,9 +161,59 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "transmission": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "torrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,

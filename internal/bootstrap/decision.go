@@ -36,6 +36,9 @@ type Decision struct {
 	// K0sConfigFile is where box reads back the k0s config it installed with, for
 	// the networks the firewall trusts. Empty means K0sConfigPath.
 	K0sConfigFile string
+	// CNIDir is where the kubelet reads network configurations; a clean-host
+	// install refuses one that is not k0s's. Empty means CNIDir.
+	CNIDir string
 }
 
 // Options carries the explicit cluster and platform modes from the CLI, plus
@@ -60,7 +63,7 @@ type Options struct {
 	Preview bool
 }
 
-// Bootstrap decides which cluster to use, in PLAN.md's fixed order, and never
+// Bootstrap decides which cluster to use, in docs/architecture.md's fixed order, and never
 // installs a second cluster over a broken first one.
 func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) {
 	res := Result{}
@@ -161,6 +164,12 @@ func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) 
 	if why := tunnelRefusal(up); why != "" {
 		return stop(why), nil
 	}
+	// A host that already has another tool's network config would give its first pods
+	// that network: the CNI installs nothing over it and box cannot move it for someone
+	// whose other workload may use it.
+	if why := cniRefusal(d.cniDir()); why != "" {
+		return stop(why), nil
+	}
 	plan := k0sPlan(pins, up)
 	if opts.Preview {
 		// Nothing is downloaded, run or recorded: a host whose answer is no must be as
@@ -210,6 +219,14 @@ func (d *Decision) Bootstrap(ctx context.Context, opts Options) (Result, error) 
 	return res, nil
 }
 
+// cniDir is where the kubelet reads network configurations.
+func (d *Decision) cniDir() string {
+	if d.CNIDir != "" {
+		return d.CNIDir
+	}
+	return CNIDir
+}
+
 // net is the host's routes and links, or the real host's when none was given.
 func (d *Decision) net() Net {
 	if d.Net != nil {
@@ -253,6 +270,12 @@ func (d *Decision) withFirewall(ctx context.Context, res Result) Result {
 		return res
 	}
 	res.Firewall.CIDRs = []string{pod, service}
+	// The zone is read, so a re-run says the networks are already there rather than
+	// presenting them as this run's install. A query that fails leaves the plan
+	// saying install: the step's own error is the one a person should read.
+	if missing, err := d.firewall().Missing(ctx, res.Firewall.CIDRs); err == nil {
+		res.Firewall.Trusted = len(missing) == 0
+	}
 	return res
 }
 

@@ -489,6 +489,34 @@ func TestSwitchesTheAppsOwnLoginOffAndSaysSo(t *testing.T) {
 	}
 }
 
+// The update checker's git is the image's own, and the chart's image has none: a source
+// on a git checkout kept /usr/bin/git there, and carrying it would leave the app looking
+// for a binary the image never installs.
+func TestTheImagesOwnGitPathIsEmptied(t *testing.T) {
+	patched := strings.Replace(fixture, "git_path = \n", "git_path = /usr/bin/git\n", 1)
+	if patched == fixture {
+		t.Fatal("the fixture holds no empty git_path to patch")
+	}
+	in := setupFile(t, patched)
+	rep, err := rewriter{}.Check(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("Blocked: uncovered %v", rep.Uncovered)
+	}
+	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, in.Dir)["General/git_path"]; got != "" {
+		t.Errorf("General/git_path = %q, want empty", got)
+	}
+	notes := strings.Join(rep.Notes, "\n")
+	if !strings.Contains(notes, "/usr/bin/git") {
+		t.Errorf("the plan does not say which git the source named: %v", rep.Notes)
+	}
+}
+
 // A key the file does not hold is not written: the app's defaults answer for it.
 func TestLoginOffLeavesAbsentKeysAlone(t *testing.T) {
 	got := rewritten(t, "[General]\nhttp_port = 8181\n\n[PMS]\npms_ip = localhost\npms_port = 32400\n")

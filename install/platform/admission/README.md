@@ -13,7 +13,7 @@ enforcement on their own. These policies are the enforcement:
   subresource, and an unguarded subresource would let a user run any image
   alongside an already-admitted pod.
 - **`s5n-granted-service`** admits a Service only as ClusterIP or the granted
-  type, and admits a `nodePort` only when it is the granted peer port. It
+  type, and admits a `nodePort` only when it is one of the granted node ports. It
   refuses `spec.externalIPs` outright: a tenant who can set one can claim an
   arbitrary address and intercept traffic to it (CVE-2020-8554). `ExternalName`
   is never admitted either, because it is neither ClusterIP nor a type the
@@ -61,7 +61,7 @@ objects below out, with no cluster access and no client-go. No box command calls
 yet; `hack/render-grant` is that same render as a command. For one user it prints:
 
 1. `ConfigMap s5n-grant-<namespace>` in **`s5n-system`** — the grant as params:
-   the blessed repositories, the granted Service type, the torrent nodePort, and
+   the blessed repositories, the granted Service type, the granted nodePorts, and
    the uid and gid its pods run as. Root owns `s5n-system`; a ConfigMap in the
    user's own namespace would be writable by them and enforce nothing.
 2. cluster-scoped `ValidatingAdmissionPolicyBinding`s, one per policy,

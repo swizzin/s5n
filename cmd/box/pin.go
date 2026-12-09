@@ -289,7 +289,7 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 		if wantRef {
 			more = " <ref>"
 		}
-		return nil, fmt.Errorf("box %s takes an app: box %s <app>%s", command, command, more)
+		return nil, fmt.Errorf("%s takes an app: box %s <app>%s", command, command, more)
 	}
 	positional := []string{rest[0]}
 	if err := fs.Parse(rest[1:]); err != nil {
@@ -297,7 +297,7 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 	}
 	if wantRef {
 		if fs.NArg() < 1 {
-			return nil, errors.New("box pin takes a ref: box pin <app> <version|tag|digest|tag@digest>")
+			return nil, errors.New("pin takes a ref: box pin <app> <version|tag|digest|tag@digest>")
 		}
 		positional = append(positional, fs.Arg(0))
 		if err := fs.Parse(fs.Args()[1:]); err != nil {
@@ -305,7 +305,7 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 		}
 	}
 	if fs.NArg() != 0 {
-		return nil, fmt.Errorf("box %s takes no more arguments: %s", command, strings.Join(fs.Args(), " "))
+		return nil, fmt.Errorf("%s takes no more arguments: %s", command, strings.Join(fs.Args(), " "))
 	}
 	return positional, nil
 }
@@ -314,16 +314,14 @@ func pinArgs(fs *flag.FlagSet, command string, args []string, wantRef bool) ([]s
 func runPin(ctx context.Context, args []string) {
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("pin", flag.ExitOnError)
 	usageFor(fs, pinHelp)
 	o := addPinFlags(fs)
 	positional, err := pinArgs(fs, pinCommand, args, true)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	runPinOnce(ctx, o, positional[0], positional[1], false)
@@ -333,16 +331,14 @@ func runPin(ctx context.Context, args []string) {
 func runUnpin(ctx context.Context, args []string) {
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("unpin", flag.ExitOnError)
 	usageFor(fs, unpinHelp)
 	o := addPinFlags(fs)
 	positional, err := pinArgs(fs, unpinCommand, args, false)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
 	runPinOnce(ctx, o, positional[0], "", true)
@@ -352,20 +348,13 @@ func runUnpin(ctx context.Context, args []string) {
 // apply.
 func runPinOnce(ctx context.Context, o *pinFlags, app, ref string, unpin bool) {
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	if version := *o.chart.version; version != "" {
-		fmt.Fprintf(os.Stderr, "box: pin applies the release that is installed, so --chart-version %s has nothing to do\n", version)
-		os.Exit(2)
+		fatal(fmt.Errorf("pin applies the release that is installed, so --chart-version %s has nothing to do", version), 2)
 	}
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: *o.record})
 	if err != nil {
 		out.Error(err)
@@ -408,7 +397,7 @@ func runPinOnce(ctx context.Context, o *pinFlags, app, ref string, unpin bool) {
 	if res.Host != "" {
 		out.Banner("seedbox ready", res.Host)
 	}
-	showJellyfinPassword(out, res)
+	showAppPasswords(out, res)
 }
 
 // sayPin is the one row after the files changed: what the app is on now.
@@ -453,9 +442,9 @@ func installedChart(ctx context.Context, charts release.ChartSource, kubeconfig 
 	if err != nil {
 		return release.Chart{}, err
 	}
-	version := installed.ChartVersion
-	if !installed.Exists {
-		version = ""
+	version, err := keptVersion("pin", *o.chart.version, installed)
+	if err != nil {
+		return release.Chart{}, err
 	}
 	return charts.Load(ctx, release.ChartRef{Repo: *o.chart.repo, Version: version})
 }

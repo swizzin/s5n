@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// fieldUseSSL is Seerr's own spelling of the scheme switch, shared by every Arr route.
+const fieldUseSSL = "useSsl"
+
 // Seerr is the request front end for a media server: Plex on a box that runs Plex,
 // Jellyfin on one that does not.
 //
@@ -55,6 +58,247 @@ type SeerrLibrary struct {
 	Enabled bool   `json:"enabled"`
 }
 
+// SeerrArrSpec is one Sonarr or Radarr server entry the Job keeps in Seerr: the
+// address Seerr dials, the key it authenticates with, and the root folder and profile
+// the entry is written for.
+type SeerrArrSpec struct {
+	Kind       Kind
+	Name       string
+	Host       string
+	Port       int
+	URLBase    string
+	APIKey     string
+	RootFolder string
+	Is4K       bool
+}
+
+// SeerrProfile is one quality profile Seerr's own connection test reports.
+type SeerrProfile struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// SeerrRootFolder is one root folder the test reports: the Arr's own id and path.
+type SeerrRootFolder struct {
+	ID   int    `json:"id"`
+	Path string `json:"path"`
+}
+
+// SeerrArrProbe is what POST /settings/<arr>/test answers: the profiles and root
+// folders the Arr reports, read through the key Seerr was given.
+type SeerrArrProbe struct {
+	Profiles    []SeerrProfile    `json:"profiles"`
+	RootFolders []SeerrRootFolder `json:"rootFolders"`
+}
+
+// arrPath is one Arr's settings route: Seerr has one per kind, never a Lidarr one
+// (server/routes/settings/sonarr.ts and radarr.ts at v3.5.2).
+func arrPath(kind Kind) (string, error) {
+	switch kind {
+	case Sonarr:
+		return "/api/v1/settings/sonarr", nil
+	case Radarr:
+		return "/api/v1/settings/radarr", nil
+	}
+	return "", fmt.Errorf("Seerr has no %s server entry", kind)
+}
+
+// arrServers lists the servers Seerr holds for one Arr kind.
+func (s *Seerr) arrServers(ctx context.Context, kind Kind) ([]Item, error) {
+	path, err := arrPath(kind)
+	if err != nil {
+		return nil, err
+	}
+	var out []Item
+	return out, s.client.Get(ctx, path, &out)
+}
+
+// testArr asks Seerr to dial one Arr, which is the proof the address and key work
+// before anything is written, as the Arr's own download-client test is. It also
+// answers the root folders and profiles the entry must name.
+func (s *Seerr) testArr(ctx context.Context, spec SeerrArrSpec) (SeerrArrProbe, error) {
+	path, err := arrPath(spec.Kind)
+	if err != nil {
+		return SeerrArrProbe{}, err
+	}
+	body := map[string]any{
+		"hostname":  spec.Host,
+		fieldPort:   spec.Port,
+		fieldAPIKey: spec.APIKey,
+		fieldUseSSL: false,
+	}
+	if spec.URLBase != "" {
+		body["baseUrl"] = spec.URLBase
+	}
+	var out SeerrArrProbe
+	return out, s.client.Post(ctx, path+"/test", body, &out)
+}
+
+// EnsureArr makes one Sonarr or Radarr server entry match the spec and proves the
+// connection with Seerr's own test endpoint before saving it.
+//
+// recorded makes an id authoritative: Seerr's first entry has id 0, so the id alone
+// cannot say "none". An id that is no longer in Seerr is recreated. Nothing recorded
+// adopts the entry at the spec's address, then one with the spec's name (a migration
+// leaves the operator's name); the rest is the person's.
+func (s *Seerr) EnsureArr(ctx context.Context, spec SeerrArrSpec, ownedID int, recorded bool) (EnsureResult, error) {
+	path, err := arrPath(spec.Kind)
+	if err != nil {
+		return EnsureResult{}, err
+	}
+	probe, err := s.testArr(ctx, spec)
+	if err != nil {
+		return EnsureResult{}, fmt.Errorf("test %s server %q: %w", spec.Kind, spec.Name, err)
+	}
+	profile, ok := firstSeerrProfile(probe.Profiles)
+	if !ok {
+		return EnsureResult{}, fmt.Errorf("seerr's test of %s %s reports no quality profile", spec.Kind, spec.RootFolder)
+	}
+	folder, ok := seerrRootFolder(probe.RootFolders, spec.RootFolder)
+	if !ok {
+		return EnsureResult{}, fmt.Errorf("seerr's test of %s does not report the root folder %s", spec.Kind, spec.RootFolder)
+	}
+
+	list, err := s.arrServers(ctx, spec.Kind)
+	if err != nil {
+		return EnsureResult{}, fmt.Errorf("list %s servers: %w", spec.Kind, err)
+	}
+	cur, found, recreated, previousID, err := locateSeerrArr(list, spec, ownedID, recorded)
+	if err != nil {
+		return EnsureResult{}, err
+	}
+
+	fields := []ownedField{
+		{"hostname", spec.Host, false},
+		{fieldPort, spec.Port, false},
+		{fieldUseSSL, false, false},
+		{"baseUrl", spec.URLBase, false},
+		{fieldAPIKey, spec.APIKey, true},
+		{"activeProfileId", profile.ID, false},
+		{"activeProfileName", profile.Name, false},
+		{"activeDirectory", folder.Path, false},
+		{"is4k", spec.Is4K, false},
+		{"isDefault", true, false},
+	}
+
+	var desired Item
+	var drift []FieldChange
+	change := Created
+	if found {
+		desired, drift = overlayOwned(cur, fields)
+		desired["id"] = cur["id"]
+		if len(drift) > 0 {
+			change = Updated
+		} else {
+			change = Unchanged
+		}
+	} else {
+		desired = newSeerrArr(spec.Kind)
+		desired["name"] = spec.Name
+		for _, f := range fields {
+			desired.setOwned(f.name, f.value)
+		}
+	}
+
+	// The test above proved the connection; saving is the same shape Seerr's own form
+	// sends, and the id it answers is what the record keeps.
+	var out Item
+	switch change {
+	case Created:
+		if err := s.client.Post(ctx, path, desired, &out); err != nil {
+			return EnsureResult{}, fmt.Errorf("create %s server %q: %w", spec.Kind, spec.Name, err)
+		}
+		desired = out
+	case Updated:
+		if err := s.client.Put(ctx, fmt.Sprintf("%s/%d", path, desired.Int("id")), desired, &out); err != nil {
+			return EnsureResult{}, fmt.Errorf("update %s server %q: %w", spec.Kind, spec.Name, err)
+		}
+	}
+	return EnsureResult{Change: change, ID: desired.Int("id"), Drift: drift, Recreated: recreated, PreviousID: previousID}, nil
+}
+
+// newSeerrArr is a server entry with the fields Seerr's form starts from: the two
+// Arrs' own settings, and the switches nobody here decided.
+func newSeerrArr(kind Kind) Item {
+	item := Item{
+		"tags":          []any{},
+		"animeTags":     []any{},
+		"overrideRule":  []any{},
+		"syncEnabled":   true,
+		"preventSearch": false,
+		"tagRequests":   false,
+	}
+	if kind == Sonarr {
+		item["seriesType"] = "standard"
+		item["animeSeriesType"] = "anime"
+		item["enableSeasonFolders"] = false
+		item["monitorNewItems"] = "all"
+	} else {
+		item["minimumAvailability"] = "released"
+	}
+	return item
+}
+
+// locateSeerrArr finds the entry the Job owns: a recorded id is authoritative, and with
+// nothing recorded the entry dialling the spec's address is adopted, then one with the
+// spec's name. Two at that address are a refusal: nothing says which one box means.
+func locateSeerrArr(list []Item, spec SeerrArrSpec, ownedID int, recorded bool) (Item, bool, bool, int, error) {
+	if recorded {
+		for _, item := range list {
+			if item.Int("id") == ownedID {
+				return item, true, false, 0, nil
+			}
+		}
+		return nil, false, true, ownedID, nil
+	}
+	var same []Item
+	for _, item := range list {
+		if item.Str("hostname") == spec.Host && item.Int(fieldPort) == spec.Port {
+			same = append(same, item)
+		}
+	}
+	switch len(same) {
+	case 0:
+	case 1:
+		return same[0], true, false, 0, nil
+	default:
+		return nil, false, false, 0, fmt.Errorf("Seerr has %d %s servers at %s:%d (ids %d and %d); remove all but one, this box can own only one",
+			len(same), spec.Kind, spec.Host, spec.Port, same[0].Int("id"), same[1].Int("id"))
+	}
+	if item, ok := FindByName(list, spec.Name); ok {
+		return item, true, false, 0, nil
+	}
+	return nil, false, false, 0, nil
+}
+
+// firstSeerrProfile is the lowest id an Arr reports: the app's own first choice, the same
+// rule EnsureRootFolder uses for a fresh root folder.
+func firstSeerrProfile(profiles []SeerrProfile) (SeerrProfile, bool) {
+	var best SeerrProfile
+	for _, p := range profiles {
+		if p.ID < 0 {
+			continue
+		}
+		if best.Name == "" || p.ID < best.ID {
+			best = p
+		}
+	}
+	return best, best.Name != ""
+}
+
+// seerrRootFolder picks the root folder the instance's library is under. A path the
+// Arr reports is the one entry field Seerr hands to the Arr as rootFolderPath, so it
+// must be the Arr's own spelling.
+func seerrRootFolder(folders []SeerrRootFolder, path string) (SeerrRootFolder, bool) {
+	want := strings.TrimRight(path, "/")
+	for _, f := range folders {
+		if strings.TrimRight(f.Path, "/") == want {
+			return f, true
+		}
+	}
+	return SeerrRootFolder{}, false
+}
+
 // Settings reads /api/v1/settings/public, the one endpoint Seerr answers without a
 // session.
 func (s *Seerr) Settings(ctx context.Context) (Public, error) {
@@ -97,7 +341,7 @@ func (s *Seerr) LoginJellyfin(ctx context.Context, username, password, host stri
 		body["hostname"] = host
 		body[fieldPort] = port
 		body["urlBase"] = ""
-		body["useSsl"] = false
+		body[fieldUseSSL] = false
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

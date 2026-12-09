@@ -57,6 +57,10 @@ func (orderStorage) PlanNamespace(context.Context) (release.NamespacePlan, error
 }
 func (orderStorage) CreateNamespace(context.Context) error              { return nil }
 func (orderStorage) Apply(context.Context, release.StorageObject) error { return nil }
+func (orderStorage) PlanRemovals(context.Context, string, []seedbox.Volume) ([]release.Removal, error) {
+	return nil, nil
+}
+func (orderStorage) Remove(context.Context, release.Removal) error { return nil }
 func (orderStorage) Delete(context.Context, release.StorageObject) error {
 	return nil
 }

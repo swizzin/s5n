@@ -26,6 +26,26 @@ apps:
       # No chart default: a helm install chooses its peer port, in the band Kubernetes does
       # not assign by itself.
       port: 30080
+  transmission:
+    enabled: true
+    torrent:
+      port: 30082
+  rtorrent:
+    enabled: true
+    torrent:
+      port: 30083
+  # The 1.2 libtorrent line: all-apps-values.yaml renders the default, so both variants
+  # are validated somewhere.
+  deluge:
+    enabled: true
+    image:
+      variant: lt1.2
+    preset: 10g+
+    torrent:
+      port: 30079
+    thinClient:
+      enabled: true
+      port: 30084
   lidarr:
     enabled: true
   bazarr:
@@ -34,13 +54,21 @@ apps:
     enabled: true
   autobrr:
     enabled: true
+  flood:
+    enabled: true
   maintainerr:
     enabled: true
   pbh:
     enabled: true
   sabnzbd:
     enabled: true
+  nzbget:
+    enabled: true
+    authorizedIP:
+      - 10.244.0.0/16
   filebrowser:
+    enabled: true
+  netronome:
     enabled: true
   # The second media server: its own host name and accounts, and the /cache emptyDir
   # its transcodes need on a read-only root filesystem.
@@ -48,6 +76,23 @@ apps:
     enabled: true
     knownProxies:
       - 10.244.0.0/16
+  # The third media server: its own host name and accounts, and the first-run wizard its
+  # init container closes before the app starts.
+  emby:
+    enabled: true
+  # The music server: its page under /navidrome behind the login, and the proxies whose
+  # Remote-User header it believes (box writes this from the cluster's pod network).
+  navidrome:
+    enabled: true
+    trustedProxies:
+      - 10.244.0.0/16
+
+  # The sync port is on the node like qBittorrent's peer port, and the chart ships no
+  # default for it.
+  syncthing:
+    enabled: true
+    sync:
+      port: 30081
 
 # Plex and Seerr are served at plex.<domain> and seerr.<domain>, so a render needs
 # the domain.

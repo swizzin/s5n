@@ -207,6 +207,7 @@ func (r *Reporter) SetYes(v bool) { r.yes = v }
 func (r *Reporter) SetPhase(name string) {
 	r.chrome.phase = name
 	r.ui.chrome.phase = name
+	r.ui.chrome.opened = false
 }
 
 // Phase draws the masthead for a section: init's step frame, the section name
@@ -214,9 +215,15 @@ func (r *Reporter) SetPhase(name string) {
 func (r *Reporter) Phase(name string) {
 	r.chrome.phase = name
 	r.ui.chrome.phase = name
+	r.ui.chrome.opened = true
 	r.stopActive()
 	r.emit(r.space.outset() + r.chrome.phaseHead(name) + "\n\n")
 }
+
+// Prompter is the questions' UI over this reporter's terminal and gap: a command
+// that draws its sections and then asks is one run, so the blank line before a
+// masthead is counted once and a confirm does not repeat the section's header.
+func (r *Reporter) Prompter() *UI { return r.ui }
 
 // Fact is one key and its value: a muted column and an ink value, wrapped so a
 // long kubeconfig path never runs off the edge.
@@ -251,8 +258,8 @@ func (r *Reporter) List(title string, rows []string) {
 }
 
 // Plan is the list box prints before a confirm, marks coloured: + installs, ~
-// changes, ? depends on an answer, ! warns, = verifies, - removes. A component's
-// sub-steps are drawn under it with marks of their own.
+// changes, ? depends on an answer, ! warns, = verifies, - removes, · notes. A
+// component's sub-steps are drawn under it with marks of their own.
 func (r *Reporter) Plan(title string, items []say.Item) {
 	r.plan(title, items)
 }
@@ -587,6 +594,8 @@ func (r *Reporter) planStyle(m say.Mark) lipgloss.Style {
 	case say.Warning, say.Remove:
 		return badStyle
 	case say.Question:
+		return mutedStyle
+	case say.MarkNote:
 		return mutedStyle
 	}
 	return inkStyle
@@ -1017,9 +1026,14 @@ func (h *liveHandle) Failed(err error) {
 func (h *liveHandle) finishRow(mark string, row say.Row) {
 	r := h.r
 	r.mu.Lock()
+	// A step that finishes after the next one started still ends on its own line:
+	// the live line is cleared (and put back below) rather than run into.
+	other := r.active != nil && r.active != h.l
 	if r.active == h.l {
 		r.clearLocked()
 		r.active = nil
+	} else if other {
+		r.clearLocked()
 	}
 	select {
 	case <-h.l.done:
@@ -1031,6 +1045,9 @@ func (h *liveHandle) finishRow(mark string, row say.Row) {
 	_, _ = io.WriteString(r.out, text)
 	r.logged(text)
 	r.space.wrote(text)
+	if other {
+		r.drawLocked()
+	}
 	r.mu.Unlock()
 }
 
@@ -1043,9 +1060,12 @@ func (h *liveHandle) detail() string {
 func (h *liveHandle) finish(mark, text, detail string) {
 	r := h.r
 	r.mu.Lock()
+	other := r.active != nil && r.active != h.l
 	if r.active == h.l {
 		r.clearLocked()
 		r.active = nil
+	} else if other {
+		r.clearLocked()
 	}
 	select {
 	case <-h.l.done:
@@ -1073,6 +1093,9 @@ func (h *liveHandle) finish(mark, text, detail string) {
 	_, _ = io.WriteString(r.out, b.String())
 	r.logged(b.String())
 	r.space.wrote(b.String())
+	if other {
+		r.drawLocked()
+	}
 	r.mu.Unlock()
 }
 

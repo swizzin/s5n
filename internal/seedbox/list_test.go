@@ -16,7 +16,7 @@ func TestAListIsReplacedWhereItStands(t *testing.T) {
 	if err := os.WriteFile(grant, []byte(start), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Load(grant, "")
+	s, err := loadForTest(t, grant, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestAOneEntryListIsWrittenUnderItsKey(t *testing.T) {
 	if err := os.WriteFile(grant, []byte("namespace: alice\napps:\n  jellyfin:\n    enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Load(grant, "")
+	s, err := loadForTest(t, grant, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestAOneEntryListIsWrittenUnderItsKey(t *testing.T) {
 		t.Fatalf("grant =\n%s\nwant it to hold\n%s", got, want)
 	}
 	// And it parses back to the list asked for.
-	reloaded, err := Load(grant, "")
+	reloaded, err := loadForTest(t, grant, "")
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}

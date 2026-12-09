@@ -58,14 +58,25 @@ type Decision struct {
 	// Resolver decides Let's Encrypt against self-signed; nil answers "nothing", and
 	// the safe issuer is chosen rather than a lookup invented.
 	Resolver Resolver
-	// NodePorts is the cluster-wide nodePort LIST only root may read, how the torrent
-	// port is picked free; nil refuses rather than guessing.
+	// NodePorts is the cluster-wide nodePort LIST only root may read, how a node port
+	// is picked free; nil refuses rather than guessing.
 	NodePorts func(ctx context.Context) ([]NodePort, error)
-	// Rand answers a number in [0, n) for the torrent port pick; nil is crypto/rand.
+	// Rand answers a number in [0, n) for a node port pick; nil is crypto/rand.
 	Rand func(n int) int
 
 	// steps is how many steps this run shows: advice for a UI, never an input.
 	steps int
+	// command is the command this flow runs as, for the refusal that names what to
+	// run again: "bootstrap" or "configure".
+	command string
+}
+
+// commandName is the command a refusal tells the person to run again.
+func (d *Decision) commandName() string {
+	if strings.TrimSpace(d.command) != "" {
+		return d.command
+	}
+	return "configure"
 }
 
 // step tells a prompter with progress where the next answer belongs.
@@ -92,17 +103,22 @@ type Options struct {
 	// Apps is the app list by catalog name; instances are root's, via `box install`.
 	Apps []string
 	// SwitchesOn are the apps a migration turns on after this install, so a box-wide
-	// decision (the torrent port) is still made.
+	// decision (a node port) is still made.
 	SwitchesOn []string
-	// TorrentPort is the source's peer port: kept when this cluster can use it, since
-	// trackers and forwards already point at it.
-	TorrentPort int
+	// SourcePorts are the ports a migration read, by values path: kept when this
+	// cluster can use them, since trackers and forwards already point at them.
+	SourcePorts map[string]int
 	// PUID and PGID own the data path's files; PUIDSet and PGIDSet win over the grant.
 	PUID, PGID int
 	PUIDSet    bool
 	PGIDSet    bool
 	// QbittorrentPreset is --qbittorrent-preset: a preset, "none", or empty for the question.
 	QbittorrentPreset string
+	// Mounts is --mount: each granted mount's name and host directory, an empty
+	// directory dropping it. MountsSet says the flag was given, so a run without it
+	// keeps the grant's mounts.
+	Mounts    map[string]string
+	MountsSet bool
 	// SetTransient is the unattended form of a question that lives in no file.
 	SetTransient map[string]string
 
@@ -129,6 +145,10 @@ type Options struct {
 	// NoticePath is root's config: with an empty address there, init asks for the one
 	// answer that belongs to the host. Empty means this run does not ask.
 	NoticePath string
+	// Command is the command this run is: "bootstrap" or "configure". It names what
+	// to run again in the one refusal about a path that is not there yet. Empty is
+	// configure.
+	Command string
 	// BeforeWrite asks about the platform and the seedbox together: it runs after
 	// init's last question and before its first write, with every answer settled, so
 	// the plan it shows has all of them, and a refusal leaves both files and both
@@ -150,8 +170,8 @@ type Answers struct {
 	Login string
 	// Namespace is the seedbox's namespace, which the login or the flag named.
 	Namespace string
-	// Port is the torrent port the grant records, or nil when no app has one.
-	Port any
+	// Ports are the node ports the grant records, by values path.
+	Ports map[string]int
 	// Hosts are the certificate names this run decided, the box's own first.
 	Hosts []Host
 	// NoticeURL is where box posts notices, when this run was asked.
@@ -232,6 +252,9 @@ type Login struct {
 	// OwnLogin are the apps that sign users in themselves; their host or path bypasses
 	// the login.
 	OwnLogin []string
+	// ClientPaths are the apps' phone and reader paths, which bypass the login exactly
+	// and which the chart's route strips the login's headers on.
+	ClientPaths map[string][]string
 	// Values is the document the release will render: its instance list gives the
 	// access_control rules, so login and release cannot disagree about prefixes.
 	Values map[string]any
@@ -239,6 +262,48 @@ type Login struct {
 	Namespace string
 	// OIDC are the apps signing in through the login: the first makes box a provider.
 	OIDC []string
+}
+
+// podNetworkAnswers writes the cluster's pod network for every app whose chart
+// declares a proxy key. It does not read the granted app list: a migrate install
+// answers with every app off and switches the plan's on afterwards, and an app
+// switched on then must still believe the login's header. A missing network warns
+// only for an app this run switched on; nothing is on in that case on a migrate
+// install, and the next configure fills it in.
+func (d *Decision) podNetworkAnswers(ctx context.Context, apps []string) ([]answer, error) {
+	if d.PodCIDRs == nil {
+		return nil, nil
+	}
+	var out []answer
+	for _, proxy := range []struct{ app, key, name, warn string }{
+		{"jellyfin", "knownProxies", "Jellyfin", "Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+		{"navidrome", "trustedProxies", "Navidrome", "Navidrome ignores the login's Remote-User header: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+		{"nzbget", "authorizedIP", "NZBGet", "NZBGet is left with no authorized addresses: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
+	} {
+		declared, err := seedbox.Declares(d.Schema, "apps", proxy.app, proxy.key)
+		if err != nil {
+			return nil, err
+		}
+		if !declared {
+			continue
+		}
+		cidrs, err := d.PodCIDRs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(cidrs) == 0 {
+			if contains(apps, proxy.app) {
+				d.report().Warn(proxy.warn)
+			}
+			continue
+		}
+		list := make([]any, len(cidrs))
+		for i, c := range cidrs {
+			list[i] = c
+		}
+		out = append(out, answer{key: "apps." + proxy.app + "." + proxy.key, value: list})
+	}
+	return out, nil
 }
 
 // report is the one place init writes progress.
@@ -258,6 +323,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err := d.check(); err != nil {
 		return res, err
 	}
+	d.command = opts.Command
 	// Root's config is read strictly first: a file init cannot parse stops the run
 	// before its first question.
 	if _, _, err := readNotice(opts.NoticePath); err != nil {
@@ -272,6 +338,15 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.ReRun = sb.Grant.Exists
 
+	// The grant's allow list names groups, so box needs the catalog's app->group
+	// map before either file is read.
+	sb.Groups = d.Catalog.AppGroups()
+	// A box from before the allowlist is moved on its first root command, so the
+	// questions below edit the shape this box reads.
+	if _, err := sb.MigrateGrant(); err != nil {
+		return res, err
+	}
+
 	// The baseline every question is prefilled from: today's files or the chart's
 	// defaults.
 	base, err := d.baseline(sb, opts.Chart)
@@ -283,7 +358,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// The questions in docs/box.md's order: four steps, a fifth when an app has its
 	// own questions.
 	d.steps = 4
-	for _, name := range d.appsOn(grantNow, res.ReRun) {
+	for _, name := range d.appsOn(base, res.ReRun) {
 		if app, ok := d.Catalog.App(name); ok && len(app.Stored()) > 0 {
 			d.steps = 5
 			break
@@ -322,23 +397,38 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	fixed := d.rootsFixed(ctx, sb, res.ReRun)
 
 	d.step(2, "where should your data and settings live?")
-	dataPath, err := d.askRoot(textQuestion{
-		key: "storage.data.path", flag: "--data-path",
+	dataPath, answered, err := d.askRoot(textQuestion{
+		key: "storage.data.path", flag: dataPathFlag,
 		prompt: "data path", help: "downloads and media",
 		value: opts.DataPath, prefill: prefill(base, grantNow, "storage.data.path"),
+		fallback:   "/srv/s5n/data",
 		unattended: opts.Unattended, decided: opts.Adopting, validate: validHostPath,
 	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
 	}
-	configPath, err := d.askRoot(textQuestion{
-		key: "storage.config.path", flag: "--config-path",
+	// A path inside a test node is the node's: box cannot see it, so the host's links
+	// are not its links, and the answer is used as it is (opts.PathsInNode).
+	var dataGiven, configGiven string
+	if answered && !opts.PathsInNode {
+		if dataPath, dataGiven, err = d.resolveAnswer(dataPathFlag, dataPath); err != nil {
+			return res, err
+		}
+	}
+	configPath, answered, err := d.askRoot(textQuestion{
+		key: "storage.config.path", flag: configPathFlag,
 		prompt: "config path", help: "the apps' settings",
 		value: opts.ConfigPath, prefill: prefill(base, grantNow, "storage.config.path"),
+		fallback:   "/srv/s5n/config",
 		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: validHostPath,
 	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
+	}
+	if answered && !opts.PathsInNode {
+		if configPath, configGiven, err = d.resolveAnswer(configPathFlag, configPath); err != nil {
+			return res, err
+		}
 	}
 	if err := checkPathPair(dataPath, configPath); err != nil {
 		return res, err
@@ -354,10 +444,17 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	// What is at those paths and whether a missing one may be created; the report is
-	// read-only.
+	// read-only. A granted mount is one more root here, under the data tree.
+	mounts, mountEdits, err := d.decideMounts(opts, grantNow, dataPath, configPath, puid, pgid, fixed)
+	if err != nil {
+		return res, d.stop(err)
+	}
 	paths := []pathTarget{
-		{kind: dataKind, flag: "--data-path", path: dataPath},
-		{kind: "config", flag: "--config-path", path: configPath},
+		{kind: dataKind, flag: dataPathFlag, path: dataPath, given: dataGiven},
+		{kind: "config", flag: configPathFlag, path: configPath, given: configGiven},
+	}
+	for _, m := range mounts {
+		paths = append(paths, pathTarget{kind: mountKind + m.name, flag: "--mount", path: m.path, given: m.given})
 	}
 	if !opts.PathsInNode {
 		d.step(2, "where should your data and settings live?")
@@ -367,7 +464,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	d.step(3, "which apps should run here?")
-	apps, err := d.askApps(opts, grantNow, res.ReRun)
+	apps, err := d.askApps(opts, base, res.ReRun)
 	if err != nil {
 		return res, d.stop(err)
 	}
@@ -376,6 +473,9 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		// nothing.
 		d.report().Muted("nothing runs yet: this box has no apps. box configure adds one, box migrate brings an existing install")
 	}
+	// The hardlink contract has two ends, and only a box with both can lose one to a
+	// mount on another filesystem.
+	d.warnMountFilesystems(mounts, paths[0].report.Mount, apps, dataPath)
 	// The app list decides whether there is a fifth step: correct the counter.
 	d.steps = 4
 	for _, name := range apps {
@@ -443,15 +543,25 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	// The peer port is on the node: read before any answer is written, so no free port
-	// is a refusal, not a half-finished dialog.
-	port, err := d.torrentPort(ctx, namespace, apps, grantNow, opts)
+	// The node ports are on the node: read before any answer is written, so no free port
+	// is a refusal, not a half-finished dialog. Root allows every app on this box, so
+	// every app that declares a port gets one, whether it is on now or not: a port
+	// assigned at allow needs nothing of the user's path. A migrate install switches
+	// apps on after the install, and its ports are decided here too. Only the apps this
+	// run chose are named on screen.
+	chosen := append(append([]string{}, apps...), opts.SwitchesOn...)
+	ports, err := d.decidePorts(ctx, d.Catalog.Names(), chosen, grantNow, opts)
 	if err != nil {
 		return res, err
 	}
 
 	// Each selected app's own questions; a transient one waits for apply's confirm.
 	var stored []answer
+	// Which apps run is the user's answer, written to their values file: the grant
+	// only allows them.
+	for _, name := range d.Catalog.Names() {
+		stored = append(stored, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
+	}
 	var transient []catalog.Question
 	for _, name := range apps {
 		app, ok := d.Catalog.App(name)
@@ -520,7 +630,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			Apps:       apps,
 			Login:      loginName,
 			Namespace:  namespace,
-			Port:       port,
+			Ports:      ports,
 			Hosts:      res.Hosts,
 			NoticeURL:  noticeURL,
 		}); err != nil {
@@ -537,12 +647,15 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		{key: "storage.config.path", value: configPath},
 		{key: "gateway.host", value: domain},
 	}
-	for _, name := range d.Catalog.Names() {
-		grantAnswers = append(grantAnswers, answer{key: "apps." + name + ".enabled", value: contains(apps, name)})
-	}
-	// The peer port last, so the grant reads app by app.
-	if port != nil {
-		grantAnswers = append(grantAnswers, answer{key: torrentPortKey, value: port})
+	// Root's own box may run every app; which one runs is the user's answer, written
+	// to their values file below.
+	grantAnswers = append(grantAnswers, answer{key: "allow", value: []string{seedbox.All}})
+	grantAnswers = append(grantAnswers, mountAnswers(mountEdits)...)
+	// The node ports last, so the grant reads app by app.
+	for _, p := range d.declaredPorts() {
+		if port, ok := ports[p.Key]; ok {
+			grantAnswers = append(grantAnswers, answer{key: p.Key, value: port})
+		}
 	}
 	// The Gateway's proxy address, for an app that signs in through the login. The
 	// question is whether this chart serves an app that way, not whether one this
@@ -552,51 +665,28 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// (cmd/box/migrate_apply.go). An address that cannot be read yet is a warning:
 	// the next root run fills it in.
 	if d.GatewayIP != nil {
-		declared, err := seedbox.DeclaresOIDCGatewayIP(d.Schema)
+		ip, err := d.GatewayIP(ctx)
 		if err != nil {
 			return res, err
 		}
-		if declared {
-			ip, err := d.GatewayIP(ctx)
-			if err != nil {
-				return res, err
+		if strings.TrimSpace(ip) == "" {
+			// Only an app that is on now waits for it; a warning about an
+			// app nobody switched on is noise.
+			if len(d.Catalog.OIDCApps(apps)) > 0 {
+				d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway")
 			}
-			if strings.TrimSpace(ip) == "" {
-				// Only an app that is on now waits for it; a warning about an
-				// app nobody switched on is noise.
-				if len(d.Catalog.OIDCApps(apps)) > 0 {
-					d.report().Warn("no address for box's own name yet, so the OIDC apps cannot reach the login: run box configure again once box bootstrap has installed the Gateway")
-				}
-			} else {
-				grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
-			}
+		} else {
+			grantAnswers = append(grantAnswers, answer{key: "auth.oidc.gatewayIP", value: ip})
 		}
 	}
 	// The cluster's pod network for an app trusting the forwarded address. The chart's
 	// key decides whether this release carries it: an older chart would refuse it.
 	// Empty is not fatal -- every request just looks local.
-	if d.PodCIDRs != nil {
-		declared, err := seedbox.Declares(d.Schema, "apps", "jellyfin", "knownProxies")
-		if err != nil {
-			return res, err
-		}
-		if declared && contains(apps, "jellyfin") {
-			cidrs, err := d.PodCIDRs(ctx)
-			if err != nil {
-				return res, err
-			}
-			if len(cidrs) == 0 {
-				d.report().Warn("Jellyfin reads every request through the Gateway as local: no Node names its pod network yet, so run box configure again once one has its pod CIDR")
-			} else {
-				list := make([]any, len(cidrs))
-				for i, c := range cidrs {
-					list[i] = c
-				}
-				grantAnswers = append(grantAnswers, answer{key: "apps.jellyfin.knownProxies", value: list})
-			}
-		}
+	proxies, err := d.podNetworkAnswers(ctx, apps)
+	if err != nil {
+		return res, err
 	}
-
+	grantAnswers = append(grantAnswers, proxies...)
 	res.GrantChanged, res.ValuesChanged, err = d.writeFiles(opts, sb, grantNow, base, grantAnswers, stored)
 	if err != nil {
 		return res, err
@@ -626,6 +716,14 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		}
 		res.Created = append(res.Created, made...)
 		res.Given = given
+		// The mount points under the data root: a nested mount hides whatever is at
+		// its target, so box makes them itself, owned by the box.
+		pointsMade, pointsGiven, err := d.ensureMountpoints(dataPath, mounts, puid, pgid)
+		if err != nil {
+			return res, err
+		}
+		res.Created = append(res.Created, pointsMade...)
+		res.Given = append(res.Given, pointsGiven...)
 		if len(res.Created) > 0 {
 			d.report().Created(res.Created)
 		}
@@ -656,6 +754,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			Values:      values,
 			Hosted:      appHostNames(appHosts),
 			OwnLogin:    d.Catalog.SelfAuthenticating(),
+			ClientPaths: d.Catalog.ClientPaths(),
 			Namespace:   namespace,
 			OIDC:        d.Catalog.OIDCApps(apps),
 		}
@@ -715,7 +814,10 @@ type textQuestion struct {
 	unattended bool
 	// decided says the running flow already answered this: it is used as given, and an
 	// empty one is a refusal naming the flag.
-	decided  bool
+	decided bool
+	// fallback is what the prompt offers when no file and no flag has answered yet:
+	// a suggestion the person edits or accepts, never an unattended answer.
+	fallback string
 	validate func(string) error
 }
 
@@ -749,6 +851,9 @@ func (d *Decision) askText(q textQuestion) (string, error) {
 		return given, nil
 	}
 	def := strings.TrimSpace(text(q.prefill))
+	if def == "" {
+		def = q.fallback
+	}
 	if given != "" {
 		// A flag in guided mode is the starting answer, which the operator can change.
 		def = given
@@ -760,21 +865,23 @@ func (d *Decision) askText(q textQuestion) (string, error) {
 
 // askRoot asks one of the two host paths, or on a box whose volumes are already in the
 // cluster, keeps the one it has: a path that backs a volume never changes in place, and
-// a flag naming another is refused before anything is written.
-func (d *Decision) askRoot(q textQuestion, fixed bool) (string, error) {
+// a flag naming another is refused before anything is written. answered says the path
+// came from this run's question, which is when its links are resolved.
+func (d *Decision) askRoot(q textQuestion, fixed bool) (path string, answered bool, err error) {
 	current := strings.TrimSpace(text(q.prefill))
 	if !fixed || current == "" {
-		return d.askText(q)
+		path, err := d.askText(q)
+		return path, err == nil, err
 	}
 	if given := strings.TrimSpace(q.value); given != "" && filepath.Clean(given) != filepath.Clean(current) {
-		return "", fmt.Errorf("%s is %s on this box, and %s names %s: moving it is manual (docs/box.md \"Storage\")",
+		return "", false, fmt.Errorf("%s is %s on this box, and %s names %s: moving it is manual (docs/box.md \"Storage\")",
 			q.prompt, current, q.flag, given)
 	}
 	if !q.unattended {
 		d.report().Muted(fmt.Sprintf("%s is fixed at %s once the box is installed: moving it is manual (docs/box.md \"Storage\")",
 			q.prompt, current))
 	}
-	return current, nil
+	return current, false, nil
 }
 
 // rootsFixed asks the cluster whether this box's release or volumes exist. A read it
@@ -1059,13 +1166,13 @@ func filesLine(lookup UserLookupFunc, puid, pgid int) string {
 }
 
 // appsOn is the preselected app list; `--apps` stays a starting answer the picker
-// shows.
-func (d *Decision) appsOn(grantNow map[string]any, reRun bool) []string {
+// shows. The values say which apps are on, because they are the user's.
+func (d *Decision) appsOn(base map[string]any, reRun bool) []string {
 	names := d.Catalog.Names()
 	var current []string
 	if reRun {
 		for _, name := range names {
-			if on, ok := lookupPath(grantNow, "apps."+name+".enabled"); ok {
+			if on, ok := lookupPath(base, "apps."+name+".enabled"); ok {
 				if b, _ := on.(bool); b {
 					current = append(current, name)
 				}
@@ -1082,15 +1189,19 @@ const appsNone = "none"
 // AskApps resolves the app list: the flag, else a multi-select. A migration hands over
 // `--apps none` and never sees the picker. Nothing is a legitimate answer, so the
 // picker's minimum is zero.
-func (d *Decision) askApps(opts Options, grantNow map[string]any, reRun bool) ([]string, error) {
+//
+//nolint:gocognit // the picker, --apps none, the refusal and the prefill are one question
+func (d *Decision) askApps(opts Options, base map[string]any, reRun bool) ([]string, error) {
 	names := d.Catalog.Names()
-	options := make([]Option, 0, len(names))
-	for _, name := range names {
-		app, _ := d.Catalog.App(name)
-		options = append(options, Option{Value: name, Label: name, Help: app.Description})
+	// The picker reads its order from the catalog's groups: one role after another,
+	// each group's apps in the order the catalog lists them.
+	entries := d.Catalog.PickerApps()
+	options := make([]Option, 0, len(entries))
+	for _, app := range entries {
+		options = append(options, Option{Value: app.Name, Label: app.Name, Help: app.Description})
 	}
 
-	current := d.appsOn(grantNow, reRun)
+	current := d.appsOn(base, reRun)
 
 	// "none" is the empty list spelled out, so it cannot sit beside an app: one of
 	// the two is not what the operator meant.
@@ -1277,6 +1388,9 @@ type answer struct {
 	// record writes the value even when it is the default or empty: the key itself is
 	// the record that the choice was made.
 	record bool
+	// remove takes the key out of the grant: a mount --mount dropped. A branch with no
+	// leaf left goes instead, so the file never holds an empty mapping.
+	remove bool
 }
 
 // writeFiles splices each changed answer: only a difference is written, so hand edits
@@ -1288,7 +1402,24 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 		}
 	}
 	var grantChanged, valuesChanged []string
+	// The removals go first: taking the last mount out deletes the branch a new one
+	// would otherwise leave half-written.
 	for _, a := range grantAnswers {
+		if !a.remove {
+			continue
+		}
+		if _, ok := lookupPath(grantNow, a.key); !ok {
+			continue
+		}
+		if err := sb.DeleteGrant(a.key); err != nil {
+			return grantChanged, valuesChanged, err
+		}
+		grantChanged = append(grantChanged, a.key)
+	}
+	for _, a := range grantAnswers {
+		if a.remove {
+			continue
+		}
 		if same(lookup(grantNow, a.key), a.value) {
 			continue
 		}
@@ -1297,6 +1428,7 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 		}
 		grantChanged = append(grantChanged, a.key)
 	}
+	valuesNow := sb.Values.Map()
 	for _, a := range storedAnswers {
 		if a.record {
 			if err := sb.SetValue(a.key, a.value); err != nil {
@@ -1305,7 +1437,12 @@ func (d *Decision) writeFiles(opts Options, sb *seedbox.Seedbox, grantNow, base 
 			valuesChanged = append(valuesChanged, a.key)
 			continue
 		}
+		// Which apps run is compared with the file the answer goes to: the
+		// baseline already carries the chosen list, because the release renders it.
 		current, ok := lookupPath(base, a.key)
+		if strings.HasPrefix(a.key, "apps.") && strings.HasSuffix(a.key, ".enabled") {
+			current, ok = lookupPath(valuesNow, a.key)
+		}
 		if same(current, a.value) {
 			continue
 		}
@@ -1350,9 +1487,12 @@ func writeLine(changed []string) string {
 
 // pathTarget is one host path, what init found and whether it may create it.
 type pathTarget struct {
-	kind   string
-	flag   string
-	path   string
+	kind string
+	flag string
+	path string
+	// given is the name the answer used, when that name is or passes through a link:
+	// the table shows where it really is beside it.
+	given  string
 	report PathReport
 	create bool
 }
@@ -1367,6 +1507,7 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 		if err != nil {
 			return err
 		}
+		rep.Link = paths[i].given
 		paths[i].report = rep
 		check.Reports = append(check.Reports, rep)
 	}
@@ -1390,7 +1531,10 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 			continue
 		}
 		if unattended {
-			return missingPathRefusal(paths[i].flag, paths[i].path)
+			return missingPathRefusal(d.commandName(), paths[i].flag, paths[i].path)
+		}
+		if err := d.creationRefusal(paths[i].path, paths[i].report.Anchor, uid, gid); err != nil {
+			return err
 		}
 		ok, err := d.Prompt.Confirm(Confirm{
 			Prompt: "create " + paths[i].path + " on that filesystem?",
@@ -1539,8 +1683,46 @@ func same(current, want any) bool {
 	case bool:
 		w, ok := want.(bool)
 		return ok && c == w
+	case []string:
+		return sameStrings(c, want)
+	case []any:
+		return sameStrings(c, want)
 	}
 	return false
+}
+
+// sameStrings compares two lists element by element, whatever YAML decoded them
+// as: the allow list is authored as text and read back as []any.
+func sameStrings(current, want any) bool {
+	w, ok := want.([]string)
+	if !ok {
+		return false
+	}
+	var got []string
+	switch c := current.(type) {
+	case []string:
+		got = c
+	case []any:
+		got = make([]string, 0, len(c))
+		for _, item := range c {
+			text, ok := item.(string)
+			if !ok {
+				return false
+			}
+			got = append(got, text)
+		}
+	default:
+		return false
+	}
+	if len(got) != len(w) {
+		return false
+	}
+	for i := range got {
+		if got[i] != w[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func asInt(v any) (int64, bool) {

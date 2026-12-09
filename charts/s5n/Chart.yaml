@@ -2,8 +2,8 @@ apiVersion: v2
 name: s5n
 description: swizzin on Kubernetes — a wired, hardlink-safe seedbox stack in one release
 type: application
-version: 0.7.4
-appVersion: "0.7.4"
+version: 0.8.0
+appVersion: "0.8.0"
 # Distribution-agnostic: vanilla, k0s, k3s, managed. A floor, never a ceiling: 1.30 is
 # where ValidatingAdmissionPolicy is GA, and the platform layer binds one to every user
 # namespace to enforce the grant.
@@ -16,7 +16,9 @@ keywords: [seedbox, swizzin, sonarr, radarr, prowlarr, qbittorrent]
 # only when an interface box and the chart share changes and an older box would get it
 # wrong; a new app, a digest bump or an optional values key leaves it alone. upgrade-from
 # is the oldest release this one upgrades from, and `box update` steps through the ones
-# between.
+# between. It rises when that lets code an older release's state needs be deleted; an
+# upgrade scenario that can no longer start from it is a reason to weigh a raise, not one
+# by itself. Boxes below it reinstall, so a raise leads the release notes.
 #
 # 0.7.0 raises min-box: every box reads catalog.yaml strictly, and this one has fields and
 # rules a 0.6 box refuses (an app's `requires`; Seerr served at a host of its own while it
@@ -27,6 +29,11 @@ keywords: [seedbox, swizzin, sonarr, radarr, prowlarr, qbittorrent]
 # optional values key that a 0.7.0 box leaves empty, which seeds nothing.
 # 0.7.3 keeps both: it changes only the s5n image (wiring's qui check).
 # 0.7.4 keeps both: it changes only CI (an image bump runs develop's workflow).
+# 0.8.0 raises min-box: catalog.yaml gains a top-level `groups:` list and per-app `group`,
+# `clientPaths` and `ports` fields, which a 0.7 box's strict read refuses, so a 0.7 box must
+# replace itself before it can read this release. upgrade-from stays 0.6.0: the upgrade
+# scenario still installs the published 0.6.0 and updates it to this one.
+# The floors are checked by hack/release floors.
 annotations:
-  box.s5n/min-box: "0.7.0"
+  box.s5n/min-box: "0.8.0"
   box.s5n/upgrade-from: "0.6.0"

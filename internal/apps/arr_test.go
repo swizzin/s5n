@@ -665,3 +665,40 @@ func TestEnsureDownloadClientIgnoresAClientBoxDoesNotDial(t *testing.T) {
 		t.Fatalf("clients = %d, want the two the operator has plus box's own", len(f.clients))
 	}
 }
+
+// TestEnsureDownloadClientSendsADirectoryAndAPriority: a Transmission client is
+// configured by a download directory per instance (its category field is a label the
+// validator limits to [a-z-]), and it is created at the last priority so the
+// person's existing grabs keep going to qBittorrent at priority 1
+// (DownloadClientProvider.cs:50-53 at v5.0.0.3041; DownloadClientDefinition.cs:20).
+func TestEnsureDownloadClientSendsADirectoryAndAPriority(t *testing.T) {
+	f, arr := newFakeArr(t, "/sonarr")
+	fields := make([]any, 0)
+	for _, name := range []string{"host", "port", "useSsl", "urlBase", "username", "password", "tvCategory", "tvDirectory"} {
+		fields = append(fields, map[string]any{"name": name})
+	}
+	f.schemas = []Item{{"implementation": "Transmission", "configContract": "TransmissionSettings", "fields": fields}}
+	spec := DownloadClientSpec{
+		Implementation: "Transmission", Protocol: "torrent", Name: "Transmission",
+		Directory: "/data/downloads/tv", Host: "transmission", Port: 9091,
+		URLBase: "/transmission/", Priority: 50,
+	}
+
+	result, err := arr.EnsureDownloadClient(context.Background(), spec, 0)
+	if err != nil || result.Change != Created {
+		t.Fatalf("ensure = %+v, %v; want created", result, err)
+	}
+	created := f.clients[0]
+	if got := created.Int("priority"); got != 50 {
+		t.Fatalf("priority = %d, want 50: the last client the Arr picks", got)
+	}
+	if v, _ := created.FieldValue("tvDirectory"); v != "/data/downloads/tv" {
+		t.Fatalf("tvDirectory = %v, want /data/downloads/tv", v)
+	}
+	if v, _ := created.FieldValue("tvCategory"); v != "" {
+		t.Fatalf("tvCategory = %v, want none: the category is a label here", v)
+	}
+	if v, _ := created.FieldValue("urlBase"); v != "/transmission/" {
+		t.Fatalf("urlBase = %v, want /transmission/", v)
+	}
+}

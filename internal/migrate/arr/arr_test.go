@@ -612,6 +612,35 @@ func TestUnclassifiedClientReported(t *testing.T) {
 	}
 }
 
+// TestAClientBoxDoesNotRunIsLeft: an enabled client of a type no app in this box
+// speaks keeps its address, with the reason, and the run goes on.
+func TestAClientBoxDoesNotRunIsLeft(t *testing.T) {
+	dir := t.TempDir()
+	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
+		`INSERT INTO DownloadClients (Id, Name, Enable, Implementation, Settings) VALUES
+			(1, 'old box', 1, 'UTorrent', '{"host":"192.0.2.77","port":8080,"tvCategory":"tv"}')`,
+	)...)
+	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")
+	in := input(t, dir, "sonarr", sonarrPlan)
+
+	rep, err := (rewriter{kind: kindSonarr}).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("a client box does not run blocked the run: %v", addressStrings(rep.Unclassified))
+	}
+	if len(rep.Left) != 1 || rep.Left[0].Why != "UTorrent client: this box does not run one" {
+		t.Fatalf("Left = %+v, want one entry saying this box does not run a UTorrent client", rep.Left)
+	}
+	if _, err := (rewriter{kind: kindSonarr}).Write(context.Background(), in); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if got := setting(t, filepath.Join(dir, "sonarr.db"), "SELECT Settings FROM DownloadClients WHERE Id = 1"); got["host"] != "192.0.2.77" {
+		t.Errorf("the row was rewritten: %v", got)
+	}
+}
+
 // TestDisabledClientIsLeft: a client never dialled is not a gap; its address
 // stays, the report says so, and the run goes on.
 func TestDisabledClientIsLeft(t *testing.T) {
@@ -700,7 +729,7 @@ func TestClientTypeBoxDoesNotRunExistsIsLeft(t *testing.T) {
 	dir := t.TempDir()
 	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
 		`INSERT INTO DownloadClients (Id, Name, Enable, Implementation, Settings) VALUES
-			(1, 'deluge', 1, 'Deluge', '{"host":"192.0.2.77","port":8112,"useSsl":false,"downloadDirectory":"/srv/remote/downloads"}'),
+			(1, 'flood', 1, 'Flood', '{"host":"192.0.2.77","port":8112,"useSsl":false,"directorydefault":"/srv/remote/downloads"}'),
 			(2, 'rtorrent', 0, 'RTorrent', '{"host":"192.0.2.78","port":443,"useSsl":true,"tvDirectory":"/srv/remote/tv"}')`,
 	)...)
 	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")

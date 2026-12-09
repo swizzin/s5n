@@ -9,6 +9,10 @@ apps:
     enabled: true
     greeting: hello
     verbose: false
+    torrent:
+      enabled: true
+      service:
+        type: NodePort
   beta:
     enabled: true
     instances:

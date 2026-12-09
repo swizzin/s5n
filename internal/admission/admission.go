@@ -40,14 +40,37 @@ const (
 // pod's own kernel type has: a grant above it could never be applied.
 const maxID = 2147483647
 
+// AllAllowed is a grant's word for every app the chart carries: root's own box.
+const AllAllowed = "all"
+
+// NodePort is one node port the grant assigns: the app that exposes it, and the
+// port. A port with no app is written as given, because only root assigns one and a
+// hand-made grant may predate the app list.
+type NodePort struct {
+	App  string
+	Port int
+}
+
+// boxImages are variants.yaml's entries for box's own images, which every grant
+// blesses whatever apps it allows: s5n runs the wiring Job, toolbox runs `box shell`.
+var boxImages = map[string]bool{boxImage: true, "toolbox": true}
+
+// boxImage is box's own image's variants.yaml entry, the one the wiring Job runs.
+const boxImage = "s5n"
+
 // Grant is the part of one user's grant the cluster enforces.
 type Grant struct {
 	// Namespace is the user's seedbox namespace: the binding selects exactly it,
 	// and the params object is named after it.
 	Namespace string
-	// TorrentNodePort is the single nodePort a Service in this namespace may set.
-	// It is a port on the node, so root assigns it (docs/box.md).
-	TorrentNodePort int
+	// Allowed are the apps the grant's allow list names, or AllAllowed for every
+	// app: blessedRepositories narrows to their images and nodePorts to their ports,
+	// so a user's kubeconfig cannot run an app the grant does not allow.
+	Allowed []string
+	// NodePorts are the nodePorts a Service in this namespace may set: one per allowed
+	// app that exposes one, and none for a box that exposes no port at all. They are
+	// ports on the node, so root assigns them (docs/box.md).
+	NodePorts []NodePort
 	// ServiceType is the type the torrent peers Service may use, besides
 	// ClusterIP, which is always admitted.
 	ServiceType string
@@ -64,8 +87,10 @@ func (g Grant) validate() error {
 	if !validDNSLabel(g.Namespace) {
 		return fmt.Errorf("namespace %q is not a DNS label: lowercase letters, digits and '-', at most 63 characters, not starting or ending with '-'", g.Namespace)
 	}
-	if g.TorrentNodePort < minNodePort || g.TorrentNodePort > maxNodePort {
-		return fmt.Errorf("torrent nodePort %d is outside the NodePort range %d-%d", g.TorrentNodePort, minNodePort, maxNodePort)
+	for _, port := range g.NodePorts {
+		if port.Port < minNodePort || port.Port > maxNodePort {
+			return fmt.Errorf("nodePort %d is outside the NodePort range %d-%d", port.Port, minNodePort, maxNodePort)
+		}
 	}
 	if err := validID("puid", g.PUID); err != nil {
 		return err
@@ -190,6 +215,68 @@ func Repositories(variants []byte) ([]string, error) {
 	return names, nil
 }
 
+// blessedRepositories is the blessed list narrowed to a grant's allow list: the
+// repositories of the apps it allows, plus box's own image, which the wiring Job
+// runs. It is a prefix list the policy reads, so an app left out is an image the
+// namespace cannot start.
+func blessedRepositories(variants []byte, allowed []string) ([]string, error) {
+	apps, err := Images(variants)
+	if err != nil {
+		return nil, err
+	}
+	allowAll := false
+	named := make(map[string]bool, len(allowed))
+	for _, app := range allowed {
+		if app == AllAllowed {
+			allowAll = true
+			continue
+		}
+		if _, ok := apps[app]; !ok {
+			return nil, fmt.Errorf("allow: %q is not an app variants.yaml carries", app)
+		}
+		named[app] = true
+	}
+	seen := make(map[string]bool, len(apps))
+	var names []string
+	for app, variants := range apps {
+		if !boxImages[app] && !allowAll && !named[app] {
+			continue
+		}
+		for _, image := range variants {
+			if image.Repository == "" || seen[image.Repository] {
+				continue
+			}
+			seen[image.Repository] = true
+			names = append(names, image.Repository)
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("variants.yaml names no repositories for the grant's apps")
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// grantedPorts keeps the ports of the apps a grant allows, in the order given: a
+// port with no app belongs to no app to narrow by, and is kept as root wrote it.
+func grantedPorts(ports []NodePort, allowed []string) []int {
+	all := false
+	named := make(map[string]bool, len(allowed))
+	for _, app := range allowed {
+		if app == AllAllowed {
+			all = true
+		}
+		named[app] = true
+	}
+	out := make([]int, 0, len(ports))
+	for _, port := range ports {
+		if port.App == "" || all || named[port.App] {
+			out = append(out, port.Port)
+		}
+	}
+	return out
+}
+
 // Render is the pure render: variants.yaml's bytes and one grant in, the objects
 // that carry it out. The caller writes them; this package never talks to a
 // cluster.
@@ -204,11 +291,11 @@ func Render(variants []byte, g Grant) (Docs, error) {
 // error sources distinguishable: a bad namespace is the caller's input, a file
 // this cannot read is the chart's.
 func renderForValidGrant(variants []byte, g Grant) (Docs, error) {
-	repos, err := Repositories(variants)
+	repos, err := blessedRepositories(variants, g.Allowed)
 	if err != nil {
 		return Docs{}, err
 	}
-	return grantDocs(repos, g), nil
+	return grantDocs(repos, grantedPorts(g.NodePorts, g.Allowed), g), nil
 }
 
 // RenderChart is Render for a chart directory, reading <chart-dir>/variants.yaml

@@ -1,12 +1,15 @@
 package catalog
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/swizzin/s5n/internal/seedbox"
 )
 
 // miniManifest is a valid manifest for testdata/mini. Every hostile case is this
@@ -15,6 +18,7 @@ import (
 const miniManifest = `apps:
   alpha:
     description: the first app
+    group: library
     instances: false
     default: true
     questions:
@@ -29,6 +33,7 @@ const miniManifest = `apps:
         default: false
   beta:
     description: the second app
+    group: media
     instances: true
     default: false
     questions:
@@ -43,6 +48,7 @@ const miniManifest = `apps:
 const brokenManifest = `apps:
   alpha:
     description: ""
+    group: library
     instances: true
     default: true
     questions:
@@ -62,6 +68,7 @@ const brokenManifest = `apps:
         kind: whisper
   beta:
     description: the second app
+    group: media
     instances: false
     questions:
       - key: apps.beta.greeting
@@ -78,6 +85,7 @@ const brokenManifest = `apps:
         kind: string
   gamma:
     description: not an app
+    group: tools
     instances: false
     default: false
     questions: []
@@ -293,10 +301,9 @@ func realChart(t *testing.T) (manifest, values, schema []byte) {
 	return read(FileName), read("values.yaml"), read("values.schema.json")
 }
 
-// A release published before `login:` carries none, and its Plex, Seerr and
-// Tautulli still sign their users in themselves: the frozen set keeps that bypass
-// under a newer box.
-func TestLoginAbsentKeepsTheLegacyAppsSelfAuthenticating(t *testing.T) {
+// A release published before `login:` carries none, and its apps are behind the
+// portal like every other: an absent key means the box's login.
+func TestLoginAbsentMeansThePortal(t *testing.T) {
 	manifest, values, schema := realChart(t)
 	// A release that predates the key carries neither spelling.
 	old := []byte(strings.NewReplacer("    login: own\n", "", "    login: portal\n", "").Replace(string(manifest)))
@@ -307,33 +314,17 @@ func TestLoginAbsentKeepsTheLegacyAppsSelfAuthenticating(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse an older chart's manifest: %v", err)
 	}
-	if got := strings.Join(cat.SelfAuthenticating(), ","); got != "plex,tautulli,seerr" {
-		t.Fatalf("self-authenticating = %s, want plex,tautulli,seerr", got)
-	}
-}
-
-// An explicit value wins over the legacy set, so a later chart can bring one of
-// those three behind the login without a box release.
-func TestExplicitPortalBeatsTheLegacyName(t *testing.T) {
-	manifest, values, schema := realChart(t)
-	// Plex is the first `login: own` in the manifest.
-	edited := strings.Replace(string(manifest), "    login: own\n", "    login: portal\n", 1)
-	cat, err := Parse("catalog.yaml", []byte(edited), values, schema)
-	if err != nil {
-		t.Fatalf("parse with plex on the portal: %v", err)
+	if got := strings.Join(cat.SelfAuthenticating(), ","); got != "" {
+		t.Fatalf("self-authenticating = %q, want none", got)
 	}
 	plex, _ := cat.App("plex")
 	if plex.Login != LoginPortal {
-		t.Fatalf("apps.plex login = %q, want the explicit portal", plex.Login)
-	}
-	if got := strings.Join(cat.SelfAuthenticating(), ","); got != "seerr,jellyfin" {
-		t.Fatalf("self-authenticating = %s, want seerr,jellyfin", got)
+		t.Fatalf("apps.plex login = %q with no key, want the portal", plex.Login)
 	}
 }
 
-// Tautulli's name is in the legacy set, so an entry that simply dropped the key
-// would read as `login: own` and undo the chart's decision: the value has to be
-// written out.
+// Tautulli is behind the portal: a chart that kept it off the box's login would
+// serve it on a name of its own.
 func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 	manifest, values, schema := realChart(t)
 	cat, err := Parse("catalog.yaml", manifest, values, schema)
@@ -345,10 +336,168 @@ func TestTheChartsTautulliIsBehindThePortal(t *testing.T) {
 		t.Fatal("the chart's catalog has no tautulli")
 	}
 	if tautulli.Login != LoginPortal {
-		t.Fatalf("apps.tautulli login = %q, want the box's portal (an absent value means own for that name)", tautulli.Login)
+		t.Fatalf("apps.tautulli login = %q, want the box's portal", tautulli.Login)
 	}
 	if strings.Contains(strings.Join(cat.SelfAuthenticating(), ","), "tautulli") {
 		t.Fatalf("tautulli is still self-authenticating: %v", cat.SelfAuthenticating())
+	}
+}
+
+// trustsLoginHeader are the apps whose chart signs a person in by the Remote-User header
+// the box's login forwards. Envoy writes that header over a client's only when the login
+// answers for the request, so such an app must never be exempt from the login: on a path
+// the login lets through, a client's own Remote-User would reach the app unchanged.
+//
+// The one exemption it may have is a client path: a phone or reader client there carries
+// its own credential, and the chart removes every forwarding header on that route
+// (hack/validate-chart.sh asserts the render), so nothing a client sends is believed.
+var trustsLoginHeader = []string{"calibre-web", "navidrome"}
+
+func TestAnAppThatTrustsTheLoginHeaderIsNeverExempt(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	self := "," + strings.Join(cat.SelfAuthenticating(), ",") + ","
+	for _, name := range trustsLoginHeader {
+		app, ok := cat.App(name)
+		if !ok {
+			t.Fatalf("the chart's catalog has no %s", name)
+		}
+		if app.Login != LoginPortal {
+			t.Errorf("apps.%s login = %q: it trusts Remote-User, so it must stay behind the portal", name, app.Login)
+		}
+		if strings.Contains(self, ","+name+",") {
+			t.Errorf("%s is self-authenticating, so the login would exempt it: %v", name, cat.SelfAuthenticating())
+		}
+		// A client path is the only exemption left, and it is one the chart strips the
+		// login's headers on. Its validation is what keeps it from being wider.
+		for _, p := range app.ClientPaths {
+			if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "*?[]") {
+				t.Errorf("apps.%s clientPaths holds %q, which is not one literal path under the app", name, p)
+			}
+		}
+	}
+}
+
+// jfa-go's invite page is the one public page on a box: the person it invites has no
+// box login. What is exempt is exactly the invite flow -- the page, the sign-up call,
+// the language list and the static bundle every page loads -- and its admin page and
+// API stay behind the portal. The rule the login derives from this list anchors each
+// path, so a shorter entry (or this app's `/invite` matching `/invites`) would be the
+// whole admin page exposed.
+func TestJfaGoExemptsOnlyTheInviteFlow(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	app, ok := cat.App("jfa-go")
+	if !ok {
+		t.Fatal("the chart's catalog has no jfa-go")
+	}
+	if app.Login != LoginPortal {
+		t.Errorf("apps.jfa-go login = %q, want the portal: its admin page is behind the box's login", app.Login)
+	}
+	if got, want := strings.Join(app.ClientPaths, ","), "/invite,/user/invite,/lang/form,/css,/fonts"; got != want {
+		t.Fatalf("apps.jfa-go clientPaths = [%s], want [%s]", got, want)
+	}
+	// Its admin page is served at the app's own root, so every route jfa-go registers
+	// outside the invite flow has to fall through to the portal (router.go at v0.6.0).
+	admin := []string{"", "/accounts", "/settings", "/activity", "/invites", "/invites/CODE", "/user", "/users", "/users/1", "/config", "/profiles", "/logs", "/backups", "/restart", "/token/login", "/lang/admin", "/my/account"}
+	for _, path := range admin {
+		for _, exempt := range app.ClientPaths {
+			// The login's rule: the prefix, then its children and query.
+			if path == exempt || strings.HasPrefix(path, exempt+"/") || strings.HasPrefix(path, exempt+"?") {
+				t.Errorf("apps.jfa-go clientPaths exempts %q, and its admin page or API answers on %q", exempt, path)
+			}
+		}
+	}
+	if got := strings.Join(app.Calls, ","); got != "jellyfin" {
+		t.Errorf("apps.jfa-go calls = [%s], want [jellyfin]: that is the NetworkPolicy edge it dials through", got)
+	}
+	if len(app.Requires) != 1 || strings.Join(app.Requires[0], ",") != "jellyfin" {
+		t.Errorf("apps.jfa-go requires = %v, want [jellyfin]: it creates accounts on a Jellyfin", app.Requires)
+	}
+}
+
+// The chart's client-path route must remove every header the login forwards. It is a
+// template, so this reads the two files and pins the shared list rather than rendering:
+// hack/validate-chart.sh proves the rendered rule carries it.
+func TestTheRouteStripsEveryHeaderTheLoginForwards(t *testing.T) {
+	helpers, err := os.ReadFile(filepath.Join("..", "..", "charts", "s5n", "templates", "_helpers.tpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workloads, err := os.ReadFile(filepath.Join("..", "..", "charts", "s5n", "templates", "workloads.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, header := range []string{"remote-user", "remote-groups", "remote-email", "remote-name"} {
+		if !strings.Contains(string(helpers), "\n- "+header+"\n") {
+			t.Errorf("s5n.loginForwardedHeaders does not name %q", header)
+		}
+	}
+	block := clientPathBlock(t, string(workloads))
+	for _, want := range []string{"RequestHeaderModifier", "s5n.loginForwardedHeaders"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the client-path rule has no %s", want)
+		}
+	}
+}
+
+// clientPathBlock is the template's client-path rule: from the range over the catalog's
+// paths to its end, so a filter outside the rule cannot satisfy the test.
+func clientPathBlock(t *testing.T, template string) string {
+	t.Helper()
+	start := strings.Index(template, `include "s5n.clientPaths"`)
+	if start < 0 {
+		t.Fatal("workloads.yaml has no rule over catalog.yaml's clientPaths")
+	}
+	end := strings.Index(template[start:], "backendRefs:")
+	if end < 0 {
+		t.Fatal("the client-path rule has no backend")
+	}
+	return template[start : start+end]
+}
+
+// A client path is read from the manifest, so the login and the chart derive the same
+// exemption from one field.
+func TestClientPathsAreReadAndChecked(t *testing.T) {
+	manifest := strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alpha, _ := cat.App("alpha")
+	if strings.Join(alpha.ClientPaths, ",") != "/rest" {
+		t.Fatalf("apps.alpha clientPaths = %v, want [/rest]", alpha.ClientPaths)
+	}
+	if got := cat.ClientPaths()["alpha"]; len(got) != 1 || got[0] != "/rest" {
+		t.Fatalf("Catalog.ClientPaths() = %v", cat.ClientPaths())
+	}
+}
+
+// The chart's two clients, at their pinned versions: Navidrome's Subsonic API under
+// /rest and Calibre-Web's OPDS feed under /opds.
+func TestTheChartsClientAPIPaths(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	for app, want := range map[string]string{"navidrome": "/rest", "calibre-web": "/opds"} {
+		got, ok := cat.App(app)
+		if !ok {
+			t.Fatalf("the chart's catalog has no %s", app)
+		}
+		if len(got.ClientPaths) != 1 || got.ClientPaths[0] != want {
+			t.Errorf("apps.%s clientPaths = %v, want [%s]", app, got.ClientPaths, want)
+		}
+		if got.Login != LoginPortal {
+			t.Errorf("apps.%s login = %q, want the portal", app, got.Login)
+		}
 	}
 }
 
@@ -465,6 +614,41 @@ func TestHostileManifestIsNamed(t *testing.T) {
 			manifest: "apps: {}\n",
 			wants:    []string{"names no apps"},
 		},
+		{
+			name:     "client path without a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [rest]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "does not start with /"},
+		},
+		{
+			name:     "client path is the whole app",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "the whole app"},
+		},
+		{
+			name:     "client path trails a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest/]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "ends with /"},
+		},
+		{
+			name:     "client path holds a wildcard",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/re*st]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "no business having"},
+		},
+		{
+			name:     "client path walks up",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest/../api]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "no business having"},
+		},
+		{
+			name:     "client path twice",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest, /rest]", 1),
+			wants:    []string{"apps.alpha.clientPaths[1]", "listed twice"},
+		},
+		{
+			name:     "client path on an app with its own sign-in",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    login: own\n    clientPaths: [/rest]", 1),
+			wants:    []string{"apps.alpha.clientPaths[0]", "signs its users in itself"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -565,10 +749,10 @@ func TestRealChartManifestLoads(t *testing.T) {
 	}
 	// An absolute /api path or assets built from the site root cannot live under a
 	// prefix, so the chart serves them at a host of their own.
-	if got := strings.Join(cat.Hosted(), ","); got != "plex,seerr,jellyfin,pbh" {
-		t.Fatalf("hosted apps = %s, want plex,seerr,jellyfin,pbh", got)
+	if got := strings.Join(cat.Hosted(), ","); got != "plex,seerr,jellyfin,emby,pbh" {
+		t.Fatalf("hosted apps = %s, want plex,seerr,jellyfin,emby,pbh", got)
 	}
-	for _, name := range []string{"plex", "seerr", "jellyfin", "pbh"} {
+	for _, name := range []string{"plex", "seerr", "jellyfin", "emby", "pbh"} {
 		app, _ := cat.App(name)
 		if app.Exposure != ExposureHost {
 			t.Fatalf("apps.%s exposure = %q, want host", name, app.Exposure)
@@ -609,6 +793,314 @@ func TestRealChartManifestLoads(t *testing.T) {
 		}
 		if len(app.Questions) != 0 {
 			t.Fatalf("apps.%s asks %d questions, want none", name, len(app.Questions))
+		}
+	}
+}
+
+// The grant's allowlist names apps and catalog groups in one list, so every entry
+// names a group, a group is never an app's own name and never `all`.
+func TestEveryAppNamesAGroup(t *testing.T) {
+	cases := []struct {
+		name, manifest string
+		wants          []string
+	}{
+		{
+			name:     "no group",
+			manifest: strings.Replace(miniManifest, "    group: library\n", "", 1),
+			wants:    []string{"apps.alpha.group: is missing"},
+		},
+		{
+			name:     "a group named like an app",
+			manifest: strings.Replace(miniManifest, "    group: library\n", "    group: beta\n", 1),
+			wants:    []string{"apps.alpha.group", `"beta" is an app's name`},
+		},
+		{
+			name:     "all is the grant's word",
+			manifest: strings.Replace(miniManifest, "    group: library\n", "    group: all\n", 1),
+			wants:    []string{"apps.alpha.group", "the grant's word for every app"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.manifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted:\n%s", tc.manifest)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error does not name %q: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// The chart's own groups, from the table in docs/box.md: one group per app, named
+// for the job, and `box allow <group>` is what a new app in a group inherits.
+func TestTheChartsGroups(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	want := map[string][]string{
+		"torrent":  {"autobrr", "deluge", "flood", "pbh", "qbittorrent", "qui", "rtorrent", "transmission"},
+		"usenet":   {"nzbget", "nzbhydra2", "sabnzbd"},
+		"indexers": {"jackett", "prowlarr"},
+		"library":  {"bazarr", "lidarr", "radarr", "sonarr"},
+		"media":    {"calibre-web", "emby", "jellyfin", "jfa-go", "maintainerr", "navidrome", "plex", "seerr", "tautulli"},
+		"tools":    {"filebrowser", "netronome", "syncthing"},
+	}
+	got := map[string][]string{}
+	for _, app := range cat.Apps() {
+		if app.Group == "" {
+			t.Fatalf("apps.%s names no group", app.Name)
+		}
+		got[app.Group] = append(got[app.Group], app.Name)
+	}
+	for _, apps := range got {
+		sort.Strings(apps)
+	}
+	for group, apps := range want {
+		if strings.Join(got[group], ",") != strings.Join(apps, ",") {
+			t.Fatalf("group %s = %v, want %v", group, got[group], apps)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("the catalog has %d groups, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// A blessed repository is one app's: the admission policy narrows a grant by
+// repository, so a repository two apps shared could not say which app a namespace
+// may run. Two variants of one app may share it; box's own images name no app.
+func TestABlessedRepositoryBelongsToOneApp(t *testing.T) {
+	cat, err := parseMini(t, miniManifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	shared := `alpha:
+  default:
+    repository: ghcr.io/example/shared
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+  alternate:
+    repository: ghcr.io/example/shared
+    tag: "1.0.0-alt"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
+toolbox:
+  default:
+    repository: ghcr.io/example/shared
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000003
+beta:
+  default:
+    repository: ghcr.io/example/beta
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000004
+`
+	if err := cat.CheckRepositories([]byte(shared)); err != nil {
+		t.Fatalf("two variants of alpha and a section naming no app were refused: %v", err)
+	}
+
+	two := strings.Replace(shared, "ghcr.io/example/beta", "ghcr.io/example/shared", 1)
+	if err := cat.CheckRepositories([]byte(two)); err == nil {
+		t.Fatal("alpha and beta were accepted on one repository")
+	} else {
+		for _, want := range []string{"ghcr.io/example/shared", "alpha", "beta"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error does not name %q: %v", want, err)
+			}
+		}
+	}
+}
+
+// The manifest says which node ports an app exposes, in the order box decides them:
+// configure prints one row per port and picks each one after the last.
+func TestNodePortsComeInCatalogOrder(t *testing.T) {
+	manifest := strings.Replace(miniManifest,
+		"    description: the first app\n",
+		"    description: the first app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	manifest = strings.Replace(manifest,
+		"    description: the second app\n",
+		"    description: the second app\n    ports:\n      - block: torrent\n        row: sync port\n", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	want := []NodePort{
+		{App: "alpha", Block: "torrent", Key: "apps.alpha.torrent.port", Row: "torrent port"},
+		{App: "beta", Block: "torrent", Key: "apps.beta.torrent.port", Row: "sync port"},
+	}
+	got := cat.NodePorts()
+	if len(got) != len(want) {
+		t.Fatalf("node ports = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("node ports[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	alpha, _ := cat.App("alpha")
+	if len(alpha.Ports) != 1 || alpha.Ports[0] != (Port{Block: "torrent", Row: "torrent port"}) {
+		t.Fatalf("apps.alpha ports = %+v", alpha.Ports)
+	}
+}
+
+// A port entry is untrusted input to root: each way of getting it wrong is named
+// with the entry a contributor edits.
+func TestPortEntryProblemsAreNamed(t *testing.T) {
+	port := func(body string) string {
+		return strings.Replace(miniManifest, "    description: the first app\n",
+			"    description: the first app\n    ports:\n"+body, 1)
+	}
+	both := strings.Replace(miniManifest, "    description: the first app\n",
+		"    description: the first app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	both = strings.Replace(both, "    description: the second app\n",
+		"    description: the second app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	cases := []struct {
+		name     string
+		manifest string
+		wants    []string
+	}{
+		{
+			name:     "an empty block",
+			manifest: port("      - block: \"\"\n        row: torrent port\n"),
+			wants:    []string{"apps.alpha.ports[0].block", "is empty"},
+		},
+		{
+			name:     "a block that is a path",
+			manifest: port("      - block: torrent.port\n        row: torrent port\n"),
+			wants:    []string{"apps.alpha.ports[0].block", "not one key"},
+		},
+		{
+			name:     "an empty row",
+			manifest: port("      - block: torrent\n        row: \"\"\n"),
+			wants:    []string{"apps.alpha.ports[0].row", "is empty"},
+		},
+		{
+			name:     "a block the schema does not describe",
+			manifest: port("      - block: peer\n        row: torrent port\n"),
+			wants:    []string{"apps.alpha.ports[0].block", "apps.alpha.peer.port", "not a key in values.schema.json"},
+		},
+		{
+			name:     "one block declared twice",
+			manifest: port("      - block: torrent\n        row: torrent port\n      - block: torrent\n        row: sync port\n"),
+			wants:    []string{"apps.alpha.ports[1].block", "declared twice"},
+		},
+		{
+			name:     "one row printed twice",
+			manifest: both,
+			wants:    []string{"apps.beta.ports[0].row", "printed twice"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.manifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted:\n%s", tc.manifest)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error does not name %q: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// The chart's node ports are the torrent clients' peer ports, Deluge's daemon port and
+// Syncthing's sync port, each under the key its grant already holds: a live box's files
+// do not change.
+func TestTheChartsNodePortsAreTheTorrentAndSyncPorts(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	ports := cat.NodePorts()
+	if len(ports) != 6 {
+		t.Fatalf("the chart declares %d node ports, want qBittorrent's, Transmission's, rTorrent's, Deluge's two and Syncthing's", len(ports))
+	}
+	want := []NodePort{
+		{App: "qbittorrent", Block: "torrent", Key: "apps.qbittorrent.torrent.port", Row: "qbittorrent torrent port"},
+		{App: "transmission", Block: "torrent", Key: "apps.transmission.torrent.port", Row: "transmission torrent port"},
+		{App: "rtorrent", Block: "torrent", Key: "apps.rtorrent.torrent.port", Row: "rtorrent torrent port"},
+		{App: "deluge", Block: "torrent", Key: "apps.deluge.torrent.port", Row: "deluge torrent port"},
+		{App: "deluge", Block: "thinClient", Key: "apps.deluge.thinClient.port", Row: "deluge daemon port"},
+		{App: "syncthing", Block: "sync", Key: "apps.syncthing.sync.port", Row: "sync port"},
+	}
+	for i := range want {
+		if ports[i] != want[i] {
+			t.Fatalf("node ports[%d] = %+v, want %+v", i, ports[i], want[i])
+		}
+	}
+}
+
+// Every declared block needs the three grant rules that keep a user's values file
+// out of a port on the node, and a values switch that is nobody else's: a new app
+// cannot forget either half.
+func TestEveryDeclaredPortHasItsGrantRules(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	ports := cat.NodePorts()
+	if len(ports) == 0 {
+		t.Fatal("the chart declares no node ports")
+	}
+	for _, p := range ports {
+		block := "apps." + p.App + "." + p.Block
+		for _, key := range []string{block + ".port", block + ".service.type"} {
+			rule, ok := seedbox.GrantRule(strings.Split(key, "."))
+			if !ok {
+				t.Errorf("%s is not a grant key", key)
+				continue
+			}
+			if rule.Whole || rule.Path != key {
+				t.Errorf("%s is owned by %s (whole %v), want that one leaf", key, rule.Path, rule.Whole)
+			}
+		}
+		key := block + ".service.annotations"
+		rule, ok := seedbox.GrantRule(strings.Split(key, "."))
+		if !ok {
+			t.Errorf("%s is not a grant key", key)
+			continue
+		}
+		if !rule.Whole || rule.Path != key {
+			t.Errorf("%s is owned by %s (whole %v), want the block as a unit", key, rule.Path, rule.Whole)
+		}
+		// The port and its Service are the grant's; whether it is on the node at all
+		// is the user's.
+		if rule, ok := seedbox.GrantRule(strings.Split(block+".enabled", ".")); ok {
+			t.Errorf("%s is a grant key (%s): allowing the app reserves the port, and the user opens or closes it", block+".enabled", rule.Path)
+		}
+	}
+}
+
+// A port block with no switch in the chart's schema is refused: it would be a port on
+// the node nobody but root could close.
+func TestAPortBlockNeedsItsValuesSwitch(t *testing.T) {
+	values, schema := mini(t)
+	var doc map[string]any
+	if err := json.Unmarshal(schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	apps, _ := doc["properties"].(map[string]any)["apps"].(map[string]any)["properties"].(map[string]any)
+	alpha, _ := apps["alpha"].(map[string]any)["properties"].(map[string]any)
+	torrent, _ := alpha["torrent"].(map[string]any)["properties"].(map[string]any)
+	delete(torrent, "enabled")
+	stripped, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := strings.Replace(miniManifest, "    description: the first app\n",
+		"    description: the first app\n    ports:\n      - block: torrent\n        row: torrent port\n", 1)
+	_, err = Parse("catalog.yaml", []byte(manifest), values, stripped)
+	if err == nil {
+		t.Fatal("a port block with no values switch was accepted")
+	}
+	for _, want := range []string{"apps.alpha.ports[0].block", "apps.alpha.torrent.enabled", "not a key in values.schema.json"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
 		}
 	}
 }
@@ -888,14 +1380,25 @@ func TestRealChartSnapshots(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"qbittorrent": "qBittorrent/qBittorrent.conf",
+		"qbittorrent":  "qBittorrent/qBittorrent.conf",
+		"transmission": "settings.json,resume/*.resume,torrents/*",
+		// The four files the daemon and the web UI read, the state a torrent's place and
+		// save path live in, and the plugins' own state.
+		"deluge":      "core.conf,web.conf,auth,hostlist.conf,state/*,plugins/*",
 		"sonarr":      "sonarr.db,sonarr.db-wal,sonarr.db-shm,config.xml",
 		"radarr":      "radarr.db,radarr.db-wal,radarr.db-shm,config.xml",
 		"lidarr":      "lidarr.db,lidarr.db-wal,lidarr.db-shm,config.xml",
 		"bazarr":      "config/config.yaml,db/bazarr.db,db/bazarr.db-wal,db/bazarr.db-shm",
 		"sabnzbd":     "sabnzbd.ini",
+		"nzbget":      "nzbget.conf",
 		"filebrowser": "database.sqlite,database.sqlite-wal,database.sqlite-shm",
 		"prowlarr":    "prowlarr.db,prowlarr.db-wal,prowlarr.db-shm,config.xml",
+		// The settings file the chart owns keys in, and one JSON per indexer, which is
+		// the credential or cookie it signs in with (internal/jackconf, internal/migrate/jackett).
+		"jackett": "Jackett/ServerConfig.json,Jackett/Indexers/*.json",
+		// The whole configuration, and the database beside it: history and stats an
+		// upgrade may convert (internal/nzhconf, internal/migrate/nzbhydra2).
+		"nzbhydra2": "nzbhydra.yml,database/nzbhydra.mv.db",
 		"plex": "Library/Application Support/Plex Media Server/Preferences.xml," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db," +
 			"Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db-wal," +
@@ -907,9 +1410,28 @@ func TestRealChartSnapshots(t *testing.T) {
 		"seerr":       "settings.json,db/db.sqlite3,db/db.sqlite3-wal,db/db.sqlite3-shm",
 		"qui":         "config.toml,qui.db,qui.db-wal,qui.db-shm",
 		"autobrr":     "config.toml,autobrr.db,autobrr.db-wal,autobrr.db-shm",
+		"flood":       "db/*.db,db/*/*.db,db/*/settings/*.db,flood.secret",
 		"pbh":         "config.yml,persist/peerbanhelper-nt.db,persist/peerbanhelper-nt.db-wal,persist/peerbanhelper-nt.db-shm",
 		"maintainerr": "maintainerr.sqlite,maintainerr.sqlite-wal,maintainerr.sqlite-shm",
+		"netronome":   "config.toml,netronome.db,netronome.db-wal,netronome.db-shm",
 		"jellyfin":    "config/*.xml,data/jellyfin.db,data/jellyfin.db-wal,data/jellyfin.db-shm",
+		"emby":        "config/*.xml,data/library.db,data/library.db-wal,data/library.db-shm",
+		// The database and its WAL companions, and the toml a source may have written
+		// beside them; cache/ is artwork and transcodes the server rebuilds.
+		"navidrome": "navidrome.db,navidrome.db-wal,navidrome.db-shm,navidrome.toml",
+		// The identity in cert.pem and key.pem is deliberately absent: a peer knows this box by
+		// it, so an update never rewrites it.
+		"syncthing": "config.xml",
+		// app.db is the settings and the users, and .key decrypts what is stored encrypted;
+		// the library is on the data claim and the cache and the log are rebuilt.
+		"calibre-web": "app.db,app.db-wal,app.db-shm,.key",
+		// The settings file the chart owns keys in, and the badger store its invites,
+		// users and profiles live in, with the older JSON files those migrate from.
+		"jfa-go": "config.ini,db/*,*.json",
+		// The session directory and the two rc files box seeds, and ruTorrent's own
+		// profile: per-user settings and uploaded torrents, and the per-user plugin
+		// choices under conf/users (internal/rtconf, internal/migrate/rtorrent).
+		"rtorrent": "sessions/*,rtorrent.rc,rtorrent.preset.rc,rutorrent/share/users/*/settings/*,rutorrent/share/users/*/torrents/*,rutorrent/users/*/plugins.ini,rutorrent/users/*/plugins/*/conf.php",
 	}
 	for name, globs := range want {
 		app, ok := cat.App(name)
@@ -927,6 +1449,32 @@ func TestRealChartSnapshots(t *testing.T) {
 	}
 }
 
+// Transmission is a second client a box may run beside qBittorrent: off by default,
+// one instance, one peer port and no caller, and its snapshot is the state an upgrade
+// can rewrite -- the session settings, the resume store and the torrent metadata.
+func TestTheChartRunsTransmissionAsASecondTorrentClient(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	app, ok := cat.App("transmission")
+	if !ok {
+		t.Fatal("the chart's catalog has no transmission entry")
+	}
+	if app.Default || app.Instances {
+		t.Fatalf("transmission: default %v, instances %v, want an opt-in single instance", app.Default, app.Instances)
+	}
+	if app.Login != "" && app.Login != LoginPortal {
+		t.Fatalf("transmission login = %q, want the box's portal login", app.Login)
+	}
+	if len(app.Ports) != 1 || app.Ports[0] != (Port{Block: "torrent", Row: "transmission torrent port"}) {
+		t.Fatalf("transmission ports = %+v, want its one peer port", app.Ports)
+	}
+	if got := strings.Join(app.Snapshot, ","); got != "settings.json,resume/*.resume,torrents/*" {
+		t.Fatalf("transmission snapshot = %s, want settings.json, resume/*.resume, torrents/*", got)
+	}
+}
+
 // The shipped chart's requirements: an app that needs another to work says so here, and
 // the wiring Job's own refusals are the proof it does. An app added without its
 // requirement fails this table rather than the Job.
@@ -938,6 +1486,10 @@ func TestRealChartRequires(t *testing.T) {
 	want := map[string]string{
 		"tautulli":    "plex",
 		"maintainerr": "plex,jellyfin",
+		"flood":       "rtorrent,qbittorrent,transmission,deluge",
+		"jfa-go":      "jellyfin",
+		"bazarr":      "sonarr,radarr",
+		"seerr":       "plex,jellyfin",
 	}
 	for name, requires := range want {
 		app, ok := cat.App(name)
@@ -970,16 +1522,20 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		t.Fatalf("load the chart's catalog: %v", err)
 	}
 	want := map[string]string{
-		"sonarr":      "jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"radarr":      "jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"lidarr":      "jellyfin,plex,prowlarr,qbittorrent,qui,sabnzbd",
-		"bazarr":      "jellyfin,plex,radarr,sonarr",
-		"prowlarr":    "lidarr,qbittorrent,radarr,sabnzbd,sonarr",
-		"tautulli":    "plex",
-		"seerr":       "jellyfin,plex,radarr,sonarr,tautulli",
-		"qui":         "prowlarr,qbittorrent,radarr,sonarr",
-		"autobrr":     "lidarr,prowlarr,qbittorrent,qui,radarr,sabnzbd,sonarr",
-		"maintainerr": "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli",
+		"sonarr":       "deluge,jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"radarr":       "deluge,jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"lidarr":       "deluge,jackett,jellyfin,nzbget,nzbhydra2,plex,prowlarr,qbittorrent,qui,rtorrent,sabnzbd,transmission",
+		"bazarr":       "jellyfin,plex,radarr,sonarr",
+		"prowlarr":     "deluge,jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,rtorrent,sabnzbd,sonarr,transmission",
+		"tautulli":     "plex",
+		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
+		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
+		"autobrr":      "deluge,lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,rtorrent,sabnzbd,sonarr,transmission",
+		"flood":        "deluge,qbittorrent,rtorrent,transmission",
+		"pbh":          "qbittorrent,transmission",
+		"transmission": "pbh",
+		"rtorrent":     "",
+		"maintainerr":  "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli,transmission",
 	}
 	for name, edges := range want {
 		app, ok := cat.App(name)
@@ -993,7 +1549,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd"} {
+	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbhydra2", "nzbget", "rtorrent"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}
@@ -1009,5 +1565,130 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 				t.Fatalf("apps.%s calls %q, which is not a catalog app", app.Name, call)
 			}
 		}
+	}
+}
+
+// pickerNames is the app picker's order, as the catalogue names it.
+func pickerNames(t *testing.T, cat *Catalog) string {
+	t.Helper()
+	var names []string
+	for _, app := range cat.PickerApps() {
+		names = append(names, app.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+// pickerGroups is the order of the groups the picker shows: one entry per block,
+// so a group split in two reads twice.
+func pickerGroups(t *testing.T, cat *Catalog) string {
+	t.Helper()
+	var groups []string
+	for _, app := range cat.PickerApps() {
+		if n := len(groups); n > 0 && groups[n-1] == app.Group {
+			continue
+		}
+		groups = append(groups, app.Group)
+	}
+	return strings.Join(groups, ",")
+}
+
+// The picker reads its order from the catalog's own `groups:` line, so a role is
+// never split and no order lives in box.
+func TestThePickerFollowsTheGroupsList(t *testing.T) {
+	cat, err := parseMini(t, "groups: [media, library]\n"+miniManifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got := pickerNames(t, cat); got != "beta,alpha" {
+		t.Fatalf("picker = %s, want media's beta before library's alpha", got)
+	}
+	// The manifest order stays what everything else reads.
+	if got := strings.Join(cat.Names(), ","); got != "alpha,beta" {
+		t.Fatalf("Names = %s, want the manifest's own order", got)
+	}
+}
+
+// The chart's own order: the torrent clients, then usenet, then the Arrs, the
+// indexers, the media servers and companions, the tools (docs/box.md's group
+// table). Every group is one block -- the Arrs are not split around the tools.
+func TestTheChartsPickerIsOneRoleAtATime(t *testing.T) {
+	cat, err := Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	if got := pickerGroups(t, cat); got != "torrent,usenet,library,indexers,media,tools" {
+		t.Fatalf("picker groups = %s, want one block per role", got)
+	}
+	// Each block opens with the app the catalog has first in that group.
+	var firsts []string
+	last := ""
+	for _, app := range cat.PickerApps() {
+		if app.Group == last {
+			continue
+		}
+		last = app.Group
+		firsts = append(firsts, app.Name)
+	}
+	if got := strings.Join(firsts, ","); got != "qbittorrent,nzbhydra2,sonarr,prowlarr,plex,filebrowser" {
+		t.Fatalf("the blocks open with %s, want each group's first app in catalog order", got)
+	}
+}
+
+// A chart that lists no groups still shows a role at a time: the groups take the
+// order their first app appears in, so the picker keeps no list of its own.
+func TestAChartWithoutAGroupsListOrdersByFirstAppearance(t *testing.T) {
+	values, schema, raw := chartFiles(t)
+	stripped := strings.Replace(string(raw), "groups: [torrent, usenet, library, indexers, media, tools]\n", "", 1)
+	if stripped == string(raw) {
+		t.Fatal("the chart's catalog has no groups line to strip")
+	}
+	cat, err := Parse("catalog.yaml", []byte(stripped), values, schema)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	// The catalog's apps open with a torrent client, then an Arr, then an indexer,
+	// then nzbhydra2 (usenet): first appearance is that order.
+	if got := pickerGroups(t, cat); got != "torrent,library,indexers,usenet,media,tools" {
+		t.Fatalf("picker groups = %s, want the order each group's first app appears in", got)
+	}
+}
+
+// chartFiles reads the chart's catalog, values.yaml and schema.
+func chartFiles(t *testing.T) ([]byte, []byte, []byte) {
+	t.Helper()
+	read := func(name string) []byte {
+		data, err := os.ReadFile(filepath.Join("..", "..", "charts", "s5n", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	return read("values.yaml"), read("values.schema.json"), read(FileName)
+}
+
+// The groups list is checked against the apps: every group an app names is listed
+// once, and every listed group holds an app.
+func TestTheGroupsListIsChecked(t *testing.T) {
+	cases := []struct {
+		name, groups string
+		wants        []string
+	}{
+		{"an app's group is left out", "groups: [library]\n", []string{"apps.beta.group: media is not in the manifest's groups: list"}},
+		{"a listed group holds no app", "groups: [library, media, tools]\n", []string{"groups[2]: tools is the group of no app"}},
+		{"a group listed twice", "groups: [library, media, media]\n", []string{"groups[2]: media is listed twice (also groups[1])"}},
+		{"an empty entry", "groups: [library, media, \"\"]\n", []string{"groups[2]: is empty"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMini(t, tc.groups+miniManifest)
+			if err == nil {
+				t.Fatalf("the manifest was accepted:\n%s", tc.groups)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error does not name %q: %v", want, err)
+				}
+			}
+		})
 	}
 }

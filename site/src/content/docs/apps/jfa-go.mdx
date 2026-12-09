@@ -1,0 +1,66 @@
+---
+title: jfa-go
+description: Invites people onto the box's Jellyfin, with a link that works without a box login.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="jfa-go" />
+
+jfa-go is a page for inviting people onto the box's Jellyfin. You make an invitation, it
+gives you a link, and whoever opens the link picks a username and a password and gets a
+Jellyfin account. Its page is served under `/jfa-go` behind box's login; the links it hands
+out are not.
+
+## The one public page
+
+Every app on a box is behind the login, because every app's visitor is someone with a box
+account. An invitation is the exception: the person opening it does not have one yet, which
+is what the invitation is for. So the invite page is served without the login, and it has to
+be: it asks for nothing but a username and a password.
+
+Only that page is public. A request on it needs an invite code the app made; a code that was
+never issued answers the app's own 404, an expired or used one is refused when the account is
+created, and the link carries nothing else. The app's admin page, its list of invitations and
+its API are all behind the box's login.
+
+## Making an invitation
+
+1. Open `https://<domain>/jfa-go` and sign in with a Jellyfin administrator: the page takes
+   the account your media server knows, not a second password of its own.
+2. Choose **Invites → New**, and how long the invitation stays valid and how many accounts it
+   may make.
+3. Copy the link it shows, `https://<domain>/jfa-go/invite/<code>`, and send it to the person.
+
+The invitation is the app's own: once made, it is listed on that page, where you can change
+its profile or delete it. A profile decides what a new account may see in Jellyfin.
+
+## What box sets up
+
+- **The Jellyfin it invites onto.** The app signs in to the box's Jellyfin as the
+  administrator the box keeps for automation, and creates the invited accounts with it.
+- **Its address,** `/jfa-go`, and the prefix it builds its pages and links from.
+- **The public invite link,** built from the box's own name, so a link you copy works from
+  anywhere.
+- **Its own sign-in,** through Jellyfin: the person who administers the box signs in with the
+  account they already use on the media server.
+
+Box does not create the automation account's password for you to type: it is in the release
+Secret, and the app reads it before it starts.
+
+## What's yours
+
+- **Invitations, profiles and users**, on the app's own page. A profile is the account
+  settings an invitation applies.
+- **Email, Discord and Telegram**, if you want invitations sent rather than copied. Box
+  leaves those settings empty.
+- **The app's own settings**, other than the address, the port and the Jellyfin server it
+  signs in to.
+
+## Before you switch it on
+
+The app signs in to Jellyfin before it starts, so it needs a Jellyfin administrator the box
+holds the password for. A fresh box has one. A box moved from another install does not: its
+Jellyfin keeps the accounts and passwords it had, and `box status` reports the server's
+sign-in as pending until you set the automation account's password there. Switch jfa-go on
+after that step is done.

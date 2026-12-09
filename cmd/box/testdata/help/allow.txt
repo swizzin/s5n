@@ -1,0 +1,43 @@
+Let this box run an app or a catalog group, assigning its node ports, then
+apply.
+
+Usage:
+  sudo box allow <app|group> [flags]
+
+Arguments:
+  <app|group>
+        an app, or a catalog group such as torrent or media
+
+Options:
+  --instance <name>
+        one instance of the app, by its suffix (e.g. 4k); empty means the app
+        itself
+  --yes
+        apply without asking
+  --plain
+        ask with plain line prompts, not forms
+
+Advanced:
+  --values <file>
+        your values file (default: ~/.config/box/values.yaml)
+  --grant <file>
+        the grant file (default: /etc/s5n/seedboxes/root.yaml)
+  --kubeconfig <file>
+        use this kubeconfig and no other
+  --chart-version <version>
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
+  --chart-repo <ref>
+        the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
+
+Examples:
+  # let this box run Plex
+  sudo box allow plex
+
+  # add a second Sonarr instance to the grant
+  sudo box allow sonarr --instance 4k
+
+  # allow every app in the media group
+  sudo box allow media
+
+Docs: https://s5n.swizzin.ltd/guides/configure/

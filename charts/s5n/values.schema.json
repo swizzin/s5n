@@ -111,6 +111,16 @@
         },
         "config": {
           "$ref": "#/definitions/claim"
+        },
+        "mounts": {
+          "type": "object",
+          "description": "Directories root granted besides the data root, by name: each claim already exists and every app mounts it at /data/<name>. A name may not be one of the data contract's directories (downloads, media, sync).",
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"
+          },
+          "additionalProperties": {
+            "$ref": "#/definitions/claim"
+          }
         }
       }
     },
@@ -265,6 +275,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "webuiUsername": {
               "type": "string",
               "minLength": 1
@@ -296,9 +309,348 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
+                "enabled",
                 "service"
               ],
               "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "Externally reachable peer port, and the one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant, and a helm install must set it (the render refuses without it). With a NodePort service it must also sit in the cluster's NodePort range; with LoadBalancer the LoadBalancer implementation assigns the address."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the peers Service, e.g. metallb.io/allow-shared-ip or metallb.io/loadBalancerIPs."
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
+        "transmission": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "torrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "Externally reachable peer port, and the one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant, and a helm install must set it (the render refuses without it). With a NodePort service it must also sit in the cluster's NodePort range; with LoadBalancer the LoadBalancer implementation assigns the address."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the peers Service, e.g. metallb.io/allow-shared-ip or metallb.io/loadBalancerIPs."
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
+        "deluge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "preset": {
+              "type": "string",
+              "enum": [
+                "",
+                "light",
+                "1g",
+                "10g+"
+              ],
+              "default": "",
+              "description": "The tuning preset the init container seeds into session-settings.json once, and only where the file holds no settings: light, 1g or 10g+. Empty seeds nothing, and a later preset never overwrites a file the person has edited."
+            },
+            "thinClient": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the daemon's own RPC port is a Service on the node, with the desktop client's account behind it. Off renders neither; the daemon's port stays on the pod network for autobrr, and the port on the node stays the grant's."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "The daemon port exposed on the node for the desktop client, and one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the daemon Service, e.g. metallb.io/loadBalancerIPs when type is LoadBalancer."
+                    }
+                  }
+                }
+              }
+            },
+            "torrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "Externally reachable peer port, and the one key this chart ships no default for: box picks a free port in the lower band of the NodePort range and records it in the grant, and a helm install must set it (the render refuses without it). With a NodePort service it must also sit in the cluster's NodePort range; with LoadBalancer the LoadBalancer implementation assigns the address."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the peers Service, e.g. metallb.io/allow-shared-ip or metallb.io/loadBalancerIPs."
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
+        "rtorrent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "rutorrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "image"
+              ],
+              "properties": {
+                "image": {
+                  "$ref": "#/definitions/image"
+                }
+              }
+            },
+            "web": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "image"
+              ],
+              "properties": {
+                "image": {
+                  "$ref": "#/definitions/image"
+                }
+              }
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "urlBase": {
+              "type": "string",
+              "pattern": "^/[a-z0-9-]+$",
+              "description": "The route prefix ruTorrent is served under. Its links are built from the page's own location, so the route keeps this path and never strips it."
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "preset": {
+              "type": "string",
+              "enum": [
+                "",
+                "light",
+                "1g",
+                "10g+"
+              ],
+              "default": "",
+              "description": "The tuning preset the init container seeds into rtorrent.preset.rc once: light, 1g or 10g+. Empty seeds nothing, and a later preset never overwrites a rc file that already exists."
+            },
+            "torrent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the peer port is a Service on the node. Off renders no peers Service, so nothing off this box reaches the app on that port; the number, its Service type and the port the app listens on stay as they are. Nothing inside the release dials it."
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1024,
@@ -372,6 +724,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -405,6 +760,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "envPrefix": {
               "type": "string",
               "pattern": "^[A-Z][A-Z0-9_]*$"
@@ -416,6 +774,12 @@
               "$ref": "#/definitions/env"
             }
           }
+        },
+        "jackett": {
+          "$ref": "#/definitions/simpleApp"
+        },
+        "nzbhydra2": {
+          "$ref": "#/definitions/simpleApp"
         },
         "plex": {
           "type": "object",
@@ -434,6 +798,9 @@
             },
             "port": {
               "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
             },
             "rewritePath": {
               "type": "boolean"
@@ -480,6 +847,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -512,6 +882,9 @@
             "port": {
               "$ref": "#/definitions/port"
             },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
             "rewritePath": {
               "type": "boolean"
             },
@@ -535,11 +908,132 @@
             }
           }
         },
+        "emby": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            },
+            "host": {
+              "$ref": "#/definitions/hostName"
+            }
+          }
+        },
+        "navidrome": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "trustedProxies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+              },
+              "default": [],
+              "description": "The peers whose Remote-User header Navidrome believes (ExtAuth.TrustedSources), as CIDRs covering the Gateway's proxy pods. Empty makes the app ignore the header, so its own login page answers; box writes the cluster pod network here at init because a range a user chose could admit addresses they do not own."
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
         "qui": {
           "$ref": "#/definitions/simpleApp"
         },
         "autobrr": {
           "$ref": "#/definitions/simpleApp"
+        },
+        "flood": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            },
+            "host": {
+              "$ref": "#/definitions/hostName"
+            },
+            "client": {
+              "type": "string",
+              "enum": [
+                "",
+                "rtorrent",
+                "qbittorrent",
+                "transmission",
+                "deluge"
+              ]
+            }
+          }
         },
         "maintainerr": {
           "$ref": "#/definitions/simpleApp"
@@ -550,8 +1044,139 @@
         "sabnzbd": {
           "$ref": "#/definitions/simpleApp"
         },
+        "nzbget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "authorizedIP": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"
+              },
+              "default": [],
+              "description": "The addresses NZBGet lets in without a password (AuthorizedIP), as masks. box writes the cluster pod network here at init, because that is where the Gateway and the wiring Job connect from; empty writes an empty list, which is safe because the app's own login is off and only the NetworkPolicy admits a caller."
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
+        },
         "filebrowser": {
           "$ref": "#/definitions/simpleApp"
+        },
+        "netronome": {
+          "$ref": "#/definitions/simpleApp"
+        },
+        "calibre-web": {
+          "$ref": "#/definitions/simpleApp"
+        },
+        "jfa-go": {
+          "$ref": "#/definitions/simpleApp"
+        },
+        "syncthing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "image",
+            "port"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "image": {
+              "$ref": "#/definitions/image"
+            },
+            "port": {
+              "$ref": "#/definitions/port"
+            },
+            "route": {
+              "$ref": "#/definitions/route"
+            },
+            "rewritePath": {
+              "type": "boolean"
+            },
+            "sync": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "enabled",
+                "service"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Whether the sync port is a Service on the node. Off renders no sync Service, so no peer off this box can dial it; the number, its Service type and the port the app listens on stay as they are."
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "description": "The port Syncthing syncs on, TCP and QUIC on one number so the port it announces is the one a peer dials. The chart ships no default: box picks a free port in the lower band of the NodePort range and records it in the grant, and a helm install must set it (the render refuses without it). With a NodePort service it must also sit in the cluster's NodePort range."
+                },
+                "service": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                      ]
+                    },
+                    "externalTrafficPolicy": {
+                      "enum": [
+                        "Cluster",
+                        "Local"
+                      ]
+                    },
+                    "annotations": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Annotations applied to the sync Service, e.g. metallb.io/allow-shared-ip or metallb.io/loadBalancerIPs."
+                    }
+                  }
+                }
+              }
+            },
+            "resources": {
+              "$ref": "#/definitions/resources"
+            },
+            "env": {
+              "$ref": "#/definitions/env"
+            }
+          }
         }
       }
     }
@@ -597,6 +1222,11 @@
       "minimum": 1,
       "maximum": 65535
     },
+    "route": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the app's web route is published on the box's Gateway. False keeps its workload and Service, and the apps inside the release still reach it, but nothing on the box opens its page: a phone or desktop client that reaches the app through the box stops working."
+    },
     "simpleApp": {
       "type": "object",
       "additionalProperties": false,
@@ -614,6 +1244,9 @@
         },
         "port": {
           "$ref": "#/definitions/port"
+        },
+        "route": {
+          "$ref": "#/definitions/route"
         },
         "rewritePath": {
           "type": "boolean"
@@ -676,6 +1309,9 @@
         },
         "port": {
           "$ref": "#/definitions/port"
+        },
+        "route": {
+          "$ref": "#/definitions/route"
         },
         "envPrefix": {
           "type": "string",

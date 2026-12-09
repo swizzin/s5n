@@ -39,7 +39,7 @@ func loadEditValues(t *testing.T, body string) (*Seedbox, string) {
 	if err := os.WriteFile(filepath.Join(dir, "grant.yaml"), []byte("namespace: testbox\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := Load(filepath.Join(dir, "grant.yaml"), values)
+	loaded, err := loadForTest(t, filepath.Join(dir, "grant.yaml"), values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,11 @@ func TestEditValuesRemovesBothHalvesOfAPin(t *testing.T) {
 
 func TestEditValuesRefusesAGrantKey(t *testing.T) {
 	sb, _ := loadEditValues(t, editValuesFile)
-	err := sb.EditValues([]Edit{{Path: "apps.qbittorrent.enabled", Value: true}}, nil)
+	err := sb.EditValues([]Edit{{Path: "apps.qbittorrent.instances", Value: true}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "grant") {
 		t.Fatalf("EditValues = %v, want the grant-key refusal", err)
 	}
-	err = sb.EditValues(nil, []string{"apps.qbittorrent.enabled"})
+	err = sb.EditValues(nil, []string{"apps.qbittorrent.instances"})
 	if err == nil || !strings.Contains(err.Error(), "grant") {
 		t.Fatalf("deleting a grant key = %v, want the refusal", err)
 	}

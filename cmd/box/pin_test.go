@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,5 +279,21 @@ func TestUnpinAnAppThatIsNotPinnedIsNotAChange(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Fatalf("an unpin of nothing changed the values:\n%s", after)
+	}
+}
+
+// The failure row names the command once: the message itself must not start with
+// "box ", or the row says it twice.
+func TestAnArgumentErrorNeverSaysBoxTwice(t *testing.T) {
+	for _, command := range []string{pinCommand, unpinCommand} {
+		fs := flag.NewFlagSet(command, flag.ContinueOnError)
+		addPinFlags(fs)
+		_, err := pinArgs(fs, command, nil, command == pinCommand)
+		if err == nil {
+			t.Fatalf("%s with no app was accepted", command)
+		}
+		if strings.HasPrefix(err.Error(), "box ") {
+			t.Fatalf("%s: %q names box itself, and the row already does", command, err)
+		}
 	}
 }

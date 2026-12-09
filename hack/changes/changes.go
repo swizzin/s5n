@@ -2,13 +2,21 @@ package main
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 )
 
-// Verdict is whether the e2e runs, and one line saying why -- the line the job logs either way.
+// Verdict is what a change runs: whether the e2e runs at all, which apps it proves when
+// it is scoped to some, and the lines the job logs either way -- one per changed path,
+// then the selection and whether the platform scenarios run.
 type Verdict struct {
-	Run    bool
+	// Run is whether the e2e runs at all.
+	Run bool
+	// All is whether it runs every app and the platform scenarios, which is what a path
+	// outside the allowlist selects.
+	All bool
+	// Apps are the catalog apps a scoped run proves, sorted; empty when All.
+	Apps []string
+	// Reason is the log: what each path selected, and the selection.
 	Reason string
 }
 
@@ -20,49 +28,13 @@ type change struct {
 	path   string
 }
 
-// docsOnly is the verdict for a set of changed paths: the e2e is skipped only when every one
-// is documentation -- a path ending in .md anywhere, any path under docs/, or any path under
-// site/ (the website, which docs.yaml builds on its own). Nothing reads any of them at test
-// or e2e time, so such a change cannot alter what an e2e asserts.
-//
-// A rename is documentation only when both paths are (a file moved out of docs/ changes the
-// code that reads it), and a deletion counts by the path it removed.
-func docsOnly(changed []change) Verdict {
-	if len(changed) == 0 {
-		return Verdict{Run: true, Reason: "the e2e runs: no path changed"}
-	}
-	var other []string
-	for _, c := range changed {
-		if !isDoc(c.path) || (c.old != "" && !isDoc(c.old)) {
-			other = append(other, c.path)
-		}
-	}
-	if len(other) > 0 {
-		sort.Strings(other)
-		reason := "the e2e runs: " + strings.Join(first(other, 4), ", ")
-		if len(other) > 4 {
-			reason += fmt.Sprintf(" and %d more", len(other)-4)
-		}
-		if len(other) == 1 {
-			return Verdict{Run: true, Reason: reason + " is not documentation"}
-		}
-		return Verdict{Run: true, Reason: reason + " are not documentation"}
-	}
-	return Verdict{Run: false, Reason: fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed))}
-}
-
-// isDoc reports whether a path is documentation, by the definition above.
+// isDoc reports whether a path is documentation: a path ending in .md anywhere, any path
+// under docs/, or any path under site/ (the website, which docs.yaml builds on its own).
+// Nothing reads any of them at test or e2e time, so such a change cannot alter what an
+// e2e asserts.
 func isDoc(path string) bool {
 	return strings.HasSuffix(path, ".md") || strings.HasPrefix(path, "docs/") ||
 		strings.HasPrefix(path, "site/")
-}
-
-// first is at most n of paths, for a reason line a person reads.
-func first(paths []string, n int) []string {
-	if len(paths) > n {
-		return paths[:n]
-	}
-	return paths
 }
 
 // parseNameStatus reads `git diff --name-status -z`: STATUS and path per change, with the

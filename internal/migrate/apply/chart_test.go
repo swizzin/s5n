@@ -98,8 +98,14 @@ func TestTargetsCoverEveryCatalogApp(t *testing.T) {
 		if ep.Host != instance {
 			t.Errorf("%s: endpoint host %q, want the instance's Service name", instance, ep.Host)
 		}
-		if ep.Port != portOf[name] {
-			t.Errorf("%s: endpoint port %d, values.yaml says %d", instance, ep.Port, portOf[name])
+		// rTorrent's Service also carries the method filter's listeners, and every app
+		// that dials it dials the arrs listener at 5000, not the web tier.
+		want := portOf[name]
+		if name == "rtorrent" {
+			want = 5000
+		}
+		if ep.Port != want {
+			t.Errorf("%s: endpoint port %d, want %d", instance, ep.Port, want)
 		}
 	}
 }
@@ -141,6 +147,22 @@ func TestURLBasesMatchTheTemplates(t *testing.T) {
 			// from it, and the route keeps the path.
 			if app == "filebrowser" && !strings.Contains(workloads, "baseURL: {{ $urlBase | quote }}") {
 				t.Error("filebrowser: the chart gives it /<instance>, and its config.yaml does not set http.baseURL")
+			}
+			// Netronome's prefix reaches its config.toml through the init
+			// container's --base-url, and the app builds its asset and API URLs
+			// from it.
+			if app == "netronome" && !strings.Contains(workloads, `- --base-url={{ $urlBase }}`) {
+				t.Error("netronome: the chart gives it /<instance>, and its init container is not told the base URL")
+			}
+			// Jackett's prefix is its own BasePathOverride in ServerConfig.json,
+			// sealed by the init container and read as the app mounts its routes.
+			if app == "jackett" && !strings.Contains(workloads, `- --base-path={{ $urlBase }}`) {
+				t.Error("jackett: the chart gives it /<instance>, and its init container is not told the base path")
+			}
+			// NZBHydra2's prefix is its own main.urlBase, sealed in nzbhydra.yml
+			// before every start.
+			if app == "nzbhydra2" && !strings.Contains(workloads, `- --base-path={{ $urlBase }}`) {
+				t.Error("nzbhydra2: the chart gives it /<instance>, and its init container is not told the base path")
 			}
 		case "/srv/":
 			// autobrr mounts its router at the base URL's string plus the

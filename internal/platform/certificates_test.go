@@ -21,6 +21,8 @@ import (
 // fakeCertCluster is the per-host flow's cluster: status, the served check, the
 // objects read by name, and every write with its manager in order.
 type fakeCertCluster struct {
+	// mu is Denied's concurrency: the access questions go out together.
+	mu       sync.Mutex
 	ready    bool
 	reason   string
 	serves   bool
@@ -52,7 +54,9 @@ func (f *fakeCertCluster) put(kind, namespace, name string, obj map[string]any) 
 }
 
 func (f *fakeCertCluster) Allowed(_ context.Context, a Access) (bool, error) {
+	f.mu.Lock()
 	f.allowed = append(f.allowed, a)
+	f.mu.Unlock()
 	if a.Resource == f.deny {
 		return false, nil
 	}

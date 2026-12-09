@@ -62,6 +62,13 @@ type App struct {
 	// Config is the directory the app's config is copied from; migrate never
 	// writes it.
 	Config string `yaml:"config"`
+	// Home is where the source's image kept its home, as the container saw it:
+	// the directory a stored path beginning ~ is relative to. Empty when
+	// discovery could not tell.
+	Home string `yaml:"home,omitempty"`
+	// HomeHost is Home on the host the source ran on, which apply renames a
+	// folder out of. Empty unless the home is a host directory.
+	HomeHost string `yaml:"homeHost,omitempty"`
 	// Namespace is the source namespace, which a Service's short name in this
 	// app's config resolves against.
 	Namespace string `yaml:"namespace,omitempty"`
@@ -262,6 +269,23 @@ func (p *Plan) Rewrite(appName, stored string) (string, bool) {
 		return stored, false
 	}
 	return join(to, rest), true
+}
+
+// ExpandHome is a stored path that begins ~ or ~/ as the source home joined with
+// the rest, and ok is false when the path begins ~ and no home is known: a home
+// box invents is a different directory. Syncthing writes a folder it keeps in its
+// home that way (lib/fs/util.go:21 at v2.1.7 expands it the same way).
+func ExpandHome(home, stored string) (string, bool) {
+	if stored != "~" && !strings.HasPrefix(stored, "~/") {
+		return stored, true
+	}
+	if home == "" {
+		return stored, false
+	}
+	if stored == "~" {
+		return home, true
+	}
+	return join(home, stored[1:]), true
 }
 
 // trimDir returns what stored has after dir, when dir covers it whole: either

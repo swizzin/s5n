@@ -34,7 +34,7 @@ func TestRoundTripIsByteIdentical(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read: %v", err)
 			}
-			s, err := Load(fixture(t, "grant.yaml"), path)
+			s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -76,7 +76,7 @@ func TestSaveWithoutEditsDoesNotRewrite(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatalf("chtimes: %v", err)
 	}
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestSetChangesOnlyItsLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read: %v", err)
 			}
-			s, err := Load(fixture(t, "grant.yaml"), path)
+			s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -161,7 +161,7 @@ func TestSetChangesOnlyItsLine(t *testing.T) {
 func TestSetChangesAScalarInsideAFlowMapping(t *testing.T) {
 	path := copyFixture(t, "values.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestSetChangesAScalarInsideAFlowMapping(t *testing.T) {
 func TestSetAppendsAtTheEndOfAMapping(t *testing.T) {
 	path := copyFixture(t, "values-terse.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestSetAppendsAtTheEndOfAMapping(t *testing.T) {
 func TestSetCreatesNestedKeys(t *testing.T) {
 	path := copyFixture(t, "values-terse.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestSetCreatesNestedKeys(t *testing.T) {
 		t.Fatalf("added:\n%s\nwant:\n%s", strings.Join(newBlock, "\n"), strings.Join(want, "\n"))
 	}
 	// The file must still parse, and the new key must be where the path says.
-	s2, err := Load(fixture(t, "grant.yaml"), path)
+	s2, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestSetCreatesNestedKeys(t *testing.T) {
 
 func TestSetUnderAKeyWithNothingBeneathIt(t *testing.T) {
 	path := writeTemp(t, "values.yaml", "apps:\n  plex:\n  sonarr:\n    env: {}\n")
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -244,11 +244,11 @@ func TestSetUnderAKeyWithNothingBeneathIt(t *testing.T) {
 func TestSetOneListEntry(t *testing.T) {
 	path := copyFixture(t, "grant.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(path, fixture(t, "values.yaml"))
+	s, err := loadForTest(t, path, fixture(t, "values.yaml"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if err := s.SetGrant("apps.sonarr.instances[1].enabled", false); err != nil {
+	if err := s.SetGrant("apps.sonarr.instances[1].category", "tv-4k-hd"); err != nil {
 		t.Fatalf("SetGrant: %v", err)
 	}
 	after, _ := os.ReadFile(path)
@@ -256,7 +256,7 @@ func TestSetOneListEntry(t *testing.T) {
 	if len(oldBlock) != 1 || len(newBlock) != 1 {
 		t.Fatalf("changed %d -> %d lines, want one", len(oldBlock), len(newBlock))
 	}
-	if strings.TrimSpace(oldBlock[0]) != "enabled: true" || strings.TrimSpace(newBlock[0]) != "enabled: false" {
+	if strings.TrimSpace(oldBlock[0]) != "category: tv-4k" || strings.TrimSpace(newBlock[0]) != "category: tv-4k-hd" {
 		t.Errorf("changed %q to %q", oldBlock[0], newBlock[0])
 	}
 	merged, err := s.Merge()
@@ -264,29 +264,29 @@ func TestSetOneListEntry(t *testing.T) {
 		t.Fatalf("Merge: %v", err)
 	}
 	inst := merged["apps"].(map[string]any)["sonarr"].(map[string]any)["instances"].([]any)
-	if inst[1].(map[string]any)["enabled"] != false {
-		t.Errorf("instances[1] = %v, want enabled false", inst[1])
+	if inst[1].(map[string]any)["category"] != "tv-4k-hd" {
+		t.Errorf("instances[1] = %v, want the new category", inst[1])
 	}
 }
 
 func TestSetAppendsAListEntry(t *testing.T) {
 	path := copyFixture(t, "grant.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(path, fixture(t, "values.yaml"))
+	s, err := loadForTest(t, path, fixture(t, "values.yaml"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	entry := map[string]any{"suffix": "1080", "category": "movies-1080", "enabled": true}
+	entry := map[string]any{"suffix": "1080", "category": "movies-1080"}
 	if err := s.SetGrant("apps.radarr.instances[2]", entry); err != nil {
 		t.Fatalf("SetGrant: %v", err)
 	}
 	after, _ := os.ReadFile(path)
 	oldBlock, newBlock := blockDiff(before, after)
-	if len(oldBlock) != 0 || len(newBlock) != 3 {
-		t.Fatalf("added %q (replacing %q), want one three-line entry", newBlock, oldBlock)
+	if len(oldBlock) != 0 || len(newBlock) != 2 {
+		t.Fatalf("added %q (replacing %q), want a two-line entry", newBlock, oldBlock)
 	}
 	// Keys come out in sorted order: the value is a Go map, which has none.
-	want := []string{"      - category: movies-1080", "        enabled: true", "        suffix: \"1080\""}
+	want := []string{"      - category: movies-1080", "        suffix: \"1080\""}
 	if strings.Join(newBlock, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("added:\n%s\nwant:\n%s", strings.Join(newBlock, "\n"), strings.Join(want, "\n"))
 	}
@@ -306,7 +306,7 @@ func TestSetAppendsAListEntry(t *testing.T) {
 func TestDelete(t *testing.T) {
 	path := copyFixture(t, "values-terse.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestDelete(t *testing.T) {
 
 func TestDeleteTakesItsComment(t *testing.T) {
 	path := copyFixture(t, "values.yaml")
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestSetRefusals(t *testing.T) {
 				path = copyFixture(t, c.fixture)
 			}
 			before, _ := os.ReadFile(path)
-			s, err := Load(fixture(t, "grant.yaml"), path)
+			s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -406,7 +406,7 @@ func TestSetRefusals(t *testing.T) {
 func TestDeleteTheOnlyKeyIsRefused(t *testing.T) {
 	path := copyFixture(t, "values-terse.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -436,7 +436,7 @@ func TestDeleteTheOnlyKeyIsRefused(t *testing.T) {
 
 func TestCRLFFileIsRefused(t *testing.T) {
 	path := writeTemp(t, "values.yaml", "global:\r\n  tz: UTC\r\n")
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestSaveKeepsTheFileMode(t *testing.T) {
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -472,7 +472,7 @@ func TestSaveKeepsTheFileMode(t *testing.T) {
 func TestFailedSaveKeepsTheDocument(t *testing.T) {
 	path := copyFixture(t, "values.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -503,7 +503,7 @@ func TestFailedSaveKeepsTheDocument(t *testing.T) {
 
 func TestSaveCreatesAMissingValuesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "values.yaml")
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -528,7 +528,7 @@ func TestSaveCreatesAMissingValuesFile(t *testing.T) {
 
 func TestEditsAccumulateInOneWrite(t *testing.T) {
 	path := copyFixture(t, "values-terse.yaml")
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -563,7 +563,7 @@ func TestEditsAccumulateInOneWrite(t *testing.T) {
 func TestSetAfterABlockScalar(t *testing.T) {
 	doc := "apps:\n  plex:\n    env:\n      NOTE: |\n        line one\n        line two\n"
 	path := writeTemp(t, "values.yaml", doc)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -580,7 +580,7 @@ func TestSetAfterABlockScalar(t *testing.T) {
 func TestSetRefusesABlockScalar(t *testing.T) {
 	doc := "apps:\n  plex:\n    env:\n      NOTE: |\n        line one\n"
 	path := writeTemp(t, "values.yaml", doc)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -597,7 +597,7 @@ func TestSetRefusesABlockScalar(t *testing.T) {
 func TestSetKeepsTheTypeTheCallerMeant(t *testing.T) {
 	doc := "wiring:\n  timeoutSeconds: 600\n"
 	path := writeTemp(t, "values.yaml", doc)
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -620,7 +620,7 @@ func TestSetKeepsTheTypeTheCallerMeant(t *testing.T) {
 func TestDeleteAListEntry(t *testing.T) {
 	path := copyFixture(t, "grant.yaml")
 	before, _ := os.ReadFile(path)
-	s, err := Load(path, fixture(t, "values.yaml"))
+	s, err := loadForTest(t, path, fixture(t, "values.yaml"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -629,8 +629,8 @@ func TestDeleteAListEntry(t *testing.T) {
 	}
 	after, _ := os.ReadFile(path)
 	oldBlock, newBlock := blockDiff(before, after)
-	if len(newBlock) != 0 || len(oldBlock) != 3 {
-		t.Fatalf("removed %q, added %q; want the three-line entry gone", oldBlock, newBlock)
+	if len(newBlock) != 0 || len(oldBlock) != 2 {
+		t.Fatalf("removed %q, added %q; want the two-line entry gone", oldBlock, newBlock)
 	}
 	merged, err := s.Merge()
 	if err != nil {
@@ -650,7 +650,7 @@ func TestSetValuesWritesEveryKeyInOneWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	s, err := Load(fixture(t, "grant.yaml"), path)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -680,7 +680,7 @@ func TestSetValuesWritesEveryKeyInOneWrite(t *testing.T) {
 	}
 
 	// Both keys are what the file says, read back through a fresh load.
-	again, err := Load(fixture(t, "grant.yaml"), path)
+	again, err := loadForTest(t, fixture(t, "grant.yaml"), path)
 	if err != nil {
 		t.Fatalf("Load after the edit: %v", err)
 	}

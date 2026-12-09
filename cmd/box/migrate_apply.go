@@ -75,50 +75,42 @@ func runMigrateApply(ctx context.Context, args []string) {
 	// --paths-in-node is the e2e's switch: a host with no box runs init here.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --unit-dir names where a fresh host's timer units land.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("migrate apply", flag.ExitOnError)
 	usageFor(fs, migrateApplyHelp)
 	o := addMigrateApplyFlags(fs)
+	fs.BoolVar(&o.trustNetworkPolicy, "trust-network-policy", false,
+		"install even when the cluster cannot be proved to enforce NetworkPolicy")
 	o.install.pathsInNode = pathsInNode
 	o.install.unitDir = unitDir
 	// The handed-over apply reads the same switch: a kind host cannot stat them.
 	o.pathsInNode = pathsInNode
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// Go's flag parser stops at the snapshot, so parse what follows it as flags.
 	file := ""
 	if rest := fs.Args(); len(rest) > 0 {
 		file = rest[0]
 		if err := fs.Parse(rest[1:]); err != nil {
-			fmt.Fprintf(os.Stderr, "box: %v\n", err)
-			os.Exit(2)
+			fatal(err, 2)
 		}
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "box: migrate apply takes one snapshot: box migrate apply [<snapshot>]\n")
-		os.Exit(2)
+		fatal(errors.New("migrate apply takes one snapshot: box migrate apply [<snapshot>]"), 2)
 	}
 	if *o.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *o.install.record, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
 	if err := migrateApply(ctx, file, o, out); err != nil {
 		if errors.Is(err, apply.ErrCancelled) || errors.Is(err, release.ErrCancelled) {
 			out.Line("oh heck, nvm")
@@ -251,6 +243,11 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 	if err != nil {
 		return err
 	}
+	// An existing box's release is the one this run adopts into: read it before
+	// the chart, whose catalog is what the plan is checked against.
+	if err := keepMigrateRelease(ctx, o, installed); err != nil {
+		return err
+	}
 	// One release for both halves: the pre-install pass and the install.
 	chart, err := loadMigrateChart(ctx, charts)
 	if err != nil {
@@ -274,7 +271,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 	// The snapshot, plan and chart refusals have all happened; on a fresh host
 	// the version column and the question did too. What follows reads the
 	// cluster, then writes.
-	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
+	sb, err := migrateSeedbox(*o.grantPath, *o.valuesPath, cat)
 	if err != nil {
 		return err
 	}
@@ -299,7 +296,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 			})
 		},
 		prepare: func(ctx context.Context) (adoptRun, error) {
-			return adoptPrepare(ctx, o, opened, sb, chart, rehearsal)
+			return adoptPrepare(ctx, o, opened, sb, chart, cat, rehearsal)
 		},
 		env: func(ctx context.Context, in adoptRun) (apply.Env, kubernetes.Interface, error) {
 			return migrateEnv(p, opened, o, in.sb, chart, cat, in.kubeconfig, in.namespace, in.values, rehearsal, agreed, in.screen, out)
@@ -343,9 +340,21 @@ type adoptRun struct {
 	screen     confirmScreen
 }
 
+// migrateSeedbox reads the grant and values a run acts on, with the catalog's
+// app->group map: the values' run list names instances, and Merge expands and
+// checks those names against the catalog before it folds them into the grant.
+func migrateSeedbox(grantPath, valuesPath string, cat *catalog.Catalog) (*seedbox.Seedbox, error) {
+	sb, err := seedbox.Load(grantPath, valuesPath)
+	if err != nil {
+		return nil, err
+	}
+	sb.Groups = cat.AppGroups()
+	return sb, nil
+}
+
 // adoptPrepare is what a run decides before it opens the release: a rehearsal's grant
 // lock, then the namespace, the kubeconfig and the values the release runs.
-func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Opened, sb *seedbox.Seedbox, chart release.Chart, rehearsal bool) (adoptRun, error) {
+func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Opened, sb *seedbox.Seedbox, chart release.Chart, cat *catalog.Catalog, rehearsal bool) (adoptRun, error) {
 	in := adoptRun{}
 	if rehearsal {
 		// A rehearsal starts its own box: locking a live one would cut its
@@ -366,7 +375,7 @@ func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Open
 			return in, fmt.Errorf("record the rehearsal lock in %s: %w", *o.grantPath, err)
 		}
 		// Re-read the grant so the values carry the flag just written.
-		if sb, err = seedbox.Load(*o.grantPath, *o.valuesPath); err != nil {
+		if sb, err = migrateSeedbox(*o.grantPath, *o.valuesPath, cat); err != nil {
 			return in, err
 		}
 	}
@@ -539,6 +548,20 @@ func (b snapshotBulk) Stage(instance string, config *safefs.Anchor, name string,
 // loadMigrateChart loads the one release this command checks and installs.
 func loadMigrateChart(ctx context.Context, charts *chartRelease) (release.Chart, error) {
 	return charts.load(ctx)
+}
+
+// keepMigrateRelease pins a migration's chart to the release this box runs, when
+// there is a box to keep it from: a first install on a fresh host takes the
+// newest.
+func keepMigrateRelease(ctx context.Context, o *migrateApplyFlags, installed bool) error {
+	if !installed {
+		return nil
+	}
+	read, err := thisBoxRelease(*o.kubeconfig, *o.install.record, *o.grantPath, *o.valuesPath)
+	if err != nil {
+		return err
+	}
+	return keepInstalled(ctx, migrateCmd+" "+migrateApplyCmd, o.chart, read)
 }
 
 // migrateEnv builds everything apply touches outside the plan directory.
@@ -882,7 +905,7 @@ func migrateRelease(ctx context.Context, o *migrateApplyFlags, chart release.Cha
 	// A migration installs apps into a seedbox like any apply, so the cluster's
 	// policy enforcement is proved for it too: a rehearsal's egress lock says
 	// nothing about a final apply on a cluster box never proved.
-	opts.NetworkProof = networkPolicyProof(kc, *o.install.record, out)
+	opts.NetworkProof = networkPolicyProof(kc, *o.install.record, o.trustNetworkPolicy, "box migrate apply", out)
 	// The same steps a bare apply runs, per-host TLS included.
 	opts.Hosts = applyHosts{kubeconfig: kc, out: out, resolver: setup.NetResolver{}}
 	holds := newBoxHolds(out)
@@ -992,44 +1015,99 @@ func (g *grantEditor) Enable(instance string, planned plan.App) error {
 	if suffix != "" && !takesInstances {
 		return fmt.Errorf("%s: %s takes no second instance, so there is nothing to switch on for %q", instance, app, suffix)
 	}
-	edits := []seedbox.Edit{{Path: "apps." + app + ".enabled", Value: true}}
+	// What runs is the user's, in the values; which instances exist is the grant's.
+	valueEdits := []seedbox.Edit{{Path: "apps." + app + ".enabled", Value: true}}
+	var grantEdits []seedbox.Edit
 	if takesInstances {
+		names, ok := runNames(g.sb.Values.Map(), app)
+		if !ok {
+			names = runningNames(g.values, app)
+		}
+		names = toggleName(names, instanceNameFor(app, suffix), true)
+		valueEdits = append(valueEdits, seedbox.Edit{Path: "apps." + app + ".run", Value: names})
 		own, hasOwn := grantInstances(g.sb, app)
-		switch {
-		case !hasOwn:
-			// No list: write the chart's whole default list with this one on.
-			edits = append(edits, seedbox.Edit{
+		if !hasOwn {
+			grantEdits = append(grantEdits, seedbox.Edit{
 				Path:  "apps." + app + ".instances",
 				Value: switchOn(defaults, suffix, app, keys),
 			})
-		default:
-			if index, _ := findInstance(own, suffix); index >= 0 {
-				edits = append(edits, seedbox.Edit{
-					Path:  fmt.Sprintf("apps.%s.instances[%d].enabled", app, index),
-					Value: true,
-				})
+		} else {
+			list := stripEnabled(own)
+			if index, _ := findInstance(list, suffix); index >= 0 {
+				entry := list[index].(map[string]any)
 				for _, k := range keyOrder(keys) {
-					edits = append(edits, seedbox.Edit{
-						Path:  fmt.Sprintf("apps.%s.instances[%d].%s", app, index, k),
-						Value: keys[k],
-					})
+					entry[k] = keys[k]
 				}
 			} else {
-				// A new instance: append an entry with the schema's keys.
-				edits = append(edits, seedbox.Edit{
-					Path:  fmt.Sprintf("apps.%s.instances[%d]", app, len(own)),
-					Value: newInstance(app, suffix, keys),
-				})
+				list = append(list, newInstance(app, suffix, keys))
 			}
+			grantEdits = append(grantEdits, seedbox.Edit{Path: "apps." + app + ".instances", Value: list})
 		}
 	}
-	// One atomic write: an enabled app with no instance entry is one fewer than
-	// asked for.
+	if err := g.sb.SetValues(valueEdits); err != nil {
+		return err
+	}
+	if len(grantEdits) == 0 {
+		return nil
+	}
 	editor := g.sb.Grant.Editor()
-	if err := editor.SetAll(edits); err != nil {
+	if err := editor.SetAll(grantEdits); err != nil {
 		return err
 	}
 	return editor.Save()
+}
+
+// stripEnabled copies an instance list without the enabled flags the grant no
+// longer owns.
+func stripEnabled(list []any) []any {
+	out := make([]any, 0, len(list))
+	for _, raw := range list {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		copy := cloneEntry(entry)
+		delete(copy, "enabled")
+		out = append(out, copy)
+	}
+	return out
+}
+
+// runNames is the values' own instance list for one app, if they name one.
+func runNames(values map[string]any, app string) ([]string, bool) {
+	apps, _ := values["apps"].(map[string]any)
+	entry, _ := apps[app].(map[string]any)
+	run, ok := entry[seedbox.ValuesRunKey].([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(run))
+	for _, item := range run {
+		if name, ok := item.(string); ok {
+			out = append(out, name)
+		}
+	}
+	return out, true
+}
+
+// runningNames is the workloads the effective values render for one app.
+func runningNames(values map[string]any, app string) []string {
+	var out []string
+	for _, inst := range seedbox.Instances(values) {
+		if inst.App == app {
+			out = append(out, inst.Name)
+		}
+	}
+	return out
+}
+
+// instanceNameFor is the workload name a suffix makes.
+func instanceNameFor(app, suffix string) string {
+	if suffix == "" {
+		return app
+	}
+	return app + "-" + suffix
 }
 
 // grantInstances is the grant's own list and whether it names one.
@@ -1089,7 +1167,7 @@ func keyOrder(m map[string]any) []string {
 // newInstance is an entry for an instance the list does not carry yet: the
 // schema's keys, a category only for an app with a library directory.
 func newInstance(app, suffix string, keys map[string]any) map[string]any {
-	entry := map[string]any{"suffix": suffix, "enabled": true}
+	entry := map[string]any{"suffix": suffix}
 	if hasCategory(app) {
 		entry["category"] = categoryFor(app, suffix)
 	}
@@ -1109,7 +1187,7 @@ func switchOn(list []any, suffix, app string, keys map[string]any) []any {
 		if got == suffix {
 			found = true
 			entry = cloneEntry(entry)
-			entry["enabled"] = true
+			delete(entry, "enabled")
 			for k, v := range keys {
 				entry[k] = v
 			}
@@ -1118,6 +1196,11 @@ func switchOn(list []any, suffix, app string, keys map[string]any) []any {
 	}
 	if !found {
 		out = append(out, newInstance(app, suffix, keys))
+	}
+	for _, entry := range out {
+		if m, ok := entry.(map[string]any); ok {
+			delete(m, "enabled")
+		}
 	}
 	return out
 }
@@ -1266,9 +1349,9 @@ func grantLocked(path string) (bool, error) {
 	return on, nil
 }
 
-// enabledApps is the grant's enabled apps, sorted.
+// enabledApps is the values' enabled apps, sorted.
 func enabledApps(sb *seedbox.Seedbox) []string {
-	apps, _ := sb.Grant.Map()["apps"].(map[string]any)
+	apps, _ := sb.Values.Map()["apps"].(map[string]any)
 	var out []string
 	for name, raw := range apps {
 		entry, _ := raw.(map[string]any)

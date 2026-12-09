@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/apps"
+	"github.com/swizzin/s5n/internal/delconf"
 )
 
 // The two Arrs a Bazarr instance reads, named as the app names its sections.
@@ -35,6 +36,36 @@ const qbitClientName = "qBittorrent"
 // sabClientName is what SABnzbd is called in an Arr's download client list, beside
 // qBittorrent's: two clients of different protocols.
 const sabClientName = "SABnzbd"
+
+// nzbClientName is what NZBGet is called in an Arr's download client list, as
+// Sonarr, Radarr and Lidarr name it.
+const nzbClientName = "NZBGet"
+
+// trClientName is what Transmission is called in an Arr's download client list, as
+// Sonarr, Radarr and Lidarr name it.
+const trClientName = "Transmission"
+
+// trClientPriority is the last place in an Arr's order: priority 1 is what the Arr
+// picks first, 50 last (DownloadClientProvider.cs:50-53 at v5.0.0.3041), so the
+// person's existing grabs keep going to qBittorrent until they change it.
+const trClientPriority = 50
+
+// rtClientName is what rTorrent is called in an Arr's download client list and in
+// autobrr's: each spells it as its own UI does.
+const rtClientName = "rTorrent"
+
+// rtClientPriority is below qBittorrent and above Transmission: qBittorrent is the
+// chart's first grab target, and a box that turns rTorrent on still leaves the order
+// it had for the other two.
+const rtClientPriority = 40
+
+// dlClientName is what Deluge is called in an Arr's download client list, as Sonarr,
+// Radarr and Lidarr name it (DelugeSettings.cs at each pinned tag).
+const dlClientName = "Deluge"
+
+// delClientPriority is Transmission's place: the second torrent client never outranks
+// qBittorrent, so a person's existing grabs keep going there.
+const delClientPriority = trClientPriority
 
 // maintainerrPlexStep is the receipt row for Maintainerr's Plex connection.
 const maintainerrPlexStep = "maintainerr/plex"
@@ -219,6 +250,23 @@ func (r *Runner) ensureResult(res *Result, name string, result apps.EnsureResult
 	return nil
 }
 
+// ensurePbhDownloader writes one downloader, waits for PBH's own HEALTHY verdict, and
+// records its id only after that. HEALTHY is the proof the downloader logged in with
+// what was written; for Transmission it also proves the daemon fetched PBH's blocklist.
+func (r *Runner) ensurePbhDownloader(ctx context.Context, res *Result, p *apps.Pbh, spec apps.PbhDownloaderSpec, step string, timeout time.Duration, ownedID string, record func(string)) error {
+	result, err := p.EnsureDownloader(ctx, spec, ownedID)
+	if err == nil {
+		var status string
+		if status, err = p.WaitHealthy(ctx, result.StringID, timeout); err != nil {
+			err = fmt.Errorf("pbh downloader %q is %s: %w", result.StringID, status, err)
+		}
+	}
+	if err == nil && result.StringID != "" {
+		record(result.StringID)
+	}
+	return r.ensureResult(res, step, result, err)
+}
+
 // loadOwned reads owned.json. An absent or unparsable record falls back to an empty
 // one, which makes every lookup adopt by name; note says why.
 //
@@ -290,7 +338,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 	// app's database holds a credential.
 	var qbit *apps.Qbit
 	if c.Qbittorrent != nil {
-		qbit = apps.NewQbit(c.Qbittorrent.URL, "", "")
+		qbit = apps.NewQbit(c.Qbittorrent.URL)
 		r.logf("waiting for qBittorrent at %s", c.Qbittorrent.URL)
 		if err := qbit.WaitReady(ctx, timeout); err != nil {
 			return r.ensure(res, "qbittorrent/ready", apps.Unchanged, err)
@@ -354,8 +402,14 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			return r.ensure(res, "sabnzbd/servers", apps.Unchanged, err)
 		}
 		if len(servers) == 0 {
+			// An unpublished SABnzbd has no public address: the row names the page's
+			// path, never a URL that answers 404.
+			domain := c.Domain
+			if !c.published(appSabnzbd) {
+				domain = ""
+			}
 			res.Steps = append(res.Steps, Step{Name: "sabnzbd/servers", Result: stepPending,
-				Detail: fmt.Sprintf("add your news server at %s", sabServerPage(c.Domain))})
+				Detail: fmt.Sprintf("add your news server at %s", sabServerPage(domain))})
 			r.stepLog("sabnzbd/servers", stepPending+" (no news server)")
 		}
 
@@ -384,6 +438,87 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				return err
 			}
 		}
+	}
+
+	// NZBGet is the other usenet client: like SABnzbd it comes before the Arrs,
+	// because an Arr's client test dials it.
+	var nzb *apps.Nzbget
+	nzbHost, nzbPort := "", 0
+	if c.Nzbget != nil {
+		var err error
+		nzb = apps.NewNzbget(c.Nzbget.URL)
+		if nzbHost, nzbPort, err = hostPort(c.Nzbget.URL); err != nil {
+			return r.ensure(res, "nzbget/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for NZBGet at %s", c.Nzbget.URL)
+		if err := nzb.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "nzbget/ready", apps.Unchanged, err)
+		}
+		version, _ := nzb.Version(ctx)
+		r.okStep(res, "nzbget/ready", version)
+	}
+
+	// Transmission is the second torrent client: like the usenet clients it comes
+	// before the Arrs, because an Arr's client test dials it.
+	var tr *apps.Transmission
+	trHost, trPort := "", 0
+	if c.Transmission != nil {
+		var err error
+		tr = apps.NewTransmission(c.Transmission.URL, c.Transmission.URLBase)
+		if trHost, trPort, err = hostPort(c.Transmission.URL); err != nil {
+			return r.ensure(res, "transmission/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for Transmission at %s", c.Transmission.URL)
+		if err := tr.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "transmission/ready", apps.Unchanged, err)
+		}
+		version, _ := tr.Version(ctx)
+		r.okStep(res, "transmission/ready", version)
+	}
+
+	// rTorrent is the third torrent client, behind the chart's method filter: the Arrs
+	// dial its arrs listener, which is also what proves the daemon answers.
+	var rt *apps.Rtorrent
+	rtHost, rtPort := "", 0
+	//nolint:dupl // a torrent client's wait has its own type and receipt row; the shape is the same on purpose
+	if c.Rtorrent != nil {
+		var err error
+		rt = apps.NewRtorrent(c.Rtorrent.URL)
+		if rtHost, rtPort, err = hostPort(c.Rtorrent.URL); err != nil {
+			return r.ensure(res, "rtorrent/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for rTorrent at %s", c.Rtorrent.URL)
+		if err := rt.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "rtorrent/ready", apps.Unchanged, err)
+		}
+		version, _ := rt.Version(ctx)
+		r.okStep(res, "rtorrent/ready", version)
+	}
+
+	// Deluge is the torrent client with a login of its own: its web UI's
+	// password is the Secret's, and reading the daemon's version through it is the proof
+	// that the credential the Arrs are about to get works.
+	var dl *apps.Deluge
+	dlHost, dlPort := "", 0
+	dlPassword := ""
+	if c.Deluge != nil {
+		var err error
+		if dlPassword, err = ReadSecret(c.Deluge.PasswordFile); err != nil {
+			return r.ensure(res, "deluge/credentials", apps.Unchanged, err)
+		}
+		dl = apps.NewDeluge(c.Deluge.URL, c.Deluge.URLBase, dlPassword)
+		if dlHost, dlPort, err = hostPort(c.Deluge.URL); err != nil {
+			return r.ensure(res, "deluge/url", apps.Unchanged, err)
+		}
+		r.logf("waiting for Deluge at %s", c.Deluge.URL)
+		if err := dl.WaitReady(ctx, timeout); err != nil {
+			return r.ensure(res, "deluge/ready", apps.Unchanged, err)
+		}
+		version, err := dl.LibtorrentVersion(ctx)
+		if err != nil {
+			return r.ensure(res, "deluge/ready", apps.Unchanged, err)
+		}
+		r.okStep(res, "deluge/ready", "libtorrent "+version)
 	}
 
 	// Every Arr gets the same qBittorrent, its own category, its root folder and
@@ -450,6 +585,99 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				owned.SetArrSabnzbdClientID(inst.Name, result.ID)
 			}
 			if err := r.ensureResult(res, inst.Name+"/sabnzbd", result, err); err != nil {
+				return err
+			}
+		}
+		if nzb != nil {
+			// No urlBase: the route strips /nzbget and the app answers at the pod's
+			// root. The username and password are empty because the chart seals the
+			// control login empty, so the API needs none.
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "Nzbget",
+				Protocol:       "usenet",
+				Name:           nzbClientName,
+				// NZBGet matches a category without case, but the Arr's own test
+				// compares the name exactly (Nzbget.cs:303-317 at v5.0.0.3041), so
+				// this carries the spelling the chart's init creates.
+				Category: downloadCategory(inst),
+				Host:     nzbHost,
+				Port:     nzbPort,
+			}, owned.ArrNzbgetClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrNzbgetClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/nzbget", result, err); err != nil {
+				return err
+			}
+		}
+		if tr != nil {
+			// Transmission's category is a label, and each Arr restricts it to
+			// letters and hyphens (TransmissionSettings.cs:18 at the pinned tags),
+			// which a migrated category like 4K/Movies cannot be. The client carries
+			// no category and the instance's own download directory instead, the
+			// same /data/downloads/<category> qBittorrent saves under. Lidarr refuses
+			// a category beside a directory outright (TransmissionSettings.cs:22-24
+			// at v3.1.2.4902).
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "Transmission",
+				Protocol:       "torrent",
+				Name:           trClientName,
+				Directory:      inst.SavePath,
+				Host:           trHost,
+				Port:           trPort,
+				URLBase:        c.Transmission.URLBase,
+				Priority:       trClientPriority,
+			}, owned.ArrTransmissionClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrTransmissionClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/transmission", result, err); err != nil {
+				return err
+			}
+		}
+		if rt != nil {
+			// rTorrent takes both: its category is a label set through d.custom1, and
+			// its directory the instance's own /data/downloads/<category>
+			// (Download/Clients/rTorrent/RTorrent.cs:86,106 at v5.0.0.3041). The
+			// urlBase is the Arr's default "RPC2", the path the filter answers.
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "RTorrent",
+				Protocol:       "torrent",
+				Name:           rtClientName,
+				Category:       downloadCategory(inst),
+				Directory:      inst.SavePath,
+				Host:           rtHost,
+				Port:           rtPort,
+				URLBase:        "RPC2",
+				Priority:       rtClientPriority,
+			}, owned.ArrRtorrentClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrRtorrentClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/rtorrent", result, err); err != nil {
+				return err
+			}
+		}
+		if dl != nil {
+			// Deluge's category is a label, and each Arr restricts it to letters and
+			// hyphens (DelugeSettings.cs:8-9 at the pinned tags), which a migrated
+			// category like 4K/Movies cannot be. The client carries the instance's own
+			// download directory instead, as Transmission's does.
+			result, err := arr.EnsureDownloadClient(ctx, apps.DownloadClientSpec{
+				Implementation: "Deluge",
+				Protocol:       "torrent",
+				Name:           dlClientName,
+				Directory:      inst.SavePath,
+				Host:           dlHost,
+				Port:           dlPort,
+				URLBase:        c.Deluge.URLBase,
+				Password:       dlPassword,
+				Priority:       delClientPriority,
+			}, owned.ArrDelugeClientID(inst.Name))
+			if err == nil && result.ID != 0 {
+				owned.SetArrDelugeClientID(inst.Name, result.ID)
+			}
+			if err := r.ensureResult(res, inst.Name+"/deluge", result, err); err != nil {
 				return err
 			}
 		}
@@ -629,6 +857,63 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				return err
 			}
 		}
+		if c.Transmission != nil {
+			// autobrr appends /rpc to the host it is given, so the address carries the
+			// route's prefix and not the daemon's endpoint
+			// (internal/domain/downloader.go at v1.91.1: transmissionBuildLegacyHost).
+			result, err := a.EnsureDownloader(ctx, apps.DownloaderSpec{
+				Name: trClientName,
+				Type: "TRANSMISSION",
+				Host: strings.TrimRight(c.Transmission.URL, "/") + c.Transmission.URLBase,
+			}, owned.AutobrrClientID(trClientName), owned.AutobrrClientFingerprint(trClientName))
+			if err == nil && result.ID != 0 {
+				owned.SetAutobrrClientID(trClientName, result.ID)
+			}
+			if err := r.ensureResult(res, "autobrr/downloader/transmission", result, err); err != nil {
+				return err
+			}
+		}
+		if c.Rtorrent != nil {
+			// autobrr's rTorrent host is the whole XML-RPC URL, filter listener and
+			// path included: its client posts it verbatim
+			// (internal/downloader/service.go:395-427 at v1.92.0, rtorrent.Config.Addr).
+			result, err := a.EnsureDownloader(ctx, apps.DownloaderSpec{
+				Name: rtClientName,
+				Type: "RTORRENT",
+				Host: strings.TrimRight(c.Rtorrent.URL, "/") + "/RPC2",
+			}, owned.AutobrrClientID(rtClientName), owned.AutobrrClientFingerprint(rtClientName))
+			if err == nil && result.ID != 0 {
+				owned.SetAutobrrClientID(rtClientName, result.ID)
+			}
+			if err := r.ensureResult(res, "autobrr/downloader/rtorrent", result, err); err != nil {
+				return err
+			}
+		}
+		if c.Deluge != nil && c.Deluge.AutobrrPasswordFile != "" {
+			// Deluge's client is the daemon's protocol, not the web API: host and port
+			// stay apart (internal/downloader/service.go at v1.92.0), and go-deluge
+			// always skips the daemon's self-signed certificate (delugeclient.go:219-224
+			// at v1.4.0).
+			password, err := ReadSecret(c.Deluge.AutobrrPasswordFile)
+			if err != nil {
+				return r.ensure(res, "autobrr/downloader/deluge", apps.Unchanged, err)
+			}
+			result, err := a.EnsureDownloader(ctx, apps.DownloaderSpec{
+				Name:     dlClientName,
+				Type:     "DELUGE_V2",
+				Host:     c.Deluge.DaemonHost,
+				Port:     c.Deluge.DaemonPort,
+				Username: delconf.AutobrrUser,
+				Password: password,
+			}, owned.AutobrrClientID(dlClientName), owned.AutobrrClientFingerprint(dlClientName))
+			if err == nil && result.ID != 0 {
+				owned.SetAutobrrClientID(dlClientName, result.ID)
+				owned.SetAutobrrClientFingerprint(dlClientName, apps.SecretFingerprint(password))
+			}
+			if err := r.ensureResult(res, "autobrr/downloader/deluge", result, err); err != nil {
+				return err
+			}
+		}
 		// One client per Arr instance, HD and 4K alike. The host carries the Arr's
 		// base path, which autobrr uses verbatim, and the key is the Arr's own from
 		// the release Secret. Filters and actions are the operator's.
@@ -663,9 +948,9 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
-	// PeerBanHelper reads qBittorrent's Web API for peers to ban, so it needs one
-	// downloader. Its id is a key in its own config, and PBH answers HEALTHY only
-	// once its poll loop has logged in with what was written.
+	// PeerBanHelper reads each torrent client's Web API for peers to ban, so it gets
+	// one downloader per client the release runs. Its id is a key in its own config,
+	// and PBH answers HEALTHY only once the downloader's own login and blocklist work.
 	if c.Pbh != nil {
 		token, err := ReadSecret(c.Pbh.TokenFile)
 		if err != nil {
@@ -682,30 +967,38 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 		r.okStep(res, "pbh/ready", detail)
 
-		if c.Qbittorrent == nil {
+		if c.Qbittorrent == nil && c.Transmission == nil {
 			// Nothing to point it at: saying so beats a step that never runs.
 			if err := r.ensure(res, "pbh/downloader", apps.Skipped, nil); err != nil {
 				return err
 			}
-		} else {
-			result, err := p.EnsureDownloader(ctx, apps.PbhDownloaderSpec{
-				ID:       "qbittorrent",
-				Name:     qbitClientName,
-				Endpoint: strings.TrimRight(c.Qbittorrent.URL, "/"),
+		}
+		if c.Qbittorrent != nil {
+			err := r.ensurePbhDownloader(ctx, res, p, apps.PbhDownloaderSpec{
+				ID:   "qbittorrent",
+				Type: apps.PbhQbittorrent,
+				Name: qbitClientName,
 				// Owned as empty: PBH reads qBittorrent's API without a login.
+				Endpoint: strings.TrimRight(c.Qbittorrent.URL, "/"),
 				Username: "",
 				Password: "",
-			}, owned.PbhDownloaderID())
-			if err == nil {
-				var status string
-				if status, err = p.WaitHealthy(ctx, result.StringID, timeout); err != nil {
-					err = fmt.Errorf("pbh downloader %q is %s: %w", result.StringID, status, err)
-				}
+			}, "pbh/downloader/qbittorrent", timeout, owned.PbhDownloaderID(), owned.SetPbhDownloaderID)
+			if err != nil {
+				return err
 			}
-			if err == nil && result.StringID != "" {
-				owned.SetPbhDownloaderID(result.StringID)
-			}
-			if err := r.ensureResult(res, "pbh/downloader", result, err); err != nil {
+		}
+		if c.Transmission != nil {
+			err := r.ensurePbhDownloader(ctx, res, p, apps.PbhDownloaderSpec{
+				ID:   "transmission",
+				Type: apps.PbhTransmission,
+				Name: trClientName,
+				// The daemon's own address, and its RPC path: PBH posts to
+				// endpoint + rpcUrl, where the chart writes the prefix the RPC
+				// mounts under (Transmission.java:47 at v9.5.4).
+				Endpoint: strings.TrimRight(c.Transmission.URL, "/"),
+				RPCURL:   strings.TrimRight(c.Transmission.URLBase, "/") + "/rpc",
+			}, "pbh/downloader/transmission", timeout, owned.PbhTransmissionID(), owned.SetPbhTransmissionID)
+			if err != nil {
 				return err
 			}
 		}
@@ -739,7 +1032,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
-	// Plex, then the two apps that attach to it (PLAN.md's catalog order). A missing
+	// Plex, then the two apps that attach to it (docs/architecture.md's catalog order). A missing
 	// or failed claim token leaves Plex unclaimed -- /identity still answers, so that
 	// is not a failure -- and the media rows report pending. Tautulli's PMS link uses
 	// the release Secret's plex-token, which is independent of the claim token.
@@ -902,8 +1195,14 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
+	if c.Navidrome != nil {
+		if err := r.wireNavidrome(ctx, res, c.Navidrome); err != nil {
+			return err
+		}
+	}
+
 	if len(c.Seerrs) > 0 {
-		if err := r.wireSeerrs(ctx, res, owned, &c); err != nil {
+		if err := r.wireSeerrs(ctx, res, owned, &c, arrKeys); err != nil {
 			return err
 		}
 	}

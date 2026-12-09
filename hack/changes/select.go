@@ -1,0 +1,367 @@
+package main
+
+import (
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// The allowlist: which changed paths belong to which catalog app, so a change to one app
+// runs that app's cell and the groups that run it rather than every job.
+//
+// It is an allowlist and not a pattern of "looks like an app" because the default has to
+// be the safe one: a path on no rule selects every app, since a file the tests do not own
+// can change what any of them asserts. internal/wiring/wiring.go reads every app's catalog
+// entry and templates/workloads.yaml draws every pod, so neither can name one app.
+//
+// The rules are deliberately few. A package named for its app -- internal/migrate/deluge,
+// internal/wiring/bazarr.go, hack/e2e/apps/sonarr.sh -- is that app's by its name, and a
+// name the catalog does not have is not on the allowlist at all.
+
+// migrateDirs maps internal/migrate's directories that are not named for the app they
+// serve. A directory named for a catalog app needs no entry.
+//
+//nolint:goconst // the app names are the catalog's own words: a constant per name would only rename the manifest.
+var migrateDirs = map[string][]string{
+	// arr rewrites the stored paths and addresses of all four of the Arrs.
+	"arr":           {"sonarr", "radarr", "lidarr", "prowlarr"},
+	"calibreweb":    {"calibre-web"},
+	"jfago":         {"jfa-go"},
+	"peerbanhelper": {"pbh"},
+	"qbit":          {"qbittorrent"},
+}
+
+// confPackages maps a pre-start config seeder to the app whose file it writes. These
+// directories are named for the file they write, not for the app that reads it.
+var confPackages = map[string][]string{
+	"bazconf":   {"bazarr"},
+	"delconf":   {"deluge"},
+	"jackconf":  {"jackett"},
+	"jellyconf": {"jellyfin"},
+	"jfaconf":   {"jfa-go"},
+	"netconf":   {"netronome"},
+	"nzbconf":   {"nzbget"},
+	"nzhconf":   {"nzbhydra2"},
+	"qbtconf":   {"qbittorrent"},
+	"qbtpreset": {"qbittorrent"},
+	"rtconf":    {"rtorrent"},
+	"sabconf":   {"sabnzbd"},
+	"stconf":    {"syncthing"},
+	"trconf":    {"transmission"},
+	"ttlconf":   {"tautulli"},
+}
+
+// chartFile is one file the chart keeps its per-app facts in. Its diff is read as a
+// parsed document, not by line: a Renovate digest bump under one app's key selects that
+// app, while a comment beside it, a reordering or a re-indent selects nothing.
+type chartFile struct {
+	// path is the file, relative to the repository root.
+	path string
+	// entry is how a log line names one app's entry, the app's name being the verb.
+	entry string
+	// split is the per-app entries and everything beside them.
+	split func(doc any) (apps map[string]any, rest any, err error)
+}
+
+var chartFiles = []chartFile{
+	{path: "charts/s5n/catalog.yaml", entry: "apps.%s", split: entriesAt("apps")},
+	{path: "charts/s5n/values.yaml", entry: "apps.%s", split: entriesAt("apps")},
+	{path: "charts/s5n/values.schema.json", entry: "properties.apps.properties.%s", split: entriesAt("properties", "apps", "properties")},
+	// variants.yaml is nothing but the per-app entries, so anything in it is an app's.
+	{path: "charts/s5n/variants.yaml", split: entireDoc},
+}
+
+// notAnApp is the internal/<x>conf package that writes no app's config, so the guard in
+// changes_test.go knows which one it may leave out.
+var notAnApp = map[string]string{"hostconf": "box's own /etc/s5n/box.yaml"}
+
+// selector decides what a diff runs. read is a file at a revision, nil when the file is
+// not there: the command's own git, a test's fixture.
+type selector struct {
+	read func(rev, path string) ([]byte, error)
+}
+
+// decide is the whole rule: the e2e is skipped when every path is documentation, one
+// app's cell and groups run when every path is on the allowlist, and everything runs
+// otherwise. A push is never scoped -- only a pull request is -- because develop is what a
+// release ships.
+func (s selector) decide(changed []change, base, head string, scope bool) Verdict {
+	var rows []string
+	var kept []change
+	for _, c := range changed {
+		if isDoc(c.path) && (c.old == "" || isDoc(c.old)) {
+			rows = append(rows, c.path+" -> documentation")
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) == 0 {
+		if len(changed) == 0 {
+			return Verdict{Run: true, All: true,
+				Reason: "selection: every app\nplatform: runs\nthe e2e runs: no path changed"}
+		}
+		rows = append(rows, fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed)))
+		return Verdict{Reason: strings.Join(rows, "\n")}
+	}
+	if !scope {
+		return Verdict{Run: true, All: true,
+			Reason: "selection: every app\nplatform: runs\nthe e2e runs: a push is never scoped"}
+	}
+	// The apps the head chart declares: a selection may only name one of them, because a
+	// cell and a group are built from this manifest.
+	names, err := s.catalogApps(head)
+	if err != nil {
+		return Verdict{Run: true, All: true, Reason: "the e2e runs, every app: " + err.Error()}
+	}
+	want := map[string]bool{}
+	all := false
+	for _, c := range kept {
+		// Both sides of a rename: a file that left a shared package changes it, so the
+		// path it came from is a change the head no longer shows.
+		paths := []string{c.path}
+		if c.old != "" {
+			paths = append(paths, c.old)
+		}
+		for _, path := range paths {
+			apps, lines, isAll := s.pathApps(change{status: c.status, path: path}, base, head, names)
+			rows = append(rows, lines...)
+			if isAll {
+				all = true
+			}
+			for _, app := range apps {
+				want[app] = true
+			}
+		}
+	}
+	if all {
+		rows = append(rows, "selection: every app")
+		rows = append(rows, "platform: runs")
+		return Verdict{Run: true, All: true, Reason: strings.Join(rows, "\n")}
+	}
+	if len(want) == 0 {
+		// Every changed path is outside the app entries a chart file keeps, which is a
+		// comment: a parsed diff sees nothing an e2e asserts.
+		rows = append(rows, "the e2e is skipped: no app entry changed")
+		return Verdict{Reason: strings.Join(rows, "\n")}
+	}
+	apps := sortedKeys(want)
+	rows = append(rows, "selection: "+strings.Join(apps, " "))
+	rows = append(rows, "platform: skipped")
+	return Verdict{Run: true, Apps: apps, Reason: strings.Join(rows, "\n")}
+}
+
+// pathApps is what one changed path selects, the lines the job logs, and whether the path
+// is not on the allowlist at all -- which is every app.
+func (s selector) pathApps(c change, base, head string, names map[string]bool) (apps []string, lines []string, all bool) {
+	path := c.path
+	for _, f := range chartFiles {
+		if f.path == path {
+			return s.chartApps(f, base, head, names)
+		}
+	}
+	if name, ok := underNamed(path, "hack/e2e/apps/", ".sh"); ok && names[name] {
+		return []string{name}, []string{path + " -> " + name}, false
+	}
+	if name, ok := underNamed(path, "internal/wiring/", ".go"); ok && names[name] {
+		return []string{name}, []string{path + " -> " + name}, false
+	}
+	if dir, ok := under(path, "internal/migrate/"); ok {
+		if apps, ok := migrateDirs[dir]; ok {
+			return apps, []string{path + " -> " + strings.Join(apps, " ")}, false
+		}
+		if names[dir] {
+			return []string{dir}, []string{path + " -> " + dir}, false
+		}
+	}
+	if dir, ok := under(path, "internal/"); ok {
+		if apps, ok := confPackages[dir]; ok {
+			return apps, []string{path + " -> " + strings.Join(apps, " ")}, false
+		}
+	}
+	return nil, []string{path + " -> not on the allowlist: every app"}, true
+}
+
+// chartApps is what a change inside one of the chart's per-app files touches: the apps
+// whose entry differs, and every app when anything beside the entries does.
+func (s selector) chartApps(f chartFile, base, head string, names map[string]bool) (apps []string, lines []string, all bool) {
+	// A file that is only on one side is an add or a delete: there is no entry to
+	// compare, and every app it named is a decision.
+	before, err := s.read(base, f.path)
+	if err != nil || before == nil {
+		return nil, []string{f.path + " -> not in the base: every app"}, true
+	}
+	after, err := s.read(head, f.path)
+	if err != nil || after == nil {
+		return nil, []string{f.path + " -> not in the head: every app"}, true
+	}
+	oldDoc, err := parseChart(before)
+	if err != nil {
+		return nil, []string{f.path + " -> cannot be parsed in the base: every app"}, true
+	}
+	newDoc, err := parseChart(after)
+	if err != nil {
+		return nil, []string{f.path + " -> cannot be parsed in the head: every app"}, true
+	}
+	oldApps, oldRest, err := f.split(oldDoc)
+	if err != nil {
+		return nil, []string{f.path + " -> " + err.Error() + ": every app"}, true
+	}
+	newApps, newRest, err := f.split(newDoc)
+	if err != nil {
+		return nil, []string{f.path + " -> " + err.Error() + ": every app"}, true
+	}
+	if !reflect.DeepEqual(oldRest, newRest) {
+		return nil, []string{f.path + " -> an entry outside the apps: every app"}, true
+	}
+	var changed []string
+	for app := range oldApps {
+		if !reflect.DeepEqual(oldApps[app], newApps[app]) {
+			changed = append(changed, app)
+		}
+	}
+	for app := range newApps {
+		if _, ok := oldApps[app]; !ok {
+			changed = append(changed, app)
+		}
+	}
+	sort.Strings(changed)
+	for _, app := range changed {
+		if !names[app] {
+			return nil, []string{f.path + " -> " + app + " is no catalog app: every app"}, true
+		}
+		line := f.path + " -> " + app
+		if f.entry != "" {
+			line += " (" + fmt.Sprintf(f.entry, app) + ")"
+		}
+		lines = append(lines, line)
+	}
+	return changed, lines, false
+}
+
+// catalogApps is the apps the chart at rev declares: the only names a selection may hold,
+// since a cell and a group are the catalog's.
+func (s selector) catalogApps(rev string) (map[string]bool, error) {
+	raw, err := s.read(rev, "charts/s5n/catalog.yaml")
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the chart's catalog: %v", err)
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("the chart's catalog is not in %s", short(rev))
+	}
+	var doc struct {
+		Apps map[string]any `yaml:"apps"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("cannot parse the chart's catalog: %v", err)
+	}
+	if len(doc.Apps) == 0 {
+		return nil, fmt.Errorf("the chart's catalog names no app")
+	}
+	names := make(map[string]bool, len(doc.Apps))
+	for name := range doc.Apps {
+		names[name] = true
+	}
+	return names, nil
+}
+
+// parseChart reads one of the chart's files as a document. JSON is YAML, so the schema
+// file reads the same way.
+func parseChart(raw []byte) (any, error) {
+	var doc any
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// entriesAt is a chart file whose per-app entries are the map at path, with everything
+// beside them as the rest.
+func entriesAt(path ...string) func(any) (map[string]any, any, error) {
+	return func(doc any) (map[string]any, any, error) {
+		entries, ok := at(doc, path...).(map[string]any)
+		if !ok {
+			return nil, nil, fmt.Errorf("no %s mapping", strings.Join(path, "."))
+		}
+		return entries, without(doc, path...), nil
+	}
+}
+
+// entireDoc is a file that is nothing but the per-app entries.
+func entireDoc(doc any) (map[string]any, any, error) {
+	entries, ok := doc.(map[string]any)
+	if !ok {
+		return nil, nil, fmt.Errorf("not a mapping")
+	}
+	return entries, nil, nil
+}
+
+// at walks a decoded document to the map at path.
+func at(doc any, path ...string) any {
+	for _, key := range path {
+		m, ok := doc.(map[string]any)
+		if !ok {
+			return nil
+		}
+		doc = m[key]
+	}
+	return doc
+}
+
+// without is doc with the mapping at path removed, copying the maps along the way so the
+// caller's document still holds it.
+func without(doc any, path ...string) any {
+	m, ok := doc.(map[string]any)
+	if !ok || len(path) == 0 {
+		return doc
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	if len(path) == 1 {
+		delete(out, path[0])
+		return out
+	}
+	out[path[0]] = without(m[path[0]], path[1:]...)
+	return out
+}
+
+// underNamed is the single-segment name between a directory and a suffix:
+// hack/e2e/apps/sonarr.sh names sonarr. A deeper path names no app.
+func underNamed(path, dir, suffix string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, dir)
+	if !ok || !strings.HasSuffix(rest, suffix) {
+		return "", false
+	}
+	name := strings.TrimSuffix(rest, suffix)
+	if name == "" || strings.Contains(name, "/") {
+		return "", false
+	}
+	return name, true
+}
+
+// under is the first directory under a prefix, for a path inside it.
+func under(path, prefix string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, prefix)
+	if !ok {
+		return "", false
+	}
+	dir, _, found := strings.Cut(rest, "/")
+	if !found || dir == "" {
+		return "", false
+	}
+	return dir, true
+}
+
+// sortedKeys is a set's members, for a log line that reads the same twice.
+func sortedKeys(set map[string]bool) []string {
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

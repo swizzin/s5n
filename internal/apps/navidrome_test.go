@@ -1,0 +1,248 @@
+package apps
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// navUser is one account as the API sends it: the Job puts the whole document back.
+func navUser(id, name string) map[string]any {
+	return map[string]any{"id": id, "userName": name, "name": name, "isAdmin": true}
+}
+
+// navFake is the app's account state: who exists, the password the Subsonic API
+// accepts, and whether the header has ever made an account.
+type navFake struct {
+	users     []map[string]any
+	password  string
+	own       bool // the stored password is one a person set
+	regular   bool // the box login is not an administrator
+	untrusted bool // the app does not believe the forwarding header
+	setup     bool // at least one account exists
+	create    int  // /auth/createAdmin calls
+	pingHead  bool // a ping arrived carrying the forwarding header
+	put       int
+}
+
+func (f *navFake) handler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/createAdmin":
+			f.createAdmin(w, r)
+		case "/rest/ping":
+			f.ping(w, r)
+		case "/app/":
+			f.index(w, r)
+		case "/api/user":
+			f.list(w, r)
+		default:
+			if strings.HasPrefix(r.URL.Path, "/api/user/") {
+				f.set(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}
+}
+
+func (f *navFake) createAdmin(w http.ResponseWriter, r *http.Request) {
+	f.create++
+	if f.setup {
+		http.Error(w, "Cannot create another first admin", http.StatusForbidden)
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	f.setup = true
+	f.users = append(f.users, navUser("u1", body.Username))
+	f.password = body.Password
+	_, _ = w.Write([]byte(`{}`))
+}
+
+func (f *navFake) ping(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Remote-User") != "" {
+		f.pingHead = true
+	}
+	status := "failed"
+	if r.URL.Query().Get("p") == f.password {
+		status = "ok"
+	}
+	_, _ = w.Write([]byte(`{"subsonic-response":{"status":"` + status + `"}}`))
+}
+
+func (f *navFake) index(w http.ResponseWriter, r *http.Request) {
+	login := r.Header.Get("Remote-User")
+	if login == "" || f.untrusted {
+		http.Error(w, "no header", http.StatusUnauthorized)
+		return
+	}
+	for _, u := range f.users {
+		if u["userName"] == login {
+			_, _ = w.Write([]byte("<html></html>"))
+			return
+		}
+	}
+	f.users = append(f.users, navUser("u1", login))
+	f.setup = true
+	f.password = "__NAVIDROME_AUTOGEN__x"
+	_, _ = w.Write([]byte("<html></html>"))
+}
+
+func (f *navFake) list(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Remote-User") == "" || !f.setup || f.untrusted {
+		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return
+	}
+	if f.regular {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(f.users)
+}
+
+func (f *navFake) set(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Remote-User") != "alice" {
+		http.Error(w, "Not authenticated", http.StatusUnauthorized)
+		return
+	}
+	f.put++
+	if f.own {
+		http.Error(w, `{"password":"ra.validation.required"}`, http.StatusUnprocessableEntity)
+		return
+	}
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	// A PUT replaces the row: the account must still be named.
+	if body["userName"] != "alice" {
+		http.Error(w, "the PUT would blank the account: no userName", http.StatusBadRequest)
+		return
+	}
+	f.password, _ = body["password"].(string)
+	_, _ = w.Write([]byte(`{}`))
+}
+
+func TestNavidromeMakesTheFirstAccountWithTheSubsonicPassword(t *testing.T) {
+	f := &navFake{}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	change, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if err != nil {
+		t.Fatalf("EnsurePassword: %v", err)
+	}
+	if change != Created {
+		t.Fatalf("change = %v, want created", change)
+	}
+	if f.create != 1 || f.password != "printed" {
+		t.Fatalf("createAdmin calls = %d, password = %q", f.create, f.password)
+	}
+}
+
+// A box that already ran this step must not reset the password, and the check must be
+// the Subsonic API with the password alone: a ping carrying the header would pass
+// whatever the password is.
+func TestNavidromeLeavesAWorkingPasswordAlone(t *testing.T) {
+	f := &navFake{setup: true, users: []map[string]any{navUser("u1", "alice")}, password: "printed"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	change, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if err != nil {
+		t.Fatalf("EnsurePassword: %v", err)
+	}
+	if change != Unchanged {
+		t.Fatalf("change = %v, want unchanged", change)
+	}
+	if f.put != 0 {
+		t.Fatalf("the run rewrote the password %d times", f.put)
+	}
+	if f.pingHead {
+		t.Fatal("the Subsonic check carried Remote-User: it would pass with any password")
+	}
+}
+
+// An account the header made has an autogenerated password; the Job replaces it.
+func TestNavidromeReplacesTheAutogeneratedPassword(t *testing.T) {
+	f := &navFake{setup: true, users: []map[string]any{navUser("u1", "alice")}, password: "__NAVIDROME_AUTOGEN__x"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	change, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if err != nil {
+		t.Fatalf("EnsurePassword: %v", err)
+	}
+	if change != Updated {
+		t.Fatalf("change = %v, want updated", change)
+	}
+	if f.put != 1 || f.password != "printed" {
+		t.Fatalf("put = %d, password = %q", f.put, f.password)
+	}
+}
+
+// A password a person set is theirs: the app demands the current one, and the Job
+// reports that rather than overwriting it.
+func TestNavidromeLeavesAPasswordAPersonSet(t *testing.T) {
+	f := &navFake{setup: true, own: true, users: []map[string]any{navUser("u1", "alice")}, password: "mine"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	_, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if !errors.Is(err, ErrPasswordOwned) {
+		t.Fatalf("EnsurePassword = %v, want ErrPasswordOwned", err)
+	}
+	if f.password != "mine" {
+		t.Fatalf("the run changed a password a person set to %q", f.password)
+	}
+}
+
+// A migrated server has its own administrator and the header makes the box login a
+// regular user: the Job cannot read the user list, and reports that instead.
+func TestNavidromeNamesAServerWithItsOwnAccounts(t *testing.T) {
+	f := &navFake{setup: true, regular: true, users: []map[string]any{navUser("u1", "alice")}, password: "theirs"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	_, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if !errors.Is(err, ErrNotAdmin) {
+		t.Fatalf("EnsurePassword = %v, want ErrNotAdmin", err)
+	}
+}
+
+// The header from an address the app does not trust makes no account: the Job says
+// so, because the fix is box configure writing the pod network.
+func TestNavidromeNamesAHeaderItCannotTrust(t *testing.T) {
+	f := &navFake{setup: true, untrusted: true, users: []map[string]any{navUser("u1", "someone")}, password: "theirs"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	_, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed")
+	if !errors.Is(err, ErrHeaderNotTrusted) {
+		t.Fatalf("EnsurePassword = %v, want ErrHeaderNotTrusted", err)
+	}
+	if f.put != 0 {
+		t.Fatalf("the run wrote to an account it is not")
+	}
+}
+
+// Setup complete and no account for this login yet: the header's own index route
+// makes it, and then the password is set.
+func TestNavidromeMakesAnAccountForALoginTheHeaderNeverSaw(t *testing.T) {
+	f := &navFake{setup: true, users: []map[string]any{navUser("u0", "someone")}, password: "theirs"}
+	srv := httptest.NewServer(f.handler())
+	defer srv.Close()
+
+	if _, err := NewNavidrome(srv.URL, "alice").EnsurePassword(context.Background(), "printed"); err != nil {
+		t.Fatalf("EnsurePassword: %v", err)
+	}
+	if f.put != 1 || f.password != "printed" {
+		t.Fatalf("put = %d, password = %q", f.put, f.password)
+	}
+}

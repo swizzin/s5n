@@ -1,11 +1,21 @@
 package hostguard
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
 )
+
+// ErrNoPacketFilter is a host that cannot filter packets at all: a kernel with no
+// nf_tables, or root in a container without CAP_NET_ADMIN. No retry and no
+// operator command changes it, so box says it once and leaves the guard off.
+var ErrNoPacketFilter = errors.New("this kernel can't filter packets")
+
+// GuardOff is the one line a run that first finds such a host says; later runs
+// leave one log line, and box status leads with the same fact.
+const GuardOff = "host guard off: this kernel can't filter packets"
 
 // RecordHeader is the line a record file starts with.
 const RecordHeader = "# box's host guard: what box-host-guard.service replays at boot, before the cluster is up.\n" +

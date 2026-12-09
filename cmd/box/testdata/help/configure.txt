@@ -24,6 +24,9 @@ Answers:
   --set-transient <key=value>
         an answer kept in no file (repeatable), e.g.
         secrets.plexClaimToken=claim-xxxx
+  --mount <name=dir>
+        a host directory this box serves at /data/<name>, as <name>=<dir>
+        (repeatable); <name>= drops it (default: the grant's mounts)
 
 Options:
   --yes
@@ -47,7 +50,8 @@ Advanced:
   --kubeconfig <file>
         use this kubeconfig and no other
   --chart-version <version>
-        the chart release to install (default: the newest this box supports)
+        the chart release to apply (default: the installed one, else the newest
+        this box supports)
   --chart-repo <ref>
         the chart's OCI repository (default: oci://ghcr.io/swizzin/charts/s5n)
 

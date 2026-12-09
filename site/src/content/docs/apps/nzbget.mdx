@@ -1,0 +1,24 @@
+---
+title: NZBGet
+description: The other usenet download client; it fetches what the Arrs grab.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="nzbget" />
+
+## What box sets up
+
+- **Download folders on the data contract.** NZBGet's own defaults are under `/config`,
+  where no import can be a hardlink; box moves its download root and its folders under
+  `/data/downloads` and leaves the queue and the incoming nzbs with them.
+- **The same categories as qBittorrent,** each with its folder.
+- **The Arrs,** each with NZBGet as a usenet download client beside qBittorrent, and
+  beside SABnzbd when SABnzbd is on.
+- **Its own login, switched off.** box's login is in front of it, and the addresses the
+  app would otherwise ask for a password are the box's own pods.
+
+## What's yours
+
+- **Your news servers,** in NZBGet's own settings: box never writes a server.
+- **Usenet indexers,** in [Prowlarr](/apps/prowlarr/), which passes them to the Arrs.

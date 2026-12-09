@@ -19,6 +19,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/swizzin/s5n/internal/admission"
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/pin"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
@@ -97,10 +98,16 @@ type Options struct {
 	// Check is `box update --check`: plan and report, write nothing but
 	// lastCheck.
 	Check bool
+	// Retry is `box update --retry`: take the newest release a failed step left
+	// held, which selection otherwise skips, and no other. The hold is lifted for
+	// this run only; a step that fails again records it as any failure does.
+	Retry bool
 }
 
-// The gates a step passes, as the record names them.
+// The gates a step passes, as the record names them. The first is the host and
+// platform, which moved before the chart.
 const (
+	gatePlatform = "platform"
 	gateApply    = "apply"
 	gateWiring   = "wiring"
 	gateHealth   = "health"
@@ -169,6 +176,15 @@ type Result struct {
 	Skipped []string
 	// Taken is the steps this run completed, in order.
 	Taken []Step
+	// Retried is the held release this run takes; empty when the run is not a
+	// retry.
+	Retried string
+	// NothingHeld says --retry found no held release to take above the one
+	// deployed, so there was nothing to do.
+	NothingHeld bool
+	// notReady is the failed step's apps that are not ready when --retry finds
+	// nothing above the deployed release: each is one a rollback can put back.
+	notReady []string
 
 	// state is the record this run read and keeps current.
 	state State
@@ -205,6 +221,10 @@ type Updater struct {
 	OpenSnapshots func(namespace string, values map[string]any) (Snapshotter, error)
 	// Apply runs one step.
 	Apply ApplyFunc
+	// Converge moves the host and the platform to this hop's release's pins, before
+	// the hop's chart: a new chart may lean on the new platform, never the other way
+	// round. A failure stops the hop and leaves the release where it is. Nil skips it.
+	Converge func(ctx context.Context, step Step) error
 	// Confirm asks the one question before the first write; each step's apply
 	// runs pre-confirmed, or a multi-step path would ask after it had moved.
 	Confirm release.Confirmer
@@ -222,6 +242,11 @@ type Updater struct {
 	PinStore PinStore
 	// BoxVersion is compared with every release's min-box; "dev" skips it.
 	BoxVersion string
+	// K0sRunning is the version this host's k0s binary reports, or "" for a box whose
+	// cluster is not box's. Nil plans no k0s hop, and the one-minor rule never applies.
+	K0sRunning func(ctx context.Context) (string, error)
+	// K0sPin reads one published release's k0s pin, for the one-minor rule.
+	K0sPin func(ctx context.Context, version string) (string, error)
 	// Say is every line update writes.
 	Say say.Reporter
 
@@ -270,7 +295,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	u.reportPlan(res, opts.Check)
-	if opts.Check || res.Current {
+	if opts.Check || res.Current || res.NothingHeld {
 		return res, nil
 	}
 	// A box that cannot copy gives the operator no way back, so say so first.
@@ -333,6 +358,25 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
+// k0sPath is what the one-minor rule reads: the version this host runs, when its cluster
+// is box's to move, and a published release's pin.
+func (u *Updater) k0sPath(ctx context.Context) (K0sPath, error) {
+	if u.K0sRunning == nil {
+		return K0sPath{}, nil
+	}
+	if u.K0sPin == nil {
+		return K0sPath{}, errors.New("update reads the k0s pin of every release it steps through, so it needs one")
+	}
+	running, err := u.K0sRunning(ctx)
+	if err != nil {
+		return K0sPath{}, fmt.Errorf("read the k0s this host runs: %w", err)
+	}
+	return K0sPath{
+		Running: strings.TrimSpace(running),
+		Pin:     func(version string) (string, error) { return u.K0sPin(ctx, version) },
+	}, nil
+}
+
 // settlePins writes this run's resolutions after the steps succeeded.
 func (u *Updater) settlePins(res Result) error {
 	added := pin.Records(res.pinAnswers, res.Target, u.now())
@@ -353,6 +397,10 @@ func (u *Updater) settlePins(res Result) error {
 // path. It writes only the check time.
 func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	res := Result{}
+	// The registry and the cluster are read before the plan prints anything: one
+	// line, so a slow release listing is not a screen that says nothing.
+	reading := u.report().Start(say.Op{Label: "reading what this box runs"})
+	defer reading.Done("")
 	if u.Charts == nil {
 		return res, errors.New("no chart source: box reads its chart from the registry")
 	}
@@ -384,6 +432,15 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.state = state
+	// A retry names the release a failed step left held. Files first, so a box that
+	// holds nothing says so before a registry round trip or a cluster read.
+	if opts.Retry {
+		res.Retried = newestHeld(state.Failed)
+		if res.Retried == "" {
+			res.NothingHeld = true
+			return res, nil
+		}
+	}
 
 	rel, err := u.Open(namespace)
 	if err != nil {
@@ -398,6 +455,18 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 			release.ReleaseName, namespace)
 	}
 	res.Installed = installed.ChartVersion
+	if opts.Retry {
+		// A held release the box already runs, or one it has moved past, is a step
+		// that ended: a passing step drops the failures at or below it.
+		if cmp, cmpErr := compareVersions(res.Retried, installed.ChartVersion); cmpErr != nil || cmp <= 0 {
+			res.NothingHeld = true
+			if cmpErr == nil && cmp == 0 {
+				// The failure a person is looking at: name the app still down.
+				res.notReady = u.notReadyOnRetry(ctx, res)
+			}
+			return res, nil
+		}
+	}
 
 	repo := opts.Apply.ChartRepo
 	// List from the installed release: an update never moves backwards, and
@@ -420,27 +489,30 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	// still read. Pins are resolved either way, below: a rebuilt tag is work.
 	noNewer := len(releases) == 0 && strings.TrimSpace(opts.Apply.ChartVersion) == ""
 	target := installed.ChartVersion
-	if !noNewer {
+	if opts.Retry {
+		// The hold is lifted for this run only: the target is named here rather
+		// than through selection, which would skip it again.
+		target = res.Retried
+	} else if !noNewer {
 		skipped, skips, err := []string(nil), []release.VersionSkip(nil), error(nil)
 		if target, skipped, skips, err = u.target(ctx, opts, releases, state); err != nil {
 			return res, err
 		}
 		res.Skipped = skipped
 		res.Skips = skips
-
-		// A named target can be a prerelease the listing leaves out; its floors are
-		// the chart's own annotations.
-		if !published(releases, target) {
-			chart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
-			if err != nil {
-				return res, err
-			}
-			releases = append(releases, release.Published{
-				Version:     target,
-				MinBox:      strings.TrimSpace(chart.Annotations[release.MinBoxAnnotation]),
-				UpgradeFrom: strings.TrimSpace(chart.Annotations[release.UpgradeFromAnnotation]),
-			})
+	}
+	if (opts.Retry || strings.TrimSpace(opts.Apply.ChartVersion) != "") && !published(releases, target) {
+		// A target the listing leaves out -- a named prerelease, or a held release
+		// below the listing's floor -- still names its floors in its annotations.
+		chart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
+		if err != nil {
+			return res, err
 		}
+		releases = append(releases, release.Published{
+			Version:     target,
+			MinBox:      strings.TrimSpace(chart.Annotations[release.MinBoxAnnotation]),
+			UpgradeFrom: strings.TrimSpace(chart.Annotations[release.UpgradeFromAnnotation]),
+		})
 	}
 	res.Target = target
 
@@ -457,7 +529,11 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 
 	var steps []Step
 	if cmp < 0 {
-		if steps, err = planSteps(installed.ChartVersion, target, u.BoxVersion, releases); err != nil {
+		k0s, err := u.k0sPath(ctx)
+		if err != nil {
+			return res, err
+		}
+		if steps, err = planSteps(installed.ChartVersion, target, u.BoxVersion, releases, k0s); err != nil {
 			return res, err
 		}
 	}
@@ -465,6 +541,19 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	// is checked against.
 	toChart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: target})
 	if err != nil {
+		return res, err
+	}
+	// The catalog is read before the files are checked: the grant's allow list names
+	// groups, and a grant from before the allowlist is moved here, on the first
+	// update that reads it.
+	if len(toChart.Catalog) > 0 {
+		cat, err := catalog.Parse(toChart.Ref+"/"+catalog.FileName, toChart.Catalog, toChart.Values, toChart.Schema)
+		if err != nil {
+			return res, err
+		}
+		sb.Groups = cat.AppGroups()
+	}
+	if _, err := sb.MigrateGrant(); err != nil {
 		return res, err
 	}
 	values, err := sb.Effective(seedbox.Chart{Values: toChart.Values, Schema: toChart.Schema})
@@ -607,15 +696,58 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 	return chosen, skipped, skips, nil
 }
 
+// notReadyOnRetry names the failed step's apps that are not ready now. A read that
+// fails names none: the retry's line is true without them.
+func (u *Updater) notReadyOnRetry(ctx context.Context, res Result) []string {
+	step := res.state.LastStep
+	if u.OpenCluster == nil || step == nil || step.Gate != gateHealth || len(step.Moved) == 0 ||
+		!versionsEqual(step.To, res.Retried) {
+		return nil
+	}
+	cluster, err := u.OpenCluster(res.Namespace)
+	if err != nil {
+		return nil
+	}
+	health, err := cluster.Health(ctx, step.Moved)
+	if err != nil {
+		return nil
+	}
+	return health.NotReady
+}
+
 // reportPlan says what this run is, then only the rows a person acts on: a pin,
 // a skipped release, and what --check did not write.
 func (u *Updater) reportPlan(res Result, check bool) {
 	r := u.report()
+	if res.NothingHeld {
+		line := "nothing is held"
+		detail := "no failed release is held above the one this box runs"
+		if res.Retried != "" && versionsEqual(res.Retried, res.Installed) {
+			// The hold is the failure the person is looking at, not a stale one.
+			line = fmt.Sprintf("nothing to retry: the box already runs %s, whose update failed", res.Installed)
+			if step := res.state.LastStep; step != nil && step.Gate != "" && versionsEqual(step.To, res.Retried) {
+				line += " at its " + step.Gate + " gate"
+			}
+			detail = fmt.Sprintf("the failed update left %s deployed; a rollback puts one app back", res.Installed)
+		}
+		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{line}}})
+		r.Detail(detail)
+		if rows := rollbackRows(res.notReady); len(rows) > 0 {
+			r.Rows(rows)
+		}
+		return
+	}
 	if res.Current {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{fmt.Sprintf("%s %s is current", res.Name, res.Installed)}}})
 		r.Detail(fmt.Sprintf("%s is in %s and nothing newer is published for this box", res.Installed, res.Namespace))
 	} else {
 		r.Line(planHeading(res))
+		if res.Retried != "" {
+			// The heading names the release; this row says why it is that one and
+			// not the newest published.
+			r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{
+				fmt.Sprintf("%s %s failed to update on this box before; this run takes it", res.Name, res.Retried)}}})
+		}
 		if len(res.Steps) > 1 {
 			rows := make([]say.Row, 0, len(res.Steps))
 			for _, step := range res.Steps {
@@ -690,6 +822,24 @@ func (u *Updater) reportPlan(res Result, check bool) {
 	for _, note := range res.pinNotes {
 		r.Muted(note)
 	}
+}
+
+// newestHeld is the newest release a failed step left held, "" when none is: the
+// version `box update` would take if the hold were not there. A record entry box
+// cannot read as a version is one it cannot take.
+func newestHeld(failed []string) string {
+	newest := ""
+	var at *semver.Version
+	for _, version := range failed {
+		v, err := semver.NewVersion(strings.TrimSpace(version))
+		if err != nil {
+			continue
+		}
+		if at == nil || v.GreaterThan(at) {
+			newest, at = version, v
+		}
+	}
+	return newest
 }
 
 // anyPinMoves reports a tag pin this run moves, by pinnedMove's rule: one that
@@ -823,6 +973,15 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		err := fmt.Errorf("update %s to %s: the release is no longer deployed", res.Name, step.To)
 		handle.Failed(err)
 		return err
+	}
+
+	// The host and platform first, at this hop's release's pins. Its own rows are
+	// the platform's; a failure stops the hop before the chart moves.
+	if u.Converge != nil {
+		if err := u.Converge(ctx, step.Step); err != nil {
+			handle.Failed(err)
+			return u.fail(ctx, rel, cluster, res, step, before.Revision, gatePlatform, err, "")
+		}
 	}
 
 	copied := step.Copied()
@@ -1026,6 +1185,20 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 		msg += fmt.Sprintf("; starting %s again failed: %v", strings.Join(copied, ", "), startErr)
 	}
 	msg += tail
+	// A gate that gave up on a moved app leaves a way back that nothing else names.
+	if gate == gateHealth {
+		if health, herr := cluster.Health(cctx, step.Moving); herr == nil {
+			var down []string
+			for _, app := range health.NotReady {
+				if step.Images[app].Snapshot {
+					down = append(down, app)
+				}
+			}
+			if rows := rollbackRows(down); len(rows) > 0 {
+				u.report().Rows(rows)
+			}
+		}
+	}
 	if recordErr := u.recordFailed(res, step, revision, gate, msg); recordErr != nil {
 		return fmt.Errorf("%s; the record could not be written: %w", msg, recordErr)
 	}
@@ -1039,6 +1212,17 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 		Gate: gate, Error: cause.Error(), On: on,
 	})
 	return errors.New(msg)
+}
+
+// rollbackRows names the command that puts each app back from this step's copy: a
+// failed health gate leaves it as the way out box does not take itself.
+func rollbackRows(apps []string) []say.Row {
+	rows := make([]say.Row, 0, len(apps))
+	for _, app := range apps {
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: app,
+			Facts: []string{"not ready on the new image"}, Command: "sudo box rollback " + app})
+	}
+	return rows
 }
 
 // scaleApps sets every named app's replicas, instances included.

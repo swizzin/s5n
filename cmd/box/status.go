@@ -8,18 +8,22 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
+	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/migrate/space"
+	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -62,19 +66,30 @@ type statusFacts struct {
 	Now time.Time
 	// Booted is when this host last booted; zero when it could not be read.
 	Booted time.Time
-	// Guard is root's answer about the host guard.
-	Guard    bool
-	GuardSet bool
+	// Guard is root's answer about the host guard; GuardCannot is box's own
+	// record that this host's kernel cannot filter packets.
+	Guard       bool
+	GuardSet    bool
+	GuardCannot bool
 	// Apps is every instance the release runs, ready ones included; AppsReason
 	// is the block's one clause when it could not be read.
 	Apps       []update.Instance
 	AppsReason string
+	// Granted is the apps the values switch on, including one box holds off the
+	// release: the files keep what the person asked for.
+	Granted []string
+	// Shells are the toolbox pods a `box shell` holds open: one line each, so a shell
+	// someone left running is not a mystery.
+	Shells []shellRunning
 	// Wiring is the last run's receipt; WiringReason is the block's clause when
 	// the receipt could not be read.
 	Wiring       wiring.Result
 	WiringReason string
-	// Storage is the grant's two host paths.
+	// Storage is the grant's host paths, one entry per mount included.
 	Storage []statusStorage
+	// RootKey names the box root's key when bootstrap would replace it ("P-256");
+	// empty for a P-384 root or a box with no anchor.
+	RootKey string
 }
 
 // statusScreen writes the screen: the header, the summary, then one block per
@@ -85,7 +100,8 @@ func statusScreen(f statusFacts, out *say.Plain) {
 	out.Line(statusSummary(f))
 	out.Line("")
 	out.Phase("apps")
-	switch rows := statusAppRows(f); {
+	rows := append(statusAppRows(f), statusShellRows(f)...)
+	switch {
 	case f.AppsReason != "":
 		out.Rows([]say.Row{{Facts: []string{statusUnreadable(f.AppsReason)}}})
 	case len(rows) == 0:
@@ -95,6 +111,8 @@ func statusScreen(f statusFacts, out *say.Plain) {
 	}
 	out.Phase("seedbox")
 	seedbox := []say.Row{statusWiringRow(f), statusStorageRow(f)}
+	seedbox = append(seedbox, statusMountRows(f)...)
+	seedbox = append(seedbox, statusRootRows(f)...)
 	if f.Failed != nil {
 		seedbox = append([]say.Row{{
 			Mark: say.MarkFailed, Name: f.Failed.Name, Facts: f.Failed.Facts,
@@ -134,6 +152,8 @@ func statusProblemCount(f statusFacts) int {
 	if f.WiringReason == "" && f.Wiring.Status != "" && f.Wiring.Status != "ok" {
 		n++
 	}
+	// An app the files switch on that the release does not run waits on a person.
+	n += len(statusWaitingApps(f))
 	for _, v := range f.Storage {
 		if v.Full() {
 			n++
@@ -249,13 +269,16 @@ func statusNextCheck(f statusFacts) string {
 }
 
 // statusGuard is the guard's line: on, off, or the question box has not asked
-// yet.
+// yet. A host box recorded as unable to filter packets is never "on", whatever
+// root's file says: the table is not there.
 func statusGuard(f statusFacts) string {
 	switch {
 	case !f.GuardSet:
 		return "guard not set (box bootstrap sets it)"
 	case !f.Guard:
 		return "guard off"
+	case f.GuardCannot:
+		return "guard off · kernel can't filter"
 	default:
 		return "guard on"
 	}
@@ -286,7 +309,14 @@ func statusAppRows(f statusFacts) []say.Row {
 	rows := make([]say.Row, 0, len(f.Apps))
 	for _, app := range f.Apps {
 		row := say.Row{Mark: say.MarkNote, Name: app.Name, State: statusImageTag(app.Image)}
+		// An app that keeps no accounts of its own and cannot sign in is not a fault to
+		// read the log for: the receipt's row is the fix, and the same sentence apply
+		// refuses with. A ready app is the sign-in proved, whatever the receipt says.
+		step, detail, signInPending := wiring.SignInPending(f.Wiring.Steps, app.App)
 		switch {
+		case signInPending && !app.Ready:
+			row.Mark, row.Facts = say.MarkNeeds, []string{"not ready: " + step + " is pending"}
+			row.Why, row.Command = detail, "sudo box apply"
 		case app.Scaled:
 			row.Facts = []string{"scaled to zero"}
 		case app.NoPod:
@@ -305,7 +335,78 @@ func statusAppRows(f statusFacts) []say.Row {
 		}
 		rows = append(rows, row)
 	}
+	// An app the values switch on that the release does not run is one box holds off,
+	// and the receipt says why: the files keep what the person asked for.
+	for _, wait := range statusWaitingApps(f) {
+		rows = append(rows, say.Row{
+			Mark: say.MarkNeeds, Name: wait.App, State: "waiting",
+			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: "sudo box apply",
+		})
+	}
 	return rows
+}
+
+// statusWaitingApp is an app the values switch on and the release does not run
+// because box has not proved its sign-in: it is held off rather than started to fail.
+type statusWaitingApp struct {
+	App, Step, Detail string
+}
+
+// statusWaitingApps is those apps, in name order.
+func statusWaitingApps(f statusFacts) []statusWaitingApp {
+	running := make(map[string]bool, len(f.Apps))
+	for _, app := range f.Apps {
+		running[app.App] = true
+	}
+	var out []statusWaitingApp
+	for _, app := range f.Granted {
+		if running[app] {
+			continue
+		}
+		if step, detail, pending := wiring.SignInPending(f.Wiring.Steps, app); pending {
+			out = append(out, statusWaitingApp{App: app, Step: step, Detail: detail})
+		}
+	}
+	return out
+}
+
+// shellRunning is one toolbox pod `box shell` holds open: its name, and when box created
+// it.
+type shellRunning struct {
+	Name  string
+	Since time.Time
+}
+
+// statusShellRows is one line per open shell, under the apps it sits beside: a shell
+// someone left running is a row, not a mystery.
+func statusShellRows(f statusFacts) []say.Row {
+	rows := make([]say.Row, 0, len(f.Shells))
+	for _, shell := range f.Shells {
+		rows = append(rows, say.Row{
+			Mark:  say.MarkNote,
+			Name:  shell.Name,
+			Facts: []string{"shell pod, up " + say.Duration(f.Now.Sub(shell.Since))},
+		})
+	}
+	return rows
+}
+
+// readShells is the open shells in one namespace: a pod that has ended is not one.
+func readShells(ctx context.Context, cs kubernetes.Interface, namespace string) []shellRunning {
+	list, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: shellRoleLabel + "=" + shellRole})
+	if err != nil {
+		return nil
+	}
+	out := make([]shellRunning, 0, len(list.Items))
+	for _, pod := range list.Items {
+		switch pod.Status.Phase {
+		case corev1.PodSucceeded, corev1.PodFailed:
+			continue
+		}
+		out = append(out, shellRunning{Name: pod.Name, Since: shellCreatedAt(pod)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // statusImageTag is a row's image column: the tag the app runs, or the digest
@@ -445,11 +546,15 @@ func statusWiringStopped(res wiring.Result) string {
 }
 
 // statusStorageRow is both host paths on one line: what each holds, or where it
-// could not be read.
+// could not be read. A granted mount gets a row of its own, below: it is another
+// directory, not another root.
 func statusStorageRow(f statusFacts) say.Row {
 	row := say.Row{Name: "storage"}
 	facts := make([]string, 0, len(f.Storage))
 	for _, v := range f.Storage {
+		if v.Mount != "" {
+			continue
+		}
 		if v.Err != "" {
 			facts = append(facts, v.Kind+" "+v.Path+" "+statusUnreadable(v.Err))
 			continue
@@ -469,6 +574,39 @@ func statusStorageRow(f statusFacts) say.Row {
 		row.Mark = say.MarkNeeds
 	}
 	return row
+}
+
+// statusRootRows is the box root's row when its key is one bootstrap replaces.
+// Information, not a problem: the exit code does not count it.
+func statusRootRows(f statusFacts) []say.Row {
+	if f.RootKey == "" {
+		return nil
+	}
+	return []say.Row{{
+		Mark: say.MarkNeeds, Name: "root CA", State: f.RootKey + " key",
+		Facts: []string{"bootstrap replaces it with a P-384 root"}, Command: sudoBootstrap,
+	}}
+}
+
+// statusMountRows is one row per granted mount: its name and the host directory it
+// serves, and a problem when that directory is at the threshold.
+func statusMountRows(f statusFacts) []say.Row {
+	var rows []say.Row
+	for _, v := range f.Storage {
+		if v.Mount == "" {
+			continue
+		}
+		row := say.Row{Name: "mount " + v.Mount, Facts: []string{v.Path}}
+		if v.Err != "" {
+			row.Facts = []string{v.Path + " " + statusUnreadable(v.Err)}
+		} else if v.Full() {
+			row.Mark = say.MarkNeeds
+			row.Facts = []string{fmt.Sprintf("%s %s of %s (%d%%)",
+				v.Path, space.Human(v.Used), space.Human(v.Total), v.Percent())}
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // statusStorageFull says whether any volume the row prints is at the problem
@@ -555,8 +693,7 @@ func runStatus(ctx context.Context, args []string) {
 	// --unit-dir is a dev switch: the unit location on another host.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	if unitDir == "" {
 		unitDir = hostconf.UnitDir
@@ -565,8 +702,7 @@ func runStatus(ctx context.Context, args []string) {
 	usageFor(fs, statusHelp)
 	o := addStatusFlags(fs)
 	if err := parseNoArgs(fs, "status", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	out := &say.Plain{W: os.Stdout, Err: os.Stderr}
 	os.Exit(statusRun(ctx, o, unitDir, out, statusSources{Cluster: clusterReader(o), StatFS: hostRoom, Booted: hostBooted}))
@@ -575,13 +711,9 @@ func runStatus(ctx context.Context, args []string) {
 // statusRun is the command without its process: it writes the screen and answers
 // with the exit code, so a test can read both.
 func statusRun(ctx context.Context, o *statusFlags, unitDir string, out *say.Plain, src statusSources) int {
-	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
-		out.Error(err)
-		return 2
-	}
 	facts, err := readStatus(ctx, o, unitDir, src)
 	if err != nil {
-		out.Error(err)
+		out.Error(present(err))
 		return 2
 	}
 	statusScreen(facts, out)
@@ -656,7 +788,13 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	}
 	facts.Timer, facts.Interval, facts.HoldBox = conf.Timer, conf.Interval, conf.HoldBox
 	facts.Guard, facts.GuardSet = conf.Guard, conf.GuardSet
+	// A record that does not parse is still the fact; one box cannot open at all
+	// is not evidence either way, so it is left alone.
+	if _, found, _ := hostguard.ReadCannotFilter(guardStatePath()); found {
+		facts.GuardCannot = true
+	}
 	facts.Pins = valuePins(sb)
+	facts.Granted = switchedOnApps(sb)
 	if _, err := os.Stat(unitDir + string(os.PathSeparator) + hostconf.TimerFile); err == nil {
 		facts.TimerInstalled = true
 	}
@@ -696,12 +834,15 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 	facts.Installed, facts.Failed = cluster.Release.ChartVersion, cluster.Failed
 	facts.Apps, facts.AppsReason = cluster.Apps, cluster.AppsReason
 	facts.Wiring, facts.WiringReason = cluster.Wiring, cluster.WiringReason
+	facts.RootKey = cluster.RootKey
 	return facts, nil
 }
 
 // statusStorage is one host volume: what statfs answered, or why it could not.
 type statusStorage struct {
-	Kind  string
+	Kind string
+	// Mount is a granted mount's name, empty for the two roots.
+	Mount string
 	Path  string
 	Used  int64
 	Total int64
@@ -730,7 +871,7 @@ func (s statusStorage) Full() bool {
 func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
 	out := make([]statusStorage, 0, len(volumes))
 	for _, v := range volumes {
-		s := statusStorage{Kind: v.Kind, Path: v.Path}
+		s := statusStorage{Kind: v.Kind, Mount: v.Mount, Path: v.Path}
 		total, free, err := statfs(v.Path)
 		switch {
 		case err != nil:
@@ -745,6 +886,21 @@ func readStorage(volumes []seedbox.Volume, statfs statusFS) []statusStorage {
 	return out
 }
 
+// switchedOnApps is the apps the values switch on, sorted: what the person asked for,
+// which an app box holds off is not in the release to show.
+func switchedOnApps(sb *seedbox.Seedbox) []string {
+	apps, _ := sb.Values.Map()["apps"].(map[string]any)
+	var out []string
+	for app, entry := range apps {
+		fields, _ := entry.(map[string]any)
+		if on, _ := fields["enabled"].(bool); on {
+			out = append(out, app)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // clusterFacts is what one cluster read answers.
 type clusterFacts struct {
 	Release release.ReleaseState
@@ -754,10 +910,14 @@ type clusterFacts struct {
 	// could not be read.
 	Apps       []update.Instance
 	AppsReason string
+	// Shells are the toolbox pods a `box shell` holds open.
+	Shells []shellRunning
 	// Wiring is the receipt; WiringReason is the block's clause when it could not
 	// be read.
 	Wiring       wiring.Result
 	WiringReason string
+	// RootKey is the anchor's key when bootstrap would replace it.
+	RootKey string
 }
 
 // statusRead is the cluster read; a test hands it one that never answers.
@@ -795,7 +955,12 @@ func clusterReader(o *statusFlags) statusRead {
 		if err != nil {
 			out.AppsReason = clientClause(err)
 		}
+		out.Shells = readShells(ctx, cs, namespace)
 		out.Wiring, out.WiringReason = readWiring(ctx, cs, namespace)
+		// A box without the anchor (Let's Encrypt) or one the read missed says nothing.
+		if cm, err := cs.CoreV1().ConfigMaps(namespace).Get(ctx, platform.HostCAName, metav1.GetOptions{}); err == nil {
+			out.RootKey = platform.AnchorKeyOutdated([]byte(cm.Data[platform.HostCAKey]))
+		}
 		return out, nil
 	}
 }

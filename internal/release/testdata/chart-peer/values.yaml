@@ -48,6 +48,7 @@ apps:
     torrent:
       # No port: box picks one and records it, and a chart with no default is
       # what makes an old box's missing port a decision box has to make.
+      enabled: true
       service:
         type: NodePort
   sonarr:

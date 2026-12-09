@@ -80,6 +80,29 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
 {{- end -}}
 
+{{- /* s5n.delugeDaemonPort: the daemon's own RPC port, which the image's Deluge fixes
+       (deluge/core/preferencesmanager.py:40 at 2.2.0) and autobrr's downloader dials. */}}
+{{- define "s5n.delugeDaemonPort" -}}
+58846
+{{- end -}}
+
+{{- /* s5n.rtorrentScgiPort: the rpc-filter's SCGI listener, on the pod network and
+       admitted only to Flood. Flood's rTorrent client speaks SCGI
+       (server/services/rTorrent/util/scgiUtil.ts at v4.16.4), so the filter answers the
+       same policy in that framing; the daemon's socket stays unix-only. */}}
+{{- define "s5n.rtorrentScgiPort" -}}
+5002
+{{- end -}}
+
+{{- /* s5n.delugeLibtorrent: the libtorrent line a preset's spelling depends on, read from the
+       tag the pod runs: the -lt1.2 builds keep a cache a preset sizes, and 2.1 removed it
+       (include/libtorrent/settings_pack.hpp at v1.2.20 and v2.1.3). */}}
+{{- define "s5n.delugeLibtorrent" -}}
+{{- $apps := .root.Files.Get "variants.yaml" | fromYaml -}}
+{{- $v := default dict (get $apps.deluge (toString (default "default" .image.variant))) -}}
+{{- if contains "-lt1.2" (toString (default $v.tag .image.tag)) -}}1.2{{- else -}}2.1{{- end -}}
+{{- end -}}
+
 {{- /* The claims every pod mounts. The chart creates no storage: box creates them from the
        grant's host paths, and a plain `helm install` expects the operator to have. So no host
        path is in a pod spec, and Pod Security "restricted" admits every pod. */}}
@@ -89,6 +112,27 @@ app.kubernetes.io/name: {{ .inst.name }}
 
 {{- define "s5n.configClaim" -}}
 {{- required "storage.config.existingClaim: create the PersistentVolumeClaim before helm install; the chart creates no storage (box does)" .Values.storage.config.existingClaim -}}
+{{- end -}}
+
+{{- /* s5n.mountMounts: one volumeMount per granted mount, under /data so the data contract
+       stays one tree. Included at every data mount site, so a new app cannot forget one.
+       HostToContainer like /data itself: a disk mounted under the host directory later
+       reaches the running app. */}}
+{{- define "s5n.mountMounts" -}}
+{{- range $name, $m := (default dict .Values.storage.mounts) }}
+- name: mount-{{ $name }}
+  mountPath: /data/{{ $name }}
+  mountPropagation: HostToContainer
+{{- end -}}
+{{- end -}}
+
+{{- /* s5n.mountVolumes: the claims s5n.mountMounts mounts, named here once. */}}
+{{- define "s5n.mountVolumes" -}}
+{{- range $name, $m := (default dict .Values.storage.mounts) }}
+- name: mount-{{ $name }}
+  persistentVolumeClaim:
+    claimName: {{ required (printf "storage.mounts.%s.existingClaim: create the PersistentVolumeClaim before helm install; the chart creates no storage (box does)" $name) $m.existingClaim }}
+{{- end -}}
 {{- end -}}
 
 {{- /* s5n.claimsExist: the claims the pods mount must exist before install. Without this check
@@ -108,6 +152,11 @@ app.kubernetes.io/name: {{ .inst.name }}
 {{- $claim := (index $.Values.storage $kind).existingClaim -}}
 {{- if and $claim (not (has $claim $names)) -}}
 {{- fail (printf "storage.%s.existingClaim: PersistentVolumeClaim %q does not exist in namespace %q; create it before helm install, the chart creates no storage (box does)" $kind $claim $.Release.Namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $m := (default dict $.Values.storage.mounts) -}}
+{{- if and $m.existingClaim (not (has $m.existingClaim $names)) -}}
+{{- fail (printf "storage.mounts.%s.existingClaim: PersistentVolumeClaim %q does not exist in namespace %q; create it before helm install, the chart creates no storage (box does)" $name $m.existingClaim $.Release.Namespace) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -301,6 +350,30 @@ s5n
 {{- toJson $out -}}
 {{- end -}}
 
+{{- /* s5n.floodClient: the one client Flood drives with auth=none, from apps.flood.client
+       (rtorrent, qbittorrent, transmission or deluge) and the default: rtorrent when the
+       release runs it, qbittorrent otherwise. Flood is admitted to that client alone, so a
+       value naming a client this release does not run is refused before anything renders. */}}
+{{- define "s5n.floodClient" -}}
+{{- $apps := .Values.apps | default dict -}}
+{{- $flood := get $apps "flood" | default dict -}}
+{{- $client := default "" $flood.client -}}
+{{- if not $client -}}
+{{- if (get $apps "rtorrent" | default dict).enabled -}}
+{{- $client = "rtorrent" -}}
+{{- else -}}
+{{- $client = "qbittorrent" -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has $client (list "rtorrent" "qbittorrent" "transmission" "deluge")) -}}
+{{- fail (printf "apps.flood.client: %q is not a client Flood v4.16.4 can drive with auth=none: rtorrent, qbittorrent, transmission or deluge" $client) -}}
+{{- end -}}
+{{- if not (get $apps $client | default dict).enabled -}}
+{{- fail (printf "apps.flood.client: %s is not enabled: switch apps.%s.enabled on, or set apps.flood.client to a client this release runs" $client $client) -}}
+{{- end -}}
+{{- $client -}}
+{{- end -}}
+
 {{- /* s5n.exposure: how the chart serves one app, from the catalog manifest values cannot
        override. "path" is the default; "host" serves it at <app>.<domain> with a listener and
        certificate of its own, because its UI writes absolute asset paths. The chart owns the
@@ -311,6 +384,14 @@ s5n
 {{- default "path" $entry.exposure -}}
 {{- end -}}
 
+{{- /* s5n.appRoute: whether one app's web route is published (apps.<app>.route, absent
+       meaning on). "true" or "" -- callers compare the string, because include hands back
+       a string. Off, only the release's own pods reach the app, by its Service. */}}
+{{- define "s5n.appRoute" -}}
+{{- $cfg := get (.root.Values.apps | default dict) .app | default dict -}}
+{{- if hasKey $cfg "route" -}}{{- if $cfg.route -}}true{{- end -}}{{- else -}}true{{- end -}}
+{{- end -}}
+
 {{- /* s5n.oidc: whether the catalog marks one app as a client of the login's own OIDC
        provider (`oidc: true` in catalog.yaml), which is the whole decision. "true" or "" --
        callers compare the string, because include hands back a string. */}}
@@ -318,6 +399,26 @@ s5n
 {{- $catalog := .root.Files.Get "catalog.yaml" | fromYaml -}}
 {{- $entry := get $catalog.apps .app | default dict -}}
 {{- if $entry.oidc -}}true{{- end -}}
+{{- end -}}
+
+{{- /* s5n.clientPaths: the prefixes one app's phone or reader clients reach with their
+       own credential (catalog.yaml's `clientPaths`), as a JSON list. The route matches
+       each one and removes the login's forwarding headers there: on a bypassed path the
+       login adds none, so the removal takes only what a client sent. */}}
+{{- define "s5n.clientPaths" -}}
+{{- $catalog := .root.Files.Get "catalog.yaml" | fromYaml -}}
+{{- $entry := get $catalog.apps .app | default dict -}}
+{{- toJson ($entry.clientPaths | default list) -}}
+{{- end -}}
+
+{{- /* s5n.loginForwardedHeaders: every header the login's ext-auth sets from the person
+       it admitted (install/platform/authelia/manifests.yaml.tmpl, headersToBackend).
+       One list, so the route cannot strip less than the login can add. */}}
+{{- define "s5n.loginForwardedHeaders" -}}
+- remote-user
+- remote-groups
+- remote-email
+- remote-name
 {{- end -}}
 
 {{- /* s5n.appHost: the name one workload is served on when its app has a host of its own
@@ -352,10 +453,11 @@ s5n
 
 {{- /* s5n.checkHosts: every hosted instance's name, refused when two of them are one name.
        A name two instances share is two Certificates, two listeners and one login rule: the
-       first host served would answer for both. */}}
+       first host served would answer for both. An unpublished app claims no name at all. */}}
 {{- define "s5n.checkHosts" -}}
 {{- $seen := dict -}}
 {{- range $inst := include "s5n.instances" . | fromJsonArray -}}
+{{- if eq (include "s5n.appRoute" (dict "root" $ "app" $inst.app) | trim) "true" -}}
 {{- if and $inst.host (ne (include "s5n.exposure" (dict "root" $ "app" $inst.app) | trim) "host") -}}
 {{- fail (printf "apps.%s.host: %s is served under a path, so it has no name of its own; drop the key, or stop serving it at a path (catalog.yaml decides)" $inst.app $inst.name) -}}
 {{- end -}}
@@ -365,6 +467,7 @@ s5n
 {{- fail (printf "apps.%s.host: %s names %q, which %s already serves; two workloads on one name is one certificate and one login rule for both" $inst.app $inst.name $name (get $seen $name)) -}}
 {{- end -}}
 {{- $_ := set $seen $name $inst.name -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -418,7 +521,23 @@ seccompProfile:
 {{ printf "/%s/api/system/ping" .name }}
 {{- else if eq .app "sabnzbd" -}}
 {{ printf "/%s/api?mode=version&output=json" .name }}
+{{- else if eq .app "nzbget" -}}
+{{- /* GET /jsonrpc/version: the RPC handler takes a GET as /jsonrpc/<method> and runs a
+       safe method without a POST (daemon/remote/XmlRpc.cpp:552-569 at v26.3), and version
+       is the app's own (same file, 776). The app answers it with no login, which the chart
+       leaves empty. */ -}}
+/jsonrpc/version
 {{- else if eq .app "filebrowser" -}}
+{{ printf "/%s/health" .name }}
+{{- else if eq .app "netronome" -}}
+{{- /* /netronome/api/auth/status is the app's public route that reads the users table, so it
+       answers only once the database is open (internal/server/auth.go:69-83 at v0.17.0).
+       The app has no health route of its own: / is its bundle's index. */ -}}
+{{ printf "/%s/api/auth/status" .name }}
+{{- else if eq .app "jackett" -}}
+{{- /* Its own health route, answering any caller with {"status":"OK"} and no session
+       (HealthcheckController at v0.25.97). It is asked for under the base path the init
+       container seals, so a prefix that never reached the app is never Ready. */ -}}
 {{ printf "/%s/health" .name }}
 {{- else if eq .app "jellyfin" -}}
 {{- /* /System/Info/Public carries no [Authorize] at v12.4
@@ -426,5 +545,32 @@ seccompProfile:
        route in that tag: the public info is what a client discovers a server
        with, so it answers before the wizard is complete too. */ -}}
 /system/info/public
+{{- else if eq .app "emby" -}}
+{{- /* The API is mounted under /emby (its dashboard's own apiClient root,
+       modules/emby-apiclient/apiclient.js at 4.10.3.0), and /System/Info/Public is
+       the one endpoint a client reads before it holds a token. */ -}}
+/emby/System/Info/Public
+{{- else if eq .app "flood" -}}
+{{- /* The single-page app's own index, which needs no cookie: Flood registers it at its
+       baseURI (server/routes/clientAppAssets.ts:71 with server/routes/index.ts:26 at
+       v4.16.4), and registers its routes only after the database it reads is open. */ -}}
+{{ printf "/%s/" .name }}
+{{- else if eq .app "transmission" -}}
+{{- /* The web client answers under rpc-url without a session; the RPC itself answers 409
+       until a request carries its session id (libtransmission/rpc-server.cc:590,596 at 4.1.4). */ -}}
+{{ printf "/%s/web/" .name }}
+{{- else if eq .app "syncthing" -}}
+{{- /* Its own health route, on the GUI port and needing no API key: it answers OK as soon as
+       the API server is up (lib/api/api.go at v2.1.7 mounts it as noauth). */ -}}
+/rest/noauth/health
+{{- else if eq .app "calibre-web" -}}
+{{- /* Its login page, which answers before anyone is signed in: the pod talks to the app
+       directly, so no X-Script-Name is set and the page is at the root. */ -}}
+/login
+{{- else if eq .app "navidrome" -}}
+{{- /* chi's heartbeat middleware, registered on the root router with no auth
+       (server/server.go:180 at v0.65.0), so it is /ping whatever the app's base URL is:
+       the probe dials the pod, not the route. */ -}}
+/ping
 {{- end -}}
 {{- end -}}

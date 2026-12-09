@@ -146,11 +146,13 @@ func (d *Decision) askPassword(opts Options, login string) (password string, new
 	}
 
 	help := "empty: box makes one"
+	empty := "box makes one"
 	if have {
 		help = "empty: keep the current one"
+		empty = "kept"
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		first, err := d.Prompt.Secret(Secret{Key: "login.password", Prompt: "password", Help: help, Optional: true})
+		first, err := d.Prompt.Secret(Secret{Key: "login.password", Prompt: "password", Help: help, Optional: true, Empty: empty})
 		if err != nil {
 			return "", false, "", err
 		}

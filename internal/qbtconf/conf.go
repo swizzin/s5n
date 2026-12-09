@@ -143,6 +143,11 @@ func prefixesLess(a, b netip.Prefix) bool {
 
 // loginBypass is the list Seal writes: the caller's, or the default when there is
 // none, with every entry masked to its network and duplicates dropped.
+// LoginBypass is the effective list an app's login skip runs with: the chart's derived
+// subnets, or the private ranges a plain install keeps when none reached it. Deluge's
+// web UI takes the same list, because one box cannot have two skip lists.
+func LoginBypass(given []string) ([]string, error) { return loginBypass(given) }
+
 func loginBypass(given []string) ([]string, error) {
 	if len(given) == 0 {
 		return defaultAuthBypass, nil

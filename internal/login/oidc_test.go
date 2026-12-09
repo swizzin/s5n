@@ -1,6 +1,7 @@
 package login
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"github.com/swizzin/s5n/internal/authelia"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/platform"
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // oidcOptions is init's install for a box whose catalog says qui signs in through
@@ -550,7 +552,7 @@ func TestPendingHealsADeploymentThatStillMountsTheProvider(t *testing.T) {
 	// Beside it, the Deployment the old predicate wrote there: the same
 	// objects, rendered with the provider mounted.
 	config := lastConfig(t, f.cluster.applied)
-	manifests, err := authelia.RenderManifests(manifestsFor(off.Host, off.Image, authelia.ConfigHash([]byte(config)), true))
+	manifests, err := authelia.RenderManifests(manifestsFor(off.Host, off.Image, authelia.ConfigHash([]byte(config)), true, "", false))
 	if err != nil {
 		t.Fatalf("RenderManifests: %v", err)
 	}
@@ -942,5 +944,45 @@ func TestTheClientThatIsOffIsNotRegistered(t *testing.T) {
 	config := lastConfig(t, allWrites(f))
 	if strings.Contains(config, "seedbox-autobrr") {
 		t.Errorf("the provider registers autobrr although this box did not install it:\n%s", config)
+	}
+}
+
+// The login's key is written once and exists nowhere else: the row says what it is,
+// what losing it costs, and the command that copies it out, because "back it up"
+// alone leaves a stranger with nothing to run.
+func TestTheLoginKeyRowSaysWhatItIsAndHowToCopyIt(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	f.decision.Say = &say.Plain{W: &out}
+	data := map[string]string{authelia.EncryptionKeySecretKey: "k" + strings.Repeat("0", 31)}
+	if err := f.decision.writeLoginSecret(context.Background(), f.cluster, false, data); err != nil {
+		t.Fatalf("writeLoginSecret: %v", err)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"! login key",
+		"encrypts",
+		"every account",
+		"$ (umask 077; sudo kubectl -n s5n-system get secret s5n-authelia -o yaml > s5n-authelia.yaml)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the key's row is missing %q:\n%s", want, text)
+		}
+	}
+}
+
+// A box whose k0s box installed has no kubectl of its own: the copy command is spelled
+// the way that cluster's kubectl is.
+func TestTheLoginKeyCommandUsesTheClustersKubectl(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	f.decision.Say = &say.Plain{W: &out}
+	f.decision.Kubectl = "sudo k0s kubectl"
+	data := map[string]string{authelia.EncryptionKeySecretKey: "k" + strings.Repeat("0", 31)}
+	if err := f.decision.writeLoginSecret(context.Background(), f.cluster, false, data); err != nil {
+		t.Fatalf("writeLoginSecret: %v", err)
+	}
+	if want := "$ (umask 077; sudo k0s kubectl -n s5n-system get secret"; !strings.Contains(out.String(), want) {
+		t.Fatalf("the key's row is missing %q:\n%s", want, out.String())
 	}
 }

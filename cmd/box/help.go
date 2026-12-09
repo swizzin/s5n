@@ -192,10 +192,12 @@ var (
 		"domain":             "<name>",
 		"from-dir":           "<dir>",
 		"gateway-class":      "<name>",
+		"instance":           "<name>",
 		"grant":              "<file>",
 		"kubeconfig":         "<file>",
 		"lines":              "<number>",
 		"login":              "<name>",
+		"mount":              "<name=dir>",
 		"namespace":          "<namespace>",
 		"out":                "<file>",
 		"password-file":      "<file>",
@@ -235,7 +237,7 @@ var (
 		summary: "Ask the seedbox's questions, write the grant and values file, then apply. Current answers are filled in.",
 		usage:   []string{"sudo box configure [flags]"},
 		groups: []helpGroup{
-			{"Answers", answerFlags},
+			{"Answers", join(answerFlags, []string{"mount"})},
 			{"Options", []string{"yes", "plain"}},
 			{"Advanced", join(ownerFlags, []string{"values", "grant", "kubeconfig"}, releaseFlags)},
 		},
@@ -250,25 +252,27 @@ var (
 		summary: "Apply the grant and values file to the seedbox, on the release it runs.",
 		usage:   []string{"box apply [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"yes"}},
+			{"Options", []string{"yes", "trust-network-policy"}},
 			{"Advanced", join(fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
 			{"box apply", "show the changes, ask, and apply them"},
+			{"sudo box apply --trust-network-policy", "install on a cluster box could not prove enforces NetworkPolicy"},
 		},
 		docs: "/guides/configure/",
 	}
 
 	updateHelp = helpPage{
-		summary: "Move box and the seedbox to the newest release.",
+		summary: "Move box, k0s, the platform layer and the seedbox to the newest release.",
 		usage:   []string{"box update [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"check", "yes", "hold-box", "rollback-box", "plain"}},
+			{"Options", []string{"check", "retry", "yes", "hold-box", "rollback-box", "plain"}},
 			{"Advanced", join([]string{"timer"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
 			{"box update --check", "show what an update would do"},
-			{"box update", "update, asking first"},
+			{"box update --retry", "take the release a failed update left held, and ask first"},
+			{"box update", "update the platform and the seedbox, asking first"},
 			{"sudo box update --rollback-box", "put the previous box back"},
 		},
 		docs: "/guides/updates/",
@@ -373,15 +377,97 @@ var (
 		docs: "/apps/qbittorrent/#presets",
 	}
 
+	shellHelp = helpPage{
+		summary: "Run a command in a throwaway toolbox pod on the box, or open a shell in one.",
+		usage: []string{
+			"sudo box shell [flags]",
+			"sudo box shell [flags] -- <cmd> [args...]",
+		},
+		args: []helpRow{
+			{"<cmd> [args...]", "the command to run; without one, box opens a shell"},
+		},
+		groups: []helpGroup{
+			{"Advanced", []string{"grant", "kubeconfig", "chart-repo"}},
+		},
+		examples: []helpRow{
+			{"sudo box shell", "open a shell on /data, running as the seedbox's own user"},
+			{"sudo box shell -- mkbrr version", "run one command, and exit with the code it answered"},
+			{"sudo box shell -- ncdu /data/downloads", "look at what a directory of downloads takes"},
+		},
+		docs: "/reference/data-layout/",
+	}
+
+	installHelp = helpPage{
+		summary: "Turn an allowed app, or one of its instances, on in your values, then apply.",
+		usage:   []string{"box install <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, by its catalog name, e.g. sonarr"}},
+		groups: []helpGroup{
+			{"Options", []string{"instance", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"box install sonarr", "turn Sonarr on"},
+			{"box install sonarr --instance 4k", "turn on the second instance root allowed"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	removeHelp = helpPage{
+		summary: "Turn an app, or one of its instances, off in your values, then apply. Its config is kept unless --purge.",
+		usage:   []string{"box remove <app> [flags]"},
+		args:    []helpRow{{"<app>", "the app, by its catalog name, e.g. sonarr"}},
+		groups: []helpGroup{
+			{"Options", []string{"instance", "purge", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"box remove sonarr", "turn Sonarr off and keep its settings"},
+			{"box remove sonarr --purge", "turn it off and delete its settings"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	allowHelp = helpPage{
+		summary: "Let this box run an app or a catalog group, assigning its node ports, then apply.",
+		usage:   []string{"sudo box allow <app|group> [flags]"},
+		args:    []helpRow{{"<app|group>", "an app, or a catalog group such as torrent or media"}},
+		groups: []helpGroup{
+			{"Options", []string{"instance", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box allow plex", "let this box run Plex"},
+			{"sudo box allow sonarr --instance 4k", "add a second Sonarr instance to the grant"},
+			{"sudo box allow media", "allow every app in the media group"},
+		},
+		docs: "/guides/configure/",
+	}
+
+	disallowHelp = helpPage{
+		summary: "Take an app or a catalog group back, turning it off, then apply; --purge deletes the config.",
+		usage:   []string{"sudo box disallow <app|group> [flags]"},
+		args:    []helpRow{{"<app|group>", "an app, or a catalog group such as torrent or media"}},
+		groups: []helpGroup{
+			{"Options", []string{"purge", "yes", "plain"}},
+			{"Advanced", join([]string{"values", "grant", "kubeconfig"}, releaseFlags)},
+		},
+		examples: []helpRow{
+			{"sudo box disallow plex", "stop this box running Plex and free its port"},
+			{"sudo box disallow plex --purge", "do that, and delete Plex's settings"},
+		},
+		docs: "/guides/configure/",
+	}
+
 	migrateDiscoverHelp = helpPage{
 		summary: "Read a seedbox box did not install and write a snapshot of the plan. Changes nothing.",
 		usage:   []string{"sudo box migrate discover [flags]"},
 		groups: []helpGroup{
-			{"Options", []string{"out", "namespace", "from-dir", "rehearsal", "minimal", "plain"}},
+			{"Options", []string{"out", "data-path", "namespace", "from-dir", "rehearsal", "minimal", "plain"}},
 			{"Advanced", []string{"kubeconfig", "root", "chart-version", "chart-repo"}},
 		},
 		examples: []helpRow{
 			{"sudo box migrate discover", "read the cluster and plan the move"},
+			{"sudo box migrate discover --data-path /srv/library", "name the data root of a source that runs no download client"},
 			{"sudo box migrate discover --from-dir ./manifests", "plan from saved manifests"},
 			{"sudo box migrate discover --rehearsal", "plan a rehearsal on a throwaway host"},
 		},
@@ -394,7 +480,7 @@ var (
 		usage:   []string{"sudo box migrate cutover [flags]"},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"replace-cluster", "export", "out", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
+			{"Options", []string{"replace-cluster", "export", "out", "data-path", "namespace", "from-dir", "minimal", "details", "yes", "plain", "no-prior-discover"}},
 			{"Advanced", join([]string{"yolo", "root"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
@@ -411,7 +497,7 @@ var (
 		args:    []helpRow{{"<snapshot>", "the snapshot to apply (default: the newest in " + bundle.Dir + "/)"}},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"details", "yes", "plain"}},
+			{"Options", []string{"details", "yes", "plain", "trust-network-policy"}},
 			{"Advanced", join([]string{"yolo"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
@@ -441,6 +527,13 @@ Day to day:
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
   preset      set qBittorrent to a preset, replacing the values it has
+  shell       run a command on the box in a throwaway toolbox pod, or open a shell
+  install     turn an allowed app or instance on, then apply
+  remove      turn an app or instance off, then apply
+
+Root only:
+  allow       let this box run an app or a group, assigning its ports
+  disallow    take an app or a group back, turning it off
 
 Moving in:
   migrate     move a seedbox you run on Kubernetes onto s5n

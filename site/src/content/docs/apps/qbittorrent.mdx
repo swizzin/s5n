@@ -15,6 +15,8 @@ import AppFacts from '../../../components/AppFacts.astro';
   (`tv`, `movies`, `tv-4k`, ...). A migrated box keeps the source's category names.
 - **No password between apps.** The WebUI skips its login for the box's own addresses, so
   no app stores a qBittorrent credential. You reach it through box's login.
+- **No page of its own, if you use qui.** `apps.qbittorrent.route: false` takes qBittorrent's
+  web route off the Gateway; qui, the Arrs and the wiring Job reach it inside the box.
 - **The peer port.** `box configure` picks one in the lower NodePort band (30000-30085) and
   records it in the grant; open it in your firewall. Peers reach it on the node's own
   address, and their real source addresses are kept, so bans and per-peer limits work.

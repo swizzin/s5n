@@ -407,7 +407,7 @@ func TestApplyWithAnUnchangedTagOnlyPinSaysNothingToChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned := string(values) + "apps:\n  sonarr:\n    image:\n      tag: \"4.9.0\"\n"
+	pinned := strings.Replace(string(values), "  sonarr:\n    enabled: true", "  sonarr:\n    enabled: true\n    image:\n      tag: \"4.9.0\"", 1)
 	if err := os.WriteFile(valuesPath, []byte(pinned), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -507,6 +507,12 @@ func (applyStorage) PlanNamespace(context.Context) (release.NamespacePlan, error
 func (applyStorage) Plan(context.Context, string, []seedbox.Volume) ([]release.StorageObject, error) {
 	return nil, nil
 }
+
+func (applyStorage) PlanRemovals(context.Context, string, []seedbox.Volume) ([]release.Removal, error) {
+	return nil, nil
+}
+
+func (applyStorage) Remove(context.Context, release.Removal) error { return nil }
 
 func (applyStorage) CreateNamespace(context.Context) error { return nil }
 

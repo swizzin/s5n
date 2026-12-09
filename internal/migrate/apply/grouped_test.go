@@ -18,7 +18,7 @@ import (
 // one whose config a snapshot does not carry whole, one with torrents and
 // paths, and two that share a download client they keep and one they leave.
 func groupedFixture() Summary {
-	leaveWhy := "Deluge client: this box runs qBittorrent"
+	leaveWhy := "RTorrent client: this box runs the clients its release installs"
 	return Summary{
 		Rehearsal: true,
 		Instances: []InstanceSummary{
@@ -46,7 +46,7 @@ func groupedFixture() Summary {
 				Changes: []rewrite.Change{{File: "radarr.db", Where: "RootFolders.Path", What: "path", Count: 2930}, {File: "radarr.db", Where: "DownloadClients.Settings.host", What: "host", Count: 1}},
 				Owned:   []rewrite.Owned{{Kind: "downloadclient", ID: 1, Name: "qBT", Target: "qbittorrent"}},
 				Keys:    []string{"radarr-apikey"},
-				Left:    []rewrite.Left{{File: "radarr.db", Where: "DownloadClients.Settings.host", What: `"Deluge" (172.17.0.1:10365)`, Why: leaveWhy}},
+				Left:    []rewrite.Left{{File: "radarr.db", Where: "DownloadClients.Settings.host", What: `"rT" (172.17.0.1:10365)`, Why: leaveWhy}},
 				Enable:  true,
 			},
 			{
@@ -54,7 +54,7 @@ func groupedFixture() Summary {
 				Staged:  Staged{App: "sonarr", Files: 10, Bytes: 5452595},
 				Changes: []rewrite.Change{{File: "sonarr.db", Where: "RootFolders.Path", What: "path", Count: 1}},
 				Notes:   []string{`"RemotePathMappings" is not read by anything box runs, so it is left as it is`},
-				Left:    []rewrite.Left{{File: "sonarr.db", Where: "DownloadClients.Settings.host", What: `"rT" (172.17.0.1:443)`, Why: leaveWhy}},
+				Left:    []rewrite.Left{{File: "sonarr.db", Where: "DownloadClients.Settings.host", What: `"Flood" (172.17.0.1:443)`, Why: leaveWhy}},
 				Enable:  true,
 			},
 		},
@@ -104,9 +104,9 @@ apps           carries    changes
                           "qBT" · keeps its API key
   sonarr       5.2 MiB    1 path
   ✓ data  the real run renames Downloads → downloads · library → media
-  ! radarr, sonarr  kept      "Deluge" (172.17.0.1:10365) and "rT"
-                              (172.17.0.1:443) · Deluge client: this box runs
-                              qBittorrent
+  ! radarr, sonarr  kept      "rT" (172.17.0.1:10365) and "Flood"
+                              (172.17.0.1:443) · RTorrent client: this box runs
+                              the clients its release installs
   2 notes · 4 other workloads stay behind · 2 values left as they are ·
     --details
 `

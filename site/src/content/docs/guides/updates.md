@@ -4,9 +4,12 @@ description: Automatic updates, rollbacks, and the notices box sends.
 ---
 
 `box update` moves the seedbox to the newest chart release and leaves your values alone;
-`box apply` keeps the release you're on. `box update --check` says what it would move to,
-and what else the run would do — turning the host guard on for a box that never answered
-that question, for one — and writes nothing.
+`box apply` keeps the release you're on. It moves the platform layer — Envoy Gateway,
+MetalLB, cert-manager and the Gateway box wrote — to the new release's pins before the
+seedbox moves, and never touches a component it doesn't manage. `box update --check` says
+what it would move to, and what else the run would do — the platform's components that
+would move, and turning the host guard on for a box that never answered that question, for
+one — and writes nothing.
 
 ## The update timer
 

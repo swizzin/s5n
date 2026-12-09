@@ -1,7 +1,6 @@
 package seedbox
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -85,25 +84,9 @@ func TestEffectiveAgainstTheRealChart(t *testing.T) {
 	}
 }
 
-// chartAt reads a chart release out of testdata: its values.yaml and
-// values.schema.json are the whole of what box takes from one.
-func chartAt(t *testing.T, valuesName, schemaName string) Chart {
-	t.Helper()
-	values, err := os.ReadFile("testdata/" + valuesName)
-	if err != nil {
-		t.Fatalf("read %s: %v", valuesName, err)
-	}
-	schema, err := os.ReadFile("testdata/" + schemaName)
-	if err != nil {
-		t.Fatalf("read %s: %v", schemaName, err)
-	}
-	return Chart{Values: values, Schema: schema}
-}
-
 // The chart ships no login and refuses to render without auth.edge, so box's
-// values carry it, but only where the schema declares it. It is written last, so
-// neither file can shadow it.
-func TestEffectiveWritesAuthEdgeWhereTheChartDeclaresIt(t *testing.T) {
+// values carry it. It is written last, so neither file can shadow it.
+func TestEffectiveWritesAuthEdge(t *testing.T) {
 	t.Run("the chart main ships", func(t *testing.T) {
 		s := loadFixture(t, "values.yaml")
 		got, err := s.Effective(realChart(t))
@@ -133,97 +116,40 @@ func TestEffectiveWritesAuthEdgeWhereTheChartDeclaresIt(t *testing.T) {
 	})
 }
 
-// The compatibility claim: a box that knows auth.edge still applies to the release
-// that predates it. The pair is copied verbatim from the published tag v0.2.0,
-// whose schema sets additionalProperties: false and has no auth section: writing
-// the key is exactly the refusal an older install must not get.
-func TestEffectiveOmitsAuthEdgeForChart020(t *testing.T) {
-	c := chartAt(t, "chart-0.2.0.values.yaml", "chart-0.2.0.schema.json")
-
-	var doc map[string]any
-	if err := json.Unmarshal(c.Schema, &doc); err != nil {
-		t.Fatalf("parse the 0.2.0 schema: %v", err)
-	}
-	props, _ := doc["properties"].(map[string]any)
-	if _, ok := props["auth"]; ok {
-		t.Fatal("the 0.2.0 fixture declares auth: it is not the release this test is about any more")
-	}
-
-	s := loadFixture(t, "values.yaml")
-	got, err := s.Effective(c)
-	if err != nil {
-		t.Fatalf("Effective against the 0.2.0 chart: %v", err)
-	}
-	if auth, ok := got["auth"]; ok {
-		t.Errorf("auth = %#v, want no auth key: the 0.2.0 schema has none", auth)
-	}
-	if err := Validate(c.Schema, got); err != nil {
-		t.Errorf("Validate against the 0.2.0 schema: %v", err)
-	}
-}
-
-// Presence of properties.auth.properties.edge is the question, not presence of an
-// auth branch: a release that describes some other auth key would still reject
-// auth.edge.
-func TestEffectiveOmitsAuthEdgeWhenOnlyTheBranchIsDeclared(t *testing.T) {
-	c := Chart{
-		Values: []byte("apps: {}\n"),
-		Schema: []byte(`{"type": "object", "properties": {"auth": {"type": "object", "properties": {"other": {"type": "boolean"}}}}}`),
-	}
-	s := loadFixture(t, "values.yaml")
-	got, err := s.Effective(c)
-	if err != nil {
-		t.Fatalf("Effective: %v", err)
-	}
-	if auth, ok := got["auth"]; ok {
-		t.Errorf("auth = %#v, want no auth key: the schema does not declare auth.edge", auth)
-	}
-}
-
 // Moving the write out of Merge must not move the refusal: a file that sets
 // auth.edge is refused whatever release is applied, because the refusal is about
 // the file.
-func TestEffectiveRefusesAuthInEitherChart(t *testing.T) {
-	charts := map[string]func(*testing.T) Chart{
-		"chart 0.2.0": func(t *testing.T) Chart {
-			return chartAt(t, "chart-0.2.0.values.yaml", "chart-0.2.0.schema.json")
-		},
-		"the chart main ships": realChart,
-	}
-	for name, chart := range charts {
-		t.Run(name, func(t *testing.T) {
-			for _, edge := range []string{"true", "false"} {
-				t.Run("values "+edge, func(t *testing.T) {
-					s, err := Load(fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "auth:\n  edge: "+edge+"\n"))
-					if err != nil {
-						t.Fatalf("Load: %v", err)
-					}
-					_, err = s.Effective(chart(t))
-					if err == nil {
-						t.Fatal("Effective accepted a values file that sets auth.edge")
-					}
-					if !strings.Contains(err.Error(), "values.yaml:2: auth.edge is set by box") {
-						t.Errorf("error = %v, want it to name the key, the line and box", err)
-					}
-				})
+func TestEffectiveRefusesAuthInEitherFile(t *testing.T) {
+	for _, edge := range []string{"true", "false"} {
+		t.Run("values "+edge, func(t *testing.T) {
+			s, err := loadForTest(t, fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "auth:\n  edge: "+edge+"\n"))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
 			}
-
-			t.Run("grant", func(t *testing.T) {
-				grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nauth:\n  edge: true\n")
-				s, err := Load(grant, "")
-				if err != nil {
-					t.Fatalf("Load: %v", err)
-				}
-				_, err = s.Effective(chart(t))
-				if err == nil {
-					t.Fatal("Effective accepted a grant that sets auth.edge")
-				}
-				if !strings.Contains(err.Error(), "grant.yaml:5: auth.edge is box's; box sets it itself") {
-					t.Errorf("error = %v, want it to say box sets it itself", err)
-				}
-			})
+			_, err = s.Effective(realChart(t))
+			if err == nil {
+				t.Fatal("Effective accepted a values file that sets auth.edge")
+			}
+			if !strings.Contains(err.Error(), "values.yaml:2: auth.edge is set by box") {
+				t.Errorf("error = %v, want it to name the key, the line and box", err)
+			}
 		})
 	}
+
+	t.Run("grant", func(t *testing.T) {
+		grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nauth:\n  edge: true\n")
+		s, err := loadForTest(t, grant, "")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		_, err = s.Effective(realChart(t))
+		if err == nil {
+			t.Fatal("Effective accepted a grant that sets auth.edge")
+		}
+		if !strings.Contains(err.Error(), "grant.yaml:5: auth.edge is box's; box sets it itself") {
+			t.Errorf("error = %v, want it to say box sets it itself", err)
+		}
+	})
 }
 
 func TestValidateNamesTheKeyPath(t *testing.T) {
@@ -372,7 +298,7 @@ func TestEffectiveRefusesARepositoryInValues(t *testing.T) {
     image:
       repository: ghcr.io/example/radarr
 `)
-	s, err := Load(fixture(t, "grant.yaml"), values)
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), values)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -466,7 +392,7 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	locked, err := Load(writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\nrehearsalGate: 10.96.0.10:9153\n"), "")
+	locked, err := loadForTest(t, writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\nrehearsalGate: 10.96.0.10:9153\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -483,7 +409,7 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 
 	// A lock with no gate would start each app before its pod's policy is in
 	// place.
-	gateless, err := Load(writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\n"), "")
+	gateless, err := loadForTest(t, writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -492,43 +418,12 @@ func TestEffectiveTakesTheRehearsalLockFromTheGrant(t *testing.T) {
 	}
 
 	for _, on := range []string{"true", "false"} {
-		s, err := Load(fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "rehearsal: "+on+"\n"))
+		s, err := loadForTest(t, fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "rehearsal: "+on+"\n"))
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
 		if _, err := s.Effective(realChart(t)); err == nil {
 			t.Errorf("Effective accepted a values file that sets rehearsal: %s", on)
 		}
-	}
-}
-
-// A release from before the lock has no key for it, and rendering a rehearsal box
-// with that chart would give it the internet back: box refuses the install rather
-// than drop the flag.
-func TestEffectiveRefusesTheLockOnAReleaseWithoutIt(t *testing.T) {
-	c := chartAt(t, "chart-0.2.0.values.yaml", "chart-0.2.0.schema.json")
-	raw, err := os.ReadFile(fixture(t, "grant.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := Load(writeTemp(t, "grant.yaml", string(raw)+"\nrehearsal: true\nrehearsalGate: 10.96.0.10:9153\n"), "")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	_, err = s.Effective(c)
-	if err == nil {
-		t.Fatal("Effective rendered a rehearsal box with a chart that cannot lock it")
-	}
-	if !strings.Contains(err.Error(), "cannot lock") {
-		t.Errorf("refusal = %v, want it to say the chart cannot lock this box", err)
-	}
-
-	// A live box on that chart is untouched by any of this.
-	live, err := Load(fixture(t, "grant.yaml"), "")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if _, err := live.Effective(c); err != nil {
-		t.Errorf("Effective of a live box against the 0.2.0 chart: %v", err)
 	}
 }

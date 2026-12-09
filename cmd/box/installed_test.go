@@ -3,11 +3,44 @@ package main
 import (
 	"context"
 	"flag"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/release"
+	"github.com/swizzin/s5n/internal/say"
 )
+
+// bootstrapChartFlags is bootstrap's chart flags as its command registers them.
+func bootstrapChartFlags(t *testing.T, args ...string) *chartFlags {
+	t.Helper()
+	var flags *initFlags
+	parse(t, bootstrapCmd, func(fs *flag.FlagSet) { flags = addInitFlags(fs, chartVersionBootstraps) }, args...)
+	return flags.chart
+}
+
+// runBootstrapChartPlan drives the steps a bootstrap re-run takes before its
+// chart: the installed release read, then the chart load whose pins the k0s
+// move, the platform and the inner configure all share.
+func runBootstrapChartPlan(t *testing.T, charts *chartRelease, order *applyOrder, state release.ReleaseState) (*chartRelease, error) {
+	t.Helper()
+	pinned, err := bootstrapCharts(context.Background(), charts.flags, order.installed(state, nil), &say.Plain{W: io.Discard})
+	if err != nil {
+		return nil, err
+	}
+	pinned.source = charts.source
+	order.add("pins")
+	if _, err := pinned.pins(context.Background()); err != nil {
+		return nil, err
+	}
+	order.add("chart")
+	if _, err := pinned.load(context.Background()); err != nil {
+		return nil, err
+	}
+	return pinned, nil
+}
 
 // applyOrder is one log of the steps a run reached, in the order it reached
 // them: the release read, the chart load, the question and the write.
@@ -146,20 +179,273 @@ func TestApplyReportsAReleaseItCouldNotRead(t *testing.T) {
 	}
 }
 
+// The two versions these tests tell apart: what a box runs, and what the registry
+// has published above it.
+const (
+	installedVersion = "0.6.0"
+	newestVersion    = "0.7.3"
+)
+
+// releasedCharts is a registry with one newest release: it answers a named
+// version with that version and the newest otherwise, and keeps the references.
+type releasedCharts struct {
+	newest string
+	refs   []release.ChartRef
+}
+
+func (r *releasedCharts) Load(_ context.Context, ref release.ChartRef) (release.Chart, error) {
+	r.refs = append(r.refs, ref)
+	version := ref.Version
+	if version == "" {
+		version = r.newest
+	}
+	return release.Chart{Name: "s5n", Version: version}, nil
+}
+
+// initChartFlags is configure's chart flags as its command registers them.
+func initChartFlags(t *testing.T, args ...string) *chartFlags {
+	t.Helper()
+	var flags *initFlags
+	parse(t, configureCmd, func(fs *flag.FlagSet) { flags = addInitFlags(fs, chartVersionApplies) }, args...)
+	return flags.chart
+}
+
+// runChartPlan drives the steps configure and migrate apply take before their
+// chart: the installed release read, then the chart load. A step is logged where
+// the harness performs it, so a test can see how far the run got.
+func runChartPlan(t *testing.T, cmd string, charts *chartRelease, order *applyOrder, state release.ReleaseState, readErr error) (release.Chart, error) {
+	t.Helper()
+	if err := keepInstalled(context.Background(), cmd, charts.flags, order.installed(state, readErr)); err != nil {
+		return release.Chart{}, err
+	}
+	order.add("chart")
+	return charts.load(context.Background())
+}
+
+func TestConfigureKeepsTheInstalledRelease(t *testing.T) {
+	src := &releasedCharts{newest: newestVersion}
+	charts := &chartRelease{flags: initChartFlags(t, "--chart-repo", testChartRepo), source: src}
+	order := &applyOrder{}
+	state := release.ReleaseState{Exists: true, ChartVersion: installedVersion, Revision: 4, Status: "deployed"}
+
+	chart, err := runChartPlan(t, configureCmd, charts, order, state, nil)
+	if err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+	if got := chart.Version; got != installedVersion {
+		t.Fatalf("configure would apply %s, want the installed %s (the newest is %s)", got, installedVersion, newestVersion)
+	}
+	if want := (release.ChartRef{Repo: testChartRepo, Version: installedVersion}); len(src.refs) != 1 || src.refs[0] != want {
+		t.Fatalf("the chart source was asked for %+v, want the installed release %+v", src.refs, want)
+	}
+	// The release is read first: its catalog is what the questions come from.
+	if got, want := order.got(), "release chart"; got != want {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+}
+
+func TestMigrateApplyKeepsTheInstalledRelease(t *testing.T) {
+	src := &releasedCharts{newest: newestVersion}
+	charts := &chartRelease{flags: initChartFlags(t, "--chart-repo", testChartRepo), source: src}
+	order := &applyOrder{}
+	state := release.ReleaseState{Exists: true, ChartVersion: installedVersion, Revision: 4, Status: "deployed"}
+
+	chart, err := runChartPlan(t, migrateCmd+" "+migrateApplyCmd, charts, order, state, nil)
+	if err != nil {
+		t.Fatalf("migrate apply: %v", err)
+	}
+	if got := chart.Version; got != installedVersion {
+		t.Fatalf("migrate apply would install %s, want the installed %s (the newest is %s)", got, installedVersion, newestVersion)
+	}
+	if want := (release.ChartRef{Repo: testChartRepo, Version: installedVersion}); len(src.refs) != 1 || src.refs[0] != want {
+		t.Fatalf("the chart source was asked for %+v, want the installed release %+v", src.refs, want)
+	}
+	if got, want := order.got(), "release chart"; got != want {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+}
+
+func TestConfigureRefusesAChartVersionThatWouldMoveTheRelease(t *testing.T) {
+	src := &releasedCharts{newest: newestVersion}
+	charts := &chartRelease{flags: initChartFlags(t, "--chart-repo", testChartRepo, "--chart-version", newestVersion), source: src}
+	order := &applyOrder{}
+	state := release.ReleaseState{Exists: true, ChartVersion: installedVersion, Revision: 4, Status: "deployed"}
+
+	_, err := runChartPlan(t, configureCmd, charts, order, state, nil)
+	if err == nil {
+		t.Fatal("a --chart-version that moves the release was accepted")
+	}
+	if got, want := err.Error(), "configure keeps the installed release (0.6.0): box update moves it to 0.7.3"; got != want {
+		t.Fatalf("refusal = %q, want %q", got, want)
+	}
+	if got, want := order.got(), "release"; got != want {
+		t.Fatalf("calls = %q, want only %q", got, want)
+	}
+	if len(src.refs) != 0 {
+		t.Fatalf("the chart was loaded before the refusal: %+v", src.refs)
+	}
+}
+
+func TestConfigureAndMigrateApplyAskForTheNewestWithNoRelease(t *testing.T) {
+	for _, cmd := range []string{configureCmd, migrateCmd + " " + migrateApplyCmd} {
+		t.Run(cmd, func(t *testing.T) {
+			src := &releasedCharts{newest: newestVersion}
+			charts := &chartRelease{flags: initChartFlags(t, "--chart-repo", testChartRepo), source: src}
+			order := &applyOrder{}
+
+			chart, err := runChartPlan(t, cmd, charts, order, release.ReleaseState{}, nil)
+			if err != nil {
+				t.Fatalf("%s: %v", cmd, err)
+			}
+			if got := chart.Version; got != newestVersion {
+				t.Fatalf("%s would use %s, want the newest %s", cmd, got, newestVersion)
+			}
+			if want := (release.ChartRef{Repo: testChartRepo}); len(src.refs) != 1 || src.refs[0] != want {
+				t.Fatalf("the chart source was asked for %+v, want the newest release %+v", src.refs, want)
+			}
+			if got, want := order.got(), "release chart"; got != want {
+				t.Fatalf("calls = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestBootstrapKeepsTheInstalledRelease is #196: a re-run on a box that has a
+// release installs that release's pins and hands the same chart to its inner
+// configure, so it cannot move the platform or the release past `box update`.
+func TestBootstrapKeepsTheInstalledRelease(t *testing.T) {
+	src := &releasedCharts{newest: newestVersion}
+	charts := &chartRelease{flags: bootstrapChartFlags(t, "--chart-repo", testChartRepo), source: src}
+	order := &applyOrder{}
+	state := release.ReleaseState{Exists: true, ChartVersion: installedVersion, Revision: 4, Status: "deployed"}
+
+	pinned, err := runBootstrapChartPlan(t, charts, order, state)
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if got := *pinned.flags.version; got != installedVersion {
+		t.Fatalf("bootstrap's inner configure would install %s, want the installed %s (the newest is %s)", got, installedVersion, newestVersion)
+	}
+	if want := (release.ChartRef{Repo: testChartRepo, Version: installedVersion}); len(src.refs) != 1 || src.refs[0] != want {
+		t.Fatalf("the chart source was asked for %+v, want one load of the installed release %+v", src.refs, want)
+	}
+	// The release is read before the chart: its pins are what the platform and
+	// the k0s decision below are made from.
+	if got, want := order.got(), "release pins chart"; got != want {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+}
+
+func TestBootstrapRefusesAChartVersionThatWouldMoveTheRelease(t *testing.T) {
+	src := &releasedCharts{newest: newestVersion}
+	charts := &chartRelease{flags: bootstrapChartFlags(t, "--chart-repo", testChartRepo, "--chart-version", newestVersion), source: src}
+	order := &applyOrder{}
+	state := release.ReleaseState{Exists: true, ChartVersion: installedVersion, Revision: 4, Status: "deployed"}
+
+	_, err := runBootstrapChartPlan(t, charts, order, state)
+	if err == nil {
+		t.Fatal("a --chart-version that moves the release was accepted")
+	}
+	if got, want := err.Error(), "bootstrap keeps the installed release (0.6.0): box update moves it to 0.7.3"; got != want {
+		t.Fatalf("refusal = %q, want %q", got, want)
+	}
+	if got, want := order.got(), "release"; got != want {
+		t.Fatalf("calls = %q, want only %q", got, want)
+	}
+	if len(src.refs) != 0 {
+		t.Fatalf("the chart was loaded before the refusal: %+v", src.refs)
+	}
+}
+
+func TestBootstrapWithNoReleaseAsksForTheNewest(t *testing.T) {
+	src := &releasedCharts{newest: newestVersion}
+	charts := &chartRelease{flags: bootstrapChartFlags(t, "--chart-repo", testChartRepo), source: src}
+	order := &applyOrder{}
+
+	pinned, err := runBootstrapChartPlan(t, charts, order, release.ReleaseState{})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if got := *pinned.flags.version; got != "" {
+		t.Fatalf("bootstrap pinned the chart to %q, want the newest", got)
+	}
+	if want := (release.ChartRef{Repo: testChartRepo}); len(src.refs) != 1 || src.refs[0] != want {
+		t.Fatalf("the chart source was asked for %+v, want the newest %+v", src.refs, want)
+	}
+}
+
+func TestAReleaseThatCannotBeReadIsNotNoRelease(t *testing.T) {
+	for _, cmd := range []string{configureCmd, migrateCmd + " " + migrateApplyCmd} {
+		t.Run(cmd, func(t *testing.T) {
+			src := &releasedCharts{newest: newestVersion}
+			charts := &chartRelease{flags: initChartFlags(t, "--chart-repo", testChartRepo), source: src}
+			order := &applyOrder{}
+
+			_, err := runChartPlan(t, cmd, charts, order, release.ReleaseState{}, context.DeadlineExceeded)
+			if err == nil {
+				t.Fatalf("%s treated an unreadable release as nothing installed", cmd)
+			}
+			if !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+				t.Fatalf("refusal = %q, want the read's own error", err)
+			}
+			if got, want := order.got(), "release"; got != want {
+				t.Fatalf("calls = %q, want only %q", got, want)
+			}
+			if len(src.refs) != 0 {
+				t.Fatalf("the chart was loaded after a read that failed: %+v", src.refs)
+			}
+		})
+	}
+}
+
+// TestAHostWithNoBoxHasNoReleaseToKeep is the two cases configure reaches with no
+// cluster at all: a host it never ran on (no grant), and a host box was not
+// bootstrapped on (a grant, no kubeconfig). Both write their files and apply the
+// newest, which is what configure did before it asked the cluster anything.
+func TestAHostWithNoBoxHasNoReleaseToKeep(t *testing.T) {
+	t.Setenv("KUBECONFIG", "")
+	dir := t.TempDir()
+	cluster := filepath.Join(dir, "cluster.yaml")
+	values := filepath.Join(dir, "values.yaml")
+
+	read, err := thisBoxRelease("", cluster, filepath.Join(dir, "root.yaml"), values)
+	if err != nil {
+		t.Fatalf("a host with no grant: %v", err)
+	}
+	if read != nil {
+		t.Fatal("a host with no grant was asked for a release")
+	}
+
+	grant := filepath.Join(dir, "root.yaml")
+	if err := os.WriteFile(grant, []byte("namespace: seedbox\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, err = thisBoxRelease("", cluster, grant, values)
+	if err != nil {
+		t.Fatalf("a host with no kubeconfig: %v", err)
+	}
+	if read != nil {
+		t.Fatal("a host with no kubeconfig was asked for a release")
+	}
+}
+
 func TestChartVersionHelpIsTheCommands(t *testing.T) {
 	cases := []struct {
 		name string
 		add  func(*flag.FlagSet)
 		want string
 	}{
-		{"init", func(fs *flag.FlagSet) { addInitFlags(fs) }, chartVersionInstalls},
-		{"bootstrap", func(fs *flag.FlagSet) { addInitFlags(fs) }, chartVersionInstalls},
+		{"bootstrap", func(fs *flag.FlagSet) { addInitFlags(fs, chartVersionBootstraps) }, chartVersionBootstraps},
+		{"configure", func(fs *flag.FlagSet) { addInitFlags(fs, chartVersionApplies) }, chartVersionApplies},
 		{"update", func(fs *flag.FlagSet) { addUpdateFlags(fs) }, chartVersionInstalls},
 		{"apply", func(fs *flag.FlagSet) { addApplyFlags(fs) }, chartVersionApplies},
 		{"rollback", func(fs *flag.FlagSet) { addRollbackFlags(fs) }, "not used: a rollback applies the release that is installed"},
 	}
 	if chartVersionInstalls != "the chart release to install (default: the newest this box supports)" {
 		t.Fatalf("the install wording changed: %q", chartVersionInstalls)
+	}
+	if chartVersionBootstraps != "the chart release to install (default: the installed one, else the newest this box supports)" {
+		t.Fatalf("bootstrap's wording changed: %q", chartVersionBootstraps)
 	}
 	if chartVersionApplies != "the chart release to apply (default: the installed one, else the newest this box supports)" {
 		t.Fatalf("the apply wording changed: %q", chartVersionApplies)

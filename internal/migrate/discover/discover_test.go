@@ -434,6 +434,9 @@ func TestDiscoverPorts(t *testing.T) {
 		{name: "a Tautulli config in the newer spelling", app: "tautulli", files: map[string]string{"config.ini": "[General]\nHTTP_PORT = 8182\n"}, want: 8182, ok: true},
 		{name: "qui's config.toml", app: "qui", files: map[string]string{"config.toml": "host = \"0.0.0.0\"\nport = 7476\n"}, want: 7476, ok: true},
 		{name: "autobrr's config.toml", app: "autobrr", files: map[string]string{"config.toml": "host = \"0.0.0.0\"\nport = 7474\n"}, want: 7474, ok: true},
+		{name: "Flood's port from the environment", app: "flood", env: map[string]string{"FLOOD_OPTION_PORT": "3001"}, want: 3001, ok: true},
+		{name: "Flood's port from the env file an install wrote", app: "flood", files: map[string]string{"env": "FLOOD_PORT=3300\n"}, want: 3300, ok: true},
+		{name: "Flood's own default port", app: "flood", want: 3000, ok: true},
 		{name: "PeerBanHelper's config.yml", app: "pbh", files: map[string]string{"config/config.yml": "server:\n  http: 9898\n  address: 0.0.0.0\n"}, want: 9898, ok: true},
 		{name: "Seerr's PORT", app: "seerr", env: map[string]string{"PORT": "5056"}, want: 5056, ok: true},
 		{name: "Seerr's default", app: "seerr", want: 5055, ok: true},
@@ -441,8 +444,35 @@ func TestDiscoverPorts(t *testing.T) {
 		{name: "Maintainerr's UI_PORT", app: "maintainerr", env: map[string]string{"UI_PORT": "6247"}, want: 6247, ok: true},
 		{name: "SABnzbd's sabnzbd.ini", app: "sabnzbd", files: map[string]string{"sabnzbd.ini": "__version__ = 19\n[misc]\nhost = 0.0.0.0\nport = 8080\n[categories]\n"}, want: 8080, ok: true},
 		{name: "SABnzbd's port from the environment", app: "sabnzbd", files: map[string]string{"sabnzbd.ini": "[misc]\nport = 8080\n"}, env: map[string]string{"SABNZBD__PORT": "8090"}, want: 8090, ok: true},
+		{name: "NZBGet's flat nzbget.conf", app: "nzbget", files: map[string]string{"nzbget.conf": "MainDir=/downloads\nControlPort=6790\n"}, want: 6790, ok: true},
+		{name: "NZBGet's port from the environment", app: "nzbget", files: map[string]string{"nzbget.conf": "ControlPort=6789\n"}, env: map[string]string{"NZBGET__PORT": "6791"}, want: 6791, ok: true},
+		{name: "an NZBGet whose config has never been written", app: "nzbget", want: 0, ok: false},
+		{name: "Emby's HttpServerPortNumber", app: "emby", files: map[string]string{"config/system.xml": "<ServerConfiguration><HttpServerPortNumber>8097</HttpServerPortNumber></ServerConfiguration>"}, want: 8097, ok: true}, {name: "Emby's default port", app: "emby", files: map[string]string{"config/system.xml": "<ServerConfiguration></ServerConfiguration>"}, want: 8096, ok: true},
+		{name: "an Emby whose config has never been written", app: "emby", want: 0, ok: false},
 		{name: "FileBrowser Quantum's http.port", app: "filebrowser", files: map[string]string{"config.yaml": "http:\n  port: 8081\n  baseURL: /files\n"}, want: 8081, ok: true},
 		{name: "FileBrowser Quantum's image default", app: "filebrowser", files: map[string]string{"config.yaml": "auth:\n  methods:\n    noauth: true\n"}, want: 80, ok: true},
+		{name: "Navidrome's ND_PORT", app: "navidrome", env: map[string]string{"ND_PORT": "4534"}, want: 4534, ok: true},
+		{name: "Navidrome's navidrome.toml", app: "navidrome", files: map[string]string{"navidrome.toml": "Port = 4535\nMusicFolder = \"/music\"\n"}, want: 4535, ok: true},
+		{name: "Navidrome's own default", app: "navidrome", want: 4533, ok: true},
+		{name: "Syncthing's gui/address", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("0.0.0.0:8384", "/library/Sync")}, want: 8384, ok: true},
+		{name: "Syncthing's STGUIADDRESS wins over its file", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "0.0.0.0:8484"}, want: 8484, ok: true},
+		{name: "Syncthing's STGUIADDRESS as a URL", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "https://0.0.0.0:8485"}, want: 8485, ok: true},
+		{name: "Syncthing's STGUIADDRESS as a unix socket overrides the file", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("127.0.0.1:8384", "/library/Sync")}, env: map[string]string{"STGUIADDRESS": "unix:///run/syncthing.sock"}, want: 0, ok: false},
+		{name: "Syncthing's unix socket has no port", app: "syncthing", files: map[string]string{"config.xml": syncthingConfig("unix:///run/syncthing.sock", "/library/Sync")}, want: 0, ok: false},
+		{name: "Syncthing's config has never been written", app: "syncthing", want: 0, ok: false},
+		{name: "Netronome's [server] port", app: "netronome", files: map[string]string{"config.toml": "[database]\ntype = \"sqlite\"\n\n[server]\nhost = \"0.0.0.0\"\nport = 7575\n"}, want: 7575, ok: true},
+		{name: "Netronome's port from the environment wins over its file", app: "netronome", files: map[string]string{"config.toml": "[server]\nport = 7575\n"}, env: map[string]string{"NETRONOME__PORT": "7676"}, want: 7676, ok: true},
+		{name: "Netronome's agent port is not the server's", app: "netronome", files: map[string]string{"config.toml": "[agent]\nport = 8200\n"}, want: 0, ok: false},
+		{name: "Netronome's table header with a comment", app: "netronome", files: map[string]string{"config.toml": "[server] # the listener\nport = 7575\n"}, want: 7575, ok: true},
+		{name: "Netronome's config has never been written", app: "netronome", want: 0, ok: false},
+		{name: "Jackett's Port in its settings file", app: "jackett", files: map[string]string{"Jackett/ServerConfig.json": `{"Port": 8081, "APIKey": "abc"}`}, want: 8081, ok: true},
+		{name: "NZBHydra2's main.port", app: "nzbhydra2", files: map[string]string{"nzbhydra.yml": "main:\n    port: 8081\n    apiKey: \"{OBF}abc\"\n"}, want: 8081, ok: true},
+		{name: "NZBHydra2's own default port", app: "nzbhydra2", files: map[string]string{"nzbhydra.yml": "main:\n    configVersion: 28\n"}, want: 5076, ok: true},
+		{name: "NZBHydra2's settings file has never been written", app: "nzbhydra2", want: 0, ok: false},
+		{name: "Jackett's own default port", app: "jackett", files: map[string]string{"Jackett/ServerConfig.json": `{"APIKey": "abc"}`}, want: 9117, ok: true},
+		{name: "Jackett's settings file has never been written", app: "jackett", want: 0, ok: false},
+		{name: "Calibre-Web's settings.config_port", app: "calibre-web", files: map[string]string{"app.db": string(calibreWebDB(t, 8084))}, want: 8084, ok: true},
+		{name: "Calibre-Web's image default", app: "calibre-web", want: 8083, ok: true},
 		{name: "an app whose config has never been written", app: "sonarr", want: 0, ok: false},
 		{name: "an app with no port setting", app: "gluetun", want: 0, ok: false},
 	}
@@ -456,6 +486,370 @@ func TestDiscoverPorts(t *testing.T) {
 				t.Fatalf("listenPort = %d, %v; want %d, %v", got, ok, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+// syncthingConfig is a config.xml shaped the way Syncthing writes one: its GUI
+// address, the two listen addresses, and one folder.
+func syncthingConfig(address, folder string) string {
+	return `<configuration version="52">
+    <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6" name="peer" compression="metadata">
+        <address>dynamic</address>
+    </device>
+    <gui enabled="true" tls="false">
+        <address>` + address + `</address>
+        <apikey>Yv4SLxTrijLrfe7buAiK5egSDPmk9hJ6</apikey>
+    </gui>
+    <options>
+        <listenAddress>tcp://0.0.0.0:22000</listenAddress>
+        <listenAddress>quic://0.0.0.0:22000</listenAddress>
+        <localAnnounceEnabled>true</localAnnounceEnabled>
+        <natEnabled>true</natEnabled>
+        <startBrowser>true</startBrowser>
+    </options>
+    <folder id="sync" label="Sync" path="` + folder + `" type="sendreceive">
+        <device id="W7ZM46M-VRCOU3D-K7ZMJQH-CK4HQI6-ZK2ETCJ-B45HKOP-WOOPDDU-VID5QQ6"></device>
+    </folder>
+</configuration>
+`
+}
+
+// The official image declares its volume at /var/syncthing and keeps its home one
+// level down it, so the source mounted at /var/syncthing is the config's volume.
+func TestDiscoverSyncthingUnderTheOfficialImagesHome(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/apps/syncthing"},
+			{volume: "library", path: "/library", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/apps/syncthing/config/config.xml", syncthingConfig("0.0.0.0:8384", "/var/syncthing/config/Sync"))
+	f.file(t, "/srv/apps/syncthing/config/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/config/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/syncthing/config" {
+		t.Errorf("config = %q, want the home under the volume (/srv/apps/syncthing/config)", app.Config)
+	}
+	if !reflect.DeepEqual(app.Ports, []int{8384}) {
+		t.Errorf("ports = %v, want the GUI port from config.xml", app.Ports)
+	}
+	want := plan.PathRule{From: "/var/syncthing/config", To: "/config"}
+	if !reflect.DeepEqual(app.Paths[:1], []plan.PathRule{want}) {
+		t.Errorf("the first path rule is %#v, want the home onto /config: %#v", app.Paths[:1], want)
+	}
+	// The volume the config is in is not a data mount: a rule for it would map a
+	// path the app never stored.
+	for _, r := range app.Paths {
+		if r.From == "/var/syncthing" {
+			t.Errorf("the config's own volume became a data rule: %#v", r)
+		}
+	}
+	roundTrip(t, p)
+}
+
+// linuxserver's image keeps config.xml at /config, as the chart does: a source
+// that mounted the config volume there is read where it is.
+func TestDiscoverSyncthingAtTheChartsConfigPath(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "lscr.io/linuxserver/syncthing:2.1.7", port: 8384,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/syncthing"}},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfig("0.0.0.0:8384", "/config/Sync"))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/syncthing" {
+		t.Errorf("config = %q, want the mounted directory", app.Config)
+	}
+	if want := []plan.PathRule{{From: "/config", To: "/config"}}; !reflect.DeepEqual(app.Paths, want) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
+	}
+}
+
+// The same image run with the volume itself as its home wrote config.xml at the
+// mount's root: discovery reads it there and maps the volume onto /config.
+func TestDiscoverSyncthingWithItsVolumeAsItsHome(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/apps/syncthing"},
+			{volume: "library", path: "/library", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfig("0.0.0.0:8384", "/var/syncthing/Sync"))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/syncthing" {
+		t.Errorf("config = %q, want the volume's own directory", app.Config)
+	}
+	if want := (plan.PathRule{From: "/var/syncthing", To: "/config"}); !reflect.DeepEqual(app.Paths[:1], []plan.PathRule{want}) {
+		t.Errorf("the first path rule is %#v, want %#v", app.Paths[:1], want)
+	}
+}
+
+// A source with no Arr names its library from the mounts, and the volume above
+// Syncthing's config is not one of them.
+func TestDiscoverSyncthingOnlySourceNamesTheLibraryMount(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n")
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/library/syncthing"},
+			{volume: "library", path: "/library", host: "/srv/library/media"},
+		},
+	})
+	f.file(t, "/srv/library/syncthing/config/config.xml", syncthingConfig("0.0.0.0:8384", "/library/Sync"))
+	f.file(t, "/srv/library/syncthing/config/cert.pem", "the source's certificate")
+	f.file(t, "/srv/library/syncthing/config/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	if p.Data == nil || p.Data.Media != "media" {
+		t.Fatalf("the media directory = %#v, want the media mount beside the downloads", p.Data)
+	}
+}
+
+// syncthingConfigFolders is a config.xml with one folder per path, so a source
+// that keeps its folders beside its config reads the way the official image's does.
+func syncthingConfigFolders(address string, folders map[string]string) string {
+	var b strings.Builder
+	b.WriteString(`<configuration version="52">
+    <gui enabled="true" tls="false">
+        <address>` + address + `</address>
+        <apikey>Yv4SLxTrijLrfe7buAiK5egSDPmk9hJ6</apikey>
+    </gui>
+`)
+	for id, folder := range folders {
+		b.WriteString(`    <folder id="` + id + `" label="` + id + `" path="` + folder + `" type="sendreceive">
+    </folder>
+`)
+	}
+	b.WriteString("</configuration>\n")
+	return b.String()
+}
+
+// The official image's source keeps every folder in its home, beside the config
+// directory the snapshot carries: each directory a folder uses becomes the
+// chart's sync directory, and one no folder uses stays where it is.
+func TestDiscoverSyncthingFoldersInItsHomeBecomeData(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "docker.io/syncthing/syncthing:2.1.7", port: 8384,
+		mounts: []mount{
+			{volume: "config", path: "/var/syncthing", host: "/srv/apps/syncthing"},
+		},
+	})
+	f.file(t, "/srv/apps/syncthing/config/config.xml", syncthingConfigFolders("0.0.0.0:8384", map[string]string{
+		"tilde": "~/home-tilde",
+		"abs":   "/var/syncthing/home-abs",
+		"deep":  "~/Switch Games/TV",
+		"inbox": "/var/syncthing/config/Sync",
+	}))
+	f.file(t, "/srv/apps/syncthing/config/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/config/key.pem", "the source's key")
+	f.file(t, "/srv/apps/syncthing/home-tilde/a.mkv", "a folder the source kept in its home")
+	f.file(t, "/srv/apps/syncthing/home-abs/b.mkv", "the same, stored by its absolute path")
+	f.file(t, "/srv/apps/syncthing/left-alone/c.mkv", "a directory no folder uses")
+
+	p, rep := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	// The config the snapshot carries is the config directory alone: the home's
+	// other directories are the folders, and they do not travel in it.
+	if app.Config != "/srv/apps/syncthing/config" {
+		t.Errorf("config = %q, want the config directory under the home", app.Config)
+	}
+	if app.Home != "/var/syncthing" || app.HomeHost != "/srv/apps/syncthing" {
+		t.Errorf("home = %q on %q, want /var/syncthing on /srv/apps/syncthing", app.Home, app.HomeHost)
+	}
+	want := [][2]string{
+		{"/var/syncthing/config", "/config"},
+		{"/var/syncthing/Switch Games", "/data/sync/Switch Games"},
+		{"/var/syncthing/home-abs", "/data/sync/home-abs"},
+		{"/var/syncthing/home-tilde", "/data/sync/home-tilde"},
+	}
+	var got [][2]string
+	for _, r := range app.Paths {
+		got = append(got, [2]string{r.From, r.To})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("paths = %#v, want %#v", got, want)
+	}
+	for _, r := range app.Paths {
+		if strings.HasPrefix(r.To, syncthingDir+"/") && r.Why == "" {
+			t.Errorf("the rule onto %s has no reason: %#v", r.To, r)
+		}
+	}
+	for _, r := range app.Paths {
+		if r.From == "/var/syncthing" {
+			t.Errorf("the home itself became a rule, which would carry the config with the folders: %#v", r)
+		}
+	}
+	var listed bool
+	for _, note := range rep.Notes {
+		if strings.Contains(note, "/srv/apps/syncthing/left-alone") {
+			listed = true
+		}
+		if strings.Contains(note, "home-tilde") || strings.Contains(note, "home-abs") {
+			t.Errorf("a directory a folder uses was reported as left: %s", note)
+		}
+	}
+	if !listed {
+		t.Errorf("the directory no folder uses is not in the report: %v", rep.Notes)
+	}
+	roundTrip(t, p)
+}
+
+// linuxserver's image keeps its home at /config, which is the config directory:
+// a folder it stores there is inside the config the snapshot carries, so there is
+// no directory beside it to rename.
+func TestDiscoverSyncthingAtTheChartHomeHasNoSiblingFolders(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "lscr.io/linuxserver/syncthing:2.1.7", port: 8384,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/syncthing"}},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfigFolders("0.0.0.0:8384", map[string]string{
+		"sync": "~/Sync",
+	}))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["syncthing"]
+	if !ok {
+		t.Fatalf("the source's Syncthing is not in the plan: %#v", p.Apps)
+	}
+	if app.Home != "/config" || app.HomeHost != "/srv/apps/syncthing" {
+		t.Errorf("home = %q on %q, want /config on /srv/apps/syncthing", app.Home, app.HomeHost)
+	}
+	if want := []plan.PathRule{{From: "/config", To: "/config"}}; !reflect.DeepEqual(app.Paths, want) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
+	}
+}
+
+// An image box does not know names its home in the container's environment, and a
+// source that names none leaves a ~ folder for the rewriter to refuse.
+func TestDiscoverSyncthingHomeFromAnUnknownImagesEnvironment(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "syncthing", image: "example.com/someone/syncthing:1.2.3", port: 8384,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/syncthing"}},
+		env:    map[string]string{"HOME": "/home/syncthing"},
+	})
+	f.file(t, "/srv/apps/syncthing/config.xml", syncthingConfigFolders("0.0.0.0:8384", map[string]string{
+		"sync": "~/Sync",
+	}))
+	f.file(t, "/srv/apps/syncthing/cert.pem", "the source's certificate")
+	f.file(t, "/srv/apps/syncthing/key.pem", "the source's key")
+	f.file(t, "/srv/apps/syncthing/Sync/a.mkv", "a folder under the home the environment names")
+
+	p, _ := f.discover(t)
+	app := p.Apps["syncthing"]
+	if app.Home != "/home/syncthing" {
+		t.Errorf("home = %q, want the container's HOME", app.Home)
+	}
+	// The home is not a host directory here, so nothing of it can be renamed and
+	// no rule claims it.
+	for _, r := range app.Paths {
+		if r.From == "/home/syncthing" || r.From == "/home/syncthing/Sync" {
+			t.Errorf("a folder in a home that is not on this host became a rule: %#v", r)
+		}
+	}
+}
+
+// Netronome's image keeps its config under the volume its Dockerfile declares,
+// HOME and both XDG roots being /data (distrib/docker/Dockerfile:88-92 at
+// v0.17.0), so an unmodified compose source has it one level down.
+func TestDiscoverNetronomeUnderTheImagesDataRoot(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "netronome", image: "ghcr.io/autobrr/netronome:v0.17.0", port: 7575,
+		mounts: []mount{{volume: "data", path: "/data", host: "/srv/apps/netronome"}},
+	})
+	f.file(t, "/srv/apps/netronome/.config/netronome/config.toml", `check_for_updates = true
+
+[database]
+type = "sqlite"
+path = "netronome.db"
+
+[server]
+host = "0.0.0.0"
+port = 7575
+`)
+	f.bytes(t, "/srv/apps/netronome/.config/netronome/netronome.db", nil)
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["netronome"]
+	if !ok {
+		t.Fatalf("the source's Netronome is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/netronome/.config/netronome" {
+		t.Errorf("config = %q, want the app's directory under the image's /data", app.Config)
+	}
+	if !reflect.DeepEqual(app.Ports, []int{7575}) {
+		t.Errorf("ports = %v, want the port from config.toml", app.Ports)
+	}
+	// The volume is the app's own root, not a library: a rule for /data would
+	// map a path Netronome never stored, and the database's own directory is the
+	// config.
+	want := plan.PathRule{From: "/data/.config/netronome", To: "/config"}
+	if !reflect.DeepEqual(app.Paths, []plan.PathRule{want}) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
+	}
+	roundTrip(t, p)
+}
+
+// The chart's own mount is where a source that ran box had it.
+func TestDiscoverNetronomeAtTheChartsConfigPath(t *testing.T) {
+	f := sourceInstall(t)
+	f.app(t, appSpec{
+		name: "netronome", image: "ghcr.io/autobrr/netronome:v0.17.0", port: 7575,
+		mounts: []mount{{volume: "config", path: "/config", host: "/srv/apps/netronome"}},
+	})
+	f.file(t, "/srv/apps/netronome/config.toml", "[server]\nport = 7575\n")
+	f.bytes(t, "/srv/apps/netronome/netronome.db", nil)
+
+	p, _ := f.discover(t)
+	app, ok := p.Apps["netronome"]
+	if !ok {
+		t.Fatalf("the source's Netronome is not in the plan: %#v", p.Apps)
+	}
+	if app.Config != "/srv/apps/netronome" {
+		t.Errorf("config = %q, want the mounted directory", app.Config)
+	}
+	if want := []plan.PathRule{{From: "/config", To: "/config"}}; !reflect.DeepEqual(app.Paths, want) {
+		t.Errorf("paths = %#v, want %#v", app.Paths, want)
 	}
 }
 

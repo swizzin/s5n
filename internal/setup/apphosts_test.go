@@ -88,8 +88,8 @@ func TestNoDNSAnywhereProceedsSelfSigned(t *testing.T) {
 	if !h.exists(h.grantPath) {
 		t.Fatal("init wrote no grant after the no-DNS match")
 	}
-	if !strings.Contains(h.read(h.grantPath), "gamma:\n    enabled: true") {
-		t.Fatalf("the grant does not enable gamma:\n%s", h.read(h.grantPath))
+	if !strings.Contains(h.read(h.valuesPath), "gamma:\n    enabled: true") {
+		t.Fatalf("the values do not enable gamma:\n%s", h.read(h.valuesPath))
 	}
 	if strings.Contains(h.out.String(), "app hosts:") {
 		t.Fatalf("init printed a mismatch it did not stop on:\n%s", h.out)
@@ -188,13 +188,86 @@ func TestTheHostsWithNoRecordAreOneRow(t *testing.T) {
 		t.Fatalf("hosts = %+v, want both self-signed with no record", res.Hosts)
 	}
 	out := h.out.String()
-	if got, want := strings.Count(out, "· certificates   self-signed for 2 hosts · does not resolve\n"), 1; got != want {
+	if got, want := strings.Count(out, "· certificates   self-signed for 2 hosts · does not resolve: browsers warn until a record points here\n"), 1; got != want {
 		t.Fatalf("the two names are %d rows, want one:\n%s", got, out)
 	}
 	for _, name := range []string{"box.example.com", "gamma.box.example.com"} {
 		if !strings.Contains(log.String(), "dns "+name+": lookup "+name+": no such host") {
 			t.Fatalf("the log does not carry the resolver's answer for %s:\n%s", name, log.String())
 		}
+	}
+}
+
+// unpublishedGrant is a box that already exists, with alpha on a path and gamma served at
+// a host of its own: the shape a re-run reads its route keys from.
+const unpublishedGrant = `namespace: seedbox
+login: alice
+
+global:
+  puid: 1000
+  pgid: 1000
+
+storage:
+  data:
+    path: /srv/s5n/data
+  config:
+    path: /srv/s5n/config
+
+gateway:
+  host: box.example.com
+
+apps:
+  alpha:
+    enabled: true
+  gamma:
+    enabled: true
+`
+
+// A name is claimed only by an app the box publishes: apps.<app>.route=false leaves the
+// app running (its callers inside the release reach it by Service) and its host unresolved,
+// uncertified and without a login rule.
+func TestAnUnpublishedAppClaimsNoHost(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, unpublishedGrant)
+	write(t, h.valuesPath, "apps:\n  gamma:\n    route: false\n")
+	// Only the domain answers: resolving gamma's name would be work nobody asked for, and
+	// its absence must not stop the run.
+	h.decision.Resolver = stubResolver{addrs: map[string][]string{
+		"box.example.com": {"203.0.113.7"},
+	}}
+	res, err := h.run(hostedOptions(h))
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(res.Hosts) != 1 || res.Hosts[0].Host != "box.example.com" {
+		t.Fatalf("hosts = %+v, want the box's own name alone", res.Hosts)
+	}
+	if len(h.logins) != 1 {
+		t.Fatalf("the login was installed %d times, want once", len(h.logins))
+	}
+	if got := strings.Join(h.logins[0].Hosted, ","); got != "" {
+		t.Fatalf("the login's hosted names = %q, want none: gamma is unpublished", got)
+	}
+	if strings.Contains(h.out.String(), "gamma.box.example.com") {
+		t.Fatalf("init still speaks of gamma's host:\n%s", h.out)
+	}
+}
+
+// A host override on an unpublished app is a key that does nothing: the name is claimed
+// nowhere, so it cannot collide with a served one and is not refused.
+func TestAnUnpublishedAppsHostOverrideIsNotRefused(t *testing.T) {
+	h := newHarness(t)
+	write(t, h.grantPath, unpublishedGrant)
+	write(t, h.valuesPath, "apps:\n  gamma:\n    route: false\n    host: a.b.box.example.com\n")
+	h.decision.Resolver = stubResolver{addrs: map[string][]string{
+		"box.example.com": {"203.0.113.7"},
+	}}
+	res, err := h.run(hostedOptions(h))
+	if err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(res.Hosts) != 1 {
+		t.Fatalf("hosts = %+v, want only the box's own name", res.Hosts)
 	}
 }
 

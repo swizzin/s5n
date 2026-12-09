@@ -156,11 +156,13 @@ type fakeCluster struct {
 	// exitingFrom and exitingUntil bound the crashloop's reporting.
 	exitingFrom  int
 	exitingUntil int
-	healths      int
-	moving       []string
-	neverGone    bool
-	scaleErrs    map[int32]error
-	healthErr    error
+	// notReady is the moved apps the gate found not rolled out.
+	notReady  []string
+	healths   int
+	moving    []string
+	neverGone bool
+	scaleErrs map[int32]error
+	healthErr error
 	// running is what each app runs.
 	running    map[string]Running
 	runningErr error
@@ -197,12 +199,12 @@ func (f *fakeCluster) Health(_ context.Context, moving []string) (Health, error)
 		return Health{}, f.healthErr
 	}
 	if f.exitingFrom > 0 && f.healths < f.exitingFrom {
-		return Health{Ready: f.healthy, Restarts: f.restarts}, nil
+		return Health{Ready: f.healthy, NotReady: f.notReady, Restarts: f.restarts}, nil
 	}
 	if f.exitingUntil > 0 && f.healths > f.exitingUntil {
-		return Health{Ready: f.healthy, Restarts: f.restarts}, nil
+		return Health{Ready: f.healthy, NotReady: f.notReady, Restarts: f.restarts}, nil
 	}
-	return Health{Ready: f.healthy, Exiting: f.exiting, Restarts: f.restarts}, nil
+	return Health{Ready: f.healthy, Exiting: f.exiting, NotReady: f.notReady, Restarts: f.restarts}, nil
 }
 
 // Running is what each StatefulSet asks for and its pods report.
@@ -933,6 +935,53 @@ func TestAHealthGateFailureStopsTheUpdate(t *testing.T) {
 	}
 	if !reflect.DeepEqual(h.state.state.Failed, []string{"0.5.0"}) {
 		t.Fatalf("Failed = %v, want the release recorded", h.state.state.Failed)
+	}
+	if strings.Contains(h.out.String(), "box rollback") {
+		t.Fatalf("the failure names a rollback with no app down:\n%s", h.out)
+	}
+}
+
+// A moved app the gate found not ready is one box could put back, so the failure
+// names the rollback that nothing else does.
+func TestAHealthGateFailureNamesTheRollbackOfTheAppThatIsDown(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.healthy = false
+	h.cluster.notReady = []string{"sonarr"}
+
+	_, err := h.run(t, false)
+	if err == nil {
+		t.Fatal("a failed health gate reported success")
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "not ready on the new image") {
+		t.Fatalf("the failure does not say the app is not ready:\n%s", out)
+	}
+	if !strings.Contains(out, "$ sudo box rollback sonarr") {
+		t.Fatalf("the failure does not name the rollback:\n%s", out)
+	}
+}
+
+// An app this step took no copy of cannot be put back, so no rollback is named for
+// it: the command would refuse.
+func TestAHealthGateFailureNamesNoRollbackWithoutASnapshot(t *testing.T) {
+	h := newHarness(t)
+	catalog, err := os.ReadFile("testdata/catalog-nosnapshot.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.charts.catalog = catalog
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.healthy = false
+	h.cluster.notReady = []string{"sonarr"}
+
+	if _, err := h.run(t, false); err == nil {
+		t.Fatal("a failed health gate reported success")
+	}
+	if strings.Contains(h.out.String(), "box rollback") {
+		t.Fatalf("the failure names a rollback for an app with no copy:\n%s", h.out)
 	}
 }
 
@@ -1759,5 +1808,52 @@ func TestACheckNotifiesNothing(t *testing.T) {
 	}
 	if len(seen.got) != 0 {
 		t.Fatalf("a --check posted %+v", seen.got)
+	}
+}
+
+// A hop converges the host and platform before its chart moves: the platform's rows
+// come first, at that hop's release.
+func TestAHopConvergesThePlatformBeforeItsChart(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	var converged []Step
+	h.u.Converge = func(_ context.Context, step Step) error {
+		h.log.add("converge %s", step.To)
+		converged = append(converged, step)
+		return nil
+	}
+
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if len(converged) != 1 || converged[0].To != "0.5.0" || converged[0].From != "0.4.0" {
+		t.Fatalf("converged %+v, want the one hop 0.4.0 -> 0.5.0", converged)
+	}
+	h.assertOrder(t, "converge 0.5.0", "apply 0.5.0 (no hooks)")
+}
+
+// A platform that could not converge stops the hop before the chart moves, and the
+// record says which half of the step failed.
+func TestAFailedConvergeStopsTheHopWithTheChartWhereItWas(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.u.Converge = func(context.Context, Step) error {
+		return errors.New("cert-manager refused its ClusterIssuers")
+	}
+
+	res, err := h.run(t, false)
+	if err == nil {
+		t.Fatalf("a hop whose platform failed reported success\n%s", h.out)
+	}
+	if !strings.Contains(err.Error(), "platform gate failed") || !strings.Contains(err.Error(), "cert-manager refused its ClusterIssuers") {
+		t.Fatalf("err = %v, want the platform gate and its reason", err)
+	}
+	if len(h.app.calls) != 0 {
+		t.Fatalf("the chart moved after the platform failed: %+v", h.app.calls)
+	}
+	if res.state.LastStep == nil || res.state.LastStep.Outcome != OutcomeFailed {
+		t.Fatalf("the record kept %+v, want the failed hop", res.state.LastStep)
 	}
 }

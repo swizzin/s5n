@@ -206,9 +206,10 @@ func IsTransient(err error) bool {
 	return false
 }
 
-// retryAfterAt reads a Retry-After header, seconds or HTTP date; zero means no
-// wait was asked for.
-func retryAfterAt(h http.Header, now time.Time) time.Duration {
+// RetryAfter reads a Retry-After header, seconds or HTTP date; zero means no wait was
+// asked for. The probe of a cluster that is still starting answers 429 with one, and
+// its reader needs the same reading as the transport's.
+func RetryAfter(h http.Header, now time.Time) time.Duration {
 	value := strings.TrimSpace(h.Get("Retry-After"))
 	if value == "" {
 		return 0

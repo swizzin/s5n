@@ -66,6 +66,39 @@ func TestInstances(t *testing.T) {
 	}
 }
 
+// An app whose web route is off is still a workload: it runs, its Service answers its
+// callers inside the release, and box derives no name, certificate or login rule for it.
+// The key is the app's, so every instance of it is unpublished together.
+func TestInstancesCarryTheAppsRoute(t *testing.T) {
+	values := fixtureValues()
+	apps := values["apps"].(map[string]any)
+	apps["qbittorrent"].(map[string]any)["route"] = false
+	apps["sonarr"].(map[string]any)["route"] = false
+	for _, inst := range Instances(values) {
+		want := inst.App == "qbittorrent" || inst.App == "sonarr"
+		if inst.NoRoute != want {
+			t.Errorf("%s (app %s): NoRoute = %v, want %v", inst.Name, inst.App, inst.NoRoute, want)
+		}
+	}
+}
+
+// Published is the one reading of apps.<app>.route: absent is on, and only a literal false
+// takes the route off.
+func TestPublishedReadsTheAppsRoute(t *testing.T) {
+	values := map[string]any{"apps": map[string]any{
+		"absent": map[string]any{"enabled": true},
+		"on":     map[string]any{"enabled": true, "route": true},
+		"off":    map[string]any{"enabled": true, "route": false},
+		// A values document may hold anything: a key that is not a bool is not "off".
+		"text": map[string]any{"enabled": true, "route": "false"},
+	}}
+	for app, want := range map[string]bool{"absent": true, "on": true, "off": false, "text": true, "missing": true} {
+		if got := Published(values, app); got != want {
+			t.Errorf("Published(%s) = %v, want %v", app, got, want)
+		}
+	}
+}
+
 // A disabled instance is not served, so a rule for it would be a rule about a route that
 // does not exist: the 4K Radarr here is off.
 func TestInstancesSkipsDisabled(t *testing.T) {

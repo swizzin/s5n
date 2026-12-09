@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/swizzin/s5n/internal/archive"
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/say"
@@ -187,7 +188,7 @@ func TestMigrationInitTellsInitTheAppsAreComing(t *testing.T) {
 		t.Fatalf("installAnswers: %v", err)
 	}
 	charts := &chartRelease{}
-	flags, err := migrationInit(inst, charts, answers, nil, 0)
+	flags, err := migrationInit(inst, charts, answers, nil, nil)
 	if err != nil {
 		t.Fatalf("migrationInit: %v", err)
 	}
@@ -211,7 +212,7 @@ func TestMigrationInitTellsInitTheAppsAreComing(t *testing.T) {
 	}
 	// An answer init's own flags cannot read is still the installer's refusal,
 	// and it names what it was trying to do.
-	if _, err := migrationInit(inst, charts, []string{"--no-such-flag"}, nil, 0); err == nil {
+	if _, err := migrationInit(inst, charts, []string{"--no-such-flag"}, nil, nil); err == nil {
 		t.Fatal("an answer configure has no flag for was accepted")
 	} else if !strings.Contains(err.Error(), "configure's flags") {
 		t.Errorf("the refusal = %v, want it to say the plan does not read as configure's flags", err)
@@ -389,6 +390,17 @@ func planWithQbittorrent() *plan.Plan {
 	return p
 }
 
+// chartCatalog is the chart's catalog, which names the node ports a migration
+// keys its source ports by.
+func chartCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
+	cat, err := catalog.Load(filepath.Join("..", "..", "charts", "s5n"))
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	return cat
+}
+
 func TestMigrationInitTellsInitWhatThePlanWillSwitchOn(t *testing.T) {
 	o, inst := installFlagSet(t)
 	*inst.domain = "box.example.com"
@@ -400,49 +412,141 @@ func TestMigrationInitTellsInitWhatThePlanWillSwitchOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installAnswers: %v", err)
 	}
-	flags, err := migrationInit(inst, &chartRelease{}, answers, []string{"qbittorrent", "sonarr"}, 30047)
+	ports := map[string]int{"apps.qbittorrent.torrent.port": 30047, "apps.syncthing.sync.port": 22000}
+	flags, err := migrationInit(inst, &chartRelease{}, answers, []string{"qbittorrent", "syncthing"}, ports)
 	if err != nil {
 		t.Fatalf("migrationInit: %v", err)
 	}
 	if *flags.apps != "none" {
 		t.Errorf("apps = %q, want none", *flags.apps)
 	}
-	if got := strings.Join(flags.switchesOn, ","); got != "qbittorrent,sonarr" {
-		t.Errorf("the apps the plan switches on = %q, want qbittorrent and sonarr", got)
+	if got := strings.Join(flags.switchesOn, ","); got != "qbittorrent,syncthing" {
+		t.Errorf("the apps the plan switches on = %q, want qbittorrent and syncthing", got)
 	}
-	if flags.sourceTorrentPort != 30047 {
-		t.Errorf("the source's torrent port = %d, want 30047", flags.sourceTorrentPort)
+	if !reflect.DeepEqual(flags.sourcePorts, ports) {
+		t.Errorf("the source's peer ports = %v, want %v", flags.sourcePorts, ports)
 	}
 }
 
-func TestSourceTorrentPortReadsTheSnapshotsQbittorrent(t *testing.T) {
+// The two apps a peer dials keep the port the source announced; the snapshot is
+// the only place it can be read, since a migration from another host has only
+// the copy.
+func TestSourcePortsReadsTheSnapshotsPeerPorts(t *testing.T) {
 	dir := t.TempDir()
 	opened := &bundle.Opened{Dir: dir, Configs: map[string]string{}}
-	for _, instance := range []string{"sonarr", "qbittorrent"} {
+	for _, instance := range []string{"sonarr", "qbittorrent", "syncthing"} {
 		at := filepath.Join(dir, archive.ConfigPrefix, instance)
 		opened.Configs[instance] = at
 		if err := os.MkdirAll(at, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	conf := filepath.Join(opened.Configs["qbittorrent"], "qBittorrent", "qBittorrent.conf")
-	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
+	qbitConf := filepath.Join(opened.Configs["qbittorrent"], "qBittorrent", "qBittorrent.conf")
+	if err := os.MkdirAll(filepath.Dir(qbitConf), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(conf, []byte("[BitTorrent]\nSession\\Port=30047\n"), 0o600); err != nil {
+	if err := os.WriteFile(qbitConf, []byte("[BitTorrent]\nSession\\Port=30047\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	syncthingConf := filepath.Join(opened.Configs["syncthing"], "config.xml")
+	if err := os.WriteFile(syncthingConf, []byte(`<configuration version="52"><options><listenAddress>tcp://0.0.0.0:22100</listenAddress><listenAddress>quic://0.0.0.0:22100</listenAddress></options></configuration>`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := sourceTorrentPort(planWithQbittorrent(), opened); got != 30047 {
-		t.Errorf("sourceTorrentPort = %d, want the source's 30047", got)
+	p := planWithQbittorrent()
+	p.Apps["syncthing"] = plan.App{Kind: "kubernetes", Source: "syncthing", Config: "/srv/apps/syncthing", Namespace: "media"}
+	want := map[string]int{"apps.qbittorrent.torrent.port": 30047, "apps.syncthing.sync.port": 22100}
+	if got := sourcePorts(p, opened, chartCatalog(t)); !reflect.DeepEqual(got, want) {
+		t.Errorf("source ports = %v, want %v", got, want)
 	}
-	// A plan without qBittorrent has no peer port to keep.
-	if got := sourceTorrentPort(planWithData(), opened); got != 0 {
-		t.Errorf("sourceTorrentPort without qBittorrent in the plan = %d, want 0", got)
+	// A plan without those apps has no peer port to keep, and a snapshot with no
+	// config for one says nothing rather than guessing.
+	if got := sourcePorts(planWithData(), opened, chartCatalog(t)); got != nil {
+		t.Errorf("source ports without a peer app = %v, want none", got)
 	}
-	// A snapshot with no config for it says nothing rather than guessing.
-	empty := &bundle.Opened{Dir: dir, Configs: map[string]string{}}
-	if got := sourceTorrentPort(planWithQbittorrent(), empty); got != 0 {
-		t.Errorf("sourceTorrentPort with no config in the snapshot = %d, want 0", got)
+	if got := sourcePorts(p, &bundle.Opened{Dir: dir, Configs: map[string]string{}}, chartCatalog(t)); got != nil {
+		t.Errorf("source ports with no config in the snapshot = %v, want none", got)
+	}
+}
+
+// rTorrent's peers learn the first port of the range its rc announced, so a migration
+// keeps that number and configure picks one only for an rc that named none.
+func TestSourcePortsReadsTheRtorrentRange(t *testing.T) {
+	dir := t.TempDir()
+	opened := &bundle.Opened{Dir: dir, Configs: map[string]string{}}
+	at := filepath.Join(dir, archive.ConfigPrefix, "rtorrent")
+	opened.Configs["rtorrent"] = at
+	if err := os.MkdirAll(at, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(at, "rtorrent.rc"), []byte("network.listen.port.range.set = 30042-30051\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := planWithData()
+	p.Apps["rtorrent"] = plan.App{Kind: "kubernetes", Source: "rtorrent", Config: "/srv/apps/rtorrent"}
+
+	got := sourcePorts(p, opened, chartCatalog(t))
+	want := map[string]int{"apps.rtorrent.torrent.port": 30042}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("source ports = %v, want %v", got, want)
+	}
+}
+
+// A listen address of "default" is Syncthing's own 22000, and the first address
+// with a port is the one peers dial.
+func TestSyncthingSyncPort(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config string
+		want   int
+		wantOK bool
+	}{
+		{name: "a tcp address", config: `<configuration><options><listenAddress>tcp://0.0.0.0:22100</listenAddress></options></configuration>`, want: 22100, wantOK: true},
+		{name: "the default", config: `<configuration><options><listenAddress>default</listenAddress></options></configuration>`, want: 22000, wantOK: true},
+		{name: "a relay first, then tcp", config: `<configuration><options><listenAddress>dynamic+https://relays.example.com/endpoint</listenAddress><listenAddress>tcp://:22200</listenAddress></options></configuration>`, want: 22200, wantOK: true},
+		{name: "no listen address", config: `<configuration><options></options></configuration>`, want: 0, wantOK: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "config.xml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := syncthingSyncPort(dir)
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("syncthingSyncPort = %d, %v; want %d, %v", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+// A source's port reaches init under the key the catalog declares: a migration
+// never spells a values path of its own.
+func TestSourcePortsKeysTheSourcePortByTheCatalog(t *testing.T) {
+	cat := chartCatalog(t)
+	dir := t.TempDir()
+	opened := &bundle.Opened{Dir: dir, Configs: map[string]string{}}
+	for _, instance := range []string{"qbittorrent", "syncthing"} {
+		at := filepath.Join(dir, archive.ConfigPrefix, instance)
+		opened.Configs[instance] = at
+		if err := os.MkdirAll(at, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(opened.Configs["qbittorrent"], "qBittorrent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opened.Configs["qbittorrent"], "qBittorrent", "qBittorrent.conf"), []byte("[BitTorrent]\nSession\\Port=30047\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opened.Configs["syncthing"], "config.xml"), []byte(`<configuration><options><listenAddress>tcp://0.0.0.0:22000</listenAddress></options></configuration>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := planWithQbittorrent()
+	p.Apps["syncthing"] = plan.App{Kind: "kubernetes", Source: "syncthing", Config: "/srv/apps/syncthing"}
+
+	got := sourcePorts(p, opened, cat)
+	want := map[string]int{"apps.qbittorrent.torrent.port": 30047, "apps.syncthing.sync.port": 22000}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("source ports = %v, want %v", got, want)
 	}
 }

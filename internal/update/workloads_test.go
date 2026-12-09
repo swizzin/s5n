@@ -183,6 +183,23 @@ func TestHealthIsPerGenerationAndReady(t *testing.T) {
 	}
 }
 
+// The reading names the moved apps that are not ready, so a failure can say which
+// one a rollback puts back. An app the step did not move is not this step's.
+func TestHealthNamesTheMovedAppsThatAreNotReady(t *testing.T) {
+	cs := k8sfake.NewClientset(
+		statefulSet("sonarr", "sonarr", 2, 2, 1, 1),
+		statefulSet("radarr", "radarr", 2, 2, 0, 1),
+		statefulSet("lidarr", "lidarr", 2, 2, 0, 1),
+	)
+	got, err := NewWorkloadsFor("testbox", "s5n", cs).Health(context.Background(), []string{"sonarr", "radarr"})
+	if err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	if want := []string{"radarr"}; !reflect.DeepEqual(got.NotReady, want) {
+		t.Fatalf("NotReady = %v, want %v", got.NotReady, want)
+	}
+}
+
 func TestHealthListsOnlyAnAppThatKeepsExiting(t *testing.T) {
 	cases := []struct {
 		name     string

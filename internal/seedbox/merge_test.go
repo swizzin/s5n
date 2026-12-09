@@ -27,7 +27,7 @@ func TestMergeGrantWins(t *testing.T) {
 		t.Error("namespace reached the values handed to Helm")
 	}
 	if sonarr := got["apps"].(map[string]any)["sonarr"].(map[string]any); sonarr["enabled"] != true {
-		t.Errorf("apps.sonarr.enabled = %#v, want the grant's true", sonarr["enabled"])
+		t.Errorf("apps.sonarr.enabled = %#v, want the values' true", sonarr["enabled"])
 	}
 }
 
@@ -88,8 +88,47 @@ func TestMergeRefusesGrantKeysInValues(t *testing.T) {
 	}
 }
 
+// A granted port's switch is the user's: apps.<app>.<block>.enabled is a values key, and
+// the grant owns only the number on the node and the Service's type. The two merge, so the
+// port the grant records and the switch the user set both reach the chart.
+func TestAPortsSwitchIsAValuesKey(t *testing.T) {
+	grant := writeTemp(t, "grant.yaml", `namespace: alice
+allow: [all]
+gateway:
+  host: alice.example.com
+apps:
+  qbittorrent:
+    torrent:
+      port: 30080
+      service:
+        type: NodePort
+`)
+	values := writeTemp(t, "values.yaml", `apps:
+  qbittorrent:
+    enabled: true
+    torrent:
+      enabled: false
+`)
+	s, err := loadForTest(t, grant, values)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got, err := s.Merge()
+	if err != nil {
+		t.Fatalf("Merge refused a values file that closes a granted port: %v", err)
+	}
+	qbt, _ := got["apps"].(map[string]any)["qbittorrent"].(map[string]any)
+	torrent, _ := qbt["torrent"].(map[string]any)
+	if open, ok := torrent["enabled"].(bool); !ok || open {
+		t.Errorf("apps.qbittorrent.torrent.enabled = %#v, want the values' false", torrent["enabled"])
+	}
+	if torrent["port"] != 30080 {
+		t.Errorf("apps.qbittorrent.torrent.port = %#v, want the grant's 30080", torrent["port"])
+	}
+}
+
 func TestMergeMissingValuesFile(t *testing.T) {
-	s, err := Load(fixture(t, "grant.yaml"), filepath.Join(t.TempDir(), "values.yaml"))
+	s, err := loadForTest(t, fixture(t, "grant.yaml"), filepath.Join(t.TempDir(), "values.yaml"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -109,8 +148,9 @@ func TestMergeGrantProblems(t *testing.T) {
 		want  string
 	}{
 		{
-			name: "an app without enabled",
+			name: "an instance that says enabled",
 			grant: `namespace: alice
+allow: [all]
 gateway:
   host: alice.example.com
 apps:
@@ -118,16 +158,49 @@ apps:
     instances:
       - {suffix: "", category: tv, enabled: true}
 `,
-			want: "apps.sonarr.enabled is missing",
+			want: "apps.sonarr.instances[0].enabled is not the grant's",
 		},
 		{
-			name: "a key the grant does not own",
+			name: "a port switch in the grant",
 			grant: `namespace: alice
+allow: [all]
+gateway:
+  host: alice.example.com
+apps:
+  qbittorrent:
+    torrent:
+      enabled: true
+`,
+			want: "apps.qbittorrent.torrent.enabled is the user's",
+		},
+		{
+			name: "an app the grant switches on",
+			grant: `namespace: alice
+allow: [all]
 gateway:
   host: alice.example.com
 apps:
   sonarr:
     enabled: true
+`,
+			want: "apps.sonarr.enabled is the user's now",
+		},
+		{
+			name: "no allow list",
+			grant: `namespace: alice
+gateway:
+  host: alice.example.com
+`,
+			want: "allow is missing",
+		},
+		{
+			name: "a key the grant does not own",
+			grant: `namespace: alice
+allow: [all]
+gateway:
+  host: alice.example.com
+apps:
+  sonarr:
     image:
       tag: "6.0.0"
 `,
@@ -136,6 +209,7 @@ apps:
 		{
 			name: "no domain",
 			grant: `namespace: alice
+allow: [all]
 global:
   puid: 1001
 `,
@@ -143,7 +217,8 @@ global:
 		},
 		{
 			name: "no namespace",
-			grant: `gateway:
+			grant: `allow: [all]
+gateway:
   host: alice.example.com
 `,
 			want: "namespace is missing",
@@ -153,7 +228,7 @@ global:
 		t.Run(c.name, func(t *testing.T) {
 			grant := writeTemp(t, "grant.yaml", c.grant)
 			values := writeTemp(t, "values.yaml", "wiring:\n  timeoutSeconds: 60\n")
-			s, err := Load(grant, values)
+			s, err := loadForTest(t, grant, values)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -172,8 +247,8 @@ global:
 }
 
 func TestMergeWithoutApps(t *testing.T) {
-	grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\n")
-	s, err := Load(grant, "")
+	grant := writeTemp(t, "grant.yaml", "namespace: alice\nallow: [all]\ngateway:\n  host: alice.example.com\n")
+	s, err := loadForTest(t, grant, "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -205,7 +280,7 @@ func TestMergeDoesNotMutateDocuments(t *testing.T) {
 func TestMergeRefusesAuthEdgeInValues(t *testing.T) {
 	for _, edge := range []string{"false", "true"} {
 		t.Run(edge, func(t *testing.T) {
-			s, err := Load(fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "auth:\n  edge: "+edge+"\n"))
+			s, err := loadForTest(t, fixture(t, "grant.yaml"), writeTemp(t, "values.yaml", "auth:\n  edge: "+edge+"\n"))
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -224,7 +299,7 @@ func TestMergeRefusesAuthEdgeInValues(t *testing.T) {
 // refusal says so rather than claiming it is derived.
 func TestMergeRefusesAuthEdgeInGrant(t *testing.T) {
 	grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nauth:\n  edge: true\n")
-	s, err := Load(grant, "")
+	s, err := loadForTest(t, grant, "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

@@ -1,0 +1,27 @@
+# The fixture chart's blessed images, as charts/s5n/variants.yaml is the real one:
+# one repository per app, so the catalog's repository check has something to read.
+alpha:
+  default:
+    repository: ghcr.io/example/alpha
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
+beta:
+  default:
+    repository: ghcr.io/example/beta
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000002
+gamma:
+  default:
+    repository: ghcr.io/example/gamma
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000003
+qbittorrent:
+  default:
+    repository: ghcr.io/example/qbittorrent
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000004
+transmission:
+  default:
+    repository: ghcr.io/example/transmission
+    tag: "1.0.0"
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000005

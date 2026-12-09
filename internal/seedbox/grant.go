@@ -27,10 +27,10 @@ type Rule struct {
 }
 
 // GrantKeys is the grant's key set: a key belongs to the grant when it decides
-// what this box can reach or which apps exist -- host names, the namespace, host
-// paths, uids, node ports, storage roots, the network boundary, and the app and
-// instance list. Everything else is the user's: tuning, image variants,
-// schedules.
+// what this box can reach or which apps it may run -- host names, the namespace,
+// host paths, uids, node ports, storage roots, the network boundary, the allowlist
+// and the instance list. Everything else is the user's: which allowed apps are on,
+// tuning, image variants, schedules.
 //
 // The judgement calls:
 //   - auth.edge is BoxSets and Fixed: the chart ships no login and refuses to
@@ -46,8 +46,10 @@ type Rule struct {
 //   - apps.*.instances is grant as a whole list: a suffix becomes a host name and
 //     a category a downloads directory, so the list is one decision, never merged
 //     entry by entry.
-//   - apps.qbittorrent.torrent.port and .service.type are grant: a NodePort is a
-//     port on the node, shared with every other box.
+//   - apps.<app>.<port block>.port and .service.type are grant: a NodePort is a
+//     port on the node, shared with every other box. The block's `enabled` is the
+//     user's: allowing an app reserves the port, and closing it renders no Service
+//     on the node.
 //   - apps.*.image is values only as a choice: the variant name and a pin inside
 //     its repository. The repository is the chart's, and the schema rejects one.
 var GrantKeys = []Rule{
@@ -73,6 +75,9 @@ var GrantKeys = []Rule{
 
 	{Path: "storage.data.path", BoxOnly: true, Why: "where this box's downloads and media live on the host"},
 	{Path: "storage.config.path", BoxOnly: true, Why: "where this box's app configs live on the host"},
+	// A granted mount's host directory, like the two roots: a host path into a pod is a
+	// privilege, and the name is a directory under /data.
+	{Path: "storage.mounts.*.path", BoxOnly: true, Why: "a host directory this box serves under /data, which root grants by hand"},
 	// The chart's storage keys, as a unit: box names the claims it creates and
 	// there is nothing under storage for a file to decide.
 	{Path: "storage", Whole: true, BoxSets: true, Why: "box creates the claims from the grant's host paths, and a static claim has no size or storage class to set"},
@@ -94,13 +99,18 @@ var GrantKeys = []Rule{
 	// whatever namespace they named.
 	{Path: "networkPolicy.gatewayFrom", Whole: true, BoxSets: true, Why: "box reads where the Gateway's proxy runs from the Gateway's own address, so the peer follows the implementation in use rather than a namespace a file guessed"},
 
-	{Path: "apps.*.enabled", Why: "which apps this box has"},
+	// What root lets this box run. Box's own key: it names apps and catalog groups,
+	// and never reaches the chart, so `all` expands against the catalog in Merge.
+	{Path: "allow", Whole: true, BoxOnly: true, Why: "the apps and catalog groups this box may run; a grant without it is refused, because a missing key never means every app"},
+
 	{Path: "apps.*.instances", Whole: true, Why: "which instances exist: a suffix is a host name and a category is a directory"},
 
 	// The cluster's pod network, read from the Nodes at init: only root can read
 	// the cluster, and a user naming a range they do not own would make the app
 	// trust any client in it. BoxOnly, not BoxSets, because init is the write.
 	{Path: "apps.jellyfin.knownProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is the range the Gateway's proxy connects from, and an app cannot tell whose forwarded address to trust without it"},
+	{Path: "apps.navidrome.trustedProxies", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is the range the Gateway's proxy connects from, and the app believes a Remote-User header only from it"},
+	{Path: "apps.nzbget.authorizedIP", Whole: true, BoxOnly: true, Why: "the cluster's pod network, read from the Nodes by box configure: it is where the Gateway's proxy and the wiring Job connect from, and NZBGet admits an address without a password only when it is on this list"},
 
 	// Read from the cluster on every apply: the pod network with this host's own
 	// address removed, so the WebUI's login skip cannot admit a host process. A
@@ -110,6 +120,27 @@ var GrantKeys = []Rule{
 	{Path: "apps.qbittorrent.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
 	{Path: "apps.qbittorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},
 	{Path: "apps.qbittorrent.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+
+	{Path: "apps.transmission.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
+	{Path: "apps.transmission.torrent.service.type", Why: "whether the peer port is on the node at all"},
+	{Path: "apps.transmission.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+	{Path: "apps.rtorrent.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
+	{Path: "apps.rtorrent.torrent.service.type", Why: "whether the peer port is on the node at all"},
+	{Path: "apps.rtorrent.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+
+	{Path: "apps.deluge.torrent.port", Why: "the peer port exposed on the node, shared with every other box"},
+	{Path: "apps.deluge.torrent.service.type", Why: "whether the peer port is on the node at all"},
+	{Path: "apps.deluge.torrent.service.annotations", Whole: true, Why: "the address and sharing of the peer Service"},
+	// The daemon's own admin RPC, opened to the node for a desktop client: the number and
+	// the Service's type are one decision, because the port is shared with every other box.
+	// Whether it is a Service on the node at all is the user's, like any granted port's.
+	{Path: "apps.deluge.thinClient.port", Why: "the daemon port exposed on the node, shared with every other box"},
+	{Path: "apps.deluge.thinClient.service.type", Why: "whether the daemon port is on the node at all"},
+	{Path: "apps.deluge.thinClient.service.annotations", Whole: true, Why: "the address and sharing of the daemon Service"},
+
+	{Path: "apps.syncthing.sync.port", Why: "the sync port exposed on the node, shared with every other box"},
+	{Path: "apps.syncthing.sync.service.type", Why: "whether the sync port is on the node at all"},
+	{Path: "apps.syncthing.sync.service.annotations", Whole: true, Why: "the address and sharing of the sync Service"},
 }
 
 // GrantRule reports which rule owns a key path, if any.

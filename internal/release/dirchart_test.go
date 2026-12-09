@@ -34,6 +34,17 @@ func testChart(t *testing.T) Chart {
 	return c
 }
 
+// realChart is the chart this repo ships, for a test whose apps the fixture
+// chart does not carry.
+func realChart(t *testing.T) Chart {
+	t.Helper()
+	c, err := loadChartDir(DevVersion, "../../charts/s5n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 // testChartPtr is testChart as Options.Chart takes it.
 func testChartPtr(t *testing.T) *Chart {
 	c := testChart(t)

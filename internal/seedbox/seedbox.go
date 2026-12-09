@@ -61,6 +61,10 @@ type Doc struct {
 type Seedbox struct {
 	Grant  *Doc
 	Values *Doc
+	// Groups maps every app the chart's catalog names to its group. A grant's
+	// `allow` names apps and groups, and only the chart knows the groups, so the
+	// caller sets this from the release it applies before Merge.
+	Groups AppGroups
 }
 
 // New returns a seedbox whose files may not exist yet: `box configure` writes a grant
@@ -108,6 +112,11 @@ func loadDoc(path string, required bool) (*Doc, error) {
 			}
 			return &Doc{Path: path, data: map[string]any{}, mode: 0o600}, nil
 		}
+		if errors.Is(err, fs.ErrPermission) {
+			// The grant is root's, so a run without sudo hears what to do rather
+			// than the kernel's word for it; the command that hit it names itself.
+			return nil, &RootFileError{Path: path, Err: err}
+		}
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	d, err := parseDoc(path, src)
@@ -119,6 +128,20 @@ func loadDoc(path string, required bool) (*Doc, error) {
 	}
 	return d, nil
 }
+
+// RootFileError is a read of root's own file by a run that is not root: the path,
+// and the refusal under it. The command that hit it says which command has to be run
+// with sudo, since a library cannot know what a person typed.
+type RootFileError struct {
+	Path string
+	Err  error
+}
+
+func (e *RootFileError) Error() string {
+	return e.Path + " is root's file: read it with sudo"
+}
+
+func (e *RootFileError) Unwrap() error { return e.Err }
 
 // parseDoc parses one file. It runs again after every edit, so an edit that
 // would not parse is refused before it reaches the disk.

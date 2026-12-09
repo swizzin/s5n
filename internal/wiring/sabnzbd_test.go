@@ -63,6 +63,41 @@ func TestWiringSabnzbdServerPageWithoutADomain(t *testing.T) {
 	}
 }
 
+// A SABnzbd the box does not publish has no address a person can open, so the row
+// names the page's path and no link (#226).
+func TestWiringSabnzbdRowHasNoLinkWhenUnpublished(t *testing.T) {
+	h := newHarness(t)
+	srv := httptest.NewServer(h.stack.sabnzbdHandler("/sabnzbd", "sab-key"))
+	t.Cleanup(srv.Close)
+	keyFile := filepath.Join(h.dir, "sabnzbd.key")
+	if err := os.WriteFile(keyFile, []byte("sab-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.config.Domain = "box.example.test"
+	h.config.Routes = map[string]bool{appSabnzbd: false}
+	h.config.Sabnzbd = &SabnzbdConfig{
+		URL: srv.URL, URLBase: "/sabnzbd", APIKeyFile: keyFile,
+		SavePath: "/data/downloads", DownloadDir: "/data/downloads/incomplete",
+	}
+	h.runner.Config = h.config
+
+	res, err := h.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	row := stepByName(t, res, "sabnzbd/servers")
+	if row.Result != stepPending {
+		t.Fatalf("sabnzbd/servers = %+v, want pending", row)
+	}
+	const want = "add your news server at /sabnzbd/config/server/"
+	if row.Detail != want {
+		t.Fatalf("sabnzbd/servers detail = %q, want %q", row.Detail, want)
+	}
+	if strings.Contains(row.Detail, "https://box.example.test") {
+		t.Fatalf("sabnzbd/servers detail = %q: it names an address apps.sabnzbd.route keeps off the Gateway", row.Detail)
+	}
+}
+
 // TestWiringWiresSabnzbd: the usenet client is the second download client, and
 // every Arr gets it beside qBittorrent with its own category. The two paths are
 // the data contract's; on the image's defaults every import would be a copy.

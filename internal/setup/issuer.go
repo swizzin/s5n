@@ -166,9 +166,9 @@ func issuerFor(host string, ans hostAnswer, forced string) (issuer, line string)
 	}
 	if ans.err != nil {
 		// The resolver's own words go to the log (hostAnswer.detail); the screen says
-		// "does not resolve" for every name that does not answer, which lets four
-		// names be one row (rules 2 and 4).
-		return IssuerSelfSigned, fmt.Sprintf("%s does not resolve: using a self-signed certificate", host)
+		// what a missing record means for the person, which lets four names be one row
+		// (rules 2 and 4). The fix is the run's final block.
+		return IssuerSelfSigned, fmt.Sprintf("%s does not resolve: browsers warn until a record points here", host)
 	}
 	issuer, why := classifyAddresses(ans.addrs)
 	if issuer == IssuerLetsEncrypt {

@@ -1,0 +1,25 @@
+---
+title: Emby
+description: A media server your players talk to, with its own accounts.
+---
+
+import AppFacts from '../../../components/AppFacts.astro';
+
+<AppFacts app="emby" />
+
+Emby can run beside Plex or Jellyfin. It is served at a name of its own, because its players
+are set up with a server address and its web client loads its assets from the site root, and
+box's login is not in front of it: every Emby client signs in with a token of its own. It
+transcodes in software for now.
+
+## What box sets up
+
+- **Its first-run wizard, closed.** The wizard is finished inside the pod before the server
+  answers, so nobody else can claim a fresh server.
+- **Your account.** On the first install, box makes your login's account Emby's
+  administrator.
+
+## What's yours
+
+- **Your libraries,** under `/data/media`, and the schedule that scans them.
+- The users you share with, and their access.

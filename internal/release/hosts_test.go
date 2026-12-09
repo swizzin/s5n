@@ -3,10 +3,10 @@ package release
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
+	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
@@ -199,7 +199,7 @@ func TestInitPlansAroundTheLoginItInstalls(t *testing.T) {
 
 func TestInitServesEveryHostItDecided(t *testing.T) {
 	f := newFakes(t)
-	enableRadarrInGrant(t, f.grantPath)
+	enableRadarr(t, f)
 	f.hostsAll = true
 	f.hosts = &fakeHosts{events: &f.events} // nothing is missing
 
@@ -332,18 +332,10 @@ func TestAnInitWithEveryHostRightChangesNothing(t *testing.T) {
 	}
 }
 
-// enableRadarrInGrant is root editing the grant to switch on a hosted app.
-func enableRadarrInGrant(t *testing.T, grantPath string) {
+// enableRadarr is the user switching on a hosted app in their values.
+func enableRadarr(t *testing.T, f *fakes) {
 	t.Helper()
-	entry := "  radarr:\n    enabled: true\n"
-	f, err := os.OpenFile(grantPath, os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(entry); err != nil {
-		t.Fatal(err)
-	}
+	f.writeValues(t, "apps:\n  radarr:\n    enabled: true\n")
 }
 
 // eventIndex is one event's position, or -1.
@@ -358,7 +350,7 @@ func eventIndex(events []string, want string) int {
 
 func TestApplyServesANewAppHostBeforeTheRelease(t *testing.T) {
 	f := newFakes(t)
-	enableRadarrInGrant(t, f.grantPath)
+	enableRadarr(t, f)
 	f.hosts = &fakeHosts{missing: []string{"radarr.box.example.com"}, events: &f.events}
 
 	res, err := f.apply(t)
@@ -416,7 +408,7 @@ func TestApplyServesANewAppHostBeforeTheRelease(t *testing.T) {
 
 func TestApplyLeavesAnAppHostThatIsAlreadyServed(t *testing.T) {
 	f := newFakes(t)
-	enableRadarrInGrant(t, f.grantPath)
+	enableRadarr(t, f)
 	f.hosts = &fakeHosts{events: &f.events}
 
 	if _, err := f.apply(t); err != nil {
@@ -450,7 +442,7 @@ func TestApplyAsksAboutNoHostWhenTheAppsStayOnPaths(t *testing.T) {
 
 func TestAFailedHostStepLeavesTheReleaseAlone(t *testing.T) {
 	f := newFakes(t)
-	enableRadarrInGrant(t, f.grantPath)
+	enableRadarr(t, f)
 	f.hosts = &fakeHosts{
 		missing:   []string{"radarr.box.example.com"},
 		ensureErr: errors.New("app hosts: radarr.box.example.com resolves, but box.example.com does not"),
@@ -477,7 +469,7 @@ func TestAFailedHostStepLeavesTheReleaseAlone(t *testing.T) {
 
 func TestServingAHostDoesNotMakeAReleaseRevision(t *testing.T) {
 	f := newFakes(t)
-	enableRadarrInGrant(t, f.grantPath)
+	enableRadarr(t, f)
 	f.rel.values, f.rel.exists = deployedValues(t, f), true
 	f.store.nsExists = true
 	f.store.existing["testbox-s5n-data"] = true
@@ -514,11 +506,29 @@ func deployedValues(t *testing.T, f *fakes) map[string]any {
 	if f.chart != nil {
 		chart = *f.chart
 	}
+	sb.Groups = chartGroups(t, chart)
+	if _, err := sb.MigrateGrant(); err != nil {
+		t.Fatal(err)
+	}
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return values
+}
+
+// chartGroups is a chart's catalog as the app->group map a grant is checked
+// against; a chart without a catalog names no app.
+func chartGroups(t *testing.T, chart Chart) seedbox.AppGroups {
+	t.Helper()
+	if len(chart.Catalog) == 0 {
+		return nil
+	}
+	cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cat.AppGroups()
 }
 
 // settled starts an apply from the release and the storage being as they
@@ -675,6 +685,38 @@ func TestAHostIsTheInstancesName(t *testing.T) {
 
 }
 
+// An app whose web route is off is served at no name: apply writes no certificate for it,
+// so a name a previous run served is pruned rather than renewed forever.
+func TestAnUnpublishedAppIsServedAtNoName(t *testing.T) {
+	chart := testChart(t)
+	values := map[string]any{"apps": map[string]any{
+		"radarr": map[string]any{"enabled": true, "route": false},
+	}}
+	hosts, err := hostedHosts(chart, values, "box.example.com")
+	if err != nil {
+		t.Fatalf("hostedHosts: %v", err)
+	}
+	if len(hosts) != 0 {
+		t.Fatalf("hosts = %v, want none: the app publishes no route", hosts)
+	}
+}
+
+func TestAnUnpublishedAppDropsTheNameAPreviousRunServed(t *testing.T) {
+	f := newFakes(t)
+	enableRadarr(t, f)
+	f.writeValues(t, "apps:\n  radarr:\n    route: false\n")
+	f.hosts = &fakeHosts{events: &f.events}
+	if _, err := f.apply(t); err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	if len(f.hosts.prunes) != 1 {
+		t.Fatalf("the pruning step ran %d times, want once", len(f.hosts.prunes))
+	}
+	if got := f.hosts.prunes[0].Served; len(got) != 1 || got[0] != "box.example.com" {
+		t.Fatalf("served = %v, want the box's own name alone: radarr's route is off", got)
+	}
+}
+
 // A run with nothing to add still removes what a previous one wrote and this one does not
 // serve: the plan carries every name this run serves, so the pruning half knows what to
 // keep.
@@ -682,7 +724,7 @@ func TestAPrunerIsToldWhatThisRunServes(t *testing.T) {
 	f := newFakes(t)
 	// The fixture runs radarr, the one hosted app: its name is what this run serves beside
 	// the box's own.
-	enableRadarrInGrant(t, f.grantPath)
+	enableRadarr(t, f)
 	f.hosts = &fakeHosts{events: &f.events} // nothing missing, nothing stale
 	if _, err := f.apply(t); err != nil {
 		t.Fatalf("apply: %v\n%s", err, f.out)

@@ -166,8 +166,8 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       ref: s5n-v${{ needs.release.outputs.version }}
-    secrets:
-      BOX_SIGNING_KEY: ${{ secrets.BOX_SIGNING_KEY }}
+    # No secrets passed: release.yaml's signing jobs read the key from the
+    # release-signing environment, which only main and the release tags reach.
 
   # ---- the back-merge: main into develop --------------------------------------
   #
@@ -205,11 +205,12 @@ jobs:
           git push origin develop
 
   # A push made with GITHUB_TOKEN starts no workflow, so the merge above runs
-  # nothing on develop by itself: this call is that run, the same tests that
-  # gated the release, on the branch the next release comes from.
+  # nothing on develop by itself: this call is that run, on the branch the next
+  # release comes from. The workflow file is develop's, as in image-bump-test: a
+  # local path resolves from main, whose test.yaml is the last release's suite.
   test-develop:
     needs: [backmerge]
     if: needs.backmerge.result == 'success'
-    uses: ./.github/workflows/test.yaml
+    uses: swizzin/s5n/.github/workflows/test.yaml@develop
     with:
       ref: develop

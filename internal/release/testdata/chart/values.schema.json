@@ -33,7 +33,11 @@
       "additionalProperties": false,
       "properties": {
         "data": { "$ref": "#/$defs/volume" },
-        "config": { "$ref": "#/$defs/volume" }
+        "config": { "$ref": "#/$defs/volume" },
+        "mounts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/volume" }
+        }
       }
     },
     "gateway": {
@@ -86,6 +90,7 @@
         "properties": {
           "enabled": { "type": "boolean" },
           "port": { "type": "integer" },
+          "route": { "type": "boolean" },
           "image": {
             "type": "object",
             "additionalProperties": false,
@@ -93,6 +98,14 @@
               "variant": { "type": "string" },
               "tag": { "type": "string" },
               "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+            }
+          },
+          "thinClient": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["enabled"],
+            "properties": {
+              "enabled": { "type": "boolean" }
             }
           }
         }

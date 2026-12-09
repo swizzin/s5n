@@ -162,12 +162,18 @@ func (c *Certificates) Apply(ctx context.Context) ([]CertificateResult, error) {
 	}
 
 	r := c.report()
+	// The reads before the first write are the API's answer for cert-manager and the
+	// checks root's objects need: one live line, since the screen has none here.
+	check := r.Start(say.Op{Label: "checking this cluster's certificates"})
+	defer check.Done("")
 	cl, err := c.Open()
 	if err != nil {
+		check.Failed(err)
 		return results, err
 	}
 	serves, err := cl.Serves(ctx, "cert-manager.io", "v1", "Certificate")
 	if err != nil {
+		check.Failed(err)
 		return results, fmt.Errorf("TLS: %w", err)
 	}
 	if !serves {
@@ -178,6 +184,7 @@ func (c *Certificates) Apply(ctx context.Context) ([]CertificateResult, error) {
 	}
 	// The gate before the first write: the objects below are root's.
 	if err := preflight(ctx, cl, certificateAccess()); err != nil {
+		check.Failed(err)
 		return results, err
 	}
 
@@ -784,7 +791,7 @@ func certificateAccess() []Access {
 		{Verb: kube.VerbApply, Group: "cert-manager.io", Resource: "certificates", Namespace: GatewayNamespace, What: "cert-manager Certificates in " + GatewayNamespace},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "httproutes", Namespace: GatewayNamespace, What: "HTTPRoutes in " + GatewayNamespace},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gateways", Namespace: GatewayNamespace, What: "gateways"},
-		{Verb: kube.VerbApply, Group: "gateway.envoyproxy.io", Resource: "securitypolicies", Namespace: GatewayNamespace, What: "SecurityPolicies in " + GatewayNamespace},
+		{Verb: kube.VerbApply, Group: envoyGatewayGroup, Resource: "securitypolicies", Namespace: GatewayNamespace, What: "SecurityPolicies in " + GatewayNamespace},
 	}
 }
 
@@ -892,7 +899,7 @@ func pruneAccess() []Access {
 	return []Access{
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gateways", Namespace: GatewayNamespace, What: "gateways"},
 		{Verb: kube.VerbDelete, Group: "gateway.networking.k8s.io", Resource: "httproutes", Namespace: GatewayNamespace, What: "HTTPRoutes in " + GatewayNamespace},
-		{Verb: kube.VerbDelete, Group: "gateway.envoyproxy.io", Resource: "securitypolicies", Namespace: GatewayNamespace, What: "SecurityPolicies in " + GatewayNamespace},
+		{Verb: kube.VerbDelete, Group: envoyGatewayGroup, Resource: "securitypolicies", Namespace: GatewayNamespace, What: "SecurityPolicies in " + GatewayNamespace},
 		{Verb: kube.VerbDelete, Group: "cert-manager.io", Resource: "certificates", Namespace: GatewayNamespace, What: "cert-manager Certificates in " + GatewayNamespace},
 	}
 }
@@ -909,7 +916,7 @@ func DropHost(ctx context.Context, cl CertificateCluster, host string) error {
 	}
 	for _, obj := range []struct{ group, version, kind, name string }{
 		{"gateway.networking.k8s.io", "v1", "HTTPRoute", name + "-redirect"},
-		{"gateway.envoyproxy.io", "v1alpha1", "SecurityPolicy", ListenerPolicyName(host)},
+		{envoyGatewayGroup, "v1alpha1", "SecurityPolicy", ListenerPolicyName(host)},
 		{certManagerGroup, "v1", certManagerCertificateKind, name},
 	} {
 		if err := cl.Delete(ctx, obj.group, obj.version, obj.kind, GatewayNamespace, obj.name); err != nil {

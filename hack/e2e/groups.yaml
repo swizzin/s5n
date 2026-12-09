@@ -1,0 +1,52 @@
+# The wiring groups: the stacks a seedbox's apps form between them, one kind cluster
+# each, asserted on the wiring Job's receipt and through every caller's own API.
+#
+# Every `calls:` edge in charts/s5n/catalog.yaml appears here with both ends, which
+# hack/e2egroups enforces: a client added to an Arr's `calls` fails that test until a
+# group carries the pair. The apps beside the two ends are the stack the edge needs to
+# mean anything -- a client is proved with the Arr that grabs through it.
+#
+# `apps` is the release's app list, space-free YAML list, in the order the catalog
+# declares. `timeout` is the job's minutes: twice the measured job time, each group's
+# own in its comment. `migrate` marks the one group whose references are seeded in a
+# source install, cut over and read back, rather than switched on by a fresh install.
+# Which instances exist is the grant's, so a group names no instance.
+#
+# The drawn stacks are the design's. An app is here that the design's list does not
+# name when an edge needs it at one end, or when an app cannot run without it: Lidarr in
+# torrent and media (every client it calls, and the media servers its searches name),
+# Flood in torrent (it dials qBittorrent), Jackett in usenet (three Arrs dial it),
+# Autobrr in usenet (its own usenet clients), the three Arrs in media (Bazarr, Seerr and
+# Maintainerr all call them), and the two clients in media (Maintainerr needs a media
+# server, so it cannot sit in the torrent group).
+groups:
+  - name: torrent
+    apps: [qbittorrent, transmission, rtorrent, deluge, sonarr, radarr, prowlarr, qui, autobrr, flood, pbh, lidarr]
+    # 6m4s measured, so twice that.
+    timeout: 13
+
+  # The usenet clients and the indexers, with the three Arrs that grab through them and
+  # the two apps that push to both protocols.
+  - name: usenet
+    apps: [sabnzbd, nzbget, nzbhydra2, jackett, sonarr, radarr, lidarr, prowlarr, autobrr]
+    # 5m32s measured, so twice that.
+    timeout: 12
+
+  # Two media servers and the apps that read them. A release that runs Plex sets its
+  # Seerr up against Plex (the chart's rule, and the grant owns which instances exist),
+  # so this group's Seerr row waits for a person's sign-in; the group that runs no Plex
+  # is the one whose Seerr the Job finishes by itself.
+  - name: media
+    apps: [qbittorrent, transmission, sonarr, radarr, plex, tautulli, seerr, jellyfin, emby, lidarr, bazarr, maintainerr, jfa-go]
+    # 5m43s measured, so twice that.
+    timeout: 12
+
+  # The references one app points at another: qui's and autobrr's clients and Arrs,
+  # Prowlarr's applications, the Arrs' download clients, Bazarr's Arr pair and Seerr's
+  # media server. The source is seeded through each app's own API, cut over, and every
+  # reference read back through the app that holds it.
+  - name: cross-app
+    apps: [qbittorrent, sonarr, radarr, prowlarr, qui, autobrr, lidarr, bazarr, seerr, jellyfin]
+    migrate: true
+    # 6m59s measured, so twice that.
+    timeout: 14

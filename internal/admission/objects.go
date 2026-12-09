@@ -3,6 +3,7 @@ package admission
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -31,13 +32,16 @@ type Params struct {
 }
 
 // ParamsData is the grant as strings, because ConfigMap data is strings; the
-// policy reads torrentNodePort with int(params.data.torrentNodePort).
+// policy reads nodePorts with int(...) on each entry of the comma-separated form,
+// the same shape blessedRepositories has.
 type ParamsData struct {
 	// BlessedRepositories is the comma-separated form CEL's split(',') reads,
 	// sorted and deduped so a re-render of unchanged input is byte-identical.
 	BlessedRepositories string `yaml:"blessedRepositories"`
 	ServiceType         string `yaml:"serviceType"`
-	TorrentNodePort     string `yaml:"torrentNodePort"`
+	// NodePorts is the comma-separated form CEL's split(',') reads. Empty is a grant
+	// that assigns no node port: a namespace may then set none.
+	NodePorts string `yaml:"nodePorts"`
 	// PUID and PGID are the only user and group every container may run as, read
 	// as int(params.data.puid) because ConfigMap data is a string.
 	PUID string `yaml:"puid"`
@@ -103,9 +107,10 @@ type ObjectMeta struct {
 // by that label selects that namespace and nothing else.
 const labelSelectorKey = "kubernetes.io/metadata.name"
 
-// grantDocs builds the objects for a validated grant and a repository list.
-// Split from Render so the shape is testable without re-deriving the list.
-func grantDocs(repos []string, g Grant) Docs {
+// grantDocs builds the objects for a validated grant, the repositories its apps
+// bless and the node ports it may set. Split from Render so the shape is testable
+// without re-deriving either list.
+func grantDocs(repos []string, ports []int, g Grant) Docs {
 	name := "s5n-grant-" + g.Namespace
 	binding := func(bindingName, policy string, withParams bool) Binding {
 		var params *ParamRef
@@ -155,7 +160,7 @@ func grantDocs(repos []string, g Grant) Docs {
 			Data: ParamsData{
 				BlessedRepositories: strings.Join(repos, ","),
 				ServiceType:         g.ServiceType,
-				TorrentNodePort:     fmt.Sprintf("%d", g.TorrentNodePort),
+				NodePorts:           joinPorts(ports),
 				PUID:                fmt.Sprintf("%d", g.PUID),
 				PGID:                fmt.Sprintf("%d", g.PGID),
 			},
@@ -200,4 +205,14 @@ func (d Docs) YAML() ([]byte, error) {
 		return nil, fmt.Errorf("encode grant: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// joinPorts writes the grant's node ports the way CEL reads them: a comma between
+// entries and nothing else, so a re-render of one grant is byte-identical.
+func joinPorts(ports []int) string {
+	parts := make([]string, len(ports))
+	for i, port := range ports {
+		parts[i] = strconv.Itoa(port)
+	}
+	return strings.Join(parts, ",")
 }

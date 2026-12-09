@@ -10,10 +10,13 @@ package platform
 // every branch without a socket.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/swizzin/s5n/internal/hostguard"
 )
@@ -59,6 +62,14 @@ type GuardState struct {
 	Installed bool
 	// PlanOnly shows the plan and writes nothing: the e2e's switch.
 	PlanOnly bool
+	// StatePath is where a host that cannot filter packets is recorded; empty
+	// is hostguard.StatePath.
+	StatePath string
+	// Record is the file the boot unit replays at boot, hostguard.Path of the cluster
+	// record; empty means box cannot tell what the host already loads.
+	Record string
+	// Now stamps that record; nil is time.Now.
+	Now func() time.Time
 }
 
 // HostGuard is the host's half: the table, its record, and the connection proof.
@@ -82,6 +93,10 @@ type Proof struct {
 	RootConnected bool
 	// UnprivilegedConnected says an unprivileged uid still reached a target.
 	UnprivilegedConnected bool
+	// Evidence is what the host seam saw when an unprivileged uid reached one: the
+	// address, the table the host ran, conntrack's entry for the tuple. Printed
+	// with the failure, because the cause is in one of them.
+	Evidence []string
 	// Warning says why the proof could not run at all (no target, no way to
 	// change uid); it is never a pass.
 	Warning string
@@ -128,8 +143,10 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 	}
 	step := Step{
 		Kind: StepGuard,
-		What: "the host guard (" + spec.String() + ")",
-		Plan: text,
+		// A host already loading this table has the guard: the step re-asserts it.
+		Already: d.guardRecorded(spec),
+		What:    "the host guard (" + spec.String() + ")",
+		Plan:    text,
 	}
 	if g.Ask {
 		step.Unless = UnlessGuard
@@ -137,6 +154,24 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 	// Last, not first: the proof dials the Gateway's own pod and Service, which
 	// this run installs, so the step that proves the rule comes after them.
 	plan.Steps = append(plan.Steps, step)
+}
+
+// guardRecorded reports whether the record the boot unit replays already holds this
+// table: a host that loads it at boot has the guard, and this run's write is the
+// re-assertion of a rule that is there. A file box did not write, or one it cannot
+// read, is not a claim the plan makes.
+func (d *Decision) guardRecorded(spec hostguard.Spec) bool {
+	if d.Guard.Record == "" {
+		return false
+	}
+	raw, err := os.ReadFile(d.Guard.Record)
+	if err != nil {
+		return false
+	}
+	if _, err := hostguard.Parse(d.Guard.Record, raw); err != nil {
+		return false
+	}
+	return bytes.Equal(raw, hostguard.Render(spec))
 }
 
 // readGuard is detection: the networks, the exemptions, and the live check that
@@ -158,8 +193,8 @@ func (d *Decision) readGuard(ctx context.Context) (hostguard.Spec, error) {
 	if err != nil {
 		return hostguard.Spec{}, err
 	}
-	if outside != "" {
-		return hostguard.Spec{}, errors.New(outside + "; a rule that misses it would not cover this cluster")
+	if len(outside) > 0 {
+		return hostguard.Spec{}, errors.New(strings.Join(outside, ", ") + ": outside the cluster's pod and service networks, so a rule box writes would not cover this cluster")
 	}
 	if spec.Empty() {
 		return hostguard.Spec{}, errors.New("the cluster reports no pod or service network")
@@ -184,6 +219,40 @@ func (d *Decision) guardTargets(ctx context.Context) []string {
 		return d.Guard.Targets
 	}
 	return targets
+}
+
+// guardCoverage reads every live pod address and Service ClusterIP against the sets
+// this run wrote, read when the step runs: detection's own check runs at the top of the
+// plan, before the pods that need it exist.
+func (d *Decision) guardCoverage(ctx context.Context) ([]string, error) {
+	if d.GuardReads == nil {
+		return nil, nil
+	}
+	read, err := d.GuardReads()
+	if err != nil {
+		return nil, err
+	}
+	return read.Outside(ctx, d.Guard.Spec)
+}
+
+// coverageVerdict is a coverage as one sentence, "" when every address is inside: the
+// first address, and how many others, so the one line on screen is actionable.
+func coverageVerdict(outside []string) string {
+	if len(outside) == 0 {
+		return ""
+	}
+	msg := "the host guard is written, but the cluster has an address outside its networks: " + outside[0]
+	if more := len(outside) - 1; more > 0 {
+		msg += fmt.Sprintf(" and %d more", more)
+	}
+	return msg
+}
+
+// coverageDetail is what a failed coverage prints: one line per address, then the
+// networks the table was written for.
+func coverageDetail(outside []string, spec hostguard.Spec) []string {
+	out := append([]string{}, outside...)
+	return append(out, "the table covers "+strings.Join(spec.Networks(), ", "))
 }
 
 // guardStep is the index of the guard's write or removal, -1 for none.
@@ -269,11 +338,22 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 	}
 	r.Detail("writing the host guard: " + g.Spec.String())
 	if err := d.HostGuard.Write(ctx, g.Spec); err != nil {
+		if errors.Is(err, hostguard.ErrNoPacketFilter) {
+			// No table and no boot unit; root's answer is left exactly as it was.
+			d.guardCannotFilter()
+			d.Guard.On = false
+			return nil
+		}
 		if g.Installed {
 			return fmt.Errorf("the host guard: %w", err)
 		}
 		r.Warn("host guard not written: " + guardAdvice(err))
 		return nil
+	}
+	d.guardFilterWorks()
+	d.Guard.On = true
+	if err := d.guardCovers(ctx); err != nil {
+		return err
 	}
 	targets := d.guardTargets(ctx)
 	proof, err := d.HostGuard.Prove(ctx, targets)
@@ -283,11 +363,40 @@ func (d *Decision) applyGuard(ctx context.Context) error {
 	return d.guardProof(proof, targets)
 }
 
+// guardCovers is the second proof: every live pod address and Service ClusterIP inside
+// the sets this run wrote. A dial proves the rule where it pointed; a set that misses
+// an address refuses nothing for it, and the check at the top of the plan ran before
+// these pods existed.
+func (d *Decision) guardCovers(ctx context.Context) error {
+	outside, err := d.guardCoverage(ctx)
+	if err != nil {
+		d.report().Warn("the host guard's coverage is not proven: " + err.Error())
+		return nil
+	}
+	msg := coverageVerdict(outside)
+	if msg == "" {
+		d.report().Detail("the host guard covers every address the cluster hands out")
+		return nil
+	}
+	r := d.report()
+	for _, line := range coverageDetail(outside, d.Guard.Spec) {
+		r.Detail(line)
+	}
+	if d.Guard.Installed {
+		return errors.New(msg)
+	}
+	r.Warn(msg)
+	return nil
+}
+
 // guardProof reads the proof: a pass, a warning, or a failure where box owns the
 // cluster.
 func (d *Decision) guardProof(proof Proof, targets []string) error {
 	r := d.report()
 	if msg := proofVerdict(proof); msg != "" {
+		for _, line := range proof.Evidence {
+			r.Detail(line)
+		}
 		// Only a rule that let an unprivileged process through fails a cluster
 		// box installed; a proof that could not run is a warning there too.
 		if d.Guard.Installed && proof.Warning == "" && proof.RootConnected {
@@ -322,4 +431,47 @@ func guardAdvice(err error) string {
 		return "box is not root, or the host refused the write: run `sudo box bootstrap`"
 	}
 	return msg + ": the host is unchanged; run `sudo box bootstrap` to try again"
+}
+
+// guardCannotFilter is a write the host refused because it cannot filter packets:
+// a fact, not a failure, so the run carries on and root's answer is untouched. The
+// first run says the one line and records when; the ones after leave a log line.
+func (d *Decision) guardCannotFilter() {
+	r := d.report()
+	path := d.Guard.StatePath
+	if path == "" {
+		path = hostguard.StatePath
+	}
+	now := time.Now()
+	if d.Guard.Now != nil {
+		now = d.Guard.Now()
+	}
+	state, found, err := hostguard.ReadCannotFilter(path)
+	if err != nil {
+		r.Detail("the host guard's state cannot be read: " + err.Error())
+	}
+	if found {
+		when := "at an unknown time"
+		if !state.At.IsZero() {
+			when = "on " + state.At.Local().Format("Jan 2 15:04")
+		}
+		r.Detail(hostguard.GuardOff + " (found " + when + ")")
+		return
+	}
+	if err := hostguard.WriteCannotFilter(path, now); err != nil {
+		r.Detail("the host guard's state is not recorded: " + err.Error())
+	}
+	r.Warn(hostguard.GuardOff)
+}
+
+// guardFilterWorks is a table written: a host that could not filter before can
+// now, so the record of that goes.
+func (d *Decision) guardFilterWorks() {
+	path := d.Guard.StatePath
+	if path == "" {
+		path = hostguard.StatePath
+	}
+	if err := hostguard.ClearCannotFilter(path); err != nil {
+		d.report().Detail("the host guard's cannot-filter record is still there: " + err.Error())
+	}
 }

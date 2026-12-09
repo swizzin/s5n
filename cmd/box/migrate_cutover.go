@@ -43,14 +43,12 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	// --paths-in-node is the e2e's switch, as `box migrate apply` takes it.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	// --unit-dir names where a fresh host's timer units land.
 	unitDir, args, err := takeDevFlag(args, "unit-dir")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	fs := flag.NewFlagSet("migrate cutover", flag.ExitOnError)
 	usageFor(fs, migrateCutoverHelp)
@@ -66,38 +64,30 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	export := fs.Bool("export", false, "carry everything in the snapshot, Plex's metadata too (default: Plex's metadata stays on this host)")
 	noPrior := fs.Bool("no-prior-discover", false, "cut over without an earlier discover to compare against")
 	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.Namespaces = *ns
 	o.Replace = *replace
 	o.Export = *export
 	o.NoPriorDiscover = *noPrior
 	if fs.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "box: migrate cutover takes no arguments: %s\n", strings.Join(fs.Args(), " "))
-		os.Exit(2)
+		fatal(fmt.Errorf("migrate cutover takes no arguments: %s", strings.Join(fs.Args(), " ")), 2)
 	}
 	// Two flags answering one question oppositely are refused before the read.
 	if err := oppositeCarries(o.Export, o.Minimal || o.PlexMinimal); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	if *o.apply.valuesPath == "" {
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	// --yes answers for the defaults too; otherwise a terminal is asked and a
 	// pipe takes them all, saying so.
 	o.Plain = *o.apply.plain
-	if !*o.apply.yes && isTerminal(os.Stdin) {
-		o.Prompt = newPrompt(terminalSet(o.Plain), startupTheme(*o.apply.valuesPath))
-	}
 
 	out := newOutput(terminalSet(*o.apply.plain), *o.apply.yes, startupTheme(*o.apply.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *o.apply.install.record, *o.apply.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
+	if !*o.apply.yes && isTerminal(os.Stdin) {
+		o.Prompt = newPrompt(out, terminalSet(o.Plain), startupTheme(*o.apply.valuesPath))
 	}
 	if err := migrateCutover(ctx, o, out); err != nil {
 		if errors.Is(err, errCutoverStillRunning) {

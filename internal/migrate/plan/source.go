@@ -193,6 +193,13 @@ func checkApp(name string, app App) []string {
 		problems = append(problems, fmt.Sprintf("apps.%s: carry %q is not %q, %q or %q: it is how much of the app's config directory the snapshot took", name, app.Carry, CarryFull, CarryReference, CarryMinimal))
 	}
 	problems = append(problems, checkBulk(name, app)...)
+	// A home is a directory the plan's rules and the run's rename name things
+	// inside, so it is absolute like every other path in the file.
+	for _, h := range []struct{ key, val string }{{"home", app.Home}, {"homeHost", app.HomeHost}} {
+		if h.val != "" && !path.IsAbs(h.val) {
+			problems = append(problems, fmt.Sprintf("apps.%s: %s %q is not an absolute path", name, h.key, h.val))
+		}
+	}
 	switch app.MediaServer {
 	case "", "plex", "jellyfin":
 	default:

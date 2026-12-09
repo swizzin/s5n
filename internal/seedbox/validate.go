@@ -84,45 +84,21 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 	}
 	overlay(base, merged, nil)
 	// auth.edge is box's: the chart ships no login and refuses to render without
-	// the statement that one is in front. It is written here, not in Merge,
-	// because only the release being installed can say whether the key exists: box
-	// reads every release back to the oldest upgrade-from, and 0.2.0's schema has
-	// no auth section. Overlaid after both files so no file can shadow it.
-	declares, err := declaresAuthEdge(c.Schema)
-	if err != nil {
-		return nil, err
-	}
-	if declares {
-		overlay(base, map[string]any{"auth": map[string]any{"edge": true}}, nil)
-	}
+	// the statement that one is in front. Overlaid after both files so no file can
+	// shadow it.
+	overlay(base, map[string]any{"auth": map[string]any{"edge": true}}, nil)
 	// The Gateway proxy's address, injected rather than overlaid because it is
-	// BoxOnly (the grant is box's record, never a chart value), and only when the
-	// schema declares the key: a chart from before the provider would refuse it.
-	declaresIP, err := DeclaresOIDCGatewayIP(c.Schema)
-	if err != nil {
-		return nil, err
-	}
-	if declaresIP {
-		if ip, ok := s.Grant.data["auth"].(map[string]any); ok {
-			if oidc, ok := ip["oidc"].(map[string]any); ok {
-				if addr, ok := oidc["gatewayIP"].(string); ok && strings.TrimSpace(addr) != "" {
-					setPath(base, []string{"auth", "oidc", "gatewayIP"}, addr)
-				}
+	// BoxOnly (the grant is box's record, never a chart value).
+	if ip, ok := s.Grant.data["auth"].(map[string]any); ok {
+		if oidc, ok := ip["oidc"].(map[string]any); ok {
+			if addr, ok := oidc["gatewayIP"].(string); ok && strings.TrimSpace(addr) != "" {
+				setPath(base, []string{"auth", "oidc", "gatewayIP"}, addr)
 			}
 		}
 	}
 	// rehearsal and rehearsalGate are BoxOnly, so overlay() never carries them
-	// from the grant; they are written here like the Gateway's address. The lock
-	// fails closed: a rehearsal box rendered by a chart without it would reach the
-	// internet as the live box, so that is a refusal, not a dropped key.
+	// from the grant; they are written here like the Gateway's address.
 	if on, _ := s.Grant.data["rehearsal"].(bool); on {
-		declares, err := declaresRehearsal(c.Schema)
-		if err != nil {
-			return nil, err
-		}
-		if !declares {
-			return nil, errors.New("this box is a rehearsal box, and the chart being installed cannot lock it (it has no rehearsal value): a rehearsal box runs only on a chart that keeps it off the internet")
-		}
 		gate, _ := s.Grant.data["rehearsalGate"].(string)
 		if strings.TrimSpace(gate) == "" {
 			return nil, errors.New("this box is a rehearsal box and its grant has no rehearsalGate, the address each app waits on until the lock closes it: box writes it when it applies a rehearsal snapshot, so apply that snapshot again rather than run its apps ungated")
@@ -145,19 +121,30 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 			setPath(base, []string{"login"}, name)
 		}
 	}
-	// The cluster's pod network, for the app that trusts the Gateway's forwarded
+	// The cluster's pod network, for each app that trusts the Gateway's forwarded
 	// address: BoxOnly, so it is injected here, and a chart before the app has no
 	// such key.
-	if declared, err := Declares(c.Schema, "apps", "jellyfin", "knownProxies"); err != nil {
-		return nil, err
-	} else if declared {
-		if proxies := grantStringList(s.Grant.data, "apps", "jellyfin", "knownProxies"); len(proxies) > 0 {
-			list := make([]any, len(proxies))
-			for i, p := range proxies {
-				list[i] = p
-			}
-			setPath(base, []string{"apps", "jellyfin", "knownProxies"}, list)
+	for _, proxy := range []struct{ app, key string }{
+		{"jellyfin", "knownProxies"},
+		{"navidrome", "trustedProxies"},
+		{"nzbget", "authorizedIP"},
+	} {
+		declared, err := Declares(c.Schema, "apps", proxy.app, proxy.key)
+		if err != nil {
+			return nil, err
 		}
+		if !declared {
+			continue
+		}
+		proxies := grantStringList(s.Grant.data, "apps", proxy.app, proxy.key)
+		if len(proxies) == 0 {
+			continue
+		}
+		list := make([]any, len(proxies))
+		for i, p := range proxies {
+			list[i] = p
+		}
+		setPath(base, []string{"apps", proxy.app, proxy.key}, list)
 	}
 	if err := Validate(c.Schema, base); err != nil {
 		return nil, err
@@ -218,28 +205,6 @@ func Declares(schema []byte, keys ...string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// declaresAuthEdge reports whether the chart's schema describes auth.edge; a
-// schema that never mentions it has a release that would reject it.
-func declaresAuthEdge(schema []byte) (bool, error) {
-	return Declares(schema, "auth", "edge")
-}
-
-// declaresRehearsal reports whether the chart's schema describes the rehearsal
-// flag and its gate; a release from before the lock has neither.
-func declaresRehearsal(schema []byte) (bool, error) {
-	flag, err := Declares(schema, "rehearsal")
-	if err != nil || !flag {
-		return false, err
-	}
-	return Declares(schema, "rehearsalGate")
-}
-
-// DeclaresOIDCGatewayIP reports whether a chart's schema describes
-// auth.oidc.gatewayIP, for a caller outside this package.
-func DeclaresOIDCGatewayIP(schema []byte) (bool, error) {
-	return Declares(schema, "auth", "oidc", "gatewayIP")
 }
 
 // setPath writes one value into the document at a key path, creating mappings as

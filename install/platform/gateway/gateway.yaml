@@ -3,6 +3,8 @@
 # The GatewayClass and Gateway "s5n" live in s5n-gateway, which this file also
 # creates: server-side apply cannot write a Gateway into a namespace that is not
 # there. The listener is plain HTTP on 80, accepting routes from every namespace.
+# The ClientTrafficPolicy is the path pin: one path for the login, the routes and
+# the app (docs/box.md, "Logins").
 #
 # The envoy-gateway chart ships the controller and the Gateway API CRDs (the
 # experimental channel the controller is built against). The chart owns the CRDs on
@@ -44,3 +46,27 @@ spec:
       allowedRoutes:
         namespaces:
           from: All
+---
+# The path Authelia judges is the path the app reads. Envoy normalises dot
+# segments on the way in (normalize_path is always on); these two fields decide the
+# rest, and a default is not a pin. An escaped slash is refused because no app box
+# serves has a path segment holding a slash: `%2F` can only mean a path split the
+# login and the app would read differently.
+# api/v1alpha1/clienttrafficpolicy_types.go, api/v1alpha1/pathsettings_types.go at
+# v1.10.0.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: s5n-paths
+  namespace: s5n-gateway
+  labels:
+    app.kubernetes.io/part-of: s5n
+    app.kubernetes.io/managed-by: box
+spec:
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: s5n
+  path:
+    escapedSlashesAction: RejectRequest
+    disableMergeSlashes: false

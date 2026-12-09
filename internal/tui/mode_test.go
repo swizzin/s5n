@@ -71,7 +71,7 @@ func TestAStepHeaderIsOnePlainLine(t *testing.T) {
 	// A question's header is the same line, with the step it belongs to.
 	c := &chrome{width: 80, step: 2, total: 4, question: "where should your data live?"}
 	shown := strings.Split(stripANSI(c.masthead()), "\n")
-	if got, want := shown[0], "box · s5n · seedbox setup · 2/4"; got != want {
+	if got, want := shown[0], "box · s5n · seedbox setup"; got != want {
 		t.Fatalf("the question's header = %q, want %q", got, want)
 	}
 	if strings.Contains(strings.Join(shown, "\n"), "╭") {

@@ -1,5 +1,5 @@
 // Package platform applies the platform layer box owns: the pieces k0s does not
-// ship (PLAN.md, "platform layer"). internal/bootstrap decides which of the four
+// ship (docs/architecture.md, "platform layer"). internal/bootstrap decides which of the four
 // capabilities is there and which box must install; this is the half that writes.
 //
 // It applies only what the decision says "install": a component it uses is left alone
@@ -18,10 +18,13 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
+	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/wait"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // The platform releases: where each chart comes from and what box calls the result.
@@ -33,6 +36,16 @@ const (
 	EnvoyGatewayRef       = "oci://docker.io/envoyproxy/gateway-helm"
 	EnvoyGatewayRelease   = "envoy-gateway"
 	EnvoyGatewayNamespace = "envoy-gateway-system"
+	// EnvoyGatewayConfigMap is where the controller's configuration lives: EnvoyGateway
+	// is not a CRD, so this ConfigMap is the only object that says whether a feature is
+	// on (research: envoy-gateway-config, the chart's own values.tmpl.yaml).
+	EnvoyGatewayConfigMap = "envoy-gateway-config"
+	// EnvoyGatewayConfigKey is the ConfigMap key holding the EnvoyGateway document: the
+	// file the controller reads (gateway-helm templates/envoy-gateway-config.yaml).
+	EnvoyGatewayConfigKey = "envoy-gateway.yaml"
+	// envoyGatewayGroup is the group of Envoy Gateway's own objects: the SecurityPolicy
+	// that carries the login and the ClientTrafficPolicy that pins the edge's paths.
+	envoyGatewayGroup = "gateway.envoyproxy.io"
 
 	// MetalLBChart is the MetalLB chart in L2 mode: `type: LoadBalancer` on bare metal.
 	MetalLBChart     = "metallb"
@@ -153,13 +166,22 @@ type Step struct {
 	// Unless makes the step conditional; MetalLB and its pool are skipped when the
 	// Gateway has an address without them.
 	Unless Condition
+	// Rekey says the issuer step replaces box's root first: its key is not P-384.
+	Rekey bool
 	// Mode is the ownership a questioning step acts under: external's address comes from
 	// elsewhere, auto's absence is box's to fix.
 	Mode bootstrap.PlatformMode
 	// InstalledVersion is what a deployed release has; at its pin, no Helm call.
 	InstalledVersion string
+	// Refresh says a release at its pin still needs the Helm call, because box writes a
+	// value it did not before: Envoy Gateway gains the Lua filter only that way.
+	Refresh bool
 	// Foreign marks a same-named release box did not install: never upgraded.
 	Foreign bool
+	// Already says the objects or the host state this step writes are there as box
+	// would write them: the plan marks it a verify, because the step re-asserts what
+	// it finds rather than adding anything.
+	Already bool
 	// CIDRs are the networks a StepFirewall trusts, from bootstrap's k0s config.
 	CIDRs []string
 }
@@ -167,6 +189,10 @@ type Step struct {
 // Plan is what bootstrap will apply, in order.
 type Plan struct {
 	Steps []Step
+	// Notes are what the plan's component lines cannot say -- box's root is
+	// replaced, which outlives this run -- printed as one `·` row before the
+	// warnings.
+	Notes []string
 	// Warnings are what box saw and will not change, printed with the plan (a firewalld
 	// it does not own, with the commands that would open it).
 	Warnings []string
@@ -182,6 +208,9 @@ var (
 
 	// ErrCancelled says the operator answered no. Nothing was written.
 	ErrCancelled = errors.New("cancelled")
+	// ErrNoRootKey says the plan replaces box's root and this run has no client for
+	// the Secret: a Decision built without Root.
+	ErrNoRootKey = errors.New("box's root must be replaced, and this run has no way to read or delete its Secret")
 )
 
 // Reads is the read side of the cluster.
@@ -190,6 +219,8 @@ type Cluster interface {
 	Allowed(ctx context.Context, a Access) (bool, error)
 	// PrimaryInternalIP returns the node's primary InternalIP.
 	PrimaryInternalIP(ctx context.Context) (string, error)
+	// Get reads one object; a missing one is (nil, false, nil), which is an answer.
+	Get(ctx context.Context, group, version, kind, namespace, name string) (map[string]any, bool, error)
 	// Apply server-side-applies the documents with field manager box.
 	Apply(ctx context.Context, docs []map[string]any) error
 	// Await blocks until the object is ready or the bound expires.
@@ -253,6 +284,9 @@ type Decision struct {
 	// ACMEServer points s5n-letsencrypt elsewhere; empty in every real run, it exists for
 	// the e2e's Pebble.
 	ACMEServer string
+	// Root is the root-key re-key, opened only when the plan reads the Secret; nil
+	// plans no re-key (a caller with no cluster of its own).
+	Root *RootKey
 	// CallerConfirms says the flow shows the plan and asks itself, as a migration's
 	// single confirm does.
 	CallerConfirms bool
@@ -303,17 +337,55 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 // PlanFor is the plan Apply would make, the guard's detected step included, with
 // nothing written and no question asked: a flow that shows the plan before its own
 // confirm prints this one, asks (AskGuard), then applies it (ApplyPlan).
+//
+// The components are first made the run's own where box owns the release carrying
+// them (Manage): a box that already has Envoy Gateway, MetalLB or cert-manager gets
+// the release moved to the pin rather than the capability "used" at whatever version
+// it was installed with.
 func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.ComponentResult) (Plan, error) {
+	// What this reads is the cluster and the registry, and the plan it makes is the
+	// first thing that prints: one line covers the apparent pause before it.
+	reading := d.report().Start(say.Op{Label: "reading the platform's releases"})
+	defer reading.Done("")
+	components, err := Manage(ctx, components, d.Releases)
+	if err != nil {
+		return Plan{}, err
+	}
 	plan, err := BuildPlan(d.Pins, components, d.GatewayClass, d.ACMEServer)
 	if err != nil {
 		return plan, err
 	}
 	plan = withFirewall(plan, d.Firewall)
+	d.markManifests(ctx, &plan)
 	if err := d.resolve(ctx, &plan); err != nil {
+		return plan, err
+	}
+	if err := d.planRootKey(ctx, &plan); err != nil {
 		return plan, err
 	}
 	d.detectGuard(ctx, &plan)
 	return plan, nil
+}
+
+// planRootKey marks the issuer step and adds the plan's note when this run would
+// replace the root's key: the confirm names the change before anything is written.
+func (d *Decision) planRootKey(ctx context.Context, plan *Plan) error {
+	if d.Root == nil {
+		return nil
+	}
+	replace, label, err := d.Root.Plan(ctx)
+	if err != nil || !replace {
+		return err
+	}
+	for i := range plan.Steps {
+		if plan.Steps[i].Kind != StepIssuers {
+			continue
+		}
+		plan.Steps[i].Rekey = true
+		plan.Notes = append(plan.Notes, fmt.Sprintf("box's root: P-%d, replacing its %s key", RootKeyBits, label))
+		return nil
+	}
+	return nil
 }
 
 // AskGuard settles the guard before a flow's own confirm, once: it asks the question
@@ -340,16 +412,24 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 		return res, nil
 	}
 
+	// The checks below are reads, the last before the confirm and the first write, and on
+	// a fresh kubeconfig they are ~56 questions right after the person's "yes": one line
+	// says what the run is doing however long the API takes.
+	check := r.Start(say.Op{
+		Name:  "access",
+		Label: "checking this kubeconfig may install the platform",
+		Plain: "checking this kubeconfig may install the platform",
+	})
 	cl, err := d.Open()
 	if err != nil {
+		check.Failed(err)
 		return res, err
 	}
-
-	// The checks below are reads, the last thing before the confirm: a kubeconfig that
-	// cannot create a CRD is refused before the operator is asked.
 	if err := preflight(ctx, cl, preflightAccess(plan)); err != nil {
+		check.Failed(err)
 		return res, err
 	}
+	check.Done("")
 
 	// The guard's question comes before the layer's own: it is about the host the
 	// layer is reached through, and its answer is root's to keep.
@@ -359,7 +439,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 	// The answer may have dropped the guard's step: the caller sees what ran.
 	res.Plan = plan
 
-	if !d.CallerConfirms {
+	if !d.CallerConfirms && planChanges(plan) {
 		ok, err := d.Confirm.Ask("install the platform layer?", false)
 		if err != nil {
 			return res, err
@@ -385,7 +465,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 				return res, fmt.Errorf("a Helm release named %s already exists in %s, but box did not install it (no %s=%s label): box will not upgrade another operator's release. Remove it, or use the implementation it provides",
 					s.Release.Name, s.Release.Namespace, kube.ManagedByLabel, kube.ManagedBy)
 			}
-			if AtPin(s.InstalledVersion, s.Release.Version) {
+			if AtPin(s.InstalledVersion, s.Release.Version) && !s.Refresh {
 				r.Detail(fmt.Sprintf("%s in %s: already at %s", s.Release.Name, s.Release.Namespace, s.Release.Version))
 				res.Verified = append(res.Verified, s.Release.Name)
 			} else {
@@ -423,7 +503,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 			}
 			res.Installed = append(res.Installed, "MetalLB address pool")
 		case StepIssuers:
-			if err := d.applyIssuers(ctx, cl, s.Documents); err != nil {
+			if err := d.applyIssuers(ctx, cl, s); err != nil {
 				run.fail(err)
 				return res, err
 			}
@@ -445,6 +525,14 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 				return res, errors.New("the plan removes the host guard and this run has no way to change the host's packet filter")
 			}
 			if err := d.HostGuard.Remove(ctx); err != nil {
+				if errors.Is(err, hostguard.ErrNoPacketFilter) {
+					// Nothing to remove, and the same fact a write records: said
+					// once, then one log line.
+					d.guardCannotFilter()
+					off := false
+					res.Guard = &off
+					break
+				}
 				if d.Guard.Installed {
 					run.fail(err)
 					return res, err
@@ -547,7 +635,7 @@ func componentOp(key string, s Step) say.Op {
 	case StepRelease:
 		row := "installing " + name
 		switch {
-		case AtPin(s.InstalledVersion, s.Release.Version):
+		case AtPin(s.InstalledVersion, s.Release.Version) && !s.Refresh:
 			row = "verifying " + name
 		case s.InstalledVersion != "":
 			row = "upgrading " + name
@@ -630,6 +718,17 @@ func (d *Decision) resolve(ctx context.Context, plan *Plan) error {
 		}
 		if ok && owned {
 			s.InstalledVersion = v
+			// A release at its pin can still be missing a value box writes today.
+			// Envoy Gateway's Lua flag is the one that matters: a policy that reaches a
+			// controller without it fails the login's route with a 500, so box upgrades
+			// the release once rather than claiming it is current.
+			if s.Release.Name == EnvoyGatewayRelease && AtPin(v, s.Release.Version) {
+				on, err := d.luaEnabled(ctx)
+				if err != nil {
+					return err
+				}
+				s.Refresh = !on
+			}
 			if s.Release.Name == MetalLBRelease {
 				boxMetalLB = true
 			}
@@ -882,14 +981,14 @@ func (d *Decision) applyPool(ctx context.Context, cl Cluster) error {
 	return nil
 }
 
-func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, docs []map[string]any) error {
+func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, s Step) error {
 	r := d.report()
 	step := r.Start(say.Op{Label: "applying the cert-manager ClusterIssuers and box's root"})
 	wait := d.WebhookTimeout
 	if wait <= 0 {
 		wait = 2 * time.Minute
 	}
-	waves, err := splitIssuers(docs)
+	waves, err := splitIssuers(s.Documents)
 	if err != nil {
 		step.Failed(err)
 		return err
@@ -900,6 +999,26 @@ func (d *Decision) applyIssuers(ctx context.Context, cl Cluster, docs []map[stri
 			return ctx.Err()
 		}
 		return fmt.Errorf("cert-manager's webhook refused its ClusterIssuers for %s: %w (cert-manager is installed; fix the cause and run `box bootstrap` again)", wait, err)
+	}
+	// A root on another key is replaced now, after the Certificate's new size is
+	// applied: cert-manager generates the key from the spec it finds, so a delete
+	// before this apply would make a key on the old curve.
+	if s.Rekey {
+		if d.Root == nil {
+			step.Failed(ErrNoRootKey)
+			return ErrNoRootKey
+		}
+		replaced, err := d.Root.Replace(ctx)
+		if err != nil {
+			step.Failed(err)
+			return err
+		}
+		if replaced {
+			if err := d.Root.Await(ctx); err != nil {
+				step.Failed(err)
+				return err
+			}
+		}
 	}
 	// The root's Certificate is issued by the bootstrap issuer applied above, and the
 	// CA issuer below signs with its Secret: applied first, it would point at a Secret
@@ -966,6 +1085,88 @@ func (d *Decision) awaitRoot(ctx context.Context, cl Cluster) error {
 	return nil
 }
 
+// luaReader is the read a plan needs and a stub without it does not: only the cluster
+// client answers it.
+type luaReader interface {
+	LuaEnabled(context.Context) (bool, error)
+}
+
+// luaEnabled reads the running Envoy Gateway controller's configuration. A client that
+// cannot answer says false, which leaves the login page stock rather than a route
+// Envoy Gateway would fail with a 500.
+func (d *Decision) luaEnabled(ctx context.Context) (bool, error) {
+	cl, err := d.Open()
+	if err != nil {
+		return false, err
+	}
+	r, ok := cl.(luaReader)
+	if !ok {
+		return false, nil
+	}
+	return r.LuaEnabled(ctx)
+}
+
+// envoyGatewayRelease is the one chart box installs for the Gateway, with its Lua
+// extension on: the login's filter needs it, and a box that installs the controller
+// owes the page the flag. Lua stays off for a class box did not install.
+func envoyGatewayRelease(version string) Release {
+	return Release{
+		Name:      EnvoyGatewayRelease,
+		Namespace: EnvoyGatewayNamespace,
+		Ref:       EnvoyGatewayRef,
+		Chart:     EnvoyGatewayChart,
+		Version:   version,
+		Values: map[string]any{
+			"config": map[string]any{
+				"envoyGateway": map[string]any{
+					"extensionApis": map[string]any{"enableLua": true},
+				},
+			},
+			// The chart carries no checksum of its configuration on the pod, so the flag
+			// alone would reach the running controller only when the kubelet syncs the
+			// mount. Changing the pod template makes Helm roll the controller and wait,
+			// so nothing writes the filter into a controller that still has Lua off.
+			// Helm merges this with the chart's own pod annotations.
+			"deployment": map[string]any{
+				"pod": map[string]any{
+					"annotations": map[string]any{LuaAnnotation: "on"},
+				},
+			},
+		},
+	}
+}
+
+// LuaAnnotation marks the Envoy Gateway controller's pod as started with the Lua
+// extension on.
+const LuaAnnotation = "s5n.io/lua"
+
+// EnsureLua gives a box installed before the flag existed the Envoy Gateway it
+// should have. It reads the controller's configuration, and only when Lua is off and
+// the release is box's does it run Helm; a controller box did not install is left
+// alone, and the caller leaves the login page stock.
+func EnsureLua(ctx context.Context, kubeconfig string, version string) (bool, error) {
+	cl, err := NewCluster(kubeconfig)
+	if err != nil {
+		return false, err
+	}
+	on, err := cl.LuaEnabled(ctx)
+	if err != nil || on {
+		return on, err
+	}
+	helm := NewHelm(kubeconfig)
+	_, owned, exists, err := helm.Version(ctx, EnvoyGatewayRelease, EnvoyGatewayNamespace)
+	if err != nil {
+		return false, err
+	}
+	if !exists || !owned {
+		return false, nil
+	}
+	if err := helm.Install(ctx, envoyGatewayRelease(version)); err != nil {
+		return false, err
+	}
+	return cl.LuaEnabled(ctx)
+}
+
 // Preview is the plan for a cluster whose layer is not applied yet, shown before a
 // flow's one question: what Apply builds, plus the firewall line. It does not resolve
 // against the cluster, since every step is an install on nothing.
@@ -1009,14 +1210,8 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 		plan.Steps = append(plan.Steps, Step{
 			Component: bootstrap.ComponentGatewayAPI,
 			Kind:      StepRelease,
-			Release: Release{
-				Name:      EnvoyGatewayRelease,
-				Namespace: EnvoyGatewayNamespace,
-				Ref:       EnvoyGatewayRef,
-				Chart:     EnvoyGatewayChart,
-				Version:   pins.EnvoyGateway,
-			},
-			Wait: []Wait{{Kind: WaitDeployment, Namespace: EnvoyGatewayNamespace, Name: EnvoyGatewayRelease}},
+			Release:   envoyGatewayRelease(pins.EnvoyGateway),
+			Wait:      []Wait{{Kind: WaitDeployment, Namespace: EnvoyGatewayNamespace, Name: EnvoyGatewayRelease}},
 		})
 	}
 
@@ -1069,7 +1264,7 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 		Component: bootstrap.ComponentGateway,
 		Kind:      StepManifests,
 		What:      gatewayStepName(gatewayClass, installEnvoy),
-		Plan:      "the s5n Gateway",
+		Plan:      "the s5n Gateway and its path policy",
 		Documents: objects,
 	})
 
@@ -1136,6 +1331,45 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 	return plan, nil
 }
 
+// markManifests says which manifest steps box finds already there. Every run re-applies
+// them, because that is what repairs a policy an operator removed; a plan that calls
+// objects box can read "install" reads as a first install.
+func (d *Decision) markManifests(ctx context.Context, plan *Plan) {
+	var cl Cluster
+	for i := range plan.Steps {
+		s := &plan.Steps[i]
+		if s.Kind != StepManifests || len(s.Documents) == 0 {
+			continue
+		}
+		if cl == nil {
+			opened, err := d.Open()
+			if err != nil {
+				// Nothing here is a refusal: the apply reads the cluster again.
+				return
+			}
+			cl = opened
+		}
+		s.Already = allPresent(ctx, cl, s.Documents)
+	}
+}
+
+// allPresent reports whether every document is in the cluster already. A read that
+// fails says no, so the plan claims no check it did not make.
+func allPresent(ctx context.Context, cl Cluster, docs []map[string]any) bool {
+	for _, doc := range docs {
+		obj := &unstructured.Unstructured{Object: doc}
+		gvk := obj.GroupVersionKind()
+		if gvk.Kind == "" || obj.GetName() == "" {
+			return false
+		}
+		_, ok, err := cl.Get(ctx, gvk.Group, gvk.Version, gvk.Kind, obj.GetNamespace(), obj.GetName())
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // withFirewall is the plan's line about the packet filter, its first step because
 // everything box installs is reached through the host: kube-router routes pod-to-pod
 // traffic through it, so a firewall that does not know the cluster's networks refuses
@@ -1151,10 +1385,11 @@ func withFirewall(plan Plan, fw bootstrap.FirewallState) Plan {
 		// The plan names the zone and its networks; the screen row is the zone alone.
 		line := "firewalld's trusted zone: " + strings.Join(fw.CIDRs, " and ")
 		plan.Steps = append([]Step{{
-			Kind:  StepFirewall,
-			What:  line,
-			Plan:  "firewalld's trusted zone",
-			CIDRs: append([]string(nil), fw.CIDRs...),
+			Kind:    StepFirewall,
+			Already: fw.Trusted,
+			What:    line,
+			Plan:    "firewalld's trusted zone",
+			CIDRs:   append([]string(nil), fw.CIDRs...),
 		}}, plan.Steps...)
 	}
 	if fw.Warning != "" {
@@ -1225,9 +1460,15 @@ func preflightAccess(plan Plan) []Access {
 		{Verb: kube.VerbApply, Group: "admissionregistration.k8s.io", Resource: "validatingadmissionpolicies", What: "validating admission policies"},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gatewayclasses", What: "gateway classes"},
 		{Verb: kube.VerbApply, Group: "gateway.networking.k8s.io", Resource: "gateways", Namespace: GatewayNamespace, What: "gateways"},
+		{Verb: kube.VerbApply, Group: envoyGatewayGroup, Resource: "clienttrafficpolicies", Namespace: GatewayNamespace, What: "the edge's path policy"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "ipaddresspools", Namespace: MetalLBNamespace, What: "MetalLB address pools"},
 		{Verb: kube.VerbApply, Group: "metallb.io", Resource: "l2advertisements", Namespace: MetalLBNamespace, What: "MetalLB L2 advertisements"},
 		{Verb: kube.VerbApply, Group: "cert-manager.io", Resource: "clusterissuers", What: "cert-manager ClusterIssuers"},
+	}
+	for _, s := range plan.Steps {
+		if s.Kind == StepIssuers && s.Rekey {
+			access = append(access, Access{Verb: kube.VerbDelete, Resource: "secrets", Namespace: CertManagerNamespace, What: "box's root Secret in " + CertManagerNamespace})
+		}
 	}
 	seen := map[string]bool{}
 	namespaces := []string{}

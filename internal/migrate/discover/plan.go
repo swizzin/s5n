@@ -49,7 +49,9 @@ func (d *discovery) plan(data *plan.Data) *plan.Plan {
 			Category:         d.categoryOf(in.name),
 			DownloadCategory: in.downloadCategory,
 			MediaServer:      in.mediaServer,
-			Paths:            d.pathRules(in, data),
+			Home:             in.home,
+			HomeHost:         in.homeHost,
+			Paths:            addRules(d.pathRules(in, data), d.homeRules(in)),
 		}
 	}
 	for _, s := range d.rep.Skipped {
@@ -175,8 +177,22 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 	// than a gap.
 	rules := []plan.PathRule{{From: in.configMount, To: "/config"}}
 	seen := map[string]bool{in.configMount: true}
+	// Navidrome's library root is one row, and the chart's music folder is a
+	// category under the media tree: the rule comes before the mount's so the
+	// same From keeps it, and a mount root is not taken for the library.
+	if in.app == navidromeApp {
+		for _, r := range d.navidromeRules(in) {
+			if !seen[r.From] {
+				seen[r.From] = true
+				rules = append(rules, r)
+			}
+		}
+	}
 	for _, m := range in.container.Mounts {
-		if path.Clean(m.Path) == in.configMount {
+		if path.Clean(m.Path) == in.configMount || (m.Volume == in.configVolume && covers(m.Path, in.configMount)) {
+			// The volume the config is in is not data: an image whose home is
+			// below its volume mounts it above the home, so the mount path is an
+			// ancestor of the config directory rather than equal to it.
 			continue
 		}
 		vol, ok := in.wl.Volumes[m.Volume]
@@ -223,15 +239,32 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 	return rules
 }
 
-// mountRules turns one mount into its rules. A mount of the data root names both
+// covers reports whether a mount's container path is dir or holds it, at a
+// segment boundary: the volume behind the config's home is mounted above it.
+func covers(dir, target string) bool {
+	dir = path.Clean(dir)
+	if dir == "/" {
+		return path.IsAbs(target)
+	}
+	return target == dir || strings.HasPrefix(target, dir+"/")
+}
+
+// mountRules turns one mount into its rules. A mount of the data root names each of
+// its directories the source had; a mount of the library maps onto /data/media and
+// carries the folder rules with it.
 func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 	if rel == "" {
-		return append([]plan.PathRule{
-			{From: path.Join(mountPath, data.Downloads), To: "/data/" + plan.DownloadsDir},
-			{From: path.Join(mountPath, data.Media), To: "/data/" + plan.MediaDir},
-		}, folderRules(path.Join(mountPath, data.Media), data)...)
+		var out []plan.PathRule
+		if data.Downloads != "" {
+			out = append(out, plan.PathRule{From: path.Join(mountPath, data.Downloads), To: "/data/" + plan.DownloadsDir})
+		}
+		if data.Media != "" {
+			out = append(out, plan.PathRule{From: path.Join(mountPath, data.Media), To: "/data/" + plan.MediaDir})
+			out = append(out, folderRules(path.Join(mountPath, data.Media), data)...)
+		}
+		return out
 	}
-	if rel == data.Media {
+	if data.Media != "" && rel == data.Media {
 		return append([]plan.PathRule{
 			{From: mountPath, To: "/data/" + plan.MediaDir},
 		}, folderRules(mountPath, data)...)
@@ -257,6 +290,9 @@ func contractPath(rel string, data *plan.Data) string {
 		{data.Downloads, plan.DownloadsDir},
 		{data.Media, plan.MediaDir},
 	} {
+		if d.from == "" {
+			continue
+		}
 		if rel == d.from {
 			return "/data/" + d.to
 		}

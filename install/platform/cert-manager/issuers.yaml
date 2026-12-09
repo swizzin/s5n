@@ -43,7 +43,8 @@ spec:
 # from its cluster-resource namespace and no seedbox or user may read it.
 #
 # Ten years with a year's margin: a root that outlives the box, rotated deliberately.
-# ECDSA P-256 because cert-manager signs natively with it and every client supports it.
+# ECDSA P-384: browsers are withdrawing trust from CA keys on P-256, and this key
+# outlives that date.
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -62,7 +63,7 @@ spec:
   # renewal must not orphan it. cert-manager's default (Always) would cut that off.
   privateKey:
     algorithm: ECDSA
-    size: 256
+    size: 384
     rotationPolicy: Never
   issuerRef:
     name: s5n-bootstrap

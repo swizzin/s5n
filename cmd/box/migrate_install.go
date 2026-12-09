@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,8 +25,11 @@ import (
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/migrate/apply"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
+	"github.com/swizzin/s5n/internal/migrate/deluge"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/qbit"
+	"github.com/swizzin/s5n/internal/migrate/rtorrent"
+	"github.com/swizzin/s5n/internal/migrate/transmission"
 	"github.com/swizzin/s5n/internal/migrate/work"
 	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
@@ -133,9 +137,9 @@ func migrationStepsWith(ctx context.Context, o *migrateApplyFlags, inst *install
 	if err != nil {
 		return migrateInstallSteps{}, err
 	}
-	// Read the apps and peer port once, so install and adoption cannot disagree.
+	// Read the apps and peer ports once, so install and adoption cannot disagree.
 	switchesOn := sortedKeys(p.Apps)
-	sourcePort := sourceTorrentPort(p, opened)
+	ports := sourcePorts(p, opened, cat)
 	// Plan against chart before probing: the version column and an
 	// unhonourable-plan refusal. values are a fresh install's.
 	values, err := pendingValues(o, chart)
@@ -159,7 +163,7 @@ func migrationStepsWith(ctx context.Context, o *migrateApplyFlags, inst *install
 			return summary, preview.plan, err
 		},
 		install: func(ctx context.Context) error {
-			return migrateInstall(ctx, o, inst, charts, answers, switchesOn, sourcePort, preview.class, out)
+			return migrateInstall(ctx, o, inst, charts, answers, switchesOn, ports, preview.class, out)
 		},
 		lead: confirmLead(preview.cluster),
 	}, nil
@@ -170,27 +174,92 @@ func pendingValues(o *migrateApplyFlags, chart release.Chart) (map[string]any, e
 	return seedbox.Pending(seedbox.Chart{Values: chart.Values, Schema: chart.Schema}, *o.valuesPath)
 }
 
-// sourceTorrentPort is the port the source announced, read from the snapshot
-// (another host has only the copy). Keeping it keeps trackers and forwards
-// working.
-func sourceTorrentPort(p *plan.Plan, opened *bundle.Opened) int {
+// sourcePorts is the source's ports under the values keys the catalog declares for
+// the apps whose port a peer dials, or none: the peer ports a migration reads. A
+// port the source did not store is absent, and configure picks one.
+func sourcePorts(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog) map[string]int {
+	if p == nil || opened == nil || cat == nil {
+		return nil
+	}
+	found := map[string]int{}
 	for _, instance := range sortedKeys(p.Apps) {
 		dir, ok := opened.Configs[instance]
 		if !ok {
 			continue
 		}
-		if port, ok := qbit.TorrentPort(dir); ok {
-			return port
+		app := apply.CatalogApp(instance, cat.Names())
+		var port int
+		var read bool
+		switch app {
+		case "qbittorrent":
+			port, read = qbit.TorrentPort(dir)
+		case "transmission":
+			port, read = transmission.PeerPort(dir)
+		case "deluge":
+			port, read = deluge.PeerPort(dir)
+		case "rtorrent":
+			port, read = rtorrent.PeerPort(dir)
+		case "syncthing":
+			port, read = syncthingSyncPort(dir)
+		default:
+			continue
+		}
+		if read && port > 0 {
+			found[app] = port
 		}
 	}
-	return 0
+	var out map[string]int
+	for _, np := range cat.NodePorts() {
+		if port, ok := found[np.App]; ok {
+			if out == nil {
+				out = map[string]int{}
+			}
+			out[np.Key] = port
+		}
+	}
+	return out
+}
+
+// syncthingSyncPort is the port the source's peers dial: the first listenAddress
+// in config.xml that names one, or 22000 for "default" (lib/config/config.go:42-53
+// at v2.1.7 resolves it to tcp://:22000 and quic://:22000).
+func syncthingSyncPort(dir string) (int, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "config.xml"))
+	if err != nil {
+		return 0, false
+	}
+	s := string(raw)
+	for {
+		i := strings.Index(s, "<listenAddress>")
+		if i < 0 {
+			return 0, false
+		}
+		s = s[i+len("<listenAddress>"):]
+		j := strings.Index(s, "</listenAddress>")
+		if j < 0 {
+			return 0, false
+		}
+		value := strings.TrimSpace(s[:j])
+		s = s[j+len("</listenAddress>"):]
+		if value == "default" {
+			return 22000, true
+		}
+		u, err := url.Parse(value)
+		if err != nil || u.Port() == "" {
+			continue
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || port < 1 || port > 65535 {
+			continue
+		}
+		return port, true
+	}
 }
 
 // migrateInstall installs a fresh host's box with the apps off, then the timer.
 // class is the GatewayClass the preview chose: asking twice, or choosing twice,
-// is how a box's routes move. switchesOn and sourcePort carry init's port
-// decision.
-func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlags, charts *chartRelease, answers []string, switchesOn []string, sourcePort int, class string, out say.Reporter) error {
+// is how a box's routes move. switchesOn and ports carry init's port decision.
+func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlags, charts *chartRelease, answers []string, switchesOn []string, ports map[string]int, class string, out say.Reporter) error {
 	out.Phase("cluster")
 	if _, _, err := hostconf.Load(hostconf.Path(*inst.record)); err != nil {
 		return err
@@ -224,7 +293,17 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 		planOnly: hostGuardPlanOnly,
 	}
 	out.Phase("platform")
-	if err := applyPlatform(ctx, res.Kubeconfig, res.Platform, res.Gateway.Class, "", chart.Pins, res.Firewall, answered{}, true, guard, out); err != nil {
+	conv := converge{
+		record:   *inst.record,
+		unitDir:  inst.unitDir,
+		pins:     chart.Pins,
+		out:      out,
+		confirm:  answered{},
+		holdPlan: true,
+		guard:    &guard,
+		cluster:  func(context.Context) (bootstrap.Result, error) { return res, nil },
+	}
+	if err := conv.run(ctx); err != nil {
 		return err
 	}
 	if _, err := hostconf.Ensure(hostconf.Path(*inst.record)); err != nil {
@@ -232,7 +311,7 @@ func migrateInstall(ctx context.Context, o *migrateApplyFlags, inst *installFlag
 	}
 
 	// Parse the plan's answers as init's flags, so its re-run logic sees them.
-	iflg, err := migrationInit(inst, charts, answers, switchesOn, sourcePort)
+	iflg, err := migrationInit(inst, charts, answers, switchesOn, ports)
 	if err != nil {
 		return err
 	}
@@ -362,15 +441,15 @@ func surveyEnv(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog, chart 
 }
 
 // migrationInit is init's flags with the plan's answers, the loaded release,
-// Adopting, and the apps and port the migration switches on later.
-func migrationInit(inst *installFlags, charts *chartRelease, answers []string, switchesOn []string, sourcePort int) (*initFlags, error) {
+// Adopting, and the apps and peer ports the migration switches on later.
+func migrationInit(inst *installFlags, charts *chartRelease, answers []string, switchesOn []string, ports map[string]int) (*initFlags, error) {
 	fs := flag.NewFlagSet("migrate install", flag.ContinueOnError)
-	iflg := addInitFlags(fs)
+	iflg := addInitFlags(fs, chartVersionInstalls)
 	iflg.recordPath = *inst.record
 	iflg.charts = charts
 	iflg.adopting = true
 	iflg.switchesOn = switchesOn
-	iflg.sourceTorrentPort = sourcePort
+	iflg.sourcePorts = ports
 	iflg.takeDev(initDevFlags{pathsInNode: inst.pathsInNode})
 	if err := fs.Parse(answers); err != nil {
 		return nil, fmt.Errorf("the plan's answers do not read as configure's flags: %w", err)

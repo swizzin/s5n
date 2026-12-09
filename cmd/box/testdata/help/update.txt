@@ -1,4 +1,4 @@
-Move box and the seedbox to the newest release.
+Move box, k0s, the platform layer and the seedbox to the newest release.
 
 Usage:
   box update [flags]
@@ -6,6 +6,8 @@ Usage:
 Options:
   --check
         show what update would do; change nothing
+  --retry
+        take the newest held release again, and nothing else (default: off)
   --yes
         apply without asking
   --hold-box
@@ -35,7 +37,10 @@ Examples:
   # show what an update would do
   box update --check
 
-  # update, asking first
+  # take the release a failed update left held, and ask first
+  box update --retry
+
+  # update the platform and the seedbox, asking first
   box update
 
   # put the previous box back

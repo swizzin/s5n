@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -73,6 +74,301 @@ func arrInstall(t *testing.T) *fixture {
 func (f *fixture) withCategories() *fixture {
 	f.categories = categories()
 	return f
+}
+
+// A source can run Transmission instead of qBittorrent: the data root comes from its
+// download directory, and its own paths move through the plan like the other client's.
+func TestDiscoverFindsTheDataRootFromTransmission(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "sonarr", image: "ghcr.io/home-operations/sonarr:5.0.0", port: 8989,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/sonarr"},
+			{volume: "library", path: "/library", host: "/srv/library/library"},
+		},
+	})
+	f.file(t, "/srv/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, []clientRow{
+		{implementation: "QBittorrent", enabled: true, category: "TV"},
+	}))
+	f.app(t, appSpec{
+		name: "transmission", image: "ghcr.io/home-operations/transmission:4.1.4", port: 9091,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/transmission"},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	f.file(t, "/srv/apps/transmission/settings.json", `{"download-dir":"/downloads","peer-port":51413,"rpc-port":9091}`)
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	if want := (&plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}); !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	if got := p.Apps["transmission"].Ports; !reflect.DeepEqual(got, []int{9091}) {
+		t.Fatalf("transmission ports = %v, want its rpc-port 9091", got)
+	}
+	if got, ok := p.Rewrite("transmission", "/downloads/Film"); !ok || got != "/data/downloads/Film" {
+		t.Fatalf("transmission /downloads/Film rewrites to %q (%v), want /data/downloads/Film", got, ok)
+	}
+}
+
+// libraryInstall is one Arr over the library mount: what names the data root's
+// media directory, and what the downloads sit beside.
+func libraryInstall(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "sonarr", image: "ghcr.io/home-operations/sonarr:5.0.0", port: 8989,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/sonarr"},
+			{volume: "library", path: "/library", host: "/srv/library/library"},
+		},
+	})
+	f.file(t, "/srv/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, nil))
+	return f
+}
+
+// downloadsMount is one client's own mounts: its config, and the downloads tree
+// the source gave it.
+func (f *fixture) downloadsMount(t *testing.T, app, image string, port int) *fixture {
+	t.Helper()
+	f.app(t, appSpec{
+		name: app, image: image, port: port,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/" + app},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	return f
+}
+
+// The data root is anchored on every download client the catalog has: Deluge
+// names it the way qBittorrent does, from its daemon's own settings.
+func TestDiscoverFindsTheDataRootFromDeluge(t *testing.T) {
+	f := libraryInstall(t).downloadsMount(t, "deluge", "ghcr.io/home-operations/deluge:2.2.0", 8112)
+	f.file(t, "/srv/apps/deluge/core.conf",
+		"{\"format\": 1, \"file\": 1}\n{\"download_location\": \"/downloads\", \"move_completed\": false}\n")
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
+// A Deluge that moves completed torrents puts them somewhere else, and that is
+// where the Arrs import from: the moved location is the one that names the tree.
+func TestDiscoverReadsDelugesMovedDownloads(t *testing.T) {
+	f := libraryInstall(t).downloadsMount(t, "deluge", "ghcr.io/home-operations/deluge:2.2.0", 8112)
+	f.file(t, "/srv/apps/deluge/core.conf",
+		"{\"format\": 1, \"file\": 1}\n{\"download_location\": \"/downloads/incomplete\", \"move_completed\": true, \"move_completed_path\": \"/downloads\"}\n")
+
+	p, _ := f.discover(t)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
+// SABnzbd's complete_dir is a directory inside the tree the source mounted, so
+// the mount is the downloads tree: everything under /downloads moves as one.
+func TestDiscoverFindsTheDataRootFromSABnzbd(t *testing.T) {
+	f := libraryInstall(t).downloadsMount(t, "sabnzbd", "ghcr.io/home-operations/sabnzbd:5.1.3", 8080)
+	f.file(t, "/srv/apps/sabnzbd/sabnzbd.ini",
+		"[misc]\ncomplete_dir = /downloads/complete\ndownload_dir = /downloads/incomplete\n")
+
+	p, _ := f.discover(t)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	if got, ok := p.Rewrite("sabnzbd", "/downloads/complete/TV"); !ok || got != "/data/downloads/complete/TV" {
+		t.Fatalf("sabnzbd's completed directory rewrites to %q (%v), want /data/downloads/complete/TV", got, ok)
+	}
+}
+
+// NZBGet writes its completed directory as a variable over MainDir, which is the
+// tree it was mounted with; the downloads tree is that mount.
+func TestDiscoverFindsTheDataRootFromNZBGet(t *testing.T) {
+	f := libraryInstall(t).downloadsMount(t, "nzbget", "ghcr.io/home-operations/nzbget:26.3.0", 6789)
+	f.file(t, "/srv/apps/nzbget/nzbget.conf",
+		"MainDir=/downloads\nDestDir=${MainDir}/complete\nInterDir=${MainDir}/incomplete\n")
+
+	p, _ := f.discover(t)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
+// A usenet client that mounts the data root itself completes into a directory
+// under it: the mount is the root, not the downloads tree, and the save path names
+// the tree.
+func TestDiscoverFindsTheDataRootWithAUsenetClientOverTheRoot(t *testing.T) {
+	f := libraryInstall(t)
+	f.app(t, appSpec{
+		name: "sabnzbd", image: "ghcr.io/home-operations/sabnzbd:5.1.3", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/sabnzbd"},
+			{volume: "data", path: "/data", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/apps/sabnzbd/sabnzbd.ini",
+		"[misc]\ncomplete_dir = /data/Downloads\ndownload_dir = /data/Downloads/incomplete\n")
+
+	p, _ := f.discover(t)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
+// A client's own answer wins over --data-path, and the read says the flag was not
+// the one used: the flag is for a source that has no client to ask.
+func TestDiscoverNotesADataPathTheClientOverrides(t *testing.T) {
+	f := newFixture(t).downloadsMount(t, "qbittorrent", "ghcr.io/home-operations/qbittorrent:5.3.0", 8080)
+	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n")
+	f.dataPath = "/srv/elsewhere"
+
+	p, rep := f.discover(t)
+	if p.Data == nil || p.Data.Root != "/srv/library" {
+		t.Fatalf("data = %#v, want the root the client's save path names", p.Data)
+	}
+	if !mentions(rep.Notes, "--data-path") {
+		t.Errorf("the notes do not say --data-path was not used: %#v", rep.Notes)
+	}
+}
+
+// A source with no download client at all: the person names the root, and the
+// library the Arrs keep under it is what box adopts.
+func TestDiscoverTakesTheDataRootThePersonNames(t *testing.T) {
+	f := libraryInstall(t)
+	f.dataPath = "/srv/library"
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	if got, ok := p.Rewrite("sonarr", "/library/TV"); !ok || got != "/data/media/TV" {
+		t.Fatalf("sonarr's root folder rewrites to %q (%v), want /data/media/TV", got, ok)
+	}
+}
+
+// Guided, the question offers the parent the source's library mounts share, so
+// an empty answer takes the directory discovery can see.
+func TestDiscoverAsksForTheDataRootAndOffersTheLibrarysParent(t *testing.T) {
+	f := libraryInstall(t)
+	f.app(t, appSpec{
+		name: "jellyfin", image: "ghcr.io/home-operations/jellyfin:10.11.0", port: 8096,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/jellyfin"},
+			{volume: "media", path: "/media", host: "/srv/library/library"},
+		},
+	})
+	var asked string
+	f.askDataRoot = func(fallback string) (string, error) {
+		asked = fallback
+		return fallback, nil
+	}
+
+	p, _ := f.discover(t)
+	if asked != "/srv/library" {
+		t.Fatalf("the question offered %q, want /srv/library, the parent the library mounts share", asked)
+	}
+	if p.Data == nil || p.Data.Root != "/srv/library" || p.Data.Media != "library" {
+		t.Fatalf("data = %#v, want the root the answer named", p.Data)
+	}
+}
+
+// A root nothing the source runs mounts is not this source's data: the answer is
+// the only thing naming one, so it is checked against the tree discovery read.
+func TestDiscoverRefusesADataRootTheSourceDoesNotMount(t *testing.T) {
+	f := libraryInstall(t)
+	f.dataPath = "/srv/elsewhere"
+	err := f.discoverErr(t)
+	if !strings.Contains(err.Error(), "/srv/elsewhere") {
+		t.Fatalf("the refusal does not name the root: %v", err)
+	}
+}
+
+// A source that mounts no library adopts its downloads alone: the box's library
+// grows from nothing, and the plan names no media directory.
+func TestDiscoverAdoptsDownloadsWithNoLibrary(t *testing.T) {
+	f := newFixture(t).downloadsMount(t, "qbittorrent", "ghcr.io/home-operations/qbittorrent:5.3.0", 8080)
+	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n")
+
+	p, rep := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	if !mentions(rep.Notes, "no library") {
+		t.Errorf("the notes do not say the source mounts no library: %#v", rep.Notes)
+	}
+}
+
+// A source with no download client that mounts both trees names the one the
+// contract calls downloads as the downloads, and the other is the library.
+func TestDiscoverReadsTwoTreesWithNoClient(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "filebrowser", image: "ghcr.io/home-operations/filebrowser:2.31.0", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/apps/filebrowser"},
+			{volume: "library", path: "/library", host: "/srv/library/library"},
+			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+		},
+	})
+	f.file(t, "/srv/apps/filebrowser/config.yaml", "root: /library\n")
+	f.dataPath = "/srv/library"
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+}
+
+// A source whose app mounts the data root itself, as a plain Docker install does:
+// no directory sits beside the downloads, so the root's own children name them,
+// and each app's config directory under it is not data.
+func TestDiscoverReadsTheDataRootsOwnChildren(t *testing.T) {
+	f := newFixture(t)
+	f.app(t, appSpec{
+		name: "plex", image: "linuxserver/plex:1.41.5", port: 32400,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/srv/library/plex"},
+			{volume: "data", path: "/data", host: "/srv/library"},
+		},
+	})
+	f.file(t, "/srv/library/plex/Preferences.xml", "<Preferences/>")
+	f.file(t, "/srv/library/Downloads/example.mkv", "a download")
+	f.file(t, "/srv/library/library/Movies/example.mkv", "a film")
+	f.dataPath = "/srv/library"
+
+	p, _ := f.discover(t)
+	roundTrip(t, p)
+	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
+	if !reflect.DeepEqual(p.Data, want) {
+		t.Fatalf("data = %#v, want %#v", p.Data, want)
+	}
+	// The root's mount maps to the box's two directories, so what Plex stored is
+	// rewritten with no gap.
+	if got, ok := p.Rewrite("plex", "/data/library/Movies/example.mkv"); !ok || got != "/data/media/Movies/example.mkv" {
+		t.Errorf("plex: /data/library/Movies/example.mkv rewrites to %q (%v)", got, ok)
+	}
+	if got, ok := p.Rewrite("plex", "/data/Downloads/example.mkv"); !ok || got != "/data/downloads/example.mkv" {
+		t.Errorf("plex: /data/Downloads rewrites to %q (%v)", got, ok)
+	}
 }
 
 func TestDiscoverMapsTheLibraryOntoBoxCategories(t *testing.T) {

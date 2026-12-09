@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +45,14 @@ type fakeSeerr struct {
 	initialize  int
 	hostnameSet string
 	cm          map[string]string
+
+	// arrs is Seerr's two server lists, as its own routes keep them; arrWrites counts
+	// the creates and updates, and failArrTest makes the connection test refuse.
+	arrs        map[string][]map[string]any
+	arrRoots    map[string]string
+	arrTests    int
+	arrWrites   int
+	failArrTest bool
 }
 
 func (f *fakeSeerr) handler() http.HandlerFunc {
@@ -58,6 +68,9 @@ func (f *fakeSeerr) handler() http.HandlerFunc {
 		case strings.HasPrefix(r.URL.Path, "/api/v1/settings/jellyfin"),
 			r.URL.Path == "/api/v1/settings/initialize":
 			f.settings(w, r)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/settings/sonarr"),
+			strings.HasPrefix(r.URL.Path, "/api/v1/settings/radarr"):
+			f.arrSettings(w, r)
 		default:
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 		}
@@ -159,6 +172,76 @@ func (f *fakeSeerr) enableLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	f.writes++
 	_, _ = w.Write([]byte(`{}`))
+}
+
+// arrSettings is Seerr's Sonarr and Radarr routes at v3.5.2: the list, the create,
+// the update by id, and the connection test the form calls first.
+func (f *fakeSeerr) arrSettings(w http.ResponseWriter, r *http.Request) {
+	if !f.authed(w, r) {
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/settings/"), "/")
+	kind := parts[0]
+	if len(parts) == 2 && parts[1] == "test" && r.Method == http.MethodPost {
+		f.arrTests++
+		if f.failArrTest {
+			http.Error(w, `{"message":"Unable to connect to Sonarr"}`, http.StatusInternalServerError)
+			return
+		}
+		var body struct {
+			Hostname string  `json:"hostname"`
+			Port     float64 `json:"port"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		root := "/data/media/" + kind
+		if f.arrRoots != nil && f.arrRoots[fmt.Sprintf("%s:%d", body.Hostname, int(body.Port))] != "" {
+			root = f.arrRoots[fmt.Sprintf("%s:%d", body.Hostname, int(body.Port))]
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"profiles": []any{
+				map[string]any{"id": 6, "name": "HD-1080p"},
+				map[string]any{"id": 7, "name": "Any"},
+			},
+			"rootFolders": []any{map[string]any{"id": 1, "path": root}},
+			"tags":        []any{},
+		})
+		return
+	}
+	if f.arrs == nil {
+		f.arrs = map[string][]map[string]any{}
+	}
+	switch {
+	case len(parts) == 1 && r.Method == http.MethodGet:
+		_ = json.NewEncoder(w).Encode(f.arrs[kind])
+	case len(parts) == 1 && r.Method == http.MethodPost:
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		body["id"] = float64(len(f.arrs[kind]))
+		f.arrs[kind] = append(f.arrs[kind], body)
+		f.arrWrites++
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(body)
+	case len(parts) == 2 && r.Method == http.MethodPut:
+		id, _ := strconv.Atoi(parts[1])
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad body", http.StatusBadRequest)
+			return
+		}
+		if id < 0 || id >= len(f.arrs[kind]) {
+			http.Error(w, `{"message":"Settings instance not found"}`, http.StatusNotFound)
+			return
+		}
+		body["id"] = float64(id)
+		f.arrs[kind][id] = body
+		f.arrWrites++
+		_ = json.NewEncoder(w).Encode(body)
+	default:
+		http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+	}
 }
 
 // authed is Seerr's own rule for a settings endpoint: no session, no answer.
@@ -312,6 +395,28 @@ func TestWiringSeerrJellyfinSetsUpAFreshInstance(t *testing.T) {
 	}
 	if strings.Contains(f.cm["owned.json"], seerrPersonPassword) {
 		t.Fatal("owned.json carries the person's password")
+	}
+}
+
+// A Jellyfin the box does not publish has no address a person can open, so the Job
+// gives Seerr none: the instance is still set up, and its links use the server it
+// recorded (#226).
+func TestWiringSeerrJellyfinWritesNoAddressForAnUnpublishedServer(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	r.Config.Routes = map[string]bool{appJellyfin: false}
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if f.hostnameSet != "" {
+		t.Fatalf("external hostname = %q, want none: apps.jellyfin.route is off, so the address is a 404", f.hostnameSet)
+	}
+	if !f.initialized || f.initialize != 1 {
+		t.Fatalf("initialized = %v after %d calls, want the setup finished", f.initialized, f.initialize)
+	}
+	s := step(res, "seerr/media-server")
+	if s == nil || s.Result != stepSkipped {
+		t.Fatalf("seerr/media-server = %+v, want skipped\n%s", s, Summary(res))
 	}
 }
 
@@ -474,7 +579,7 @@ func TestWiringSeerrPlexModeIsUnchanged(t *testing.T) {
 	if s == nil || s.Result != stepPending {
 		t.Fatalf("seerr/plex = %+v, want pending\n%s", s, Summary(res))
 	}
-	const want = "Seerr has no admin account yet: sign in once at " + mediaSeerrPublicURL + " with Plex to let the wiring Job take over"
+	const want = "Seerr has no admin account yet: sign in once at " + mediaSeerrPublicURL + " with Plex; the first account to sign in becomes Seerr's admin"
 	if s.Detail != want {
 		t.Fatalf("seerr/plex detail = %q, want %q", s.Detail, want)
 	}

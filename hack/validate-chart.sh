@@ -54,7 +54,7 @@ echo "== peer port missing: refused, naming the key and the band box picks from"
 # CIDR, so a PLEX_NO_AUTH_NETWORKS covering it makes the internet look local -- an
 # unauthenticated admin. The default render must not carry the env var at all.
 if helm template t charts/s5n -n seedbox --set auth.edge=true --set gateway.host=box.example.com \
-     --set apps.qbittorrent.torrent.port=30080 | grep -q 'PLEX_NO_AUTH_NETWORKS'; then
+     --set apps.qbittorrent.torrent.port=30080 | grep -c 'PLEX_NO_AUTH_NETWORKS' >/dev/null; then
   echo "default render sets PLEX_NO_AUTH_NETWORKS: Plex would trust the pod network"
   exit 1
 fi
@@ -91,6 +91,78 @@ if ! diff "$tmp/now.pods" "$tmp/bumped.pods" >"$tmp/pods.diff"; then
 fi
 rm -rf "$tmp"
 echo "== a chart version bump: every pod template is byte-identical, so no app restarts"
+
+# A client path is exempt from the login (catalog.yaml's clientPaths), so the route must
+# remove every header the login forwards on it: on a bypassed path the login adds none,
+# and without the removal a client's own Remote-User reaches an app that trusts it.
+all_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set gateway.host=box.example.com)
+client_rule() { # client_rule <app> <path>: one route rule, up to its backend
+  # awk stops reading at its rule; printf's broken pipe then is not a failure.
+  { printf '%s\n' "$all_render" || true; } | awk -v app="$app" -v path="value: $2" '
+    /^---$/ { buf = ""; kind = ""; name = "" }
+    { buf = buf $0 "\n" }
+    /^kind: / { kind = $2 }
+    /^  name: / && kind == "HTTPRoute" { name = $2 }
+    !on && name == app && index($0, path) { on = 1; out = buf; next }
+    on { out = out $0 "\n"; if (/backendRefs:/) { print out; exit } }
+  '
+}
+for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
+            jfa-go:/jfa-go/invite jfa-go:/jfa-go/user/invite jfa-go:/jfa-go/lang/form \
+            jfa-go:/jfa-go/css jfa-go:/jfa-go/fonts; do
+  app=${pair%%:*}
+  rule=$(client_rule "$app" "${pair#*:}")
+  case "$rule" in
+    *"value: ${pair#*:}"*) : ;;
+    *) echo "no HTTPRoute rule serves ${pair#*:}: a client app reaches the portal, not the app"; exit 1 ;;
+  esac
+  grep -q -- '- type: RequestHeaderModifier' <<<"$rule" ||
+    { echo "${pair#*:} has no RequestHeaderModifier: a client's Remote-User would reach the app"; exit 1; }
+  for header in remote-user remote-groups remote-email remote-name; do
+    grep -q -- "- ${header}" <<<"$rule" ||
+      { echo "${pair#*:} does not remove ${header}"; exit 1; }
+  done
+done
+# jfa-go's admin page is its base without the slash, and the app answers "/jfa-go/" by
+# redirecting back to "/jfa-go": an Exact redirect on the route would be a loop.
+jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '
+  /^---$/ { kind = ""; name = "" }
+  /^kind: / { kind = $2 }
+  /^  name: / && kind == "HTTPRoute" { name = $2 }
+  name == "jfa-go" && /type: Exact/ { print }
+')
+[ -z "$jfa_exact" ] ||
+  { echo "jfa-go's route has an Exact redirect, and the app redirects the slash back: a loop"; exit 1; }
+echo "== client paths: the route removes every header the login forwards, and jfa-go's admin page has no redirect loop"
+
+# jfa-go's image carries the binary as its entrypoint with `-data /config`, HOME and both
+# XDG roots in /config and its cache in /tmp (github.com/swizzin/containers apps/jfa-go,
+# "Running it"), so the pod names no command, args or writable path of its own.
+jfa_pod() { # jfa_pod: the jfa-go StatefulSet from the all-apps render
+  { printf '%s\n' "$all_render" || true; } | awk '
+    /^---$/ { on = 0; kind = ""; name = "" }
+    /^kind: / { kind = $2 }
+    /^  name: / && kind == "StatefulSet" { name = $2; on = (name == "jfa-go") }
+    on { print }
+  '
+}
+jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { exit }')
+grep -q 'image: ghcr.io/swizzin/jfa-go:' <<<"$jfa" ||
+  { echo "jfa-go's pod does not run the project's own image"; exit 1; }
+grep -q '/opt/jfa-go/jfa-go' <<<"$jfa" &&
+  { echo "jfa-go's pod names the image's entrypoint: it must inherit it"; exit 1; }
+grep -qE '^ +command:' <<<"$jfa" &&
+  { echo "jfa-go's pod overrides the image's entrypoint"; exit 1; }
+grep -qE '^ +args:' <<<"$jfa" &&
+  { echo "jfa-go's pod overrides the image's default arguments"; exit 1; }
+grep -q 'containerPort: 8056' <<<"$jfa" ||
+  { echo "jfa-go's container does not listen on the image's port 8056"; exit 1; }
+grep -q 'readOnlyRootFilesystem: true' <<<"$jfa" ||
+  { echo "jfa-go's container has a writable root: the image writes only /config and /tmp"; exit 1; }
+grep -q -- '- name: tmp' <<<"$jfa" ||
+  { echo "jfa-go's pod has no /tmp emptyDir for the image's cache"; exit 1; }
+echo "== jfa-go: the image's own entrypoint, arguments and read-only root, with /tmp"
 
 # The default qBittorrent is the project's own build, and the image it named is still a
 # variant a box can choose by name: a box already running it keeps that builder, and the
@@ -178,8 +250,10 @@ echo "== rehearsal render: no internet egress, DNS and in-namespace only, polici
 # internet. A lock with no gate address does not render at all.
 apps=$(grep -c '^kind: StatefulSet' <<<"$locked")
 gates=$(grep -c -- '- name: rehearsal-gate' <<<"$locked")
-[ "$apps" -gt 0 ] && [ "$gates" = "$apps" ] ||
-  { echo "the rehearsal render has ${gates} rehearsal gates for ${apps} app pods"; exit 1; }
+if [ "$apps" -le 0 ] || [ "$gates" != "$apps" ]; then
+  echo "the rehearsal render has ${gates} rehearsal gates for ${apps} app pods"
+  exit 1
+fi
 first=$(awk '/^      initContainers:/ {want=1; next} want && /^        - name:/ {print $3; want=0}' <<<"$locked" | grep -c '^rehearsal-gate$')
 [ "$first" = "$apps" ] ||
   { echo "the rehearsal gate is not the first init container of every app pod (${first} of ${apps})"; exit 1; }
@@ -241,7 +315,7 @@ redact_secret_values() {
        data && /^  [^ ]/ { sub(/:.*/, ": <value>") }
        { print }'
 }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | redact_secret_values | grep -qi 'pbh'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | redact_secret_values | grep -ci 'pbh' >/dev/null; then
   echo "the default render mentions pbh: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -289,11 +363,9 @@ echo "== pbh render: host route, memory limit, Secret key, wiring entry, one-log
 pair=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/bazarr-half-pair-values.yaml |
   sed -n 's/^    \({"bazarrs".*\)$/\1/p')
 [ -n "$pair" ] || { echo "the half-pair render has no bazarrs in the Job's config"; exit 1; }
-if ! printf '%s' "$pair" | python3 -; then
-  echo "the Job's bazarrs block is wrong for a half pair"; exit 1
-fi <<'PY'
-import json, sys
-d = json.loads(sys.stdin.read())
+PAIR="$pair" python3 - <<'PY' || { echo "the Job's bazarrs block is wrong for a half pair"; exit 1; }
+import json, os, sys
+d = json.loads(os.environ["PAIR"])
 by = {b["name"]: b for b in d["bazarrs"]}
 problems = []
 if sorted(by) != ["bazarr", "bazarr-4k"]:
@@ -321,11 +393,47 @@ sab=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml
 for want in '- sabnzbd-config' '--url-base=/sabnzbd'             '--complete-dir=/data/downloads' '--download-dir=/data/downloads/incomplete'             '--api-key-file=/etc/s5n/keys/sabnzbd-apikey'             '- name: SABNZBD__API_KEY' '- name: SABNZBD__HOST_WHITELIST_ENTRIES'             'sabnzbd-apikey:' '"sabnzbd":{"apiKeyFile":"/etc/s5n/keys/sabnzbd-apikey"'             'path: /sabnzbd/api?mode=version&output=json'; do
   grep -qF -- "$want" <<<"$sab" || { echo "the sabnzbd render has no ${want}"; exit 1; }
 done
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'sabnzbd'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'sabnzbd' >/dev/null; then
   echo "the default render mentions sabnzbd: an opt-in app must render nothing when it is off"
   exit 1
 fi
 echo "== sabnzbd render: sealed settings and key, host whitelist, readiness; nothing when off"
+
+# NZBGet's configuration is one flat file the image writes and the init containers seal: the
+# downloads on /data, the login empty, the authorized addresses box wrote, and one category per
+# Arr. Its readiness route is the JSON-RPC version a GET answers without a login.
+nzb=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+for want in '- name: defaults' '- name: config' '- nzbget-config' \
+            '--main-dir=/config' '--dest-dir=/data/downloads' \
+            '--inter-dir=/data/downloads/incomplete' '--authorized-ip=10.244.0.0/16' \
+            '--category=movies' '--category=music' '--category=tv' \
+            '- name: NZBGET__PORT' 'path: /jsonrpc/version' \
+            '"nzbget":{"url":"http://nzbget:6789"}' \
+            'image: ghcr.io/home-operations/nzbget:26.3.0@sha256:'; do
+  grep -qF -- "$want" <<<"$nzb" || { echo "the nzbget render has no ${want}"; exit 1; }
+done
+grep -qF 'cp /app/nzbget.conf /config/nzbget.conf' <<<"$nzb" ||
+  { echo "the nzbget render does not copy the image's template before the app starts"; exit 1; }
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'nzbget' >/dev/null; then
+  echo "the default render mentions nzbget: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== nzbget render: template copy, sealed paths and addresses, categories, readiness; nothing when off"
+
+# Transmission's RPC is behind the route's prefix and asks for no login: the init container
+# seals both, and the Job is given the same prefix so every Arr's client dials /transmission/rpc.
+tr=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+for want in '- transmission-config' '--rpc-url=/transmission/' '--download-dir=/data/downloads' \
+            'path: /transmission/web/' \
+            '"transmission":{"url":"http://transmission:9091","urlBase":"/transmission/"}' \
+            'image: ghcr.io/home-operations/transmission:4.1.4@sha256:'; do
+  grep -qF -- "$want" <<<"$tr" || { echo "the transmission render has no ${want}"; exit 1; }
+done
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'transmission' >/dev/null; then
+  echo "the default render mentions transmission: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== transmission render: sealed rpc-url and downloads, the Job's prefix, readiness; nothing when off"
 
 # A Seerr talks to one media server, so the Job's config names one per instance and a box
 # with both servers runs two Seerrs at names of their own. On a box with no Plex the server
@@ -434,14 +542,15 @@ done
 echo "== a Seerr set up against a server this release does not run: refused, naming the app"
 
 # Seerr with no media server at all is a request page nobody can sign in to: refused,
-# naming the two apps that would make it work.
+# naming the two apps that would make it work. The catalog's `requires` is the same rule,
+# so the refusal is the one every app's unmet requirement gets.
 err=$(mktemp)
 if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
      --set apps.plex.enabled=false --set apps.tautulli.enabled=false >/dev/null 2>"$err"; then
   echo "a release with Seerr and no media server rendered: nobody could sign in to it"
   rm -f "$err"; exit 1
 fi
-grep -qF 'apps.seerr: Seerr requests from one media server and this release runs neither' "$err" ||
+grep -qF 'apps.seerr.enabled: seerr needs plex or jellyfin: switch one on, or switch seerr off' "$err" ||
   { echo "Seerr with no media server failed without the refusal message:"; cat "$err"; rm -f "$err"; exit 1; }
 rm -f "$err"
 # A hosted instance's name is its `host` override, else <instance>.<domain>: the route, the
@@ -592,7 +701,7 @@ grep -qF 'noauth: true' <<<"$fb_plain" ||
   { echo "the filebrowser render with no provider address has no noauth: nobody could sign in to it"; exit 1; }
 grep -qF 'FILEBROWSER_OIDC_CLIENT_SECRET' <<<"$fb_plain" &&
   { echo "the filebrowser render with no provider address mounts a client secret nobody wrote"; exit 1; }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'filebrowser'; then
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'filebrowser' >/dev/null; then
   echo "the default render mentions filebrowser: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -731,7 +840,8 @@ fi
 echo "== qui render: every Sonarr and Radarr instance admits qui"
 
 # Every app on, both 4K pairs: each instance's ingress admits exactly the apps whose `calls`
-# name it. The spot list is integrations an operator sets up by hand (an Arr's Connect, a
+# name it, except Flood, whose one client is apps.flood.client rather than a static list.
+# The spot list is integrations an operator sets up by hand (an Arr's Connect, a
 # second media server, autobrr's usenet action), which nothing in e2e dials.
 calls_policy=$(mktemp)
 helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
@@ -753,11 +863,20 @@ for d in docs:
     admitted[name[: -len("-ingress")]] = {
         ((peer.get("podSelector") or {}).get("matchLabels") or {}).get("s5n.io/app") for peer in peers} - {None}
 problems = []
+# Flood's catalog `calls` names every client it can drive; apps.flood.client admits it to
+# the one it does. This render runs rtorrent, so that is the default client here.
+flood_client = "rtorrent"
 for inst, callers in sorted(admitted.items()):
     app = next((a for a in sorted(catalog, key=len, reverse=True) if inst == a or inst.startswith(a + "-")), None)
     want = {c for c, e in catalog.items() if app in (e.get("calls") or [])}
-    if callers != want:
-        problems.append(f"{inst} admits {sorted(callers)}, the catalog says {sorted(want)}")
+    want.discard("flood")
+    if app == flood_client:
+        if "flood" not in callers:
+            problems.append(f"{inst} does not admit flood, and apps.flood.client names {flood_client}")
+    elif "flood" in callers:
+        problems.append(f"{inst} admits flood, and apps.flood.client names {flood_client}")
+    if callers - {"flood"} != want:
+        problems.append(f"{inst} admits {sorted(callers - {'flood'})}, the catalog says {sorted(want)}")
 for callee, caller in spot:
     caller_app = caller.split("-")[0]
     if caller_app not in admitted.get(callee, set()):
@@ -773,6 +892,79 @@ if [ -n "$calls_problems" ]; then
   exit 1
 fi
 echo "== all-apps render: every instance admits exactly the apps whose calls name it"
+
+# `box shell` creates its pod at the time, so no catalog entry names it and no pod template
+# carries its labels: the toolbox policy and the clients' ingress peers are the whole of what
+# admits it. A shell whose policy is missing reaches the internet and no client's API.
+shell_render=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set gateway.host=box.example.com >"$shell_render"
+shell_problems=$(python3 - "$shell_render" <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+policies = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "NetworkPolicy"}
+problems = []
+toolbox = policies.get("t-toolbox")
+shell = {"app.kubernetes.io/instance": "t", "s5n.io/role": "shell"}
+if toolbox is None:
+    problems.append("the render has no t-toolbox policy")
+else:
+    if (toolbox["spec"].get("podSelector") or {}).get("matchLabels") != shell:
+        problems.append(f"t-toolbox selects {(toolbox['spec'].get('podSelector') or {}).get('matchLabels')}, want {shell}")
+    types = set(toolbox["spec"].get("policyTypes") or [])
+    if types != {"Ingress", "Egress"}:
+        problems.append(f"t-toolbox has policyTypes {sorted(types)}")
+    if toolbox["spec"].get("ingress"):
+        problems.append("t-toolbox admits ingress rules: nothing may dial a shell")
+    egress = toolbox["spec"].get("egress") or []
+    if not any(peer.get("ipBlock", {}).get("cidr") == "0.0.0.0/0"
+               for rule in egress for peer in (rule.get("to") or [])):
+        problems.append("t-toolbox has no route to the internet: rclone and aria2 reach nothing")
+    client_ports = {p.get("port") for rule in egress for p in (rule.get("ports") or [])}
+    if "http" not in client_ports:
+        problems.append(f"t-toolbox reaches no client's API port ({sorted(str(p) for p in client_ports)})")
+for app in ("qbittorrent", "transmission"):
+    policy = policies.get(f"{app}-ingress")
+    if policy is None:
+        problems.append(f"the render has no {app}-ingress policy")
+        continue
+    peers = [peer for rule in policy["spec"].get("ingress", []) for peer in (rule.get("from") or [])]
+    if not any((peer.get("podSelector") or {}).get("matchLabels") == shell for peer in peers):
+        problems.append(f"{app}-ingress does not admit the shell pod")
+print("; ".join(problems))
+PY
+)
+rm -f "$shell_render"
+if [ -n "$shell_problems" ]; then
+  echo "the shell pod's policies: $shell_problems"
+  exit 1
+fi
+# A rehearsal keeps the lock: the policy is there, and its internet rule is gone.
+rehearsal_render=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/rehearsal-values.yaml \
+  --set 'networkPolicy.apiServerCIDRs[0]=10.0.0.1/32' >"$rehearsal_render"
+rehearsal_problems=$(python3 - "$rehearsal_render" <<'PY'
+import sys, yaml
+
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+toolbox = next((d for d in docs if d.get("kind") == "NetworkPolicy"
+                and d["metadata"]["name"] == "t-toolbox"), None)
+problems = []
+if toolbox is None:
+    problems.append("a rehearsal render has no t-toolbox policy")
+elif any(peer.get("ipBlock", {}).get("cidr") in ("0.0.0.0/0", "::/0")
+         for rule in toolbox["spec"].get("egress") or [] for peer in (rule.get("to") or [])):
+    problems.append("a rehearsal's shell reaches the internet")
+print("; ".join(problems))
+PY
+)
+rm -f "$rehearsal_render"
+if [ -n "$rehearsal_problems" ]; then
+  echo "the rehearsal shell pod: $rehearsal_problems"
+  exit 1
+fi
+echo "== box shell: no ingress, DNS and the internet, the clients' API ports; a rehearsal keeps only DNS"
 
 # The link-local range is a VPS provider's metadata service (169.254.169.254), so the public
 # rule excepts it -- and NodeLocal DNS answers on a link-local address of its own
@@ -836,7 +1028,7 @@ grep -q '<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresse
   { echo "the wizard's server is not bound to loopback: a pod-network peer could reach the open wizard"; exit 1; }
 jf_inits=$(awk '/^      initContainers:/{f=1; next} /^      containers:/{f=0} f && /^        - name: /{print $3}' <<<"$jf")
 [ "$jf_inits" = "$(printf 'startup-wizard\nnetwork-config')" ] ||
-  { echo "jellyfin's init containers are '$(echo $jf_inits)': the wizard runs first and network-config, which owns the bind address, runs last"; exit 1; }
+  { echo "jellyfin's init containers are '$(tr '\n' ' ' <<<"$jf_inits")': the wizard runs first and network-config, which owns the bind address, runs last"; exit 1; }
 if grep -q 'value: /Startup' <<<"$jf_render" || grep -q 'value: /Library/VirtualFolders' <<<"$jf_render"; then
   echo "an HTTPRoute rule names a Jellyfin first-run prefix: the window is closed in the pod, not at the edge"
   exit 1
@@ -860,3 +1052,348 @@ if grep -q -- '--known-proxy=' <<<"$jf_noproxy"; then
   exit 1
 fi
 echo "== jellyfin: the wizard runs in an init container on loopback, network-config owns the bind address after it, the app container never sees its password"
+
+# Netronome's configuration is one config.toml the chart owns, written by an init container as the
+# app's user: a ConfigMap's mount point on the config claim is created root's, and a migrated tree
+# belongs to the seedbox's user. The file's content is internal/netconf's test; this checks the
+# values the chart passes it, that no ConfigMap is mounted over the claim, and the public readiness
+# route that reads the database.
+net=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+for want in 'netronome-config' '--conf=/config/config.toml' '--port=7575' '--base-url=/netronome' \
+            '--database=/config/netronome.db' '--config=/config/config.toml' '- name: HOME' \
+            'path: /netronome/api/auth/status'; do
+  grep -qF -- "$want" <<<"$net" || { echo "the netronome render has no ${want}"; exit 1; }
+done
+if grep -qF 'name: netronome-config' <<<"$net"; then
+  echo "the netronome render mounts a ConfigMap over the config claim: its mount point would be root's"
+  exit 1
+fi
+grep -qF 'mountPath: /data' <<<"$net" ||
+  { echo "the netronome render does not mount the data contract at /data"; exit 1; }
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -ci 'netronome' >/dev/null; then
+  echo "the default render mentions netronome: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== netronome render: one init container writes the config claim's file, its own prefix, its own login off, the public readiness route; nothing when off"
+
+# apps.<app>.route takes one app's web route off the Gateway: its workload, Service and
+# callers inside the release stay, and nothing on the box opens its page. An absent key is
+# on, and an app with instances takes the key once, for every instance it has.
+route_objects() { # route_objects <values file> [helm args...]: kind/name of every object
+  local values=$1
+  shift
+  helm template t charts/s5n -n seedbox -f "$values" "$@" |
+    awk '/^kind: /{kind=$2} /^  name: /{print kind "/" $2}'
+}
+has_object() { # has_object <kind/name> <objects>
+  printf '%s\n' "$2" | grep -qxF -- "$1"
+}
+routed=$(route_objects charts/s5n/ci/4k-values.yaml)
+has_object HTTPRoute/qbittorrent "$routed" ||
+  { echo "an app with no route key has no HTTPRoute: absent must mean on"; exit 1; }
+has_object HTTPRoute/qbittorrent "$(route_objects charts/s5n/ci/4k-values.yaml --set apps.qbittorrent.route=true)" ||
+  { echo "apps.qbittorrent.route=true rendered no HTTPRoute"; exit 1; }
+unrouted=$(route_objects charts/s5n/ci/4k-values.yaml --set apps.qbittorrent.route=false)
+has_object HTTPRoute/qbittorrent "$unrouted" &&
+  { echo "apps.qbittorrent.route=false still renders its HTTPRoute"; exit 1; }
+has_object StatefulSet/qbittorrent "$unrouted" ||
+  { echo "apps.qbittorrent.route=false removed its workload: only the web route comes off"; exit 1; }
+# An app with instances: one key, every instance. The workloads stay, every route goes.
+instances=$(route_objects charts/s5n/ci/4k-values.yaml --set apps.sonarr.route=false)
+for want in HTTPRoute/sonarr HTTPRoute/sonarr-4k; do
+  has_object "$want" "$instances" &&
+    { echo "apps.sonarr.route=false still renders ${want#*/}"; exit 1; }
+done
+for want in StatefulSet/sonarr StatefulSet/sonarr-4k; do
+  has_object "$want" "$instances" ||
+    { echo "apps.sonarr.route=false removed ${want#*/}: every instance keeps its workload"; exit 1; }
+done
+# A host of its own is a route's plumbing: unpublished, the name is claimed nowhere.
+hosted=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set apps.jellyfin.route=false)
+case "$(route_objects charts/s5n/ci/catalog-values.yaml --set apps.jellyfin.route=false)" in
+  *HTTPRoute/jellyfin*) echo "apps.jellyfin.route=false still renders its HTTPRoute"; exit 1 ;;
+esac
+grep -q 'jellyfin.box.example.com' <<<"$hosted" &&
+  { echo "apps.jellyfin.route=false still names jellyfin.box.example.com: an unpublished app claims no host"; exit 1; }
+# The Gateway is no longer admitted to that app's pod; its callers and the wiring Job are.
+route_policy=$(mktemp)
+helm template t charts/s5n -n seedbox -f charts/s5n/ci/4k-values.yaml \
+  --set apps.qbittorrent.route=false >"$route_policy"
+policy_problems=$(python3 - "$route_policy" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy"
+               and d["metadata"]["name"] == "qbittorrent-ingress"), None)
+if policy is None:
+    sys.exit("the unpublished qBittorrent render has no ingress policy")
+peers = [peer for rule in policy["spec"].get("ingress", []) for peer in (rule.get("from") or [])]
+problems = []
+if any(peer.get("namespaceSelector") for peer in peers):
+    problems.append("the Gateway's proxy is still admitted to a pod with no route")
+if not any(((peer.get("podSelector") or {}).get("matchLabels") or {}).get("s5n.io/role") == "wiring"
+           for peer in peers):
+    problems.append("the wiring Job is no longer admitted: nothing could configure the app")
+print("; ".join(problems))
+PY
+)
+rm -f "$route_policy"
+if [ -n "$policy_problems" ]; then
+  echo "an unpublished app's NetworkPolicy is wrong: $policy_problems"
+  exit 1
+fi
+# Nothing left to admit is an empty list: a `from` with no source, or a null, admits everyone.
+lonely=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.netronome.enabled=true --set apps.netronome.route=false --set wiring.enabled=false \
+  -s templates/networkpolicy.yaml | awk '/name: netronome-ingress/,/^---/')
+if ! grep -qE '^  ingress:$' <<<"$lonely" || ! grep -qxE '^    \[\]$' <<<"$lonely"; then
+  echo "an unpublished app with no caller renders no empty ingress list: its policy would admit everyone"
+  exit 1
+fi
+echo "== apps.<app>.route: absent and true publish, false takes the route, the host and the Gateway's admission; workloads stay"
+# Deluge is two processes from one image: the daemon holds the peer port and the web UI
+# serves the Service, so the probes and the http port are on the web container. The daemon's
+# RPC port is on the pod network whichever switch is set -- autobrr's downloader dials it --
+# and the desktop client's node port and account exist only with the switch.
+dl_on=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml)
+dl_off=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set apps.deluge.thinClient.enabled=false)
+dl_no_autobrr=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml \
+  --set apps.autobrr.enabled=false)
+for want in 'name: deluge-daemon' 'nodePort: 30084' '--thin-client' \
+            '/etc/s5n/keys/deluge-thin-client-password' 'deluge-thin-client-password' \
+            '--thin-user=' '--autobrr' '/etc/s5n/keys/deluge-autobrr-password'; do
+  grep -qF -- "$want" <<<"$dl_on" || { echo "the deluge render with the thin client on has no ${want}"; exit 1; }
+done
+# The peer Service is the app's on either switch, on the granted port, both protocols.
+for want in 'name: deluge-peers' 'nodePort: 30083' 'protocol: UDP'; do
+  grep -qF -- "$want" <<<"$dl_off" || { echo "the deluge render has no ${want}"; exit 1; }
+done
+if grep -qF 'name: deluge-daemon' <<<"$dl_off"; then
+  echo "the deluge render with the thin client off still exposes the daemon's port"
+  exit 1
+fi
+for want in 'deluge-thin-client-password' '--thin-client'; do
+  if grep -qF -- "$want" <<<"$dl_off"; then
+    echo "the deluge render with the thin client off still names ${want}"
+    exit 1
+  fi
+done
+grep -qF -- '--thin-user=' <<<"$dl_off" ||
+  { echo "the deluge render with the thin client off does not name the account any more: a line it left would stay in auth"; exit 1; }
+# autobrr's account is autobrr's: neither it nor its password renders when autobrr is off.
+for want in '--autobrr' '/etc/s5n/keys/deluge-autobrr-password'; do
+  if grep -qF -- "$want" <<<"$dl_no_autobrr"; then
+    echo "the deluge render with autobrr off still names ${want}"
+    exit 1
+  fi
+done
+dl_python=$(printf '%s' "$dl_on" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+set_ = [d for d in docs if d.get("kind") == "StatefulSet" and d["metadata"]["name"] == "deluge"]
+problems = []
+if len(set_) != 1:
+    problems.append("no deluge StatefulSet")
+else:
+    pod = set_[0]["spec"]["template"]["spec"]
+    containers = {c["name"]: c for c in pod["containers"]}
+    if set(containers) != {"deluge", "web"}:
+        problems.append("containers are %s, want the daemon and the web UI" % sorted(containers))
+    daemon = containers.get("deluge", {})
+    web = containers.get("web", {})
+    for probe in ("readinessProbe", "startupProbe", "livenessProbe"):
+        if probe in daemon:
+            problems.append("the daemon carries %s: it serves no HTTP" % probe)
+        if probe not in web:
+            problems.append("the web UI carries no %s" % probe)
+    if any(p.get("name") == "http" for p in daemon.get("ports", [])):
+        problems.append("the daemon declares the http port the web UI serves")
+    if not any(p.get("name") == "daemon" and p.get("containerPort") == 58846 for p in daemon.get("ports", [])):
+        problems.append("the daemon does not declare its RPC port on the pod network")
+    if not any(p.get("name") == "http" and p.get("containerPort") == 8112 for p in web.get("ports", [])):
+        problems.append("the web UI does not declare port 8112 as http")
+    if web.get("command") != ["/usr/local/bin/deluge-web"]:
+        problems.append("the web container command is %r" % (web.get("command"),))
+svc = [d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "deluge"]
+if len(svc) != 1:
+    problems.append("no deluge Service")
+elif not any(p.get("name") == "daemon" and p.get("port") == 58846 for p in svc[0]["spec"]["ports"]):
+    problems.append("the deluge Service carries no daemon port: autobrr dials deluge:58846")
+if problems:
+    sys.exit("; ".join(["deluge:"] + problems))
+')
+[ -z "$dl_python" ] || { echo "$dl_python"; exit 1; }
+# With the desktop switch off the daemon's RPC port admits autobrr's pods alone; with it on,
+# the node port carries packets no podSelector matches, so the rule admits every source and
+# the daemon account is the control.
+dl_policy=$(printf '%s' "$dl_off" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "deluge-ingress"), None)
+if policy is None:
+    sys.exit("the deluge render has no ingress policy")
+rules = [rule for rule in policy["spec"].get("ingress", [])
+         if any(p.get("port") == "daemon" for p in rule.get("ports") or [])]
+if len(rules) != 1:
+    sys.exit("the deluge policy has %d daemon rules, want one" % len(rules))
+peers = rules[0].get("from") or []
+if [((peer.get("podSelector") or {}).get("matchLabels") or {}).get("s5n.io/app") for peer in peers] != ["autobrr"]:
+    sys.exit("the daemon rule admits %r, want autobrr alone" % (peers,))
+')
+[ -z "$dl_policy" ] || { echo "$dl_policy"; exit 1; }
+dl_open=$(printf '%s' "$dl_on" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == "deluge-ingress"), None)
+if policy is None:
+    sys.exit("the deluge render has no ingress policy")
+rules = [rule for rule in policy["spec"].get("ingress", [])
+         if any(p.get("port") == "daemon" for p in rule.get("ports") or [])]
+if len(rules) != 1:
+    sys.exit("the deluge policy has %d daemon rules, want one" % len(rules))
+if rules[0].get("from"):
+    sys.exit("the daemon rule still names peers %r: a desktop packet matches none" % (rules[0]["from"],))
+')
+[ -z "$dl_open" ] || { echo "$dl_open"; exit 1; }
+if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'deluge'; then
+  echo "the default render mentions deluge: an opt-in app must render nothing when it is off"
+  exit 1
+fi
+echo "== deluge render: the daemon's RPC port is the Service's, autobrr alone dials it until the desktop switch opens it; the web UI serves the route, and the switch's node port and account render only with it"
+# A granted port is the grant's; whether it is a Service on the node is the user's
+# (apps.<app>.<block>.enabled, open for every peer and sync port and closed for Deluge's
+# daemon). Closed renders no Service for that block at all, so a box that never needed the
+# port answers nothing there; the port stays the app's own, and the release's own ClusterIP
+# path -- autobrr's daemon port on Deluge's Service -- is untouched.
+port_defaults=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set login=example --set apps.deluge.enabled=true --set apps.deluge.torrent.port=30079)
+grep -qF 'name: deluge-peers' <<<"$port_defaults" ||
+  { echo "a granted peer port renders no Service without a switch: the default must be open"; exit 1; }
+if grep -qF 'name: deluge-daemon' <<<"$port_defaults"; then
+  echo "Deluge's daemon Service renders without its switch: the desktop client's port starts closed"
+  exit 1
+fi
+for app in qbittorrent transmission rtorrent deluge; do
+  closed=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+    --set apps."$app".torrent.enabled=false)
+  if grep -qF "name: ${app}-peers" <<<"$closed"; then
+    echo "apps.${app}.torrent.enabled=false still renders ${app}-peers"
+    exit 1
+  fi
+  for other in qbittorrent transmission rtorrent deluge; do
+    [ "$other" = "$app" ] && continue
+    grep -qF "name: ${other}-peers" <<<"$closed" ||
+      { echo "closing ${app}'s port took ${other}'s Service with it"; exit 1; }
+  done
+done
+# The number is the app's own on either switch: peers learn it from the tracker, so closing
+# the Service must not move the port the client listens on.
+closed_qbt=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.qbittorrent.torrent.enabled=false)
+if ! grep -qF 'name: QBT_TORRENTING_PORT' <<<"$closed_qbt" ||
+  ! grep -qF 'value: "30080"' <<<"$closed_qbt"; then
+  echo "apps.qbittorrent.torrent.enabled=false moved the peer port the app listens on"
+  exit 1
+fi
+# A closed port is closed to the cluster too: the rule that admits every source on the
+# granted port exists while its node Service does, and a pod on another box is no less a
+# stranger. Each template branch that writes such a rule is checked.
+peer_rule_problem() { # peer_rule_problem <render> <policy> <port> <open|closed>
+  printf '%s' "$1" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+policy = next((d for d in docs if d.get("kind") == "NetworkPolicy" and d["metadata"]["name"] == sys.argv[1]), None)
+if policy is None:
+    sys.exit("no " + sys.argv[1])
+rules = [rule for rule in policy["spec"].get("ingress") or []
+         if any(p.get("port") == sys.argv[2] for p in rule.get("ports") or [])]
+if sys.argv[3] == "open":
+    if len(rules) != 1:
+        sys.exit("%s has %d rules on %s, want the one that admits a peer from outside" % (sys.argv[1], len(rules), sys.argv[2]))
+    if rules[0].get("from"):
+        sys.exit("%s names sources on %s: a peer off this box matches none of them" % (sys.argv[1], sys.argv[2]))
+elif rules:
+    sys.exit("%s admits every source on %s while the port is closed" % (sys.argv[1], sys.argv[2]))
+' "$2" "$3" "$4"
+}
+qbt_open=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml)
+problem=$(peer_rule_problem "$qbt_open" qbittorrent-ingress bt-tcp open)
+[ -z "$problem" ] || { echo "$problem"; exit 1; }
+problem=$(peer_rule_problem "$closed_qbt" qbittorrent-ingress bt-tcp closed)
+[ -z "$problem" ] || { echo "$problem: apps.qbittorrent.torrent.enabled=false"; exit 1; }
+closed_rt=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.rtorrent.torrent.enabled=false)
+problem=$(peer_rule_problem "$closed_rt" rtorrent-ingress bt-tcp closed)
+[ -z "$problem" ] || { echo "$problem: apps.rtorrent.torrent.enabled=false"; exit 1; }
+closed_sync=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.syncthing.sync.enabled=false)
+problem=$(peer_rule_problem "$closed_sync" syncthing-ingress sync-tcp closed)
+[ -z "$problem" ] || { echo "$problem: apps.syncthing.sync.enabled=false"; exit 1; }
+closed_dl=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.deluge.thinClient.enabled=false)
+if grep -qF 'name: deluge-daemon' <<<"$closed_dl"; then
+  echo "apps.deluge.thinClient.enabled=false still renders the daemon's node Service"
+  exit 1
+fi
+grep -qF 'name: deluge-peers' <<<"$closed_dl" ||
+  { echo "the thin client's switch took Deluge's peer Service with it"; exit 1; }
+dl_cluster=$(printf '%s' "$closed_dl" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+svc = [d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "deluge"]
+if len(svc) != 1:
+    sys.exit("the deluge render with the thin client off carries %d deluge Services, want the ClusterIP one" % len(svc))
+if svc[0]["spec"]["type"] != "ClusterIP":
+    sys.exit("the deluge Service is a %s with the thin client off: only the node Service comes off" % svc[0]["spec"]["type"])
+if not any(p.get("name") == "daemon" and p.get("port") == 58846 for p in svc[0]["spec"]["ports"]):
+    sys.exit("the thin client off took the daemon port autobrr dials from the ClusterIP Service")
+')
+[ -z "$dl_cluster" ] || { echo "$dl_cluster"; exit 1; }
+if grep -qF 'name: syncthing-sync' <<<"$closed_sync"; then
+  echo "apps.syncthing.sync.enabled=false still renders syncthing-sync"
+  exit 1
+fi
+grep -qF -- '--sync-port=30081' <<<"$closed_sync" ||
+  { echo "apps.syncthing.sync.enabled=false took the sync port the app listens on"; exit 1; }
+echo "== apps.<app>.<block>.enabled: a closed granted port renders no node Service, keeps the app's own port and the release's ClusterIP path; peer and sync ports start open, Deluge's daemon port closed"
+
+# An app's web route is a fact the Job needs: apps.<app>.route=false means the Gateway
+# publishes no address for it, so wiring.json says so and the Job hands out none. The
+# addresses stay in the config, so turning the route back on needs no values change. A
+# release that runs none of those apps carries no key at all: a released s5n image
+# reads this config strictly, and one it did not ship would fail the Job.
+routes_json() { # routes_json <values file> [helm args...]: this render's Job config
+  local values=$1; shift
+  helm template t charts/s5n -n seedbox -f "$values" \
+    --set gateway.host=box.example.com "$@" -s templates/wiring.yaml |
+    awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+}
+routes_off=$(routes_json charts/s5n/ci/catalog-values.yaml --set apps.seerr.route=false \
+  --set apps.jellyfin.route=false --set apps.sabnzbd.route=false)
+ROUTES_OFF="$routes_off" python3 - <<'PY' || exit 1
+import json, os, sys
+cfg = json.loads(os.environ["ROUTES_OFF"])
+routes = cfg.get("routes")
+if not isinstance(routes, dict):
+    sys.exit("wiring.json carries no routes, so the Job cannot know which apps it may name an address for")
+if sorted(routes) != ["jellyfin", "sabnzbd", "seerr"]:
+    sys.exit(f"wiring.json routes names {sorted(routes)}, want the apps whose address the Job prints")
+for app in ("seerr", "jellyfin", "sabnzbd"):
+    if routes[app] is not False:
+        sys.exit(f"apps.{app}.route is off and wiring.json routes names it {routes[app]!r}")
+if not cfg["seerrs"][0].get("publicUrl"):
+    sys.exit("the unpublished render dropped Seerr's publicUrl: turning its route back on would need a values change")
+if not cfg["jellyfin"].get("url") or not cfg["sabnzbd"].get("url"):
+    sys.exit("the unpublished render dropped an app's address")
+PY
+routes_on=$(routes_json charts/s5n/ci/catalog-values.yaml)
+ROUTES_ON="$routes_on" python3 - <<'PY' || exit 1
+import json, os, sys
+routes = json.loads(os.environ["ROUTES_ON"]).get("routes") or {}
+unpublished = sorted(app for app, on in routes.items() if on is not True)
+if unpublished:
+    sys.exit(f"a render with no route off publishes {unpublished} as unpublished")
+PY
+routes_default=$(routes_json charts/s5n/ci/default-values.yaml --set apps.seerr.enabled=false)
+ROUTES_DEFAULT="$routes_default" python3 - <<'PY' || exit 1
+import json, os, sys
+if "routes" in json.loads(os.environ["ROUTES_DEFAULT"]):
+    sys.exit("a release that runs none of the apps names a routes key the shipped s5n image may not read")
+PY
+echo "== apps.<app>.route: wiring.json carries the printed apps' state, false only where the Gateway publishes none"

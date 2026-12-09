@@ -92,6 +92,18 @@ func OpenOwned(dir string, uid int) (*Anchor, error) {
 	return anchor, nil
 }
 
+// CheckOwned is OpenOwned's rule without keeping the directory open: a caller that
+// decides now and writes later (a question whose answer box makes after the last
+// one) refuses what the write would refuse, at the moment a person can still give
+// another path. It holds nothing: the handle is closed before it returns.
+func CheckOwned(dir string, uid int) error {
+	anchor, err := OpenOwned(dir, uid)
+	if err != nil {
+		return err
+	}
+	return anchor.Close()
+}
+
 // rootsAlone checks that only root can change what dir names: every directory on
 // the way to it, as written and as its links resolve, is root's and writable by
 // nobody else (a sticky one, like /tmp, only by an entry's own owner, which the next

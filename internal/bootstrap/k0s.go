@@ -116,7 +116,9 @@ func (ExecRunner) Run(ctx context.Context, path string, args ...string) ([]byte,
 //
 // /readyz alone is not the answer: it turns true a moment before the node object
 // exists, and the next decision refuses a cluster listing no nodes. So it waits for
-// both: readyz, and one node whose Ready condition is true.
+// both: readyz, and one node whose Ready condition is true. readyz is the apiserver's
+// own bar (pkg/server/config.go:203, :936 at v0.37.2) and says nothing of a resource's
+// watch cache, which refuses a LIST until it fills (pkg/storage/cacher/cacher.go:768).
 type APIReadiness struct {
 	// ConfigPath is the admin kubeconfig. Empty means K0sAdminConfig.
 	ConfigPath string
@@ -177,6 +179,25 @@ func (a APIReadiness) NodeIPs(ctx context.Context) ([]string, error) {
 	return ips, nil
 }
 
+// KubeletVersion is the one node's kubelet version, which is the Kubernetes version the
+// binary box would move is already serving.
+func (a APIReadiness) KubeletVersion(ctx context.Context) (string, error) {
+	client, base, err := a.client()
+	if err != nil {
+		return "", err
+	}
+	nodes, err := listNodes(ctx, client, base)
+	if err != nil {
+		return "", err
+	}
+	for _, item := range nodes.Items {
+		if v := item.Status.NodeInfo.KubeletVersion; v != "" {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("the node reported no kubelet version")
+}
+
 // client is one attempt's API client: the admin kubeconfig, read fresh every
 // time, and the base URL it reaches.
 func (a APIReadiness) client() (*http.Client, string, error) {
@@ -199,7 +220,8 @@ func (a APIReadiness) client() (*http.Client, string, error) {
 	return client, base, nil
 }
 
-// nodeList is the part of /api/v1/nodes box reads: Ready, and registered addresses.
+// nodeList is the part of /api/v1/nodes box reads: Ready, registered addresses and the
+// kubelet version.
 type nodeList struct {
 	Items []struct {
 		Status struct {
@@ -211,6 +233,9 @@ type nodeList struct {
 				Type    string `json:"type"`
 				Address string `json:"address"`
 			} `json:"addresses"`
+			NodeInfo struct {
+				KubeletVersion string `json:"kubeletVersion"`
+			} `json:"nodeInfo"`
 		} `json:"status"`
 	} `json:"items"`
 }

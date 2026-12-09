@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
+	"strings"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
-	"github.com/swizzin/s5n/internal/hostguard"
 	"github.com/swizzin/s5n/internal/notice"
-	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -25,17 +23,21 @@ import (
 type updateFlags struct {
 	*applyFlags
 	check       *bool
+	retry       *bool
 	plain       *bool
 	timer       *bool
 	record      *string
 	holdBox     *bool
 	rollbackBox *bool
+	// releaseBase is the e2e's k0s fixture server, a dev switch and not a flag.
+	releaseBase string
 }
 
 func addUpdateFlags(fs *flag.FlagSet) *updateFlags {
 	o := &updateFlags{
 		applyFlags: addApplyFlags(fs),
 		check:      fs.Bool("check", false, "show what update would do; change nothing"),
+		retry:      fs.Bool("retry", false, "take the newest held release again, and nothing else (default: off)"),
 		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		timer:      fs.Bool("timer", false, "run as the update timer: check only when one is due, and post notices"),
 		// The record is bootstrap's; update writes its state beside it. apply and
@@ -57,7 +59,7 @@ func (o *updateFlags) statePath() string { return update.FilePath(*o.record) }
 
 // options is what the Updater runs every step's apply with.
 func (o *updateFlags) options() update.Options {
-	return update.Options{Apply: o.applyFlags.options(), Check: *o.check}
+	return update.Options{Apply: o.applyFlags.options(), Check: *o.check, Retry: *o.retry}
 }
 
 // stepOptions adds the cluster-derived values: claims, per-host TLS and holds.
@@ -74,7 +76,7 @@ func (o *updateFlags) stepOptions(kc string, out say.Reporter, resolver setup.Re
 // runOptions keeps stepOptions: plain options would install default claims, no
 // listener, and the image a rollback avoided.
 func (o *updateFlags) runOptions(step release.Options) update.Options {
-	return update.Options{Apply: step, Check: *o.check}
+	return update.Options{Apply: step, Check: *o.check, Retry: *o.retry}
 }
 
 // selfUpdateOptions is the version, release page, package and hold.
@@ -99,6 +101,24 @@ func updateHelm(kubeconfig, namespace string) (*release.Helm, error) {
 	h.Timeout = update.DefaultHealthWait
 	h.HooksOnly = true
 	return h, nil
+}
+
+// retryRefusal answers what --retry cannot be combined with: it names the release
+// itself, and it runs the update. --hold-box is not one: it holds box's own
+// replacement, and --retry takes a chart release, so each names a different thing.
+func retryRefusal(o *updateFlags) error {
+	if !*o.retry {
+		return nil
+	}
+	switch {
+	case strings.TrimSpace(*o.chart.version) != "":
+		return errors.New("--retry takes no --chart-version: it names the newest held release itself")
+	case *o.check:
+		return errors.New("--retry runs the update, so it cannot be a --check")
+	case *o.timer:
+		return errors.New("a timer run never names a release, so --retry cannot be a --timer run")
+	}
+	return nil
 }
 
 // updateChartSource is one OCIChart, so the settled release is each step's
@@ -140,18 +160,21 @@ func runUpdate(ctx context.Context, args []string) {
 	// --box-releases for the self-update e2e's own page.
 	pathsInNode, args, err := takePathsInNode(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	dnsFile, args, err := takeDevFlag(args, "dns-file")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	boxReleases, args, err := takeDevFlag(args, "box-releases")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
+	}
+	// --k0s-release-base is the e2e's fixture server: the k0s it serves is the one box
+	// downloads, and the chart's sum is the fixture's.
+	k0sReleaseBase, args, err := takeDevFlag(args, "k0s-release-base")
+	if err != nil {
+		fatal(err, 2)
 	}
 	var resolver setup.Resolver = setup.NetResolver{}
 	if dnsFile != "" {
@@ -162,29 +185,25 @@ func runUpdate(ctx context.Context, args []string) {
 	usageFor(fs, updateHelp)
 	o := addUpdateFlags(fs)
 	if err := parseNoArgs(fs, "update", args); err != nil {
-		fmt.Fprintf(os.Stderr, "box: %v\n", err)
-		os.Exit(2)
+		fatal(err, 2)
 	}
 	o.pathsInNode = pathsInNode
+	o.releaseBase = k0sReleaseBase
 	if *o.valuesPath == "" {
 		// No values file is said before replacing box or opening the cluster.
-		fmt.Fprintln(os.Stderr, "box: no values file: pass --values")
-		os.Exit(2)
+		fatal(errors.New("no values file: pass --values"), 2)
 	}
 	if *o.timer && *o.check {
 		// A timer run is the update; a check would never move a box.
-		fmt.Fprintln(os.Stderr, "box: --timer runs the update the timer would, so it cannot be a --check")
-		os.Exit(2)
+		fatal(errors.New("--timer runs the update the timer would, so it cannot be a --check"), 2)
+	}
+	if err := retryRefusal(o); err != nil {
+		fatal(err, 2)
 	}
 
 	yes, plain := o.unattended()
 	out := newOutput(terminalSet(plain), yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := hostFiles(out, *o.record, *o.grantPath); err != nil {
-		out.Error(err)
-		os.Exit(1)
-	}
-
 	// Every update reads root's config: it says whether to take a new box, and a
 	// parse failure refuses by line rather than silently stopping updates.
 	conf, _, err := hostconf.Load(hostconf.Path(*o.record))
@@ -239,133 +258,6 @@ func runUpdate(ctx context.Context, args []string) {
 	}
 }
 
-// guardOnUpdate is what an update does about the host guard: a box whose record
-// says box installed the cluster and whose file has never answered gets the rule
-// written and proven, its boot unit installed and the answer written with the way
-// back. Every other box is left alone, because the question is bootstrap's to ask.
-type guardOnUpdate struct {
-	record   string
-	unitDir  string
-	planOnly bool
-	conf     hostconf.Config
-	// release is the box that turns it on, named in the comment: the file has to
-	// say who did it.
-	release string
-	out     say.Reporter
-	// Post tells root's notice address; nil posts nothing.
-	Post    func(notice.Notice)
-	Options notice.Options
-	// Kubeconfig, Reads and Host are the guard's seams: nil builds the cluster
-	// read from the run's kubeconfig, and a test passes fakes.
-	Kubeconfig string
-	Reads      func() (platform.GuardCluster, error)
-	Host       platform.HostGuard
-}
-
-// run turns the guard on, or says once why it is not on. It returns nothing: an
-// update's chart work runs either way, so a failure here is one warning.
-func (g guardOnUpdate) run(ctx context.Context) {
-	if g.conf.GuardSet {
-		return
-	}
-	rec, err := bootstrap.FilesystemRecords{Path: g.record}.Load()
-	if err != nil {
-		g.notOn("the cluster record cannot be read: " + err.Error())
-		return
-	}
-	if rec == nil || rec.Source != bootstrap.SourceK0sManaged {
-		return
-	}
-	uids, err := hostguard.TrustedUIDs(hostguard.LinuxProc{})
-	if err != nil {
-		g.notOn(err.Error())
-		return
-	}
-	reads := g.Reads
-	if reads == nil {
-		reads = func() (platform.GuardCluster, error) { return platform.NewGuardCluster(g.Kubeconfig) }
-	}
-	d := &platform.Decision{
-		Say:        g.out,
-		Guard:      platform.GuardState{On: true, Installed: true, Trusted: uids},
-		GuardReads: reads,
-		HostGuard:  g.Host,
-	}
-	res := d.RunGuard(ctx)
-	if !res.On {
-		g.notOn(res.Warning)
-		return
-	}
-	installGuard(ctx, true, g.unitDir, g.record, g.planOnly, unitInLog{g.out})
-	if err := g.saveAnswer(); err != nil {
-		// The rule is on; only the record of who turned it on is missing, so the
-		// next update writes the table again.
-		say.Or(g.out, nil).Warn("the host guard is on, but box could not record it in " + hostconf.Path(g.record) + ": " + err.Error())
-	}
-	// What this run did, and the one way back: an update turns the guard on without
-	// anyone answering, so it has to say how to undo it.
-	say.Or(g.out, nil).Rows([]say.Row{
-		{Mark: say.MarkDone, Name: guardRowName, Facts: []string{"on", "host processes cannot reach the pod network"}},
-		{Mark: say.MarkNote, Name: "turn it off", Facts: []string{"set guard.host to off in " + hostconf.FileName + ", then"}, Command: sudoBootstrap},
-	})
-	if g.Post != nil {
-		g.Post(notice.Guard(g.Options, true, ""))
-	}
-}
-
-// guardCheck is what `box update --check` says about the host guard: the row the
-// real run would plan, and nothing at all when it would do nothing.
-func guardCheck(out say.Reporter, record string, conf hostconf.Config) {
-	if row, ok := guardCheckRow(record, conf); ok {
-		out.Rows([]say.Row{row})
-	}
-}
-
-// guardCheckRow is what a check says, from the two facts guardOnUpdate decides on:
-// no answer in root's file, and a cluster box installed. Detection needs the
-// cluster, so a check does not read it.
-func guardCheckRow(record string, conf hostconf.Config) (say.Row, bool) {
-	if conf.GuardSet {
-		return say.Row{}, false
-	}
-	rec, err := bootstrap.FilesystemRecords{Path: record}.Load()
-	if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged {
-		return say.Row{}, false
-	}
-	return say.Row{Mark: string(say.Install), Name: guardRowName, Facts: []string{"this update would turn it on", "host processes cannot reach the pod network"}}, true
-}
-
-// unitInLog is a reporter whose screen already carries the guard's row: the boot
-// unit's own line is the log's.
-type unitInLog struct{ say.Reporter }
-
-func (u unitInLog) Muted(text string) { u.Detail(text) }
-
-// saveAnswer writes the on line into root's file; a host upgraded by hand has
-// none, and the template is what bootstrap would have written.
-func (g guardOnUpdate) saveAnswer() error {
-	path := hostconf.Path(g.record)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		raw = hostconf.Template()
-	} else if err != nil {
-		return err
-	}
-	out, err := hostconf.SetGuardOn(raw, g.release)
-	if err != nil {
-		return err
-	}
-	return hostconf.Write(path, out)
-}
-
-// notOn is the one warning, and the one notice, a guard that is not on leaves.
-func (g guardOnUpdate) notOn(reason string) {
-	say.Or(g.out, nil).Warn("the host guard is not on: " + reason + "; this update carried on, and the next one tries again")
-	if g.Post != nil {
-		g.Post(notice.Guard(g.Options, false, reason))
-	}
-}
-
 // updateCharts is the chart half: plan, steps, applies. It returns failures
 // instead of exiting, because a timer's wake reads health after it whatever it
 // returned.
@@ -398,12 +290,16 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		}
 	}
 
-	// Two host steps before the chart moves: a k0s box box installed gets its unused
-	// components turned off, and one that has never answered the guard question gets
-	// it turned on. A check changes nothing, so it says below what a run would do.
-	if !*o.check {
-		trimOnUpdate{record: *o.record, out: out}.run(ctx)
-		guardOnUpdate{
+	// The host and the platform, per hop: k0s's unused components off, the platform at
+	// the hop's release's pins, and the guard on a box whose file has never answered.
+	// A check changes nothing, so it says below what a run would do.
+	conv := converge{
+		record:      *o.record,
+		kubeconfig:  *o.kubeconfig,
+		releaseBase: o.releaseBase,
+		out:         out,
+		idle:        true,
+		turnOn: &guardTurnOn{
 			record:     *o.record,
 			planOnly:   hostGuardPlanOnly,
 			conf:       conf,
@@ -413,7 +309,7 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 			Options:    noticeOpts,
 			Kubeconfig: kc,
 			Host:       guardRun{record: *o.record, planOnly: hostGuardPlanOnly}.host(),
-		}.run(ctx)
+		},
 	}
 
 	// One chart source: the settled release is each step's install.
@@ -455,12 +351,39 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		Apply: func(ctx context.Context, opts release.Options) (release.Result, error) {
 			return applyThenSettle(ctx, applierFor(charts, out, kc, opts.SkipHooks).Apply, opts, holds)
 		},
+		// The host and platform first, at this hop's release's pins: a new chart may
+		// lean on the new platform, never the other way round.
+		Converge: func(ctx context.Context, step update.Step) error {
+			ch, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: step.To})
+			if err != nil {
+				return err
+			}
+			hop := conv
+			hop.pins = ch.Pins
+			return hop.run(ctx)
+		},
 		Holds: update.FileHolds{},
 		// A tag pin is re-resolved on every update: a rebuilt tag is a move.
 		Pins:     release.Registry{},
 		PinStore: update.FilePins{},
-		Confirm:  confirmer(out, yes),
-		State:    update.FileState{Path: o.statePath()},
+		// The one-minor rule: what the k0s on a cluster box installed runs, and each
+		// release's pin. A box whose cluster is not box's answers "" and reads none.
+		K0sRunning: func(ctx context.Context) (string, error) {
+			rec, err := bootstrap.FilesystemRecords{Path: *o.record}.Load()
+			if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged {
+				return "", nil
+			}
+			return bootstrap.K0sRunningVersion(ctx)
+		},
+		K0sPin: func(ctx context.Context, version string) (string, error) {
+			ch, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: version})
+			if err != nil {
+				return "", err
+			}
+			return ch.Pins.K0s, nil
+		},
+		Confirm: confirmer(out, yes),
+		State:   update.FileState{Path: o.statePath()},
 		Notify: func(ctx context.Context, n update.Notice) {
 			post(noticeFrom(noticeOpts, n))
 		},
@@ -474,11 +397,39 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		}
 		return reportUpdateFailure(out, res, portRangeHint(err))
 	}
-	// A check is silent no longer: the plan says what a real run would turn off and
-	// turn on, from the record and the unit, and reads no cluster.
+	// A check changes nothing: it says what a run would turn off, turn on and move,
+	// from the record, the unit and the releases the cluster reports.
 	if *o.check {
+		target, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: res.Target})
+		if err != nil {
+			return err
+		}
+		// The k0s move comes first in a run, and so in a check: the binary's own
+		// version against the release's pin.
+		hopCheck{record: *o.record, pins: target.Pins, out: out}.run()
 		trimCheck{record: *o.record, out: out}.run()
 		guardCheck(out, *o.record, conf)
+		check := conv
+		check.pins = target.Pins
+		if err := convergeCheck(ctx, check); err != nil {
+			return err
+		}
+		return nil
+	}
+	// The release already moved: a box whose chart was current still converges at the
+	// pins of the release it runs, which is how the first update after this one catches
+	// up a platform the run before it froze.
+	if res.Current {
+		target, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: res.Target})
+		if err != nil {
+			return err
+		}
+		current := conv
+		current.pins = target.Pins
+		if err := current.run(ctx); err != nil {
+			out.Note(err.Error())
+			return say.Reported{Err: err}
+		}
 	}
 	return nil
 }
