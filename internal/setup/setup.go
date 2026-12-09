@@ -1697,26 +1697,14 @@ func same(current, want any) bool {
 }
 
 // sameStrings compares two lists element by element, whatever YAML decoded them
-// as: the allow list is authored as text and read back as []any.
+// as: a grant list reads back as []any and an answer may be either.
 func sameStrings(current, want any) bool {
-	w, ok := want.([]string)
+	got, ok := stringList(current)
 	if !ok {
 		return false
 	}
-	var got []string
-	switch c := current.(type) {
-	case []string:
-		got = c
-	case []any:
-		got = make([]string, 0, len(c))
-		for _, item := range c {
-			text, ok := item.(string)
-			if !ok {
-				return false
-			}
-			got = append(got, text)
-		}
-	default:
+	w, ok := stringList(want)
+	if !ok {
 		return false
 	}
 	if len(got) != len(w) {
@@ -1728,6 +1716,25 @@ func sameStrings(current, want any) bool {
 		}
 	}
 	return true
+}
+
+// stringList is one answer as text, []string or YAML's []any.
+func stringList(v any) ([]string, bool) {
+	switch c := v.(type) {
+	case []string:
+		return c, true
+	case []any:
+		out := make([]string, 0, len(c))
+		for _, item := range c {
+			text, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, text)
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 func asInt(v any) (int64, bool) {

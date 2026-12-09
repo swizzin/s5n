@@ -1565,3 +1565,35 @@ func TestABlankClaimTokenRecordsNone(t *testing.T) {
 	}
 	t.Fatal("the transient question was never asked")
 }
+
+// A second run over the same pod network writes no grant key: the grant decodes a
+// list as []any, and an answer that is one must compare equal to it. Three keys a
+// re-run rewrote every time read as a change the person never made.
+func TestASecondRunOverTheSamePodNetworkWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	cat, err := catalog.Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	h.decision.Catalog = cat
+	h.chartDir = "../../charts/s5n"
+	h.decision.Schema = chartAt(t, h.chartDir).Schema
+	h.decision.GatewayIP = func(context.Context) (string, error) { return "10.0.0.1", nil }
+	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
+		return []string{"10.42.0.0/16", "10.43.0.0/16"}, nil
+	}
+	h.decision.NodePorts = func(context.Context) ([]NodePort, error) { return nil, nil }
+	h.decision.Rand = func(int) int { return 0 }
+	opts := h.unattended()
+	opts.Apps = []string{"none"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("first run: %v\n%s", err, h.out)
+	}
+	res, err := h.run(opts)
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, h.out)
+	}
+	if len(res.GrantChanged) != 0 {
+		t.Fatalf("the second run rewrote %v, want nothing", res.GrantChanged)
+	}
+}
