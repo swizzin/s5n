@@ -513,6 +513,16 @@ func statusWiringRow(f statusFacts) say.Row {
 	case f.WiringReason != "":
 		row.Facts = []string{statusUnreadable(f.WiringReason)}
 	case f.Wiring.Status == "ok":
+		if n := statusWiringPending(f.Wiring); n > 0 {
+			verb := "wait"
+			if n == 1 {
+				verb = "waits"
+			}
+			row.Mark = say.MarkNeeds
+			row.Facts = []string{fmt.Sprintf("pending %s, %s %s on a person",
+				statusAt(f.Wiring.FinishedAt), statusCount(n, "check"), verb)}
+			break
+		}
 		row.Mark = say.MarkDone
 		row.Facts = []string{"ok " + statusAt(f.Wiring.FinishedAt) + ", " + statusWiringDid(f.Wiring)}
 	case f.Wiring.Status == "":
@@ -522,6 +532,18 @@ func statusWiringRow(f statusFacts) say.Row {
 		row.Facts = []string{f.Wiring.Status + " " + statusAt(f.Wiring.FinishedAt) + ", " + statusWiringStopped(f.Wiring)}
 	}
 	return row
+}
+
+// statusWiringPending is how many checks wait on a person: the receipt is ok but
+// not done until every one of them is.
+func statusWiringPending(res wiring.Result) int {
+	n := 0
+	for _, step := range res.Steps {
+		if step.Result == "pending" {
+			n++
+		}
+	}
+	return n
 }
 
 // statusWiringDid is what a passing run changed, folded to one clause.

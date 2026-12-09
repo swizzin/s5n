@@ -2481,7 +2481,8 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
 - **seedbox** holds the rows that are not apps: the release when it failed, with the
   command that clears it, then wiring and storage:
   - **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
-    3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
+    3 writes`, `pending Nov 30 03:14, 3 checks wait on a person` while a check still
+    needs its answer, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
     sonarr/downloadclient`.
   - **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
     (76%) · config /srv/s5n/config 41.0 GiB of 100.0 GiB (41%)`, in binary units with one

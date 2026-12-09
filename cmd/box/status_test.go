@@ -485,6 +485,25 @@ func TestStatusWiring(t *testing.T) {
 			want: "✓ wiring         ok Nov 30 03:14, 1 write",
 		},
 		{
+			name: "checks that wait on a person read pending",
+			edit: func(f *statusFacts) {
+				f.Wiring.Steps = []wiring.Step{
+					{Name: "qbittorrent/login", Result: "ok"},
+					{Name: "plex/claim", Result: "pending"},
+					{Name: "seerr/plex", Result: "pending"},
+					{Name: "sabnzbd/servers", Result: "pending"},
+				}
+			},
+			want: "! wiring         pending Nov 30 03:14, 3 checks wait on a person",
+		},
+		{
+			name: "one check that waits on a person reads singular",
+			edit: func(f *statusFacts) {
+				f.Wiring.Steps = []wiring.Step{{Name: "plex/claim", Result: "pending"}}
+			},
+			want: "! wiring         pending Nov 30 03:14, 1 check waits on a person",
+		},
+		{
 			name: "a failed run names the check it stopped at",
 			edit: func(f *statusFacts) {
 				f.Wiring.Status = "failed"
