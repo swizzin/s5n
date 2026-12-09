@@ -241,6 +241,70 @@ func TestTheSCGIListenerRefusesAHiddenCommandInALoad(t *testing.T) {
 	}
 }
 
+// TestTheSCGIListenerIgnoresAConnectionThatSendsNothing: Flood's startup check opens
+// the port and closes it without a byte. That is not a request, so nothing is logged
+// and nothing is answered.
+func TestTheSCGIListenerIgnoresAConnectionThatSendsNothing(t *testing.T) {
+	rpc := newFakeRPC(t, nil)
+	log, addr := newSCGI(t, rpc.socket())
+
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if cw, ok := conn.(*net.TCPConn); ok {
+		if err := cw.CloseWrite(); err != nil {
+			t.Fatalf("close write: %v", err)
+		}
+	}
+	data, err := io.ReadAll(conn)
+	if err != nil && len(data) == 0 {
+		t.Fatalf("read: %v", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("the filter answered a connection that sent nothing: %q", data)
+	}
+	if line := log.String(); strings.Contains(line, "denied") {
+		t.Fatalf("the filter logged a connection that sent nothing: %q", line)
+	}
+	if count, _, _ := rpc.seen(); count != 0 {
+		t.Fatalf("the socket saw %d requests, want none", count)
+	}
+}
+
+// A connection that sent a byte and closed is a request the filter cannot read: it
+// is logged and refused as before.
+func TestTheSCGIListenerRefusesARequestThatStopsMidFrame(t *testing.T) {
+	rpc := newFakeRPC(t, nil)
+	log, addr := newSCGI(t, rpc.socket())
+
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, "1"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if cw, ok := conn.(*net.TCPConn); ok {
+		_ = cw.CloseWrite()
+	}
+	data, err := io.ReadAll(conn)
+	if err != nil && len(data) == 0 {
+		t.Fatalf("read: %v", err)
+	}
+	code, _ := decodeFault(t, scgiBody(string(data)))
+	if code != faultParse {
+		t.Fatalf("fault code = %d, want %d", code, faultParse)
+	}
+	if line := log.String(); !strings.Contains(line, "denied: a request the filter cannot read") {
+		t.Fatalf("log = %q, want the denial", line)
+	}
+}
+
 // TestTheSCGIListenerRefusesWhatItCannotFrame caps what a caller can make the
 // listener read before any XML is parsed.
 func TestTheSCGIListenerRefusesWhatItCannotFrame(t *testing.T) {

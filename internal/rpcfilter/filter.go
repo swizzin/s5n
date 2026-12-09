@@ -200,7 +200,13 @@ func (f *Filter) handleSCGI(conn net.Conn, p *profile) {
 	defer conn.Close()
 	remote := conn.RemoteAddr().String()
 	_ = conn.SetDeadline(time.Now().Add(f.opts.Timeout))
-	body, err := readSCGIRequest(bufio.NewReader(conn), f.opts.MaxBody)
+	r := bufio.NewReader(conn)
+	// Flood's startup check connects and closes without a byte. That is not a request,
+	// so it is closed with no log line and no answer.
+	if _, err := r.Peek(1); err != nil && errors.Is(err, io.EOF) {
+		return
+	}
+	body, err := readSCGIRequest(r, f.opts.MaxBody)
 	if err != nil {
 		// The reason is not logged: it can quote the request back.
 		f.logf("%s %s denied: a request the filter cannot read", p.name, remote)
