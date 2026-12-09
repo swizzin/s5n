@@ -106,6 +106,9 @@ type Health struct {
 	Ready bool
 	// Exiting is the moved apps that keep exiting; waiting only adds restarts.
 	Exiting []Exiting
+	// NotReady is the moved apps whose StatefulSet has not rolled out every
+	// replica ready: the ones a failure names a rollback for.
+	NotReady []string
 	// Restarts is each moved app's highest restart count. box reads it once after
 	// a failed apply: an app that restarted at all deserves the health gate.
 	Restarts map[string]int32
@@ -129,6 +132,11 @@ func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error)
 	health := Health{Ready: rolledOut(sets)}
 	if len(moving) == 0 {
 		return health, nil
+	}
+	perApp := make(map[string][]appsv1.StatefulSet, len(sets))
+	for i := range sets {
+		app := appOf(&sets[i])
+		perApp[app] = append(perApp[app], sets[i])
 	}
 	pods, err := w.pods(ctx)
 	if err != nil {
@@ -155,6 +163,11 @@ func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error)
 		}
 	}
 	sort.Slice(health.Exiting, func(i, j int) bool { return health.Exiting[i].App < health.Exiting[j].App })
+	for _, app := range moving {
+		if len(perApp[app]) == 0 || !rolledOut(perApp[app]) {
+			health.NotReady = append(health.NotReady, app)
+		}
+	}
 	health.Restarts = restarts
 	return health, nil
 }

@@ -182,6 +182,9 @@ type Result struct {
 	// NothingHeld says --retry found no held release to take above the one
 	// deployed, so there was nothing to do.
 	NothingHeld bool
+	// notReady is the failed step's apps that are not ready when --retry finds
+	// nothing above the deployed release: each is one a rollback can put back.
+	notReady []string
 
 	// state is the record this run read and keeps current.
 	state State
@@ -455,8 +458,12 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Retry {
 		// A held release the box already runs, or one it has moved past, is a step
 		// that ended: a passing step drops the failures at or below it.
-		if cmp, err := compareVersions(res.Retried, installed.ChartVersion); err != nil || cmp <= 0 {
+		if cmp, cmpErr := compareVersions(res.Retried, installed.ChartVersion); cmpErr != nil || cmp <= 0 {
 			res.NothingHeld = true
+			if cmpErr == nil && cmp == 0 {
+				// The failure a person is looking at: name the app still down.
+				res.notReady = u.notReadyOnRetry(ctx, res)
+			}
 			return res, nil
 		}
 	}
@@ -689,14 +696,45 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 	return chosen, skipped, skips, nil
 }
 
+// notReadyOnRetry names the failed step's apps that are not ready now. A read that
+// fails names none: the retry's line is true without them.
+func (u *Updater) notReadyOnRetry(ctx context.Context, res Result) []string {
+	step := res.state.LastStep
+	if u.OpenCluster == nil || step == nil || step.Gate != gateHealth || len(step.Moved) == 0 ||
+		!versionsEqual(step.To, res.Retried) {
+		return nil
+	}
+	cluster, err := u.OpenCluster(res.Namespace)
+	if err != nil {
+		return nil
+	}
+	health, err := cluster.Health(ctx, step.Moved)
+	if err != nil {
+		return nil
+	}
+	return health.NotReady
+}
+
 // reportPlan says what this run is, then only the rows a person acts on: a pin,
 // a skipped release, and what --check did not write.
 func (u *Updater) reportPlan(res Result, check bool) {
 	r := u.report()
 	if res.NothingHeld {
-		// One line, and the run is over: there is no release for this box to take.
-		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"nothing is held"}}})
-		r.Detail("no failed release is held above the one this box runs")
+		line := "nothing is held"
+		detail := "no failed release is held above the one this box runs"
+		if res.Retried != "" && versionsEqual(res.Retried, res.Installed) {
+			// The hold is the failure the person is looking at, not a stale one.
+			line = fmt.Sprintf("nothing to retry: the box already runs %s, whose update failed", res.Installed)
+			if step := res.state.LastStep; step != nil && step.Gate != "" && versionsEqual(step.To, res.Retried) {
+				line += " at its " + step.Gate + " gate"
+			}
+			detail = fmt.Sprintf("the failed update left %s deployed; a rollback puts one app back", res.Installed)
+		}
+		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{line}}})
+		r.Detail(detail)
+		if rows := rollbackRows(res.notReady); len(rows) > 0 {
+			r.Rows(rows)
+		}
 		return
 	}
 	if res.Current {
@@ -1147,6 +1185,20 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 		msg += fmt.Sprintf("; starting %s again failed: %v", strings.Join(copied, ", "), startErr)
 	}
 	msg += tail
+	// A gate that gave up on a moved app leaves a way back that nothing else names.
+	if gate == gateHealth {
+		if health, herr := cluster.Health(cctx, step.Moving); herr == nil {
+			var down []string
+			for _, app := range health.NotReady {
+				if step.Images[app].Snapshot {
+					down = append(down, app)
+				}
+			}
+			if rows := rollbackRows(down); len(rows) > 0 {
+				u.report().Rows(rows)
+			}
+		}
+	}
 	if recordErr := u.recordFailed(res, step, revision, gate, msg); recordErr != nil {
 		return fmt.Errorf("%s; the record could not be written: %w", msg, recordErr)
 	}
@@ -1160,6 +1212,17 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 		Gate: gate, Error: cause.Error(), On: on,
 	})
 	return errors.New(msg)
+}
+
+// rollbackRows names the command that puts each app back from this step's copy: a
+// failed health gate leaves it as the way out box does not take itself.
+func rollbackRows(apps []string) []say.Row {
+	rows := make([]say.Row, 0, len(apps))
+	for _, app := range apps {
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: app,
+			Facts: []string{"not ready on the new image"}, Command: "sudo box rollback " + app})
+	}
+	return rows
 }
 
 // scaleApps sets every named app's replicas, instances included.

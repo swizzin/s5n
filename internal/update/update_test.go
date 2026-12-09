@@ -156,11 +156,13 @@ type fakeCluster struct {
 	// exitingFrom and exitingUntil bound the crashloop's reporting.
 	exitingFrom  int
 	exitingUntil int
-	healths      int
-	moving       []string
-	neverGone    bool
-	scaleErrs    map[int32]error
-	healthErr    error
+	// notReady is the moved apps the gate found not rolled out.
+	notReady  []string
+	healths   int
+	moving    []string
+	neverGone bool
+	scaleErrs map[int32]error
+	healthErr error
 	// running is what each app runs.
 	running    map[string]Running
 	runningErr error
@@ -197,12 +199,12 @@ func (f *fakeCluster) Health(_ context.Context, moving []string) (Health, error)
 		return Health{}, f.healthErr
 	}
 	if f.exitingFrom > 0 && f.healths < f.exitingFrom {
-		return Health{Ready: f.healthy, Restarts: f.restarts}, nil
+		return Health{Ready: f.healthy, NotReady: f.notReady, Restarts: f.restarts}, nil
 	}
 	if f.exitingUntil > 0 && f.healths > f.exitingUntil {
-		return Health{Ready: f.healthy, Restarts: f.restarts}, nil
+		return Health{Ready: f.healthy, NotReady: f.notReady, Restarts: f.restarts}, nil
 	}
-	return Health{Ready: f.healthy, Exiting: f.exiting, Restarts: f.restarts}, nil
+	return Health{Ready: f.healthy, Exiting: f.exiting, NotReady: f.notReady, Restarts: f.restarts}, nil
 }
 
 // Running is what each StatefulSet asks for and its pods report.
@@ -933,6 +935,53 @@ func TestAHealthGateFailureStopsTheUpdate(t *testing.T) {
 	}
 	if !reflect.DeepEqual(h.state.state.Failed, []string{"0.5.0"}) {
 		t.Fatalf("Failed = %v, want the release recorded", h.state.state.Failed)
+	}
+	if strings.Contains(h.out.String(), "box rollback") {
+		t.Fatalf("the failure names a rollback with no app down:\n%s", h.out)
+	}
+}
+
+// A moved app the gate found not ready is one box could put back, so the failure
+// names the rollback that nothing else does.
+func TestAHealthGateFailureNamesTheRollbackOfTheAppThatIsDown(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.healthy = false
+	h.cluster.notReady = []string{"sonarr"}
+
+	_, err := h.run(t, false)
+	if err == nil {
+		t.Fatal("a failed health gate reported success")
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "not ready on the new image") {
+		t.Fatalf("the failure does not say the app is not ready:\n%s", out)
+	}
+	if !strings.Contains(out, "$ sudo box rollback sonarr") {
+		t.Fatalf("the failure does not name the rollback:\n%s", out)
+	}
+}
+
+// An app this step took no copy of cannot be put back, so no rollback is named for
+// it: the command would refuse.
+func TestAHealthGateFailureNamesNoRollbackWithoutASnapshot(t *testing.T) {
+	h := newHarness(t)
+	catalog, err := os.ReadFile("testdata/catalog-nosnapshot.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.charts.catalog = catalog
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.healthy = false
+	h.cluster.notReady = []string{"sonarr"}
+
+	if _, err := h.run(t, false); err == nil {
+		t.Fatal("a failed health gate reported success")
+	}
+	if strings.Contains(h.out.String(), "box rollback") {
+		t.Fatalf("the failure names a rollback for an app with no copy:\n%s", h.out)
 	}
 }
 

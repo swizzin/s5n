@@ -75,6 +75,39 @@ func TestARetryThatFailsHoldsTheReleaseAgain(t *testing.T) {
 	}
 }
 
+// A held release the box already runs is the failure a person is looking at: retry
+// says so, and names the rollback for the app still down.
+func TestARetryOfTheReleaseTheBoxAlreadyRunsNamesTheWayOut(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.rel.state.ChartVersion = "0.5.0"
+	h.state.state.Failed = []string{"0.5.0"}
+	h.state.state.LastStep = &StepRecord{
+		From: "0.4.0", To: "0.5.0", At: h.now, Outcome: OutcomeFailed,
+		Gate: gateHealth, Moved: []string{"sonarr"},
+	}
+	h.cluster.notReady = []string{"sonarr"}
+
+	res, err := h.retry(t)
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if !res.NothingHeld || res.Retried != "0.5.0" {
+		t.Fatalf("result = %+v, want the held release the box already runs", res)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "nothing to retry: the box already runs 0.5.0, whose update failed at its health gate") {
+		t.Fatalf("the run does not say why there is nothing to retry:\n%s", out)
+	}
+	if !strings.Contains(out, "$ sudo box rollback sonarr") {
+		t.Fatalf("the run does not name the rollback for the app that is down:\n%s", out)
+	}
+	if len(h.app.calls) != 0 || h.confirm.asks != 0 || h.state.saves != 0 {
+		t.Fatalf("a retry with nothing to take wrote: applies=%d asks=%d saves=%d", len(h.app.calls), h.confirm.asks, h.state.saves)
+	}
+}
+
 func TestARetryTakesTheNewestHeldRelease(t *testing.T) {
 	h := newHarness(t)
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
