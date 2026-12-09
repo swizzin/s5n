@@ -1864,9 +1864,9 @@ assert_front_door() {
   # adjacent slashes and refuses a path carrying %2F or %5C. Each shape below is
   # tried with an Arr, since /api is the bypass the login really exempts.
   if $K -n "$NS" get statefulset sonarr >/dev/null 2>&1; then
-    api_key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.sonarr-apikey}' 2>/dev/null | base64 -d || true)
+    api_key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.radarr-apikey}' 2>/dev/null | base64 -d || true)
     [ -n "$api_key" ] ||
-      { echo "the release Secret carries no sonarr-apikey: the exempt API cannot be asked"; fail=1; }
+      { echo "the release Secret carries no radarr-apikey: the exempt API cannot be asked"; fail=1; }
     path_pin=$($K -n s5n-gateway get clienttrafficpolicy s5n-paths \
       -o jsonpath='{.spec.targetRef.kind}/{.spec.targetRef.name} {.spec.path.escapedSlashesAction}/{.spec.path.disableMergeSlashes}' 2>/dev/null || true)
     echo "  edge path policy: ${path_pin}"
