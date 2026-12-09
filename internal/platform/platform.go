@@ -439,7 +439,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 	// The answer may have dropped the guard's step: the caller sees what ran.
 	res.Plan = plan
 
-	if !d.CallerConfirms {
+	if !d.CallerConfirms && planChanges(plan) {
 		ok, err := d.Confirm.Ask("install the platform layer?", false)
 		if err != nil {
 			return res, err

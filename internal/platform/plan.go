@@ -132,6 +132,31 @@ func planItems(plan Plan) []say.Item {
 	return b.items(plan.Notes, plan.Warnings, plan.NotHandled)
 }
 
+// planChanges reports whether any step adds or moves something. A release at its
+// pin, an object box finds as it would write it and a host rule already recorded
+// are not changes, so a re-run over a box that has the layer asks nothing.
+func planChanges(plan Plan) bool {
+	for _, s := range plan.Steps {
+		switch s.Kind {
+		case StepRelease:
+			if s.Foreign || s.Refresh || !AtPin(s.InstalledVersion, s.Release.Version) {
+				return true
+			}
+		case StepManifests, StepFirewall, StepGuard:
+			if !s.Already {
+				return true
+			}
+		case StepIssuers:
+			if s.Rekey {
+				return true
+			}
+		case StepGuardRemove:
+			return true
+		}
+	}
+	return false
+}
+
 // printPlan is the plan's own printer: one line for the installs, one per open
 // question, warnings last. A component's sub-steps are the log's (rule 5), so the
 // screen says cert-manager 1.21.3 rather than the four kinds that carry it.

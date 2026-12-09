@@ -1662,6 +1662,56 @@ func TestApplyStopsWhenTheFirewallRefuses(t *testing.T) {
 	}
 }
 
+// A plan whose every step is already there changes nothing, so a re-run asks no
+// question and proceeds; one step that moves keeps the question.
+func TestAPlanWithNothingToChangeIsNotAsked(t *testing.T) {
+	policy := []map[string]any{{
+		"apiVersion": "admissionregistration.k8s.io/v1",
+		"kind":       "ValidatingAdmissionPolicy",
+		"metadata":   map[string]any{"name": "s5n-grant"},
+	}}
+	cases := []struct {
+		name  string
+		steps []Step
+		asks  int
+	}{
+		{
+			name: "every step is already there",
+			steps: []Step{
+				{Kind: StepRelease, Release: Release{Name: EnvoyGatewayRelease, Version: pins.EnvoyGateway}, InstalledVersion: pins.EnvoyGateway},
+				{Kind: StepManifests, Already: true, What: "admission policies", Documents: policy},
+			},
+			asks: 0,
+		},
+		{
+			name: "a release to install",
+			steps: []Step{
+				{Kind: StepManifests, Already: true, What: "admission policies", Documents: policy},
+				{Kind: StepRelease, Release: Release{Name: EnvoyGatewayRelease, Version: pins.EnvoyGateway}},
+			},
+			asks: 1,
+		},
+		{
+			name: "objects that are not there",
+			steps: []Step{
+				{Kind: StepManifests, What: "admission policies", Documents: policy},
+			},
+			asks: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			if _, err := f.d.ApplyPlan(context.Background(), Plan{Steps: tc.steps}); err != nil {
+				t.Fatalf("ApplyPlan: %v", err)
+			}
+			if f.confirm.asked != tc.asks {
+				t.Fatalf("asked %d questions, want %d:\n%s", f.confirm.asked, tc.asks, f.log)
+			}
+		})
+	}
+}
+
 // TestACallerThatShowsThePlanIsNotAsked: a migration asks once for the whole
 // run, and shows the platform plan inside that question. This package then both
 // stays quiet about the plan and takes no answer of its own -- the contrast is
