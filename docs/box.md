@@ -2486,7 +2486,7 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
     sonarr/downloadclient`.
   - **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
     (76%) · config /srv/s5n/config 41.0 GiB of 100.0 GiB (41%)`, in binary units with one
-    decimal. Both give what is used of the volume's size.
+    decimal. Both give what is used of each volume's size.
   - **root CA** appears only when the box's root is on a key bootstrap replaces:
     `! root CA  P-256 key · bootstrap replaces it with a P-384 root`, with
     `sudo box bootstrap`. It is not a problem and does not change the exit code.
