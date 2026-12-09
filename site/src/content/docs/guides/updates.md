@@ -95,8 +95,8 @@ Then a block per thing it read. `apps` lists every instance, ready ones included
 image it runs, how long its pod has been ready, and `pinned (follows 5.3-lt2.1)` or `held:
 rolled back from 6.3` at the end of its row; a pod that is not ready says why and names the
 command that shows the logs, and a box with no apps says `none`. Under `seedbox`, `wiring`
-is the last run and what it changed, and `storage` is both host paths: what the data path is
-using and how much room the config path has.
+is the last run and what it changed, and `storage` is both host paths: what each uses of its
+volume's size.
 
 A problem is a release that failed, an app that is not ready, a wiring run that failed, a storage path at 90%
 used or more, or an update that failed. `box status` exits 0 when you are fine, 1 when it
