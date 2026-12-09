@@ -2367,10 +2367,11 @@ tag is not a change box made, and nothing snapshots it.
   no registry can resolve (`InvalidImageName`) needs no wait and is rolled back at
   once. A moved app is running but not ready: box waits, because the Arrs open their
   web port only after their migration has finished; if the wait runs out, box stops,
-  records it and announces it without touching the app. Only an update step rolls
-  back: an app that fails later is announced and left alone, because a restore by
-  then would cost everything it wrote since. Keeps exiting means the container has
-  exited three times since the step.
+  records it and announces it without touching the app. While it waits, the gate says
+  which app it waits on and why, and the log gets a line when that reason changes.
+  Only an update step rolls back: an app that fails later is announced and left alone,
+  because a restore by then would cost everything it wrote since. Keeps exiting means
+  the container has exited three times since the step.
 - **Wiring runs once, after the gate (proposed).** The chart's wiring Job runs as a Helm
   hook and waits for every app, so it can't pass while a moved app keeps exiting, and
   Helm would wait on it until it failed. A step therefore installs the release with

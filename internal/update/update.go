@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
@@ -1486,8 +1487,8 @@ func (u *Updater) stepBack(ctx context.Context, rel Release, cluster Cluster, sn
 	return apps, applied.Receipt, nil
 }
 
-// gateWait is one health gate's budgets: a step's gate and a hand rollback's
-// share them.
+// gateWait is one health gate's budgets and where its live line goes: a step's
+// gate and a hand rollback's share them.
 type gateWait struct {
 	// Budget bounds the wait for every moved app to be ready.
 	Budget time.Duration
@@ -1496,11 +1497,13 @@ type gateWait struct {
 	Pull time.Duration
 	// Poll is how often the release is read.
 	Poll time.Duration
+	// Report draws the live line; nil draws none.
+	Report say.Reporter
 }
 
 func (u *Updater) waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []string) (GateResult, error) {
 	return waitHealthy(ctx, rel, cluster, moving, gateWait{
-		Budget: u.healthWait(), Pull: u.pullWait(), Poll: u.poll(),
+		Budget: u.healthWait(), Pull: u.pullWait(), Poll: u.poll(), Report: u.report(),
 	})
 }
 
@@ -1519,6 +1522,29 @@ const invalidImageName = "InvalidImageName"
 func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []string, g gateWait) (GateResult, error) {
 	var last Health
 	var broken []Broken
+	// says is what the live line names: each app the gate waits on, and why.
+	var mu sync.Mutex
+	var says []string
+	note := func([]string) {}
+	if len(moving) > 0 {
+		note = func(lines []string) {
+			mu.Lock()
+			says = lines
+			mu.Unlock()
+		}
+		r := say.Or(g.Report, nil)
+		handle := r.Start(say.Op{
+			Label:  "waiting for " + andList(moving),
+			Budget: g.Budget,
+			Source: func() string {
+				mu.Lock()
+				defer mu.Unlock()
+				return strings.Join(says, "; ")
+			},
+		})
+		defer handle.Done("")
+	}
+
 	since := make(map[string]time.Time, len(moving))
 	waited, err := wait.Until(ctx, g.Budget, g.Poll, func(ctx context.Context) (bool, error) {
 		health, err := cluster.Health(ctx, moving)
@@ -1526,11 +1552,13 @@ func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []str
 			return false, err
 		}
 		last = health
+		now := time.Now()
+		due, next := pullDue(health, since, now, g.Pull)
+		since = next
+		note(gateLines(health, moving, since, now, g.Pull))
 		if len(health.Exiting) > 0 {
 			return true, nil
 		}
-		due, next := pullDue(health, since, time.Now(), g.Pull)
-		since = next
 		if len(due) > 0 {
 			broken = due
 			return true, nil
@@ -1581,6 +1609,49 @@ func pullDue(health Health, since map[string]time.Time, now time.Time, budget ti
 	}
 	sort.Slice(due, func(i, j int) bool { return due[i].App < due[j].App })
 	return due, next
+}
+
+// gateLines is what the gate's live line says it waits on: each moved app that
+// is not ready, in name order, with the reason box can see. A pull failure names
+// the kubelet's reason and, once it has waited a minute of the pull budget, how
+// long; anything else is starting, the Arrs open their port only after their
+// migration.
+func gateLines(health Health, moving []string, since map[string]time.Time, now time.Time, budget time.Duration) []string {
+	waiting := make(map[string]string, len(health.Waiting))
+	for _, w := range health.Waiting {
+		waiting[w.App] = w.Reason
+	}
+	notReady := make(map[string]bool, len(health.NotReady))
+	for _, app := range health.NotReady {
+		notReady[app] = true
+	}
+	apps := append([]string(nil), moving...)
+	sort.Strings(apps)
+	var lines []string
+	for _, app := range apps {
+		if reason, ok := waiting[app]; ok {
+			lines = append(lines, app+": "+pullClause(reason, since[app], now, budget))
+			continue
+		}
+		if notReady[app] {
+			lines = append(lines, app+": starting")
+		}
+	}
+	return lines
+}
+
+// pullClause is one pulling app's phrase: the kubelet's reason, and the whole
+// minutes it has waited of a budget that is minutes, so the log gets a line a
+// minute rather than one a poll.
+func pullClause(reason string, start, now time.Time, budget time.Duration) string {
+	clause := "image not pulled (" + reason + ")"
+	if start.IsZero() {
+		return clause
+	}
+	if waited := now.Sub(start); waited >= time.Minute {
+		clause += fmt.Sprintf(", %dm of %dm", int(waited.Minutes()), int(budget.Minutes()))
+	}
+	return clause
 }
 
 // exited turns a crashloop reading into the gate's verdict.

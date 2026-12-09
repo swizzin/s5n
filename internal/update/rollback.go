@@ -245,7 +245,7 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 	// The gate, and nothing behind it: an old image that does not come up is
 	// where box stops, not a second rollback.
 	outcome, err := waitHealthy(ctx, rel, cluster, []string{res.App}, gateWait{
-		Budget: r.healthWait(), Pull: r.pullWait(), Poll: r.poll(),
+		Budget: r.healthWait(), Pull: r.pullWait(), Poll: r.poll(), Report: r.report(),
 	})
 	var cause error
 	switch {

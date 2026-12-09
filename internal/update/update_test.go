@@ -1337,6 +1337,61 @@ func TestThePullBudgetStartsOverAfterAPull(t *testing.T) {
 	}
 }
 
+// The gate says which app it waits on and why: a pull failure names the kubelet's
+// reason, an app that is merely slow says it is starting.
+func TestTheGateLineNamesEveryAppItWaitsOn(t *testing.T) {
+	health := Health{
+		Waiting:  []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}},
+		NotReady: []string{"radarr", "sonarr"},
+	}
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	got := gateLines(health, []string{"radarr", "sonarr", "lidarr"}, map[string]time.Time{"sonarr": start}, start, DefaultPullWait)
+	want := []string{"radarr: starting", "sonarr: image not pulled (ImagePullBackOff)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("gateLines = %v, want %v: a ready app is not named", got, want)
+	}
+}
+
+// Once a pull has waited a minute, the line says how long of its budget.
+func TestTheGateLineCountsTheMinutesAPullHasWaited(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	health := Health{Waiting: []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}}
+	got := gateLines(health, []string{"sonarr"}, map[string]time.Time{"sonarr": start}, start.Add(2*time.Minute), DefaultPullWait)
+	want := []string{"sonarr: image not pulled (ImagePullBackOff), 2m of 5m"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("gateLines = %v, want %v", got, want)
+	}
+}
+
+// A non-TTY run cannot redraw the line, so the log gets it when it changes and not
+// on every poll.
+func TestTheGateLogsWhatItWaitsOnOnce(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.snaps.taken = Taken{
+		Step: "0.4.0-0.5.0-20260102T030405Z",
+		At:   h.now,
+		Dirs: map[string]string{"sonarr": "/srv/s5n/config/.box/snapshots/0.4.0-0.5.0-20260102T030405Z/sonarr"},
+	}
+	var log bytes.Buffer
+	h.u.Say = &say.Plain{W: h.out, Log: &log, Sample: time.Millisecond}
+	// The registry answers after a moment: long enough to be sampled, short enough
+	// that the step passes.
+	h.cluster.pulling = []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}
+	h.cluster.pullingUntil = 25
+	h.u.PullWait = time.Minute
+
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	got := log.String()
+	const line = "sonarr: image not pulled (ImagePullBackOff)"
+	if n := strings.Count(got, line); n != 1 {
+		t.Fatalf("the log says %q %d times, want once:\n%s", line, n, got)
+	}
+}
+
 func TestTheGateReadsTheAppsBeforeHelmsStatus(t *testing.T) {
 	h := newHarness(t)
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
