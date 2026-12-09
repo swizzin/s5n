@@ -632,3 +632,30 @@ func TestPathCheckIsTheSameTableAsTheTranscript(t *testing.T) {
 			strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A flow that drew another section's header before handing over names its own on
+// the first page: the setup questions are not the platform's.
+func TestASectionNamesTheNextPage(t *testing.T) {
+	var out bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &out, Width: 80, NoColor: true})
+	r.Phase("platform")
+	u := r.Prompter()
+	u.accessible = true
+	u.in = strings.NewReader("box.example.com\n")
+	u.Section("seedbox setup")
+	u.Step(1, 4, "what domain will this box answer on?")
+	if _, err := u.Input(setup.Input{Key: "gateway.host", Prompt: "domain"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+
+	var heads []string
+	for _, line := range strip(out.String()) {
+		if strings.HasPrefix(line, "box · s5n · ") {
+			heads = append(heads, line)
+		}
+	}
+	if len(heads) < 2 || heads[len(heads)-1] != "box · s5n · seedbox setup" {
+		t.Fatalf("the page is headed %v, want seedbox setup after the platform", heads)
+	}
+}

@@ -149,6 +149,13 @@ func (u *UI) Step(n, total int, question string) {
 	u.chrome.opened = false
 }
 
+// Section is setup.Sectioner: the header over the next field, where the flow
+// before this one may have named its own.
+func (u *UI) Section(name string) {
+	u.chrome.phase = name
+	u.chrome.opened = false
+}
+
 // begin prints the chrome above a field and leaves one blank line, so the form is
 // drawn under the masthead. A step asked in several fields shows its masthead
 // once. The empty line that separates it from what came before is space.outset's.
@@ -520,5 +527,6 @@ func plural(n int, one, many string) string {
 var (
 	_ setup.Prompter    = (*UI)(nil)
 	_ setup.Stepper     = (*UI)(nil)
+	_ setup.Sectioner   = (*UI)(nil)
 	_ setup.PathChecker = (*UI)(nil)
 )

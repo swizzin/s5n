@@ -337,6 +337,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.ReRun = sb.Grant.Exists
+	// These are the seedbox's questions: a flow that drew the platform's header
+	// before handing over must not head every page here with it.
+	if s, ok := d.Prompt.(Sectioner); ok {
+		s.Section("seedbox setup")
+	}
 
 	// The grant's allow list names groups, so box needs the catalog's app->group
 	// map before either file is read.

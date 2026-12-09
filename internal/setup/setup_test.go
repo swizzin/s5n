@@ -216,6 +216,8 @@ type fakePrompt struct {
 	// stepsAsked is each step's question line, so a test can say the masthead does
 	// not repeat a field's own label.
 	stepsAsked []string
+	// sections is every section the flow named, in order.
+	sections []string
 	// confirmDefaults is the starting answer of every Confirm, in order.
 	confirmDefaults []bool
 	// pickers is every MultiSelect field, in order, so a test can read the order
@@ -303,6 +305,12 @@ func (p *fakePrompt) MultiSelect(f MultiSelect) ([]string, error) {
 // step's question are what a person reads.
 func (p *fakePrompt) Step(n, total int, question string) {
 	p.stepsAsked = append(p.stepsAsked, question)
+}
+
+// Section is the header over the flow's questions: recorded, since a flow that
+// drew another section's header must be seen to name its own.
+func (p *fakePrompt) Section(name string) {
+	p.sections = append(p.sections, name)
 }
 
 func (p *fakePrompt) Note(text string) error {
@@ -705,6 +713,20 @@ func TestARerunTakesItsAnswersFromTheFiles(t *testing.T) {
 	}
 	if got := h.read(h.valuesPath); got != reRunValues {
 		t.Fatalf("a re-run with nothing changed rewrote the values file:\n%s", got)
+	}
+}
+
+// A flow that drew the platform's header before handing over must not head every
+// setup page with it: the questions name their own section first.
+func TestTheQuestionsNameTheirOwnSection(t *testing.T) {
+	h := newHarness(t)
+	opts := h.unattended()
+	opts.Apps = []string{"alpha"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.sections) == 0 || h.prompt.sections[0] != "seedbox setup" {
+		t.Fatalf("sections = %v, want the questions to name seedbox setup first", h.prompt.sections)
 	}
 }
 

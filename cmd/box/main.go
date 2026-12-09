@@ -255,6 +255,15 @@ func live(r say.Reporter) (*tui.Reporter, bool) {
 	return tr, ok
 }
 
+// setPhase names the section the next question belongs to, without drawing a
+// header: a confirm or a setup page headed for the section before it names the
+// command that is asking.
+func setPhase(out say.Reporter, name string) {
+	if p, ok := out.(interface{ SetPhase(string) }); ok {
+		p.SetPhase(name)
+	}
+}
+
 // asker is the one question both confirmers ask; the flow chooses def.
 type asker interface {
 	Ask(question string, def bool) (bool, error)
