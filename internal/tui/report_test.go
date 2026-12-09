@@ -211,6 +211,11 @@ func TestReporterNeverWritesAtColumnZero(t *testing.T) {
 		if strings.HasPrefix(line, "box · s5n · ") {
 			continue
 		}
+		// The chart row is a status row, which sits at the left like every block:
+		// only the record lines under a phase are two columns in.
+		if strings.HasPrefix(line, "✓ chart ") {
+			continue
+		}
 		if !strings.HasPrefix(line, "  ") {
 			t.Fatalf("line starts at column 0: %q\n%s", line, buf.String())
 		}
@@ -613,5 +618,25 @@ func TestASectionsConfirmDoesNotRepeatItsHeader(t *testing.T) {
 	r.Close()
 	if got := strings.Count(buf.String(), "box · s5n · platform"); got != 1 {
 		t.Fatalf("the platform header is drawn %d times, want once:\n%s", got, buf.String())
+	}
+}
+
+// The chart row is a row like any other: at the left of the screen, in the same
+// name column, never indented under the block above it.
+func TestTheChartRowSitsInTheNameColumn(t *testing.T) {
+	var buf bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &buf, Width: 100, NoColor: true, Yes: true})
+	r.Rows([]say.Row{{Mark: say.MarkNote, Name: "config", State: "new", Facts: []string{"/etc/s5n/box.yaml"}}})
+	r.Chart("s5n", "0.8.0", "oci://ghcr.io/swizzin/charts/s5n:0.8.0")
+	r.Close()
+
+	lines := strip(buf.String())
+	at := indexPrefix(lines, "✓ chart")
+	if at < 0 {
+		t.Fatalf("no chart row:\n%s", strings.Join(lines, "\n"))
+	}
+	want := "✓ chart          s5n 0.8.0 (oci://ghcr.io/swizzin/charts/s5n:0.8.0)"
+	if lines[at] != want {
+		t.Fatalf("chart row = %q, want %q", lines[at], want)
 	}
 }
