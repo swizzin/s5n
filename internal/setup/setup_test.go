@@ -1590,7 +1590,7 @@ func TestASecondRunOverTheSamePodNetworkWritesNothing(t *testing.T) {
 	h.decision.Catalog = cat
 	h.chartDir = "../../charts/s5n"
 	h.decision.Schema = chartAt(t, h.chartDir).Schema
-	h.decision.GatewayIP = func(context.Context) (string, error) { return "10.0.0.1", nil }
+	h.decision.GatewayIP = func(context.Context) (string, error) { return "192.0.2.10", nil }
 	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
 		return []string{"10.42.0.0/16", "10.43.0.0/16"}, nil
 	}
