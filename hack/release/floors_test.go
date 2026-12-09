@@ -145,6 +145,11 @@ func TestMinBoxReadsThisCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if own, err := minBoxIsThisRelease(f); err != nil {
+		t.Fatal(err)
+	} else if own {
+		t.Skipf("min-box %s is this release's own box: there is no older box to read the catalog with", f.MinBox)
+	}
 	if err := checkMinBoxCatalog(root, f); err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +199,40 @@ func TestK0sOneMinor(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not name %q", err, want)
 				}
+			}
+		})
+	}
+}
+
+// TestMinBoxIsThisRelease: a floor at the chart's own version is the box the cut ships,
+// which has no tag yet; a lower floor is an older box to check; a higher one is a typo.
+func TestMinBoxIsThisRelease(t *testing.T) {
+	tests := []struct {
+		name    string
+		f       chartFloors
+		want    bool
+		wantErr bool
+	}{
+		{name: "the floor is this release", f: chartFloors{Version: "0.8.0", MinBox: "0.8.0"}, want: true},
+		{name: "the floor is an older box", f: chartFloors{Version: "0.8.0", MinBox: "0.7.0"}},
+		{name: "a patch keeps an older floor", f: chartFloors{Version: "0.8.3", MinBox: "0.8.0"}},
+		{name: "the floor is above the release", f: chartFloors{Version: "0.8.0", MinBox: "0.9.0"}, wantErr: true},
+		{name: "the floor is not a version", f: chartFloors{Version: "0.8.0", MinBox: "next"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := minBoxIsThisRelease(tt.f)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("minBoxIsThisRelease(%+v) accepted it: %v", tt.f, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("minBoxIsThisRelease: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("minBoxIsThisRelease(%+v) = %t, want %t", tt.f, got, tt.want)
 			}
 		})
 	}

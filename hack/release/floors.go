@@ -138,11 +138,41 @@ func floorsCmd() error {
 		fmt.Fprintf(os.Stderr, "min-box: no cut in progress: %s is tagged or behind a tag above it\n", f.Version)
 		return nil
 	}
+	own, err := minBoxIsThisRelease(f)
+	if err != nil {
+		return err
+	}
+	if own {
+		// The floor is the box this cut ships: built from this tree, whose own tests
+		// load this catalog, and with no box-v tag until the cut is tagged.
+		fmt.Printf("min-box %s is this release's own box: it reads the catalog it ships with\n", f.MinBox)
+		return nil
+	}
 	if err := checkMinBoxCatalog(".", f); err != nil {
 		return err
 	}
 	fmt.Printf("min-box %s reads this release's catalog\n", f.MinBox)
 	return nil
+}
+
+// minBoxIsThisRelease reports whether min-box names the chart's own version: a release
+// whose catalog no earlier box reads raises the floor to the box it ships.
+func minBoxIsThisRelease(f chartFloors) (bool, error) {
+	if f.MinBox == "" {
+		return false, nil
+	}
+	floor, err := semver.NewVersion(f.MinBox)
+	if err != nil {
+		return false, fmt.Errorf("%s: min-box %q is not a version: %w", chartFile, f.MinBox, err)
+	}
+	version, err := semver.NewVersion(f.Version)
+	if err != nil {
+		return false, fmt.Errorf("%s: version %q is not a version: %w", chartFile, f.Version, err)
+	}
+	if floor.GreaterThan(version) {
+		return false, fmt.Errorf("%s names min-box %s above its own version %s: no box at that floor can exist", chartFile, f.MinBox, f.Version)
+	}
+	return floor.Equal(version), nil
 }
 
 // checkK0sMinor refuses a k0s pin that skips a minor from the previous published release:
