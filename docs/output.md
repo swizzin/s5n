@@ -317,7 +317,7 @@ install the platform and alice's seedbox? [Y/n] y
 ✓ MetalLB        21s
 ✓ the s5n Gateway  1s
 ✓ ClusterIssuers: Let's Encrypt, plus self-signed  2s
-✓ Envoy Gateway  172.18.0.4 · 38s
+✓ Gateway address  172.18.0.4 · 38s
 ✓ admission policies  2s
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
 ✓ wiring         38 checks
