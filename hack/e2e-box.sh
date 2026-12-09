@@ -2369,7 +2369,7 @@ fresh() {
   bootstrap_log=$(box_log bootstrap)
   [ -n "$bootstrap_log" ] ||
     { echo "box bootstrap wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1; }
-  grep -qF "plan: + the s5n Gateway, HTTP on :80" "$bootstrap_log" ||
+  grep -qF "plan: + the s5n Gateway and its path policy, HTTP on :80" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's step"; fail=1; }
   grep -qF "plan: ? Gateway s5n-gateway/s5n getting an address" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's address as the question"; fail=1; }
