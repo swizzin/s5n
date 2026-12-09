@@ -94,18 +94,26 @@ func (w *Workloads) Gone(ctx context.Context, app string) (bool, error) {
 }
 
 // crashloopRestarts is when a moved app counts as crashlooping rather than
-// starting (docs/box.md, "An app that crashloops on its new image is rolled back
-// by box"): three exits leaves one that restarts once or twice alone, and names
-// a broken image long before the startup budget would.
+// starting (docs/box.md, "An app that crashloops or cannot pull its new image is
+// rolled back by box"): three exits leaves one that restarts once or twice alone,
+// and names a broken image long before the startup budget would.
 const crashloopRestarts int32 = 3
 
+// DefaultPullWait is how long a moved app may wait on an image the kubelet cannot
+// pull before the gate rolls it back: long enough that a registry blip does not
+// trigger it, short enough that a wrong tag is not the gate's whole budget.
+const DefaultPullWait = 5 * time.Minute
+
 // Health is one health-gate reading: whether the release is ready, and which
-// moved apps keep exiting.
+// moved apps keep exiting or wait on an image that cannot be pulled.
 type Health struct {
 	// Ready is every StatefulSet rolled out with all replicas ready.
 	Ready bool
 	// Exiting is the moved apps that keep exiting; waiting only adds restarts.
 	Exiting []Exiting
+	// Waiting is the moved apps whose container waits on an image the kubelet
+	// cannot pull: the container never ran, so the step's snapshot is exact.
+	Waiting []Waiting
 	// NotReady is the moved apps whose StatefulSet has not rolled out every
 	// replica ready: the ones a failure names a rollback for.
 	NotReady []string
@@ -121,9 +129,27 @@ type Exiting struct {
 	Restarts int32
 }
 
+// Waiting is one moved app whose image the kubelet cannot pull, with the
+// kubelet's own reason.
+type Waiting struct {
+	App    string
+	Reason string
+}
+
+// pulled is the kubelet's reason when a container waits on its image rather than
+// starting; a pull that is retried alternates ErrImagePull and ImagePullBackOff,
+// and a name no registry can resolve never retries at all.
+func pulled(reason string) bool {
+	switch reason {
+	case "ErrImagePull", "ImagePullBackOff", "InvalidImageName":
+		return true
+	}
+	return false
+}
+
 // Health reads the release once: every StatefulSet ready, and any moved app
-// exiting rather than slow. Only moved apps are asked: an untouched app's
-// restarts are history, not this step's fault.
+// exiting rather than slow or waiting on an image it cannot pull. Only moved apps
+// are asked: an untouched app's restarts are history, not this step's fault.
 func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error) {
 	sets, err := w.statefulSets(ctx)
 	if err != nil {
@@ -148,6 +174,7 @@ func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error)
 	}
 	// One instance crashlooping is the app crashlooping.
 	restarts := make(map[string]int32, len(moving))
+	waiting := make(map[string]string, len(moving))
 	for i := range pods {
 		app := pods[i].Labels[appLabel]
 		if !moved[app] {
@@ -156,6 +183,9 @@ func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error)
 		if n := appRestarts(&pods[i]); n > restarts[app] {
 			restarts[app] = n
 		}
+		if reason := pullReason(&pods[i]); reason != "" {
+			waiting[app] = reason
+		}
 	}
 	for app, n := range restarts {
 		if n >= crashloopRestarts {
@@ -163,6 +193,10 @@ func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error)
 		}
 	}
 	sort.Slice(health.Exiting, func(i, j int) bool { return health.Exiting[i].App < health.Exiting[j].App })
+	for app, reason := range waiting {
+		health.Waiting = append(health.Waiting, Waiting{App: app, Reason: reason})
+	}
+	sort.Slice(health.Waiting, func(i, j int) bool { return health.Waiting[i].App < health.Waiting[j].App })
 	for _, app := range moving {
 		if len(perApp[app]) == 0 || !rolledOut(perApp[app]) {
 			health.NotReady = append(health.NotReady, app)
@@ -440,6 +474,25 @@ func podReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// pullReason is the reason a container of the app's pod waits on an image the
+// kubelet cannot pull; empty when none does. Every container counts, init and
+// sidecar as well as the app's own: a step moves their images too, and any one of
+// them unpulled keeps the pod from running. An init container that never pulled ran
+// nothing, so the step's copy is as exact as it is for the app's own image.
+func pullReason(pod *corev1.Pod) string {
+	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, status := range statuses {
+			if status.State.Waiting == nil {
+				continue
+			}
+			if reason := status.State.Waiting.Reason; pulled(reason) {
+				return reason
+			}
+		}
+	}
+	return ""
 }
 
 // appRestarts is one pod's app-container exits. Init containers are the chart's

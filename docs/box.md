@@ -2357,15 +2357,20 @@ tag is not a change box made, and nothing snapshots it.
 - **There is no whole-release rollback in 0.5 (decided).** A failure that is the
   chart's own, in the wiring Job or a template, is the same on every box: the e2e's to
   catch and a new release's to fix.
-- **An app that crashloops on its new image is rolled back by box (decided).** The
-  health gate tells three cases apart. Every app is ready: the step passed. A moved
-  app's container keeps exiting: box rolls that app back, and only that app. A moved app
-  is running but not ready: box waits, because the Arrs open their web port only after
-  their migration has finished; if the wait runs out, box stops, records it and
-  announces it without touching the app. Only an update step rolls back: an app that
-  fails later is announced and left alone, because a restore by then would cost
-  everything it wrote since. Keeps exiting means the container has exited three times
-  since the step.
+- **An app that crashloops or cannot pull its new image is rolled back by box
+  (decided).** The health gate tells four cases apart. Every app is ready: the step
+  passed. A moved app's container keeps exiting: box rolls that app back, and only
+  that app. A moved app's container waits on an image the kubelet cannot pull
+  (`ErrImagePull`, `ImagePullBackOff`): the container never ran, so the step's copy is
+  exact and box rolls the app back the same way once the pull has failed for five
+  minutes in a row, long enough that a registry blip does not trigger it; a reference
+  no registry can resolve (`InvalidImageName`) needs no wait and is rolled back at
+  once. A moved app is running but not ready: box waits, because the Arrs open their
+  web port only after their migration has finished; if the wait runs out, box stops,
+  records it and announces it without touching the app. Only an update step rolls
+  back: an app that fails later is announced and left alone, because a restore by
+  then would cost everything it wrote since. Keeps exiting means the container has
+  exited three times since the step.
 - **Wiring runs once, after the gate (proposed).** The chart's wiring Job runs as a Helm
   hook and waits for every app, so it can't pass while a moved app keeps exiting, and
   Helm would wait on it until it failed. A step therefore installs the release with

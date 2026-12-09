@@ -46,6 +46,9 @@ type Rollback struct {
 	// HealthWait bounds the health gate after the apply; zero is thirty-five
 	// minutes, the chart's thirty plus room to settle.
 	HealthWait time.Duration
+	// PullWait bounds how long the rolled-back app may wait on an image that
+	// cannot be pulled; zero is DefaultPullWait.
+	PullWait time.Duration
 	// SettleWait bounds the wait for the scaled-down app's pods to go. Zero
 	// means five minutes.
 	SettleWait time.Duration
@@ -140,6 +143,8 @@ func (r *Rollback) now() time.Time {
 }
 
 func (r *Rollback) healthWait() time.Duration { return orDuration(r.HealthWait, DefaultHealthWait) }
+
+func (r *Rollback) pullWait() time.Duration { return orDuration(r.PullWait, DefaultPullWait) }
 
 func (r *Rollback) settleWait() time.Duration { return orDuration(r.SettleWait, 5*time.Minute) }
 
@@ -239,13 +244,20 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 	}
 	// The gate, and nothing behind it: an old image that does not come up is
 	// where box stops, not a second rollback.
-	outcome, err := waitHealthy(ctx, rel, cluster, []string{res.App}, r.healthWait(), r.poll())
+	outcome, err := waitHealthy(ctx, rel, cluster, []string{res.App}, gateWait{
+		Budget: r.healthWait(), Pull: r.pullWait(), Poll: r.poll(),
+	})
 	var cause error
 	switch {
 	case err != nil:
 		cause = err
-	case len(outcome.Exiting) > 0:
-		cause = fmt.Errorf("%s exited %d times on %s", res.App, outcome.Exiting[0].Restarts, res.Image.Label())
+	case len(outcome.Broken) > 0:
+		b := outcome.Broken[0]
+		if b.Reason != "" {
+			cause = fmt.Errorf("%s could not pull %s (%s)", res.App, res.Image.Label(), b.Reason)
+		} else {
+			cause = fmt.Errorf("%s exited %d times on %s", res.App, b.Restarts, res.Image.Label())
+		}
 	case outcome.TimedOut:
 		cause = fmt.Errorf("the release is not deployed and healthy after %s", r.healthWait())
 	}
