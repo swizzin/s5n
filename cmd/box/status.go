@@ -559,10 +559,6 @@ func statusStorageRow(f statusFacts) say.Row {
 			facts = append(facts, v.Kind+" "+v.Path+" "+statusUnreadable(v.Err))
 			continue
 		}
-		if v.Kind == "config" {
-			facts = append(facts, v.Kind+" "+v.Path+" "+space.Human(v.Free)+" free")
-			continue
-		}
 		facts = append(facts, fmt.Sprintf("%s %s %s of %s (%d%%)",
 			v.Kind, v.Path, space.Human(v.Used), space.Human(v.Total), v.Percent()))
 	}
