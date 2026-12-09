@@ -24,6 +24,7 @@ type fakePbh struct {
 	healthMsg  string
 	puts       int
 	patches    int
+	deletes    int
 	statuses   int
 }
 
@@ -85,6 +86,22 @@ func (f *fakePbh) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.cfg[id] = body.Config
 		f.write(w, http.StatusOK, map[string]any{"success": true, "message": "Downloader updated successfully", "data": nil})
+
+	case strings.HasPrefix(path, "/api/downloaders/") && r.Method == http.MethodDelete:
+		f.deletes++
+		id := strings.TrimPrefix(path, "/api/downloaders/")
+		if _, ok := f.cfg[id]; !ok {
+			f.write(w, http.StatusNotFound, map[string]any{"success": false, "message": "Downloader not exists", "data": nil})
+			return
+		}
+		delete(f.cfg, id)
+		for i, got := range f.order {
+			if got == id {
+				f.order = append(f.order[:i], f.order[i+1:]...)
+				break
+			}
+		}
+		f.write(w, http.StatusOK, map[string]any{"success": true, "message": "Downloader deleted", "data": nil})
 
 	case strings.HasPrefix(path, "/api/downloaders/") && strings.HasSuffix(path, "/status"):
 		f.statuses++
@@ -241,13 +258,12 @@ func (h *harness) withTransmission(t *testing.T) string {
 	return srv.URL
 }
 
-// A box that runs both clients gives PBH one downloader each, and the second is
-// Transmission's own shape: the daemon's address and the full RPC path, with no
-// login. Both ids are recorded, and a second run writes nothing.
-func TestWiringRegistersPbhDownloaderForEachClient(t *testing.T) {
+// A box that runs both torrent clients gives PBH one downloader, qBittorrent's:
+// PeerBanHelper v9.7 dropped its Transmission module, so the Job writes none for it.
+func TestWiringGivesPbhOnlyQbittorrent(t *testing.T) {
 	h := newHarness(t)
 	f := h.withPbh(t)
-	trURL := h.withTransmission(t)
+	h.withTransmission(t)
 	ctx := context.Background()
 
 	first, err := h.runner.Run(ctx)
@@ -257,31 +273,13 @@ func TestWiringRegistersPbhDownloaderForEachClient(t *testing.T) {
 	if step := stepByName(t, first, "pbh/downloader/qbittorrent"); step.Result != "ok" || step.Detail != "created" {
 		t.Fatalf("pbh/downloader/qbittorrent = %+v, want created", step)
 	}
-	if step := stepByName(t, first, "pbh/downloader/transmission"); step.Result != "ok" || step.Detail != "created" {
-		t.Fatalf("pbh/downloader/transmission = %+v, want created", step)
+	if step, ok := findStep(first, "pbh/downloader/transmission"); ok {
+		t.Fatalf("PBH was given a Transmission downloader: %+v", step)
 	}
-	stored := f.cfg["transmission"]
-	if stored == nil {
-		t.Fatal("PBH holds no Transmission downloader")
+	if got := len(f.cfg); got != 1 {
+		t.Fatalf("PBH holds %d downloaders, want qBittorrent alone: %v", got, f.cfg)
 	}
-	if got := stored.Str("type"); got != "transmission" {
-		t.Fatalf("PBH files it as %q, want transmission", got)
-	}
-	if got := stored.Str("endpoint"); got != trURL {
-		t.Fatalf("PBH dials %q, want the Job's plain Transmission URL %q", got, trURL)
-	}
-	if got := stored.Str("rpcUrl"); got != "/transmission/rpc" {
-		t.Fatalf("PBH's rpcUrl = %q, want the daemon's RPC path", got)
-	}
-	if got := stored.Str("username"); got != "" {
-		t.Fatalf("PBH holds username %q, want it empty", got)
-	}
-	if got := stored.Str("password"); got != "" {
-		t.Fatalf("PBH holds a password (%d characters), want it empty", len(got))
-	}
-
-	rec := ownedOf(t, h)
-	if rec.PbhDownloaderID() != "qbittorrent" || rec.PbhTransmissionID() != "transmission" {
+	if rec := ownedOf(t, h); rec.PbhDownloaderID() != "qbittorrent" || rec.PbhTransmissionID() != "" {
 		t.Fatalf("pbh not recorded: %+v", rec.Pbh)
 	}
 
@@ -292,19 +290,14 @@ func TestWiringRegistersPbhDownloaderForEachClient(t *testing.T) {
 	if second.Writes.Created != 0 || second.Writes.Updated != 0 {
 		t.Fatalf("second run was not a no-op: %+v\n%s", second.Writes, Summary(second))
 	}
-	if f.puts != 2 || f.patches != 0 {
-		t.Fatalf("PBH saw %d PUTs and %d PATCHes, want 2 and 0", f.puts, f.patches)
-	}
-	for _, name := range []string{"pbh/downloader/qbittorrent", "pbh/downloader/transmission"} {
-		if again := stepByName(t, second, name); again.Detail != "unchanged" {
-			t.Fatalf("%s on the second run = %+v, want unchanged", name, again)
-		}
+	if f.puts != 1 || f.patches != 0 {
+		t.Fatalf("PBH saw %d PUTs and %d PATCHes, want 1 and 0", f.puts, f.patches)
 	}
 }
 
-// A later install without Transmission leaves the downloader PBH already holds: the
-// Job owns what it created and does not delete it, as it does with qBittorrent's.
-func TestWiringKeepsPbhTransmissionAfterTransmissionIsTurnedOff(t *testing.T) {
+// A Transmission downloader the Job recorded before PBH dropped its module is removed
+// on the next run, whatever PBH says about its health, and the record is cleared.
+func TestWiringRemovesThePbhTransmissionItOwns(t *testing.T) {
 	h := newHarness(t)
 	f := h.withPbh(t)
 	h.withTransmission(t)
@@ -313,50 +306,83 @@ func TestWiringKeepsPbhTransmissionAfterTransmissionIsTurnedOff(t *testing.T) {
 	if _, err := h.runner.Run(ctx); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
-	if f.cfg["transmission"] == nil {
-		t.Fatal("PBH holds no Transmission downloader after the first run")
+	// The record an earlier chart left, and the downloader PBH stored for it: PBH
+	// reports v9.7's verdict on a module it no longer has.
+	f.mu.Lock()
+	f.cfg["transmission"] = apps.Item{
+		"type": "transmission", "name": "Transmission",
+		"endpoint": h.config.Transmission.URL, "rpcUrl": "/transmission/rpc",
 	}
+	f.order = append(f.order, "transmission")
+	f.healthByID = map[string]string{"transmission": "ERROR"}
+	f.mu.Unlock()
+	h.cmData["owned.json"] = `{"version":1,"pbh":{"downloader":"qbittorrent","transmission":"transmission"}}`
 
-	h.config.Transmission = nil
-	h.runner.Config = h.config
 	second, err := h.runner.Run(ctx)
 	if err != nil {
 		t.Fatalf("second run: %v\n%s", err, Summary(second))
 	}
-	if f.cfg["transmission"] == nil {
-		t.Fatal("PBH lost its Transmission downloader when the app was switched off")
+	step := stepByName(t, second, "pbh/downloader/transmission")
+	if step.Result != "ok" || !strings.Contains(step.Detail, "removed") {
+		t.Fatalf("pbh/downloader/transmission = %+v, want an ok row saying it was removed", step)
 	}
-	for _, s := range second.Steps {
-		if s.Name == "pbh/downloader/transmission" {
-			t.Fatalf("a switched-off Transmission still produced a step: %+v", s)
-		}
+	if _, ok := f.cfg["transmission"]; ok {
+		t.Fatal("PBH still holds the Transmission downloader")
+	}
+	if f.deletes != 1 {
+		t.Fatalf("PBH saw %d DELETEs, want 1", f.deletes)
+	}
+	if got := ownedOf(t, h).PbhTransmissionID(); got != "" {
+		t.Fatalf("the Transmission record survived the removal: %q", got)
+	}
+	if got := ownedOf(t, h).PbhDownloaderID(); got != "qbittorrent" {
+		t.Fatalf("qBittorrent's record was lost with it: %q", got)
+	}
+
+	third, err := h.runner.Run(ctx)
+	if err != nil {
+		t.Fatalf("third run: %v\n%s", err, Summary(third))
+	}
+	if third.Writes.Created != 0 || third.Writes.Updated != 0 {
+		t.Fatalf("the run after the removal was not a no-op: %+v\n%s", third.Writes, Summary(third))
 	}
 }
 
-// PBH's verdict on the Transmission downloader is the proof the daemon reached PBH's
-// blocklist: an unhealthy one fails the step and records no id.
-func TestWiringPbhWaitsForHealthyTransmission(t *testing.T) {
+// A Transmission downloader the Job did not create is the person's: it is left alone,
+// and no row claims it.
+func TestWiringKeepsAPbhTransmissionItDidNotCreate(t *testing.T) {
 	h := newHarness(t)
 	f := h.withPbh(t)
 	h.withTransmission(t)
-	f.healthByID = map[string]string{"transmission": "ERROR"}
-	f.healthMsg = "Unable to set Transmission blocklist"
+	ctx := context.Background()
 
-	res, err := h.runner.Run(context.Background())
-	if err == nil {
-		t.Fatalf("run succeeded with an unhealthy PBH downloader\n%s", Summary(res))
+	f.cfg["theirs"] = apps.Item{
+		"type": "transmission", "name": "my transmission",
+		"endpoint": "http://elsewhere:9091", "rpcUrl": "/transmission/rpc",
 	}
-	if step := stepByName(t, res, "pbh/downloader/qbittorrent"); step.Result != "ok" {
-		t.Fatalf("pbh/downloader/qbittorrent = %+v, want ok; the qBittorrent row should not wait on Transmission", step)
+	f.order = append(f.order, "theirs")
+
+	res, err := h.runner.Run(ctx)
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
 	}
-	step := stepByName(t, res, "pbh/downloader/transmission")
-	if step.Result != "failed" || !strings.Contains(step.Detail, "blocklist") {
-		t.Fatalf("pbh/downloader/transmission = %+v, want failed with PBH's message", step)
+	if _, ok := f.cfg["theirs"]; !ok {
+		t.Fatal("PBH lost a Transmission downloader the Job never created")
 	}
-	if got := ownedOf(t, h).PbhTransmissionID(); got != "" {
-		t.Fatalf("a Transmission downloader id was recorded for an unhealthy one: %q", got)
+	if step, ok := findStep(res, "pbh/downloader/transmission"); ok {
+		t.Fatalf("an unowned Transmission produced a removal row: %+v", step)
 	}
-	if got := ownedOf(t, h).PbhDownloaderID(); got != "qbittorrent" {
-		t.Fatalf("qBittorrent's id was not recorded: %q", got)
+	if f.deletes != 0 {
+		t.Fatalf("PBH saw %d DELETEs, want 0", f.deletes)
 	}
+}
+
+// findStep is stepByName for a row that may legitimately be absent.
+func findStep(res *Result, name string) (Step, bool) {
+	for _, s := range res.Steps {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return Step{}, false
 }
