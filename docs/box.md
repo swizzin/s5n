@@ -395,10 +395,11 @@ prints it to its log, but nothing is given it. `box configure` no longer asks fo
 qBittorrent login name; `apps.qbittorrent.webuiUsername` keeps its `admin` default only
 so that existing values still validate.
 
-**rTorrent's XML-RPC has one door per kind of client (decided).** The Arrs, autobrr and
-PeerBanHelper speak XML-RPC over HTTP and reach it through the chart's method filter,
+**rTorrent's XML-RPC has one door per kind of client (decided).** The Arrs and autobrr
+speak XML-RPC over HTTP and reach it through the chart's method filter,
 which admits only the methods a client sends; a `box shell` uses the filter's second
-listener. Flood's rTorrent client speaks the daemon's SCGI framing, which `/RPC2` is
+listener. PeerBanHelper has no rTorrent module at the version box pins, so it is not
+wired to the daemon. Flood's rTorrent client speaks the daemon's SCGI framing, which `/RPC2` is
 not, so the filter answers that too, on a third listener its Flood profile owns: the
 daemon's socket stays a unix socket no pod dials, and the NetworkPolicy names Flood's
 pod alone for that port. A Flood that drives qBittorrent, Transmission or Deluge reaches
