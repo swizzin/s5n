@@ -107,7 +107,7 @@ trap cleanup EXIT
 # the key, and nothing in the tree is written.
 log "the chart: helm package ${CHART_VERSION}, push to a registry on 127.0.0.1, sign it"
 docker info >/dev/null 2>&1 || fatal "docker is not usable on this runner: the chart's registry runs on it"
-REGISTRY_IMAGE=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c  # renovate: datasource=docker
+REGISTRY_IMAGE=registry:3@sha256:66d78699d82f4e3d727920a71d4eea2fca96629a9179a92e3e5374c93283fdf5  # renovate: datasource=docker
 docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
 docker run -d --rm --name "$REGISTRY" -p 127.0.0.1::5000 "$REGISTRY_IMAGE" >/dev/null
 REGISTRY_PORT=$(docker port "$REGISTRY" 5000/tcp | head -1 | sed 's/.*://' || true)
