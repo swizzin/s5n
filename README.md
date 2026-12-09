@@ -14,10 +14,9 @@ your Linux distribution of choice, applications managed by charts, meaningful ap
 isolation, ease of upgrading _all the things_ and a way back when something breaks.
 
 > [!WARNING]
-> s5n is in early PoC stages. While v0.6.0 is currently public, it's not quite ready for public consumption.
-> The commands `adduser`, `chpasswd`, `deluser`, `install`, `remove`, `doctor`, `restart`,
-> `backup`, `restore`, `uninstall` and `update <app>` are not written yet, and a box has one
-> user's login for now. Try it on a VM or a spare box, not on the seedbox you depend on.
+> s5n is in early PoC stages. While v0.8.0 is currently public, it's not quite ready for public consumption.
+> The commands `adduser`, `chpasswd`, `deluser`, `doctor`, `restart`, `backup`, `restore`,
+> `uninstall` and `update <app>` are not written yet, and a box has one user's login for now. Try it on a VM or a spare box, not on the seedbox you depend on.
 > Expect nothing yet. No support, a shifting layout with no migration path, etc.
 > The bar for support will rise once this is my daily driver.
 
@@ -43,8 +42,8 @@ install and using the chart without box are all on [the site](https://s5n.swizzi
 
 ```sh
 hack/e2e-kind.sh   # the chart: build, install everything on kind, assert, tear down
-hack/e2e-box.sh    # the same stack through box: fresh, preinstalled, foreign-gateway,
-                   # update, migrate, migrate-keep
+hack/e2e-box.sh    # the same stack through box, one scenario at a time: fresh, update,
+                   # upgrade, migrate and more (the script's usage lists them)
 ```
 
 `AGENTS.md` is the working brief: the layout of the repo, the rules every change follows,
