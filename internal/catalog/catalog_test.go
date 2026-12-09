@@ -844,8 +844,8 @@ func TestTheChartsGroups(t *testing.T) {
 	}
 	want := map[string][]string{
 		"torrent":  {"autobrr", "deluge", "flood", "pbh", "qbittorrent", "qui", "rtorrent", "transmission"},
-		"usenet":   {"nzbget", "nzbhydra2", "sabnzbd"},
-		"indexers": {"jackett", "prowlarr"},
+		"usenet":   {"nzbget", "sabnzbd"},
+		"indexers": {"jackett", "nzbhydra2", "prowlarr"},
 		"library":  {"bazarr", "lidarr", "radarr", "sonarr"},
 		"media":    {"calibre-web", "emby", "jellyfin", "jfa-go", "maintainerr", "navidrome", "plex", "seerr", "tautulli"},
 		"tools":    {"filebrowser", "netronome", "syncthing"},
@@ -1629,7 +1629,7 @@ func TestTheChartsPickerIsOneRoleAtATime(t *testing.T) {
 		last = app.Group
 		firsts = append(firsts, app.Name)
 	}
-	if got := strings.Join(firsts, ","); got != "qbittorrent,nzbhydra2,sonarr,prowlarr,plex,filebrowser" {
+	if got := strings.Join(firsts, ","); got != "qbittorrent,sabnzbd,sonarr,prowlarr,plex,filebrowser" {
 		t.Fatalf("the blocks open with %s, want each group's first app in catalog order", got)
 	}
 }
@@ -1647,8 +1647,9 @@ func TestAChartWithoutAGroupsListOrdersByFirstAppearance(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	// The catalog's apps open with a torrent client, then an Arr, then an indexer,
-	// then nzbhydra2 (usenet): first appearance is that order.
-	if got := pickerGroups(t, cat); got != "torrent,library,indexers,usenet,media,tools" {
+	// then a media server, then sabnzbd (usenet), then a tool: first appearance is
+	// that order.
+	if got := pickerGroups(t, cat); got != "torrent,library,indexers,media,usenet,tools" {
 		t.Fatalf("picker groups = %s, want the order each group's first app appears in", got)
 	}
 }

@@ -129,9 +129,9 @@ group named like an app. The groups may still be refined:
 | group | apps |
 |---|---|
 | `torrent` | qbittorrent, transmission, rtorrent, deluge, qui, flood, autobrr, pbh |
-| `usenet` | sabnzbd, nzbget, nzbhydra2 (an indexer, useless without usenet) |
+| `usenet` | sabnzbd, nzbget |
 | `library` | sonarr, radarr, lidarr, bazarr |
-| `indexers` | prowlarr, jackett |
+| `indexers` | prowlarr, jackett, nzbhydra2 |
 | `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web, jfa-go |
 | `tools` | filebrowser, netronome, syncthing |
 

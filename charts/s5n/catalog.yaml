@@ -85,7 +85,7 @@ apps:
     questions: []
 
   transmission:
-    description: a second torrent client, beside qBittorrent
+    description: a light torrent client with its own web page
     group: torrent
     instances: false
     default: false
@@ -104,7 +104,7 @@ apps:
     questions: []
 
   rtorrent:
-    description: a third torrent client, with ruTorrent's own page
+    description: a torrent client, with ruTorrent's own page
     group: torrent
     instances: false
     default: false
@@ -218,7 +218,7 @@ apps:
   # an Arr: a person adds each Newznab feed by hand, with the key the app minted.
   nzbhydra2:
     description: a usenet indexer proxy the Arrs read over Newznab
-    group: usenet
+    group: indexers
     instances: false
     default: false
     # It calls nothing inside the release: its indexers are sites on the internet.
