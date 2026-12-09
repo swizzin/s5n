@@ -1544,3 +1544,24 @@ func TestAnUnattendedRunStillNeedsItsPaths(t *testing.T) {
 		t.Fatalf("init = %v, want a refusal naming --data-path", err)
 	}
 }
+
+// An optional transient secret left blank is no secret: the record says the word
+// the question offered, not a hidden value the person did not give.
+func TestABlankClaimTokenRecordsNone(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"beta"}}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	for _, s := range h.prompt.secretsAsked {
+		if s.Key != "apps.beta.token" {
+			continue
+		}
+		if s.Empty != "none" {
+			t.Fatalf("%s records an empty answer as %q, want none", s.Key, s.Empty)
+		}
+		return
+	}
+	t.Fatal("the transient question was never asked")
+}

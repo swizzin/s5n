@@ -1371,7 +1371,7 @@ func (d *Decision) transientAsker(questions []catalog.Question, opts Options) fu
 			if opts.Unattended {
 				continue
 			}
-			v, err := d.Prompt.Secret(Secret{Key: q.Key, Prompt: q.Prompt, Help: q.Help, Optional: true})
+			v, err := d.Prompt.Secret(Secret{Key: q.Key, Prompt: q.Prompt, Help: q.Help, Optional: true, Empty: "none"})
 			if err != nil {
 				if errors.Is(err, ErrCancelled) {
 					d.report().Line("oh heck, nvm")
