@@ -1532,7 +1532,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
 		"autobrr":      "deluge,lidarr,nzbget,prowlarr,qbittorrent,qui,radarr,rtorrent,sabnzbd,sonarr,transmission",
 		"flood":        "deluge,qbittorrent,rtorrent,transmission",
-		"pbh":          "qbittorrent,transmission",
+		"pbh":          "qbittorrent",
 		"transmission": "pbh",
 		"rtorrent":     "",
 		"maintainerr":  "jellyfin,plex,qbittorrent,radarr,seerr,sonarr,tautulli,transmission",
