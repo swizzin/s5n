@@ -4543,12 +4543,12 @@ print("qui=%s" % rec["qui"]["instance"],
   fi
   [ "$ids_before" = "$ids_after" ] || { echo "the second run recorded different ids"; fail=1; }
 
-  # ---- Seerr's row: the address it names, and the box with no to-do -----------
+  # ---- Seerr's row: the address it names, and the Arrs that wait for a sign-in -----
   # Seerr's bundle loads its assets from the site root, so the chart serves it at
   # seerr.<domain> with a listener of its own, and the row asking a human to sign in has
-  # to name that address. The row is a to-do only for a Seerr with no admin: a migrated
-  # one carries its admin and prints nothing.
-  log "Seerr's row: the address it names, and the box whose Seerr already has an admin"
+  # to name that address. No fixture can sign in to Plex, so the release's Arr servers
+  # wait for that sign-in: the Job writes them after it, not the person.
+  log "Seerr's rows: the address they name, and the Arrs waiting for the sign-in"
   seerr_row=$(status_field "[s['result'] for s in d['steps'] if s['name']=='seerr/plex'][0]" 2>/dev/null || true)
   seerr_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='seerr/plex'][0]" 2>/dev/null || true)
   echo "  receipt: seerr/plex ${seerr_row:-missing} (${seerr_detail:-no detail})"
@@ -4556,39 +4556,15 @@ print("qui=%s" % rec["qui"]["instance"],
     { echo "the receipt's seerr/plex is ${seerr_row:-missing}, want pending: nothing has signed in to this Seerr"; fail=1; }
   [ "$seerr_detail" = "Seerr has no admin account yet: sign in once at ${SEERR_HOST} with Plex; the first account to sign in becomes Seerr's admin" ] ||
     { echo "the receipt's seerr/plex says ${seerr_detail:-nothing}, want the row that names ${SEERR_HOST}"; fail=1; }
-  # Seerr's settings.json is the only record of an admin, so the flag is written and the app restarted.
-  docker exec -i "${CLUSTER}-control-plane" cat "$CONFIG_PATH/seerr/settings.json" >"$WORK/seerr-settings.json" 2>/dev/null ||
-    { echo "the release's Seerr wrote no settings.json"; fail=1; }
-  python3 - "$WORK/seerr-settings.json" <<'PY' || fail=1
-import json, sys
-path = sys.argv[1]
-settings = json.load(open(path, encoding="utf-8"))
-settings.setdefault("public", {})["initialized"] = True
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(settings, f, indent=2)
-print("  seerr: its settings.json now says initialized, as a migrated Seerr's does")
-PY
-  docker exec -i "${CLUSTER}-control-plane" bash -c "
-    cat >'$CONFIG_PATH/seerr/settings.json'
-    chown 1000:1000 '$CONFIG_PATH/seerr/settings.json'" <"$WORK/seerr-settings.json" ||
-    { echo "could not put the migrated Seerr settings in place"; fail=1; }
-  $K -n "$NS" rollout restart statefulset/seerr >/dev/null
-  $K -n "$NS" rollout status statefulset/seerr --timeout=300s >/dev/null ||
-    { echo "Seerr did not come back on the migrated settings"; fail=1; }
-  rerun_wiring "$WORK/rerun-seerr.txt" || fail=1
-  seerr_after=$(status_field "[s['result'] for s in d['steps'] if s['name']=='seerr/plex'][0]" 2>/dev/null || true)
-  after_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='seerr/ready'][0]" 2>/dev/null || true)
-  echo "  after the migrated settings: seerr/ready ${after_detail:-missing}, seerr/plex ${seerr_after:-absent}"
-  [ -z "$seerr_after" ] ||
-    { echo "the receipt still prints a seerr/plex row (${seerr_after}) for a Seerr that has its admin"; fail=1; }
-  [ -n "$after_detail" ] ||
-    { echo "the second run did not reach Seerr at all: the row went because the app was skipped, not because it has an admin"; fail=1; }
-  created=$(status_field 'd["writes"]["created"]' 2>/dev/null || echo missing)
-  updated=$(status_field 'd["writes"]["updated"]' 2>/dev/null || echo missing)
-  echo "  that run: ${created} created, ${updated} updated"
-  if [ "$created" != 0 ] || [ "$updated" != 0 ]; then
-    echo "a Seerr that only reports its admin made the Job write ${created} created / ${updated} updated"; fail=1
-  fi
+  for arr in sonarr radarr; do
+    arr_row=$(status_field "[s['result'] for s in d['steps'] if s['name']=='seerr/${arr}'][0]" 2>/dev/null || true)
+    arr_detail=$(status_field "[s['detail'] for s in d['steps'] if s['name']=='seerr/${arr}'][0]" 2>/dev/null || true)
+    echo "  receipt: seerr/${arr} ${arr_row:-missing} (${arr_detail:-no detail})"
+    [ "$arr_row" = pending ] ||
+      { echo "seerr/${arr} is ${arr_row:-missing}, want pending until the sign-in"; fail=1; }
+    [ "$arr_detail" = "Seerr has no admin account yet, so the Job cannot write its ${arr^} server: sign in once at ${SEERR_HOST} with Plex; the Job writes it after the first sign-in" ] ||
+      { echo "seerr/${arr} says ${arr_detail:-nothing}, want the sign-in that clears it"; fail=1; }
+  done
 
   # ---- what qui holds, through its API ---------------------------------------
   port_forward qui-0 7476 || fail=1
