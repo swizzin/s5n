@@ -108,7 +108,7 @@ func TestAPendingRowWaitsOnAPerson(t *testing.T) {
 	want := strings.Join([]string{
 		"✓ wiring         2 checks · 12s",
 		"! tautulli/plex  pending",
-		"                           Plex is not claimed yet: claim it at https://plex.tv/claim",
+		"                 Plex is not claimed yet: claim it at https://plex.tv/claim",
 		"",
 	}, "\n")
 	if screen != want {
@@ -166,7 +166,7 @@ func TestARehearsalSaysItsPendingRowsAreTheRealRuns(t *testing.T) {
 	want := strings.Join([]string{
 		"✓ wiring         2 checks",
 		"! tautulli/plex  pending",
-		"                           claim it at https://plex.tv/claim",
+		"                 claim it at https://plex.tv/claim",
 		"· rehearsal · pending rows clear on the real run",
 		"",
 	}, "\n")

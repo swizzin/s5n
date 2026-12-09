@@ -244,7 +244,7 @@ where the rest is read.
 
 The count is what the Job checked; the duration is the Job's own. When a check
 waits on a person, the count stays and the checks are rows under it -- one mark,
-the check's name, its state in the state column, and the reason -- the URL or the
+the check's name, its state, and the reason -- the URL or the
 command -- hanging under that. A check that failed is a `✗` row the same way, and
 then the count is not printed.
 
