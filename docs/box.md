@@ -456,10 +456,11 @@ is owned by its id, adopted by the address it dials on a migrated box, and on up
 only those fields are overlaid: the name, tags and switches stay the person's. The Job
 writes them on a Jellyfin-mode Seerr it set up itself, whose owner is the box login and
 whose password is in the release Secret, and on later runs of one it recorded setting
-up. A Seerr set up before box (a migrated one), or set up by a person through Plex
-afterwards, has an owner whose password box does not hold: its rows are `pending` and
-say the server entries are the person's, because signing in as the box's account would
-create a second, non-admin user rather than take over.
+up. On Plex it writes them once the person's sign-in has made the admin: Seerr's own API
+key acts as that first administrator, the Job reads it from the instance's settings on
+the config claim, and the rows wait for the sign-in until then. A Seerr set up for another
+media server, or a Jellyfin one set up before box, is the person's: its rows are `pending`
+and say so.
 
 **Jellyfin keeps its own accounts, and box makes the one a person has to know
 (decided).** Its players authenticate against the server with its own tokens, so it

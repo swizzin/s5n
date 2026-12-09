@@ -256,6 +256,14 @@ then the count is not printed.
                  Seerr has no admin account yet: sign in once at
                  seerr.example.com with Plex; the first account to sign
                  in becomes Seerr's admin
+! seerr/sonarr   pending
+                 Seerr has no admin account yet, so the Job cannot write
+                 its Sonarr server: sign in once at seerr.example.com with
+                 Plex; the Job writes it after the first sign-in
+! seerr/radarr   pending
+                 Seerr has no admin account yet, so the Job cannot write
+                 its Radarr server: sign in once at seerr.example.com with
+                 Plex; the Job writes it after the first sign-in
 ! sabnzbd/servers pending
                  add your news server at https://box.example.com/sabnzbd/config/server/
 ```

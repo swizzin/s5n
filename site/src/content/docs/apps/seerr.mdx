@@ -16,7 +16,9 @@ at its own name.
 
 Seerr's first administrator can only be made by signing in with Plex in a browser, so that
 step is yours: open `https://seerr.<domain>` and sign in with the Plex account that owns the
-server. The receipt says so until it is done.
+server. The receipt says so until it is done. Seerr's own API key acts as that first
+administrator, so box uses it to add your Sonarr and Radarr servers to Seerr and keeps
+them in step on every apply.
 
 :::caution
 On a Plex server nobody has claimed yet, whoever signs in first owns it. Claim Plex first:
@@ -33,8 +35,5 @@ A Seerr that is already set up, migrated or configured by you, is left as it is.
 
 ## What's yours
 
-- **Sonarr and Radarr.** Add them in Seerr's settings (Settings → Services), at the
-  addresses on their pages
-  (`http://sonarr:8989/sonarr`, `http://radarr:7878/radarr`), with their API keys.
 - **Tautulli,** if you want watch history in Seerr.
 - Who may request what.
