@@ -190,15 +190,23 @@ data:
            public routers are what a fresh daemon has to learn peers from. PEX stays off as
            swizzin sets it. The names are rTorrent 0.16's (src/command_tracker.cc at v0.16.29):
            dht.port.set only logs that it is gone, and dht.add_node is the bootstrap call;
-           an unknown command in this file stops the daemon at start. */}}
+           an unknown command in this file stops the daemon at start. apps.rtorrent.dht is
+           the switch: these lines come after a person's own rc, so a line of theirs could
+           not turn it off. Off is "disable", not "off": "off" only leaves DHT stopped, so an
+           RPC call (ruTorrent's settings) can start it again; "disable" never starts it and
+           ignores the saved node cache (core/dht_manager.cc at v0.16.29). */}}
     protocol.pex.set = no
     trackers.use_udp.set = yes
+    {{- if or (not (hasKey $cfg "dht")) $cfg.dht }}
     dht.mode.set = auto
     dht.override_port.set = {{ $torrentPort }}
     dht.add_node = dht.transmissionbt.com:6881
     dht.add_node = router.bittorrent.com:6881
     dht.add_node = router.utorrent.com:6881
     dht.add_node = dht.libtorrent.org:25401
+    {{- else }}
+    dht.mode.set = disable
+    {{- end }}
     encryption = allow_incoming,try_outgoing,enable_retry
     pieces.hash.on_completion.set = no
 ---

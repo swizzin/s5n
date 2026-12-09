@@ -23,6 +23,10 @@ ruTorrent asks for no account of its own.
   handful of keys it owns after it: daemon mode, the Unix socket ruTorrent talks to, the
   session directory on the config volume, the granted peer port, and the download
   directory. A setting you add to your own rc survives every start.
+- **DHT,** on the peer port, with the public bootstrap routers, so a public torrent whose
+  tracker is down still finds peers. `apps.rtorrent.dht: false` turns it off outright, for
+  trackers whose rules forbid it; box writes that after your rc, so set it there, not in
+  the rc. Private torrents never use DHT either way.
 - **ruTorrent's paths.** Its profile, temporary files, log and data root are all under
   `/config` or `/data`, written by the init container on every start.
 

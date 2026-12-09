@@ -639,6 +639,11 @@
               "default": "",
               "description": "The tuning preset the init container seeds into rtorrent.preset.rc once: light, 1g or 10g+. Empty seeds nothing, and a later preset never overwrites a rc file that already exists."
             },
+            "dht": {
+              "type": "boolean",
+              "default": true,
+              "description": "DHT on the peer port, with the public bootstrap routers. Off writes dht.mode.set = disable after a person's own rc on every start, so DHT does not start and the saved node cache is not read. A private torrent never uses DHT either way."
+            },
             "torrent": {
               "type": "object",
               "additionalProperties": false,
