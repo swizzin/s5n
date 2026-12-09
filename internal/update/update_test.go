@@ -1392,6 +1392,32 @@ func TestTheGateLogsWhatItWaitsOnOnce(t *testing.T) {
 	}
 }
 
+// The rollback rows a failed gate leaves hang under the step's ✗ row, not over
+// it: a person reads the failure first, then the way out.
+func TestTheRollbackRowsHangUnderTheFailedStepRow(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.healthy = false
+	h.cluster.notReady = []string{"sonarr"}
+
+	if _, err := h.run(t, false); err == nil {
+		t.Fatal("a failed health gate reported success")
+	}
+	out := h.out.String()
+	step := strings.Index(out, "✗ 0.4.0 → 0.5.0")
+	rows := strings.Index(out, "$ sudo box rollback sonarr")
+	if step < 0 {
+		t.Fatalf("the failure does not name the step:\n%s", out)
+	}
+	if rows < 0 {
+		t.Fatalf("the failure does not name the rollback:\n%s", out)
+	}
+	if rows < step {
+		t.Fatalf("the rollback rows print above the failed step row:\n%s", out)
+	}
+}
+
 func TestTheGateReadsTheAppsBeforeHelmsStatus(t *testing.T) {
 	h := newHarness(t)
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
