@@ -2,8 +2,10 @@ package wiring
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/apps"
@@ -16,7 +18,8 @@ import (
 //
 // Which server an instance is set up against decides how much of that is the Job's. Plex
 // creates its first admin only from an interactive sign-in through a browser, so there the
-// run reports the one thing a person has to do; Jellyfin's admin is an account the Job
+// run asks for that sign-in and, once it has happened, writes the Arr servers through the
+// instance's own API key, which acts as that admin; Jellyfin's admin is an account the Job
 // already holds the password of (`wireJellyfin` ran first), so there it does the setup the
 // setup page would. A box with both servers runs one Seerr per server, each at its own
 // name and with its own settings.
@@ -47,23 +50,73 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 	}
 	// Every settings endpoint needs an authenticated admin, and the only way to create
 	// Seerr's first admin on Plex is an interactive sign-in through a browser: a claim
-	// token authenticates the server to plex.tv, not an account into Seerr. So the only
-	// answer this run can give is whether an admin exists; a migrated Seerr brings its
-	// admin in its snapshot, and that box gets no row.
+	// token authenticates the server to plex.tv, not an account into Seerr. So this run
+	// reads whether an admin exists: without one, the rows ask for that sign-in; with
+	// one, the Arr servers are reconciled below.
 	if !public.Initialized {
 		res.Steps = append(res.Steps, Step{Name: sc.Name + "/plex", Result: stepPending,
 			Detail: "Seerr has no admin account yet: " +
 				rehearsalTail(c.Rehearsal, c.seerrSignIn(sc))})
 		r.stepLog(sc.Name+"/plex", "pending (needs one interactive Plex sign-in)")
-		// The Arr entries are written through the same admin session, so the same state
-		// leaves them alone; the rows say so rather than dropping the edge silently.
+		// The instance holds its API key from first start, but no admin exists for it to
+		// act as until that sign-in, so the Arr entries wait for it; the rows say which
+		// sign-in clears them.
 		r.seerrArrsPending(res, c, sc, func(inst Instance) string {
 			return fmt.Sprintf("Seerr has no admin account yet, so the Job cannot write its %s server: %s",
 				seerrArrLabel(inst), rehearsalTail(c.Rehearsal,
-					"sign in once at "+sc.PublicURL+" with Plex, then add it in Seerr's settings (Settings → Services)"))
+					"sign in once at "+sc.PublicURL+" with Plex; the Job writes it after the first sign-in"))
 		})
+		return nil
 	}
-	return nil
+	return r.seerrPlexArrs(ctx, res, owned, c, sc, seerr, public, arrKeys)
+}
+
+// seerrPlexArrs registers the Arrs in a Plex-mode Seerr that has its admin. Plex has no
+// account the Job can sign in as, but Seerr's own API key acts as user 1, the admin that
+// sign-in made (server/middleware/auth.ts at v3.5.2). So the Arr edges reconcile on every
+// run through the same writer the Jellyfin setup uses.
+//
+// A Seerr someone pointed at another media server is not this release's Plex instance:
+// its servers are the person's, and the Job writes none.
+func (r *Runner) seerrPlexArrs(ctx context.Context, res *Result, owned *OwnedRecord, c *Config, sc SeerrConfig, seerr *apps.Seerr, public apps.Public, arrKeys map[string]string) error {
+	if len(seerrArrInstances(c)) == 0 {
+		return nil
+	}
+	switch public.MediaServerType {
+	case apps.SeerrServerJellyfin, apps.SeerrServerEmby:
+		r.seerrArrsPending(res, c, sc, func(inst Instance) string {
+			return fmt.Sprintf("this Seerr signs people in through another media server, so the Job cannot write its %s server", seerrArrLabel(inst))
+		})
+		return nil
+	}
+	key, err := seerrAPIKey(sc.SettingsFile)
+	if err != nil {
+		return r.ensure(res, sc.Name+"/apikey", apps.Unchanged, err)
+	}
+	seerr.UseAPIKey(key)
+	return r.wireSeerrArrs(ctx, res, owned, c, sc, seerr, arrKeys)
+}
+
+// seerrAPIKey reads the key Seerr writes to its settings on first start: main.apiKey,
+// which its middleware treats as user 1, the instance's first administrator
+// (server/lib/settings/index.ts and server/middleware/auth.ts at v3.5.2).
+func seerrAPIKey(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read Seerr's settings %s: %w", path, err)
+	}
+	var settings struct {
+		Main struct {
+			APIKey string `json:"apiKey"`
+		} `json:"main"`
+	}
+	if err := json.Unmarshal(b, &settings); err != nil {
+		return "", fmt.Errorf("parse Seerr's settings %s: %w", path, err)
+	}
+	if settings.Main.APIKey == "" {
+		return "", fmt.Errorf("seerr's settings %s hold no API key", path)
+	}
+	return settings.Main.APIKey, nil
 }
 
 // seerrSignIn is the one thing a person does on a Plex-mode Seerr. An unpublished

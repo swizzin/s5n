@@ -17,12 +17,14 @@ const fieldUseSSL = "useSsl"
 // Seerr is the request front end for a media server: Plex on a box that runs Plex,
 // Jellyfin on one that does not.
 //
-// Every /api/v1/settings endpoint needs an admin session. On Plex the first admin
-// exists only after an interactive sign-in through a browser: a claim token
-// authenticates the server to plex.tv, not an account into Seerr. So the Job waits for
-// it and reports `initialized`. On Jellyfin that admin is the person's own Jellyfin
-// account, whose password is in the release Secret, so the Job signs in, enables the
-// libraries and initializes in the order the setup page does.
+// Every /api/v1/settings endpoint needs an admin session or the instance's own API
+// key. On Plex the first admin exists only after an interactive sign-in through a
+// browser: a claim token authenticates the server to plex.tv, not an account into
+// Seerr. The instance writes its own API key to its settings at first start, and that
+// key acts as user 1, the admin the sign-in makes; the Job reads it and sends it as
+// X-Api-Key. On Jellyfin the admin is the person's own Jellyfin account, whose password
+// is in the release Secret, so the Job signs in, enables the libraries and initializes
+// in the order the setup page does.
 type Seerr struct {
 	client *Client
 }
@@ -30,6 +32,14 @@ type Seerr struct {
 // NewSeerr builds a client for the readiness wait and the public read.
 func NewSeerr(baseURL string) *Seerr {
 	return &Seerr{client: NewClient(baseURL, nil)}
+}
+
+// UseAPIKey sends Seerr's own API key on every later request. The instance writes that
+// key to its settings at first start and it acts as user 1, the administrator
+// (server/middleware/auth.ts at v3.5.2), which is the only way into a Plex one: its
+// admin is a person's browser sign-in and the Job holds no session for it.
+func (s *Seerr) UseAPIKey(key string) {
+	s.client.Header.Set("X-Api-Key", key)
 }
 
 // Public is the part of Seerr's public settings the Job reads. Initialized is "an
@@ -323,9 +333,9 @@ func (s *Seerr) WaitReady(ctx context.Context, timeout time.Duration) error {
 // and keeps the session cookie the answer sets.
 //
 // With no users and no media server configured Seerr makes that account user 1 with
-// an administrator's permissions, records the server it reached and mints its own API
-// key there (server/routes/auth.ts:255 at v3.5.2), which is the whole reason the
-// account has to be an administrator on the server. host and port are the server as
+// an administrator's permissions, records the server it reached and mints the Jellyfin
+// API token it uses there (server/routes/auth.ts at v3.5.2), which is the whole reason
+// the account has to be an administrator on the server. host and port are the server as
 // Seerr dials it: the Service, not the address a person's browser uses.
 func (s *Seerr) LoginJellyfin(ctx context.Context, username, password, host string, port int) error {
 	// Seerr's own spelling: "hostname" is the server it reaches, not the address it serves.

@@ -183,19 +183,23 @@ const (
 	appSabnzbd  = "sabnzbd"
 )
 
-// SeerrConfig is one Seerr instance and the media server it is set up against. There is
-// no API key: every settings endpoint needs an authenticated admin session.
+// SeerrConfig is one Seerr instance and the media server it is set up against.
 //
 // PublicURL is where a person opens Seerr: its bundle loads assets from the site
 // root, so the chart serves it at <instance>.<domain> (catalog.yaml's `exposure: host`).
 //
 // MediaServer decides whether the Job can make that admin itself: on Jellyfin it is
 // the person's own server account, whose password is in the release Secret; on Plex
-// only an interactive sign-in creates one, which is a person's.
+// only an interactive sign-in creates one, which is a person's. Seerr's own API key,
+// which SettingsFile holds, acts as that first administrator; the instance writes it
+// at first start (server/lib/settings/index.ts at v3.5.2) and answers X-Api-Key with it.
 type SeerrConfig struct {
 	Name      string `json:"name"`
 	URL       string `json:"url"`
 	PublicURL string `json:"publicUrl"`
+	// SettingsFile is the instance's settings.json on the config claim, where it keeps
+	// its own API key and the media server it is set up against.
+	SettingsFile string `json:"settingsFile"`
 	// MediaServer is the server this instance is set up against: plex or jellyfin.
 	MediaServer string `json:"mediaServer"`
 	// MediaServerURL is where people reach that server (https://jellyfin.<domain>):
@@ -519,7 +523,7 @@ func downloadCategory(inst Instance) string {
 func validateSeerr(index int, s SeerrConfig, jellyfin *JellyfinConfig) error {
 	where := fmt.Sprintf("seerrs[%d] (%s)", index, s.Name)
 	if err := requireFields(where, map[string]string{
-		fieldName: s.Name, fieldURL: s.URL, "publicUrl": s.PublicURL,
+		fieldName: s.Name, fieldURL: s.URL, "publicUrl": s.PublicURL, "settingsFile": s.SettingsFile,
 	}); err != nil {
 		return err
 	}
