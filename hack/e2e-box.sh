@@ -2382,7 +2382,7 @@ fresh() {
     { echo "the Gateway's own status did not decide the install"; fail=1; }
   grep -qF "the Gateway answers on " "$bootstrap_log" ||
     { echo "box never checked that the Gateway's address answers from the host"; fail=1; }
-  grep -qE "^✓ Envoy Gateway  [0-9.]+ · " "$WORK/bootstrap1.txt" ||
+  grep -qE "^✓ Gateway address  [0-9.]+ · " "$WORK/bootstrap1.txt" ||
     { echo "the Gateway has no row of its own on the screen"; fail=1; }
   grep -qE "^✓ MetalLB  " "$WORK/bootstrap1.txt" ||
     { echo "MetalLB has no row of its own on the screen"; fail=1; }
@@ -2580,7 +2580,7 @@ EOF
   [ "$gw_programmed" = True ] || { echo "the Gateway is not Programmed"; fail=1; }
   grep -qF "the Gateway answers on ${gw_addr}:80 (HTTP " "$bootstrap_log" ||
     { echo "box did not report the reachability check on ${gw_addr}"; fail=1; }
-  grep -qE "^✓ Envoy Gateway  ${gw_addr} · " "$WORK/bootstrap1.txt" ||
+  grep -qE "^✓ Gateway address  ${gw_addr} · " "$WORK/bootstrap1.txt" ||
     { echo "the Gateway's row does not carry the address it answers on"; fail=1; }
 
   # ---- TLS: Pebble proved HTTP-01 through the Gateway ------------------------
@@ -5686,7 +5686,7 @@ EOF
     { echo "box did not say the Gateway's own address meant no MetalLB"; fail=1; }
   grep -qF "the Gateway answers on ${lb_addr}:80 (HTTP " "$pre_log" ||
     { echo "box did not report the reachability check on ${lb_addr}"; fail=1; }
-  grep -qE "^✓ Envoy Gateway  ${lb_addr} · " "$WORK/bootstrap1.txt" ||
+  grep -qE "^✓ Gateway address  ${lb_addr} · " "$WORK/bootstrap1.txt" ||
     { echo "the Gateway's row does not carry the address that answered"; fail=1; }
   python3 - "$lb_addr" "$pool" <<'PY' || fail=1
 import ipaddress, sys
