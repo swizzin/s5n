@@ -473,6 +473,7 @@ func (u *UI) MultiSelect(f setup.MultiSelect) ([]string, error) {
 	}); err != nil {
 		return nil, err
 	}
+	u.chrome.remember(chosenList(f.Options, value))
 	return value, nil
 }
 

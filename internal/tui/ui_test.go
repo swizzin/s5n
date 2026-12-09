@@ -659,3 +659,22 @@ func TestASectionNamesTheNextPage(t *testing.T) {
 		t.Fatalf("the page is headed %v, want seedbox setup after the platform", heads)
 	}
 }
+
+// The breadcrumb carries every answered step, the app list included: the page
+// after the picker says which apps the rest of the answers are about.
+func TestTheBreadcrumbCarriesTheAppList(t *testing.T) {
+	var out bytes.Buffer
+	u := New(Options{In: bytes.NewBufferString("1\n0\nalice\n"), Out: &out, Width: 100, NoColor: true})
+	u.accessible = true
+	u.Step(3, 4, "which apps should this box have")
+	if _, err := u.MultiSelect(setup.MultiSelect{Key: "apps", Prompt: "which apps", Options: pickerApps}); err != nil {
+		t.Fatal(err)
+	}
+	u.Step(4, 4, "who logs in to this box?")
+	if _, err := u.Input(setup.Input{Key: "login.name", Prompt: "login"}); err != nil {
+		t.Fatal(err)
+	}
+	if text := stripANSI(out.String()); !strings.Contains(text, "→ qbittorrent") {
+		t.Fatalf("the breadcrumb does not carry the app list:\n%s", text)
+	}
+}
