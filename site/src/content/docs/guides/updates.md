@@ -27,6 +27,17 @@ until a release ships a different image for it. `box rollback <app>` is the same
 from the copy box took before it moved the app, and it says how old that copy is before it
 changes anything. A pinned app stays where its pin says.
 
+## A release that failed
+
+An update that fails its health or wiring check holds that release: the timer passes over
+it until a newer one is published, so an unattended box is not moved onto it again and
+again. `box update --retry` takes the newest held release once more, with the hold lifted
+for that run only; a run that passes clears it, and one that fails again holds it again.
+
+A box that already runs the failed release is put back per app: `box rollback <app>`
+returns one app to the image and the copy it had before the move. `box status` names what
+is held.
+
 ## Pin an app
 
 A tracker that allows only some client versions is the usual reason to pin. `box pin <app>
