@@ -1,8 +1,6 @@
 package setup
 
-import (
-	"github.com/swizzin/s5n/internal/say"
-)
+import "github.com/swizzin/s5n/internal/say"
 
 // askFloodClient answers apps.flood.client: Flood drives one client, and with
 // more than one of its clients picked, which one is a question.
@@ -34,7 +32,10 @@ func (d *Decision) askFloodClient(opts Options, apps []string, base map[string]a
 		for _, name := range candidates {
 			options = append(options, Option{Value: name, Label: name})
 		}
-		chosen, err := d.Prompt.Select(Select{Key: "apps.flood.client", Prompt: "torrent client", Options: options, Default: client})
+		chosen, err := d.Prompt.Select(Select{
+			Key: "apps.flood.client", Prompt: "torrent client",
+			Options: options, Default: client,
+		})
 		if err != nil {
 			return nil, err
 		}
