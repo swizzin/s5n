@@ -60,7 +60,7 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 		r.seerrArrsPending(res, c, sc, func(inst Instance) string {
 			return fmt.Sprintf("Seerr has no admin account yet, so the Job cannot write its %s server: %s",
 				seerrArrLabel(inst), rehearsalTail(c.Rehearsal,
-					"sign in once at "+sc.PublicURL+" with Plex, then add it in Seerr's settings"))
+					"sign in once at "+sc.PublicURL+" with Plex, then add it in Seerr's settings (Settings → Services)"))
 		})
 	}
 	return nil
@@ -71,9 +71,9 @@ func (r *Runner) wireSeerr(ctx context.Context, res *Result, owned *OwnedRecord,
 // rather than an address that answers 404.
 func (c *Config) seerrSignIn(sc SeerrConfig) string {
 	if c.published(appSeerr) {
-		return fmt.Sprintf("sign in once at %s with Plex to let the wiring Job take over", sc.PublicURL)
+		return fmt.Sprintf("sign in once at %s with Plex; the first account to sign in becomes Seerr's admin", sc.PublicURL)
 	}
-	return "turn its route on (apps.seerr.route) and sign in once with Plex to let the wiring Job take over"
+	return "turn its route on (apps.seerr.route) and sign in once with Plex; the first account to sign in becomes Seerr's admin"
 }
 
 // seerrJellyfin is the Jellyfin-mode setup, in the order the setup page makes it: sign

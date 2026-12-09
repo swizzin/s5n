@@ -253,7 +253,9 @@ then the count is not printed.
 ! plex/claim     pending
                  claim it at https://plex.tv/claim
 ! seerr/plex     pending
-                 Seerr has no admin account yet: sign in once at seerr.example.com
+                 Seerr has no admin account yet: sign in once at
+                 seerr.example.com with Plex; the first account to sign
+                 in becomes Seerr's admin
 ! sabnzbd/servers pending
                  add your news server at https://box.example.com/sabnzbd/config/server/
 ```

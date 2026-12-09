@@ -579,7 +579,7 @@ func TestWiringSeerrPlexModeIsUnchanged(t *testing.T) {
 	if s == nil || s.Result != stepPending {
 		t.Fatalf("seerr/plex = %+v, want pending\n%s", s, Summary(res))
 	}
-	const want = "Seerr has no admin account yet: sign in once at " + mediaSeerrPublicURL + " with Plex to let the wiring Job take over"
+	const want = "Seerr has no admin account yet: sign in once at " + mediaSeerrPublicURL + " with Plex; the first account to sign in becomes Seerr's admin"
 	if s.Detail != want {
 		t.Fatalf("seerr/plex detail = %q, want %q", s.Detail, want)
 	}

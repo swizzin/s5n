@@ -4554,7 +4554,7 @@ print("qui=%s" % rec["qui"]["instance"],
   echo "  receipt: seerr/plex ${seerr_row:-missing} (${seerr_detail:-no detail})"
   [ "$seerr_row" = pending ] ||
     { echo "the receipt's seerr/plex is ${seerr_row:-missing}, want pending: nothing has signed in to this Seerr"; fail=1; }
-  [ "$seerr_detail" = "Seerr has no admin account yet: sign in once at ${SEERR_HOST} with Plex to let the wiring Job take over" ] ||
+  [ "$seerr_detail" = "Seerr has no admin account yet: sign in once at ${SEERR_HOST} with Plex; the first account to sign in becomes Seerr's admin" ] ||
     { echo "the receipt's seerr/plex says ${seerr_detail:-nothing}, want the row that names ${SEERR_HOST}"; fail=1; }
   # Seerr's settings.json is the only record of an admin, so the flag is written and the app restarted.
   docker exec -i "${CLUSTER}-control-plane" cat "$CONFIG_PATH/seerr/settings.json" >"$WORK/seerr-settings.json" 2>/dev/null ||
