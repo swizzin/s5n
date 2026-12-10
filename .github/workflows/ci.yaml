@@ -166,8 +166,10 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       ref: s5n-v${{ needs.release.outputs.version }}
-    # No secrets passed: release.yaml's signing jobs read the key from the
-    # release-signing environment, which only main and the release tags reach.
+    # The signing key is the release-signing environment's, which only main and the
+    # release tags reach. A called workflow reads an environment secret only when its
+    # caller inherits secrets: without this line the signing step gets an empty key.
+    secrets: inherit
 
   # ---- the back-merge: main into develop --------------------------------------
   #

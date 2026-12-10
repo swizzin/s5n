@@ -298,8 +298,8 @@ maintainerr:
     # Upstream digest pin: ghcr.io/home-operations has no Maintainerr image. Its Dockerfile
     # ends USER node (uid 1000) and its tags carry no "v".
     repository: ghcr.io/maintainerr/maintainerr
-    tag: "3.33.0"
-    digest: sha256:124b53cfec9c17dae03a69243b0a2e7b6de740150112b5210b784ce8fa0a2852
+    tag: "3.34.0"
+    digest: sha256:89dc965ed21a531b30580219ba3b9903bcc201427f8abf2efc5ff2b2ffec4e2f
 
 netronome:
   default:
@@ -354,8 +354,8 @@ syncthing:
     # only when it starts as root, which this chart's uid never is
     # (script/docker-entrypoint.sh:7-25 at v2.1.7), and it keeps its home where STHOMEDIR says.
     repository: docker.io/syncthing/syncthing
-    tag: "2.1.7"
-    digest: sha256:2b71da7c0d0a91a6ae5285ad079226fecc0a365d08b27720e1f7037b018f7546
+    tag: "2.2.0"
+    digest: sha256:49a99e4b6c1304ecd7b726a0fc04c6481a51aa47b5b1cecfb7b595f2ef4f9078
 
 # The shell image `box shell` runs: the command-line tools a person wants on a box, with
 # no port and no service, so it is no catalog app and no workload. Built in
