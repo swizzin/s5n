@@ -1392,7 +1392,8 @@ maintainer tags it there. After every release, `main` is merged back into `devel
 on `main` only; `develop` gets them through the back-merge. The platform pins are bumped
 on both branches, so work on `develop` is built and tested against the platform it will
 ship on. On `main`, an app image's patch, minor or digest bump merges itself as soon as
-the full e2e is green, a minor in a pull request of its own; a major waits for the
+the e2e its own diff needs is green -- that app's cells, or a moved pin's platform
+scenarios -- a minor in a pull request of its own; a major waits for the
 maintainer. Platform pins follow the same rule, except k0s (always the maintainer's) and a
 0.x pin's minor. Renovate groups the patch and digest bumps that
 land in one window into one pull request. There is no waiting period: the upstream projects
@@ -2521,7 +2522,8 @@ images. Their pins ship in the chart:
 
 1. Renovate opens a pull request when an upstream release lands for a pinned component,
    on `main` and on `develop`.
-2. CI runs the full e2e on it. On `main`, a patch or minor bump merges itself as soon as
+2. CI runs the e2e the pin's own diff needs on it: the platform scenarios and no app
+   cell. On `main`, a patch or minor bump merges itself as soon as
    it is green, and the push cuts a chart patch release like any image bump. A major waits
    for the maintainer, and so do a k0s minor (a Kubernetes minor: `box update` moves one
    per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break). A k0s patch or
