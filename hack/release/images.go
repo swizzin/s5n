@@ -14,7 +14,8 @@ import (
 )
 
 // imagesCmd prints whether a pull request's whole change is the two chart files an automatic
-// release ships, as KEY=VALUE for $GITHUB_OUTPUT with the reason on stderr.
+// release ships, or files that are inert, as KEY=VALUE for $GITHUB_OUTPUT with the reason on
+// stderr.
 //
 // The workflow asks it of a pull request into main: an image bump has to be tested by the
 // tree it will merge into (develop), against the decision's own file set (releasedFiles),

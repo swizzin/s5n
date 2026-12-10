@@ -1417,8 +1417,8 @@ whole change is `variants.yaml`, `platform.yaml` or Renovate's config also runs
 `develop`'s suite with its own change to those two files merged into `develop`'s (a
 three-way merge, as a back-merge would make it), and a failure there fails the pull
 request. Renovate's config is inert: beside a bump it is passed over, and alone it leaves
-the scoped run nothing to prove, so that call runs its four checks and no e2e. `main`'s
-own suite runs its four checks and no e2e in either case. The
+the scoped run nothing to prove, so that call runs the rest of the suite and no e2e.
+`main`'s own suite runs it and no e2e in either case. The
 set is `release images`, which reads the same files `decide` releases on, never a second
 list in the workflow; `release overlay` merges them, and refuses a bump that would
 conflict with `develop`. Any other pull request runs what
