@@ -16,7 +16,7 @@ qbittorrent:
     # a reason to run another: the same image as lt2.1, whose block says what 2.1 is.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1"
-    digest: sha256:581c85033398ca49e667342084dbc01cc4040460636d0e908b1d614023a60c7a
+    digest: sha256:864b580e4f175a9f73f51b6294f15df7028766ef59651f98d8c89f9e88cbc246
   home-operations:
     # The image the default variant named until the project built its own. A box on
     # `default` moves to the project's build; this is the name that keeps home-operations'
@@ -33,7 +33,7 @@ qbittorrent:
     # qBittorrent's, and libtorrent's release is pinned by the digest alone.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2"
-    digest: sha256:cef4d5f2c2d293b729e2653a5444e86ede33ed7d3abe625b77dd7e0714ce3367
+    digest: sha256:5fc189540cefb1a71c9fa18bc5653d380e27c559bcbfa18b6cb8241438f608d1
   lt1.2-10g:
     # lt1.2 with two larger compiled-in network buffers for 10 Gbit links --
     # max_peer_recv_buffer_size 4 MiB and send_not_sent_low_watermark 1 MiB -- and nothing
@@ -42,21 +42,21 @@ qbittorrent:
     # keep musl's allocator.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2-10g"
-    digest: sha256:fac14181c1e5e79616236f0628dca196bceff1fe77b805073216cb7586bb2fcb
+    digest: sha256:e9a0c4e784fe182f72e5d4b6eeab57d8e2a6fcbda4668275b8cf19581bd6c36b
   lt2.1:
     # The same build on libtorrent 2.1. 2.0 copied files through mmap; 2.1 reads and writes
     # with pread/pwrite and a cache of its own (src/session.cpp:492, src/pread_disk_io.cpp:329
     # at v2.1.3), sized from qBittorrent's Session\DiskQueueSize.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1"
-    digest: sha256:581c85033398ca49e667342084dbc01cc4040460636d0e908b1d614023a60c7a
+    digest: sha256:864b580e4f175a9f73f51b6294f15df7028766ef59651f98d8c89f9e88cbc246
   lt2.1-10g:
     # lt2.1 with the same two buffers, and nothing else: the libtorrent line and the link
     # profile are independent axes. The chart seeds a 512 MiB Session\DiskQueueSize on it
     # (internal/qbtconf), the size a 10 Gbit link was measured with.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1-10g"
-    digest: sha256:683b9db4d9ae036a74d200441eb9f0da6dba9946046f2e49cd879282902bfe83
+    digest: sha256:49288b3267a530faf3f2372c861d91faffd89411358cac2d8124a0227d377b7a
   lt1.2-10g-znver3:
     # The one build profile the e2e does not run: compiled for AMD Zen 3 (-march=znver3), so it
     # dies with SIGILL on CI's runners and most hosts, and amd64 only. What tests it instead is
@@ -106,13 +106,13 @@ rutorrent:
     # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.28"
-    digest: sha256:e0e65b7515177fe9a93938482c8a0ce90a2aa3c18399d05e4b9529641f87200a
+    digest: sha256:75999c10cc56886b4e2226d54f253bb3fc65c3a78e773b052f332dc04c0a59e3
   full:
     # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
     # Same tree, same php-fpm; only the two programs differ.
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.28-full"
-    digest: sha256:ab0f2456747a82998065c0b41bcc893d1b36359ee795150cb8111e3e89ce93d2
+    digest: sha256:1fd41c351a25b0112d82e19f870f498c031b179dc91412e3679840c2becceed1
 
 nginx:
   default:
@@ -130,13 +130,13 @@ deluge:
     # line, and the one its alert thread does not crash under.
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0"
-    digest: sha256:fc7a5e8b2914ae4679f76247c34b3b12d93bca9d4563865627c30bb4ec4f42ff
+    digest: sha256:df217a0aedd274437f8f38957521ac4fef48afddf5d164491b015d24c6bfc3b7
   lt1.2:
     # The same release on libtorrent 1.2.20, for parity with qBittorrent's default variant;
     # it carries the 1.2 alert-thread crash under load (apps/deluge/README.md, "Tags").
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0-lt1.2.20"
-    digest: sha256:fd2a71e5e95db79bf787fb23a7e0e0b95cc951fa9284c027d47d8dacc4c91111
+    digest: sha256:7e380ae848f3bf1aa77d6a11e3bbc05269287f569e5e4b4ba59d8a1c1ad73af1
 
 sonarr:
   default:
@@ -164,8 +164,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.97"
-    digest: sha256:01dedfaf8daa8aa7323add20e785ca1962e93c26ff6e090496944667bbb35fa9
+    tag: "0.25.126"
+    digest: sha256:112fdf096d9561451abe26530f1e659951e0b6bc2456e91e3499b72b1acb297b
 
 nzbhydra2:
   default:
@@ -316,7 +316,7 @@ jfa-go:
     # apps/jfa-go: built from the release tarball, frontend embedded, no cgo).
     repository: ghcr.io/swizzin/jfa-go
     tag: "0.6.0"
-    digest: sha256:5673e0048e37e0f05f3444ef9ee60042ac49ca871ea6b8d867aa60796e9804de
+    digest: sha256:cd85fbd29f06e6094ee58919aebe9e895161e47afc7f8aa563c03b5bdeb04be7
 
 pbh:
   default:
