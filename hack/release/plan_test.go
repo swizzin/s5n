@@ -86,6 +86,41 @@ func TestDecideFromGitHistory(t *testing.T) {
 	}
 }
 
+// TestDecidePrintsTheTagItDiffsFrom: a release's output names the tag it is since, so the
+// run that scopes that release's e2e diffs the range the release itself does. A push that
+// is no release names no tag, and its e2e is the whole matrix.
+func TestDecidePrintsTheTagItDiffsFrom(t *testing.T) {
+	dir := seedRepo(t)
+	writeFile(t, dir, variantsFile, variantsYAML("5.0.0.2910", hex64("a")))
+	commitAll(t, dir, "chore(deps): update sonarr to 5.0.0.2910")
+	p := planner{root: dir}
+	d, err := p.decide()
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	out, err := p.decisionOutput(d)
+	if err != nil {
+		t.Fatalf("decision output: %v", err)
+	}
+	if !strings.Contains(out, "release=true\n") || !strings.Contains(out, "since=s5n-v0.2.0\n") {
+		t.Fatalf("a release = %q, want release=true and since=s5n-v0.2.0", out)
+	}
+
+	writeFile(t, dir, "README.md", []byte("the project\n"))
+	commitAll(t, dir, "docs: a readme")
+	d, err = p.decide()
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	out, err = p.decisionOutput(d)
+	if err != nil {
+		t.Fatalf("decision output: %v", err)
+	}
+	if strings.Contains(out, "since=") {
+		t.Fatalf("a push that is no release names a tag to scope by: %q", out)
+	}
+}
+
 // TestDecideAcrossMergeCommits: the decision is the net diff since the tag, so
 // two Renovate merges (or a maintainer's merge commits) whose net change is
 // only bumps are one release, with no merge case of its own.

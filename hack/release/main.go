@@ -81,10 +81,29 @@ func decideCmd() error {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, d.Reason)
-	fmt.Printf("release=%t\n", d.Release)
-	fmt.Printf("version=%s\n", d.Version)
-	fmt.Printf("reason=%s\n", d.Reason)
+	out, err := p.decisionOutput(d)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
 	return nil
+}
+
+// decisionOutput is the decision as the lines $GITHUB_OUTPUT takes. `since` is the tag the
+// diff is from, printed for a release alone: a run that scopes by that diff (test.yaml's
+// changes job) asks the release's own range, rather than naming a tag a second time.
+func (p planner) decisionOutput(d Decision) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "release=%t\nversion=%s\n", d.Release, d.Version)
+	if d.Release {
+		tag, _, err := p.lastTag()
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "since=%s\n", tag)
+	}
+	fmt.Fprintf(&b, "reason=%s\n", d.Reason)
+	return b.String(), nil
 }
 
 // planner reads git history from a working tree: "" for the command, a temp dir for a test.
