@@ -59,6 +59,11 @@
       "enabled": true
     },
     {
+      "description": "A bump pull request into main is rebased only on a conflict, never because main moved: its proof is the bump laid over develop (ci.yaml's image-bump-test), which what main gained cannot change, and the push its merge makes proves the same diff again, on main, before the release job cuts anything. Rebasing would re-run every open bump's e2e for a diff it does not change. A conflict still rebases: that is the one case where the bump has to be replayed.",
+      "matchBaseBranches": ["main"],
+      "rebaseWhen": "conflicted"
+    },
+    {
       "description": "The app images are main only: develop gets them through the back-merge after each release, never as a pull request of its own, so a develop branch is never ahead of the images users run. A custom manager cannot be scoped to a base branch, so the rule disables this file on develop rather than the manager: the nearest Renovate allows, and it leaves the platform pins (which both branches want) alone.",
       "matchFileNames": ["charts/s5n/variants.yaml"],
       "matchBaseBranches": ["develop"],
