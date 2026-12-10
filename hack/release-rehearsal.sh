@@ -501,6 +501,14 @@ else
   bad "release.yaml does not give the chart's signing step a CHART_DIGEST: sign-chart refuses without one"
 fi
 
+# The automatic release reaches the signing key only through ci.yaml's call: release.yaml's
+# signing jobs name the release-signing environment, and a called workflow reads that
+# environment's secret only when the caller inherits secrets. Without the line the key is
+# empty on the automatic path alone, which nothing here can run, so the line is checked.
+awk '/^  s5n-release:/ { on = 1; next } on && /^  [^ #]/ { exit } on' .github/workflows/ci.yaml >"$tmp/ci-s5n-release.yaml"
+has_line "ci.yaml's call to release.yaml inherits secrets, so the automatic release can sign" \
+  "$tmp/ci-s5n-release.yaml" "    secrets: inherit"
+
 # ---- g. an image that did not change is not rebuilt ---------------------------
 # The image runs as an init container in most apps, so a release that rebuilt one with no
 # changed input restarted all of them. The inputs are one hash; the plan names the previous
