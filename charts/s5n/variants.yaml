@@ -324,8 +324,8 @@ pbh:
     # ends USER 0 and keeps its state under /app/data, so the chart runs it as the seedbox uid
     # and moves the data root to /config through -Dpbh.datadir; its tags carry the "v".
     repository: docker.io/ghostchu/peerbanhelper
-    tag: "v9.6.0"
-    digest: sha256:f6ecf393e90bfe3ae9db318e4cf4eedd3e2a6503e811c18c176c71a1bedf83c0
+    tag: "v9.7.0"
+    digest: sha256:cdccad8d2b6daf6bf8a2463613b475dbe11416af23e5f87a0cd19e87bf8c6cca
 
 calibre-web:
   default:
