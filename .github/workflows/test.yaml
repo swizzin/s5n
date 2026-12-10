@@ -3,14 +3,16 @@
 # of one catalog app at a time), for one ref. ci.yaml calls this for
 # every PR and push, and again for develop after a release's back-merge. A push to develop
 # or a pull request into develop whose whole change is documentation runs the first four
-# and skips the e2e. It is its own file because GitHub resolves called workflows
-# before evaluating any `if:`, so a workflow that called itself would recurse to the
-# depth limit.
+# and skips the e2e. A pull request into main or a push to main whose change since the last
+# tag is only inert files (Renovate's config, which nothing ships and no test reads) skips
+# the e2e too, with a line saying so. It is its own file because GitHub resolves called
+# workflows before evaluating any `if:`, so a workflow that called itself would recurse to
+# the depth limit.
 #
 # overlay-ref is how an image-bump pull request is tested by the tree it lands on:
 # ci.yaml checks out develop here and merges the pull request's own two files into
-# it, as a back-merge would. The file list is hack/release's (`release overlay`, the
-# same releasedFiles `decide` releases on), so a file added to that set is merged
+# it, as a back-merge would. The file list is hack/internal/releasefiles' (`release
+# overlay`, the same set `decide` releases on), so a file added to it is merged
 # without a second list here. Every job that reads the chart, its images or its pins
 # runs the overlay; `changes` does not, because it reads no file the overlay touches.
 #
@@ -377,6 +379,7 @@ jobs:
             sed 's/^/decide: /' "${RUNNER_TEMP}/decide.err" >&2
             released=$(printf '%s\n' "$decision" | sed -n 's/^release=//p')
             since=$(printf '%s\n' "$decision" | sed -n 's/^since=//p')
+            inert=$(printf '%s\n' "$decision" | sed -n 's/^inert=//p')
             if [ "$released" = true ] && [ -n "$since" ]; then
               mode=bump
               base=$since
@@ -384,6 +387,12 @@ jobs:
             elif [ -z "$decision" ]; then
               echo "::warning::hack/release could not decide whether this push is a release; running the e2e"
               reason="hack/release could not decide whether this push is a release"
+            elif [ "$inert" = true ]; then
+              # Since the last tag main took only files that ship nothing and that no
+              # e2e asserts: there is nothing to scope, and the release job refuses too.
+              echo "only inert files changed since the last tag: nothing an e2e asserts moved" >&2
+              printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
             elif [ "$released" = true ]; then
               echo "::warning::hack/release decided a release without naming the tag it is since; running the e2e"
               reason="a release whose tag could not be read"
@@ -391,14 +400,14 @@ jobs:
               reason="a push to main that is not an automatic release"
             fi
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
-            # main's own suite, on a tree the pull request only bumps: nothing the e2e
-            # asserts moved, and the image-bump-test call and the push this merge makes
-            # both prove the bump where it lands.
+            # main's own suite, on a tree the pull request only bumps (an inert file beside
+            # a bump is passed over): nothing the e2e asserts moved, and the image-bump-test
+            # call and the push this merge makes both prove the bump where it lands.
             images=""
             if images=$(go run ./hack/release images "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/images.err"); then :; fi
             sed 's/^/images: /' "${RUNNER_TEMP}/images.err" >&2
             if [ "$images" = "images=true" ]; then
-              echo "only the release files changed: the e2e runs on develop's call and on the push the merge makes" >&2
+              echo "only the release and inert files changed: the e2e runs on develop's call and on the push the merge makes" >&2
               printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
               exit 0
             fi

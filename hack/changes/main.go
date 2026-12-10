@@ -17,7 +17,9 @@
 // carries one (test.yaml scopes its develop call by it) and a push to main that is an
 // automatic release (the diff since the last tag is that pull request's change). A moved
 // app image runs that app's cells, a moved pin the platform scenarios and no cell, and a
-// path outside the two selects everything.
+// path outside the two selects everything. An inert path -- Renovate's config, which ships
+// nothing and which no test reads -- is passed over: beside a bump it neither widens nor
+// scopes one, and alone it is a diff with nothing in it to prove.
 //
 // The rule lives here rather than in a `paths:` filter because the edges are the whole
 // point: a first push, a force push, a rename out of docs/, an empty diff, a base that is

@@ -45,10 +45,12 @@ jobs:
   # request's files laid over develop; its failure fails the pull request. Any
   # other pull request is unchanged.
   #
-  # The file set is hack/release's (`release images`, which reads the same
-  # releasedFiles `decide` releases on), never a second list in YAML. A tool that
-  # cannot decide fails this job rather than answering "not a bump": a check that
-  # silently skipped is an assertion not held.
+  # The file set is hack/internal/releasefiles' (`release images`, which reads the
+  # same set `decide` releases on), never a second list in YAML. Renovate's own
+  # config is inert there: a pull request that only moves it is answered like a bump,
+  # and the scoped run says there is nothing to scope. A tool that cannot decide
+  # fails this job rather than answering "not a bump": a check that silently skipped
+  # is an assertion not held.
   image-bump:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest

@@ -9,9 +9,8 @@ import (
 
 // TestImagesIsOnlyTheReleaseFiles pins the question a pull request into main is
 // asked: is this branch nothing but an image bump? The set is decide's own, so
-// the cases are the same files a release may ship, and everything else is a
-// refusal -- including Renovate's own config, which is inert for a release but
-// is not an image.
+// the cases are the same files a release may ship; Renovate's own config is
+// inert, so it is passed over wherever it appears; everything else is a refusal.
 func TestImagesIsOnlyTheReleaseFiles(t *testing.T) {
 	dir := seedRepo(t)
 	seed, err := planner{root: dir}.git("rev-parse", "HEAD")
@@ -20,7 +19,8 @@ func TestImagesIsOnlyTheReleaseFiles(t *testing.T) {
 	}
 	base := strings.TrimSpace(seed)
 
-	commit := func(paths map[string][]byte, msg string) string {
+	commit := func(t *testing.T, paths map[string][]byte, msg string) string {
+		t.Helper()
 		for path, data := range paths {
 			writeFile(t, dir, path, data)
 		}
@@ -57,15 +57,38 @@ func TestImagesIsOnlyTheReleaseFiles(t *testing.T) {
 			reason: "internal/foo.go",
 		},
 		{
+			// Nothing to scope, but the run that scopes by a bump is where that is
+			// said: main's own suite skips the e2e either way.
 			name:   "Renovate's own config",
 			paths:  map[string][]byte{".github/renovate.json": []byte("{}\n")},
-			images: false,
+			images: true,
 			reason: ".github/renovate.json",
+		},
+		{
+			name: "a bump with Renovate's config beside it",
+			paths: map[string][]byte{
+				variantsFile:            variantsYAML("5.0.0.2913", hex64("a")),
+				".github/renovate.json": []byte("{}\n"),
+			},
+			images: true,
+			reason: variantsFile,
+		},
+		{
+			name: "a hand edit beside Renovate's config",
+			paths: map[string][]byte{
+				"internal/foo.go":       []byte("package foo\n"),
+				".github/renovate.json": []byte("{}\n"),
+			},
+			images: false,
+			reason: "internal/foo.go",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			head := commit(tc.paths, tc.name)
+			// Each case is its own branch off the seed: a case that left a file
+			// behind would widen the next one's diff.
+			gitIn(t, dir, "reset", "-q", "--hard", base)
+			head := commit(t, tc.paths, tc.name)
 			got, reason, err := planner{root: dir}.images(base, head)
 			if err != nil {
 				t.Fatalf("images: %v", err)

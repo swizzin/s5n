@@ -92,6 +92,7 @@ func decideCmd() error {
 // decisionOutput is the decision as the lines $GITHUB_OUTPUT takes. `since` is the tag the
 // diff is from, printed for a release alone: a run that scopes by that diff (test.yaml's
 // changes job) asks the release's own range, rather than naming a tag a second time.
+// `inert` is printed only for an inert-only range, so an absent line is never read as one.
 func (p planner) decisionOutput(d Decision) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "release=%t\nversion=%s\n", d.Release, d.Version)
@@ -101,6 +102,9 @@ func (p planner) decisionOutput(d Decision) (string, error) {
 			return "", err
 		}
 		fmt.Fprintf(&b, "since=%s\n", tag)
+	}
+	if d.Inert {
+		b.WriteString("inert=true\n")
 	}
 	fmt.Fprintf(&b, "reason=%s\n", d.Reason)
 	return b.String(), nil

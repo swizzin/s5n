@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/hack/internal/releasefiles"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -54,11 +55,12 @@ var confPackages = map[string][]string{
 	"ttlconf":   {"tautulli"},
 }
 
-// The two files an automatic release moves: hack/release's releasedFiles, which ci.yaml's
-// image-bump job gates on. A bump pull request changes these and nothing else.
+// The two files an automatic release moves are the shared package's, so this selection and
+// hack/release cannot disagree about what a bump is. A bump pull request changes them and
+// nothing else.
 const (
-	variantsFile = "charts/s5n/variants.yaml"
-	platformFile = "charts/s5n/platform.yaml"
+	variantsFile = releasefiles.Variants
+	platformFile = releasefiles.Platform
 )
 
 // chartFile is one file the chart keeps its per-app facts in. Its diff is read as a
@@ -163,7 +165,9 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 // request into main, which ci.yaml lays over develop for its suite, or a push to main whose
 // net change since the last tag is the two files a release moves (hack/release decides). A
 // moved variants.yaml entry selects that app's cell and groups; a moved platform.yaml pin
-// is the platform scenarios and no cell at all; both are the union. A path outside the two
+// is the platform scenarios and no cell at all; both are the union. An inert path is passed
+// over: it ships nothing and no test reads it, so it neither widens a bump nor is one, and a
+// diff of nothing else is a known answer rather than an empty one. A path outside the two
 // files is every app, whatever the caller's own gate said: this is the selection's
 // question, not that gate's.
 func (s selector) bump(changed []change, base, head string) Verdict {
@@ -171,9 +175,21 @@ func (s selector) bump(changed []change, base, head string) Verdict {
 		return everything("the e2e runs, every app: no path changed")
 	}
 	var rows []string
+	var kept []change
+	for _, c := range changed {
+		if releasefiles.Inert[c.path] && (c.old == "" || releasefiles.Inert[c.old]) {
+			rows = append(rows, c.path+" -> inert: ignored")
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) == 0 {
+		rows = append(rows, "the e2e is skipped: the only paths changed are inert")
+		return Verdict{Reason: strings.Join(rows, "\n")}
+	}
 	want := map[string]bool{}
 	platform := false
-	for _, c := range changed {
+	for _, c := range kept {
 		// A bump edits lines, and a file that moved is not a bump: it is not this rule's
 		// to scope.
 		if c.old != "" {

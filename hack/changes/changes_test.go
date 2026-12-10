@@ -65,6 +65,10 @@ func commitAll(t *testing.T, dir, msg string) {
 	gitIn(t, dir, "commit", "-q", "-m", msg)
 }
 
+// renovateConfig is the file main takes that a release does not ship and an e2e cannot
+// assert: Renovate reads it, nothing else does.
+const renovateConfig = ".github/renovate.json"
+
 // testCatalog is the apps these tests may select, by the names the chart declares.
 const testCatalog = `apps:
   bazarr:
@@ -568,10 +572,11 @@ func imageFixture(sonarr, radarr, znver3 string) string {
 // union; anything else is the whole matrix, because the file set is the release's.
 func TestABumpScopesItsOwnDiff(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		changed []change
-		head    map[string]string // the head side of the files the change is in
-		want    string            // verdictLine: what the changes job prints
+		name     string
+		changed  []change
+		head     map[string]string // the head side of the files the change is in
+		want     string            // verdictLine: what the changes job prints
+		reasonIn []string          // lines the log must carry
 	}{{
 		name:    "one app's digest in variants.yaml",
 		changed: []change{{status: 'M', path: variantsFile}},
@@ -611,6 +616,21 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 		head: map[string]string{variantsFile: "# the images a box runs\n" +
 			imageFixture("sha256:aa", "sha256:bb", "sha256:aa")},
 		want: "e2e=false\napps=\nplatform=false\ncells=false\n",
+	}, {
+		// Renovate's config ships nothing and asserts nothing, so a bump beside it is
+		// scoped by the bump, not by the config.
+		name:     "an app image beside Renovate's config",
+		changed:  []change{{status: 'M', path: variantsFile}, {status: 'M', path: renovateConfig}},
+		head:     map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"), renovateConfig: "{}\n"},
+		want:     "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		reasonIn: []string{renovateConfig + " -> inert: ignored"},
+	}, {
+		// An inert-only diff is a known answer, where an empty diff is not.
+		name:     "Renovate's config alone",
+		changed:  []change{{status: 'M', path: renovateConfig}},
+		head:     map[string]string{renovateConfig: "{}\n"},
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n",
+		reasonIn: []string{renovateConfig + " -> inert: ignored", "the only paths changed are inert"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{}
@@ -627,6 +647,11 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 			}
 			if v.Reason == "" {
 				t.Error("no reason for the log")
+			}
+			for _, line := range tc.reasonIn {
+				if !strings.Contains(v.Reason, line) {
+					t.Errorf("the log does not carry %q:\n%s", line, v.Reason)
+				}
 			}
 		})
 	}
@@ -698,6 +723,23 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{"code.go", "package main\n\n// a hand fix\n"},
 			},
 			want: "e2e=true\napps=\nplatform=true\ncells=true\n",
+		},
+		{
+			// Renovate's config is in the range without being a bump: the app image
+			// beside it is what the e2e proves.
+			name: "a bump and Renovate's config",
+			commits: []commit{
+				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+				{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"},
+			},
+			want: "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		},
+		{
+			// Since the last tag main took nothing an e2e asserts: there is nothing
+			// to scope, and that is not the same as an empty diff.
+			name:    "Renovate's config alone",
+			commits: []commit{{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"}},
+			want:    "e2e=false\napps=\nplatform=false\ncells=false\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

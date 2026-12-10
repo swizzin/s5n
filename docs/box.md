@@ -1402,7 +1402,9 @@ push to `main`, if `main` has changed since the last `s5n-v*` tag and every chan
 is one of those bumps, CI raises the chart's patch version and tags it. Any other change
 on `main` waits for a maintainer's release, and the job names it — except Renovate's own
 config (`.github/renovate.json`), which Renovate reads from `main` and nothing ships, so
-tuning Renovate never holds a release (nor makes one). There is no off
+tuning Renovate never holds a release (nor makes one). A push whose only change since the
+last tag is that config runs no e2e either: nothing an e2e asserts moved, and the job says
+so rather than reading a known diff as an empty one. There is no off
 switch in the repo: disabling the workflow in GitHub is the kill switch. Nothing is
 released without a previous `s5n-v*` tag to build on, and nothing is published from a
 push to `develop`.
@@ -1411,9 +1413,12 @@ A pull request that only bumps those files is tested by the tree it lands on. Re
 opens them against `main`, and a pull request otherwise runs the tests of the branch it
 targets: `main`'s, which lag `develop`'s between releases -- Tautulli 2.19.1 passed
 `main`'s suite and broke on `develop`'s that way. So a pull request into `main` whose
-whole change is `variants.yaml` and/or `platform.yaml` also runs `develop`'s suite with
-its own change to those two files merged into `develop`'s (a three-way merge, as a
-back-merge would make it), and a failure there fails the pull request. The
+whole change is `variants.yaml`, `platform.yaml` or Renovate's config also runs
+`develop`'s suite with its own change to those two files merged into `develop`'s (a
+three-way merge, as a back-merge would make it), and a failure there fails the pull
+request. Renovate's config is inert: beside a bump it is passed over, and alone it leaves
+the scoped run nothing to prove, so that call runs its four checks and no e2e. `main`'s
+own suite runs its four checks and no e2e in either case. The
 set is `release images`, which reads the same files `decide` releases on, never a second
 list in the workflow; `release overlay` merges them, and refuses a bump that would
 conflict with `develop`. Any other pull request runs what

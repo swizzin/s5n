@@ -87,6 +87,7 @@ func TestDecideRange(t *testing.T) {
 		prev     string
 		release  bool
 		version  string
+		inert    bool
 		reasonIn []string
 	}{
 		{
@@ -111,12 +112,16 @@ func TestDecideRange(t *testing.T) {
 			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
-			name:    "Renovate's own config alone moves nothing",
+			// Inert is not the same answer as an empty range: main moved, and what
+			// it moved is a file nothing ships and no e2e asserts. The run that
+			// reads this output skips the e2e, and no release is cut.
+			name:    "Renovate's own config alone moves nothing and is inert",
 			changed: []string{".github/renovate.json"},
 			oldV:    variants, newV: variants,
 			oldP: platform, newP: platform,
 			prev:     "0.2.0",
-			reasonIn: []string{"nor " + platformFile + " moved"},
+			inert:    true,
+			reasonIn: []string{".github/renovate.json", "inert"},
 		},
 		{
 			name:    "a workflow beside a digest bump is a maintainer's release",
@@ -296,6 +301,9 @@ func TestDecideRange(t *testing.T) {
 			}
 			if !tt.release && got.Version != "" {
 				t.Fatalf("Version = %q on a refusal, want empty", got.Version)
+			}
+			if got.Inert != tt.inert {
+				t.Fatalf("Inert = %v, want %v (reason: %s)", got.Inert, tt.inert, got.Reason)
 			}
 			if got.Reason == "" {
 				t.Fatal("a decision must carry a reason for the log")

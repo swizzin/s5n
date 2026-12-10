@@ -119,6 +119,57 @@ func TestDecidePrintsTheTagItDiffsFrom(t *testing.T) {
 	if strings.Contains(out, "since=") {
 		t.Fatalf("a push that is no release names a tag to scope by: %q", out)
 	}
+	if strings.Contains(out, "inert=") {
+		t.Fatalf("a hand fix is not inert, and the output claims it: %q", out)
+	}
+}
+
+// TestDecidePrintsInertOnlyForAnInertRange: a push whose net change since the tag is only
+// files nothing ships and no e2e asserts is a known answer, and the run that scopes the e2e
+// reads it here. The line is printed only then, so an absent answer is never read as one.
+func TestDecidePrintsInertOnlyForAnInertRange(t *testing.T) {
+	dir := seedRepo(t)
+	writeFile(t, dir, ".github/renovate.json", []byte("{\n  \"extends\": [\"config:recommended\"]\n}\n"))
+	commitAll(t, dir, "chore: renovate config")
+	p := planner{root: dir}
+	d, err := p.decide()
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if d.Release {
+		t.Fatalf("an inert-only range released: %+v", d)
+	}
+	if !d.Inert {
+		t.Fatalf("decision = %+v, want an inert-only range", d)
+	}
+	out, err := p.decisionOutput(d)
+	if err != nil {
+		t.Fatalf("decision output: %v", err)
+	}
+	if !strings.Contains(out, "inert=true\n") {
+		t.Fatalf("an inert-only range = %q, want inert=true", out)
+	}
+	if strings.Contains(out, "since=") {
+		t.Fatalf("an inert-only range names a tag to scope by: %q", out)
+	}
+
+	// A bump beside it is a release, and a release's output names its tag: no inert line.
+	writeFile(t, dir, variantsFile, variantsYAML("5.0.0.2910", hex64("a")))
+	commitAll(t, dir, "chore(deps): update sonarr to 5.0.0.2910")
+	d, err = p.decide()
+	if err != nil {
+		t.Fatalf("decide: %v", err)
+	}
+	if !d.Release || d.Inert {
+		t.Fatalf("decision = %+v, want a release that is not inert", d)
+	}
+	out, err = p.decisionOutput(d)
+	if err != nil {
+		t.Fatalf("decision output: %v", err)
+	}
+	if strings.Contains(out, "inert=") {
+		t.Fatalf("a release prints an inert line: %q", out)
+	}
 }
 
 // TestDecideAcrossMergeCommits: the decision is the net diff since the tag, so
