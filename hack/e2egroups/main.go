@@ -267,15 +267,16 @@ func receiptRows(g Group, caller, callee string) []string {
 			return []string{"autobrr/downloader/" + callee}
 		}
 	case "pbh":
-		switch callee {
-		case "qbittorrent", "transmission":
-			return []string{"pbh/downloader/" + callee}
+		// PBH reads qBittorrent's Web API alone: v9.7 dropped its Transmission
+		// downloader, which the Job removes rather than writes.
+		if callee == "qbittorrent" {
+			return []string{"pbh/downloader/qbittorrent"}
 		}
 	case "transmission":
-		// The daemon fetches PBH's blocklist, so the pair is one downloader: the row
-		// PBH's step waits HEALTHY on proves the daemon reached it too.
+		// The daemon fetches PBH's blocklist only when PBH had a downloader for it:
+		// PBH v9.7 has no Transmission module, so the Job sets nothing and has no row.
 		if callee == "pbh" {
-			return []string{"pbh/downloader/transmission"}
+			return nil
 		}
 	case "bazarr":
 		switch callee {
@@ -405,5 +406,9 @@ var unwritten = []struct {
 			{"maintainerr", "seerr"}, {"maintainerr", "tautulli"},
 			{"maintainerr", "qbittorrent"}, {"maintainerr", "transmission"},
 		},
+	},
+	{
+		why:   "PeerBanHelper has no Transmission module at v9.7: it writes the daemon's blocklist URL only through a downloader the Job no longer creates, and a daemon an older box pointed at it keeps fetching",
+		pairs: [][2]string{{"transmission", "pbh"}},
 	},
 }

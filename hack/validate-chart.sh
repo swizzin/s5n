@@ -1322,6 +1322,32 @@ closed_rt=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-valu
   --set apps.rtorrent.torrent.enabled=false)
 problem=$(peer_rule_problem "$closed_rt" rtorrent-ingress bt-tcp closed)
 [ -z "$problem" ] || { echo "$problem: apps.rtorrent.torrent.enabled=false"; exit 1; }
+
+echo "== apps.rtorrent.dht: on by default, the peer port and the bootstrap routers; off is disable and nothing else"
+# rtorrent_dht <render>: the rc's dht.* lines, in order, as one line each.
+rtorrent_dht() {
+  printf '%s' "$1" | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+cm = next(d for d in docs if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "rtorrent-rc")
+for line in cm["data"]["rtorrent.rc"].splitlines():
+    if line.strip().startswith("dht."):
+        print(line.strip())
+'
+}
+rt_port=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  | python3 -c 'import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+svc = next(d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "rtorrent-peers")
+print(next(p["port"] for p in svc["spec"]["ports"] if p["protocol"] == "UDP"))')
+dht_on=$(rtorrent_dht "$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml)")
+printf '%s\n' "$dht_on" | grep -qx 'dht.mode.set = auto' || { echo "DHT is not on by default: $dht_on"; exit 1; }
+printf '%s\n' "$dht_on" | grep -qx "dht.override_port.set = $rt_port" \
+  || { echo "DHT is not on the UDP peer port $rt_port: $dht_on"; exit 1; }
+[ "$(printf '%s\n' "$dht_on" | grep -c '^dht.add_node = ')" -ge 1 ] || { echo "DHT has no bootstrap node: $dht_on"; exit 1; }
+dht_off=$(rtorrent_dht "$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
+  --set apps.rtorrent.dht=false)")
+[ "$dht_off" = 'dht.mode.set = disable' ] || { echo "apps.rtorrent.dht=false renders: $dht_off"; exit 1; }
+
 closed_sync=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
   --set apps.syncthing.sync.enabled=false)
 problem=$(peer_rule_problem "$closed_sync" syncthing-ingress sync-tcp closed)

@@ -49,15 +49,17 @@ func ReportReceipt(r say.Reporter, rec Receipt, rehearsal bool) {
 }
 
 // receiptRows is the non-ok checks in the Job's order; pending wait on a person.
+// The state word leads the row's facts rather than sitting in its own column: the
+// reason hangs under the name's column, where there is room to read it.
 func receiptRows(rec Receipt) (rows []say.Row, pending int, hasFailed bool) {
 	for _, step := range rec.Steps {
 		switch step.Result {
 		case stateFailed:
 			hasFailed = true
-			rows = append(rows, say.Row{Mark: say.MarkFailed, Name: step.Name, State: stateFailed, Why: step.Detail})
+			rows = append(rows, say.Row{Mark: say.MarkFailed, Name: step.Name, Facts: []string{stateFailed}, Why: step.Detail})
 		case statePending:
 			pending++
-			rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: step.Name, State: statePending, Why: step.Detail})
+			rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: step.Name, Facts: []string{statePending}, Why: step.Detail})
 		}
 	}
 	return rows, pending, hasFailed

@@ -305,6 +305,79 @@ func TestHealthFallsBackToTheFirstContainer(t *testing.T) {
 	}
 }
 
+// An image the kubelet cannot pull never runs: the reading names it with the
+// kubelet's own reason, so the gate can tell it from an app that is starting.
+func TestHealthNamesAnAppWhoseImageCannotBePulled(t *testing.T) {
+	cases := []struct {
+		name   string
+		reason string
+		want   []Waiting
+	}{
+		{"retrying the pull", "ImagePullBackOff", []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}},
+		{"the first pull", "ErrImagePull", []Waiting{{App: "sonarr", Reason: "ErrImagePull"}}},
+		{"a name no registry can resolve", "InvalidImageName", []Waiting{{App: "sonarr", Reason: "InvalidImageName"}}},
+		{"a container that keeps exiting", "CrashLoopBackOff", nil},
+		{"a container that starts", "ContainerCreating", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := appPod("sonarr-0", "sonarr", containerRestarts{"sonarr", 0})
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: tc.reason},
+			}
+			got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(pod)).
+				Health(context.Background(), []string{"sonarr"})
+			if err != nil {
+				t.Fatalf("Health: %v", err)
+			}
+			if !reflect.DeepEqual(got.Waiting, tc.want) {
+				t.Fatalf("Waiting = %+v, want %+v", got.Waiting, tc.want)
+			}
+		})
+	}
+}
+
+// A chart step moves the init containers' and the sidecars' images as well as the
+// app's. One the kubelet cannot pull keeps the pod from running just the same, and an
+// init container that never pulled ran nothing, so the reading names the app.
+func TestHealthNamesAnAppWhoseInitOrSidecarImageCannotBePulled(t *testing.T) {
+	waitingOn := func(name, reason string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{
+			Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
+	}
+	cases := []struct {
+		name  string
+		setUp func(*corev1.Pod)
+		want  []Waiting
+	}{
+		{"an init container", func(pod *corev1.Pod) {
+			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{waitingOn("init", "ImagePullBackOff")}
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+		}, []Waiting{{App: "rtorrent", Reason: "ImagePullBackOff"}}},
+		{"a sidecar", func(pod *corev1.Pod) {
+			pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, waitingOn("rutorrent", "ErrImagePull"))
+		}, []Waiting{{App: "rtorrent", Reason: "ErrImagePull"}}},
+		{"an init container that is still starting", func(pod *corev1.Pod) {
+			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{waitingOn("init", "PodInitializing")}
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := appPod("rtorrent-0", "rtorrent", containerRestarts{"rtorrent", 0})
+			tc.setUp(pod)
+			got, err := NewWorkloadsFor("testbox", "s5n", k8sfake.NewClientset(pod)).
+				Health(context.Background(), []string{"rtorrent"})
+			if err != nil {
+				t.Fatalf("Health: %v", err)
+			}
+			if !reflect.DeepEqual(got.Waiting, tc.want) {
+				t.Fatalf("Waiting = %+v, want %+v", got.Waiting, tc.want)
+			}
+		})
+	}
+}
+
 func TestHealthSortsTheAppsItNames(t *testing.T) {
 	cs := k8sfake.NewClientset(
 		appPod("sonarr-0", "sonarr", containerRestarts{"sonarr", 3}),

@@ -156,6 +156,12 @@ type fakeCluster struct {
 	// exitingFrom and exitingUntil bound the crashloop's reporting.
 	exitingFrom  int
 	exitingUntil int
+	// pulling is what the gate is told about images it cannot pull, and
+	// pullingFrom/pullingUntil bound its reporting; the app is ready after the
+	// window, as a registry that answered again.
+	pulling      []Waiting
+	pullingFrom  int
+	pullingUntil int
 	// notReady is the moved apps the gate found not rolled out.
 	notReady  []string
 	healths   int
@@ -198,13 +204,25 @@ func (f *fakeCluster) Health(_ context.Context, moving []string) (Health, error)
 	if f.healthErr != nil {
 		return Health{}, f.healthErr
 	}
+	ready := f.healthy
+	pulling := f.pulling
+	if f.pullingFrom > 0 && f.healths < f.pullingFrom {
+		pulling = nil
+	}
+	if f.pullingUntil > 0 && f.healths > f.pullingUntil {
+		// The registry answered: the image pulls and the app gets there.
+		pulling, ready = nil, true
+	}
+	if len(pulling) > 0 {
+		ready = false
+	}
 	if f.exitingFrom > 0 && f.healths < f.exitingFrom {
-		return Health{Ready: f.healthy, NotReady: f.notReady, Restarts: f.restarts}, nil
+		return Health{Ready: ready, Waiting: pulling, NotReady: f.notReady, Restarts: f.restarts}, nil
 	}
 	if f.exitingUntil > 0 && f.healths > f.exitingUntil {
-		return Health{Ready: f.healthy, NotReady: f.notReady, Restarts: f.restarts}, nil
+		return Health{Ready: ready, Waiting: pulling, NotReady: f.notReady, Restarts: f.restarts}, nil
 	}
-	return Health{Ready: f.healthy, Exiting: f.exiting, NotReady: f.notReady, Restarts: f.restarts}, nil
+	return Health{Ready: ready, Exiting: f.exiting, Waiting: pulling, NotReady: f.notReady, Restarts: f.restarts}, nil
 }
 
 // Running is what each StatefulSet asks for and its pods report.
@@ -228,6 +246,8 @@ type fakeSnapshots struct {
 	log        *callLog
 	// taken is what Take answers.
 	taken Taken
+	// onRestore runs after a restore, so a test can end the fault it put back.
+	onRestore func()
 }
 
 type snapshotCall struct {
@@ -254,6 +274,9 @@ func (f *fakeSnapshots) Take(_ context.Context, step Step, apps []string, images
 func (f *fakeSnapshots) Restore(_ context.Context, step Step, apps []string) error {
 	f.log.add("restore %s -> %s", step.From, step.To)
 	f.restores = append(f.restores, snapshotCall{step: step, apps: apps})
+	if f.onRestore != nil {
+		f.onRestore()
+	}
 	return f.restoreErr
 }
 
@@ -1190,6 +1213,211 @@ func TestAnExitingAppWithoutASnapshotStopsTheUpdate(t *testing.T) {
 	}
 }
 
+// An image the kubelet never pulls leaves the container unrun, so the step's
+// copy is exact: box puts the app back rather than wait out the startup budget.
+func TestAnImageThatNeverPullsIsRolledBackBeforeTheGateGivesUp(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.snaps.taken = Taken{
+		Step: "0.4.0-0.5.0-20260102T030405Z",
+		At:   h.now,
+		Dirs: map[string]string{"sonarr": "/srv/s5n/config/.box/snapshots/0.4.0-0.5.0-20260102T030405Z/sonarr"},
+	}
+	// The registry never answers, and the gate's own budget is long.
+	h.cluster.pulling = []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}
+	h.u.PullWait = 20 * time.Millisecond
+	h.u.HealthWait = 10 * time.Second
+	// The image that pulled before is the one box puts back.
+	h.snaps.onRestore = func() { h.cluster.pulling = nil }
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !reflect.DeepEqual(res.Taken, []Step{{From: "0.4.0", To: "0.5.0"}}) {
+		t.Fatalf("taken = %+v, want the rolled-back step", res.Taken)
+	}
+	if len(h.snaps.restores) != 1 || h.holds.saves != 1 {
+		t.Fatalf("restores = %+v holds = %d, want the app put back and held", h.snaps.restores, h.holds.saves)
+	}
+	if !strings.Contains(h.out.String(), "✗ sonarr         image not pulled (ImagePullBackOff)") {
+		t.Fatalf("the rollback does not name the pull failure:\n%s", h.out)
+	}
+}
+
+// A registry that answers inside the budget is a blip, not a broken image.
+func TestAnImageThatPullsWithinTheBudgetIsNotRolledBack(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.snaps.taken = Taken{
+		Step: "0.4.0-0.5.0-20260102T030405Z",
+		At:   h.now,
+		Dirs: map[string]string{"sonarr": "/srv/s5n/config/.box/snapshots/0.4.0-0.5.0-20260102T030405Z/sonarr"},
+	}
+	h.cluster.pulling = []Waiting{{App: "sonarr", Reason: "ErrImagePull"}}
+	h.cluster.pullingUntil = 2
+	// Long enough that only the pull window closes the fault.
+	h.u.PullWait = time.Minute
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !reflect.DeepEqual(res.Taken, []Step{{From: "0.4.0", To: "0.5.0"}}) {
+		t.Fatalf("taken = %+v, want the step", res.Taken)
+	}
+	if len(h.snaps.restores) != 0 || h.holds.saves != 0 {
+		t.Fatalf("restores = %+v holds = %d, want nothing: the image pulled", h.snaps.restores, h.holds.saves)
+	}
+	if h.state.state.LastStep == nil || h.state.state.LastStep.Outcome != OutcomeOK {
+		t.Fatalf("LastStep = %+v, want a passing step", h.state.state.LastStep)
+	}
+}
+
+// A name no registry can resolve never heals, so the budget would only delay the
+// rollback.
+func TestAnImageNameNoRegistryCanResolveIsRolledBackOnSight(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.snaps.taken = Taken{
+		Step: "0.4.0-0.5.0-20260102T030405Z",
+		At:   h.now,
+		Dirs: map[string]string{"sonarr": "/srv/s5n/config/.box/snapshots/0.4.0-0.5.0-20260102T030405Z/sonarr"},
+	}
+	h.cluster.pulling = []Waiting{{App: "sonarr", Reason: "InvalidImageName"}}
+	// The pull budget is irrelevant: this reason is due the first time it is seen.
+	h.u.PullWait = time.Hour
+	h.snaps.onRestore = func() { h.cluster.pulling = nil }
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !reflect.DeepEqual(res.Taken, []Step{{From: "0.4.0", To: "0.5.0"}}) {
+		t.Fatalf("taken = %+v, want the rolled-back step", res.Taken)
+	}
+	if len(h.snaps.restores) != 1 || h.holds.saves != 1 {
+		t.Fatalf("restores = %+v holds = %d, want the app put back and held", h.snaps.restores, h.holds.saves)
+	}
+	// One read to see it, one after the re-apply: the gate did not wait.
+	if h.cluster.healths != 2 {
+		t.Fatalf("health was read %d times, want two: the gate does not wait on a name no registry can resolve", h.cluster.healths)
+	}
+}
+
+// The budget is time waited in a row: an image that pulls and fails again starts
+// the wait over, so a registry that flaps is not declared broken on history.
+func TestThePullBudgetStartsOverAfterAPull(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	health := Health{Waiting: []Waiting{{App: "sonarr", Reason: "ErrImagePull"}}}
+	const budget = time.Minute
+
+	due, next := pullDue(health, nil, start, budget)
+	if len(due) != 0 || !next["sonarr"].Equal(start) {
+		t.Fatalf("first read: due = %+v since = %+v, want the wait to start at %v", due, next, start)
+	}
+	if due, next = pullDue(health, next, start.Add(10*time.Second), budget); len(due) != 0 {
+		t.Fatalf("inside the budget: due = %+v, want nothing", due)
+	}
+	// The image pulled: the app is not waiting, so the record forgets it.
+	if _, next = pullDue(Health{}, next, start.Add(20*time.Second), budget); len(next) != 0 {
+		t.Fatalf("after a pull: since = %+v, want nothing kept", next)
+	}
+	// It fails again at 25s; the minute is counted from there.
+	if due, next = pullDue(health, next, start.Add(25*time.Second), budget); len(due) != 0 || !next["sonarr"].Equal(start.Add(25*time.Second)) {
+		t.Fatalf("failing again: due = %+v since = %+v, want the wait to start over", due, next)
+	}
+	due, _ = pullDue(health, next, start.Add(25*time.Second+budget), budget)
+	want := []Broken{{App: "sonarr", Reason: "ErrImagePull"}}
+	if !reflect.DeepEqual(due, want) {
+		t.Fatalf("after a minute in a row: due = %+v, want %+v", due, want)
+	}
+}
+
+// The gate says which app it waits on and why: a pull failure names the kubelet's
+// reason, an app that is merely slow says it is starting.
+func TestTheGateLineNamesEveryAppItWaitsOn(t *testing.T) {
+	health := Health{
+		Waiting:  []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}},
+		NotReady: []string{"radarr", "sonarr"},
+	}
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	got := gateLines(health, []string{"radarr", "sonarr", "lidarr"}, map[string]time.Time{"sonarr": start}, start, DefaultPullWait)
+	want := []string{"radarr: starting", "sonarr: image not pulled (ImagePullBackOff)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("gateLines = %v, want %v: a ready app is not named", got, want)
+	}
+}
+
+// Once a pull has waited a minute, the line says how long of its budget.
+func TestTheGateLineCountsTheMinutesAPullHasWaited(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	health := Health{Waiting: []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}}
+	got := gateLines(health, []string{"sonarr"}, map[string]time.Time{"sonarr": start}, start.Add(2*time.Minute), DefaultPullWait)
+	want := []string{"sonarr: image not pulled (ImagePullBackOff), 2m of 5m"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("gateLines = %v, want %v", got, want)
+	}
+}
+
+// A non-TTY run cannot redraw the line, so the log gets it when it changes and not
+// on every poll.
+func TestTheGateLogsWhatItWaitsOnOnce(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.snaps.taken = Taken{
+		Step: "0.4.0-0.5.0-20260102T030405Z",
+		At:   h.now,
+		Dirs: map[string]string{"sonarr": "/srv/s5n/config/.box/snapshots/0.4.0-0.5.0-20260102T030405Z/sonarr"},
+	}
+	var log bytes.Buffer
+	h.u.Say = &say.Plain{W: h.out, Log: &log, Sample: time.Millisecond}
+	// The registry answers after a moment: long enough to be sampled, short enough
+	// that the step passes.
+	h.cluster.pulling = []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}
+	h.cluster.pullingUntil = 25
+	h.u.PullWait = time.Minute
+
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	got := log.String()
+	const line = "sonarr: image not pulled (ImagePullBackOff)"
+	if n := strings.Count(got, line); n != 1 {
+		t.Fatalf("the log says %q %d times, want once:\n%s", line, n, got)
+	}
+}
+
+// The rollback rows a failed gate leaves hang under the step's ✗ row, not over
+// it: a person reads the failure first, then the way out.
+func TestTheRollbackRowsHangUnderTheFailedStepRow(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.healthy = false
+	h.cluster.notReady = []string{"sonarr"}
+
+	if _, err := h.run(t, false); err == nil {
+		t.Fatal("a failed health gate reported success")
+	}
+	out := h.out.String()
+	step := strings.Index(out, "✗ 0.4.0 → 0.5.0")
+	rows := strings.Index(out, "$ sudo box rollback sonarr")
+	if step < 0 {
+		t.Fatalf("the failure does not name the step:\n%s", out)
+	}
+	if rows < 0 {
+		t.Fatalf("the failure does not name the rollback:\n%s", out)
+	}
+	if rows < step {
+		t.Fatalf("the rollback rows print above the failed step row:\n%s", out)
+	}
+}
+
 func TestTheGateReadsTheAppsBeforeHelmsStatus(t *testing.T) {
 	h := newHarness(t)
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
@@ -1362,11 +1590,16 @@ func TestAFailedApplyWithNoMovedAppRestartingStopsAtTheApplyGate(t *testing.T) {
 	}
 }
 
-func TestTheExitingCauseNamesEveryApp(t *testing.T) {
-	got := exitingText([]Exiting{{App: "radarr", Restarts: 5}, {App: "sonarr", Restarts: 3}})
-	want := "radarr exited 5 times on its new image; sonarr exited 3 times on its new image"
+func TestTheBrokenCauseNamesEveryApp(t *testing.T) {
+	got := brokenText([]Broken{
+		{App: "radarr", Restarts: 5},
+		{App: "sonarr", Reason: "ImagePullBackOff"},
+		{App: "lidarr", Reason: "InvalidImageName"},
+	})
+	want := "radarr exited 5 times on its new image; sonarr could not pull its new image (ImagePullBackOff); " +
+		"lidarr could not pull its new image (InvalidImageName)"
 	if got != want {
-		t.Fatalf("exitingText = %q, want %q", got, want)
+		t.Fatalf("brokenText = %q, want %q", got, want)
 	}
 }
 

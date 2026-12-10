@@ -43,6 +43,13 @@ type Stepper interface {
 	Step(n, total int, question string)
 }
 
+// Sectioner is an optional extension: a prompter with a header hears the section
+// its questions belong to before the first of them, so a page under a flow that
+// drew another section's header names this one.
+type Sectioner interface {
+	Section(name string)
+}
+
 // PathChecker is an optional extension for the path report, the one thing init
 // shows that is more than a line of text: a prompter that can style it gets the
 // structure instead of Note(check.Text()).

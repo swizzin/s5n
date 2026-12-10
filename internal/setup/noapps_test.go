@@ -72,7 +72,7 @@ func TestGuidedReRunUnticksEveryApp(t *testing.T) {
 		t.Fatalf("the empty box was explained %d times, want once:\n%s", got, h.out)
 	}
 	// Only the app keys changed: the rest is the old bytes.
-	if got, want := strings.Join(res.ValuesChanged, ","), "apps.alpha.enabled,apps.beta.enabled,apps.gamma.enabled"; got != want {
+	if got, want := strings.Join(res.ValuesChanged, ","), "apps.alpha.enabled,apps.beta.enabled,apps.gamma.enabled,apps.flood.enabled"; got != want {
 		t.Fatalf("values keys changed = %s, want %s", got, want)
 	}
 }

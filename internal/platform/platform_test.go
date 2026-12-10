@@ -654,7 +654,7 @@ func TestEachPlatformStepLeavesItsRowBeforeTheNextStarts(t *testing.T) {
 		}
 	}
 	// The Gateway's address is still a fact on its own row, at the end.
-	if !strings.Contains(out, "✓ Envoy Gateway  192.0.2.10 · ") {
+	if !strings.Contains(out, "✓ Gateway address  192.0.2.10 · ") {
 		t.Errorf("the Gateway's row does not carry the address it answers on:\n%s", out)
 	}
 }

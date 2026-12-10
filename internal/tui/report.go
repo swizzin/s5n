@@ -649,19 +649,18 @@ func (r *Reporter) block(text, mark string, markStyle, textStyle lipgloss.Style)
 // Chart names the release box pulled: the reference is the muted detail, the name
 // and version what a person needs.
 func (r *Reporter) Chart(name, version, ref string) {
-	mark := r.chrome.paint("✓", glyphStyle("✓").Render("✓"))
-	head := indent + mark + " chart " + name + " " + version
+	row := say.Row{Mark: say.MarkDone, Name: "chart", Facts: []string{name + " " + version}}
+	head := strings.TrimSuffix(r.rowBlock(row), "\n")
 	tail := " (" + ref + ")"
 	if lipgloss.Width(head+tail) <= r.width {
 		r.emit(head + r.chrome.paint(tail, mutedStyle.Render(tail)) + "\n")
 		return
 	}
-	var b strings.Builder
-	b.WriteString(head + "\n")
-	for _, line := range wrapText("("+ref+")", r.width-4) {
-		b.WriteString("    " + r.chrome.paint(line, mutedStyle.Render(line)) + "\n")
+	r.emit(head + "\n")
+	hang := strings.Repeat(" ", row.TextCol())
+	for _, line := range wrapText("("+ref+")", r.width-row.TextCol()) {
+		r.emit(hang + r.chrome.paint(line, mutedStyle.Render(line)) + "\n")
 	}
-	r.emit(b.String())
 }
 
 // Created reports the directories init made: how many, under which root, and the

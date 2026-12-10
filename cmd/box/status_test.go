@@ -46,7 +46,7 @@ func statusTest() statusFacts {
 		Storage: []statusStorage{
 			{Kind: "data", Path: "/srv/s5n/data", Used: 20014478984970, Total: 26388279066624,
 				Free: 6373799081654},
-			{Kind: "config", Path: "/srv/s5n/config", Used: 1000, Total: 2000, Free: 41 * 1024 * 1024 * 1024},
+			{Kind: "config", Path: "/srv/s5n/config", Used: 41 * 1024 * 1024 * 1024, Total: 100 * 1024 * 1024 * 1024, Free: 59 * 1024 * 1024 * 1024},
 		},
 	}
 }
@@ -241,7 +241,7 @@ func TestStatusScreen(t *testing.T) {
 		"· sonarr         4.0.15       ready 12d",
 		"seedbox",
 		"✓ wiring         ok Nov 30 03:14, nothing to change",
-		"· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB free",
+		"· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB of 100.0 GiB (41%)",
 		"",
 	}, "\n")
 	if got := statusScreenText(f); got != want {
@@ -485,6 +485,25 @@ func TestStatusWiring(t *testing.T) {
 			want: "✓ wiring         ok Nov 30 03:14, 1 write",
 		},
 		{
+			name: "checks that wait on a person read pending",
+			edit: func(f *statusFacts) {
+				f.Wiring.Steps = []wiring.Step{
+					{Name: "qbittorrent/login", Result: "ok"},
+					{Name: "plex/claim", Result: "pending"},
+					{Name: "seerr/plex", Result: "pending"},
+					{Name: "sabnzbd/servers", Result: "pending"},
+				}
+			},
+			want: "! wiring         pending Nov 30 03:14, 3 checks wait on a person",
+		},
+		{
+			name: "one check that waits on a person reads singular",
+			edit: func(f *statusFacts) {
+				f.Wiring.Steps = []wiring.Step{{Name: "plex/claim", Result: "pending"}}
+			},
+			want: "! wiring         pending Nov 30 03:14, 1 check waits on a person",
+		},
+		{
 			name: "a failed run names the check it stopped at",
 			edit: func(f *statusFacts) {
 				f.Wiring.Status = "failed"
@@ -531,7 +550,7 @@ func TestStatusStorage(t *testing.T) {
 	}{
 		{
 			name: "room to spare",
-			want: "· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB free",
+			want: "· storage        data /srv/s5n/data 18.2 TiB of 24.0 TiB (76%) · config /srv/s5n/config 41.0 GiB of 100.0 GiB (41%)",
 		},
 		{
 			name: "exactly at the threshold",
@@ -786,7 +805,7 @@ func TestStatusRunIsOneScreen(t *testing.T) {
 		// No gateway.host in this grant: the header names the release alone.
 		"box dev · s5n 0.7.0\n  ● ok",
 		"\napps\n· sonarr         ready 0s\n",
-		"\n· storage        data /srv/s5n/data 50.0 GiB of 100.0 GiB (50%) · config /srv/s5n/config 50.0 GiB free\n",
+		"\n· storage        data /srv/s5n/data 50.0 GiB of 100.0 GiB (50%) · config /srv/s5n/config 50.0 GiB of 100.0 GiB (50%)\n",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Fatalf("the screen does not have %q:\n%s", want, screen)

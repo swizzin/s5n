@@ -27,6 +27,17 @@ until a release ships a different image for it. `box rollback <app>` is the same
 from the copy box took before it moved the app, and it says how old that copy is before it
 changes anything. A pinned app stays where its pin says.
 
+## A release that failed
+
+An update that fails its health or wiring check holds that release: the timer passes over
+it until a newer one is published, so an unattended box is not moved onto it again and
+again. `box update --retry` takes the newest held release once more, with the hold lifted
+for that run only; a run that passes clears it, and one that fails again holds it again.
+
+A box that already runs the failed release is put back per app: `box rollback <app>`
+returns one app to the image and the copy it had before the move. `box status` names what
+is held.
+
 ## Pin an app
 
 A tracker that allows only some client versions is the usual reason to pin. `box pin <app>
@@ -84,8 +95,8 @@ Then a block per thing it read. `apps` lists every instance, ready ones included
 image it runs, how long its pod has been ready, and `pinned (follows 5.3-lt2.1)` or `held:
 rolled back from 6.3` at the end of its row; a pod that is not ready says why and names the
 command that shows the logs, and a box with no apps says `none`. Under `seedbox`, `wiring`
-is the last run and what it changed, and `storage` is both host paths: what the data path is
-using and how much room the config path has.
+is the last run and what it changed, and `storage` is both host paths: what each uses of its
+volume's size.
 
 A problem is a release that failed, an app that is not ready, a wiring run that failed, a storage path at 90%
 used or more, or an update that failed. `box status` exits 0 when you are fine, 1 when it

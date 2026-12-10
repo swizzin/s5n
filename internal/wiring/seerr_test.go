@@ -36,9 +36,9 @@ func TestWiringSeerrRowNamesTheAddressPeopleUse(t *testing.T) {
 	}
 }
 
-// A Plex-mode Seerr with no admin can have no Arr server written, so each row says
-// where the person adds it after signing in.
-func TestWiringSeerrArrRowsNameWhereToAddTheServer(t *testing.T) {
+// A Plex-mode Seerr with no admin can have no Arr server written yet, so each row says
+// the sign-in is what clears it -- the Job writes the server after that, not the person.
+func TestWiringSeerrArrRowsWaitForTheSignIn(t *testing.T) {
 	r, f := newMediaHarness(t, true)
 	r.Config.Instances = []Instance{
 		{Name: "sonarr", Kind: "sonarr"},
@@ -57,8 +57,11 @@ func TestWiringSeerrArrRowsNameWhereToAddTheServer(t *testing.T) {
 		if s == nil || s.Result != stepPending {
 			t.Fatalf("%s = %+v, want pending", name, s)
 		}
-		if !strings.Contains(s.Detail, "add it in Seerr's settings (Settings → Services)") {
-			t.Fatalf("%s detail = %q, want it to name where in Seerr", name, s.Detail)
+		if !strings.Contains(s.Detail, "the Job writes it after the first sign-in") {
+			t.Fatalf("%s detail = %q, want it to say the Job writes the server after the sign-in", name, s.Detail)
+		}
+		if strings.Contains(s.Detail, "Settings") {
+			t.Fatalf("%s detail = %q, want no instruction to add it by hand", name, s.Detail)
 		}
 	}
 }
@@ -131,7 +134,9 @@ func TestWiringSeerrSettingsFailureStopsTheRun(t *testing.T) {
 // The address is part of the rendered config, not a guess: a Seerr entry with no
 // publicUrl is refused before the Job starts, the same way an empty url is.
 func TestSeerrConfigValidationRequiresThePublicAddress(t *testing.T) {
-	cfg := Config{Seerrs: []SeerrConfig{{Name: "seerr", URL: "http://seerr:5055"}}}
+	cfg := Config{Seerrs: []SeerrConfig{{
+		Name: "seerr", URL: "http://seerr:5055", SettingsFile: "/config/seerr/settings.json",
+	}}}
 	err := cfg.validate()
 	if err == nil {
 		t.Fatal("a seerr block without publicUrl was accepted")

@@ -204,6 +204,8 @@ func runUpdate(ctx context.Context, args []string) {
 	yes, plain := o.unattended()
 	out := newOutput(terminalSet(plain), yes, startupTheme(*o.valuesPath))
 	defer out.Close()
+	// The confirms below are the update's, not the setup questions'.
+	setPhase(out, "update")
 	// Every update reads root's config: it says whether to take a new box, and a
 	// parse failure refuses by line rather than silently stopping updates.
 	conf, _, err := hostconf.Load(hostconf.Path(*o.record))

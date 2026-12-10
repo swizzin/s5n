@@ -42,9 +42,11 @@ qBittorrent saves into, so imports stay hardlinks. The client's category is empt
 Transmission's category is a label, and the download directory is what separates one
 instance's torrents from another's. Transmission's client is last in each Arr's order,
 so what the Arrs grab keeps going to qBittorrent until you change an Arr's priority.
-[autobrr](/apps/autobrr/) gets a Transmission downloader beside its qBittorrent one, and
-[PeerBanHelper](/apps/pbh/) gets one that also makes this daemon fetch PeerBanHelper's
-blocklist. Prowlarr's and Maintainerr's clients are added in their own UIs.
+[autobrr](/apps/autobrr/) gets a Transmission downloader beside its qBittorrent one.
+box's [PeerBanHelper](/apps/pbh/) does not drive this daemon — its newer releases dropped
+their Transmission module — so it gets none; a daemon an earlier release pointed at
+PeerBanHelper's blocklist keeps fetching it.
+Prowlarr's and Maintainerr's clients are added in their own UIs.
 
 Turning Transmission off leaves the clients the Arrs have: removing one is your choice
 in the Arr's own settings.

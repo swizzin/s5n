@@ -4,16 +4,19 @@
 // rewritten; a moving image is snapshotted with its app stopped, so a rollback
 // over a forward-only database is real.
 //
-// box puts one thing back: a moved app that keeps exiting is restored from this
-// step's copy and held on its old image. An app with nothing to copy stops
-// instead, and an app that is running but not listening is waited for.
+// box puts one thing back: a moved app that keeps exiting, or cannot pull its new
+// image, is restored from this step's copy and held on its old image. An app with
+// nothing to copy stops instead, and an app that is running but not listening is
+// waited for.
 package update
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
@@ -114,15 +117,44 @@ const (
 	gateRollback = "rollback"
 )
 
-// GateResult is how the health gate ended: ready, an app that keeps exiting
-// (the image's fault, named as such), or a wait that ran out (running but not
-// ready, left where it is). A read error is separate.
+// GateResult is how the health gate ended: ready, moved apps box gives up on (a
+// container that keeps exiting, or an image that cannot be pulled), or a wait
+// that ran out (running but not ready, left where it is). A read error is
+// separate.
 type GateResult struct {
-	// Exiting is the moved apps whose containers keep exiting; the gate stops
-	// on the first reading rather than wait for the rest.
-	Exiting []Exiting
-	// TimedOut is the wait running out with no moved app exiting.
+	// Broken is the moved apps the gate stopped on: each keeps exiting or cannot
+	// pull its new image, so the step's copy is what puts it back.
+	Broken []Broken
+	// TimedOut is the wait running out with no moved app broken.
 	TimedOut bool
+}
+
+// Broken is one moved app the gate gave up on, and why: a container that keeps
+// exiting, or one whose new image the kubelet cannot pull.
+type Broken struct {
+	App string
+	// Restarts is the exits that made it a crashloop; zero when the image never
+	// ran.
+	Restarts int32
+	// Reason is the kubelet's waiting reason for an image that cannot be pulled
+	// (ErrImagePull, ImagePullBackOff, InvalidImageName); empty for a crashloop.
+	Reason string
+}
+
+// Sentence is how box says what happened to one broken app: the ✗ row over a
+// rollback and the failure line that names it.
+func (b Broken) Sentence() string {
+	if b.Reason != "" {
+		return "image not pulled (" + b.Reason + ")"
+	}
+	return fmt.Sprintf("crashed %d times on the new image", b.Restarts)
+}
+
+func (b Broken) cause() string {
+	if b.Reason != "" {
+		return fmt.Sprintf("%s could not pull its new image (%s)", b.App, b.Reason)
+	}
+	return fmt.Sprintf("%s exited %d times on its new image", b.App, b.Restarts)
 }
 
 // StepPlan is one step and the apps its image move touches.
@@ -253,6 +285,9 @@ type Updater struct {
 	// HealthWait bounds the gate after a step; zero is thirty-five minutes,
 	// outlasting the chart's thirty-minute startup budget.
 	HealthWait time.Duration
+	// PullWait bounds how long a moved app may wait on an image that cannot be
+	// pulled; zero is DefaultPullWait.
+	PullWait time.Duration
 	// SettleWait bounds the wait for scaled-down pods to go. Zero means five
 	// minutes.
 	SettleWait time.Duration
@@ -281,6 +316,8 @@ func (u *Updater) now() time.Time {
 const DefaultHealthWait = 35 * time.Minute
 
 func (u *Updater) healthWait() time.Duration { return orDuration(u.HealthWait, DefaultHealthWait) }
+
+func (u *Updater) pullWait() time.Duration { return orDuration(u.PullWait, DefaultPullWait) }
 
 func (u *Updater) settleWait() time.Duration { return orDuration(u.SettleWait, 5*time.Minute) }
 
@@ -1041,10 +1078,10 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 
 	var rolledBack []string
 	var rec release.Receipt
-	if len(outcome.Exiting) > 0 {
+	if len(outcome.Broken) > 0 {
 		// putBack's apply is the hooks-on one, with the app held on its old
 		// image, so wiring runs against the images that stay.
-		rolledBack, rec, err = u.putBack(ctx, rel, cluster, snaps, res, step, applyOpts, taken, outcome.Exiting, before.Revision)
+		rolledBack, rec, err = u.putBack(ctx, rel, cluster, snaps, res, step, applyOpts, taken, outcome.Broken, before.Revision)
 	} else {
 		rec, err = u.wire(ctx, rel, cluster, step, applyOpts)
 	}
@@ -1052,7 +1089,7 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 	// screen: the row under the step, or the reason a failed wiring gave.
 	release.ReportReceipt(r, rec, false)
 	if err != nil {
-		if len(outcome.Exiting) == 0 {
+		if len(outcome.Broken) == 0 {
 			// No app was put back, so this is the hooks-on apply.
 			return u.fail(ctx, rel, cluster, res, step, before.Revision, gateWiring, err, "")
 		}
@@ -1108,12 +1145,12 @@ func (u *Updater) wire(ctx context.Context, rel Release, cluster Cluster, step S
 	}
 	// Read the release again: a hook that wrote what an app reads at start is
 	// only useful if the app is still ready.
-	outcome, err := waitHealthy(ctx, rel, cluster, step.Moving, u.healthWait(), u.poll())
+	outcome, err := u.waitHealthy(ctx, rel, cluster, step.Moving)
 	if err != nil {
 		return applied.Receipt, err
 	}
-	if len(outcome.Exiting) > 0 {
-		return applied.Receipt, errors.New(exitingText(outcome.Exiting))
+	if len(outcome.Broken) > 0 {
+		return applied.Receipt, errors.New(brokenText(outcome.Broken))
 	}
 	if outcome.TimedOut {
 		return applied.Receipt, fmt.Errorf("the release is not deployed and healthy after %s", u.healthWait())
@@ -1121,17 +1158,17 @@ func (u *Updater) wire(ctx context.Context, rel Release, cluster Cluster, step S
 	return applied.Receipt, nil
 }
 
-// putBack rolls back the moved apps that keep exiting, or ends the step. Only a
+// putBack rolls back the moved apps the gate gave up on, or ends the step. Only a
 // copied app can be put back: one with nothing to copy was never stopped, so the
 // gate's failure stands.
-func (u *Updater) putBack(ctx context.Context, rel Release, cluster Cluster, snaps Snapshotter, res *Result, step StepPlan, applyOpts release.Options, taken Taken, exiting []Exiting, revision int) ([]string, release.Receipt, error) {
-	for _, app := range exiting {
+func (u *Updater) putBack(ctx context.Context, rel Release, cluster Cluster, snaps Snapshotter, res *Result, step StepPlan, applyOpts release.Options, taken Taken, broken []Broken, revision int) ([]string, release.Receipt, error) {
+	for _, app := range broken {
 		if !step.Images[app.App].Snapshot {
-			err := errors.New(exitingText(exiting))
+			err := errors.New(brokenText(broken))
 			return nil, release.Receipt{}, u.fail(ctx, rel, cluster, res, step, revision, gateHealth, err, "")
 		}
 	}
-	rolledBack, rec, err := u.stepBack(ctx, rel, cluster, snaps, res, step, applyOpts, taken, exiting)
+	rolledBack, rec, err := u.stepBack(ctx, rel, cluster, snaps, res, step, applyOpts, taken, broken)
 	if err == nil {
 		return rolledBack, rec, nil
 	}
@@ -1285,7 +1322,7 @@ func (u *Updater) applyAndGate(ctx context.Context, rel Release, cluster Cluster
 		}
 		return u.afterFailedApply(ctx, rel, cluster, step, applyOpts, gate, err)
 	}
-	outcome, err := waitHealthy(ctx, rel, cluster, step.Moving, u.healthWait(), u.poll())
+	outcome, err := u.waitHealthy(ctx, rel, cluster, step.Moving)
 	if err != nil {
 		return gateHealth, GateResult{}, err
 	}
@@ -1317,7 +1354,7 @@ func (u *Updater) afterFailedApply(ctx context.Context, rel Release, cluster Clu
 	if err != nil {
 		return gateHealth, GateResult{}, fmt.Errorf("%v (and reading the health after it: %v)", cause, err)
 	}
-	if len(outcome.Exiting) > 0 {
+	if len(outcome.Broken) > 0 {
 		return gateHealth, outcome, nil
 	}
 	if outcome.TimedOut {
@@ -1333,7 +1370,7 @@ func (u *Updater) afterFailedApply(ctx context.Context, rel Release, cluster Clu
 		}
 		return gate, GateResult{}, err
 	}
-	outcome, err = waitHealthy(ctx, rel, cluster, step.Moving, u.healthWait(), u.poll())
+	outcome, err = u.waitHealthy(ctx, rel, cluster, step.Moving)
 	if err != nil {
 		return gateHealth, GateResult{}, err
 	}
@@ -1367,21 +1404,21 @@ func (f *rollbackFailure) Error() string { return f.cause.Error() }
 
 func (f *rollbackFailure) Unwrap() error { return f.cause }
 
-// stepBack puts the apps that keep exiting back on their old image and holds
+// stepBack puts the apps the gate gave up on back on their old image and holds
 // them there. Stop before restoring, hold before re-applying, so nothing writes
 // over a copy and the chart renders the old image. The rest of the release
 // stays.
-func (u *Updater) stepBack(ctx context.Context, rel Release, cluster Cluster, snaps Snapshotter, res *Result, step StepPlan, stepOpts release.Options, taken Taken, exiting []Exiting) ([]string, release.Receipt, error) {
+func (u *Updater) stepBack(ctx context.Context, rel Release, cluster Cluster, snaps Snapshotter, res *Result, step StepPlan, stepOpts release.Options, taken Taken, broken []Broken) ([]string, release.Receipt, error) {
 	r := u.report()
-	apps := make([]string, 0, len(exiting))
-	for _, e := range exiting {
+	apps := make([]string, 0, len(broken))
+	for _, e := range broken {
 		apps = append(apps, e.App)
 	}
 	// Announce before stopping: the ✗ row is the new image's failure.
-	rows := make([]say.Row, 0, len(exiting))
-	for _, e := range exiting {
+	rows := make([]say.Row, 0, len(broken))
+	for _, e := range broken {
 		rows = append(rows, say.Row{Mark: say.MarkFailed, Name: e.App,
-			Facts: []string{fmt.Sprintf("crashed %d times on the new image", e.Restarts)}})
+			Facts: []string{e.Sentence()}})
 	}
 	r.Rows(rows)
 	if err := scaleApps(ctx, cluster, apps, 0); err != nil {
@@ -1427,12 +1464,12 @@ func (u *Updater) stepBack(ctx context.Context, rel Release, cluster Cluster, sn
 	if err != nil {
 		return nil, applied.Receipt, &rollbackFailure{cause: fmt.Errorf("re-applying %s: %w", step.To, err), app: apps[0], dir: taken.Dirs[apps[0]]}
 	}
-	outcome, err := waitHealthy(ctx, rel, cluster, step.Moving, u.healthWait(), u.poll())
+	outcome, err := u.waitHealthy(ctx, rel, cluster, step.Moving)
 	if err != nil {
 		return nil, applied.Receipt, &rollbackFailure{cause: err, app: apps[0], dir: taken.Dirs[apps[0]]}
 	}
-	if len(outcome.Exiting) > 0 {
-		return nil, applied.Receipt, &rollbackFailure{cause: errors.New(exitingText(outcome.Exiting)), app: apps[0], dir: taken.Dirs[apps[0]]}
+	if len(outcome.Broken) > 0 {
+		return nil, applied.Receipt, &rollbackFailure{cause: errors.New(brokenText(outcome.Broken)), app: apps[0], dir: taken.Dirs[apps[0]]}
 	}
 	if outcome.TimedOut {
 		return nil, applied.Receipt, &rollbackFailure{
@@ -1450,20 +1487,80 @@ func (u *Updater) stepBack(ctx context.Context, rel Release, cluster Cluster, sn
 	return apps, applied.Receipt, nil
 }
 
+// gateWait is one health gate's budgets and where its live line goes: a step's
+// gate and a hand rollback's share them.
+type gateWait struct {
+	// Budget bounds the wait for every moved app to be ready.
+	Budget time.Duration
+	// Pull bounds how long a moved app may wait on an image that cannot be
+	// pulled.
+	Pull time.Duration
+	// Poll is how often the release is read.
+	Poll time.Duration
+	// Report draws the live line; nil draws none.
+	Report say.Reporter
+}
+
+func (u *Updater) waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []string) (GateResult, error) {
+	return waitHealthy(ctx, rel, cluster, moving, gateWait{
+		Budget: u.healthWait(), Pull: u.pullWait(), Poll: u.poll(), Report: u.report(),
+	})
+}
+
+// invalidImageName is the kubelet's reason for a reference no registry can
+// resolve. Unlike a registry that is down or slow, it never heals, so the gate
+// does not wait on it.
+const invalidImageName = "InvalidImageName"
+
 // waitHealthy is the health gate. A moved app that keeps exiting ends it at
-// once. The apps are read before Helm's status, because a never-starting image
-// makes Helm's wait give up first and the crashloop is still the step's to name;
-// otherwise it waits for deployed and ready, since a closed port may be a
-// migration. update's step-back and a hand rollback share it.
-func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []string, budget, poll time.Duration) (GateResult, error) {
+// once, and one whose image cannot be pulled ends it after the pull budget; a
+// reference no registry can resolve ends it on sight. The apps are read before
+// Helm's status, because a never-starting image makes Helm's wait give up first
+// and the step is still the one to name it; otherwise it waits for deployed and
+// ready, since a closed port may be a migration. update's step-back and a hand
+// rollback share it.
+func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []string, g gateWait) (GateResult, error) {
 	var last Health
-	waited, err := wait.Until(ctx, budget, poll, func(ctx context.Context) (bool, error) {
+	var broken []Broken
+	// says is what the live line names: each app the gate waits on, and why.
+	var mu sync.Mutex
+	var says []string
+	note := func([]string) {}
+	if len(moving) > 0 {
+		note = func(lines []string) {
+			mu.Lock()
+			says = lines
+			mu.Unlock()
+		}
+		r := say.Or(g.Report, nil)
+		handle := r.Start(say.Op{
+			Label:  "waiting for " + andList(moving),
+			Budget: g.Budget,
+			Source: func() string {
+				mu.Lock()
+				defer mu.Unlock()
+				return strings.Join(says, "; ")
+			},
+		})
+		defer handle.Done("")
+	}
+
+	since := make(map[string]time.Time, len(moving))
+	waited, err := wait.Until(ctx, g.Budget, g.Poll, func(ctx context.Context) (bool, error) {
 		health, err := cluster.Health(ctx, moving)
 		if err != nil {
 			return false, err
 		}
 		last = health
+		now := time.Now()
+		due, next := pullDue(health, since, now, g.Pull)
+		since = next
+		note(gateLines(health, moving, since, now, g.Pull))
 		if len(health.Exiting) > 0 {
+			return true, nil
+		}
+		if len(due) > 0 {
+			broken = due
 			return true, nil
 		}
 		state, err := rel.State(ctx)
@@ -1479,12 +1576,91 @@ func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []str
 		return GateResult{}, err
 	}
 	if len(last.Exiting) > 0 {
-		return GateResult{Exiting: last.Exiting}, nil
+		return GateResult{Broken: exited(last.Exiting)}, nil
+	}
+	if len(broken) > 0 {
+		return GateResult{Broken: broken}, nil
 	}
 	if !waited.Done {
 		return GateResult{TimedOut: true}, nil
 	}
 	return GateResult{}, nil
+}
+
+// pullDue is the moved apps whose image has waited out the budget in a row, plus
+// the ones still inside it, which the next read compares against. An app that
+// pulls again after the budget started starts it over.
+func pullDue(health Health, since map[string]time.Time, now time.Time, budget time.Duration) (due []Broken, next map[string]time.Time) {
+	next = make(map[string]time.Time, len(health.Waiting))
+	for _, w := range health.Waiting {
+		if w.Reason == invalidImageName {
+			due = append(due, Broken{App: w.App, Reason: w.Reason})
+			continue
+		}
+		start, seen := since[w.App]
+		if !seen {
+			start = now
+		}
+		if now.Sub(start) >= budget {
+			due = append(due, Broken{App: w.App, Reason: w.Reason})
+			continue
+		}
+		next[w.App] = start
+	}
+	sort.Slice(due, func(i, j int) bool { return due[i].App < due[j].App })
+	return due, next
+}
+
+// gateLines is what the gate's live line says it waits on: each moved app that
+// is not ready, in name order, with the reason box can see. A pull failure names
+// the kubelet's reason and, once it has waited a minute of the pull budget, how
+// long; anything else is starting, the Arrs open their port only after their
+// migration.
+func gateLines(health Health, moving []string, since map[string]time.Time, now time.Time, budget time.Duration) []string {
+	waiting := make(map[string]string, len(health.Waiting))
+	for _, w := range health.Waiting {
+		waiting[w.App] = w.Reason
+	}
+	notReady := make(map[string]bool, len(health.NotReady))
+	for _, app := range health.NotReady {
+		notReady[app] = true
+	}
+	apps := append([]string(nil), moving...)
+	sort.Strings(apps)
+	var lines []string
+	for _, app := range apps {
+		if reason, ok := waiting[app]; ok {
+			lines = append(lines, app+": "+pullClause(reason, since[app], now, budget))
+			continue
+		}
+		if notReady[app] {
+			lines = append(lines, app+": starting")
+		}
+	}
+	return lines
+}
+
+// pullClause is one pulling app's phrase: the kubelet's reason, and the whole
+// minutes it has waited of a budget that is minutes, so the log gets a line a
+// minute rather than one a poll.
+func pullClause(reason string, start, now time.Time, budget time.Duration) string {
+	clause := "image not pulled (" + reason + ")"
+	if start.IsZero() {
+		return clause
+	}
+	if waited := now.Sub(start); waited >= time.Minute {
+		clause += fmt.Sprintf(", %dm of %dm", int(waited.Minutes()), int(budget.Minutes()))
+	}
+	return clause
+}
+
+// exited turns a crashloop reading into the gate's verdict.
+func exited(apps []Exiting) []Broken {
+	out := make([]Broken, 0, len(apps))
+	for _, app := range apps {
+		out = append(out, Broken{App: app.App, Restarts: app.Restarts})
+	}
+	return out
 }
 
 // waitRestarting watches a failed apply's moved apps until one reaches the
@@ -1504,7 +1680,7 @@ func (u *Updater) waitRestarting(ctx context.Context, cluster Cluster, moving []
 		return GateResult{}, err
 	}
 	if len(last.Exiting) > 0 {
-		return GateResult{Exiting: last.Exiting}, nil
+		return GateResult{Broken: exited(last.Exiting)}, nil
 	}
 	if !waited.Done {
 		return GateResult{TimedOut: true}, nil
@@ -1512,11 +1688,11 @@ func (u *Updater) waitRestarting(ctx context.Context, cluster Cluster, moving []
 	return GateResult{}, nil
 }
 
-// exitingText names every exiting app, not just the first the gate saw.
-func exitingText(apps []Exiting) string {
+// brokenText names every app the gate gave up on, not just the first it saw.
+func brokenText(apps []Broken) string {
 	clauses := make([]string, 0, len(apps))
 	for _, app := range apps {
-		clauses = append(clauses, fmt.Sprintf("%s exited %d times on its new image", app.App, app.Restarts))
+		clauses = append(clauses, app.cause())
 	}
 	return strings.Join(clauses, "; ")
 }

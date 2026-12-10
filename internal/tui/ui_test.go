@@ -632,3 +632,49 @@ func TestPathCheckIsTheSameTableAsTheTranscript(t *testing.T) {
 			strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A flow that drew another section's header before handing over names its own on
+// the first page: the setup questions are not the platform's.
+func TestASectionNamesTheNextPage(t *testing.T) {
+	var out bytes.Buffer
+	r := NewReporter(ReporterOptions{Out: &out, Width: 80, NoColor: true})
+	r.Phase("platform")
+	u := r.Prompter()
+	u.accessible = true
+	u.in = strings.NewReader("box.example.com\n")
+	u.Section("seedbox setup")
+	u.Step(1, 4, "what domain will this box answer on?")
+	if _, err := u.Input(setup.Input{Key: "gateway.host", Prompt: "domain"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+
+	var heads []string
+	for _, line := range strip(out.String()) {
+		if strings.HasPrefix(line, "box · s5n · ") {
+			heads = append(heads, line)
+		}
+	}
+	if len(heads) < 2 || heads[len(heads)-1] != "box · s5n · seedbox setup" {
+		t.Fatalf("the page is headed %v, want seedbox setup after the platform", heads)
+	}
+}
+
+// The breadcrumb carries every answered step, the app list included: the page
+// after the picker says which apps the rest of the answers are about.
+func TestTheBreadcrumbCarriesTheAppList(t *testing.T) {
+	var out bytes.Buffer
+	u := New(Options{In: bytes.NewBufferString("1\n0\nalice\n"), Out: &out, Width: 100, NoColor: true})
+	u.accessible = true
+	u.Step(3, 4, "which apps should this box have")
+	if _, err := u.MultiSelect(setup.MultiSelect{Key: "apps", Prompt: "which apps", Options: pickerApps}); err != nil {
+		t.Fatal(err)
+	}
+	u.Step(4, 4, "who logs in to this box?")
+	if _, err := u.Input(setup.Input{Key: "login.name", Prompt: "login"}); err != nil {
+		t.Fatal(err)
+	}
+	if text := stripANSI(out.String()); !strings.Contains(text, "→ qbittorrent") {
+		t.Fatalf("the breadcrumb does not carry the app list:\n%s", text)
+	}
+}

@@ -252,7 +252,7 @@ func (r *Runner) ensureResult(res *Result, name string, result apps.EnsureResult
 
 // ensurePbhDownloader writes one downloader, waits for PBH's own HEALTHY verdict, and
 // records its id only after that. HEALTHY is the proof the downloader logged in with
-// what was written; for Transmission it also proves the daemon fetched PBH's blocklist.
+// what was written.
 func (r *Runner) ensurePbhDownloader(ctx context.Context, res *Result, p *apps.Pbh, spec apps.PbhDownloaderSpec, step string, timeout time.Duration, ownedID string, record func(string)) error {
 	result, err := p.EnsureDownloader(ctx, spec, ownedID)
 	if err == nil {
@@ -265,6 +265,18 @@ func (r *Runner) ensurePbhDownloader(ctx context.Context, res *Result, p *apps.P
 		record(result.StringID)
 	}
 	return r.ensureResult(res, step, result, err)
+}
+
+// removePbhTransmission deletes the Transmission downloader an earlier run recorded and
+// clears the record: PBH v9.7 dropped the module, so one left in ERROR is the Job's to
+// take away, and its health is never asked for. The row says so through Note.
+func (r *Runner) removePbhTransmission(ctx context.Context, res *Result, p *apps.Pbh, id string, owned *OwnedRecord) error {
+	err := p.RemoveDownloader(ctx, id)
+	if err == nil {
+		owned.SetPbhTransmissionID("")
+	}
+	return r.ensureResult(res, "pbh/downloader/transmission",
+		apps.EnsureResult{Change: apps.Updated, Note: "removed: PeerBanHelper no longer drives Transmission"}, err)
 }
 
 // loadOwned reads owned.json. An absent or unparsable record falls back to an empty
@@ -948,9 +960,10 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 	}
 
-	// PeerBanHelper reads each torrent client's Web API for peers to ban, so it gets
-	// one downloader per client the release runs. Its id is a key in its own config,
-	// and PBH answers HEALTHY only once the downloader's own login and blocklist work.
+	// PeerBanHelper reads qBittorrent's Web API for peers to ban, so that is the one
+	// downloader it gets: the chart wires it to no other client, and the Transmission
+	// one an earlier run recorded is removed below. Its id is a key in its own config,
+	// and PBH answers HEALTHY only once the downloader's own login works.
 	if c.Pbh != nil {
 		token, err := ReadSecret(c.Pbh.TokenFile)
 		if err != nil {
@@ -967,13 +980,20 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 		}
 		r.okStep(res, "pbh/ready", detail)
 
-		if c.Qbittorrent == nil && c.Transmission == nil {
+		// PBH v9.7 dropped its Transmission module, so a downloader this Job recorded
+		// there is the Job's to take away; one it never created is the person's and is
+		// left alone (AGENTS.md invariant 11).
+		if id := owned.PbhTransmissionID(); id != "" {
+			if err := r.removePbhTransmission(ctx, res, p, id, owned); err != nil {
+				return err
+			}
+		}
+		if c.Qbittorrent == nil {
 			// Nothing to point it at: saying so beats a step that never runs.
 			if err := r.ensure(res, "pbh/downloader", apps.Skipped, nil); err != nil {
 				return err
 			}
-		}
-		if c.Qbittorrent != nil {
+		} else {
 			err := r.ensurePbhDownloader(ctx, res, p, apps.PbhDownloaderSpec{
 				ID:   "qbittorrent",
 				Type: apps.PbhQbittorrent,
@@ -983,21 +1003,6 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 				Username: "",
 				Password: "",
 			}, "pbh/downloader/qbittorrent", timeout, owned.PbhDownloaderID(), owned.SetPbhDownloaderID)
-			if err != nil {
-				return err
-			}
-		}
-		if c.Transmission != nil {
-			err := r.ensurePbhDownloader(ctx, res, p, apps.PbhDownloaderSpec{
-				ID:   "transmission",
-				Type: apps.PbhTransmission,
-				Name: trClientName,
-				// The daemon's own address, and its RPC path: PBH posts to
-				// endpoint + rpcUrl, where the chart writes the prefix the RPC
-				// mounts under (Transmission.java:47 at v9.5.4).
-				Endpoint: strings.TrimRight(c.Transmission.URL, "/"),
-				RPCURL:   strings.TrimRight(c.Transmission.URLBase, "/") + "/rpc",
-			}, "pbh/downloader/transmission", timeout, owned.PbhTransmissionID(), owned.SetPbhTransmissionID)
 			if err != nil {
 				return err
 			}

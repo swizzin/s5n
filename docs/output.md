@@ -244,7 +244,7 @@ where the rest is read.
 
 The count is what the Job checked; the duration is the Job's own. When a check
 waits on a person, the count stays and the checks are rows under it -- one mark,
-the check's name, its state in the state column, and the reason -- the URL or the
+the check's name, its state, and the reason -- the URL or the
 command -- hanging under that. A check that failed is a `✗` row the same way, and
 then the count is not printed.
 
@@ -256,6 +256,14 @@ then the count is not printed.
                  Seerr has no admin account yet: sign in once at
                  seerr.example.com with Plex; the first account to sign
                  in becomes Seerr's admin
+! seerr/sonarr   pending
+                 Seerr has no admin account yet, so the Job cannot write
+                 its Sonarr server: sign in once at seerr.example.com with
+                 Plex; the Job writes it after the first sign-in
+! seerr/radarr   pending
+                 Seerr has no admin account yet, so the Job cannot write
+                 its Radarr server: sign in once at seerr.example.com with
+                 Plex; the Job writes it after the first sign-in
 ! sabnzbd/servers pending
                  add your news server at https://box.example.com/sabnzbd/config/server/
 ```
@@ -309,7 +317,7 @@ install the platform and alice's seedbox? [Y/n] y
 ✓ MetalLB        21s
 ✓ the s5n Gateway  1s
 ✓ ClusterIssuers: Let's Encrypt, plus self-signed  2s
-✓ Envoy Gateway  172.18.0.4 · 38s
+✓ Gateway address  172.18.0.4 · 38s
 ✓ admission policies  2s
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
 ✓ wiring         38 checks

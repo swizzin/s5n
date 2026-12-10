@@ -85,15 +85,16 @@ apps:
     questions: []
 
   transmission:
-    description: a second torrent client, beside qBittorrent
+    description: a light torrent client with its own web page
     group: torrent
     instances: false
     default: false
     # Its trackers and peers are outside the release. Every Arr, Prowlarr, autobrr,
     # Maintainerr and PeerBanHelper call it, and the wiring Job adds it to each Arr
-    # beside qBittorrent. It calls PeerBanHelper back for its blocklist: PBH sets
-    # blocklist-url to its own /blocklist/p2p-plain-format and the daemon fetches it
-    # (Transmission.java:56-62,124-152 at v9.5.4).
+    # beside qBittorrent. PeerBanHelper wrote blocklist-url into this daemon only
+    # through a downloader for it, which v9.7 has none of: a box that had one keeps
+    # fetching (PBH's own /blocklist/p2p-plain-format, Transmission.java:56-62 at
+    # v9.5.4).
     calls: [pbh]
     # Snapshot: the session settings, each torrent's destination and progress, its metadata.
     snapshot: [settings.json, resume/*.resume, torrents/*]
@@ -104,11 +105,11 @@ apps:
     questions: []
 
   rtorrent:
-    description: a third torrent client, with ruTorrent's own page
+    description: a torrent client, with ruTorrent's own page
     group: torrent
     instances: false
     default: false
-    # The Arrs, autobrr and PeerBanHelper dial its XML-RPC, never the daemon directly: the
+    # The Arrs and autobrr dial its XML-RPC, never the daemon directly: the
     # chart's rpc-filter sidecar admits only the methods a client sends (rpc-filter lane).
     # A Flood that drives it is the same filter in the daemon's framing: its client speaks
     # SCGI, so the filter's SCGI listener answers it and the policy admits Flood alone.
@@ -218,7 +219,7 @@ apps:
   # an Arr: a person adds each Newznab feed by hand, with the key the app minted.
   nzbhydra2:
     description: a usenet indexer proxy the Arrs read over Newznab
-    group: usenet
+    group: indexers
     instances: false
     default: false
     # It calls nothing inside the release: its indexers are sites on the internet.
@@ -468,19 +469,18 @@ apps:
     snapshot: [db/*.db, db/*/*.db, db/*/settings/*.db, flood.secret]
     questions: []
 
-  # Opt-in: an anti-leech firewall for the torrent clients. It reads qBittorrent's and
-  # Transmission's peer lists and tells each to drop the peers its rules reject, so it acts
-  # the moment it is connected.
+  # Opt-in: an anti-leech firewall for qBittorrent. It reads its peer list and tells it
+  # to drop the peers its rules reject, so it acts the moment it is connected.
   pbh:
     description: drops the peers that cheat, leech or misbehave
     group: torrent
     instances: false
     default: false
-    # Its whole job: read each downloader's peers and drop what its rules ban. The
-    # downloaders also call it for their blocklists, and Transmission's fetch is the
-    # edge its entry lists. Its GeoIP database and rule subscriptions come from the
+    # Its whole job: read qBittorrent's peers and drop what its rules ban. That is the
+    # only client it is wired to: v9.7 dropped its Transmission module, and box never
+    # points it at rTorrent. Its GeoIP database and rule subscriptions come from the
     # public internet, which needs no entry here.
-    calls: [qbittorrent, transmission]
+    calls: [qbittorrent]
     # Its WebUI fetches /api/... from the site root and builds asset URLs relative to it, so it
     # needs a host name of its own: pbh.<domain>.
     exposure: host

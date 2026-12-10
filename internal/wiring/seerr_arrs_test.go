@@ -91,6 +91,127 @@ func fakeArrHandler(root string) http.HandlerFunc {
 	}
 }
 
+// A Plex-mode Seerr has no session the Job can open: its admin is a person's sign-in.
+// Seerr's own API key acts as that admin, and the Job writes the Arr servers with it --
+// the same writer, rows and record the Jellyfin setup uses.
+func TestWiringPlexSeerrWritesItsArrsWithTheAPIKey(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	r.Config.Seerrs[0].MediaServer = mediaServerPlex
+	keys, roots := addSeerrArrs(t, r, f)
+	initializedPlexSeerr(t, r, f)
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	if f.arrTests != 2 {
+		t.Fatalf("Seerr connection tests = %d, want one per Arr before anything was saved", f.arrTests)
+	}
+	if f.apiKeyCalls == 0 {
+		t.Fatal("the Job wrote with no X-Api-Key, and a Plex Seerr has no session to use instead")
+	}
+	for _, kind := range []string{"sonarr", "radarr"} {
+		assertSeerrArr(t, r, f, res, kind, keys[kind], roots[kind])
+	}
+	assertSeerrArrRecord(t, f, keys)
+	if strings.Contains(Summary(res), plexSeerrAPIKey) {
+		t.Fatal("the receipt prints Seerr's own API key")
+	}
+}
+
+// The Arr edges are a reference, not a setup: a second run over an unchanged Seerr
+// writes nothing and every row reads unchanged.
+func TestWiringPlexSeerrReRunWritesNothing(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	r.Config.Seerrs[0].MediaServer = mediaServerPlex
+	_, _ = addSeerrArrs(t, r, f)
+	initializedPlexSeerr(t, r, f)
+	ctx := context.Background()
+	if _, err := r.Run(ctx); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	writes := f.arrWrites
+	res, err := r.Run(ctx)
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, Summary(res))
+	}
+	for _, kind := range []string{"sonarr", "radarr"} {
+		s := step(res, "seerr/"+kind)
+		if s == nil || s.Detail != "unchanged" {
+			t.Fatalf("second seerr/%s = %+v, want unchanged", kind, s)
+		}
+	}
+	if f.arrWrites != writes {
+		t.Fatalf("the second run wrote %d Seerr server entries, want 0", f.arrWrites-writes)
+	}
+}
+
+// A Seerr someone pointed at another media server is not this release's Plex instance:
+// its servers are the person's, and the Job writes none of them.
+func TestWiringPlexSeerrSetUpForAnotherServerIsLeftAlone(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	r.Config.Seerrs[0].MediaServer = mediaServerPlex
+	_, _ = addSeerrArrs(t, r, f)
+	f.initialized = true
+	f.mediaServer = apps.SeerrServerJellyfin
+	// No settings file: reading it is what a write would need, and it must not happen.
+	r.Config.Seerrs[0].SettingsFile = filepath.Join(t.TempDir(), "missing", "settings.json")
+	res, err := r.Run(context.Background())
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, Summary(res))
+	}
+	for _, name := range []string{"seerr/sonarr", "seerr/radarr"} {
+		s := step(res, name)
+		if s == nil || s.Result != stepPending {
+			t.Fatalf("%s = %+v, want pending", name, s)
+		}
+		if !strings.Contains(s.Detail, "another media server") {
+			t.Fatalf("%s detail = %q, want it to name the server this Seerr signs people in through", name, s.Detail)
+		}
+	}
+	if f.arrWrites != 0 || f.arrTests != 0 {
+		t.Fatalf("a Seerr set up for another server was written (%d writes, %d tests)", f.arrWrites, f.arrTests)
+	}
+}
+
+// An initialized Plex Seerr whose settings cannot be read is a failed step: without the
+// key there is no honest way to write an Arr server, and silence would leave every
+// request with nowhere to go.
+func TestWiringPlexSeerrWithNoSettingsFileFailsTheStep(t *testing.T) {
+	r, f := newSeerrHarness(t)
+	r.Config.Seerrs[0].MediaServer = mediaServerPlex
+	_, _ = addSeerrArrs(t, r, f)
+	f.initialized = true
+	f.mediaServer = apps.SeerrServerPlex
+	r.Config.Seerrs[0].SettingsFile = filepath.Join(t.TempDir(), "settings.json")
+	res, err := r.Run(context.Background())
+	if err == nil {
+		t.Fatalf("run succeeded without Seerr's API key\n%s", Summary(res))
+	}
+	if s := step(res, "seerr/apikey"); s == nil || s.Result != "failed" {
+		t.Fatalf("seerr/apikey = %+v, want failed", s)
+	}
+	if f.arrTests != 0 || f.arrWrites != 0 {
+		t.Fatalf("Seerr was called without its key (%d tests, %d writes)", f.arrTests, f.arrWrites)
+	}
+}
+
+// plexSeerrAPIKey stands in for the key Seerr writes to its settings.
+const plexSeerrAPIKey = "seerr-api-key-7f3a"
+
+// initializedPlexSeerr makes the fake an initialized Plex instance and gives the Job
+// the settings file its key lives in.
+func initializedPlexSeerr(t *testing.T, r *Runner, f *fakeSeerr) {
+	t.Helper()
+	f.initialized = true
+	f.mediaServer = apps.SeerrServerPlex
+	f.apiKey = plexSeerrAPIKey
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"main":{"apiKey":"`+plexSeerrAPIKey+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.Config.Seerrs[0].SettingsFile = path
+}
+
 // A fresh Jellyfin-mode Seerr gets both Arrs: the address it dials, the key it proves,
 // the root folder and quality profile the Arr reports, and Seerr's default for each
 // kind. A request then has somewhere to go.

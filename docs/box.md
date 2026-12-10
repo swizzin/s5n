@@ -129,9 +129,9 @@ group named like an app. The groups may still be refined:
 | group | apps |
 |---|---|
 | `torrent` | qbittorrent, transmission, rtorrent, deluge, qui, flood, autobrr, pbh |
-| `usenet` | sabnzbd, nzbget, nzbhydra2 (an indexer, useless without usenet) |
+| `usenet` | sabnzbd, nzbget |
 | `library` | sonarr, radarr, lidarr, bazarr |
-| `indexers` | prowlarr, jackett |
+| `indexers` | prowlarr, jackett, nzbhydra2 |
 | `media` | plex, jellyfin, emby, navidrome, tautulli, seerr, maintainerr, calibre-web, jfa-go |
 | `tools` | filebrowser, netronome, syncthing |
 
@@ -395,10 +395,11 @@ prints it to its log, but nothing is given it. `box configure` no longer asks fo
 qBittorrent login name; `apps.qbittorrent.webuiUsername` keeps its `admin` default only
 so that existing values still validate.
 
-**rTorrent's XML-RPC has one door per kind of client (decided).** The Arrs, autobrr and
-PeerBanHelper speak XML-RPC over HTTP and reach it through the chart's method filter,
+**rTorrent's XML-RPC has one door per kind of client (decided).** The Arrs and autobrr
+speak XML-RPC over HTTP and reach it through the chart's method filter,
 which admits only the methods a client sends; a `box shell` uses the filter's second
-listener. Flood's rTorrent client speaks the daemon's SCGI framing, which `/RPC2` is
+listener. PeerBanHelper has no rTorrent module at the version box pins, so it is not
+wired to the daemon. Flood's rTorrent client speaks the daemon's SCGI framing, which `/RPC2` is
 not, so the filter answers that too, on a third listener its Flood profile owns: the
 daemon's socket stays a unix socket no pod dials, and the NetworkPolicy names Flood's
 pod alone for that port. A Flood that drives qBittorrent, Transmission or Deluge reaches
@@ -456,10 +457,11 @@ is owned by its id, adopted by the address it dials on a migrated box, and on up
 only those fields are overlaid: the name, tags and switches stay the person's. The Job
 writes them on a Jellyfin-mode Seerr it set up itself, whose owner is the box login and
 whose password is in the release Secret, and on later runs of one it recorded setting
-up. A Seerr set up before box (a migrated one), or set up by a person through Plex
-afterwards, has an owner whose password box does not hold: its rows are `pending` and
-say the server entries are the person's, because signing in as the box's account would
-create a second, non-admin user rather than take over.
+up. On Plex it writes them once the person's sign-in has made the admin: Seerr's own API
+key acts as that first administrator, the Job reads it from the instance's settings on
+the config claim, and the rows wait for the sign-in until then. A Seerr set up for another
+media server, or a Jellyfin one set up before box, is the person's: its rows are `pending`
+and say so.
 
 **Jellyfin keeps its own accounts, and box makes the one a person has to know
 (decided).** Its players authenticate against the server with its own tokens, so it
@@ -2356,15 +2358,21 @@ tag is not a change box made, and nothing snapshots it.
 - **There is no whole-release rollback in 0.5 (decided).** A failure that is the
   chart's own, in the wiring Job or a template, is the same on every box: the e2e's to
   catch and a new release's to fix.
-- **An app that crashloops on its new image is rolled back by box (decided).** The
-  health gate tells three cases apart. Every app is ready: the step passed. A moved
-  app's container keeps exiting: box rolls that app back, and only that app. A moved app
-  is running but not ready: box waits, because the Arrs open their web port only after
-  their migration has finished; if the wait runs out, box stops, records it and
-  announces it without touching the app. Only an update step rolls back: an app that
-  fails later is announced and left alone, because a restore by then would cost
-  everything it wrote since. Keeps exiting means the container has exited three times
-  since the step.
+- **An app that crashloops or cannot pull its new image is rolled back by box
+  (decided).** The health gate tells four cases apart. Every app is ready: the step
+  passed. A moved app's container keeps exiting: box rolls that app back, and only
+  that app. A moved app's container waits on an image the kubelet cannot pull
+  (`ErrImagePull`, `ImagePullBackOff`): the container never ran, so the step's copy is
+  exact and box rolls the app back the same way once the pull has failed for five
+  minutes in a row, long enough that a registry blip does not trigger it; a reference
+  no registry can resolve (`InvalidImageName`) needs no wait and is rolled back at
+  once. A moved app is running but not ready: box waits, because the Arrs open their
+  web port only after their migration has finished; if the wait runs out, box stops,
+  records it and announces it without touching the app. While it waits, the gate says
+  which app it waits on and why, and the log gets a line when that reason changes.
+  Only an update step rolls back: an app that fails later is announced and left alone,
+  because a restore by then would cost everything it wrote since. Keeps exiting means
+  the container has exited three times since the step.
 - **Wiring runs once, after the gate (proposed).** The chart's wiring Job runs as a Helm
   hook and waits for every app, so it can't pass while a moved app keeps exiting, and
   Helm would wait on it until it failed. A step therefore installs the release with
@@ -2474,12 +2482,12 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
 - **seedbox** holds the rows that are not apps: the release when it failed, with the
   command that clears it, then wiring and storage:
   - **wiring** is the last run's receipt: `ok Nov 30 03:14, nothing to change`, `ok ...,
-    3 writes`, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
+    3 writes`, `pending Nov 30 03:14, 3 checks wait on a person` while a check still
+    needs its answer, or, when it failed, the check it stopped at: `failed Nov 30 03:12,
     sonarr/downloadclient`.
   - **storage** is one line for both host paths: `data /srv/s5n/data 18.2 TiB of 24.0 TiB
-    (76%) · config /srv/s5n/config 41.0 GiB free`, in binary units with one decimal. The
-    data path gives what is used because it is the one that fills; the config path gives
-    what is free because it is the one that grows a database.
+    (76%) · config /srv/s5n/config 41.0 GiB of 100.0 GiB (41%)`, in binary units with one
+    decimal. Both give what is used of each volume's size.
   - **root CA** appears only when the box's root is on a key bootstrap replaces:
     `! root CA  P-256 key · bootstrap replaces it with a P-384 root`, with
     `sudo box bootstrap`. It is not a problem and does not change the exit code.

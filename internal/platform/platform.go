@@ -642,7 +642,9 @@ func componentOp(key string, s Step) say.Op {
 		}
 		return say.Op{Name: name, Label: row, Plain: row}
 	case StepGatewayAddress, StepReachable:
-		return say.Op{Name: name, Label: what}
+		// The address and its proof are one row, named for what it says: the
+		// component's own row above already carries Envoy Gateway's name.
+		return say.Op{Name: "Gateway address", Label: what}
 	}
 	return say.Op{Name: what, Label: what}
 }

@@ -53,6 +53,11 @@ type fakeSeerr struct {
 	arrTests    int
 	arrWrites   int
 	failArrTest bool
+
+	// apiKey is settings.main.apiKey, the instance's own key: Seerr treats it as user 1,
+	// its first administrator. apiKeyCalls counts the requests that proved it.
+	apiKey      string
+	apiKeyCalls int
 }
 
 func (f *fakeSeerr) handler() http.HandlerFunc {
@@ -244,8 +249,13 @@ func (f *fakeSeerr) arrSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// authed is Seerr's own rule for a settings endpoint: no session, no answer.
+// authed is Seerr's own rule for a settings endpoint: no session, no answer -- except
+// its own API key, which it treats as user 1, the first administrator.
 func (f *fakeSeerr) authed(w http.ResponseWriter, r *http.Request) bool {
+	if key := r.Header.Get("X-Api-Key"); key != "" && f.apiKey != "" && key == f.apiKey {
+		f.apiKeyCalls++
+		return true
+	}
 	if r.Header.Get("Cookie") != "connect.sid=s%3Asession" {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"message":"You do not have permission to access this endpoint"}`))
@@ -303,6 +313,7 @@ func newSeerrHarness(t *testing.T) (*Runner, *fakeSeerr) {
 			PublicURL:      mediaSeerrPublicURL,
 			MediaServer:    mediaServerJellyfin,
 			MediaServerURL: seerrJellyfinURL,
+			SettingsFile:   dir + "/settings.json",
 		}},
 		Jellyfin: &JellyfinConfig{
 			URL:              jellyfin.URL,
@@ -566,9 +577,10 @@ func TestWiringSeerrJellyfinFailsWhenNoLibraryMatches(t *testing.T) {
 	}
 }
 
-// Plex mode is the shape it has always been: the same one row asking for the person's
-// own sign-in, and no settings call, because the Job has no session to make one with.
-func TestWiringSeerrPlexModeIsUnchanged(t *testing.T) {
+// Before anyone signs in, a Plex-mode Seerr has no admin and no API key: the same one
+// row asks for the person's own sign-in, and no settings call is made because there is
+// nothing yet the Job may write with.
+func TestWiringSeerrPlexModeBeforeSignInIsPending(t *testing.T) {
 	r, f := newSeerrHarness(t)
 	r.Config.Seerrs[0].MediaServer = mediaServerPlex
 	res, err := r.Run(context.Background())
@@ -596,6 +608,7 @@ func TestSeerrJellyfinConfigNeedsTheServerAndItsAddress(t *testing.T) {
 	base := Config{Seerrs: []SeerrConfig{{
 		Name: "seerr", URL: "http://seerr:5055", PublicURL: "seerr.example.test",
 		MediaServer: mediaServerJellyfin, MediaServerURL: seerrJellyfinURL,
+		SettingsFile: "/config/seerr/settings.json",
 	}}}
 	if err := base.validate(); err == nil || !strings.Contains(err.Error(), "jellyfin is not deployed") {
 		t.Fatalf("a Jellyfin-mode Seerr with no Jellyfin was accepted: %v", err)
@@ -621,7 +634,8 @@ func TestAnOlderSeerrConfigLoadsAsPlex(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/wiring.json"
 	body := `{"namespace":"s5n","configMap":"s5n-wiring","instances":[],` +
-		`"seerrs":[{"name":"seerr","url":"http://seerr:5055","publicUrl":"seerr.example.test"}]}`
+		`"seerrs":[{"name":"seerr","url":"http://seerr:5055","publicUrl":"seerr.example.test",` +
+		`"settingsFile":"/config/seerr/settings.json"}]}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}

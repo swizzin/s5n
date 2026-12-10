@@ -337,6 +337,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.ReRun = sb.Grant.Exists
+	// These are the seedbox's questions: a flow that drew the platform's header
+	// before handing over must not head every page here with it.
+	if s, ok := d.Prompt.(Sectioner); ok {
+		s.Section("seedbox setup")
+	}
 
 	// The grant's allow list names groups, so box needs the catalog's app->group
 	// map before either file is read.
@@ -473,6 +478,12 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		// nothing.
 		d.report().Muted("nothing runs yet: this box has no apps. box configure adds one, box migrate brings an existing install")
 	}
+	// Flood drives one client: the one picked, or the one the person chooses of
+	// the picked ones.
+	floodAnswers, err := d.askFloodClient(opts, apps, base)
+	if err != nil {
+		return res, d.stop(err)
+	}
 	// The hardlink contract has two ends, and only a box with both can lose one to a
 	// mount on another filesystem.
 	d.warnMountFilesystems(mounts, paths[0].report.Mount, apps, dataPath)
@@ -557,6 +568,8 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 
 	// Each selected app's own questions; a transient one waits for apply's confirm.
 	var stored []answer
+	// Flood's client is part of the app answer, asked with it.
+	stored = append(stored, floodAnswers...)
 	// Which apps run is the user's answer, written to their values file: the grant
 	// only allows them.
 	for _, name := range d.Catalog.Names() {
@@ -1366,7 +1379,7 @@ func (d *Decision) transientAsker(questions []catalog.Question, opts Options) fu
 			if opts.Unattended {
 				continue
 			}
-			v, err := d.Prompt.Secret(Secret{Key: q.Key, Prompt: q.Prompt, Help: q.Help, Optional: true})
+			v, err := d.Prompt.Secret(Secret{Key: q.Key, Prompt: q.Prompt, Help: q.Help, Optional: true, Empty: "none"})
 			if err != nil {
 				if errors.Is(err, ErrCancelled) {
 					d.report().Line("oh heck, nvm")
@@ -1692,26 +1705,14 @@ func same(current, want any) bool {
 }
 
 // sameStrings compares two lists element by element, whatever YAML decoded them
-// as: the allow list is authored as text and read back as []any.
+// as: a grant list reads back as []any and an answer may be either.
 func sameStrings(current, want any) bool {
-	w, ok := want.([]string)
+	got, ok := stringList(current)
 	if !ok {
 		return false
 	}
-	var got []string
-	switch c := current.(type) {
-	case []string:
-		got = c
-	case []any:
-		got = make([]string, 0, len(c))
-		for _, item := range c {
-			text, ok := item.(string)
-			if !ok {
-				return false
-			}
-			got = append(got, text)
-		}
-	default:
+	w, ok := stringList(want)
+	if !ok {
 		return false
 	}
 	if len(got) != len(w) {
@@ -1723,6 +1724,25 @@ func sameStrings(current, want any) bool {
 		}
 	}
 	return true
+}
+
+// stringList is one answer as text, []string or YAML's []any.
+func stringList(v any) ([]string, bool) {
+	switch c := v.(type) {
+	case []string:
+		return c, true
+	case []any:
+		out := make([]string, 0, len(c))
+		for _, item := range c {
+			text, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, text)
+		}
+		return out, true
+	}
+	return nil, false
 }
 
 func asInt(v any) (int64, bool) {

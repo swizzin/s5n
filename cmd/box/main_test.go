@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -563,5 +564,27 @@ func TestADryRunSaysWhereItStops(t *testing.T) {
 		if !strings.Contains(facts, want) {
 			t.Fatalf("the note %q does not say %q", facts, want)
 		}
+	}
+}
+
+// phaseOut is a reporter that only records the section a command names.
+type phaseOut struct {
+	*say.Plain
+	phase string
+}
+
+func (p *phaseOut) SetPhase(name string) { p.phase = name }
+
+// A confirm is headed for the command that asks it: update's question is not a
+// setup page. Naming a section draws nothing by itself.
+func TestAnUpdatesConfirmIsHeadedUpdate(t *testing.T) {
+	var buf bytes.Buffer
+	out := &phaseOut{Plain: &say.Plain{W: &buf}}
+	setPhase(out, "update")
+	if out.phase != "update" {
+		t.Fatalf("phase = %q, want update", out.phase)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("naming a section printed %q", buf.String())
 	}
 }

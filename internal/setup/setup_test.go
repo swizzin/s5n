@@ -216,11 +216,17 @@ type fakePrompt struct {
 	// stepsAsked is each step's question line, so a test can say the masthead does
 	// not repeat a field's own label.
 	stepsAsked []string
+	// sections is every section the flow named, in order.
+	sections []string
 	// confirmDefaults is the starting answer of every Confirm, in order.
 	confirmDefaults []bool
 	// pickers is every MultiSelect field, in order, so a test can read the order
 	// the apps are shown in.
 	pickers []MultiSelect
+	// selects is every Select field, in order, so a test can read a question's
+	// options and its default; selectAnswers are the answers it returns.
+	selects       []Select
+	selectAnswers []string
 }
 
 func (p *fakePrompt) pop(list *[]string) (string, bool) {
@@ -279,8 +285,14 @@ func (p *fakePrompt) Confirm(f Confirm) (bool, error) {
 
 func (p *fakePrompt) Select(f Select) (string, error) {
 	p.events = append(p.events, "select:"+f.Key)
+	p.selects = append(p.selects, f)
 	if p.cancelAt == "select" {
 		return "", ErrCancelled
+	}
+	if len(p.selectAnswers) > 0 {
+		v := p.selectAnswers[0]
+		p.selectAnswers = p.selectAnswers[1:]
+		return v, nil
 	}
 	return f.Default, nil
 }
@@ -303,6 +315,12 @@ func (p *fakePrompt) MultiSelect(f MultiSelect) ([]string, error) {
 // step's question are what a person reads.
 func (p *fakePrompt) Step(n, total int, question string) {
 	p.stepsAsked = append(p.stepsAsked, question)
+}
+
+// Section is the header over the flow's questions: recorded, since a flow that
+// drew another section's header must be seen to name its own.
+func (p *fakePrompt) Section(name string) {
+	p.sections = append(p.sections, name)
 }
 
 func (p *fakePrompt) Note(text string) error {
@@ -524,7 +542,7 @@ func TestTheAppPickerFollowsTheCatalogsGroups(t *testing.T) {
 		got = append(got, option.Value)
 	}
 	// testdata/chart's catalog lists its groups tools, library, media.
-	if want := "gamma,alpha,beta"; strings.Join(got, ",") != want {
+	if want := "gamma,alpha,beta,flood"; strings.Join(got, ",") != want {
 		t.Fatalf("picker = %s, want the catalog's order %s", strings.Join(got, ","), want)
 	}
 }
@@ -705,6 +723,20 @@ func TestARerunTakesItsAnswersFromTheFiles(t *testing.T) {
 	}
 	if got := h.read(h.valuesPath); got != reRunValues {
 		t.Fatalf("a re-run with nothing changed rewrote the values file:\n%s", got)
+	}
+}
+
+// A flow that drew the platform's header before handing over must not head every
+// setup page with it: the questions name their own section first.
+func TestTheQuestionsNameTheirOwnSection(t *testing.T) {
+	h := newHarness(t)
+	opts := h.unattended()
+	opts.Apps = []string{"alpha"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.sections) == 0 || h.prompt.sections[0] != "seedbox setup" {
+		t.Fatalf("sections = %v, want the questions to name seedbox setup first", h.prompt.sections)
 	}
 }
 
@@ -1323,6 +1355,8 @@ apps:
         enabled: false
     gamma:
         enabled: false
+    flood:
+        enabled: false
 `
 
 // stubResolver answers a fixed map, so init's issuer decision never depends on the
@@ -1520,5 +1554,144 @@ func TestAnUnattendedRunStillNeedsItsPaths(t *testing.T) {
 	_, err := h.run(opts)
 	if err == nil || !strings.Contains(err.Error(), "storage.data.path is needed: pass --data-path") {
 		t.Fatalf("init = %v, want a refusal naming --data-path", err)
+	}
+}
+
+// An optional transient secret left blank is no secret: the record says the word
+// the question offered, not a hidden value the person did not give.
+func TestABlankClaimTokenRecordsNone(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"beta"}}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	for _, s := range h.prompt.secretsAsked {
+		if s.Key != "apps.beta.token" {
+			continue
+		}
+		if s.Empty != "none" {
+			t.Fatalf("%s records an empty answer as %q, want none", s.Key, s.Empty)
+		}
+		return
+	}
+	t.Fatal("the transient question was never asked")
+}
+
+// A second run over the same pod network writes no grant key: the grant decodes a
+// list as []any, and an answer that is one must compare equal to it. Three keys a
+// re-run rewrote every time read as a change the person never made.
+func TestASecondRunOverTheSamePodNetworkWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	cat, err := catalog.Load("../../charts/s5n")
+	if err != nil {
+		t.Fatalf("load the chart's catalog: %v", err)
+	}
+	h.decision.Catalog = cat
+	h.chartDir = "../../charts/s5n"
+	h.decision.Schema = chartAt(t, h.chartDir).Schema
+	h.decision.GatewayIP = func(context.Context) (string, error) { return "192.0.2.10", nil }
+	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
+		return []string{"10.42.0.0/16", "10.43.0.0/16"}, nil
+	}
+	h.decision.NodePorts = func(context.Context) ([]NodePort, error) { return nil, nil }
+	h.decision.Rand = func(int) int { return 0 }
+	opts := h.unattended()
+	opts.Apps = []string{"none"}
+	if _, err := h.run(opts); err != nil {
+		t.Fatalf("first run: %v\n%s", err, h.out)
+	}
+	res, err := h.run(opts)
+	if err != nil {
+		t.Fatalf("second run: %v\n%s", err, h.out)
+	}
+	if len(res.GrantChanged) != 0 {
+		t.Fatalf("the second run rewrote %v, want nothing", res.GrantChanged)
+	}
+}
+
+// Flood drives one client: with one picked there is nothing to ask, and the row
+// says which one it drives so the answer is visible.
+func TestFloodDrivesTheOnlyClientPicked(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"beta", "flood"}}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.selects) != 0 {
+		t.Fatalf("asked %d client questions, want none with one client picked", len(h.prompt.selects))
+	}
+	if values := h.read(h.valuesPath); !strings.Contains(values, "flood:") || !strings.Contains(values, "client: beta") {
+		t.Fatalf("Flood does not drive the only picked client:\n%s", values)
+	}
+	if out := h.out.String(); !strings.Contains(out, "flood") || !strings.Contains(out, "drives beta") {
+		t.Fatalf("the screen does not say what Flood drives:\n%s", out)
+	}
+}
+
+// With more than one client picked, setup asks which one, defaulting to the first
+// of the catalog's list, and writes the answer.
+func TestFloodAsksWhichClientWhenThereIsAChoice(t *testing.T) {
+	h := newHarness(t)
+	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
+	h.prompt.multis = [][]string{{"alpha", "beta", "flood"}}
+	h.prompt.selectAnswers = []string{"beta"}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("init: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.selects) != 1 {
+		t.Fatalf("asked %d client questions, want one", len(h.prompt.selects))
+	}
+	sel := h.prompt.selects[0]
+	if sel.Key != "apps.flood.client" || sel.Default != "alpha" {
+		t.Fatalf("question = %+v, want apps.flood.client defaulting to the first", sel)
+	}
+	var got []string
+	for _, o := range sel.Options {
+		got = append(got, o.Value)
+	}
+	if strings.Join(got, ",") != "alpha,beta" {
+		t.Fatalf("options = %v, want the picked clients only", got)
+	}
+	if values := h.read(h.valuesPath); !strings.Contains(values, "client: beta") {
+		t.Fatalf("the answer is not in the values:\n%s", values)
+	}
+}
+
+// The client question starts from the answer the files hold, so a configure re-run
+// shows what Flood drives and keeps it when the person presses enter.
+func TestFloodShowsTheClientItsFilesName(t *testing.T) {
+	h := newHarness(t)
+	values := strings.Replace(reRunValues, "    flood:\n        enabled: false", "    flood:\n        enabled: true\n        client: beta", 1)
+	write(t, h.grantPath, reRunGrant)
+	write(t, h.valuesPath, values)
+	h.prompt.inputs = []string{"old.example.com"}
+	h.prompt.multis = [][]string{{"alpha", "beta", "flood"}}
+	if _, err := h.run(h.options()); err != nil {
+		t.Fatalf("re-run: %v\n%s", err, h.out)
+	}
+	if len(h.prompt.selects) != 1 || h.prompt.selects[0].Default != "beta" {
+		t.Fatalf("selects = %+v, want one question defaulting to the files' beta", h.prompt.selects)
+	}
+}
+
+// rTorrent wins the default when it is picked, and the catalog's order decides
+// when it is not.
+func TestFloodDefaultsToRTorrentWhenItIsPicked(t *testing.T) {
+	for _, c := range []struct {
+		candidates []string
+		want       string
+	}{
+		{[]string{"qbittorrent", "rtorrent"}, "rtorrent"},
+		{[]string{"qbittorrent", "transmission"}, "qbittorrent"},
+	} {
+		if got := floodClient(c.candidates, nil); got != c.want {
+			t.Fatalf("floodClient(%v) = %q, want %q", c.candidates, got, c.want)
+		}
+	}
+	base := map[string]any{"apps": map[string]any{"flood": map[string]any{"client": "transmission"}}}
+	if got := floodClient([]string{"qbittorrent", "transmission"}, base); got != "transmission" {
+		t.Fatalf("floodClient kept %q, want the file's transmission", got)
 	}
 }

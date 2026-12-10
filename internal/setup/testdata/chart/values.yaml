@@ -41,3 +41,7 @@ apps:
   gamma:
     enabled: false
     port: 7070
+  flood:
+    enabled: false
+    client: alpha
+    port: 6060

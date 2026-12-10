@@ -172,8 +172,14 @@
 {{- end }}
 {{- if and .Values.apps.seerr .Values.apps.seerr.enabled }}
 {{- /* One entry per Seerr instance, each with the server it is set up against and, on
-       Jellyfin, the address people reach that server at (s5n.seerrs). */}}
-{{- $_ := set $cfg "seerrs" (include "s5n.seerrs" . | fromJsonArray) }}
+       Jellyfin, the address people reach that server at (s5n.seerrs). settingsFile is
+       where this Job reads the instance's own API key: the config claim mounted below,
+       at the instance's directory, not the app's /app/config. */}}
+{{- $seerrs := include "s5n.seerrs" . | fromJsonArray }}
+{{- range $seerr := $seerrs }}
+{{- $_ := set $seerr "settingsFile" (printf "/config/%s/settings.json" $seerr.name) }}
+{{- end }}
+{{- $_ := set $cfg "seerrs" $seerrs }}
 {{- end }}
 {{- if and .Values.apps.qui .Values.apps.qui.enabled }}
 {{- /* qui keeps its own user table: the account the chart owns is what this sign-in uses
@@ -344,6 +350,17 @@ spec:
               readOnly: true
             - name: data
               mountPath: /data
+            {{- if and .Values.apps.seerr .Values.apps.seerr.enabled }}
+            {{- /* Read-only, and only each Seerr instance's own directory: a Plex-mode
+                   Seerr's API key is in its settings file, and the Job reads nothing
+                   else on the config claim, which holds every app's settings. */}}
+            {{- range $seerr := include "s5n.seerrs" . | fromJsonArray }}
+            - name: config
+              mountPath: /config/{{ $seerr.name }}
+              subPath: {{ $seerr.name }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- include "s5n.mountMounts" . | trim | nindent 12 }}
       volumes:
         - name: wiring
@@ -358,5 +375,10 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "s5n.dataClaim" . }}
+        {{- if and .Values.apps.seerr .Values.apps.seerr.enabled }}
+        - name: config
+          persistentVolumeClaim:
+            claimName: {{ include "s5n.configClaim" . }}
+        {{- end }}
         {{- include "s5n.mountVolumes" . | trim | nindent 8 }}
 {{- end }}

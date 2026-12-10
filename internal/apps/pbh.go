@@ -367,6 +367,19 @@ func (p *Pbh) EnsureDownloader(ctx context.Context, spec PbhDownloaderSpec, owne
 	return EnsureResult{Change: change, StringID: id, Drift: drift, Recreated: recreated}, nil
 }
 
+// RemoveDownloader deletes one downloader by its id, the id the Job recorded being all
+// it needs: PBH reports a downloader it cannot load as ERROR, and that one is exactly
+// what this removes. A 404 is the state asked for, so it is success.
+func (p *Pbh) RemoveDownloader(ctx context.Context, id string) error {
+	if id == "" {
+		return nil
+	}
+	if _, err := p.raw(ctx, http.MethodDelete, "/api/downloaders/"+url.PathEscape(id), nil); err != nil && !IsNotFound(err) {
+		return fmt.Errorf("remove pbh downloader %q: %w", id, err)
+	}
+	return nil
+}
+
 // WaitHealthy polls until PBH reports HEALTHY, the only evidence it logged in with the
 // password written: a create or PATCH only registers, and PBH's own poll loop dials
 // it. The last status is returned so a caller can say what it waited on.

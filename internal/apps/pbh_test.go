@@ -25,6 +25,7 @@ type fakePbh struct {
 	listCalls int
 	puts      int
 	patches   int
+	deletes   int
 	requests  int
 	// healthyAfter flips to HEALTHY after that many reads, as PBH's poll loop does.
 	healthyAfter int
@@ -143,6 +144,24 @@ func (f *fakePbh) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"lastStatus": st, "lastStatusMessage": f.statusMsg[id],
 			"activeTorrents": 0, "activePeers": 0, "config": c, "paused": c.Bool("paused"),
 		})
+
+	case strings.HasPrefix(path, "/api/downloaders/") && r.Method == http.MethodDelete:
+		f.deletes++
+		id := strings.TrimPrefix(path, "/api/downloaders/")
+		if _, ok := f.cfg[id]; !ok {
+			f.fail(w, http.StatusNotFound, "Downloader not exists")
+			return
+		}
+		delete(f.cfg, id)
+		delete(f.status, id)
+		delete(f.statusMsg, id)
+		for i, got := range f.order {
+			if got == id {
+				f.order = append(f.order[:i], f.order[i+1:]...)
+				break
+			}
+		}
+		f.ok(w, http.StatusOK, nil)
 
 	case strings.HasPrefix(path, "/api/downloaders/") && r.Method == http.MethodPatch:
 		f.patches++
@@ -676,5 +695,42 @@ func TestPbhRefusesAnUnknownDownloaderType(t *testing.T) {
 	}
 	if f.puts != 0 || f.listCalls != 0 {
 		t.Fatalf("the refusal called PBH: %d lists, %d PUTs", f.listCalls, f.puts)
+	}
+}
+
+// A downloader the Job recorded is deleted by id alone: PBH's own verdict on it is
+// never read first, because the one worth removing is the one PBH reports ERROR.
+func TestPbhRemovesADownloaderWithoutAskingForItsHealth(t *testing.T) {
+	f, srv := newFakePbh(t)
+	p := NewPbh(srv.URL, "pbh-token")
+	ctx := context.Background()
+
+	f.cfg["transmission"] = pbhCreateConfig(pbhTransmissionSpec())
+	f.order = append(f.order, "transmission")
+	f.status["transmission"] = "ERROR"
+	f.statusMsg["transmission"] = "Failed to init downloader"
+
+	if err := p.RemoveDownloader(ctx, "transmission"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, ok := f.cfg["transmission"]; ok {
+		t.Fatal("PBH still holds the downloader")
+	}
+	if f.deletes != 1 {
+		t.Fatalf("PBH saw %d DELETEs, want 1", f.deletes)
+	}
+	if f.statusReads != 0 {
+		t.Fatalf("the removal read the downloader's status %d times: an unhealthy one is exactly the one to delete", f.statusReads)
+	}
+}
+
+// A downloader already gone is the state asked for, not a failure: a person may have
+// removed it in PBH's own UI.
+func TestPbhRemoveDownloaderAcceptsOneAlreadyGone(t *testing.T) {
+	_, srv := newFakePbh(t)
+	p := NewPbh(srv.URL, "pbh-token")
+
+	if err := p.RemoveDownloader(context.Background(), "was-here"); err != nil {
+		t.Fatalf("remove of an absent downloader: %v", err)
 	}
 }
