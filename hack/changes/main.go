@@ -12,17 +12,27 @@
 // not own can change what any of them asserts -- and the platform scenarios run when one
 // did. A push to develop is never scoped: develop is what a release ships.
 //
+// The one change that is scoped by its own files rather than by a tree is a bump of the
+// chart's two release files, variants.yaml and platform.yaml: a pull request into main that
+// carries one (test.yaml scopes its develop call by it) and a push to main that is an
+// automatic release (the diff since the last tag is that pull request's change). A moved
+// app image runs that app's cells, a moved pin the platform scenarios and no cell, and a
+// path outside the two selects everything.
+//
 // The rule lives here rather than in a `paths:` filter because the edges are the whole
 // point: a first push, a force push, a rename out of docs/, an empty diff, a base that is
 // not an object here. A workflow cannot test its own `if:`; this can (changes_test.go).
 //
 // Usage:
 //
-//	changes e2e BASE HEAD   a push: the verdict on stdout, the reason on stderr
+//	changes e2e BASE HEAD   a push to develop: the verdict on stdout, the reason on stderr
 //	changes pr BASE HEAD    a pull request: the same, from the merge base of the two shas
+//	changes bump BASE HEAD  a bump's own diff: a pull request into main that moves the
+//	                        chart's two release files, or a release's push (tag to HEAD)
 //
 // Which commits those are is the caller's question: a push to develop asks from the head of
-// develop's last green run, a pull request into develop from its base and head shas.
+// develop's last green run, a pull request into develop from its base and head shas, and a
+// release's push from the tag hack/release decides the diff is since.
 package main
 
 import (
@@ -45,6 +55,8 @@ func main() {
 		err = verdictCmd(os.Args[2:], r.e2e)
 	case "pr":
 		err = verdictCmd(os.Args[2:], r.pr)
+	case "bump":
+		err = verdictCmd(os.Args[2:], r.bump)
 	default:
 		usage()
 	}
@@ -55,7 +67,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: changes e2e <base> <head> | changes pr <base> <head>")
+	fmt.Fprintln(os.Stderr, "usage: changes e2e <base> <head> | changes pr <base> <head> | changes bump <base> <head>")
 	os.Exit(2)
 }
 
@@ -75,13 +87,14 @@ func verdictCmd(args []string, mode func(base, head string) (Verdict, error)) er
 }
 
 // verdictLine is the line, or lines, the workflow appends to $GITHUB_OUTPUT. An empty
-// `apps` is every app: it is what the matrices read as "no filter".
+// `apps` is every app: it is what the matrices read as "no filter", and `cells` is what
+// says whether they run at all.
 func verdictLine(v Verdict) string {
 	apps := ""
 	if v.Run && !v.All {
 		apps = strings.Join(v.Apps, " ")
 	}
-	return fmt.Sprintf("e2e=%t\napps=%s\nplatform=%t\n", v.Run, apps, v.All)
+	return fmt.Sprintf("e2e=%t\napps=%s\nplatform=%t\ncells=%t\n", v.Run, apps, v.Platform, v.Cells)
 }
 
 // repo reads git history from a working tree: "." for the command, a temp dir for a test.
@@ -111,15 +124,15 @@ func (r repo) git(args ...string) (string, error) {
 // proves nothing. A wasted runner costs minutes; a skipped assertion costs why CI exists.
 func (r repo) e2e(base, head string) (Verdict, error) {
 	if strings.Trim(base, "0") == "" {
-		return Verdict{Run: true, All: true, Reason: "the e2e runs, every app: no base commit (a branch's first push)"}, nil
+		return everything("the e2e runs, every app: no base commit (a branch's first push)"), nil
 	}
 	ancestor, err := r.isAncestor(base, head)
 	if err != nil {
 		// The base is not in this checkout (a shallow clone, or collected), so there is no diff.
-		return Verdict{Run: true, All: true, Reason: fmt.Sprintf("the e2e runs, every app: cannot tell whether %s is behind %s (%v)", short(base), short(head), err)}, nil
+		return everything(fmt.Sprintf("the e2e runs, every app: cannot tell whether %s is behind %s (%v)", short(base), short(head), err)), nil
 	}
 	if !ancestor {
-		return Verdict{Run: true, All: true, Reason: fmt.Sprintf("the e2e runs, every app: %s is not an ancestor of %s (a force push)", short(base), short(head))}, nil
+		return everything(fmt.Sprintf("the e2e runs, every app: %s is not an ancestor of %s (a force push)", short(base), short(head))), nil
 	}
 	changed, err := r.changed(base, head)
 	if err != nil {
@@ -136,17 +149,54 @@ func (r repo) e2e(base, head string) (Verdict, error) {
 // histories) answers "everything", as a push does.
 func (r repo) pr(base, head string) (Verdict, error) {
 	if strings.Trim(base, "0") == "" || strings.Trim(head, "0") == "" {
-		return Verdict{Run: true, All: true, Reason: "the e2e runs, every app: the event carried no base or head commit"}, nil
+		return everything("the e2e runs, every app: the event carried no base or head commit"), nil
 	}
 	from, err := r.mergeBase(base, head)
 	if err != nil {
-		return Verdict{Run: true, All: true, Reason: fmt.Sprintf("the e2e runs, every app: no merge base for %s and %s (%v)", short(base), short(head), err)}, nil
+		return everything(fmt.Sprintf("the e2e runs, every app: no merge base for %s and %s (%v)", short(base), short(head), err)), nil
 	}
 	changed, err := r.changed(from, head)
 	if err != nil {
 		return Verdict{}, err
 	}
 	return (selector{read: r.blob}).decide(changed, from, head, true), nil
+}
+
+// bump is a bump's own diff, scoped by the two files a release moves: a pull request into
+// main (ci.yaml passes its shas having laid the bump over develop, so the tree under test is
+// not where the diff comes from) or a push to main that hack/release decided is a release
+// (from the tag that release is since, to the pushed commit).
+func (r repo) bump(base, head string) (Verdict, error) {
+	if strings.Trim(base, "0") == "" || strings.Trim(head, "0") == "" {
+		return everything("the e2e runs, every app: the event carried no base or head commit"), nil
+	}
+	if err := r.ensure(base, head); err != nil {
+		return everything("the e2e runs, every app: " + err.Error()), nil
+	}
+	from, err := r.mergeBase(base, head)
+	if err != nil {
+		return everything(fmt.Sprintf("the e2e runs, every app: no merge base for %s and %s (%v)", short(base), short(head), err)), nil
+	}
+	changed, err := r.changed(from, head)
+	if err != nil {
+		return Verdict{}, err
+	}
+	return (selector{read: r.blob}).bump(changed, from, head), nil
+}
+
+// ensure gives the checkout the commits a bump's diff needs. The called run tests the
+// branch a bump lands on, so a pull request's head is no local ref there; a shallow checkout
+// has neither that nor the tag. Either failing is the caller's "cannot tell".
+func (r repo) ensure(shas ...string) error {
+	for _, sha := range shas {
+		if _, err := r.git("cat-file", "-e", sha+"^{commit}"); err == nil {
+			continue
+		}
+		if _, err := r.git("fetch", "--quiet", "--no-tags", "origin", sha); err != nil {
+			return fmt.Errorf("the checkout has no %s, and fetching it failed", short(sha))
+		}
+	}
+	return nil
 }
 
 // blob is a file at a revision, nil when it is not there: the head of an added file, the

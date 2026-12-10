@@ -16,8 +16,21 @@ type Verdict struct {
 	All bool
 	// Apps are the catalog apps a scoped run proves, sorted; empty when All.
 	Apps []string
+	// Platform is whether the platform scenarios (e2e-kind, e2e-box, e2e-k0s) run, which
+	// All implies. A bump of a platform pin runs them and no app cell.
+	Platform bool
+	// Cells is whether the app cells and the wiring groups run, which All implies. It is
+	// false for a platform-only bump -- no app's entry moved, so nothing a cell asserts is
+	// what that change moved -- and for a skipped run.
+	Cells bool
 	// Reason is the log: what each path selected, and the selection.
 	Reason string
+}
+
+// everything is the verdict for a change that may touch anything: every app's cell and
+// group, and the platform scenarios. Every way of not knowing answers this.
+func everything(reason string) Verdict {
+	return Verdict{Run: true, All: true, Platform: true, Cells: true, Reason: reason}
 }
 
 // A change is one path the push touched: the status letter (M, A, D, R, C), where it is now,
