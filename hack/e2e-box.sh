@@ -6026,9 +6026,17 @@ EOF
   # A host issued from that root is what the upgrade has to move.
   $K -n s5n-gateway delete secret "$cert" --ignore-not-found >/dev/null ||
     { echo "could not delete the host's Secret to issue it from the P-256 root"; fail=1; }
-  $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s ||
-    { echo "the host certificate never came back from the P-256 root"; fail=1; }
-  same_cert "$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' | base64 -d || true)" "$p256_root" ||
+  # Wait on the Secret itself, not the Certificate's Ready condition: Ready is still
+  # the deleted Secret's until cert-manager notices it is gone, so a wait on it can
+  # return before the Secret exists again.
+  host_ca=""
+  for i in $(seq 1 90); do
+    host_ca=$($K -n s5n-gateway get secret "$cert" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d 2>/dev/null || true)
+    same_cert "$host_ca" "$p256_root" && break
+    sleep 2
+  done
+  [ -n "$host_ca" ] || { echo "the host certificate never came back from the P-256 root"; fail=1; }
+  same_cert "$host_ca" "$p256_root" ||
     { echo "the host certificate is not a child of the P-256 root"; fail=1; }
   echo "  a host certificate chains to the P-256 root"
 
