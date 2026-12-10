@@ -83,6 +83,13 @@ jobs:
   # the runner the way that release did, not the way develop's tree needs (a
   # scenario develop renamed, a runner setup step develop added). The two inputs
   # are the interface main and develop share across a release.
+  #
+  # test.yaml's changes job scopes this call by the bump's own diff: a moved app
+  # image runs that app's cells and groups, a moved platform pin the platform
+  # scenarios and no cell. It reads the pull request's shas from this event, which
+  # a called workflow inherits, so no third input carries them. The push that merges
+  # the bump runs the same diff again, on main, and only then does the release job
+  # decide.
   image-bump-test:
     needs: [image-bump]
     if: needs.image-bump.outputs.images == 'true'

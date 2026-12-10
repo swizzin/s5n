@@ -247,20 +247,37 @@ jobs:
   # A run whose whole change is documentation skips both e2e jobs, because such a
   # change cannot alter what they assert and on develop that is the common case:
   # a push to develop and a pull request into develop. Every other run has them:
-  # a push to main may be cutting a release, a pull request into main tests main's
-  # own tree, and the back-merge's call passes a ref and is a job inside main's
-  # run.
+  # a pull request into main tests main's own tree, and the back-merge's call passes
+  # a ref and is a job inside main's run. The release's own changes are the
+  # exceptions, below: an image bump's pull request runs the bump scoped, and so
+  # does the push that merges it.
   #
   # A change that names the apps it touches runs those apps' cells and the groups
   # that wire them, and skips the platform scenarios unless a path outside that
   # allowlist changed too. `apps` is the selection the two matrix jobs filter by,
-  # and `platform` is whether e2e-box and e2e-k0s run; an empty `apps` is every
-  # app. hack/changes owns the allowlist and prints its reasoning, one line per
-  # changed path, so a review reads why a run was scoped.
+  # `platform` is whether e2e-box and e2e-k0s run, and `cells` is whether the app
+  # cells and groups run at all; an empty `apps` is every app. hack/changes owns the
+  # allowlist and prints its reasoning, one line per changed path, so a review reads
+  # why a run was scoped.
   #
-  # Only a pull request is scoped. A push to develop runs everything even when it
-  # is one app's file: develop is what a release ships, and a scoping miss belongs
-  # on develop's own run rather than after the cut.
+  # An image bump's pull request is scoped by the bump, not by a tree: ci.yaml's
+  # image-bump-test call lays the pull request's release files over develop and
+  # passes its shas, so a moved app image runs that app's cells and a moved platform
+  # pin runs the platform scenarios and no cell. main's own run of the same pull
+  # request runs no e2e at all: it tests main's tree, not the bump, and the push the
+  # merge makes proves the bump on main (below) before anything ships.
+  #
+  # A push to main asks the release job's own question, hack/release's decide: when
+  # the net change since the last s5n-v* tag is only the two release files, that diff
+  # is what this run proves, by the same rule a bump's pull request gets -- the scope
+  # is tag to HEAD, so two bumps merged one after the other are both in it. Anything
+  # else -- a hand fix, a major, a decide that cannot read the tag -- is the full
+  # matrix, and the release job still waits on this run: a release's e2e is scoped,
+  # never skipped.
+  #
+  # Only a pull request is scoped by the allowlist. A push to develop runs everything
+  # even when it is one app's file: develop is what a release ships, and a scoping
+  # miss belongs on develop's own run rather than after the cut.
   #
   # A push diffs against develop's last green run, not github.event.before: a
   # push to develop cancels the run before it, so the commit it replaced may
@@ -284,8 +301,9 @@ jobs:
   # seconds.
   #
   # When the command cannot decide -- the base is not an object here, go run
-  # failed -- the step warns and answers e2e=true with every app. A skipped e2e
-  # is an assertion not held; a wasted runner is minutes.
+  # failed, the pull request's file set or a release's tag could not be read -- the
+  # step warns and answers e2e=true with every app. A skipped e2e is an assertion not
+  # held; a wasted runner is minutes.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -296,6 +314,7 @@ jobs:
       e2e: ${{ steps.changes.outputs.e2e }}
       apps: ${{ steps.changes.outputs.apps }}
       platform: ${{ steps.changes.outputs.platform }}
+      cells: ${{ steps.changes.outputs.cells }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -311,6 +330,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD: ${{ github.sha }}
           REF_INPUT: ${{ inputs.ref }}
+          OVERLAY_REF: ${{ inputs.overlay-ref }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -319,11 +339,18 @@ jobs:
         run: |
           set -euo pipefail
           # Every way of not knowing answers "every app": one KEY=VALUE line per output.
-          everything() { printf 'e2e=true\napps=\nplatform=true\n' >> "$GITHUB_OUTPUT"; }
+          everything() { printf 'e2e=true\napps=\nplatform=true\ncells=true\n' >> "$GITHUB_OUTPUT"; }
           mode=""
           base=""
           head=""
-          if [ -n "$REF_INPUT" ]; then
+          if [ -n "$REF_INPUT" ] && [ -n "$OVERLAY_REF" ] &&
+             [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
+            # ci.yaml's image-bump-test: develop with this bump laid over it, scoped by
+            # the pull request's own diff.
+            mode=bump
+            base=$PR_BASE
+            head=$PR_HEAD
+          elif [ -n "$REF_INPUT" ]; then
             reason="a called run for another ref"
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = develop ]; then
             mode=pr
@@ -341,8 +368,48 @@ jobs:
               exit 0
             fi
             echo "base: ${base}, develop's last green run" >&2
+          elif [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; then
+            # The release job's own question, asked before it runs: a push whose net
+            # change since the last s5n-v* tag is the two release files is an automatic
+            # release, and that diff is what this run proves.
+            decision=""
+            if decision=$(go run ./hack/release decide 2>"${RUNNER_TEMP}/decide.err"); then :; fi
+            sed 's/^/decide: /' "${RUNNER_TEMP}/decide.err" >&2
+            released=$(printf '%s\n' "$decision" | sed -n 's/^release=//p')
+            since=$(printf '%s\n' "$decision" | sed -n 's/^since=//p')
+            if [ "$released" = true ] && [ -n "$since" ]; then
+              mode=bump
+              base=$since
+              head=$HEAD
+            elif [ -z "$decision" ]; then
+              echo "::warning::hack/release could not decide whether this push is a release; running the e2e"
+              reason="hack/release could not decide whether this push is a release"
+            elif [ "$released" = true ]; then
+              echo "::warning::hack/release decided a release without naming the tag it is since; running the e2e"
+              reason="a release whose tag could not be read"
+            else
+              reason="a push to main that is not an automatic release"
+            fi
+          elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
+            # main's own suite, on a tree the pull request only bumps: nothing the e2e
+            # asserts moved, and the image-bump-test call and the push this merge makes
+            # both prove the bump where it lands.
+            images=""
+            if images=$(go run ./hack/release images "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/images.err"); then :; fi
+            sed 's/^/images: /' "${RUNNER_TEMP}/images.err" >&2
+            if [ "$images" = "images=true" ]; then
+              echo "only the release files changed: the e2e runs on develop's call and on the push the merge makes" >&2
+              printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ -z "$images" ]; then
+              echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
+              reason="hack/release could not decide whether this is an image bump"
+            else
+              reason="a pull request into main that is not an image bump"
+            fi
           else
-            reason="not a push to develop or a pull request into develop"
+            reason="not a push to develop or a pull request into develop or main"
           fi
           if [ -z "$mode" ]; then
             echo "${reason}: everything runs" >&2
@@ -618,10 +685,10 @@ jobs:
   #
   # `-apps` is the changes job's selection, space-separated: those apps' cells and no
   # others. An empty one prints every app's cell, which is a push to develop and a run
-  # on main.
+  # on main, and `cells` is what says a platform-only bump runs none of them.
   e2e-cells:
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.cells == 'true'
     name: e2e-cells
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -732,10 +799,10 @@ jobs:
   # `-apps` is the changes job's selection: every group that runs one of those apps. A
   # selection in no group prints the one row named `none`, whose scenario step the job
   # skips below -- `strategy.matrix` may not be empty, and an app in no group is proved
-  # by its cell alone.
+  # by its cell alone. `cells` is false for a platform-only bump, which runs no group.
   e2e-groups:
     needs: [changes]
-    if: needs.changes.outputs.e2e == 'true'
+    if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.cells == 'true'
     name: e2e-groups
     runs-on: ubuntu-latest
     timeout-minutes: 5
