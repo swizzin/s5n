@@ -8,6 +8,11 @@
   "platformAutomerge": false,
   "prHourlyLimit": 0,
   "prConcurrentLimit": 0,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "description": "A fix for a known vulnerability (OSV's database: Go modules, the docs site's npm packages) is opened at once, alone, labelled security: Renovate's own defaults for these take it out of every schedule and group below, so the weekly batch never holds one back. On develop it merges itself under the same rule as any Go module or Action bump; reaching users is still a release.",
+    "labels": ["security"]
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -59,8 +64,8 @@
       "enabled": true
     },
     {
-      "description": "A bump pull request into main is rebased only on a conflict, never because main moved: its proof is the bump laid over develop (ci.yaml's image-bump-test), which what main gained cannot change, and the push its merge makes proves the same diff again, on main, before the release job cuts anything. Rebasing would re-run every open bump's e2e for a diff it does not change. A conflict still rebases: that is the one case where the bump has to be replayed.",
-      "matchBaseBranches": ["main"],
+      "description": "A pull request is rebased only on a conflict, never because its base moved. Into main, its proof is the bump laid over develop (ci.yaml's image-bump-test), which what main gained cannot change, and the push its merge makes proves the same diff again, on main, before the release job cuts anything. Into develop, the push its merge makes runs develop's own checks over the result. Rebasing would re-run every open pull request's CI for a diff it does not change. A conflict still rebases: that is the one case where the change has to be replayed.",
+      "matchBaseBranches": ["main", "develop"],
       "rebaseWhen": "conflicted"
     },
     {
@@ -148,7 +153,7 @@
       "automerge": false
     },
     {
-      "description": "The one exception, after the rule above so it wins: a Go module or GitHub Action patch, minor or digest bump on develop merges itself once every check is green. CI runs the unit tests, the linters and the full e2e on it, and the release that later carries it to main runs them again. A major Go module bump changes its import path, so it is code to write, and waits; the test images in hack/ still never merge themselves.",
+      "description": "The one exception, after the rule above so it wins: a Go module or GitHub Action patch, minor or digest bump on develop merges itself once every check is green. CI runs the unit tests and the linters on it (hack/changes passes a dependency update over the e2e), and the release that later carries it to main runs the full matrix. A major Go module bump changes its import path, so it is code to write, and waits; the test images in hack/ still never merge themselves.",
       "matchBaseBranches": ["develop"],
       "matchManagers": ["gomod", "github-actions"],
       "matchUpdateTypes": ["patch", "minor", "digest"],
@@ -164,6 +169,34 @@
       "matchManagers": ["gomod"],
       "matchUpdateTypes": ["major"],
       "enabled": false
+    },
+    {
+      "description": "develop's dependencies arrive weekly, one pull request per kind, on Mondays (UTC): Go modules, GitHub Actions, the docs site's npm packages, and the test images in hack/ and test.yaml. None of them is what a user runs, so a week's wait costs nothing, and one pull request a kind is one CI run instead of one per bump. A fix for a known vulnerability is not held (vulnerabilityAlerts above); the chart's pins on main are not touched by this rule and ship as they land.",
+      "matchBaseBranches": ["develop"],
+      "schedule": ["* * * * 1"]
+    },
+    {
+      "description": "The weekly groups. A Go module group runs go and lint, an Actions group runs nothing past the changes job, the site's group only docs.yaml; the test images change what the e2e runs, so their group runs it, once a week rather than once per image.",
+      "matchBaseBranches": ["develop"],
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["patch", "minor", "digest"],
+      "groupName": "go modules"
+    },
+    {
+      "matchBaseBranches": ["develop"],
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    },
+    {
+      "matchBaseBranches": ["develop"],
+      "matchManagers": ["npm"],
+      "groupName": "docs site"
+    },
+    {
+      "matchBaseBranches": ["develop"],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
+      "groupName": "test images"
     }
   ]
 }
