@@ -75,10 +75,14 @@ const testCatalog = `apps:
     description: subtitles
   deluge:
     description: a client
+  flood:
+    description: a client's front end
   qbittorrent:
     description: a torrent client
   radarr:
     description: films
+  rtorrent:
+    description: a torrent client
   sonarr:
     description: tv
 `
@@ -193,6 +197,10 @@ func TestTheSelectionRule(t *testing.T) {
 		{"a renamed migration directory", "internal/migrate/qbit/read.go", []string{"qbittorrent"}, false},
 		{"a shared migration", "internal/migrate/arr/arr.go", []string{"lidarr", "prowlarr", "radarr", "sonarr"}, false},
 		{"a config seeder", "internal/bazconf/conf.go", []string{"bazarr"}, false},
+		{"the rpc filter's package", "internal/rpcfilter/policy.go", []string{"flood", "rtorrent"}, false},
+		{"the rpc filter's own test", "internal/rpcfilter/filter_test.go", []string{"flood", "rtorrent"}, false},
+		{"the rpc filter's command", "cmd/s5n/rpc_filter.go", []string{"flood", "rtorrent"}, false},
+		{"the rpc filter's command test", "cmd/s5n/rpc_filter_test.go", []string{"flood", "rtorrent"}, false},
 		{"the wiring Job itself", "internal/wiring/wiring.go", nil, true},
 		{"the one pod spec", "charts/s5n/templates/workloads.yaml", nil, true},
 		{"the platform", "internal/platform/envoy.go", nil, true},
@@ -202,7 +210,7 @@ func TestTheSelectionRule(t *testing.T) {
 		{"the website", "site/src/pages/index.astro", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := fakeFiles(files).decide([]change{{status: 'M', path: tc.path}}, "base", "head", true)
+			v := fakeFiles(files).decide([]change{{status: 'M', path: tc.path}}, "base", "head")
 			if v.All != tc.all {
 				t.Fatalf("%s selected All=%t, want %t (%s)", tc.path, v.All, tc.all, v.Reason)
 			}
@@ -228,7 +236,7 @@ func TestDocumentationOnlyIsSkipped(t *testing.T) {
 		{status: 'A', path: "docs/box.md"},
 		{status: 'M', path: "docs/brand/logo.svg"},
 		{status: 'R', old: "docs/one.md", path: "docs/two.md"},
-	}, "base", "head", true)
+	}, "base", "head")
 	if v.Run {
 		t.Fatalf("documentation only ran the e2e: %s", v.Reason)
 	}
@@ -246,7 +254,7 @@ func TestARenameOutOfDocsRunsTheE2E(t *testing.T) {
 	v := fakeFiles(map[string]string{
 		"base:charts/s5n/catalog.yaml": testCatalog,
 		"head:charts/s5n/catalog.yaml": testCatalog,
-	}).decide([]change{{status: 'R', old: "docs/box.md", path: "box.txt"}}, "base", "head", true)
+	}).decide([]change{{status: 'R', old: "docs/box.md", path: "box.txt"}}, "base", "head")
 	if !v.Run || !v.All {
 		t.Fatalf("a rename out of docs = %+v, want every app", v)
 	}
@@ -327,7 +335,7 @@ func TestChartFilesReadAsAParsedDiff(t *testing.T) {
 				"head:charts/s5n/catalog.yaml": testCatalog,
 				"base:" + tc.file:              tc.base,
 				"head:" + tc.file:              tc.head,
-			}).decide([]change{{status: 'M', path: tc.file}}, "base", "head", true)
+			}).decide([]change{{status: 'M', path: tc.file}}, "base", "head")
 			if v.All != tc.all {
 				t.Fatalf("All=%t, want %t (%s)", v.All, tc.all, v.Reason)
 			}
@@ -346,7 +354,7 @@ func TestChartFilesReadAsAParsedDiff(t *testing.T) {
 func TestAChartFileAddedOrDeletedRunsEverything(t *testing.T) {
 	files := map[string]string{"base:charts/s5n/catalog.yaml": testCatalog, "head:charts/s5n/catalog.yaml": testCatalog}
 	for _, status := range []byte{'A', 'D'} {
-		v := fakeFiles(files).decide([]change{{status: status, path: "charts/s5n/variants.yaml"}}, "base", "head", true)
+		v := fakeFiles(files).decide([]change{{status: status, path: "charts/s5n/variants.yaml"}}, "base", "head")
 		if !v.All {
 			t.Errorf("status %c on variants.yaml = %+v, want every app", status, v)
 		}
@@ -356,7 +364,7 @@ func TestAChartFileAddedOrDeletedRunsEverything(t *testing.T) {
 // TestNoCatalogRunsEverything: a selection may only name an app the head chart declares,
 // and a catalog that cannot be read is nothing to scope on.
 func TestNoCatalogRunsEverything(t *testing.T) {
-	v := fakeFiles(nil).decide([]change{{status: 'M', path: "hack/e2e/apps/sonarr.sh"}}, "base", "head", true)
+	v := fakeFiles(nil).decide([]change{{status: 'M', path: "hack/e2e/apps/sonarr.sh"}}, "base", "head")
 	if !v.Run || !v.All {
 		t.Fatalf("no catalog = %+v, want every app", v)
 	}
@@ -429,15 +437,16 @@ func TestE2EFromGit(t *testing.T) {
 		t.Fatalf("documentation only: %+v, %v; want the e2e skipped", v, err)
 	}
 
-	// One app's file on top of it: a push to develop is still everything.
+	// One app's file on top of it: a push to develop is scoped to that app by the
+	// same allowlist a pull request into it is.
 	writeFile(t, dir, "hack/e2e/apps/sonarr.sh", "values() { :; }\n")
 	writeFile(t, dir, "charts/s5n/catalog.yaml", testCatalog)
 	commitAll(t, dir, "sonarr: a comment")
 	scoped := headOf(t, dir)
-	if v, err := repo.e2e(docs, scoped); err != nil || !v.Run || !v.All {
-		t.Fatalf("a push of one app's file: %+v, %v; want every app", v, err)
+	if v, err := repo.e2e(docs, scoped); err != nil || !v.Run || v.All || strings.Join(v.Apps, " ") != "sonarr" {
+		t.Fatalf("a push of one app's file: %+v, %v; want sonarr alone", v, err)
 	}
-	// The same commit as a pull request: only that app's cell and groups.
+	// The same commit as a pull request: the same selection.
 	if v, err := repo.pr(docs, scoped); err != nil || !v.Run || v.All || strings.Join(v.Apps, " ") != "sonarr" {
 		t.Fatalf("a pull request of one app's file: %+v, %v; want sonarr alone", v, err)
 	}
@@ -467,6 +476,36 @@ func TestE2EFromGit(t *testing.T) {
 	// A base this checkout does not have: nothing to diff, so nothing to skip.
 	if v, err := repo.e2e(strings.Repeat("a", 40), rewritten); err != nil || !v.Run || !v.All {
 		t.Fatalf("unknown base: %+v, %v; want the e2e to run", v, err)
+	}
+}
+
+// TestTheRPCFilterSelectsItsTwoApps: the filter fronts rTorrent's XML-RPC port and is
+// Flood's SCGI door to that client, so a change to it runs both apps' cells and the
+// torrent group that carries the callers -- on a push to develop as on a pull request.
+func TestTheRPCFilterSelectsItsTwoApps(t *testing.T) {
+	dir, seed := newRepo(t)
+	r := repo{root: dir}
+
+	gitIn(t, dir, "checkout", "-q", "-b", "a-filter")
+	writeFile(t, dir, "internal/rpcfilter/policy.go", "package rpcfilter\n")
+	commitAll(t, dir, "rpcfilter: a policy")
+	pushed := headOf(t, dir)
+	v, err := r.e2e(seed, pushed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.Run || v.All || strings.Join(v.Apps, " ") != "flood rtorrent" {
+		t.Fatalf("a push of the filter = %+v, %v; want flood and rtorrent", v, err)
+	}
+	if !strings.Contains(v.Reason, "internal/rpcfilter/policy.go -> flood rtorrent") {
+		t.Errorf("the log does not name the selection:\n%s", v.Reason)
+	}
+
+	gitIn(t, dir, "checkout", "-q", "-b", "the-filter-command", seed)
+	writeFile(t, dir, "cmd/s5n/rpc_filter.go", "package main\n")
+	commitAll(t, dir, "s5n: the filter command")
+	if v, err := r.pr(seed, headOf(t, dir)); err != nil || !v.Run || v.All || strings.Join(v.Apps, " ") != "flood rtorrent" {
+		t.Fatalf("a pull request of the filter command = %+v, %v; want flood and rtorrent", v, err)
 	}
 }
 
@@ -791,6 +830,32 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 // print an empty matrix. Both fail here rather than in a run nobody scoped.
 func TestEveryAllowlistEntryIsInTheTree(t *testing.T) {
 	root := "../.."
+	apps := catalogAppsInTree(t, root)
+	checkRulesInTree(t, root, apps, "internal/migrate/", migrateDirs)
+	checkRulesInTree(t, root, apps, "internal/", confPackages)
+	checkRPCFilterInTree(t, root, apps)
+	// Every pre-start config seeder in the tree is one of the table's: a new one is a
+	// decision, since without an entry it selects every app.
+	dirs, err := os.ReadDir(filepath.Join(root, "internal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dirs {
+		name := d.Name()
+		if !d.IsDir() || !strings.HasSuffix(name, "conf") {
+			continue
+		}
+		if _, ok := confPackages[name]; !ok {
+			if why, known := notAnApp[name]; !known {
+				t.Errorf("internal/%s is a new *conf package with no confPackages entry%s", name, why)
+			}
+		}
+	}
+}
+
+// catalogAppsInTree is the chart's catalog as a set: the names a rule may select.
+func catalogAppsInTree(t *testing.T, root string) map[string]bool {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(root, "charts/s5n/catalog.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -807,41 +872,37 @@ func TestEveryAllowlistEntryIsInTheTree(t *testing.T) {
 	for name := range entries {
 		apps[name] = true
 	}
-	for dir, list := range migrateDirs {
-		if _, err := os.Stat(filepath.Join(root, "internal/migrate", dir)); err != nil {
-			t.Errorf("internal/migrate/%s: %v", dir, err)
+	return apps
+}
+
+// checkRulesInTree is one table's half: each directory is under prefix and in the tree, and
+// each app it names is the catalog's.
+func checkRulesInTree(t *testing.T, root string, apps map[string]bool, prefix string, rules map[string][]string) {
+	t.Helper()
+	for dir, list := range rules {
+		if _, err := os.Stat(filepath.Join(root, prefix+dir)); err != nil {
+			t.Errorf("%s%s: %v", prefix, dir, err)
 		}
 		for _, app := range list {
 			if !apps[app] {
-				t.Errorf("internal/migrate/%s names %q, which the catalog does not", dir, app)
+				t.Errorf("%s%s names %q, which the catalog does not", prefix, dir, app)
 			}
 		}
 	}
-	for dir, list := range confPackages {
-		if _, err := os.Stat(filepath.Join(root, "internal", dir)); err != nil {
-			t.Errorf("internal/%s: %v", dir, err)
-		}
-		for _, app := range list {
-			if !apps[app] {
-				t.Errorf("internal/%s names %q, which the catalog does not", dir, app)
-			}
+}
+
+// checkRPCFilterInTree is the filter's half: the package and the command its rule names are
+// in the tree, and its two apps are the catalog's.
+func checkRPCFilterInTree(t *testing.T, root string, apps map[string]bool) {
+	t.Helper()
+	for _, path := range []string{rpcFilterFile, rpcFilterTestFile, rpcFilterDir} {
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			t.Errorf("%s: %v", path, err)
 		}
 	}
-	// Every pre-start config seeder in the tree is one of the table's: a new one is a
-	// decision, since without an entry it selects every app.
-	dirs, err := os.ReadDir(filepath.Join(root, "internal"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range dirs {
-		name := d.Name()
-		if !d.IsDir() || !strings.HasSuffix(name, "conf") {
-			continue
-		}
-		if _, ok := confPackages[name]; !ok {
-			if why, known := notAnApp[name]; !known {
-				t.Errorf("internal/%s is a new *conf package with no confPackages entry%s", name, why)
-			}
+	for _, app := range rpcFilterApps {
+		if !apps[app] {
+			t.Errorf("the rpc filter names %q, which the catalog does not", app)
 		}
 	}
 }
@@ -1057,7 +1118,7 @@ func TestADependencyUpdateRunsNoE2EOnDevelop(t *testing.T) {
 		name:   "a push of a dependency update beside an app's file",
 		push:   true,
 		writes: map[string]string{"go.mod": goModBumped, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
-		want:   "e2e=true\napps=\nplatform=true\ncells=true\n" + allJobsLine,
+		want:   "e2e=true\napps=sonarr\nplatform=false\ncells=true\n" + allJobsLine,
 	}, {
 		name: "a push of a dependency update beside a workflow step",
 		push: true,
@@ -1239,13 +1300,13 @@ func TestARenameReadsBothSides(t *testing.T) {
 	}
 	v := fakeFiles(files).decide([]change{
 		{status: 'R', old: "internal/wiring/wiring.go", path: "internal/wiring/deluge.go"},
-	}, "base", "head", true)
+	}, "base", "head")
 	if !v.All {
 		t.Fatalf("a rename out of the wiring Job = %+v, want every app", v)
 	}
 	v = fakeFiles(files).decide([]change{
 		{status: 'R', old: "hack/e2e/apps/sonarr.sh", path: "hack/e2e/apps/radarr.sh"},
-	}, "base", "head", true)
+	}, "base", "head")
 	if got := strings.Join(v.Apps, " "); got != "radarr sonarr" {
 		t.Fatalf("a rename between two apps' files selected %q, want both", got)
 	}

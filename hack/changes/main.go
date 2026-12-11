@@ -5,12 +5,14 @@
 // and on develop that is the common case, so those runs skip it: a push to develop against
 // develop's last green run, a pull request into develop against its merge base.
 //
-// A pull request that names the apps it touches runs those apps and nothing else. The
-// allowlist is select.go's: an app's own package, its wiring step, its e2e file, and its
-// entry in the chart's per-app files, the last read as a parsed diff so a digest bump under
-// one app selects that app. Any path on no rule selects every app -- a file the tests do
-// not own can change what any of them asserts -- and the platform scenarios run when one
-// did. A push to develop is never scoped by the allowlist: develop is what a release ships.
+// A change that names the apps it touches runs those apps and nothing else, on a pull
+// request into develop and on a push to develop alike. The allowlist is select.go's: an
+// app's own package, its wiring step, its e2e file, and its entry in the chart's per-app
+// files, the last read as a parsed diff so a digest bump under one app selects that app.
+// Any path on no rule selects every app -- a file the tests do not own can change what any
+// of them asserts -- and the platform scenarios run when one did. A scoped run leaves the
+// rest of the matrix to the push to main that is not an automatic release, which runs it in
+// full.
 //
 // A dependency update's own paths are passed over the same way documentation is, on its pull
 // request and on the push that merges it: go.mod and go.sum, the docs site, a workflow's
@@ -171,7 +173,7 @@ func (r repo) e2e(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob, patch: r.patch}).decide(changed, base, head, false), nil
+	return (selector{read: r.blob, patch: r.patch}).decide(changed, base, head), nil
 }
 
 // pr is a pull request's verdict: the same as a push's, over the paths the pull request
@@ -192,7 +194,7 @@ func (r repo) pr(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob, patch: r.patch}).decide(changed, from, head, true), nil
+	return (selector{read: r.blob, patch: r.patch}).decide(changed, from, head), nil
 }
 
 // bump is a bump's own diff, scoped by the two files a release moves: a pull request into

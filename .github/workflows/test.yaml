@@ -303,9 +303,10 @@ jobs:
   # matrix, and the release job still waits on this run: a release's e2e is scoped,
   # never skipped.
   #
-  # Only a pull request is scoped by the allowlist. A push to develop runs everything
-  # even when it is one app's file: develop is what a release ships, and a scoping
-  # miss belongs on develop's own run rather than after the cut.
+  # The allowlist scopes a push to develop as it scopes a pull request into it: what the
+  # diff names is what runs, so a change to one app costs that app's cell and no platform
+  # scenario. What a scoped run leaves unproven is the push to main's, which runs the full
+  # matrix unless it is an automatic release.
   #
   # A dependency update is the one change develop passes over, on its pull request and
   # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
@@ -313,8 +314,8 @@ jobs:
   # downloads, not what an e2e asserts. A moved platform pin beside them runs the
   # platform scenarios and no cell, since a pin is what those install. hack/changes
   # reads the lines that moved, so a step added beside a moved pin is a workflow change
-  # and runs as one. The merge push into main is never scoped, and that full matrix is
-  # what lets develop skip: the cut is still proven.
+  # and runs as one. A push to main that is not an automatic release is never scoped, and
+  # that full matrix is what lets develop skip: the cut is still proven.
   #
   # The same paths scope the cheap jobs, which each run only when the diff can reach
   # what they check: go.mod and go.sum need go and lint, the chart's two release files

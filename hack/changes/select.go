@@ -35,6 +35,19 @@ var migrateDirs = map[string][]string{
 	"qbit":          {"qbittorrent"},
 }
 
+// rpcFilterDir and the command's two files are the filter in front of rTorrent's RPC
+// socket, which is also Flood's SCGI door to that client. The rtorrent and flood cells, and
+// the torrent group they run, carry the arrs and flood profiles' callers. The toolbox
+// profile has no caller in any e2e: its unit tables are all that prove it.
+const (
+	rpcFilterFile     = "cmd/s5n/rpc_filter.go"
+	rpcFilterTestFile = "cmd/s5n/rpc_filter_test.go"
+	rpcFilterDir      = "internal/rpcfilter/"
+)
+
+// rpcFilterApps are the apps a change to the filter selects.
+var rpcFilterApps = []string{"flood", "rtorrent"}
+
 // confPackages maps a pre-start config seeder to the app whose file it writes. These
 // directories are named for the file they write, not for the app that reads it.
 var confPackages = map[string][]string{
@@ -97,18 +110,18 @@ type selector struct {
 
 // decide is what a develop change runs: the e2e by whether it can reach one, and the cheap
 // jobs by the same paths.
-func (s selector) decide(changed []change, base, head string, scope bool) Verdict {
-	v := s.decideE2E(changed, base, head, scope)
+func (s selector) decide(changed []change, base, head string) Verdict {
+	v := s.decideE2E(changed, base, head)
 	v.Jobs = s.jobs(changed, base, head)
 	return v
 }
 
 // decideE2E is the allowlist's rule: the e2e is skipped when every path is documentation,
 // one app's cell and groups run when every path is on the allowlist, and everything runs
-// otherwise. A push to develop is never scoped by it -- develop is what a release ships --
-// so scope is a pull request's: the one push that is scoped is a release's own, by the two
-// files it moves (bump). A dependency update is the other path a push may pass over.
-func (s selector) decideE2E(changed []change, base, head string, scope bool) Verdict {
+// otherwise. A pull request and a push to develop are answered alike, over the diff its
+// caller chose; what a release's own push runs is bump's, by the two files it moves, and a
+// dependency update is the other path either may pass over.
+func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	var rows []string
 	var kept []change
 	for _, c := range changed {
@@ -128,9 +141,6 @@ func (s selector) decideE2E(changed []change, base, head string, scope bool) Ver
 	kinds, depLines, dependencies, pins := s.depPass(kept, base, head)
 	if dependencies {
 		return dependencyVerdict(rows, depLines, pins)
-	}
-	if !scope {
-		return everything("selection: every app\nplatform: runs\nthe e2e runs: a push is never scoped")
 	}
 	rest, rows := besideDeps(kept, kinds, depLines, rows)
 	// The apps the head chart declares: a selection may only name one of them, because a
@@ -307,6 +317,9 @@ func (s selector) pathApps(c change, base, head string, names map[string]bool) (
 		if apps, ok := confPackages[dir]; ok {
 			return apps, []string{path + " -> " + strings.Join(apps, " ")}, false
 		}
+	}
+	if path == rpcFilterFile || path == rpcFilterTestFile || strings.HasPrefix(path, rpcFilterDir) {
+		return rpcFilterApps, []string{path + " -> " + strings.Join(rpcFilterApps, " ")}, false
 	}
 	return nil, []string{path + " -> not on the allowlist: every app"}, true
 }

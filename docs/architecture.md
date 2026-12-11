@@ -411,15 +411,15 @@ Dockerfile               the image the wiring Job and the init containers run
   scopes those five by the same paths it scopes the e2e by: `go.mod` and `go.sum` run the go
   and lint jobs, the chart's two release files run the chart job and the rehearsal, the docs
   site, a workflow pin and Renovate's config run none, and a file on no rule runs all five.
-- The e2e is scoped by `hack/changes` on pull requests into develop. A change whose paths the
-  allowlist maps to one app runs that app's cell and the groups that run it; a path off the
-  allowlist, or a change outside the app entries of a chart file, runs everything; a change
-  that is only documentation runs none. A dependency update — `go.mod`/`go.sum`, the docs
-  site, a workflow's pinned action or toolchain version, Renovate's config — runs none either,
-  on its pull request and on the push that merges it, and a moved platform pin beside it runs
-  the platform scenarios and no cell; the lines a workflow moved are read, so a new step is a
-  workflow change. The cut is safe because the merge push into main is never scoped. A push
-  to develop otherwise runs the full e2e, and a push diffs against develop's last green run.
+- The e2e is scoped by `hack/changes` on pull requests into develop and on pushes to it. A
+  change whose paths the allowlist maps to one app runs that app's cell and the groups that
+  run it; a path off the allowlist, or a change outside the app entries of a chart file, runs
+  everything; a change that is only documentation runs none. A dependency update — `go.mod` and
+  `go.sum`, the docs site, a workflow's pinned action or toolchain version, Renovate's config —
+  runs none either, on its pull request and on the push that merges it, and a moved platform
+  pin beside it runs the platform scenarios and no cell; the lines a workflow moved are read,
+  so a new step is a workflow change. The cut is safe because a push to main that is not an
+  automatic release is never scoped. A push diffs against develop's last green run.
 - An automatic release is scoped by its own change, the chart's two release files. A pull
   request into main that moves only `variants.yaml` and `platform.yaml` runs no e2e on main's
   own tree, and its develop call runs the apps a moved image names, the platform scenarios a
