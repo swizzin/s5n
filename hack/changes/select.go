@@ -197,7 +197,7 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 }
 
 // bump is an automatic release's own diff, wherever it is proven: an image bump's pull
-// request into main, which ci.yaml lays over develop for its suite, or a push to main whose
+// request into main, tested on main's merge ref, or a push to main whose
 // net change since the last tag is the two files a release moves (hack/release decides). A
 // moved variants.yaml entry selects that app's cell and groups; a moved platform.yaml pin
 // is the platform scenarios and no cell at all; both are the union. An inert path is passed

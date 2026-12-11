@@ -198,9 +198,9 @@ func (r repo) pr(base, head string) (Verdict, error) {
 }
 
 // bump is a bump's own diff, scoped by the two files a release moves: a pull request into
-// main (ci.yaml passes its shas having laid the bump over develop, so the tree under test is
-// not where the diff comes from) or a push to main that hack/release decided is a release
-// (from the tag that release is since, to the pushed commit).
+// main (from the merge base to its head; the run tests main's merge ref, the tree it ships)
+// or a push to main that hack/release decided is a release (from the tag that release is
+// since, to the pushed commit).
 func (r repo) bump(base, head string) (Verdict, error) {
 	if strings.Trim(base, "0") == "" || strings.Trim(head, "0") == "" {
 		return everything("the e2e runs, every app: the event carried no base or head commit"), nil

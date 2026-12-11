@@ -288,12 +288,11 @@ jobs:
   # allowlist and prints its reasoning, one line per changed path, so a review reads
   # why a run was scoped.
   #
-  # An image bump's pull request is scoped by the bump, not by a tree: ci.yaml's
-  # image-bump-test call lays the pull request's release files over develop and
-  # passes its shas, so a moved app image runs that app's cells and a moved platform
-  # pin runs the platform scenarios and no cell. main's own run of the same pull
-  # request runs no e2e at all: it tests main's tree, not the bump, and the push the
-  # merge makes proves the bump on main (below) before anything ships.
+  # An image bump's pull request into main is scoped by the bump: this run, on
+  # main's merge ref (the tree the merge pushes and the release ships), runs a moved
+  # app image's shard and groups, or a moved platform pin's platform scenarios and
+  # no shard. The push the merge makes proves the same diff again before the
+  # release job decides (below).
   #
   # A push to main asks the release job's own question, hack/release's decide: when
   # the net change since the last s5n-v* tag is only the two release files, that diff
@@ -395,14 +394,7 @@ jobs:
           mode=""
           base=""
           head=""
-          if [ -n "$REF_INPUT" ] && [ -n "$OVERLAY_REF" ] &&
-             [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
-            # ci.yaml's image-bump-test: develop with this bump laid over it, scoped by
-            # the pull request's own diff.
-            mode=bump
-            base=$PR_BASE
-            head=$PR_HEAD
-          elif [ -n "$REF_INPUT" ]; then
+          if [ -n "$REF_INPUT" ]; then
             reason="a called run for another ref"
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = develop ]; then
             mode=pr
@@ -453,27 +445,18 @@ jobs:
               reason="a push to main that is not an automatic release"
             fi
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
-            # main's own suite, on a tree the pull request only bumps (an inert file beside
-            # a bump is passed over): nothing the e2e asserts moved, and the image-bump-test
-            # call and the push this merge makes both prove the bump where it lands.
+            # A bump into main is tested here, on main's merge ref -- the tree it ships --
+            # scoped by its own diff (an inert file beside it is passed over).
             images=""
             if images=$(go run ./hack/release images "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/images.err"); then :; fi
             sed 's/^/images: /' "${RUNNER_TEMP}/images.err" >&2
             if [ "$images" = "images=true" ]; then
-              echo "only the release and inert files changed: the e2e runs on develop's call and on the push the merge makes" >&2
-              printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
-              # The cheap jobs still follow what moved: the chart and the release
-              # scripts for a release file, nothing for an inert one.
-              jobs=""
-              if jobs=$(go run ./hack/changes jobs "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/jobs.err"); then
-                printf '%s\n' "$jobs" >> "$GITHUB_OUTPUT"
-              else
-                sed 's/^/jobs: /' "${RUNNER_TEMP}/jobs.err" >&2
-                echo "::warning::hack/changes could not scope the cheap jobs; they all run"
-              fi
-              exit 0
-            fi
-            if [ -z "$images" ]; then
+              # From the merge base: Renovate rebases only on a conflict, so a
+              # branch behind main must not count main's newer bumps as its own.
+              mode=bump
+              base=$(git merge-base "$PR_BASE" "$PR_HEAD")
+              head=$PR_HEAD
+            elif [ -z "$images" ]; then
               echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
               reason="hack/release could not decide whether this is an image bump"
             else
