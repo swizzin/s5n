@@ -22,6 +22,6 @@ authelia: "docker.io/authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae28
 k0s: v1.37.3+k0s.0       # renovate: datasource=github-releases depName=k0sproject/k0s
 k0sSHA256amd64: "1104c14987757196b9b7966714aa10bed9a6608cdb5b7f8313d5a9ae709c6840"
 k0sSHA256arm64: "81468a97d4a1d6c86840bcbe90f0af07f4c4b5b6b7bff530cca78ba882a26ec7"
-envoyGateway: 1.10.0       # renovate: datasource=docker depName=envoyproxy/gateway-helm
+envoyGateway: 1.10.1       # renovate: datasource=docker depName=envoyproxy/gateway-helm
 metallb: 0.16.2           # renovate: datasource=helm depName=metallb registryUrl=https://metallb.github.io/metallb
 certManager: v1.21.3      # renovate: datasource=docker depName=jetstack/charts/cert-manager registryUrl=https://quay.io
