@@ -95,6 +95,7 @@ const (
 	goChartJobsLine = "go=true\nlint=true\nshellcheck=false\nchart=true\nrehearsal=true\n"
 	chartJobsLine   = "go=false\nlint=false\nshellcheck=false\nchart=true\nrehearsal=true\n"
 	noJobsLine      = "go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n"
+	lintJobsLine    = "go=false\nlint=true\nshellcheck=false\nchart=false\nrehearsal=false\n"
 )
 
 // variantsFixture is a variants.yaml with one entry per app, each with a digest.
@@ -916,8 +917,8 @@ const (
 	goSumBumped  = "k8s.io/api v0.35.0 h1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=\n"
 )
 
-// workflowFixture is a workflow with both shapes a dependency update moves: two pinned
-// actions and the toolchain's version, beside a run block that is not a pin.
+// workflowFixture is a workflow with the shapes a dependency update moves: pinned actions,
+// the toolchain's version and golangci-lint's own, beside a run block that is not a pin.
 const workflowFixture = `name: docs
 on: [push]
 jobs:
@@ -929,6 +930,9 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
 `
 
 // TestAWorkflowPinIsALineThatPins pins the rule the selection reads out of a unified diff:
@@ -1005,6 +1009,22 @@ func TestAWorkflowPinIsALineThatPins(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "an action's literal tool version",
+			diff: "@@ -156 +156 @@\n-          version: v2.15.0\n+          version: v2.16.0\n",
+			want: true,
+		},
+		{
+			name: "a version read from an expression",
+			diff: "@@ -131 +131 @@\n-      version: ${{ steps.decide.outputs.version }}\n" +
+				"+      version: ${{ steps.route.outputs.version }}\n",
+			want: false,
+		},
+		{
+			name: "a literal version swapped for an expression",
+			diff: "@@ -213 +213 @@\n-          version: v3.19.0\n+          version: ${{ env.HELM_VERSION }}\n",
+			want: false,
+		},
+		{
 			name: "a pin and a go-version-file",
 			diff: "@@ -10 +10 @@\n-          go-version-file: go.mod\n+          go-version-file: go.work\n",
 			want: false,
@@ -1074,6 +1094,12 @@ func TestADependencyUpdateRunsNoE2EOnDevelop(t *testing.T) {
 		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(
 			workflowFixture, "node-version: 22", "node-version: 26", 1)},
 		want: "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
+	}, {
+		name: "golangci-lint's version",
+		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(
+			workflowFixture, "version: v2.15.0", "version: v2.16.0", 1)},
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n" + lintJobsLine,
+		reasonIn: []string{".github/workflows/docs.yaml -> a workflow pin"},
 	}, {
 		name:   "a pin and a new step in the same workflow",
 		writes: map[string]string{".github/workflows/docs.yaml": newStep},
@@ -1204,6 +1230,11 @@ func TestTheCheapJobsFollowTheDiff(t *testing.T) {
 			name:   "a workflow pin alone",
 			writes: map[string]string{".github/workflows/docs.yaml": pinned},
 			want:   noJobsLine,
+		},
+		{
+			name:   "golangci-lint's version",
+			writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(workflowFixture, "version: v2.15.0", "version: v2.16.0", 1)},
+			want:   lintJobsLine,
 		},
 		{
 			name:   "a workflow pin and a new step",

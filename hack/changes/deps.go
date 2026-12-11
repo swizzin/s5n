@@ -100,7 +100,7 @@ func (s selector) dependency(c change, base, head string) (depKind, string) {
 
 // jobs is which cheap jobs a diff can reach, by the same paths: go's module files need the
 // build and the linter, the chart's two release files need the chart validation and the
-// rehearsal, a pin and Renovate's config need none, and a path on no rule needs all five.
+// rehearsal, a pin and Renovate's config need none (golangci-lint's version needs lint), and a path on no rule needs all five.
 // The union of the rows: a module bump beside a pin runs go, lint, chart and the rehearsal.
 func (s selector) jobs(changed []change, base, head string) Jobs {
 	if len(changed) == 0 {
@@ -124,8 +124,14 @@ func (s selector) jobs(changed []change, base, head string) Jobs {
 			if err != nil {
 				return allJobs()
 			}
-			if !workflowPin(raw) {
+			keys, ok := workflowPinKeys(raw)
+			if !ok {
 				return allJobs()
+			}
+			// The one literal `version:` in the workflows is golangci-lint's: a new
+			// linter release can fail the tree, and only the lint job finds out.
+			if keys["version"] {
+				jobs.Lint = true
 			}
 		default:
 			return allJobs()
@@ -147,9 +153,15 @@ func workflowPath(path string) bool {
 }
 
 // workflowPin reads one workflow file's -U0 diff: every line it removes and every line it
-// adds is `uses: owner/repo@ref` or a `node-version:`/`go-version:` value, and the two sides
+// adds is `uses: owner/repo@ref`, a `node-version:`/`go-version:` value or a literal `version:`, and the two sides
 // pair up by action or key. A step, an `if:`, a run block or an added pin is a change to CI.
 func workflowPin(diff []byte) bool {
+	_, ok := workflowPinKeys(diff)
+	return ok
+}
+
+// workflowPinKeys is workflowPin with the keys the moved pins hold.
+func workflowPinKeys(diff []byte) (map[string]bool, bool) {
 	var removed, added []string
 	inHunk := false
 	for _, line := range strings.Split(string(diff), "\n") {
@@ -165,7 +177,7 @@ func workflowPin(diff []byte) bool {
 		}
 		key, ok := pinKey(line[1:])
 		if !ok {
-			return false
+			return nil, false
 		}
 		if line[0] == '-' {
 			removed = append(removed, key)
@@ -174,9 +186,16 @@ func workflowPin(diff []byte) bool {
 		}
 	}
 	if len(removed) == 0 || len(added) == 0 {
-		return false // a pin added or removed on its own is a change to the workflow
+		return nil, false // a pin added or removed on its own is a change to the workflow
 	}
-	return sameKeys(removed, added)
+	if !sameKeys(removed, added) {
+		return nil, false
+	}
+	keys := make(map[string]bool, len(added))
+	for _, k := range added {
+		keys[k] = true
+	}
+	return keys, true
 }
 
 // pinKey is what one changed line pins: a `uses:` line pins an action (the ref after @ is
@@ -198,6 +217,15 @@ func pinKey(line string) (string, bool) {
 	for _, key := range []string{"node-version:", "go-version:"} {
 		if strings.HasPrefix(line, key) {
 			return strings.TrimSuffix(key, ":"), true
+		}
+	}
+	// An action's own tool version, golangci-lint-action's `version: v2.15.0`, is a pin
+	// only as a literal: a `version:` that reads an expression is a job output or an env
+	// value, and moving that is wiring.
+	if rest, ok := strings.CutPrefix(line, "version:"); ok {
+		rest = strings.TrimSpace(rest)
+		if rest != "" && !strings.Contains(rest, "${{") {
+			return "version", true
 		}
 	}
 	return "", false
