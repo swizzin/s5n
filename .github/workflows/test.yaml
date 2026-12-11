@@ -1,13 +1,13 @@
 # The test jobs: Go, lint, chart, the release rehearsal, and the three e2e suites (the
 # chart's own install, box's, and a real box on k0s) plus the app cells (box's install
-# of one catalog app at a time), for one ref. ci.yaml calls this for
-# every PR and push, and again for develop after a release's back-merge. A push to develop
-# or a pull request into develop whose whole change is documentation runs the first four
-# and skips the e2e. A pull request into main or a push to main whose change since the last
-# tag is only inert files (Renovate's config, which nothing ships and no test reads) skips
-# the e2e too, with a line saying so. It is its own file because GitHub resolves called
-# workflows before evaluating any `if:`, so a workflow that called itself would recurse to
-# the depth limit.
+# of one catalog app at a time, packed a few cells to a job), for one ref. ci.yaml calls
+# this for every PR and push, and again for develop after a release's back-merge. A push
+# to develop or a pull request into develop whose whole change is documentation runs the
+# first four and skips the e2e. A pull request into main or a push to main whose change
+# since the last tag is only inert files (Renovate's config, which nothing ships and no
+# test reads) skips the e2e too, with a line saying so. It is its own file because GitHub
+# resolves called workflows before evaluating any `if:`, so a workflow that called itself
+# would recurse to the depth limit.
 #
 # overlay-ref is how an image-bump pull request is tested by the tree it lands on:
 # ci.yaml checks out develop here and merges the pull request's own two files into
@@ -744,20 +744,27 @@ jobs:
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-box.sh ${{ matrix.scenario }}
 
-  # ---- one cell per catalog app ---------------------------------------------
+  # ---- the app cells, packed into shards -------------------------------------
   # The app cells are the catalog's, not this file's: hack/e2ecells prints one cell
   # per app with the apps its `requires` bring (jfa-go brings Jellyfin, Tautulli Plex),
   # how the chart serves it and the paths it leaves out of the login. A new catalog app
   # gets a cell with no edit here, and the completeness test keeps its
   # hack/e2e/apps file beside it.
   #
+  # `-shard` packs those cells into a few jobs: one kind cluster, one image and box
+  # build, one platform install, and each of the shard's cells run in turn on it. A
+  # cell's own cost is its measured job time less the setup every job pays, and no
+  # shard's cells exceed hack/e2ecells' budget; a cell whose release runs an app
+  # another cell brings shares no shard with it, so no app is installed twice.
+  #
   # The setup job exists because `strategy.matrix` cannot run a program: it prints the
-  # JSON once and the cells read it through fromJSON. It is also the one job that
+  # JSON once and the shards read it through fromJSON. It is also the one job that
   # needs the Go toolchain and nothing else, so a broken matrix fails in seconds.
   #
-  # `-apps` is the changes job's selection, space-separated: those apps' cells and no
-  # others. An empty one prints every app's cell, which is a push to develop and a run
-  # on main, and `cells` is what says a platform-only bump runs none of them.
+  # `-apps` is the changes job's selection, space-separated: the cells that prove those
+  # apps and no others, packed the same way. An empty one prints every app's cell,
+  # which is a push to develop and a run on main, and `cells` is what says a
+  # platform-only bump runs none of them.
   e2e-cells:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.cells == 'true'
@@ -775,44 +782,45 @@ jobs:
           go-version-file: go.mod
           cache: false
       - id: cells
-        name: the cells, from the catalog
+        name: the shards, from the catalog
         env:
           E2E_APPS: ${{ needs.changes.outputs.apps }}
         run: |
-          go run ./hack/e2ecells -apps "$E2E_APPS" > cells.json
+          go run ./hack/e2ecells -shard -apps "$E2E_APPS" > cells.json
           {
             echo 'matrix<<EOF'
             cat cells.json
             echo EOF
           } >> "$GITHUB_OUTPUT"
-          python3 -c 'import json,sys; print(len(json.load(open("cells.json"))["include"]), "cells")'
+          python3 -c 'import json,sys; s=json.load(open("cells.json"))["include"]; print(len(s), "shards:", "; ".join(e["name"] for e in s))'
 
-  # One kind cluster per app: the platform layer, box's install of that app alone (and
-  # the apps the catalog says it needs), then Ready, the route behind the login (or the
-  # app's own, where the catalog says so), its client paths without a session, and the
-  # image the pod reports. One job per cell, fail-fast off: a cell that reds is that
-  # app, and the rest still report. Each cell names its cluster after its app, so two
-  # cells never share a node; they are separate runners, so nothing else is shared.
+  # One kind cluster per shard, not per app: the platform layer, the image and box
+  # build and the registry are paid once, then each cell of the shard runs its own
+  # install of that one app (and the apps the catalog says it needs), its source, the
+  # migration, Ready, the route behind the login (or the app's own, where the catalog
+  # says so), its client paths without a session, and the image the pod reports. Each
+  # cell prints `==> PASS (cell <app>)` or `==> FAIL (cell <app>)` with that app's
+  # diagnostics, and the shard carries on to the next cell where the cluster is still
+  # usable; fail-fast off, so one shard's red does not hide the rest.
   #
-  # The timeout is hack/e2ecells's: twice the slowest measured job (6m, nzbget), the
-  # round trip included. A cell's own log ends with the `wall time (cell)` it took.
-  e2e-cell:
+  # The timeout is hack/e2ecells's, per shard: twice the setup and its cells' measured
+  # times, never under a one-app cell's. A shard's own log ends with `wall time (shard
+  # <apps>)`, and every cell's with `wall time (cell <app>)`.
+  e2e-shard:
     needs: [changes, e2e-cells]
     if: needs.changes.outputs.e2e == 'true'
-    name: e2e-cell (${{ matrix.app }})
+    name: e2e-shard (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.e2e-cells.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     env:
-      # The cell's own facts, printed by hack/e2ecells from the catalog: the app under
-      # test, the apps its release runs, and how the chart serves it.
-      E2E_CELL_APP: ${{ matrix.app }}
-      E2E_CELL_APPS: ${{ matrix.apps }}
-      E2E_CELL_EXPOSURE: ${{ matrix.exposure }}
-      E2E_CELL_LOGIN: ${{ matrix.login }}
-      E2E_CELL_CLIENT_PATHS: ${{ matrix.clientPaths }}
+      # The shard's cells, printed by hack/e2ecells from the catalog: per cell, the app
+      # under test, the apps its release runs, and how the chart serves it. The name
+      # the job shows is the same list, cut where a job name would be too long.
+      E2E_SHARD_NAME: ${{ matrix.name }}
+      E2E_SHARD_CELLS: ${{ matrix.cells }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -856,7 +864,7 @@ jobs:
             sudo apparmor_parser -R /etc/apparmor.d/transmission
           fi
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
-      - run: hack/e2e-box.sh cell
+      - run: hack/e2e-box.sh shard
 
   # ---- one kind cluster per wiring group ------------------------------------
   # The groups are hack/e2e/groups.yaml's, not this file's: hack/e2egroups prints one

@@ -52,6 +52,10 @@
 #                 behind the login (or the app's own), its client paths answering
 #                 without one, and its own state read back. hack/e2ecells prints the
 #                 matrix.
+#   shard         several cells in turn on one cluster, chosen by E2E_SHARD_CELLS: one
+#                 registry, chart package, kind cluster, image and box build and, for the
+#                 first cell, one platform install; then each cell's own flow, with a
+#                 PASS or FAIL line each. hack/e2ecells -shard packs the cells.
 #   group         one wiring group from hack/e2e/groups.yaml, chosen by E2E_GROUP_*:
 #                 its apps switched on, every catalog edge inside it asserted on the
 #                 wiring Job's receipt, and each caller's own test of each callee
@@ -69,13 +73,20 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|cell|group|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|cell|shard|group|all]   (default: all)
 #
 # `cell` is one catalog app alone in its release, named by the environment
 # (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
 # paths it leaves out of the login): hack/e2ecells prints those for the job's matrix.
 # Its source is seeded through the app's own API and migrated onto the same cluster,
 # so a cell proves the app's migration as well as the chart's install.
+#
+# `shard` is several of those cells in turn on one cluster, named by the environment
+# (E2E_SHARD_CELLS, the cells hack/e2ecells -shard packed into this job): the setup
+# every cell pays -- the registry, the chart package, the kind cluster, the image and
+# box build -- and the platform install are paid once, and each cell then runs its whole
+# flow. A cell is a shard of one; a shard prints a PASS or FAIL line per cell and fails
+# the job if any cell failed.
 #
 # `group` is one wiring group, named by the environment (E2E_GROUP_NAME, with its apps,
 # the wiring Job's receipt rows its edges write, and whether it is the migrated one):
@@ -135,13 +146,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | cell | group | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | cell | shard | group | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, cell, group or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, cell, shard, group or all)" >&2
       exit 2
       ;;
   esac
@@ -318,6 +329,20 @@ case "$SCENARIO" in
     CLUSTER="s5n-cell-${E2E_CELL_APP}"
     DOMAIN="cell-${E2E_CELL_APP}.example.test"
     ;;
+  shard)
+    # The shard's first app names its cluster and domain: an app is in one shard only,
+    # so two shards of a selection never share a name, and a catalog name is a label.
+    shard_first=${E2E_SHARD_NAME%% *}
+    case "${shard_first:-}" in
+      [a-z0-9] | [a-z0-9][a-z0-9-]*) ;;
+      *)
+        echo "shard: E2E_SHARD_NAME='${E2E_SHARD_NAME:-}' does not start with an app name; hack/e2ecells -shard prints the matrix" >&2
+        exit 2
+        ;;
+    esac
+    CLUSTER="s5n-shard-${shard_first}"
+    DOMAIN="shard-${shard_first}.example.test"
+    ;;
   group)
     # The group's own name is in the cluster's, so two groups never share a node.
     CLUSTER="s5n-group-${E2E_GROUP_NAME:-}"
@@ -361,7 +386,7 @@ REGISTRY=""
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -666,8 +691,12 @@ done
 # s5n variant names (the override hack/e2e-kind.sh passes as --set), and it is
 # not a catalog question, so configure has no opinion about it. It has to exist
 # before bootstrap: bootstrap hands over to configure, which reads it.
-log "root's values file: the tuning configure must leave alone"
-cat >"$WORK/values.yaml" <<EOF
+#
+# A shard writes it again before each cell: a cell appends its app's block to this file,
+# and without it the chart's default wiring image is a published tag this node has not
+# got, which the network policy proof's pods would try to pull.
+base_values() {
+  cat >"$WORK/values.yaml" <<EOF
 wiring:
   image:
     # The locally built image, under the repository the chart's s5n variant
@@ -675,6 +704,9 @@ wiring:
     # this checkout's id (see THE RUN'S IDENTITY).
     tag: ${IMAGE_TAG}
 EOF
+}
+log "root's values file: the tuning configure must leave alone"
+base_values
 # The fresh scenario's ACME server is Pebble, not Let's Encrypt: the values
 # file forces the production issuer, so the Certificate names s5n-letsencrypt
 # and the test can prove the HTTP-01 path without the internet.
@@ -12968,7 +13000,7 @@ cell_values() { # cell_values <app> <file>
   "$fn" "$2"
 }
 
-# ---- scenario: cell ---------------------------------------------------------
+# ---- scenario: cell and shard ------------------------------------------------
 # One catalog app, alone in its release: the app the catalog names, plus exactly the
 # apps its `requires` bring. hack/e2ecells prints the rest of what this asserts -- how
 # the chart serves it, and the prefixes it answers without a session -- so a new app
@@ -12982,7 +13014,12 @@ cell_values() { # cell_values <app> <file>
 # where the catalog says the app signs people in itself, the app's own answer; each
 # client path answering without a session; no app in the release that this cell did not
 # bring; and the app reading back what its source seeded.
-cell_box() {
+#
+# A cell is a shard of one. A shard is several cells in turn on one cluster: the
+# registry, the chart package, the kind cluster, the image and box build and the
+# platform install are paid once, and shard_reset puts the cluster back between cells so
+# each one is still a first install of its own app set (see shard_box).
+cell_one() {
   UNIT_ARGS=(--unit-dir "$WORK/units")
   local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
@@ -13123,7 +13160,8 @@ cell_box() {
     cell_hook "$a" after_stop || { echo "could not finish the source ${a}'s seed"; fail=1; return 0; }
   done
   [ "$fail" = 0 ] || return 0
-  snapshot="$WORK/final.tar.gz"
+  # One name per cell: a shard's cells never write over one another's snapshot.
+  snapshot=${CELL_SNAPSHOT:-$WORK/final.tar.gz}
 
   # ---- the install: the snapshot, then box onto this cluster and the adoption
   # The cell's values block is the app's own, so a cell switches on what the chart
@@ -13140,7 +13178,6 @@ cell_box() {
     --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$WORK/units" \
     >"$WORK/cutover.txt" 2>&1; then
     cat "$WORK/cutover.txt"; fail=1
-    cell_diagnose
     return 0
   fi
   cat "$WORK/cutover.txt"
@@ -13150,7 +13187,6 @@ cell_box() {
   # that proof before the cell waits for it to be Ready.
   cell_hook "$app" after_install || { echo "${app} did not finish its install"; fail=1; }
   if ! apps_ready cell "after the migration"; then
-    cell_diagnose
     return 0
   fi
 
@@ -13343,6 +13379,117 @@ PY
     { echo "${app} did not read back what its source seeded"; fail=1; }
 }
 
+# shard_cells: the cells this run proves, one tab-separated line each: the app, the apps
+# its release runs, how the chart serves it, its login and the prefixes it answers without
+# a session. A `cell` run is one line from E2E_CELL_*; a `shard` run is E2E_SHARD_CELLS,
+# which hack/e2ecells printed from the catalog.
+shard_cells() {
+  if [ -n "${E2E_SHARD_CELLS:-}" ]; then
+    printf '%s' "$E2E_SHARD_CELLS" | python3 -c '
+import json, sys
+for cell in json.load(sys.stdin):
+    print("\t".join([cell["app"], cell["apps"], cell["exposure"], cell["login"], cell.get("clientPaths") or ""]))
+'
+    return 0
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "${E2E_CELL_APP:-}" "${E2E_CELL_APPS:-${E2E_CELL_APP:-}}" \
+    "${E2E_CELL_EXPOSURE:-path}" "${E2E_CELL_LOGIN:-portal}" "${E2E_CELL_CLIENT_PATHS:-}"
+}
+
+# shard_reset: puts the cluster back the way the next cell finds a fresh one -- no
+# release, no box on this host, no Gateway answering and no source install left -- so
+# every cell is still a first install of its own app set. The platform releases, the
+# claims and their host directories stay: they are what the shard pays for once.
+shard_reset() {
+  local busy i
+  log "clearing the last cell's release, Gateway, source install and box record"
+  # The wiring Job is a hook, so `helm uninstall` leaves it and the data claim it holds.
+  $K -n "$NS" delete job s5n-wiring --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  # A release the last cell left failed is uninstalled like any other.
+  if $HELM -n "$NS" status s5n >/dev/null 2>&1; then
+    if ! $HELM uninstall s5n -n "$NS" --wait --timeout 180s >"$WORK/shard-uninstall.txt" 2>&1; then
+      cat "$WORK/shard-uninstall.txt"
+      echo "the last cell's release would not uninstall, so the next cell would migrate onto it"
+      return 1
+    fi
+  fi
+  # A fresh install's pre-flight refuses a cluster whose 80 someone already answers
+  # (migrate/discover's Blockers). That Gateway is box's own and the platform releases
+  # stay, so the next cutover rebuilds it for its own app's hosts and certificates.
+  $K -n s5n-gateway delete gateway s5n --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  for i in $(seq 1 90); do
+    busy=$($K get svc -A -o jsonpath='{range .items[*]}{.spec.type}{" "}{.spec.ports[*].port}{"\n"}{end}' 2>/dev/null |
+      grep -E '^LoadBalancer 80( |$)' || true)
+    [ -z "$busy" ] && break
+    if [ "$i" = 90 ]; then
+      echo "the last cell's Gateway still answers on 80 after it was deleted (${busy}):"
+      echo "the next cell's install would refuse the cluster as one box did not build"
+      return 1
+    fi
+    sleep 1
+  done
+  # Discovery reads every workload in the source's namespace, so a leftover one would be
+  # in the next cell's plan and in its release too.
+  $K delete namespace "$MIGRATE_LEGACY_NS" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 ||
+    { echo "the last cell's source install would not go, and the next cell would read it"; return 1; }
+  # The box's own files: without the record, the next cutover installs rather than adopts.
+  rm -f "$WORK/cluster.yaml" "$WORK/grant.yaml"
+  # The next cell appends its app's block to the values file the preamble wrote.
+  base_values
+  # The source's tree is also the box's adopted data root, and nothing runs on it now.
+  rm -rf "$WORK/source" "$WORK/hostfs/legacy"
+}
+
+# shard_box: the cells one job runs, in turn on this cluster. A `cell` is a shard of one.
+# A cell that fails is diagnosed and the shard carries on where the cluster still takes
+# the next one, and the run fails if any cell did.
+shard_box() {
+  local cells app apps exposure login client_paths first=1 started wall reset_failed=0
+  local failed=() proved=() skipped=()
+  cells=$(shard_cells) ||
+    { echo "shard: the cells this job runs did not read as a list"; fail=1; return 0; }
+  [ -n "$cells" ] || { echo "shard: this job runs no cell"; fail=1; return 0; }
+  while IFS=$'\t' read -r app apps exposure login client_paths; do
+    [ -n "$app" ] || continue
+    if [ "$reset_failed" = 1 ]; then
+      # A cluster the shard could not put back proves nothing for the cells after it.
+      skipped+=("$app")
+      continue
+    fi
+    if [ "$first" = 1 ]; then
+      first=0
+    elif ! shard_reset; then
+      reset_failed=1
+      skipped+=("$app")
+      continue
+    fi
+    export E2E_CELL_APP=$app E2E_CELL_APPS=$apps E2E_CELL_EXPOSURE=$exposure
+    export E2E_CELL_LOGIN=$login E2E_CELL_CLIENT_PATHS=$client_paths
+    CELL_SNAPSHOT="$WORK/final-${app}.tar.gz"
+    fail=0
+    started=$SECONDS
+    if ! cell_one; then fail=1; fi
+    wall=$((SECONDS - started))
+    proved+=("$app")
+    if [ "$fail" = 0 ]; then
+      log "PASS (cell ${app})"
+    else
+      log "FAIL (cell ${app})"
+      cell_diagnose
+      failed+=("$app")
+    fi
+    echo "wall time (cell ${app}): ${wall}s"
+  done <<<"$cells"
+  # A shard's own line names every cell it ran; a cell's stays the scenario's.
+  if [ -n "${E2E_SHARD_CELLS:-}" ]; then SCENARIO_LABEL="shard ${proved[*]}"; fi
+  [ "$reset_failed" = 0 ] ||
+    { echo "the shard could not put the cluster back between its cells; not run: ${skipped[*]}"; fail=1; }
+  if [ "${#failed[@]}" != 0 ]; then
+    echo "the cells that failed: ${failed[*]}"
+    fail=1
+  fi
+}
+
 # cell_resolve <url> <location>: where a browser goes next, as its host and its path, for
 # the Location a page answers with: an absolute URL, an absolute path or a relative one.
 cell_resolve() {
@@ -13354,9 +13501,9 @@ print("%s %s%s" % (parts.hostname or "", parts.path or "/", query))' "$1" "$2"
 
 # cell_diagnose: what the cell's pods are doing, so a red cell says why. Each pod's
 # phase, every container's ready flag, waiting reason and image, the events of a pod
-# that never started and the last lines of its app's log. Called only after a failure:
-# a pod waiting on a pull says which image and that it was a pull, so a registry
-# hiccup is an obvious rerun.
+# that never started and the last lines of its app's log. The shard driver calls it once
+# per failed cell: a pod waiting on a pull says which image and that it was a pull, so a
+# registry hiccup is an obvious rerun.
 cell_diagnose() {
   echo "the cell's pods:"
   $K -n "$NS" get pods -o wide 2>&1 | sed 's/^/    /' || true
@@ -13795,8 +13942,8 @@ elif [ "$SCENARIO" = migrate-keep ]; then
   migrate_keep_box
 elif [ "$SCENARIO" = migrate-home ]; then
   migrate_home_box
-elif [ "$SCENARIO" = cell ]; then
-  cell_box
+elif [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ]; then
+  shard_box
 elif [ "$SCENARIO" = group ]; then
   group_box
 else
@@ -13808,7 +13955,7 @@ no_dev_notice
 if [ "$fail" != 0 ]; then
   log "wiring Job logs"
   $K -n "$NS" logs job/s5n-wiring --tail=80 || true
-  if [ "$SCENARIO" = cell ]; then
+  if [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ]; then
     log "box migrate cutover"
     cat "$WORK/cutover.txt" 2>/dev/null || true
   else
@@ -13818,14 +13965,14 @@ if [ "$fail" != 0 ]; then
 fi
 
 elapsed=$SECONDS
-# A scenario that is one of several (a cell, a group) says which in its own lines.
+# A scenario that is one of several (a cell, a shard, a group) says which in its own lines.
 LABEL=${SCENARIO_LABEL:-$SCENARIO}
 if [ "$fail" = 0 ]; then log "PASS (${LABEL})"; else log "FAIL (${LABEL})"; fi
 echo "wall time (${LABEL}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"

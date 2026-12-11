@@ -389,7 +389,7 @@ hack/e2e-kind.sh         the chart through helm, on kind
 hack/e2e-box.sh          the chart through box: platform scenarios, app cells, wiring groups
 hack/e2e/apps/           one file per catalog app: its values, source seed and read-back
 hack/e2e/groups.yaml     the wiring groups: which apps share a cluster, one stack per group
-hack/e2ecells/           prints the cell matrix from catalog.yaml
+hack/e2ecells/           prints the cell matrix, and the shards it packs the cells into
 hack/e2egroups/          prints the group matrix from groups.yaml and catalog.yaml
 hack/e2eapps/            the completeness check over hack/e2e/apps
 hack/changes/            the e2e's selection: what a pull request's diff proves
@@ -431,10 +431,13 @@ Dockerfile               the image the wiring Job and the init containers run
     Radarr, through `helm`, with qBittorrent on its `lt1.2` variant. It asserts the wiring
     ConfigMap, the hardlink proof, a wiring re-run that writes nothing, and one
     Prowlarr → qBittorrent → import as a hardlink grab.
-  - app cells (`hack/e2ecells`): one kind cluster per catalog app, with the apps its
-    `requires` bring. The cell seeds a source install, migrates it, then asserts every pod
-    Ready, the route behind the login (or the app's own), its client paths without a session,
-    and its state read back through its own API.
+  - app cells (`hack/e2ecells`): one cell per catalog app, with the apps its
+    `requires` bring, packed a few to a shard. A shard is one kind cluster, one image
+    and box build and one platform install, with its cells run in turn on it; each cell
+    seeds a source install, migrates it, then asserts every pod Ready, the route behind
+    the login (or the app's own), its client paths without a session, and its state read
+    back through its own API. A cell whose release runs an app another cell brings
+    shares no shard with it, so no app is installed twice.
   - wiring groups (`hack/e2egroups` and `hack/e2e/groups.yaml`): one cluster per stack, every
     `calls` edge in it asserted on the wiring Job's receipt and through each caller's own
     test of each callee; the cross-app group's references are seeded in a source install and
