@@ -138,22 +138,17 @@
       ]
     },
     {
-      "description": "A test-only image in hack/ changes what the e2e runs, never what box ships: it is never automerged, whatever a preset later says.",
-      "matchFileNames": ["hack/**"],
-      "automerge": false
-    },
-    {
       "description": "No hourly limit anywhere (the top-level 0s replace config:recommended's two an hour): main takes only the chart's pins, which are what users run, and its patch bumps merge themselves once CI is green, so holding them back buys nothing. develop takes everything else -- Go modules, GitHub Actions, the test images -- which can arrive twenty at once, and every pull request runs the full e2e, so at most five are open there at a time: the next opens as one merges or closes.",
       "matchBaseBranches": ["develop"],
       "prConcurrentLimit": 5
     },
     {
-      "description": "Nothing merges itself on develop, whatever a rule above says, except what the next rule names: develop is where a change is read before it is released.",
+      "description": "Nothing merges itself on develop, whatever a rule above says, except what the rules after it name: develop is where a change is read before it is released.",
       "matchBaseBranches": ["develop"],
       "automerge": false
     },
     {
-      "description": "The one exception, after the rule above so it wins: a Go module or GitHub Action patch, minor or digest bump on develop merges itself once every check is green. CI runs the unit tests and the linters on it (hack/changes passes a dependency update over the e2e), and the release that later carries it to main runs the full matrix. A major Go module bump changes its import path, so it is code to write, and waits; the test images in hack/ still never merge themselves.",
+      "description": "The one exception, after the rule above so it wins: a Go module or GitHub Action patch, minor or digest bump on develop merges itself once every check is green. CI runs the unit tests and the linters on it (hack/changes passes a dependency update over the e2e), and the release that later carries it to main runs the full matrix. A major Go module bump changes its import path, so it is code to write, and waits.",
       "matchBaseBranches": ["develop"],
       "matchManagers": ["gomod", "github-actions"],
       "matchUpdateTypes": ["patch", "minor", "digest"],
@@ -204,6 +199,14 @@
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
       "groupName": "test images"
+    },
+    {
+      "description": "The test images group merges itself once its checks are green, majors aside: its pull request runs the e2e on the very images it bumps, so a green run is the proof, and none of them ships to a user. A major waits, and the group with it.",
+      "matchBaseBranches": ["develop"],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
+      "matchUpdateTypes": ["patch", "minor", "digest"],
+      "automerge": true
     },
     {
       "description": "A shellcheck minor can bring new checks that need code changes, so shellcheck leaves the test images group: its pull request is read before it merges and never merges itself.",
