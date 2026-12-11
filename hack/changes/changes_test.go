@@ -205,7 +205,7 @@ func TestTheSelectionRule(t *testing.T) {
 		{"the wiring Job itself", "internal/wiring/wiring.go", nil, true},
 		{"the one pod spec", "charts/s5n/templates/workloads.yaml", nil, true},
 		{"the platform", "internal/platform/envoy.go", nil, true},
-		{"this command", "hack/changes/select.go", nil, true},
+		{"this command", "hack/changes/select.go", nil, false},
 		{"an app's own file outside the allowlist", "internal/migrate/plan/plan.go", nil, true},
 		{"a doc", "docs/box.md", nil, false},
 		{"the website", "site/src/pages/index.astro", nil, false},
@@ -246,6 +246,39 @@ func TestDocumentationOnlyIsSkipped(t *testing.T) {
 	}
 	if v.Reason == "" {
 		t.Fatal("no reason for the log")
+	}
+}
+
+// TestTheSelectionAloneRunsItsOwnTests: no e2e runs hack/changes, so a change to it alone
+// skips the e2e and runs go and lint, which hold its tests; beside an app's file it neither
+// widens nor narrows the run, and a file moved out of it is a change to wherever it went.
+func TestTheSelectionAloneRunsItsOwnTests(t *testing.T) {
+	files := fakeFiles(map[string]string{
+		"base:charts/s5n/catalog.yaml": testCatalog,
+		"head:charts/s5n/catalog.yaml": testCatalog,
+	})
+	v := files.decide([]change{
+		{status: 'M', path: "hack/changes/deps.go"},
+		{status: 'M', path: "hack/changes/changes_test.go"},
+	}, "base", "head")
+	if v.Run || v.All {
+		t.Fatalf("hack/changes alone ran the e2e: %s", v.Reason)
+	}
+	if !v.Jobs.Go || !v.Jobs.Lint || v.Jobs.Shellcheck || v.Jobs.Chart || v.Jobs.Rehearsal {
+		t.Errorf("hack/changes alone ran jobs %+v, want go and lint", v.Jobs)
+	}
+
+	v = files.decide([]change{
+		{status: 'M', path: "hack/changes/deps.go"},
+		{status: 'M', path: "hack/e2e/apps/sonarr.sh"},
+	}, "base", "head")
+	if !v.Run || v.All || strings.Join(v.Apps, " ") != "sonarr" {
+		t.Errorf("hack/changes beside sonarr's file = %+v, want sonarr alone", v)
+	}
+
+	v = files.decide([]change{{status: 'R', old: "hack/changes/deps.go", path: "hack/deps.go"}}, "base", "head")
+	if !v.Run || !v.All {
+		t.Errorf("a file moved out of hack/changes = %+v, want every app", v)
 	}
 }
 

@@ -115,6 +115,8 @@ func (s selector) jobs(changed []change, base, head string) Jobs {
 			// website's manifest is all a Renovate PR there touches.
 		case depFiles[c.path] && c.old == "":
 			jobs.Go, jobs.Lint = true, true
+		case isSelector(c.path) && (c.old == "" || isSelector(c.old)):
+			jobs.Go, jobs.Lint = true, true // its own tests, and the linter over them
 		case (c.path == releasefiles.Variants || c.path == releasefiles.Platform) && c.old == "":
 			chart = true
 		case releasefiles.Inert[c.path] && c.old == "":

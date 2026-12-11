@@ -124,9 +124,15 @@ func (s selector) decide(changed []change, base, head string) Verdict {
 func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	var rows []string
 	var kept []change
+	selector := false
 	for _, c := range changed {
 		if isDoc(c.path) && (c.old == "" || isDoc(c.old)) {
 			rows = append(rows, c.path+" -> documentation")
+			continue
+		}
+		if isSelector(c.path) && (c.old == "" || isSelector(c.old)) {
+			rows = append(rows, c.path+" -> the selection itself: its tests prove it")
+			selector = true
 			continue
 		}
 		kept = append(kept, c)
@@ -134,6 +140,10 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	if len(kept) == 0 {
 		if len(changed) == 0 {
 			return everything("selection: every app\nplatform: runs\nthe e2e runs: no path changed")
+		}
+		if selector {
+			rows = append(rows, "the e2e is skipped: no e2e runs what changed")
+			return Verdict{Reason: strings.Join(rows, "\n")}
 		}
 		rows = append(rows, fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed)))
 		return Verdict{Reason: strings.Join(rows, "\n")}

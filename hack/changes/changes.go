@@ -62,6 +62,13 @@ type change struct {
 // under docs/, or any path under site/ (the website, which docs.yaml builds on its own).
 // Nothing reads any of them at test or e2e time, so such a change cannot alter what an
 // e2e asserts.
+// isSelector is hack/changes itself: the command that scopes CI. No e2e runs it -- box, the
+// chart and the e2e scripts never call it -- so its proof is its own tests, which the go job
+// runs, and a change to it alone asks the e2e nothing.
+func isSelector(path string) bool {
+	return strings.HasPrefix(path, "hack/changes/")
+}
+
 func isDoc(path string) bool {
 	return strings.HasSuffix(path, ".md") || strings.HasPrefix(path, "docs/") ||
 		strings.HasPrefix(path, "site/")
