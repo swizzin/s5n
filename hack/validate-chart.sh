@@ -147,7 +147,7 @@ jfa_pod() { # jfa_pod: the jfa-go StatefulSet from the all-apps render
     on { print }
   '
 }
-jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { exit }')
+jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { on = 0 }') # to the end: see wiring_json
 grep -q 'image: ghcr.io/swizzin/jfa-go:' <<<"$jfa" ||
   { echo "jfa-go's pod does not run the project's own image"; exit 1; }
 grep -q '/opt/jfa-go/jfa-go' <<<"$jfa" &&
@@ -270,8 +270,10 @@ echo "== rehearsal render: every app pod gated first, on the grant's address; no
 # The wiring Job is told it runs in a rehearsal by one key, and only there: every other
 # release's wiring.json is the same bytes without it.
 wiring_json() { # wiring_json <helm argument>...: the wiring.json a render carries
+  # awk reads to the end rather than exiting at the block's end: an early exit closes the
+  # pipe on helm while it still writes, and pipefail turns its SIGPIPE into exit 141.
   helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml "$@" \
-    -s templates/wiring.yaml | awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+    -s templates/wiring.yaml | awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {on=0} on'
 }
 wiring_plain=$(wiring_json)
 wiring_locked=$(wiring_json --set rehearsal=true --set rehearsalGate=10.96.0.10:9153)
@@ -1253,7 +1255,10 @@ if rules[0].get("from"):
     sys.exit("the daemon rule still names peers %r: a desktop packet matches none" % (rules[0]["from"],))
 ')
 [ -z "$dl_open" ] || { echo "$dl_open"; exit 1; }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'deluge'; then
+# Rendered first, then searched: grep -q in the pipe would close it on helm, and the if
+# would read the SIGPIPE as "not found".
+default_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml)
+if grep -qi 'deluge' <<<"$default_render"; then
   echo "the default render mentions deluge: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -1388,7 +1393,7 @@ routes_json() { # routes_json <values file> [helm args...]: this render's Job co
   local values=$1; shift
   helm template t charts/s5n -n seedbox -f "$values" \
     --set gateway.host=box.example.com "$@" -s templates/wiring.yaml |
-    awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+    awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {on=0} on' # to the end: see wiring_json
 }
 routes_off=$(routes_json charts/s5n/ci/catalog-values.yaml --set apps.seerr.route=false \
   --set apps.jellyfin.route=false --set apps.sabnzbd.route=false)
