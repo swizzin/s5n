@@ -93,7 +93,7 @@ QBIT_LT12="${qbit_repository}:${qbit_tag}@${qbit_digest}"
 
 # Test-only images, pinned by tag and digest where Renovate watches them
 # (.github/renovate.json); the tag stays in the reference so a bump is one line.
-CURL_IMAGE=${CURL_IMAGE:-docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93}  # renovate: datasource=docker
+CURL_IMAGE=${CURL_IMAGE:-docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c}  # renovate: datasource=docker
 BUSYBOX_IMAGE=${BUSYBOX_IMAGE:-docker.io/library/busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4}    # renovate: datasource=docker
 # Pebble 2.10.3, the ACME test server: the same image hack/e2e-box.sh pins.
 PEBBLE_IMAGE=${PEBBLE_IMAGE:-ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef}  # renovate: datasource=docker
