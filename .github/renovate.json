@@ -171,9 +171,9 @@
       "enabled": false
     },
     {
-      "description": "develop's dependencies arrive weekly, one pull request per kind, on Mondays (UTC): Go modules, GitHub Actions, the docs site's npm packages, and the test images in hack/ and test.yaml. None of them is what a user runs, so a week's wait costs nothing, and one pull request a kind is one CI run instead of one per bump. A fix for a known vulnerability is not held (vulnerabilityAlerts above); the chart's pins on main are not touched by this rule and ship as they land.",
+      "description": "develop's dependencies arrive weekly, one pull request per kind, on Wednesdays (UTC), apart from swizzin/containers' Monday batch so the two repositories' weekly builds do not share a runner queue: Go modules, GitHub Actions, the docs site's npm packages, and the test images in hack/ and test.yaml. None of them is what a user runs, so a week's wait costs nothing, and one pull request a kind is one CI run instead of one per bump. A fix for a known vulnerability is not held (vulnerabilityAlerts above); the chart's pins on main are not touched by this rule and ship as they land.",
       "matchBaseBranches": ["develop"],
-      "schedule": ["* * * * 1"]
+      "schedule": ["* * * * 3"]
     },
     {
       "description": "The weekly groups. A Go module group runs go and lint, an Actions group runs nothing past the changes job, the site's group only docs.yaml; the test images change what the e2e runs, so their group runs it, once a week rather than once per image.",
