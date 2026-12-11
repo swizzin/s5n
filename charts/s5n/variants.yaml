@@ -65,13 +65,13 @@ qbittorrent:
     # are the exemption.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2-10g-znver3"
-    digest: sha256:03ba51791d30182f4e63cbfa9e04ecf574160a42f2bb421c808dfa8b54e3ee3a
+    digest: sha256:2228672f81a573950253c99e6152b6cd371ec112f9f24c533e0252030b9e7d2b
   lt2.1-10g-znver3:
     # The same Zen 3 exemption on libtorrent 2.1: see lt1.2-10g-znver3, the build profile it
     # shares, and lt2.1-10g, the disk queue it shares.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1-10g-znver3"
-    digest: sha256:aecec268a31494f482748c270c2d6eb5e490450518cf4c56ed4678d1c0c24a24
+    digest: sha256:59c7225a6557f7db9aaf560858380f47c0b17b6b26abd0a5d9f43da36b438ead
   lt1.2-10g-znver3-mimalloc:
     # The former name of lt1.2-10g-znver3, kept as a real entry so a values file that still
     # names it keeps rendering and updating: an unknown variant fails the render
@@ -79,7 +79,7 @@ qbittorrent:
     # image, tag and digest alike, and nothing chooses it anew.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2-10g-znver3"
-    digest: sha256:03ba51791d30182f4e63cbfa9e04ecf574160a42f2bb421c808dfa8b54e3ee3a
+    digest: sha256:2228672f81a573950253c99e6152b6cd371ec112f9f24c533e0252030b9e7d2b
 
 transmission:
   default:
