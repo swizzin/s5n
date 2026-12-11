@@ -88,17 +88,27 @@ var chartFiles = []chartFile{
 var notAnApp = map[string]string{"hostconf": "box's own /etc/s5n/box.yaml"}
 
 // selector decides what a diff runs. read is a file at a revision, nil when the file is
-// not there: the command's own git, a test's fixture.
+// not there: the command's own git, a test's fixture. patch is one path's -U0 diff, which
+// only a workflow's pin needs, and nil is "cannot tell".
 type selector struct {
-	read func(rev, path string) ([]byte, error)
+	read  func(rev, path string) ([]byte, error)
+	patch func(base, head, path string) ([]byte, error)
 }
 
-// decide is the allowlist's rule: the e2e is skipped when every path is documentation, one
-// app's cell and groups run when every path is on the allowlist, and everything runs
+// decide is what a develop change runs: the e2e by whether it can reach one, and the cheap
+// jobs by the same paths.
+func (s selector) decide(changed []change, base, head string, scope bool) Verdict {
+	v := s.decideE2E(changed, base, head, scope)
+	v.Jobs = s.jobs(changed, base, head)
+	return v
+}
+
+// decideE2E is the allowlist's rule: the e2e is skipped when every path is documentation,
+// one app's cell and groups run when every path is on the allowlist, and everything runs
 // otherwise. A push to develop is never scoped by it -- develop is what a release ships --
 // so scope is a pull request's: the one push that is scoped is a release's own, by the two
-// files it moves (bump).
-func (s selector) decide(changed []change, base, head string, scope bool) Verdict {
+// files it moves (bump). A dependency update is the other path a push may pass over.
+func (s selector) decideE2E(changed []change, base, head string, scope bool) Verdict {
 	var rows []string
 	var kept []change
 	for _, c := range changed {
@@ -115,9 +125,14 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 		rows = append(rows, fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed)))
 		return Verdict{Reason: strings.Join(rows, "\n")}
 	}
+	kinds, depLines, dependencies, pins := s.depPass(kept, base, head)
+	if dependencies {
+		return dependencyVerdict(rows, depLines, pins)
+	}
 	if !scope {
 		return everything("selection: every app\nplatform: runs\nthe e2e runs: a push is never scoped")
 	}
+	rest, rows := besideDeps(kept, kinds, depLines, rows)
 	// The apps the head chart declares: a selection may only name one of them, because a
 	// cell and a group are built from this manifest.
 	names, err := s.catalogApps(head)
@@ -126,7 +141,7 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 	}
 	want := map[string]bool{}
 	all := false
-	for _, c := range kept {
+	for _, c := range rest {
 		// Both sides of a rename: a file that left a shared package changes it, so the
 		// path it came from is a change the head no longer shows.
 		paths := []string{c.path}
@@ -171,6 +186,15 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 // files is every app, whatever the caller's own gate said: this is the selection's
 // question, not that gate's.
 func (s selector) bump(changed []change, base, head string) Verdict {
+	v := s.bumpE2E(changed, base, head)
+	v.Jobs = s.jobs(changed, base, head)
+	return v
+}
+
+// bumpE2E is a bump's e2e verdict: what hack/release blesses is the chart, not a tree.
+//
+//nolint:gocognit // bump's own body, unchanged: the wrapper's name is what is new here
+func (s selector) bumpE2E(changed []change, base, head string) Verdict {
 	if len(changed) == 0 {
 		return everything("the e2e runs, every app: no path changed")
 	}

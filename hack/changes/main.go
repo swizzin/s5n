@@ -10,7 +10,14 @@
 // entry in the chart's per-app files, the last read as a parsed diff so a digest bump under
 // one app selects that app. Any path on no rule selects every app -- a file the tests do
 // not own can change what any of them asserts -- and the platform scenarios run when one
-// did. A push to develop is never scoped: develop is what a release ships.
+// did. A push to develop is never scoped by the allowlist: develop is what a release ships.
+//
+// A dependency update's own paths are passed over the same way documentation is, on its pull
+// request and on the push that merges it: go.mod and go.sum, the docs site, a workflow's
+// pinned action or toolchain version, and Renovate's config change what a build downloads,
+// not what an e2e asserts (deps.go). A moved platform pin beside them is the platform
+// scenarios alone, and a path that is not one of them is selected as it is today. main never
+// asks: its two paths are the bump's, and the merge push into main is the full matrix.
 //
 // The one change that is scoped by its own files rather than by a tree is a bump of the
 // chart's two release files, variants.yaml and platform.yaml: a pull request into main that
@@ -31,6 +38,8 @@
 //	changes pr BASE HEAD    a pull request: the same, from the merge base of the two shas
 //	changes bump BASE HEAD  a bump's own diff: a pull request into main that moves the
 //	                        chart's two release files, or a release's push (tag to HEAD)
+//	changes jobs BASE HEAD  only the five cheap jobs' lines, for the two verdicts the
+//	                        workflow answers itself
 //
 // Which commits those are is the caller's question: a push to develop asks from the head of
 // develop's last green run, a pull request into develop from its base and head shas, and a
@@ -59,6 +68,8 @@ func main() {
 		err = verdictCmd(os.Args[2:], r.pr)
 	case "bump":
 		err = verdictCmd(os.Args[2:], r.bump)
+	case "jobs":
+		err = jobsCmd(os.Args[2:], r.jobs)
 	default:
 		usage()
 	}
@@ -68,8 +79,20 @@ func main() {
 	}
 }
 
+func jobsCmd(args []string, mode func(base, head string) (Jobs, error)) error {
+	if len(args) != 2 {
+		usage()
+	}
+	j, err := mode(args[0], args[1])
+	if err != nil {
+		return err
+	}
+	fmt.Print(jobsLine(j))
+	return nil
+}
+
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: changes e2e <base> <head> | changes pr <base> <head> | changes bump <base> <head>")
+	fmt.Fprintln(os.Stderr, "usage: changes e2e|pr|bump|jobs <base> <head>")
 	os.Exit(2)
 }
 
@@ -90,13 +113,21 @@ func verdictCmd(args []string, mode func(base, head string) (Verdict, error)) er
 
 // verdictLine is the line, or lines, the workflow appends to $GITHUB_OUTPUT. An empty
 // `apps` is every app: it is what the matrices read as "no filter", and `cells` is what
-// says whether they run at all.
+// says whether they run at all. A job's own line is false only when this change cannot
+// reach it, and an absent line runs the job.
 func verdictLine(v Verdict) string {
 	apps := ""
 	if v.Run && !v.All {
 		apps = strings.Join(v.Apps, " ")
 	}
-	return fmt.Sprintf("e2e=%t\napps=%s\nplatform=%t\ncells=%t\n", v.Run, apps, v.Platform, v.Cells)
+	return fmt.Sprintf("e2e=%t\napps=%s\nplatform=%t\ncells=%t\n", v.Run, apps, v.Platform, v.Cells) + jobsLine(v.Jobs)
+}
+
+// jobsLine is the five cheap jobs' lines, which `changes jobs` prints alone for the two
+// verdicts the step answers itself: an inert-only push to main, and a bump's own call.
+func jobsLine(j Jobs) string {
+	return fmt.Sprintf("go=%t\nlint=%t\nshellcheck=%t\nchart=%t\nrehearsal=%t\n",
+		j.Go, j.Lint, j.Shellcheck, j.Chart, j.Rehearsal)
 }
 
 // repo reads git history from a working tree: "." for the command, a temp dir for a test.
@@ -140,7 +171,7 @@ func (r repo) e2e(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob}).decide(changed, base, head, false), nil
+	return (selector{read: r.blob, patch: r.patch}).decide(changed, base, head, false), nil
 }
 
 // pr is a pull request's verdict: the same as a push's, over the paths the pull request
@@ -161,7 +192,7 @@ func (r repo) pr(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob}).decide(changed, from, head, true), nil
+	return (selector{read: r.blob, patch: r.patch}).decide(changed, from, head, true), nil
 }
 
 // bump is a bump's own diff, scoped by the two files a release moves: a pull request into
@@ -184,6 +215,27 @@ func (r repo) bump(base, head string) (Verdict, error) {
 		return Verdict{}, err
 	}
 	return (selector{read: r.blob}).bump(changed, from, head), nil
+}
+
+// jobs is the five cheap jobs a diff can reach, asked for the step's own two verdicts: an
+// inert-only push to main, and a bump's called run. A range it cannot read is an error, so
+// the step prints no line and every job runs.
+func (r repo) jobs(base, head string) (Jobs, error) {
+	if strings.Trim(base, "0") == "" || strings.Trim(head, "0") == "" {
+		return Jobs{}, fmt.Errorf("the event carried no base or head commit")
+	}
+	if err := r.ensure(base, head); err != nil {
+		return Jobs{}, err
+	}
+	from, err := r.mergeBase(base, head)
+	if err != nil {
+		return Jobs{}, err
+	}
+	changed, err := r.changed(from, head)
+	if err != nil {
+		return Jobs{}, err
+	}
+	return (selector{read: r.blob, patch: r.patch}).jobs(changed, from, head), nil
 }
 
 // ensure gives the checkout the commits a bump's diff needs. The called run tests the
@@ -212,6 +264,16 @@ func (r repo) blob(rev, path string) ([]byte, error) {
 		return nil, nil
 	}
 	return nil, err
+}
+
+// patch is one path's -U0 unified diff: a workflow's pin is a fact about the lines that
+// moved, which the status letter does not carry.
+func (r repo) patch(base, head, path string) ([]byte, error) {
+	out, err := r.git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", base, head, "--", path)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
 }
 
 // mergeBase is the commit the pull request branched from: the two-dot diff from there to the

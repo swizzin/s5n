@@ -83,6 +83,16 @@ const testCatalog = `apps:
     description: tv
 `
 
+// The cheap jobs' lines as the workflow prints them: a job's line is false only when the
+// change cannot reach it, and an absent line runs it.
+const (
+	allJobsLine     = "go=true\nlint=true\nshellcheck=true\nchart=true\nrehearsal=true\n"
+	goJobsLine      = "go=true\nlint=true\nshellcheck=false\nchart=false\nrehearsal=false\n"
+	goChartJobsLine = "go=true\nlint=true\nshellcheck=false\nchart=true\nrehearsal=true\n"
+	chartJobsLine   = "go=false\nlint=false\nshellcheck=false\nchart=true\nrehearsal=true\n"
+	noJobsLine      = "go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n"
+)
+
 // variantsFixture is a variants.yaml with one entry per app, each with a digest.
 func variantsFixture(sonarr, radarr string) string {
 	return "sonarr:\n  default:\n    repository: registry.example.com/sonarr\n    digest: " + sonarr + "\n" +
@@ -535,17 +545,17 @@ func TestE2ERenameOutOfDocs(t *testing.T) {
 // TestVerdictLine pins the contract with the workflow: KEY=VALUE for
 // $GITHUB_OUTPUT, one per line, and an empty apps is every app.
 func TestVerdictLine(t *testing.T) {
-	if got := verdictLine(everything("x")); got != "e2e=true\napps=\nplatform=true\ncells=true\n" {
+	if got := verdictLine(everything("x")); got != "e2e=true\napps=\nplatform=true\ncells=true\n"+allJobsLine {
 		t.Errorf("verdictLine(everything) = %q", got)
 	}
-	if got := verdictLine(Verdict{Run: true, Apps: []string{"radarr", "sonarr"}, Cells: true}); got != "e2e=true\napps=radarr sonarr\nplatform=false\ncells=true\n" {
+	if got := verdictLine(Verdict{Run: true, Apps: []string{"radarr", "sonarr"}, Cells: true, Jobs: allJobs()}); got != "e2e=true\napps=radarr sonarr\nplatform=false\ncells=true\n"+allJobsLine {
 		t.Errorf("verdictLine(scoped) = %q", got)
 	}
-	// A platform-only bump: the platform scenarios and no cell.
-	if got := verdictLine(Verdict{Run: true, Platform: true}); got != "e2e=true\napps=\nplatform=true\ncells=false\n" {
+	// A platform-only bump: the platform scenarios and no cell, and the chart's own jobs.
+	if got := verdictLine(Verdict{Run: true, Platform: true, Jobs: Jobs{Chart: true, Rehearsal: true}}); got != "e2e=true\napps=\nplatform=true\ncells=false\n"+chartJobsLine {
 		t.Errorf("verdictLine(platform only) = %q", got)
 	}
-	if got := verdictLine(Verdict{}); got != "e2e=false\napps=\nplatform=false\ncells=false\n" {
+	if got := verdictLine(Verdict{}); got != "e2e=false\napps=\nplatform=false\ncells=false\n"+noJobsLine {
 		t.Errorf("verdictLine(skipped) = %q", got)
 	}
 }
@@ -581,22 +591,22 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 		name:    "one app's digest in variants.yaml",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
-		want:    "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		want:    "e2e=true\napps=sonarr\nplatform=false\ncells=true\n" + chartJobsLine,
 	}, {
 		name:    "two apps' digests in variants.yaml",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:dd", "sha256:aa")},
-		want:    "e2e=true\napps=radarr sonarr\nplatform=false\ncells=true\n",
+		want:    "e2e=true\napps=radarr sonarr\nplatform=false\ncells=true\n" + chartJobsLine,
 	}, {
 		name:    "the Zen 3 build, which the e2e cannot run",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:aa", "sha256:bb", "sha256:cc")},
-		want:    "e2e=true\napps=qbittorrent\nplatform=false\ncells=true\n",
+		want:    "e2e=true\napps=qbittorrent\nplatform=false\ncells=true\n" + chartJobsLine,
 	}, {
 		name:    "a platform pin alone",
 		changed: []change{{status: 'M', path: platformFile}},
 		head:    map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")},
-		want:    "e2e=true\napps=\nplatform=true\ncells=false\n",
+		want:    "e2e=true\napps=\nplatform=true\ncells=false\n" + chartJobsLine,
 	}, {
 		name:    "a pin and an app image",
 		changed: []change{{status: 'M', path: variantsFile}, {status: 'M', path: platformFile}},
@@ -604,32 +614,34 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 			variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"),
 			platformFile: platformFixture("v1.37.3+k0s.0"),
 		},
-		want: "e2e=true\napps=sonarr\nplatform=true\ncells=true\n",
+		want: "e2e=true\napps=sonarr\nplatform=true\ncells=true\n" + chartJobsLine,
 	}, {
+		// The e2e is everything -- go.mod is not a bump file -- and the cheap jobs are
+		// what the two paths can reach: no script moved, so shellcheck does not run.
 		name:    "an app image and another file",
 		changed: []change{{status: 'M', path: variantsFile}, {status: 'M', path: "go.mod"}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
-		want:    "e2e=true\napps=\nplatform=true\ncells=true\n",
+		want:    "e2e=true\napps=\nplatform=true\ncells=true\n" + goChartJobsLine,
 	}, {
 		name:    "a comment beside the entries",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head: map[string]string{variantsFile: "# the images a box runs\n" +
 			imageFixture("sha256:aa", "sha256:bb", "sha256:aa")},
-		want: "e2e=false\napps=\nplatform=false\ncells=false\n",
+		want: "e2e=false\napps=\nplatform=false\ncells=false\n" + chartJobsLine,
 	}, {
 		// Renovate's config ships nothing and asserts nothing, so a bump beside it is
 		// scoped by the bump, not by the config.
 		name:     "an app image beside Renovate's config",
 		changed:  []change{{status: 'M', path: variantsFile}, {status: 'M', path: renovateConfig}},
 		head:     map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"), renovateConfig: "{}\n"},
-		want:     "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		want:     "e2e=true\napps=sonarr\nplatform=false\ncells=true\n" + chartJobsLine,
 		reasonIn: []string{renovateConfig + " -> inert: ignored"},
 	}, {
 		// An inert-only diff is a known answer, where an empty diff is not.
 		name:     "Renovate's config alone",
 		changed:  []change{{status: 'M', path: renovateConfig}},
 		head:     map[string]string{renovateConfig: "{}\n"},
-		want:     "e2e=false\napps=\nplatform=false\ncells=false\n",
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
 		reasonIn: []string{renovateConfig + " -> inert: ignored", "the only paths changed are inert"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -670,7 +682,7 @@ func TestABumpFromGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := verdictLine(v); got != "e2e=true\napps=qbittorrent\nplatform=false\ncells=true\n" {
+	if got := verdictLine(v); got != "e2e=true\napps=qbittorrent\nplatform=false\ncells=true\n"+chartJobsLine {
 		t.Fatalf("a Zen 3 bump = %q, want qbittorrent's cell alone (reason: %s)", got, v.Reason)
 	}
 	if !strings.Contains(v.Reason, "charts/s5n/variants.yaml -> qbittorrent") {
@@ -701,12 +713,12 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 		{
 			name:    "one app image",
 			commits: []commit{{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")}},
-			want:    "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+			want:    "e2e=true\napps=sonarr\nplatform=false\ncells=true\n" + chartJobsLine,
 		},
 		{
 			name:    "a pin alone",
 			commits: []commit{{platformFile, platformFixture("v1.37.3+k0s.0")}},
-			want:    "e2e=true\napps=\nplatform=true\ncells=false\n",
+			want:    "e2e=true\napps=\nplatform=true\ncells=false\n" + chartJobsLine,
 		},
 		{
 			name: "two bumps, one after the other",
@@ -714,7 +726,7 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
 				{platformFile, platformFixture("v1.37.3+k0s.0")},
 			},
-			want: "e2e=true\napps=sonarr\nplatform=true\ncells=true\n",
+			want: "e2e=true\napps=sonarr\nplatform=true\ncells=true\n" + chartJobsLine,
 		},
 		{
 			name: "a bump and a hand fix",
@@ -722,7 +734,15 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
 				{"code.go", "package main\n\n// a hand fix\n"},
 			},
-			want: "e2e=true\napps=\nplatform=true\ncells=true\n",
+			want: "e2e=true\napps=\nplatform=true\ncells=true\n" + allJobsLine,
+		},
+		{
+			// A Go module bump is a dependency update on develop and a maintainer's
+			// change on main: a push to main is never given the dependency skip, and
+			// this is the row that says so.
+			name:    "a Go module bump",
+			commits: []commit{{"go.mod", goModBumped}, {"go.sum", goSumBumped}},
+			want:    "e2e=true\napps=\nplatform=true\ncells=true\n" + goJobsLine,
 		},
 		{
 			// Renovate's config is in the range without being a bump: the app image
@@ -732,14 +752,14 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
 				{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"},
 			},
-			want: "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+			want: "e2e=true\napps=sonarr\nplatform=false\ncells=true\n" + chartJobsLine,
 		},
 		{
 			// Since the last tag main took nothing an e2e asserts: there is nothing
 			// to scope, and that is not the same as an empty diff.
 			name:    "Renovate's config alone",
 			commits: []commit{{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"}},
-			want:    "e2e=false\napps=\nplatform=false\ncells=false\n",
+			want:    "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -823,6 +843,389 @@ func TestEveryAllowlistEntryIsInTheTree(t *testing.T) {
 				t.Errorf("internal/%s is a new *conf package with no confPackages entry%s", name, why)
 			}
 		}
+	}
+}
+
+// goModFixture and goSumFixture are what a Go module bump rewrites; goModBumped moves the
+// one requirement line Renovate moves.
+const (
+	goModFixture = "module example.com/s5n\n\ngo 1.25\n\nrequire k8s.io/api v0.34.1\n"
+	goModBumped  = "module example.com/s5n\n\ngo 1.25\n\nrequire k8s.io/api v0.35.0\n"
+	goSumFixture = "k8s.io/api v0.34.1 h1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=\n"
+	goSumBumped  = "k8s.io/api v0.35.0 h1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=\n"
+)
+
+// workflowFixture is a workflow with both shapes a dependency update moves: two pinned
+// actions and the toolchain's version, beside a run block that is not a pin.
+const workflowFixture = `name: docs
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+        with:
+          node-version: 22
+      - run: npm ci
+`
+
+// TestAWorkflowPinIsALineThatPins pins the rule the selection reads out of a unified diff:
+// a workflow change that moves a pinned action or the toolchain's version is a dependency
+// update, and anything else in it -- a step, an `if:`, a run block, a pin added without one
+// removed -- changes what CI does.
+func TestAWorkflowPinIsALineThatPins(t *testing.T) {
+	sha := func(c string) string { return strings.Repeat(c, 40) }
+	for _, tc := range []struct {
+		name string
+		diff string
+		want bool
+	}{
+		{
+			name: "a pinned action's sha",
+			diff: "diff --git a/.github/workflows/docs.yaml b/.github/workflows/docs.yaml\n" +
+				"--- a/.github/workflows/docs.yaml\n+++ b/.github/workflows/docs.yaml\n" +
+				"@@ -7 +7 @@ jobs:\n" +
+				"-      - uses: actions/checkout@" + sha("a") + " # v7.0.1\n" +
+				"+      - uses: actions/checkout@" + sha("b") + " # v7.0.2\n",
+			want: true,
+		},
+		{
+			name: "the toolchain's version",
+			diff: "@@ -10 +10 @@ jobs:\n-          node-version: 22\n+          node-version: 26\n",
+			want: true,
+		},
+		{
+			name: "two pins in two hunks",
+			diff: "@@ -7 +7 @@\n-      - uses: actions/checkout@" + sha("a") + "\n" +
+				"+      - uses: actions/checkout@" + sha("b") + "\n" +
+				"@@ -10 +10 @@\n-          node-version: 22\n+          node-version: 26\n",
+			want: true,
+		},
+		{
+			name: "a pin beside a new step",
+			diff: "@@ -7 +7,2 @@\n-      - uses: actions/checkout@" + sha("a") + "\n" +
+				"+      - uses: actions/checkout@" + sha("b") + "\n+      - run: npm ci\n",
+			want: false,
+		},
+		{
+			name: "a run block",
+			diff: "@@ -12 +12 @@\n-      - run: npm ci\n+      - run: npm ci --audit\n",
+			want: false,
+		},
+		{
+			name: "an if: beside a pin",
+			diff: "@@ -7 +7 @@\n-      - uses: actions/checkout@" + sha("a") + "\n" +
+				"+      - uses: actions/checkout@" + sha("b") + "\n" +
+				"+        if: github.event_name == 'push'\n",
+			want: false,
+		},
+		{
+			name: "a different action",
+			diff: "@@ -7 +7 @@\n-      - uses: actions/checkout@" + sha("a") + "\n" +
+				"+      - uses: actions/cache@" + sha("b") + "\n",
+			want: false,
+		},
+		{
+			name: "a pin added without one removed",
+			diff: "@@ -7,0 +8 @@\n+      - uses: actions/cache@" + sha("b") + "\n",
+			want: false,
+		},
+		{
+			name: "a comment beside a pin",
+			diff: "@@ -7 +7 @@\n-      - uses: actions/checkout@" + sha("a") + " # v7.0.1\n" +
+				"+      - uses: actions/checkout@" + sha("a") + " # the checkout action\n",
+			want: true,
+		},
+		{
+			name: "a line with no newline at the end",
+			diff: "@@ -10 +10 @@\n-          go-version: 1.25.4\n\\ No newline at end of file\n" +
+				"+          go-version: 1.26.0\n\\ No newline at end of file\n",
+			want: true,
+		},
+		{
+			name: "a pin and a go-version-file",
+			diff: "@@ -10 +10 @@\n-          go-version-file: go.mod\n+          go-version-file: go.work\n",
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workflowPin([]byte(tc.diff)); got != tc.want {
+				t.Errorf("workflowPin = %t, want %t, for\n%s", got, tc.want, tc.diff)
+			}
+		})
+	}
+}
+
+// TestADependencyUpdateRunsNoE2EOnDevelop is her ruling of Dec 11: a dependency update's
+// own paths change what a build downloads, not what an e2e asserts, so develop runs none of
+// it -- on the pull request and on the push that merges it. A moved platform pin is the
+// exception and is the platform scenarios alone, and a path beside the dependency files is
+// selected exactly as it is today. main never asks this question: its own two paths are
+// hack/release's (TestAReleasePushScopesTheTagDiff).
+func TestADependencyUpdateRunsNoE2EOnDevelop(t *testing.T) {
+	dir, _ := newRepo(t)
+	writeFile(t, dir, "go.mod", goModFixture)
+	writeFile(t, dir, "go.sum", goSumFixture)
+	writeFile(t, dir, "site/package.json", "{\n  \"name\": \"docs\"\n}\n")
+	writeFile(t, dir, "site/package-lock.json", "{\n  \"lockfileVersion\": 3\n}\n")
+	writeFile(t, dir, ".github/workflows/docs.yaml", workflowFixture)
+	writeFile(t, dir, renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n")
+	commitAll(t, dir, "the files a dependency update moves")
+	start := headOf(t, dir)
+	writeFile(t, dir, "charts/s5n/catalog.yaml", testCatalog)
+	r := repo{root: dir}
+
+	pinned := strings.Replace(workflowFixture,
+		"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+		"actions/checkout@0000000000000000000000000000000000000001 # v8.0.0", 1)
+	newStep := pinned + "      - run: echo hi\n"
+
+	for _, tc := range []struct {
+		name     string
+		push     bool // a push to develop rather than a pull request into it
+		writes   map[string]string
+		want     string // verdictLine: what the changes job prints
+		reasonIn []string
+	}{{
+		name:   "a Go module bump",
+		writes: map[string]string{"go.mod": goModBumped, "go.sum": goSumBumped},
+		want:   "e2e=false\napps=\nplatform=false\ncells=false\n" + goJobsLine,
+		reasonIn: []string{
+			"go.mod -> a dependency update", "go.sum -> a dependency update",
+		},
+	}, {
+		name:   "the docs site's manifest",
+		writes: map[string]string{"site/package.json": "{\n  \"name\": \"docs\",\n  \"version\": \"2\"\n}\n"},
+		want:   "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
+	}, {
+		name:     "Renovate's config",
+		writes:   map[string]string{renovateConfig: "{\n  \"extends\": [\"config:recommended\"],\n  \"rangeStrategy\": \"pin\"\n}\n"},
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
+		reasonIn: []string{renovateConfig + " -> inert: ignored"},
+	}, {
+		name:     "a pinned action",
+		writes:   map[string]string{".github/workflows/docs.yaml": pinned},
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
+		reasonIn: []string{".github/workflows/docs.yaml -> a workflow pin"},
+	}, {
+		name: "a toolchain version",
+		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(
+			workflowFixture, "node-version: 22", "node-version: 26", 1)},
+		want: "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
+	}, {
+		name:   "a pin and a new step in the same workflow",
+		writes: map[string]string{".github/workflows/docs.yaml": newStep},
+		want:   "e2e=true\napps=\nplatform=true\ncells=true\n" + allJobsLine,
+	}, {
+		name:     "a pin beside a Go module bump",
+		writes:   map[string]string{"go.mod": goModBumped, ".github/workflows/docs.yaml": pinned},
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n" + goJobsLine,
+		reasonIn: []string{"go.mod -> a dependency update", "a workflow pin"},
+	}, {
+		name:   "a platform pin beside a Go module bump",
+		writes: map[string]string{"go.mod": goModBumped, platformFile: platformFixture("v1.37.3+k0s.0")},
+		want:   "e2e=true\napps=\nplatform=true\ncells=false\n" + goChartJobsLine,
+		reasonIn: []string{
+			"charts/s5n/platform.yaml -> the platform scenarios",
+		},
+	}, {
+		name:     "a dependency update beside an app's file",
+		writes:   map[string]string{"go.mod": goModBumped, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
+		want:     "e2e=true\napps=sonarr\nplatform=false\ncells=true\n" + allJobsLine,
+		reasonIn: []string{"hack/e2e/apps/sonarr.sh -> sonarr"},
+	}, {
+		name:   "a dependency update beside a file on no rule",
+		writes: map[string]string{"go.mod": goModBumped, "code.go": "package main\n\n// a line\n"},
+		want:   "e2e=true\napps=\nplatform=true\ncells=true\n" + allJobsLine,
+	}, {
+		name:   "a push of a Go module bump",
+		push:   true,
+		writes: map[string]string{"go.mod": goModBumped, "go.sum": goSumBumped},
+		want:   "e2e=false\napps=\nplatform=false\ncells=false\n" + goJobsLine,
+	}, {
+		name:   "a push of a toolchain version",
+		push:   true,
+		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(workflowFixture, "node-version: 22", "node-version: 26", 1)},
+		want:   "e2e=false\napps=\nplatform=false\ncells=false\n" + noJobsLine,
+	}, {
+		name:   "a push of a platform pin alone",
+		push:   true,
+		writes: map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")},
+		want:   "e2e=true\napps=\nplatform=true\ncells=false\n" + chartJobsLine,
+	}, {
+		name:   "a push of a dependency update beside an app's file",
+		push:   true,
+		writes: map[string]string{"go.mod": goModBumped, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
+		want:   "e2e=true\napps=\nplatform=true\ncells=true\n" + allJobsLine,
+	}, {
+		name: "a push of a dependency update beside a workflow step",
+		push: true,
+		writes: map[string]string{"go.mod": goModBumped,
+			".github/workflows/docs.yaml": newStep},
+		want: "e2e=true\napps=\nplatform=true\ncells=true\n" + allJobsLine,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitIn(t, dir, "checkout", "-q", "-B", "a-dependency-update", start)
+			for path, body := range tc.writes {
+				writeFile(t, dir, path, body)
+			}
+			commitAll(t, dir, "chore(deps): update a dependency")
+			head := headOf(t, dir)
+			var v Verdict
+			var err error
+			if tc.push {
+				v, err = r.e2e(start, head)
+			} else {
+				v, err = r.pr(start, head)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := verdictLine(v); got != tc.want {
+				t.Errorf("the verdict is\n%swant\n%s\nreason:\n%s", got, tc.want, v.Reason)
+			}
+			if v.Reason == "" {
+				t.Error("no reason for the log")
+			}
+			for _, line := range tc.reasonIn {
+				if !strings.Contains(v.Reason, line) {
+					t.Errorf("the log does not carry %q:\n%s", line, v.Reason)
+				}
+			}
+		})
+	}
+}
+
+// TestTheCheapJobsFollowTheDiff is the amendment's table: each of go, lint, shellcheck,
+// chart and the release rehearsal runs only when the diff can reach what it checks, mixed
+// rows are the union, and a path on no rule runs all five. The workflow runs a job unless
+// its line is exactly false, so a range nothing can read is an error here rather than a
+// verdict.
+func TestTheCheapJobsFollowTheDiff(t *testing.T) {
+	dir, _ := newRepo(t)
+	writeFile(t, dir, "go.mod", goModFixture)
+	writeFile(t, dir, "go.sum", goSumFixture)
+	writeFile(t, dir, "site/package.json", "{\n  \"name\": \"docs\"\n}\n")
+	writeFile(t, dir, ".github/workflows/docs.yaml", workflowFixture)
+	writeFile(t, dir, renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n")
+	commitAll(t, dir, "the files a dependency update moves")
+	start := headOf(t, dir)
+	r := repo{root: dir}
+
+	pinned := strings.Replace(workflowFixture,
+		"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+		"actions/checkout@0000000000000000000000000000000000000001 # v8.0.0", 1)
+
+	for _, tc := range []struct {
+		name   string
+		writes map[string]string
+		want   string // jobsLine: the five lines the workflow reads
+	}{
+		{
+			name:   "the docs site alone",
+			writes: map[string]string{"site/package.json": "{\n  \"name\": \"docs\",\n  \"version\": \"2\"\n}\n"},
+			want:   noJobsLine,
+		},
+		{
+			// Documentation is not the site: a help golden is a file `go` checks, and a
+			// page under docs/ is the same as any other file to these jobs.
+			name:   "a page under docs/",
+			writes: map[string]string{"docs/box.md": "a page\n"},
+			want:   allJobsLine,
+		},
+		{
+			name:   "Renovate's config alone",
+			writes: map[string]string{renovateConfig: "{\n  \"extends\": [\"config:recommended\"],\n  \"rangeStrategy\": \"pin\"\n}\n"},
+			want:   noJobsLine,
+		},
+		{
+			name:   "a workflow pin alone",
+			writes: map[string]string{".github/workflows/docs.yaml": pinned},
+			want:   noJobsLine,
+		},
+		{
+			name:   "a workflow pin and a new step",
+			writes: map[string]string{".github/workflows/docs.yaml": pinned + "      - run: echo hi\n"},
+			want:   allJobsLine,
+		},
+		{
+			name:   "go.mod and go.sum",
+			writes: map[string]string{"go.mod": goModBumped, "go.sum": goSumBumped},
+			want:   goJobsLine,
+		},
+		{
+			name:   "go.sum alone",
+			writes: map[string]string{"go.sum": goSumBumped},
+			want:   goJobsLine,
+		},
+		{
+			name:   "go.mod beside a workflow pin",
+			writes: map[string]string{"go.mod": goModBumped, ".github/workflows/docs.yaml": pinned},
+			want:   goJobsLine,
+		},
+		{
+			name:   "a platform pin",
+			writes: map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")},
+			want:   chartJobsLine,
+		},
+		{
+			name:   "an app image",
+			writes: map[string]string{variantsFile: variantsFixture("sha256:cc", "sha256:bb")},
+			want:   chartJobsLine,
+		},
+		{
+			name: "a pin and an app image",
+			writes: map[string]string{
+				platformFile: platformFixture("v1.37.3+k0s.0"),
+				variantsFile: variantsFixture("sha256:cc", "sha256:bb"),
+			},
+			want: chartJobsLine,
+		},
+		{
+			name:   "a platform pin beside go.mod",
+			writes: map[string]string{platformFile: platformFixture("v1.37.3+k0s.0"), "go.mod": goModBumped},
+			want:   goChartJobsLine,
+		},
+		{
+			name:   "go.mod beside an app's file",
+			writes: map[string]string{"go.mod": goModBumped, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
+			want:   allJobsLine,
+		},
+		{
+			name:   "a chart template",
+			writes: map[string]string{"charts/s5n/templates/workloads.yaml": "kind: Deployment\n"},
+			want:   allJobsLine,
+		},
+		{
+			name:   "a script",
+			writes: map[string]string{"hack/e2e-kind.sh": "#!/bin/bash\n"},
+			want:   allJobsLine,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitIn(t, dir, "checkout", "-q", "-B", "a-change", start)
+			for path, body := range tc.writes {
+				writeFile(t, dir, path, body)
+			}
+			commitAll(t, dir, "a change")
+			j, err := r.jobs(start, headOf(t, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := jobsLine(j); got != tc.want {
+				t.Errorf("the jobs are\n%swant\n%s", got, tc.want)
+			}
+		})
+	}
+
+	// Nothing between base and head is no evidence to skip on, and a range the checkout
+	// cannot read is an error: the workflow prints no line and every job runs.
+	if j, err := r.jobs(start, start); err != nil || jobsLine(j) != allJobsLine {
+		t.Errorf("an empty diff = %q, %v; want every job", jobsLine(j), err)
+	}
+	if _, err := r.jobs(strings.Repeat("a", 40), start); err == nil {
+		t.Error("a base this checkout does not have decided the jobs; want an error")
 	}
 }
 

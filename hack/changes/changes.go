@@ -23,14 +23,31 @@ type Verdict struct {
 	// false for a platform-only bump -- no app's entry moved, so nothing a cell asserts is
 	// what that change moved -- and for a skipped run.
 	Cells bool
+	// Jobs are the cheap jobs -- go, lint, shellcheck, chart and the release rehearsal --
+	// that this change can reach.
+	Jobs Jobs
 	// Reason is the log: what each path selected, and the selection.
 	Reason string
 }
 
+// Jobs is which of CI's cheap jobs a diff can reach: go (build, vet, test, tidiness), lint,
+// shellcheck (every script hack/shell-files names), chart (helm lint and kubeconform) and
+// the release rehearsal (the release scripts on this tree). Each runs unless its output is
+// exactly false, so a verdict that cannot tell runs all five.
+type Jobs struct {
+	Go, Lint, Shellcheck, Chart, Rehearsal bool
+}
+
+// allJobs is every job, for a change that may reach anything and for every way of not
+// knowing: a skipped job is an assertion not held.
+func allJobs() Jobs {
+	return Jobs{Go: true, Lint: true, Shellcheck: true, Chart: true, Rehearsal: true}
+}
+
 // everything is the verdict for a change that may touch anything: every app's cell and
-// group, and the platform scenarios. Every way of not knowing answers this.
+// group, the platform scenarios, and every cheap job. Every way of not knowing answers this.
 func everything(reason string) Verdict {
-	return Verdict{Run: true, All: true, Platform: true, Cells: true, Reason: reason}
+	return Verdict{Run: true, All: true, Platform: true, Cells: true, Jobs: allJobs(), Reason: reason}
 }
 
 // A change is one path the push touched: the status letter (M, A, D, R, C), where it is now,

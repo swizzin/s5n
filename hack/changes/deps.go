@@ -1,0 +1,222 @@
+package main
+
+import (
+	"sort"
+	"strings"
+
+	"github.com/swizzin/s5n/hack/internal/releasefiles"
+)
+
+// The paths a dependency update moves change what a build downloads and what a toolchain
+// compiles with, never what an e2e asserts, so develop runs no e2e for one (her ruling,
+// Dec 11). docs/architecture.md, "CI and acceptance", has why main is still the gate.
+
+// depFiles are Go module updates': go mod tidy writes them, and nothing an e2e runs is
+// asserted by them. The docs site's manifest is under site/, which decide passes over as
+// documentation, and Renovate's config is releasefiles.Inert.
+var depFiles = map[string]bool{"go.mod": true, "go.sum": true}
+
+// depPass is the dependency scan over a diff: each path's kind, the line the log carries
+// for it, whether every path is one, and whether one of them moved a platform pin.
+func (s selector) depPass(changed []change, base, head string) (kinds []depKind, lines []string, all, pins bool) {
+	kinds = make([]depKind, len(changed))
+	lines = make([]string, len(changed))
+	all = true
+	for i, c := range changed {
+		kinds[i], lines[i] = s.dependency(c, base, head)
+		all = all && kinds[i] != notDep
+		pins = pins || kinds[i] == depPlatform
+	}
+	return kinds, lines, all, pins
+}
+
+// dependencyVerdict is what a diff of dependency updates alone runs: nothing, or the
+// platform scenarios alone when a pin moved, since a pin is what those install.
+func dependencyVerdict(rows, lines []string, pins bool) Verdict {
+	rows = append(rows, lines...)
+	if pins {
+		rows = append(rows, "selection: no app cell", "platform: runs")
+		return Verdict{Run: true, Platform: true, Reason: strings.Join(rows, "\n")}
+	}
+	rows = append(rows, "the e2e is skipped: every changed path is a dependency update")
+	return Verdict{Reason: strings.Join(rows, "\n")}
+}
+
+// besideDeps drops the paths that are a dependency update's, logging their lines: beside a
+// path that is not one, a dependency update neither widens nor scopes the run.
+func besideDeps(changed []change, kinds []depKind, lines []string, rows []string) ([]change, []string) {
+	var rest []change
+	for i, c := range changed {
+		if kinds[i] == depOnly {
+			rows = append(rows, lines[i])
+			continue
+		}
+		rest = append(rest, c)
+	}
+	return rest, rows
+}
+
+// depKind is what one changed path is to a dependency update: passed over, the platform
+// pins (which nothing but the platform scenarios prove), or not one at all.
+type depKind int
+
+const (
+	notDep depKind = iota
+	depOnly
+	depPlatform
+)
+
+// dependency is one path's place in a dependency update, and the line the log carries for
+// it. A rename, a deleted pin and a workflow whose diff moves anything but a pin are not
+// one, and are selected as they are today.
+func (s selector) dependency(c change, base, head string) (depKind, string) {
+	if c.old != "" {
+		return notDep, ""
+	}
+	switch {
+	case depFiles[c.path]:
+		return depOnly, c.path + " -> a dependency update"
+	case releasefiles.Inert[c.path]:
+		return depOnly, c.path + " -> inert: ignored"
+	case c.path == releasefiles.Platform:
+		if c.status == 'D' {
+			return notDep, ""
+		}
+		return depPlatform, c.path + " -> the platform scenarios"
+	case workflowPath(c.path) && c.status == 'M' && s.patch != nil:
+		// The lines are the rule, not the file name: a step added beside a moved pin
+		// changes what CI does, and a pin is only a pin because of what moved.
+		raw, err := s.patch(base, head, c.path)
+		if err != nil {
+			return notDep, ""
+		}
+		if !workflowPin(raw) {
+			return notDep, ""
+		}
+		return depOnly, c.path + " -> a workflow pin"
+	}
+	return notDep, ""
+}
+
+// jobs is which cheap jobs a diff can reach, by the same paths: go's module files need the
+// build and the linter, the chart's two release files need the chart validation and the
+// rehearsal, a pin and Renovate's config need none, and a path on no rule needs all five.
+// The union of the rows: a module bump beside a pin runs go, lint, chart and the rehearsal.
+func (s selector) jobs(changed []change, base, head string) Jobs {
+	if len(changed) == 0 {
+		return allJobs() // an empty diff is no evidence to skip on
+	}
+	var jobs Jobs
+	chart := false
+	for _, c := range changed {
+		switch {
+		case strings.HasPrefix(c.path, "site/") && (c.old == "" || strings.HasPrefix(c.old, "site/")):
+			// The docs site, which docs.yaml builds on its own and path-filters: the
+			// website's manifest is all a Renovate PR there touches.
+		case depFiles[c.path] && c.old == "":
+			jobs.Go, jobs.Lint = true, true
+		case (c.path == releasefiles.Variants || c.path == releasefiles.Platform) && c.old == "":
+			chart = true
+		case releasefiles.Inert[c.path] && c.old == "":
+			// Renovate reads its config; nothing ships it and no job reads it.
+		case workflowPath(c.path) && c.status == 'M' && s.patch != nil:
+			raw, err := s.patch(base, head, c.path)
+			if err != nil {
+				return allJobs()
+			}
+			if !workflowPin(raw) {
+				return allJobs()
+			}
+		default:
+			return allJobs()
+		}
+	}
+	if chart {
+		jobs.Chart, jobs.Rehearsal = true, true
+	}
+	return jobs
+}
+
+// workflowPath is a workflow file: one file directly under .github/workflows/.
+func workflowPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, ".github/workflows/")
+	if !ok || rest == "" || strings.Contains(rest, "/") {
+		return false
+	}
+	return strings.HasSuffix(rest, ".yaml") || strings.HasSuffix(rest, ".yml")
+}
+
+// workflowPin reads one workflow file's -U0 diff: every line it removes and every line it
+// adds is `uses: owner/repo@ref` or a `node-version:`/`go-version:` value, and the two sides
+// pair up by action or key. A step, an `if:`, a run block or an added pin is a change to CI.
+func workflowPin(diff []byte) bool {
+	var removed, added []string
+	inHunk := false
+	for _, line := range strings.Split(string(diff), "\n") {
+		if strings.HasPrefix(line, "@@") {
+			inHunk = true
+			continue
+		}
+		if !inHunk || strings.HasPrefix(line, "\\") {
+			continue // the file's headers, and "\ No newline at end of file"
+		}
+		if line == "" || (line[0] != '-' && line[0] != '+') {
+			continue
+		}
+		key, ok := pinKey(line[1:])
+		if !ok {
+			return false
+		}
+		if line[0] == '-' {
+			removed = append(removed, key)
+		} else {
+			added = append(added, key)
+		}
+	}
+	if len(removed) == 0 || len(added) == 0 {
+		return false // a pin added or removed on its own is a change to the workflow
+	}
+	return sameKeys(removed, added)
+}
+
+// pinKey is what one changed line pins: a `uses:` line pins an action (the ref after @ is
+// what moved), and a toolchain line pins a version by its key. A step's own list dash is
+// YAML, not the diff's marker, which the caller has taken.
+func pinKey(line string) (string, bool) {
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+	if rest, ok := strings.CutPrefix(line, "uses:"); ok {
+		rest = strings.TrimSpace(rest)
+		if i := strings.Index(rest, " #"); i >= 0 {
+			rest = strings.TrimSpace(rest[:i])
+		}
+		name, ref, ok := strings.Cut(rest, "@")
+		if !ok || name == "" || ref == "" {
+			return "", false
+		}
+		return "uses:" + name, true
+	}
+	for _, key := range []string{"node-version:", "go-version:"} {
+		if strings.HasPrefix(line, key) {
+			return strings.TrimSuffix(key, ":"), true
+		}
+	}
+	return "", false
+}
+
+// sameKeys: the two sides pair up when they hold the same keys, so a pin swapped for
+// another action's is not a moved pin.
+func sameKeys(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	x := append([]string(nil), a...)
+	y := append([]string(nil), b...)
+	sort.Strings(x)
+	sort.Strings(y)
+	for i := range x {
+		if x[i] != y[i] {
+			return false
+		}
+	}
+	return true
+}

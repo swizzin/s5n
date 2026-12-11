@@ -112,6 +112,16 @@ func TestDecideRange(t *testing.T) {
 			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
+			// go.mod moves on develop but never in a release: a push to main whose
+			// range holds it is a release merge, and that push runs the whole matrix.
+			name:    "a Go module bump beside a digest bump is a maintainer's release",
+			changed: []string{"go.mod", "go.sum", variantsFile},
+			oldV:    variants, newV: variantsYAML("5.0.0.2907", hex64("b")),
+			oldP: platform, newP: platform,
+			prev:     "0.2.0",
+			reasonIn: []string{"go.mod"},
+		},
+		{
 			// Inert is not the same answer as an empty range: main moved, and what
 			// it moved is a file nothing ships and no e2e asserts. The run that
 			// reads this output skips the e2e, and no release is cut.
