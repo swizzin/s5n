@@ -133,10 +133,7 @@ var toolboxLoads = arrsLoads
 // floodFields is every column Flood's torrent list, contents, peer and tracker
 // multicalls name, read at v4.16.4: torrentList.ts:6-184, torrentContent.ts:5-21,
 // torrentPeer.ts:5-32, torrentTracker.ts:5-13. The cat="$t.multicall=..." columns
-// are not here: system.listMethods does not advertise `cat`, so Flood sends the
-// `false=` column instead (clientGatewayService.ts:125). The list is still read
-// whole, and the tracker and scrape numbers those columns carry are what Flood
-// shows less of -- no torrent, file, peer or tracker is missing.
+// are not getters and are not here: they are floodLiterals.
 var floodFields = map[string]getter{
 	"d.hash":                  {},
 	"d.name":                  {},
@@ -237,22 +234,26 @@ var floodSettingGetters = []string{
 	"throttle.global_down.total",
 }
 
-// floodLiterals is the three whole columns Flood's torrent list sends that are one
-// command expression rather than a getter (torrentList.ts:147,171,184 at v4.16.4):
-// cat="$t.multicall=..." over t.hash/t.is_enabled/t.url or the scrape counts, with
-// the literal ||| separator. rTorrent expands the quoted argument itself, so the
-// exact bytes are the only form allowed: anything else carrying `$` is refused.
+// floodLiterals is the whole columns Flood's torrent list sends that are one command
+// expression rather than a getter (torrentList.ts:148,172,185,195 at v4.17.0):
+// cat="$t.multicall=..." over the tracker URLs, the scrape counts and, from v4.17.0,
+// the length of each tracker's error and warning message (never the text), with the
+// literal | and ||| separators. Flood sends each one when system.listMethods
+// advertises the commands it names, as rTorrent 0.16 does. rTorrent expands the
+// quoted argument itself, so the exact bytes are the only form allowed: anything
+// else carrying `$` is refused, and a refused column fails Flood's whole list.
 var floodLiterals = map[string]bool{
-	`cat="$t.multicall=d.hash=,t.is_enabled=,t.url=,cat={|||}"`: true,
-	`cat="$t.multicall=d.hash=,t.scrape_complete=,cat={|||}"`:   true,
-	`cat="$t.multicall=d.hash=,t.scrape_incomplete=,cat={|||}"`: true,
+	`cat="$t.multicall=d.hash=,t.is_enabled=,t.url=,cat={|||}"`:                                                                            true,
+	`cat="$t.multicall=d.hash=,t.scrape_complete=,cat={|||}"`:                                                                              true,
+	`cat="$t.multicall=d.hash=,t.scrape_incomplete=,cat={|||}"`:                                                                            true,
+	`cat="$t.multicall=d.hash=,t.is_enabled=,t.type=,string.length=(t.error_message),cat={|},string.length=(t.warning_message),cat={|||}"`: true,
 }
 
 // floodMulticall is the shape f/p/t.multicall share with d.multicall2: the target,
 // an empty view, then columns (clientGatewayService.ts:365,426,447).
 var floodMulticall = rule{lead: []role{roleValue}, rest: roleField, limit: maxFields}
 
-// floodMethods is every method Flood v4.16.4's rTorrent client sends, with the
+// floodMethods is every method Flood v4.17.0's rTorrent client sends, with the
 // shape its parameters take. It is read-only where Flood only reads and it never
 // carries execute*, method.*, schedule* or import: those families are how this
 // filter is a filter, not a proxy.

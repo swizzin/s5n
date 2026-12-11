@@ -118,10 +118,8 @@ func TestEveryClientCallArrives(t *testing.T) {
 			str(""), b64(), str(`d.directory_base.set="/data/downloads/tv"`),
 		}}},
 
-		// --- Flood v4.16.4, server/services/rTorrent/. The cat="$t.multicall=..."
-		// columns are absent here: system.listMethods does not advertise cat, so
-		// Flood asks for false= instead (clientGatewayService.ts:125) and these
-		// are the bytes it sends.
+		// --- Flood v4.16.4 and v4.17.0, server/services/rTorrent/. rTorrent 0.16
+		// advertises cat, so the cat="$t.multicall=..." columns are sent as written.
 		{Flood, "system.listMethods (clientGatewayService.ts:106-115)", call{"system.listMethods", nil}},
 		{Flood, "the torrent list (clientGatewayService.ts:168, torrentList.ts:6-184)", call{"d.multicall2", []value{
 			str(""), str("main"),
@@ -138,6 +136,23 @@ func TestEveryClientCallArrives(t *testing.T) {
 			str(`cat="$t.multicall=d.hash=,t.scrape_complete=,cat={|||}"`),
 			str("d.peers_accounted="),
 			str(`cat="$t.multicall=d.hash=,t.scrape_incomplete=,cat={|||}"`),
+		}}},
+		{Flood, "the torrent list at v4.17.0, tracker message lengths last (torrentList.ts:193-198)", call{"d.multicall2", []value{
+			str(""), str("main"),
+			str("d.hash="), str("d.name="), str("d.message="), str("d.state="), str("d.custom2="),
+			str("d.is_active="), str("d.complete="), str("d.is_private="), str("d.connection_seed="),
+			str("d.down.sequential="), str("d.is_open="), str("d.hashing="), str("d.priority="),
+			str("d.up.rate="), str("d.up.total="), str("d.down.rate="), str("d.down.total="),
+			str("d.ratio="), str("d.bytes_done="), str("d.size_bytes="), str("d.directory="),
+			str("d.custom=addtime"), str("d.custom=flood.selected_size"),
+			str("d.creation_date="), str("d.timestamp.finished="), str("d.timestamp.last_active="),
+			str("d.custom1="),
+			str(`cat="$t.multicall=d.hash=,t.is_enabled=,t.url=,cat={|||}"`),
+			str("d.peers_complete="),
+			str(`cat="$t.multicall=d.hash=,t.scrape_complete=,cat={|||}"`),
+			str("d.peers_accounted="),
+			str(`cat="$t.multicall=d.hash=,t.scrape_incomplete=,cat={|||}"`),
+			str(`cat="$t.multicall=d.hash=,t.is_enabled=,t.type=,string.length=(t.error_message),cat={|},string.length=(t.warning_message),cat={|||}"`),
 		}}},
 		{Flood, "files (clientGatewayService.ts:365, torrentContent.ts:5-21)", call{"f.multicall", []value{
 			str(testHash), str(""), str("f.path="), str("f.priority="), str("f.size_bytes="),
