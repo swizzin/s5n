@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/swizzin/s5n/hack/internal/releasefiles"
 )
 
 // imagesCmd prints whether a pull request's whole change is the two chart files an automatic
-// release ships, as KEY=VALUE for $GITHUB_OUTPUT with the reason on stderr.
+// release ships, or files that are inert, as KEY=VALUE for $GITHUB_OUTPUT with the reason on
+// stderr.
 //
 // The workflow asks it of a pull request into main: an image bump has to be tested by the
 // tree it will merge into (develop), against the decision's own file set (releasedFiles),
@@ -32,8 +35,10 @@ func imagesCmd(args []string) error {
 }
 
 // images: every path that differs between a pull request's base and head is a file an
-// automatic release ships. The diff is the three-dot one (what the branch changed), and an
-// empty diff is nothing to test. Renovate's config does not count: it is inert.
+// automatic release ships, or one that is inert. The diff is the three-dot one (what the
+// branch changed), and an empty diff is nothing to test. Renovate's config is inert: it
+// ships nothing, so an inert-only pull request answers true here and the scoped run says
+// there is nothing to scope.
 func (p planner) images(base, head string) (bool, string, error) {
 	base, head = strings.TrimSpace(base), strings.TrimSpace(head)
 	if base == "" || head == "" {
@@ -50,7 +55,7 @@ func (p planner) images(base, head string) (bool, string, error) {
 		}
 	}
 	for _, path := range changed {
-		if !releasedFiles[path] {
+		if !releasefiles.Released[path] && !releasefiles.Inert[path] {
 			other = append(other, path)
 		}
 	}
@@ -84,8 +89,8 @@ func overlayCmd(args []string) error {
 // releasedPaths is every path an automatic release may move, sorted: the set is
 // decide's, so a file added to it is merged without a second list.
 func releasedPaths() []string {
-	paths := make([]string, 0, len(releasedFiles))
-	for path := range releasedFiles {
+	paths := make([]string, 0, len(releasefiles.Released))
+	for path := range releasefiles.Released {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)

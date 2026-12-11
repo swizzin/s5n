@@ -7,31 +7,20 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/swizzin/s5n/hack/internal/releasefiles"
 	"go.yaml.in/yaml/v3"
 )
 
-// The chart's two files, the only ones a release is cut for without a maintainer: the app
-// images it blesses, and the platform pins box installs. A platform patch ships in the
-// chart (docs/box.md, "The platform layer"), so both are chart releases.
+// tagPrefix is what every release tag starts with; hack/changes reads the tag a release
+// push is since from the decision's own output.
+const tagPrefix = "s5n-v"
+
+// The chart's two files are the shared package's, so this decision and the change selection
+// cannot disagree about what a bump is.
 const (
-	tagPrefix    = "s5n-v"
-	variantsFile = "charts/s5n/variants.yaml"
-	platformFile = "charts/s5n/platform.yaml"
+	variantsFile = releasefiles.Variants
+	platformFile = releasefiles.Platform
 )
-
-// releasedFiles is every path the automatic release may have moved; anything else is a
-// maintainer's release, because CI has not proven it safe to publish unattended.
-var releasedFiles = map[string]bool{
-	variantsFile: true,
-	platformFile: true,
-}
-
-// inertFiles change on main without changing what a release is: Renovate reads its config
-// from main and nothing ships it. It is not a release on its own either. A workflow is not
-// inert, because it decides what the release job does.
-var inertFiles = map[string]bool{
-	".github/renovate.json": true,
-}
 
 // Decision is the verdict for the range since the last s5n-v* tag.
 type Decision struct {
@@ -40,6 +29,9 @@ type Decision struct {
 	// Version is the version to tag, without the s5n-v prefix, when Release
 	// is true: the last tag's patch raised by one.
 	Version string
+	// Inert is whether the range changed only files that ship nothing and that no
+	// e2e asserts, so there is nothing to release and nothing to scope.
+	Inert bool
 	// Reason is one line for the log, whichever way the verdict went.
 	Reason string
 }
@@ -62,15 +54,25 @@ func decideRange(changed []string, oldVariants, newVariants, oldPlatform, newPla
 	if len(changed) == 0 {
 		return Decision{Reason: "no commits since " + since}, nil
 	}
-	var other []string
+	var other, inert []string
 	for _, path := range changed {
-		if !releasedFiles[path] && !inertFiles[path] {
+		switch {
+		case releasefiles.Released[path]:
+		case releasefiles.Inert[path]:
+			inert = append(inert, path)
+		default:
 			other = append(other, path)
 		}
 	}
 	if len(other) > 0 {
 		sort.Strings(other)
 		return Decision{Reason: "changed since " + since + ": " + strings.Join(other, ", ") + " (an automatic release only moves " + variantsFile + " and " + platformFile + ")"}, nil
+	}
+	// Nothing moved that a release ships or an e2e asserts, and that is a known answer: the
+	// run that scopes the e2e reads it, where an empty range proves nothing.
+	if len(inert) == len(changed) {
+		sort.Strings(inert)
+		return Decision{Inert: true, Reason: "changed since " + since + ": " + strings.Join(inert, ", ") + " (inert: nothing ships it and no e2e asserts it, so there is nothing to release or to scope)"}, nil
 	}
 
 	oldApps, err := parseVariants(oldVariants)

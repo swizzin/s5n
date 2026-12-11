@@ -411,8 +411,14 @@ Dockerfile               the image the wiring Job and the init containers run
 - The e2e is scoped by `hack/changes` on pull requests into develop. A change whose paths the
   allowlist maps to one app runs that app's cell and the groups that run it; a path off the
   allowlist, or a change outside the app entries of a chart file, runs everything; a change
-  that is only documentation runs none. A push to develop or main always runs the full e2e,
-  and a push diffs against develop's last green run.
+  that is only documentation runs none. A push to develop always runs the full e2e, and a
+  push diffs against develop's last green run.
+- An automatic release is scoped by its own change, the chart's two release files. A pull
+  request into main that moves only `variants.yaml` and `platform.yaml` runs no e2e on main's
+  own tree, and its develop call runs the apps a moved image names, the platform scenarios a
+  moved pin names, and no app cell for a pin alone. The push that merges it runs that same
+  diff since the last `s5n-v*` tag before the release job decides. Any other push to main
+  runs the full e2e.
 - The e2e layers, each on its own runner:
   - the all-defaults kind smoke (`hack/e2e-kind.sh`): the default apps plus Jellyfin and a 4K
     Radarr, through `helm`, with qBittorrent on its `lt1.2` variant. It asserts the wiring

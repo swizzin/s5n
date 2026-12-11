@@ -1392,7 +1392,8 @@ maintainer tags it there. After every release, `main` is merged back into `devel
 on `main` only; `develop` gets them through the back-merge. The platform pins are bumped
 on both branches, so work on `develop` is built and tested against the platform it will
 ship on. On `main`, an app image's patch, minor or digest bump merges itself as soon as
-the full e2e is green, a minor in a pull request of its own; a major waits for the
+the e2e its own diff needs is green -- that app's cells, or a moved pin's platform
+scenarios -- a minor in a pull request of its own; a major waits for the
 maintainer. Platform pins follow the same rule, except k0s (always the maintainer's) and a
 0.x pin's minor. Renovate groups the patch and digest bumps that
 land in one window into one pull request. There is no waiting period: the upstream projects
@@ -1401,7 +1402,9 @@ push to `main`, if `main` has changed since the last `s5n-v*` tag and every chan
 is one of those bumps, CI raises the chart's patch version and tags it. Any other change
 on `main` waits for a maintainer's release, and the job names it — except Renovate's own
 config (`.github/renovate.json`), which Renovate reads from `main` and nothing ships, so
-tuning Renovate never holds a release (nor makes one). There is no off
+tuning Renovate never holds a release (nor makes one). A push whose only change since the
+last tag is that config runs no e2e either: nothing an e2e asserts moved, and the job says
+so rather than reading a known diff as an empty one. There is no off
 switch in the repo: disabling the workflow in GitHub is the kill switch. Nothing is
 released without a previous `s5n-v*` tag to build on, and nothing is published from a
 push to `develop`.
@@ -1410,9 +1413,12 @@ A pull request that only bumps those files is tested by the tree it lands on. Re
 opens them against `main`, and a pull request otherwise runs the tests of the branch it
 targets: `main`'s, which lag `develop`'s between releases -- Tautulli 2.19.1 passed
 `main`'s suite and broke on `develop`'s that way. So a pull request into `main` whose
-whole change is `variants.yaml` and/or `platform.yaml` also runs `develop`'s suite with
-its own change to those two files merged into `develop`'s (a three-way merge, as a
-back-merge would make it), and a failure there fails the pull request. The
+whole change is `variants.yaml`, `platform.yaml` or Renovate's config also runs
+`develop`'s suite with its own change to those two files merged into `develop`'s (a
+three-way merge, as a back-merge would make it), and a failure there fails the pull
+request. Renovate's config is inert: beside a bump it is passed over, and alone it leaves
+the scoped run nothing to prove, so that call runs the rest of the suite and no e2e.
+`main`'s own suite runs it and no e2e in either case. The
 set is `release images`, which reads the same files `decide` releases on, never a second
 list in the workflow; `release overlay` merges them, and refuses a bump that would
 conflict with `develop`. Any other pull request runs what
@@ -2521,7 +2527,8 @@ images. Their pins ship in the chart:
 
 1. Renovate opens a pull request when an upstream release lands for a pinned component,
    on `main` and on `develop`.
-2. CI runs the full e2e on it. On `main`, a patch or minor bump merges itself as soon as
+2. CI runs the e2e the pin's own diff needs on it: the platform scenarios and no app
+   cell. On `main`, a patch or minor bump merges itself as soon as
    it is green, and the push cuts a chart patch release like any image bump. A major waits
    for the maintainer, and so do a k0s minor (a Kubernetes minor: `box update` moves one
    per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break). A k0s patch or

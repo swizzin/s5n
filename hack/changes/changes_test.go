@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,12 +65,18 @@ func commitAll(t *testing.T, dir, msg string) {
 	gitIn(t, dir, "commit", "-q", "-m", msg)
 }
 
+// renovateConfig is the file main takes that a release does not ship and an e2e cannot
+// assert: Renovate reads it, nothing else does.
+const renovateConfig = ".github/renovate.json"
+
 // testCatalog is the apps these tests may select, by the names the chart declares.
 const testCatalog = `apps:
   bazarr:
     description: subtitles
   deluge:
     description: a client
+  qbittorrent:
+    description: a torrent client
   radarr:
     description: films
   sonarr:
@@ -80,6 +87,22 @@ const testCatalog = `apps:
 func variantsFixture(sonarr, radarr string) string {
 	return "sonarr:\n  default:\n    repository: registry.example.com/sonarr\n    digest: " + sonarr + "\n" +
 		"radarr:\n  default:\n    repository: registry.example.com/radarr\n    digest: " + radarr + "\n"
+}
+
+// zenFixture is qBittorrent's block: the build a box runs by default and the Zen 3 profile
+// beside it, whose bytes the e2e cannot run (SIGILL off a Zen 3 CPU) and which is still
+// qBittorrent's entry.
+func zenFixture(znver3 string) string {
+	return "qbittorrent:\n  default:\n    repository: registry.example.com/qbittorrent\n" +
+		"    tag: \"5.3.1-lt2.1\"\n    digest: sha256:aa\n" +
+		"  lt1.2-10g-znver3:\n    repository: registry.example.com/qbittorrent\n" +
+		"    tag: \"5.3.1-lt1.2-10g-znver3\"\n    digest: " + znver3 + "\n"
+}
+
+// platformFixture is platform.yaml: k0s and a chart pin, one per datasource shape.
+func platformFixture(k0s string) string {
+	return "k0s: " + k0s + "       # renovate: datasource=github-releases depName=k0sproject/k0s\n" +
+		"metallb: 0.16.2   # renovate: datasource=helm depName=metallb\n"
 }
 
 // valuesFixture is a values.yaml with a fact outside the apps and one entry per app.
@@ -99,6 +122,7 @@ func newRepo(t *testing.T) (string, string) {
 	writeFile(t, dir, "charts/s5n/catalog.yaml", testCatalog)
 	writeFile(t, dir, "charts/s5n/variants.yaml", variantsFixture("sha256:aa", "sha256:bb"))
 	writeFile(t, dir, "charts/s5n/values.yaml", valuesFixture(true))
+	writeFile(t, dir, "charts/s5n/platform.yaml", platformFixture("v1.37.2+k0s.1"))
 	commitAll(t, dir, "seed")
 	return dir, headOf(t, dir)
 }
@@ -511,14 +535,234 @@ func TestE2ERenameOutOfDocs(t *testing.T) {
 // TestVerdictLine pins the contract with the workflow: KEY=VALUE for
 // $GITHUB_OUTPUT, one per line, and an empty apps is every app.
 func TestVerdictLine(t *testing.T) {
-	if got := verdictLine(Verdict{Run: true, All: true}); got != "e2e=true\napps=\nplatform=true\n" {
+	if got := verdictLine(everything("x")); got != "e2e=true\napps=\nplatform=true\ncells=true\n" {
 		t.Errorf("verdictLine(everything) = %q", got)
 	}
-	if got := verdictLine(Verdict{Run: true, Apps: []string{"radarr", "sonarr"}}); got != "e2e=true\napps=radarr sonarr\nplatform=false\n" {
+	if got := verdictLine(Verdict{Run: true, Apps: []string{"radarr", "sonarr"}, Cells: true}); got != "e2e=true\napps=radarr sonarr\nplatform=false\ncells=true\n" {
 		t.Errorf("verdictLine(scoped) = %q", got)
 	}
-	if got := verdictLine(Verdict{}); got != "e2e=false\napps=\nplatform=false\n" {
+	// A platform-only bump: the platform scenarios and no cell.
+	if got := verdictLine(Verdict{Run: true, Platform: true}); got != "e2e=true\napps=\nplatform=true\ncells=false\n" {
+		t.Errorf("verdictLine(platform only) = %q", got)
+	}
+	if got := verdictLine(Verdict{}); got != "e2e=false\napps=\nplatform=false\ncells=false\n" {
 		t.Errorf("verdictLine(skipped) = %q", got)
+	}
+}
+
+// bumpBase is the chart a bump pull request starts from: the catalog, every app image in
+// variants.yaml, and two platform pins.
+func bumpBase() map[string]string {
+	return map[string]string{
+		"charts/s5n/catalog.yaml":  testCatalog,
+		"charts/s5n/variants.yaml": imageFixture("sha256:aa", "sha256:bb", "sha256:aa"),
+		"charts/s5n/platform.yaml": platformFixture("v1.37.2+k0s.1"),
+	}
+}
+
+// imageFixture is every app's entry in variants.yaml: two apps' digests and qBittorrent's
+// default build beside its Zen 3 one.
+func imageFixture(sonarr, radarr, znver3 string) string {
+	return variantsFixture(sonarr, radarr) + zenFixture(znver3)
+}
+
+// TestABumpScopesItsOwnDiff is the rule that keeps an image bump cheap: the pull request
+// is tested by develop, but what it runs is the diff it carries. A moved app image is that
+// app's cells and groups; a moved pin is the platform scenarios and no cell; both are the
+// union; anything else is the whole matrix, because the file set is the release's.
+func TestABumpScopesItsOwnDiff(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		changed  []change
+		head     map[string]string // the head side of the files the change is in
+		want     string            // verdictLine: what the changes job prints
+		reasonIn []string          // lines the log must carry
+	}{{
+		name:    "one app's digest in variants.yaml",
+		changed: []change{{status: 'M', path: variantsFile}},
+		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+		want:    "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+	}, {
+		name:    "two apps' digests in variants.yaml",
+		changed: []change{{status: 'M', path: variantsFile}},
+		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:dd", "sha256:aa")},
+		want:    "e2e=true\napps=radarr sonarr\nplatform=false\ncells=true\n",
+	}, {
+		name:    "the Zen 3 build, which the e2e cannot run",
+		changed: []change{{status: 'M', path: variantsFile}},
+		head:    map[string]string{variantsFile: imageFixture("sha256:aa", "sha256:bb", "sha256:cc")},
+		want:    "e2e=true\napps=qbittorrent\nplatform=false\ncells=true\n",
+	}, {
+		name:    "a platform pin alone",
+		changed: []change{{status: 'M', path: platformFile}},
+		head:    map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")},
+		want:    "e2e=true\napps=\nplatform=true\ncells=false\n",
+	}, {
+		name:    "a pin and an app image",
+		changed: []change{{status: 'M', path: variantsFile}, {status: 'M', path: platformFile}},
+		head: map[string]string{
+			variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"),
+			platformFile: platformFixture("v1.37.3+k0s.0"),
+		},
+		want: "e2e=true\napps=sonarr\nplatform=true\ncells=true\n",
+	}, {
+		name:    "an app image and another file",
+		changed: []change{{status: 'M', path: variantsFile}, {status: 'M', path: "go.mod"}},
+		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+		want:    "e2e=true\napps=\nplatform=true\ncells=true\n",
+	}, {
+		name:    "a comment beside the entries",
+		changed: []change{{status: 'M', path: variantsFile}},
+		head: map[string]string{variantsFile: "# the images a box runs\n" +
+			imageFixture("sha256:aa", "sha256:bb", "sha256:aa")},
+		want: "e2e=false\napps=\nplatform=false\ncells=false\n",
+	}, {
+		// Renovate's config ships nothing and asserts nothing, so a bump beside it is
+		// scoped by the bump, not by the config.
+		name:     "an app image beside Renovate's config",
+		changed:  []change{{status: 'M', path: variantsFile}, {status: 'M', path: renovateConfig}},
+		head:     map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"), renovateConfig: "{}\n"},
+		want:     "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		reasonIn: []string{renovateConfig + " -> inert: ignored"},
+	}, {
+		// An inert-only diff is a known answer, where an empty diff is not.
+		name:     "Renovate's config alone",
+		changed:  []change{{status: 'M', path: renovateConfig}},
+		head:     map[string]string{renovateConfig: "{}\n"},
+		want:     "e2e=false\napps=\nplatform=false\ncells=false\n",
+		reasonIn: []string{renovateConfig + " -> inert: ignored", "the only paths changed are inert"},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{}
+			for path, body := range bumpBase() {
+				files["base:"+path] = body
+				files["head:"+path] = body
+			}
+			for path, body := range tc.head {
+				files["head:"+path] = body
+			}
+			v := fakeFiles(files).bump(tc.changed, "base", "head")
+			if got := verdictLine(v); got != tc.want {
+				t.Errorf("the verdict is\n%swant\n%s\nreason:\n%s", got, tc.want, v.Reason)
+			}
+			if v.Reason == "" {
+				t.Error("no reason for the log")
+			}
+			for _, line := range tc.reasonIn {
+				if !strings.Contains(v.Reason, line) {
+					t.Errorf("the log does not carry %q:\n%s", line, v.Reason)
+				}
+			}
+		})
+	}
+}
+
+// TestABumpFromGit is the same rule through git: the pull request's branch sha as the event
+// carries it, the merge base as the diff's start, and a head this checkout does not have as
+// "cannot tell" rather than as a skip.
+func TestABumpFromGit(t *testing.T) {
+	dir, seed := newRepo(t)
+	gitIn(t, dir, "checkout", "-q", "-b", "renovate-qbittorrent-znver3")
+	writeFile(t, dir, "charts/s5n/variants.yaml", imageFixture("sha256:aa", "sha256:bb", "sha256:cc"))
+	commitAll(t, dir, "renovate: qBittorrent Zen 3 build")
+	r := repo{root: dir}
+	v, err := r.bump(seed, headOf(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := verdictLine(v); got != "e2e=true\napps=qbittorrent\nplatform=false\ncells=true\n" {
+		t.Fatalf("a Zen 3 bump = %q, want qbittorrent's cell alone (reason: %s)", got, v.Reason)
+	}
+	if !strings.Contains(v.Reason, "charts/s5n/variants.yaml -> qbittorrent") {
+		t.Errorf("the log does not name the moved entry:\n%s", v.Reason)
+	}
+
+	// The pull request's base is main, which this checkout may not hold.
+	if v, err := r.bump(strings.Repeat("a", 40), headOf(t, dir)); err != nil || !v.Run || !v.All {
+		t.Fatalf("a base this checkout has not: %+v, %v; want the e2e to run", v, err)
+	}
+	if v, err := r.bump("", headOf(t, dir)); err != nil || !v.Run || !v.All {
+		t.Fatalf("no base sha: %+v, %v; want the e2e to run", v, err)
+	}
+}
+
+// TestAReleasePushScopesTheTagDiff is a push to main that is an automatic release: the
+// diff since the last s5n-v* tag is what the e2e proves, by the rule a bump's pull request
+// gets. Two bumps merged one after the other are both in it, and a push that carries
+// anything else is the full matrix.
+func TestAReleasePushScopesTheTagDiff(t *testing.T) {
+	const tag = "s5n-v0.8.3"
+	type commit struct{ path, body string }
+	for _, tc := range []struct {
+		name    string
+		commits []commit
+		want    string
+	}{
+		{
+			name:    "one app image",
+			commits: []commit{{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")}},
+			want:    "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		},
+		{
+			name:    "a pin alone",
+			commits: []commit{{platformFile, platformFixture("v1.37.3+k0s.0")}},
+			want:    "e2e=true\napps=\nplatform=true\ncells=false\n",
+		},
+		{
+			name: "two bumps, one after the other",
+			commits: []commit{
+				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+				{platformFile, platformFixture("v1.37.3+k0s.0")},
+			},
+			want: "e2e=true\napps=sonarr\nplatform=true\ncells=true\n",
+		},
+		{
+			name: "a bump and a hand fix",
+			commits: []commit{
+				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+				{"code.go", "package main\n\n// a hand fix\n"},
+			},
+			want: "e2e=true\napps=\nplatform=true\ncells=true\n",
+		},
+		{
+			// Renovate's config is in the range without being a bump: the app image
+			// beside it is what the e2e proves.
+			name: "a bump and Renovate's config",
+			commits: []commit{
+				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+				{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"},
+			},
+			want: "e2e=true\napps=sonarr\nplatform=false\ncells=true\n",
+		},
+		{
+			// Since the last tag main took nothing an e2e asserts: there is nothing
+			// to scope, and that is not the same as an empty diff.
+			name:    "Renovate's config alone",
+			commits: []commit{{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"}},
+			want:    "e2e=false\napps=\nplatform=false\ncells=false\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gitIn(t, dir, "init", "-q", "-b", "main")
+			for path, body := range bumpBase() {
+				writeFile(t, dir, path, body)
+			}
+			writeFile(t, dir, "code.go", "package main\n")
+			commitAll(t, dir, "release: s5n 0.8.3")
+			gitIn(t, dir, "tag", tag)
+			for i, c := range tc.commits {
+				writeFile(t, dir, c.path, c.body)
+				commitAll(t, dir, fmt.Sprintf("bump %d", i+1))
+			}
+			v, err := (repo{root: dir}).bump(tag, headOf(t, dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := verdictLine(v); got != tc.want {
+				t.Fatalf("a release push = %q, want %q (reason: %s)", got, tc.want, v.Reason)
+			}
+		})
 	}
 }
 

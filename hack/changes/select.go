@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/hack/internal/releasefiles"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -54,6 +55,14 @@ var confPackages = map[string][]string{
 	"ttlconf":   {"tautulli"},
 }
 
+// The two files an automatic release moves are the shared package's, so this selection and
+// hack/release cannot disagree about what a bump is. A bump pull request changes them and
+// nothing else.
+const (
+	variantsFile = releasefiles.Variants
+	platformFile = releasefiles.Platform
+)
+
 // chartFile is one file the chart keeps its per-app facts in. Its diff is read as a
 // parsed document, not by line: a Renovate digest bump under one app's key selects that
 // app, while a comment beside it, a reordering or a re-indent selects nothing.
@@ -71,7 +80,7 @@ var chartFiles = []chartFile{
 	{path: "charts/s5n/values.yaml", entry: "apps.%s", split: entriesAt("apps")},
 	{path: "charts/s5n/values.schema.json", entry: "properties.apps.properties.%s", split: entriesAt("properties", "apps", "properties")},
 	// variants.yaml is nothing but the per-app entries, so anything in it is an app's.
-	{path: "charts/s5n/variants.yaml", split: entireDoc},
+	{path: variantsFile, split: entireDoc},
 }
 
 // notAnApp is the internal/<x>conf package that writes no app's config, so the guard in
@@ -84,10 +93,11 @@ type selector struct {
 	read func(rev, path string) ([]byte, error)
 }
 
-// decide is the whole rule: the e2e is skipped when every path is documentation, one
+// decide is the allowlist's rule: the e2e is skipped when every path is documentation, one
 // app's cell and groups run when every path is on the allowlist, and everything runs
-// otherwise. A push is never scoped -- only a pull request is -- because develop is what a
-// release ships.
+// otherwise. A push to develop is never scoped by it -- develop is what a release ships --
+// so scope is a pull request's: the one push that is scoped is a release's own, by the two
+// files it moves (bump).
 func (s selector) decide(changed []change, base, head string, scope bool) Verdict {
 	var rows []string
 	var kept []change
@@ -100,21 +110,19 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 	}
 	if len(kept) == 0 {
 		if len(changed) == 0 {
-			return Verdict{Run: true, All: true,
-				Reason: "selection: every app\nplatform: runs\nthe e2e runs: no path changed"}
+			return everything("selection: every app\nplatform: runs\nthe e2e runs: no path changed")
 		}
 		rows = append(rows, fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed)))
 		return Verdict{Reason: strings.Join(rows, "\n")}
 	}
 	if !scope {
-		return Verdict{Run: true, All: true,
-			Reason: "selection: every app\nplatform: runs\nthe e2e runs: a push is never scoped"}
+		return everything("selection: every app\nplatform: runs\nthe e2e runs: a push is never scoped")
 	}
 	// The apps the head chart declares: a selection may only name one of them, because a
 	// cell and a group are built from this manifest.
 	names, err := s.catalogApps(head)
 	if err != nil {
-		return Verdict{Run: true, All: true, Reason: "the e2e runs, every app: " + err.Error()}
+		return everything("the e2e runs, every app: " + err.Error())
 	}
 	want := map[string]bool{}
 	all := false
@@ -139,7 +147,7 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 	if all {
 		rows = append(rows, "selection: every app")
 		rows = append(rows, "platform: runs")
-		return Verdict{Run: true, All: true, Reason: strings.Join(rows, "\n")}
+		return everything(strings.Join(rows, "\n"))
 	}
 	if len(want) == 0 {
 		// Every changed path is outside the app entries a chart file keeps, which is a
@@ -150,7 +158,102 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 	apps := sortedKeys(want)
 	rows = append(rows, "selection: "+strings.Join(apps, " "))
 	rows = append(rows, "platform: skipped")
-	return Verdict{Run: true, Apps: apps, Reason: strings.Join(rows, "\n")}
+	return Verdict{Run: true, Apps: apps, Cells: true, Reason: strings.Join(rows, "\n")}
+}
+
+// bump is an automatic release's own diff, wherever it is proven: an image bump's pull
+// request into main, which ci.yaml lays over develop for its suite, or a push to main whose
+// net change since the last tag is the two files a release moves (hack/release decides). A
+// moved variants.yaml entry selects that app's cell and groups; a moved platform.yaml pin
+// is the platform scenarios and no cell at all; both are the union. An inert path is passed
+// over: it ships nothing and no test reads it, so it neither widens a bump nor is one, and a
+// diff of nothing else is a known answer rather than an empty one. A path outside the two
+// files is every app, whatever the caller's own gate said: this is the selection's
+// question, not that gate's.
+func (s selector) bump(changed []change, base, head string) Verdict {
+	if len(changed) == 0 {
+		return everything("the e2e runs, every app: no path changed")
+	}
+	var rows []string
+	var kept []change
+	for _, c := range changed {
+		if releasefiles.Inert[c.path] && (c.old == "" || releasefiles.Inert[c.old]) {
+			rows = append(rows, c.path+" -> inert: ignored")
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) == 0 {
+		rows = append(rows, "the e2e is skipped: the only paths changed are inert")
+		return Verdict{Reason: strings.Join(rows, "\n")}
+	}
+	want := map[string]bool{}
+	platform := false
+	for _, c := range kept {
+		// A bump edits lines, and a file that moved is not a bump: it is not this rule's
+		// to scope.
+		if c.old != "" {
+			return everything(c.old + " -> " + c.path + " -> a file moved: every app")
+		}
+		switch c.path {
+		case variantsFile:
+			names, err := s.catalogApps(head)
+			if err != nil {
+				return everything("the e2e runs, every app: " + err.Error())
+			}
+			f, ok := chartFileAt(variantsFile)
+			if !ok {
+				return everything(variantsFile + " -> no chart file rule: every app")
+			}
+			apps, lines, all := s.chartApps(f, base, head, names)
+			rows = append(rows, lines...)
+			if all {
+				return everything(strings.Join(rows, "\n"))
+			}
+			for _, app := range apps {
+				want[app] = true
+			}
+		case platformFile:
+			// A pin is a line in a file that stays: a deleted one is no bump this rule
+			// can scope, as a deleted variants.yaml is not.
+			if c.status == 'D' {
+				rows = append(rows, platformFile+" -> deleted: every app")
+				return everything(strings.Join(rows, "\n"))
+			}
+			platform = true
+			rows = append(rows, platformFile+" -> the platform scenarios")
+		default:
+			rows = append(rows, c.path+" -> not a bump file: every app")
+			return everything(strings.Join(rows, "\n"))
+		}
+	}
+	apps := sortedKeys(want)
+	if len(apps) == 0 && !platform {
+		rows = append(rows, "the e2e is skipped: no app entry or pin changed")
+		return Verdict{Reason: strings.Join(rows, "\n")}
+	}
+	// No app's entry moved in a platform-only bump, so no cell can assert it: the pin is
+	// what the platform scenarios install.
+	if len(apps) == 0 {
+		rows = append(rows, "selection: no app cell", "platform: runs")
+		return Verdict{Run: true, Platform: true, Reason: strings.Join(rows, "\n")}
+	}
+	runs := "skipped"
+	if platform {
+		runs = "runs"
+	}
+	rows = append(rows, "selection: "+strings.Join(apps, " "), "platform: "+runs)
+	return Verdict{Run: true, Apps: apps, Platform: platform, Cells: true, Reason: strings.Join(rows, "\n")}
+}
+
+// chartFileAt is the per-app rule for one path, if the selection reads it.
+func chartFileAt(path string) (chartFile, bool) {
+	for _, f := range chartFiles {
+		if f.path == path {
+			return f, true
+		}
+	}
+	return chartFile{}, false
 }
 
 // pathApps is what one changed path selects, the lines the job logs, and whether the path
