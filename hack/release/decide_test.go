@@ -112,6 +112,16 @@ func TestDecideRange(t *testing.T) {
 			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
+			// go.mod moves on develop but never in a release: a push to main whose
+			// range holds it is a release merge, and that push runs the whole matrix.
+			name:    "a Go module bump beside a digest bump is a maintainer's release",
+			changed: []string{"go.mod", "go.sum", variantsFile},
+			oldV:    variants, newV: variantsYAML("5.0.0.2907", hex64("b")),
+			oldP: platform, newP: platform,
+			prev:     "0.2.0",
+			reasonIn: []string{"go.mod"},
+		},
+		{
 			// Inert is not the same answer as an empty range: main moved, and what
 			// it moved is a file nothing ships and no e2e asserts. The run that
 			// reads this output skips the e2e, and no release is cut.
@@ -139,12 +149,13 @@ func TestDecideRange(t *testing.T) {
 			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
-			name:    "a major bump does not release",
+			// Renovate leaves a major to a person, so one on main was merged by
+			// hand, and that merge is the maintainer's call.
+			name:    "a major bump merged by hand releases",
 			changed: []string{variantsFile},
 			oldV:    variants, newV: variantsYAML("6.0.0.2907", hex64("a")),
 			oldP: platform, newP: platform,
-			prev:     "0.2.0",
-			reasonIn: []string{"major bump"},
+			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
 			name:    "a platform patch releases the chart",
@@ -209,13 +220,12 @@ func TestDecideRange(t *testing.T) {
 			reasonIn: []string{"neither"},
 		},
 		{
-			name:    "a k0s minor does not release",
+			name:    "a k0s minor merged by hand releases",
 			changed: []string{platformFile},
 			oldV:    variants, newV: variants,
-			oldP:     platform,
-			newP:     []byte(strings.Replace(string(platform), "v1.37.2+k0s.1", "v1.38.0+k0s.1", 1)),
-			prev:     "0.2.0",
-			reasonIn: []string{"k0s", "minor bump"},
+			oldP: platform,
+			newP: []byte(strings.Replace(string(platform), "v1.37.2+k0s.1", "v1.38.0+k0s.1", 1)),
+			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
 			// The sums are written in the pull request that moves the pin, and
@@ -251,13 +261,12 @@ func TestDecideRange(t *testing.T) {
 			reasonIn: []string{"k0sSHA256amd64", "the k0s version did not"},
 		},
 		{
-			name:    "a k0s minor that carries its sums does not release",
+			name:    "a k0s minor that carries its sums releases",
 			changed: []string{platformFile},
 			oldV:    variants, newV: variants,
-			oldP:     platformWithSums("v1.37.2+k0s.1", strings.Repeat("1", 64), strings.Repeat("2", 64)),
-			newP:     platformWithSums("v1.38.0+k0s.1", strings.Repeat("3", 64), strings.Repeat("4", 64)),
-			prev:     "0.2.0",
-			reasonIn: []string{"k0s", "minor bump"},
+			oldP: platformWithSums("v1.37.2+k0s.1", strings.Repeat("1", 64), strings.Repeat("2", 64)),
+			newP: platformWithSums("v1.38.0+k0s.1", strings.Repeat("3", 64), strings.Repeat("4", 64)),
+			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
 			name:    "a checksum added to the file does not release",

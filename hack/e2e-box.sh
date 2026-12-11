@@ -52,6 +52,10 @@
 #                 behind the login (or the app's own), its client paths answering
 #                 without one, and its own state read back. hack/e2ecells prints the
 #                 matrix.
+#   shard         several cells in turn on one cluster, chosen by E2E_SHARD_CELLS: one
+#                 registry, chart package, kind cluster, image and box build and, for the
+#                 first cell, one platform install; then each cell's own flow, with a
+#                 PASS or FAIL line each. hack/e2ecells -shard packs the cells.
 #   group         one wiring group from hack/e2e/groups.yaml, chosen by E2E_GROUP_*:
 #                 its apps switched on, every catalog edge inside it asserted on the
 #                 wiring Job's receipt, and each caller's own test of each callee
@@ -69,13 +73,20 @@
 # every host-side name carries this checkout's id (see THE RUN'S IDENTITY), so two
 # worktrees never meet. A scenario that waited for a slot counts from when it got one.
 #
-# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|cell|group|all]   (default: all)
+# Usage: hack/e2e-box.sh [--keep] [fresh|jellyfin|preinstalled|foreign-gateway|update|upgrade|migrate|migrate-keep|migrate-home|cell|shard|group|all]   (default: all)
 #
 # `cell` is one catalog app alone in its release, named by the environment
 # (E2E_CELL_APP, with the apps its requirements bring, how the chart serves it and the
 # paths it leaves out of the login): hack/e2ecells prints those for the job's matrix.
 # Its source is seeded through the app's own API and migrated onto the same cluster,
 # so a cell proves the app's migration as well as the chart's install.
+#
+# `shard` is several of those cells in turn on one cluster, named by the environment
+# (E2E_SHARD_CELLS, the cells hack/e2ecells -shard packed into this job): the setup
+# every cell pays -- the registry, the chart package, the kind cluster, the image and
+# box build -- and the platform install are paid once, and each cell then runs its whole
+# flow. A cell is a shard of one; a shard prints a PASS or FAIL line per cell and fails
+# the job if any cell failed.
 #
 # `group` is one wiring group, named by the environment (E2E_GROUP_NAME, with its apps,
 # the wiring Job's receipt rows its edges write, and whether it is the migrated one):
@@ -135,13 +146,13 @@ SCENARIO=all
 for arg in "$@"; do
   case "$arg" in
     --keep) KEEP=--keep ;;
-    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | cell | group | all) SCENARIO=$arg ;;
+    fresh | jellyfin | preinstalled | foreign-gateway | update | upgrade | migrate | migrate-keep | migrate-home | cell | shard | group | all) SCENARIO=$arg ;;
     -h | --help)
       sed -n '2,/^set -euo pipefail/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, cell, group or all)" >&2
+      echo "unknown argument: $arg (want fresh, jellyfin, preinstalled, foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home, cell, shard, group or all)" >&2
       exit 2
       ;;
   esac
@@ -318,6 +329,20 @@ case "$SCENARIO" in
     CLUSTER="s5n-cell-${E2E_CELL_APP}"
     DOMAIN="cell-${E2E_CELL_APP}.example.test"
     ;;
+  shard)
+    # The shard's first app names its cluster and domain: an app is in one shard only,
+    # so two shards of a selection never share a name, and a catalog name is a label.
+    shard_first=${E2E_SHARD_NAME%% *}
+    case "${shard_first:-}" in
+      [a-z0-9] | [a-z0-9][a-z0-9-]*) ;;
+      *)
+        echo "shard: E2E_SHARD_NAME='${E2E_SHARD_NAME:-}' does not start with an app name; hack/e2ecells -shard prints the matrix" >&2
+        exit 2
+        ;;
+    esac
+    CLUSTER="s5n-shard-${shard_first}"
+    DOMAIN="shard-${shard_first}.example.test"
+    ;;
   group)
     # The group's own name is in the cluster's, so two groups never share a node.
     CLUSTER="s5n-group-${E2E_GROUP_NAME:-}"
@@ -361,7 +386,7 @@ REGISTRY=""
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -387,7 +412,7 @@ if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migr
   }
 fi
 # The registry is a container on this host: it must not outlive the run.
-# shellcheck disable=SC2317 # the EXIT trap runs it, after the script's own last line
+# shellcheck disable=SC2317,SC2329 # the EXIT trap runs it, after the script's own last line
 cleanup() {
   # The line every log ends with has to be the scenario's own answer.
   local code=$?
@@ -567,7 +592,7 @@ sign_chart "$CHART_VERSION" || exit 1
 
 # A leftover cluster from an interrupted run is deleted, not reused: its platform would make
 # the probes say "use".
-if $KIND get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+if leftover_clusters=$($KIND get clusters 2>/dev/null) && grep -qx "$CLUSTER" <<<"$leftover_clusters"; then
   log "deleting the leftover kind cluster (this test needs a fresh one)"
   $KIND delete cluster --name "$CLUSTER"
 fi
@@ -666,8 +691,12 @@ done
 # s5n variant names (the override hack/e2e-kind.sh passes as --set), and it is
 # not a catalog question, so configure has no opinion about it. It has to exist
 # before bootstrap: bootstrap hands over to configure, which reads it.
-log "root's values file: the tuning configure must leave alone"
-cat >"$WORK/values.yaml" <<EOF
+#
+# A shard writes it again before each cell: a cell appends its app's block to this file,
+# and without it the chart's default wiring image is a published tag this node has not
+# got, which the network policy proof's pods would try to pull.
+base_values() {
+  cat >"$WORK/values.yaml" <<EOF
 wiring:
   image:
     # The locally built image, under the repository the chart's s5n variant
@@ -675,6 +704,9 @@ wiring:
     # this checkout's id (see THE RUN'S IDENTITY).
     tag: ${IMAGE_TAG}
 EOF
+}
+log "root's values file: the tuning configure must leave alone"
+base_values
 # The fresh scenario's ACME server is Pebble, not Let's Encrypt: the values
 # file forces the production issuer, so the Certificate names s5n-letsencrypt
 # and the test can prove the HTTP-01 path without the internet.
@@ -834,8 +866,9 @@ platform_spec() {
 
 # The probe is the Gateway's own status; a throwaway Service's name is a tripwire.
 no_probe_service() {
-  if $K get service -A --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null |
-    grep -qx box-loadbalancer-probe; then
+  local service_names
+  if service_names=$($K get service -A --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null) &&
+    grep -qx box-loadbalancer-probe <<<"$service_names"; then
     echo "something created a box-loadbalancer-probe Service: the Gateway is the probe"
     fail=1
   fi
@@ -884,7 +917,9 @@ host_cert() { printf 's5n-tls-%s' "$(printf '%s' "$1" | tr '.' '-')"; }
 # whose other platforms were never fetched, and kind's import fails on the first.
 retag_pinned() {
   local node="${CLUSTER}-control-plane"
-  if ! docker exec "$node" ctr --namespace k8s.io images ls -q | grep -qxF "$1@$2"; then
+  local images
+  if ! images=$(docker exec "$node" ctr --namespace k8s.io images ls -q) ||
+    ! grep -qxF "$1@$2" <<<"$images"; then
     if ! docker exec "$node" crictl pull "$1@$2" >/dev/null; then
       echo "pulling $1@$2 into the node failed"
       return 1
@@ -1248,12 +1283,12 @@ assert_oidc() { # assert_oidc <domain> <app> <environment prefix>
       for want in 'oidc:' 'enabled: true' "clientId: \"${NS}-${app}\"" \
                   "issuerUrl: \"https://${domain}/auth\"" 'trustProxyHeaders: true' \
                   'password:' 'enabled: false'; do
-        printf '%s' "$config" | grep -qF -- "$want" ||
+        grep -qF -- "$want" <<<"$config" ||
           { echo "${app}'s config.yaml has no ${want}"; fail=1; }
       done
-      printf '%s' "$config" | grep -qF 'noauth: true' &&
+      grep -qF 'noauth: true' <<<"$config" &&
         { echo "${app}'s config.yaml carries noauth beside the provider"; fail=1; }
-      printf '%s' "$config" | grep -qi 'clientSecret' &&
+      grep -qi 'clientSecret' <<<"$config" &&
         { echo "${app}'s config.yaml carries the client secret: a ConfigMap is not a Secret"; fail=1; }
       secret_name=$($K -n "$NS" get statefulset "$app" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FILEBROWSER_OIDC_CLIENT_SECRET")].valueFrom.secretKeyRef.name}' 2>/dev/null || true)
       local secret_key
@@ -1342,17 +1377,17 @@ for c in conf.get("identity_providers", {}).get("oidc", {}).get("clients", []):
   esac
 
   # The policy is this seedbox's and admits only this box's account.
-  printf '%s' "$policy" | grep -q "authorization_policy: '${NS}'" ||
+  grep -q "authorization_policy: '${NS}'" <<<"$policy" ||
     { echo "${app}'s client does not name this box's authorization policy"; fail=1; }
-  printf '%s' "$policy" | grep -q "user:${LOGIN}" ||
+  grep -q "user:${LOGIN}" <<<"$policy" ||
     { echo "the policy admits no ${LOGIN}: the rule and the login's account disagree"; fail=1; }
 
   # The anchor, when the box's certificate is not publicly trusted: the root the pod mounts.
   anchor=$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null || true)
   if [ -n "$anchor" ]; then
-    printf '%s' "$anchor" | grep -q "BEGIN CERTIFICATE" ||
+    grep -q "BEGIN CERTIFICATE" <<<"$anchor" ||
       { echo "the anchor ConfigMap carries no certificate"; fail=1; }
-    printf '%s' "$anchor" | grep -q "PRIVATE KEY" &&
+    grep -q "PRIVATE KEY" <<<"$anchor" &&
       { echo "the anchor ConfigMap carries a private key"; fail=1; }
     echo "  anchor: $(printf '%s' "$anchor" | grep -c 'BEGIN CERTIFICATE') certificate(s) in ${NS}/s5n-host-ca"
   else
@@ -3265,12 +3300,12 @@ PYPBH
   echo "  startup-wizard init container exit: ${jf_init_exit}"
   [ "$jf_init_exit" = 0 ] || { echo "the wizard's init container did not succeed (${jf_init_exit})"; fail=1; }
   jf_init_log=$($K -n "$NS" logs jellyfin-0 -c startup-wizard 2>/dev/null || true)
-  printf '%s\n' "$jf_init_log" | grep -q 'startup wizard: complete' ||
+  grep -q 'startup wizard: complete' <<<"$jf_init_log" ||
     { echo "the init container has no 'startup wizard: complete' line"; fail=1; }
-  printf '%s\n' "$jf_init_log" | grep -q 'Kestrel is listening on 127.0.0.1' ||
+  grep -q 'Kestrel is listening on 127.0.0.1' <<<"$jf_init_log" ||
     { echo "the init container's server did not bind loopback"; fail=1; }
   jf_main_mounts=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{range .spec.containers[?(@.name=="jellyfin")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
-  if printf '%s\n' "$jf_main_mounts" | grep -qxF keys; then
+  if grep -qxF keys <<<"$jf_main_mounts"; then
     echo "the app container mounts the person's Jellyfin password"
     fail=1
   fi
@@ -4268,7 +4303,7 @@ EOF
   esac
   # Every app is a row, ready ones included: the fresh box's qBittorrent is up, on
   # the image it runs in its own column.
-  printf '%s\n' "$status_out" | grep -qE '^· qbittorrent +[^ ]+ +ready ' ||
+  grep -qE '^· qbittorrent +[^ ]+ +ready ' <<<"$status_out" ||
     { echo "the apps block does not list qbittorrent on its image and ready:"; printf '%s\n' "$status_out" | grep -iE 'qbittorrent' | head -3; fail=1; }
   # No timer file where status looks is "timer not installed", before any clock time.
   status_none=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
@@ -4367,8 +4402,12 @@ PY
     python3 -c 'import json,sys; d=json.load(sys.stdin); v=d["apps"]["sonarr"]["resources"]["limits"]["memory"]; print("release sonarr memory limit =", v); sys.exit(0 if v=="1Gi" else 1)' ||
     { echo "the release does not hold the edited value"; fail=1; }
   # The container spec carrying the new limit is the proof it reached the workload.
-  $K -n "$NS" get statefulset sonarr -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}' |
-    grep -qx '1Gi' || { echo "sonarr's pod spec does not carry the new limit"; fail=1; }
+  local sonarr_memory
+  if ! sonarr_memory=$($K -n "$NS" get statefulset sonarr -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}') ||
+    ! grep -qx '1Gi' <<<"$sonarr_memory"; then
+    echo "sonarr's pod spec does not carry the new limit"
+    fail=1
+  fi
 
   # The other file must be untouched: the grant is root's and nothing changed.
   [ "$(sha256sum "$WORK/grant.yaml" | cut -d' ' -f1)" = "$grant_before" ] ||
@@ -5198,12 +5237,12 @@ PY
     *"· s5n ${CHART_VERSION}") ;;
     *) echo "box status does not report the deployed release on an empty box: ${status_first}"; fail=1 ;;
   esac
-  printf '%s\n' "$status_out" | sed -n 2p | grep -qE '^  ● ok ' ||
+  grep -qE '^  ● ok ' < <(sed -n 2p <<<"$status_out") ||
     { echo "box status lists a problem on an empty box"; fail=1; }
-  printf '%s\n' "$status_out" | grep -qxF "apps" ||
+  grep -qxF "apps" <<<"$status_out" ||
     { echo "box status has no apps block on an empty box"; fail=1; }
   # The heading is followed by its one `none` row, never by an app.
-  printf '%s\n' "$status_out" | sed -n '/^apps$/,+1p' | grep -qxF '· none' ||
+  grep -qxF '· none' < <(sed -n '/^apps$/,+1p' <<<"$status_out") ||
     { echo "the apps block on an empty box does not say none"; fail=1; }
 
   # ---- the claims outlive the release ----------------------------------------
@@ -5532,18 +5571,18 @@ PY
   listeners=$($K -n s5n-gateway get gateway s5n -o jsonpath='{range .spec.listeners[*]}{.name}{"\n"}{end}')
   certs=$($K -n s5n-gateway get certificate -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
   for want in "http-${new_flat}" "https-${new_flat}" "https-${box_flat}"; do
-    printf '%s\n' "$listeners" | grep -qx -- "$want" ||
+    grep -qx -- "$want" <<<"$listeners" ||
       { echo "the Gateway has no listener ${want} after the rename:"; printf '%s\n' "$listeners"; fail=1; }
   done
   for gone in "http-${old_flat}" "https-${old_flat}"; do
-    if printf '%s\n' "$listeners" | grep -qx -- "$gone"; then
+    if grep -qx -- "$gone" <<<"$listeners"; then
       echo "the Gateway still has the listener ${gone} for a name box no longer serves"
       fail=1
     fi
   done
-  printf '%s\n' "$certs" | grep -qx -- "s5n-tls-${new_flat}" ||
+  grep -qx -- "s5n-tls-${new_flat}" <<<"$certs" ||
     { echo "requests.${DOMAIN} has no Certificate after the rename:"; printf '%s\n' "$certs"; fail=1; }
-  if printf '%s\n' "$certs" | grep -qx -- "s5n-tls-${old_flat}"; then
+  if grep -qx -- "s5n-tls-${old_flat}" <<<"$certs"; then
     echo "the Certificate for ${SEERR_HOST} outlived the name box stopped serving"
     fail=1
   fi
@@ -5724,8 +5763,12 @@ PY
   [ -n "$root_crt" ] || { echo "the box root's Secret cert-manager/s5n-root-ca is empty or missing"; fail=1; }
   # Browsers are withdrawing trust from CA keys on P-256, so box writes a P-384 one.
   printf '%s\n' "$root_crt" >"$WORK/root-ca.pem"
-  openssl x509 -in "$WORK/root-ca.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
-    { echo "the box root's key is not ECDSA P-384"; fail=1; }
+  local root_text
+  if ! root_text=$(openssl x509 -in "$WORK/root-ca.pem" -noout -text 2>/dev/null) ||
+    ! grep -q "ASN1 OID: secp384r1" <<<"$root_text"; then
+    echo "the box root's key is not ECDSA P-384"
+    fail=1
+  fi
   # A CA issuer over the root, not the bare self-signed one 0.3.0 shipped.
   [ "$($K get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}' || true)" = s5n-root-ca ] ||
     { echo "s5n-selfsigned is not a CA issuer over s5n-root-ca"; fail=1; }
@@ -6021,8 +6064,12 @@ EOF
   done
   [ -n "$p256_root" ] || { echo "the P-256 root never came back"; fail=1; }
   printf '%s\n' "$p256_root" >"$WORK/root-ca-p256.pem"
-  openssl x509 -in "$WORK/root-ca-p256.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: prime256v1" ||
-    { echo "the simulated previous root is not ECDSA P-256"; fail=1; }
+  local p256_text
+  if ! p256_text=$(openssl x509 -in "$WORK/root-ca-p256.pem" -noout -text 2>/dev/null) ||
+    ! grep -q "ASN1 OID: prime256v1" <<<"$p256_text"; then
+    echo "the simulated previous root is not ECDSA P-256"
+    fail=1
+  fi
   # A host issued from that root is what the upgrade has to move.
   $K -n s5n-gateway delete secret "$cert" --ignore-not-found >/dev/null ||
     { echo "could not delete the host's Secret to issue it from the P-256 root"; fail=1; }
@@ -6052,8 +6099,12 @@ EOF
     { echo "the plan did not name the root's replacement"; fail=1; }
   rekey_root=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d || true)
   printf '%s\n' "$rekey_root" >"$WORK/root-ca-rekeyed.pem"
-  openssl x509 -in "$WORK/root-ca-rekeyed.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
-    { echo "the root is not ECDSA P-384 after the upgrade"; fail=1; }
+  local rekey_text
+  if ! rekey_text=$(openssl x509 -in "$WORK/root-ca-rekeyed.pem" -noout -text 2>/dev/null) ||
+    ! grep -q "ASN1 OID: secp384r1" <<<"$rekey_text"; then
+    echo "the root is not ECDSA P-384 after the upgrade"
+    fail=1
+  fi
   [ "$rekey_root" != "$p256_root" ] ||
     { echo "bootstrap kept the P-256 root"; fail=1; }
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
@@ -7792,7 +7843,7 @@ upgrade_box() {
     fail=1
     return 0
   fi
-  if ! printf '%s\n' "$published" | grep -qxF "$UPGRADE_FROM"; then
+  if ! grep -qxF "$UPGRADE_FROM" <<<"$published"; then
     echo "ghcr holds no ${UPGRADE_FROM}, the release this scenario installs: updates from it cannot be tested"
     fail=1
     return 0
@@ -8188,7 +8239,7 @@ box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
 # way to write the guard for real without filtering this machine.
 box_node_root() { box_node_run 0 1 "$@"; }
 # box_node_root_nocap is the same without CAP_NET_ADMIN: a container's root.
-# shellcheck disable=SC2317 # node_bootstrap runs what it is handed as its third argument
+# shellcheck disable=SC2317,SC2329 # node_bootstrap runs what it is handed as its third argument
 box_node_root_nocap() { box_node_run 0 0 "$@"; }
 # box_node_nobody is the uid the guard keeps out, inside the same namespaces.
 box_node_nobody() { box_node_run 65534 0 "$@"; }
@@ -9594,7 +9645,7 @@ migrate_source_tautulli() { # migrate_source_tautulli <src> <key out>
   [ -s "$file" ] || { echo "the source Tautulli wrote no config.ini"; return 1; }
   # A key with a capital in it would be one Tautulli never reads (ConfigObj keys are
   # case-sensitive), so the migration would count a setting that never was one.
-  if sed -n 's/^\([^ ]*\) = .*/\1/p' "$file" | grep -q '[A-Z]'; then
+  if grep -q '[A-Z]' < <(sed -n 's/^\([^ ]*\) = .*/\1/p' "$file"); then
     echo "the source Tautulli's config.ini has keys with capitals in them, and the app writes and reads lower-case ones only:"
     sed -n 's/^\([^ ]*\) = .*/\1/p' "$file" | grep '[A-Z]' | head -3 | sed 's/^/    /'
     return 1
@@ -10001,7 +10052,7 @@ EOF
     return 1
   fi
   # The source's Movies section is box's movies directory.
-  if ! printf '%s\n' "$got" | grep -qx 'root:/data/media/movies'; then
+  if ! grep -qx 'root:/data/media/movies' <<<"$got"; then
     echo "Plex's section on the source's Movies is not /data/media/movies after the migration:"
     printf '%s\n' "$got" | sed 's/^/    /'
     return 1
@@ -10349,8 +10400,9 @@ PY
   fi
   grep -qF "nothing to change" "$WORK/apply-rehearsal-again.txt" ||
     { echo "a second box apply on the rehearsal box changed the release:"; cat "$WORK/apply-rehearsal-again.txt"; return 1; }
-  if kubectl --context "$ctx" -n "$NS" get networkpolicy s5n-egress -o yaml 2>/dev/null \
-    | grep -q '0.0.0.0/0'; then
+  local np_yaml
+  if np_yaml=$(kubectl --context "$ctx" -n "$NS" get networkpolicy s5n-egress -o yaml 2>/dev/null) &&
+    grep -q '0.0.0.0/0' <<<"$np_yaml"; then
     echo "a second box apply unlocked the rehearsal box: its egress policy has the internet rule again"
     return 1
   fi
@@ -11418,7 +11470,7 @@ print(((rec.get("autobrr") or {}).get("clients") or {}).get(sys.argv[1], ""))' "
         { echo "the box's Tautulli config.ini has no \"${want}\""; fail=1; }
     done
     # The app's spelling, kept: the rewriter edits values, never key names.
-    if sed -n 's/^\([^ ]*\) = .*/\1/p' <<<"$tautulli_conf" | grep -q '[A-Z]'; then
+    if grep -q '[A-Z]' < <(sed -n 's/^\([^ ]*\) = .*/\1/p' <<<"$tautulli_conf"); then
       echo "the box's Tautulli config.ini gained a key with a capital in it, and the app writes and reads lower-case ones only:"
       sed -n 's/^\([^ ]*\) = .*/\1/p' <<<"$tautulli_conf" | grep '[A-Z]' | head -3 | sed 's/^/    /'
       fail=1
@@ -12578,7 +12630,7 @@ migrate_source_apps() { # migrate_source_apps <file> <src> <uid> <gid> <app>...
 
 # migrate_apps_src_read_key <config.xml>: one Arr's API key, waiting for the app to
 # write it.
-# shellcheck disable=SC2317 # called from hack/e2e/apps/*.sh
+# shellcheck disable=SC2317,SC2329 # called from hack/e2e/apps/*.sh
 migrate_apps_src_read_key() { # migrate_apps_src_read_key <config.xml>
   local i
   for i in $(seq 1 180); do
@@ -12968,7 +13020,7 @@ cell_values() { # cell_values <app> <file>
   "$fn" "$2"
 }
 
-# ---- scenario: cell ---------------------------------------------------------
+# ---- scenario: cell and shard ------------------------------------------------
 # One catalog app, alone in its release: the app the catalog names, plus exactly the
 # apps its `requires` bring. hack/e2ecells prints the rest of what this asserts -- how
 # the chart serves it, and the prefixes it answers without a session -- so a new app
@@ -12982,7 +13034,12 @@ cell_values() { # cell_values <app> <file>
 # where the catalog says the app signs people in itself, the app's own answer; each
 # client path answering without a session; no app in the release that this cell did not
 # bring; and the app reading back what its source seeded.
-cell_box() {
+#
+# A cell is a shard of one. A shard is several cells in turn on one cluster: the
+# registry, the chart package, the kind cluster, the image and box build and the
+# platform install are paid once, and shard_reset puts the cluster back between cells so
+# each one is still a first install of its own app set (see shard_box).
+cell_one() {
   UNIT_ARGS=(--unit-dir "$WORK/units")
   local app=${E2E_CELL_APP:-} apps=${E2E_CELL_APPS:-${E2E_CELL_APP:-}}
   local exposure=${E2E_CELL_EXPOSURE:-path} login=${E2E_CELL_LOGIN:-portal}
@@ -13123,7 +13180,8 @@ cell_box() {
     cell_hook "$a" after_stop || { echo "could not finish the source ${a}'s seed"; fail=1; return 0; }
   done
   [ "$fail" = 0 ] || return 0
-  snapshot="$WORK/final.tar.gz"
+  # One name per cell: a shard's cells never write over one another's snapshot.
+  snapshot=${CELL_SNAPSHOT:-$WORK/final.tar.gz}
 
   # ---- the install: the snapshot, then box onto this cluster and the adoption
   # The cell's values block is the app's own, so a cell switches on what the chart
@@ -13140,7 +13198,6 @@ cell_box() {
     --config-path "$CONFIG_PATH" --box-namespace "$NS" --paths-in-node --unit-dir "$WORK/units" \
     >"$WORK/cutover.txt" 2>&1; then
     cat "$WORK/cutover.txt"; fail=1
-    cell_diagnose
     return 0
   fi
   cat "$WORK/cutover.txt"
@@ -13150,7 +13207,6 @@ cell_box() {
   # that proof before the cell waits for it to be Ready.
   cell_hook "$app" after_install || { echo "${app} did not finish its install"; fail=1; }
   if ! apps_ready cell "after the migration"; then
-    cell_diagnose
     return 0
   fi
 
@@ -13343,6 +13399,117 @@ PY
     { echo "${app} did not read back what its source seeded"; fail=1; }
 }
 
+# shard_cells: the cells this run proves, one tab-separated line each: the app, the apps
+# its release runs, how the chart serves it, its login and the prefixes it answers without
+# a session. A `cell` run is one line from E2E_CELL_*; a `shard` run is E2E_SHARD_CELLS,
+# which hack/e2ecells printed from the catalog.
+shard_cells() {
+  if [ -n "${E2E_SHARD_CELLS:-}" ]; then
+    printf '%s' "$E2E_SHARD_CELLS" | python3 -c '
+import json, sys
+for cell in json.load(sys.stdin):
+    print("\t".join([cell["app"], cell["apps"], cell["exposure"], cell["login"], cell.get("clientPaths") or ""]))
+'
+    return 0
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "${E2E_CELL_APP:-}" "${E2E_CELL_APPS:-${E2E_CELL_APP:-}}" \
+    "${E2E_CELL_EXPOSURE:-path}" "${E2E_CELL_LOGIN:-portal}" "${E2E_CELL_CLIENT_PATHS:-}"
+}
+
+# shard_reset: puts the cluster back the way the next cell finds a fresh one -- no
+# release, no box on this host, no Gateway answering and no source install left -- so
+# every cell is still a first install of its own app set. The platform releases, the
+# claims and their host directories stay: they are what the shard pays for once.
+shard_reset() {
+  local busy i
+  log "clearing the last cell's release, Gateway, source install and box record"
+  # The wiring Job is a hook, so `helm uninstall` leaves it and the data claim it holds.
+  $K -n "$NS" delete job s5n-wiring --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  # A release the last cell left failed is uninstalled like any other.
+  if $HELM -n "$NS" status s5n >/dev/null 2>&1; then
+    if ! $HELM uninstall s5n -n "$NS" --wait --timeout 180s >"$WORK/shard-uninstall.txt" 2>&1; then
+      cat "$WORK/shard-uninstall.txt"
+      echo "the last cell's release would not uninstall, so the next cell would migrate onto it"
+      return 1
+    fi
+  fi
+  # A fresh install's pre-flight refuses a cluster whose 80 someone already answers
+  # (migrate/discover's Blockers). That Gateway is box's own and the platform releases
+  # stay, so the next cutover rebuilds it for its own app's hosts and certificates.
+  $K -n s5n-gateway delete gateway s5n --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  for i in $(seq 1 90); do
+    busy=$($K get svc -A -o jsonpath='{range .items[*]}{.spec.type}{" "}{.spec.ports[*].port}{"\n"}{end}' 2>/dev/null |
+      grep -E '^LoadBalancer 80( |$)' || true)
+    [ -z "$busy" ] && break
+    if [ "$i" = 90 ]; then
+      echo "the last cell's Gateway still answers on 80 after it was deleted (${busy}):"
+      echo "the next cell's install would refuse the cluster as one box did not build"
+      return 1
+    fi
+    sleep 1
+  done
+  # Discovery reads every workload in the source's namespace, so a leftover one would be
+  # in the next cell's plan and in its release too.
+  $K delete namespace "$MIGRATE_LEGACY_NS" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 ||
+    { echo "the last cell's source install would not go, and the next cell would read it"; return 1; }
+  # The box's own files: without the record, the next cutover installs rather than adopts.
+  rm -f "$WORK/cluster.yaml" "$WORK/grant.yaml"
+  # The next cell appends its app's block to the values file the preamble wrote.
+  base_values
+  # The source's tree is also the box's adopted data root, and nothing runs on it now.
+  rm -rf "$WORK/source" "$WORK/hostfs/legacy"
+}
+
+# shard_box: the cells one job runs, in turn on this cluster. A `cell` is a shard of one.
+# A cell that fails is diagnosed and the shard carries on where the cluster still takes
+# the next one, and the run fails if any cell did.
+shard_box() {
+  local cells app apps exposure login client_paths first=1 started wall reset_failed=0
+  local failed=() proved=() skipped=()
+  cells=$(shard_cells) ||
+    { echo "shard: the cells this job runs did not read as a list"; fail=1; return 0; }
+  [ -n "$cells" ] || { echo "shard: this job runs no cell"; fail=1; return 0; }
+  while IFS=$'\t' read -r app apps exposure login client_paths; do
+    [ -n "$app" ] || continue
+    if [ "$reset_failed" = 1 ]; then
+      # A cluster the shard could not put back proves nothing for the cells after it.
+      skipped+=("$app")
+      continue
+    fi
+    if [ "$first" = 1 ]; then
+      first=0
+    elif ! shard_reset; then
+      reset_failed=1
+      skipped+=("$app")
+      continue
+    fi
+    export E2E_CELL_APP=$app E2E_CELL_APPS=$apps E2E_CELL_EXPOSURE=$exposure
+    export E2E_CELL_LOGIN=$login E2E_CELL_CLIENT_PATHS=$client_paths
+    CELL_SNAPSHOT="$WORK/final-${app}.tar.gz"
+    fail=0
+    started=$SECONDS
+    if ! cell_one; then fail=1; fi
+    wall=$((SECONDS - started))
+    proved+=("$app")
+    if [ "$fail" = 0 ]; then
+      log "PASS (cell ${app})"
+    else
+      log "FAIL (cell ${app})"
+      cell_diagnose
+      failed+=("$app")
+    fi
+    echo "wall time (cell ${app}): ${wall}s"
+  done <<<"$cells"
+  # A shard's own line names every cell it ran; a cell's stays the scenario's.
+  if [ -n "${E2E_SHARD_CELLS:-}" ]; then SCENARIO_LABEL="shard ${proved[*]}"; fi
+  [ "$reset_failed" = 0 ] ||
+    { echo "the shard could not put the cluster back between its cells; not run: ${skipped[*]}"; fail=1; }
+  if [ "${#failed[@]}" != 0 ]; then
+    echo "the cells that failed: ${failed[*]}"
+    fail=1
+  fi
+}
+
 # cell_resolve <url> <location>: where a browser goes next, as its host and its path, for
 # the Location a page answers with: an absolute URL, an absolute path or a relative one.
 cell_resolve() {
@@ -13354,9 +13521,9 @@ print("%s %s%s" % (parts.hostname or "", parts.path or "/", query))' "$1" "$2"
 
 # cell_diagnose: what the cell's pods are doing, so a red cell says why. Each pod's
 # phase, every container's ready flag, waiting reason and image, the events of a pod
-# that never started and the last lines of its app's log. Called only after a failure:
-# a pod waiting on a pull says which image and that it was a pull, so a registry
-# hiccup is an obvious rerun.
+# that never started and the last lines of its app's log. The shard driver calls it once
+# per failed cell: a pod waiting on a pull says which image and that it was a pull, so a
+# registry hiccup is an obvious rerun.
 cell_diagnose() {
   echo "the cell's pods:"
   $K -n "$NS" get pods -o wide 2>&1 | sed 's/^/    /' || true
@@ -13795,8 +13962,8 @@ elif [ "$SCENARIO" = migrate-keep ]; then
   migrate_keep_box
 elif [ "$SCENARIO" = migrate-home ]; then
   migrate_home_box
-elif [ "$SCENARIO" = cell ]; then
-  cell_box
+elif [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ]; then
+  shard_box
 elif [ "$SCENARIO" = group ]; then
   group_box
 else
@@ -13808,7 +13975,7 @@ no_dev_notice
 if [ "$fail" != 0 ]; then
   log "wiring Job logs"
   $K -n "$NS" logs job/s5n-wiring --tail=80 || true
-  if [ "$SCENARIO" = cell ]; then
+  if [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ]; then
     log "box migrate cutover"
     cat "$WORK/cutover.txt" 2>/dev/null || true
   else
@@ -13818,14 +13985,14 @@ if [ "$fail" != 0 ]; then
 fi
 
 elapsed=$SECONDS
-# A scenario that is one of several (a cell, a group) says which in its own lines.
+# A scenario that is one of several (a cell, a shard, a group) says which in its own lines.
 LABEL=${SCENARIO_LABEL:-$SCENARIO}
 if [ "$fail" = 0 ]; then log "PASS (${LABEL})"; else log "FAIL (${LABEL})"; fi
 echo "wall time (${LABEL}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"

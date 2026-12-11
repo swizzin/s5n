@@ -147,7 +147,7 @@ jfa_pod() { # jfa_pod: the jfa-go StatefulSet from the all-apps render
     on { print }
   '
 }
-jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { exit }')
+jfa=$(jfa_pod | awk '/^      containers:/ { on = 1 } on { print } /^      volumes:/ { on = 0 }') # to the end: see wiring_json
 grep -q 'image: ghcr.io/swizzin/jfa-go:' <<<"$jfa" ||
   { echo "jfa-go's pod does not run the project's own image"; exit 1; }
 grep -q '/opt/jfa-go/jfa-go' <<<"$jfa" &&
@@ -172,10 +172,12 @@ grep -q 'image: ghcr.io/swizzin/qbittorrent:' <<<"$qbt_default" ||
   { echo "the default render's qBittorrent is not the project's own build"; exit 1; }
 grep -q 'ghcr.io/home-operations/qbittorrent' <<<"$qbt_default" &&
   { echo "the default render names the home-operations qBittorrent image"; exit 1; }
-helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
-  --set apps.qbittorrent.image.variant=home-operations |
-  grep -q 'image: ghcr.io/home-operations/qbittorrent:' ||
-  { echo "the home-operations variant names no home-operations image: a box already on it cannot keep that builder"; exit 1; }
+if ! qbt_home=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.qbittorrent.image.variant=home-operations) ||
+  ! grep -q 'image: ghcr.io/home-operations/qbittorrent:' <<<"$qbt_home"; then
+  echo "the home-operations variant names no home-operations image: a box already on it cannot keep that builder"
+  exit 1
+fi
 echo "== default qBittorrent: the project's own build, with home-operations still selectable"
 
 # The two 10 Gbit libtorrent 2.1 builds are seeded with the disk queue they were measured
@@ -270,8 +272,10 @@ echo "== rehearsal render: every app pod gated first, on the grant's address; no
 # The wiring Job is told it runs in a rehearsal by one key, and only there: every other
 # release's wiring.json is the same bytes without it.
 wiring_json() { # wiring_json <helm argument>...: the wiring.json a render carries
+  # awk reads to the end rather than exiting at the block's end: an early exit closes the
+  # pipe on helm while it still writes, and pipefail turns its SIGPIPE into exit 141.
   helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml "$@" \
-    -s templates/wiring.yaml | awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+    -s templates/wiring.yaml | awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {on=0} on'
 }
 wiring_plain=$(wiring_json)
 wiring_locked=$(wiring_json --set rehearsal=true --set rehearsalGate=10.96.0.10:9153)
@@ -1086,7 +1090,7 @@ route_objects() { # route_objects <values file> [helm args...]: kind/name of eve
     awk '/^kind: /{kind=$2} /^  name: /{print kind "/" $2}'
 }
 has_object() { # has_object <kind/name> <objects>
-  printf '%s\n' "$2" | grep -qxF -- "$1"
+  grep -qxF -- "$1" <<<"$2"
 }
 routed=$(route_objects charts/s5n/ci/4k-values.yaml)
 has_object HTTPRoute/qbittorrent "$routed" ||
@@ -1253,7 +1257,10 @@ if rules[0].get("from"):
     sys.exit("the daemon rule still names peers %r: a desktop packet matches none" % (rules[0]["from"],))
 ')
 [ -z "$dl_open" ] || { echo "$dl_open"; exit 1; }
-if helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml | grep -qi 'deluge'; then
+# Rendered first, then searched: grep -q in the pipe would close it on helm, and the if
+# would read the SIGPIPE as "not found".
+default_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml)
+if grep -qi 'deluge' <<<"$default_render"; then
   echo "the default render mentions deluge: an opt-in app must render nothing when it is off"
   exit 1
 fi
@@ -1340,8 +1347,8 @@ docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 svc = next(d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "rtorrent-peers")
 print(next(p["port"] for p in svc["spec"]["ports"] if p["protocol"] == "UDP"))')
 dht_on=$(rtorrent_dht "$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml)")
-printf '%s\n' "$dht_on" | grep -qx 'dht.mode.set = auto' || { echo "DHT is not on by default: $dht_on"; exit 1; }
-printf '%s\n' "$dht_on" | grep -qx "dht.override_port.set = $rt_port" \
+grep -qx 'dht.mode.set = auto' <<<"$dht_on" || { echo "DHT is not on by default: $dht_on"; exit 1; }
+grep -qx "dht.override_port.set = $rt_port" <<<"$dht_on" \
   || { echo "DHT is not on the UDP peer port $rt_port: $dht_on"; exit 1; }
 [ "$(printf '%s\n' "$dht_on" | grep -c '^dht.add_node = ')" -ge 1 ] || { echo "DHT has no bootstrap node: $dht_on"; exit 1; }
 dht_off=$(rtorrent_dht "$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
@@ -1388,7 +1395,7 @@ routes_json() { # routes_json <values file> [helm args...]: this render's Job co
   local values=$1; shift
   helm template t charts/s5n -n seedbox -f "$values" \
     --set gateway.host=box.example.com "$@" -s templates/wiring.yaml |
-    awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {exit} on'
+    awk '/^  wiring.json: \|/ {on=1; next} on && !/^    / {on=0} on' # to the end: see wiring_json
 }
 routes_off=$(routes_json charts/s5n/ci/catalog-values.yaml --set apps.seerr.route=false \
   --set apps.jellyfin.route=false --set apps.sabnzbd.route=false)

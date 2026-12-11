@@ -35,6 +35,19 @@ var migrateDirs = map[string][]string{
 	"qbit":          {"qbittorrent"},
 }
 
+// rpcFilterDir and the command's two files are the filter in front of rTorrent's RPC
+// socket, which is also Flood's SCGI door to that client. The rtorrent and flood cells, and
+// the torrent group they run, carry the arrs and flood profiles' callers. The toolbox
+// profile has no caller in any e2e: its unit tables are all that prove it.
+const (
+	rpcFilterFile     = "cmd/s5n/rpc_filter.go"
+	rpcFilterTestFile = "cmd/s5n/rpc_filter_test.go"
+	rpcFilterDir      = "internal/rpcfilter/"
+)
+
+// rpcFilterApps are the apps a change to the filter selects.
+var rpcFilterApps = []string{"flood", "rtorrent"}
+
 // confPackages maps a pre-start config seeder to the app whose file it writes. These
 // directories are named for the file they write, not for the app that reads it.
 var confPackages = map[string][]string{
@@ -88,22 +101,38 @@ var chartFiles = []chartFile{
 var notAnApp = map[string]string{"hostconf": "box's own /etc/s5n/box.yaml"}
 
 // selector decides what a diff runs. read is a file at a revision, nil when the file is
-// not there: the command's own git, a test's fixture.
+// not there: the command's own git, a test's fixture. patch is one path's -U0 diff, which
+// only a workflow's pin needs, and nil is "cannot tell".
 type selector struct {
-	read func(rev, path string) ([]byte, error)
+	read  func(rev, path string) ([]byte, error)
+	patch func(base, head, path string) ([]byte, error)
 }
 
-// decide is the allowlist's rule: the e2e is skipped when every path is documentation, one
-// app's cell and groups run when every path is on the allowlist, and everything runs
-// otherwise. A push to develop is never scoped by it -- develop is what a release ships --
-// so scope is a pull request's: the one push that is scoped is a release's own, by the two
-// files it moves (bump).
-func (s selector) decide(changed []change, base, head string, scope bool) Verdict {
+// decide is what a develop change runs: the e2e by whether it can reach one, and the cheap
+// jobs by the same paths.
+func (s selector) decide(changed []change, base, head string) Verdict {
+	v := s.decideE2E(changed, base, head)
+	v.Jobs = s.jobs(changed, base, head)
+	return v
+}
+
+// decideE2E is the allowlist's rule: the e2e is skipped when every path is documentation,
+// one app's cell and groups run when every path is on the allowlist, and everything runs
+// otherwise. A pull request and a push to develop are answered alike, over the diff its
+// caller chose; what a release's own push runs is bump's, by the two files it moves, and a
+// dependency update is the other path either may pass over.
+func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	var rows []string
 	var kept []change
+	selector := false
 	for _, c := range changed {
 		if isDoc(c.path) && (c.old == "" || isDoc(c.old)) {
 			rows = append(rows, c.path+" -> documentation")
+			continue
+		}
+		if isSelector(c.path) && (c.old == "" || isSelector(c.old)) {
+			rows = append(rows, c.path+" -> the selection itself: its tests prove it")
+			selector = true
 			continue
 		}
 		kept = append(kept, c)
@@ -112,12 +141,18 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 		if len(changed) == 0 {
 			return everything("selection: every app\nplatform: runs\nthe e2e runs: no path changed")
 		}
+		if selector {
+			rows = append(rows, "the e2e is skipped: no e2e runs what changed")
+			return Verdict{Reason: strings.Join(rows, "\n")}
+		}
 		rows = append(rows, fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed)))
 		return Verdict{Reason: strings.Join(rows, "\n")}
 	}
-	if !scope {
-		return everything("selection: every app\nplatform: runs\nthe e2e runs: a push is never scoped")
+	kinds, depLines, dependencies, pins := s.depPass(kept, base, head)
+	if dependencies {
+		return dependencyVerdict(rows, depLines, pins)
 	}
+	rest, rows := besideDeps(kept, kinds, depLines, rows)
 	// The apps the head chart declares: a selection may only name one of them, because a
 	// cell and a group are built from this manifest.
 	names, err := s.catalogApps(head)
@@ -126,7 +161,7 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 	}
 	want := map[string]bool{}
 	all := false
-	for _, c := range kept {
+	for _, c := range rest {
 		// Both sides of a rename: a file that left a shared package changes it, so the
 		// path it came from is a change the head no longer shows.
 		paths := []string{c.path}
@@ -162,7 +197,7 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 }
 
 // bump is an automatic release's own diff, wherever it is proven: an image bump's pull
-// request into main, which ci.yaml lays over develop for its suite, or a push to main whose
+// request into main, tested on main's merge ref, or a push to main whose
 // net change since the last tag is the two files a release moves (hack/release decides). A
 // moved variants.yaml entry selects that app's cell and groups; a moved platform.yaml pin
 // is the platform scenarios and no cell at all; both are the union. An inert path is passed
@@ -171,6 +206,15 @@ func (s selector) decide(changed []change, base, head string, scope bool) Verdic
 // files is every app, whatever the caller's own gate said: this is the selection's
 // question, not that gate's.
 func (s selector) bump(changed []change, base, head string) Verdict {
+	v := s.bumpE2E(changed, base, head)
+	v.Jobs = s.jobs(changed, base, head)
+	return v
+}
+
+// bumpE2E is a bump's e2e verdict: what hack/release blesses is the chart, not a tree.
+//
+//nolint:gocognit // bump's own body, unchanged: the wrapper's name is what is new here
+func (s selector) bumpE2E(changed []change, base, head string) Verdict {
 	if len(changed) == 0 {
 		return everything("the e2e runs, every app: no path changed")
 	}
@@ -283,6 +327,9 @@ func (s selector) pathApps(c change, base, head string, names map[string]bool) (
 		if apps, ok := confPackages[dir]; ok {
 			return apps, []string{path + " -> " + strings.Join(apps, " ")}, false
 		}
+	}
+	if path == rpcFilterFile || path == rpcFilterTestFile || strings.HasPrefix(path, rpcFilterDir) {
+		return rpcFilterApps, []string{path + " -> " + strings.Join(rpcFilterApps, " ")}, false
 	}
 	return nil, []string{path + " -> not on the allowlist: every app"}, true
 }

@@ -1,13 +1,13 @@
 # The test jobs: Go, lint, chart, the release rehearsal, and the three e2e suites (the
 # chart's own install, box's, and a real box on k0s) plus the app cells (box's install
-# of one catalog app at a time), for one ref. ci.yaml calls this for
-# every PR and push, and again for develop after a release's back-merge. A push to develop
-# or a pull request into develop whose whole change is documentation runs the first four
-# and skips the e2e. A pull request into main or a push to main whose change since the last
-# tag is only inert files (Renovate's config, which nothing ships and no test reads) skips
-# the e2e too, with a line saying so. It is its own file because GitHub resolves called
-# workflows before evaluating any `if:`, so a workflow that called itself would recurse to
-# the depth limit.
+# of one catalog app at a time, packed a few cells to a job), for one ref. ci.yaml calls
+# this for every PR and push, and again for develop after a release's back-merge. A push
+# to develop or a pull request into develop whose whole change is documentation runs the
+# first four and skips the e2e. A pull request into main or a push to main whose change
+# since the last tag is only inert files (Renovate's config, which nothing ships and no
+# test reads) skips the e2e too, with a line saying so. It is its own file because GitHub
+# resolves called workflows before evaluating any `if:`, so a workflow that called itself
+# would recurse to the depth limit.
 #
 # overlay-ref is how an image-bump pull request is tested by the tree it lands on:
 # ci.yaml checks out develop here and merges the pull request's own two files into
@@ -53,7 +53,7 @@ env:
   # shellcheck runs from its release image: a tag and a digest are one pin, and the only
   # form Renovate moves whole (its docker datasource writes both in one pull request). A
   # tarball's sha256 it cannot write, which is what hack/k0s-sums exists for.
-  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb # renovate: datasource=docker
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 # renovate: datasource=docker
 
 jobs:
   # ---- the compiler cache: one key per family, and why -----------------------
@@ -81,6 +81,10 @@ jobs:
   # minute, and it would double the archive. Three entries per branch that
   # pushes -- a few hundred MB each -- against the 10 GB a repository gets.
   go:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.go != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,6 +126,10 @@ jobs:
         run: go run ./hack/k0s-sums --check
 
   lint:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.lint != 'false'
     runs-on: ubuntu-latest
     steps:
       # The whole history: --new-from-merge-base needs the merge base with
@@ -145,7 +153,7 @@ jobs:
         run: go run ./hack/release overlay "${{ inputs.overlay-ref }}"
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
           # The tree predates these linters, and their structural findings are
           # follow-up cards, so only what this branch adds may fail here. The
           # action's only-new-issues reads a pull request's patch and does
@@ -157,6 +165,10 @@ jobs:
   # script does is silent otherwise. The listing is hack/shell-files, so a new script is
   # linted without anyone adding it to a list here.
   shellcheck:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.shellcheck != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -175,6 +187,10 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE" "${files[@]}"
 
   chart:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.chart != 'false'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -217,6 +233,10 @@ jobs:
   # render check (the chart naming the image by tag and digest) is what a
   # post-push failure would otherwise show up as.
   release-rehearsal:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.rehearsal != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -246,6 +266,12 @@ jobs:
 
   # ---- whether an e2e is worth a runner, and which apps it proves -------------
   #
+  # This job answers two questions, and every other job in this file waits on it:
+  # whether an e2e is worth a runner and which apps it proves, and which of the cheap
+  # jobs -- go, lint, shellcheck, chart, release-rehearsal -- the diff can reach at
+  # all. It costs seconds and saves the ones it skips; a job runs unless its line is
+  # exactly false, so an old caller, an empty output or a failure here runs all of it.
+  #
   # A run whose whole change is documentation skips both e2e jobs, because such a
   # change cannot alter what they assert and on develop that is the common case:
   # a push to develop and a pull request into develop. Every other run has them:
@@ -262,31 +288,46 @@ jobs:
   # allowlist and prints its reasoning, one line per changed path, so a review reads
   # why a run was scoped.
   #
-  # An image bump's pull request is scoped by the bump, not by a tree: ci.yaml's
-  # image-bump-test call lays the pull request's release files over develop and
-  # passes its shas, so a moved app image runs that app's cells and a moved platform
-  # pin runs the platform scenarios and no cell. main's own run of the same pull
-  # request runs no e2e at all: it tests main's tree, not the bump, and the push the
-  # merge makes proves the bump on main (below) before anything ships.
+  # An image bump's pull request into main is scoped by the bump: this run, on
+  # main's merge ref (the tree the merge pushes and the release ships), runs a moved
+  # app image's shard and groups, or a moved platform pin's platform scenarios and
+  # no shard. The push the merge makes proves the same diff again before the
+  # release job decides (below).
   #
   # A push to main asks the release job's own question, hack/release's decide: when
   # the net change since the last s5n-v* tag is only the two release files, that diff
   # is what this run proves, by the same rule a bump's pull request gets -- the scope
   # is tag to HEAD, so two bumps merged one after the other are both in it. Anything
-  # else -- a hand fix, a major, a decide that cannot read the tag -- is the full
-  # matrix, and the release job still waits on this run: a release's e2e is scoped,
-  # never skipped.
+  # else -- a hand fix, a structural chart change, a decide that cannot read the
+  # tag -- is the full matrix, and the release job still waits on this run: a
+  # release's e2e is scoped, never skipped.
   #
-  # Only a pull request is scoped by the allowlist. A push to develop runs everything
-  # even when it is one app's file: develop is what a release ships, and a scoping
-  # miss belongs on develop's own run rather than after the cut.
+  # The allowlist scopes a push to develop as it scopes a pull request into it: what the
+  # diff names is what runs, so a change to one app costs that app's cell and no platform
+  # scenario. What a scoped run leaves unproven is the push to main's, which runs the full
+  # matrix unless it is an automatic release.
+  #
+  # A dependency update is the one change develop passes over, on its pull request and
+  # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
+  # action or toolchain version, and Renovate's own config change what a build
+  # downloads, not what an e2e asserts. A moved platform pin beside them runs the
+  # platform scenarios and no cell, since a pin is what those install. hack/changes
+  # reads the lines that moved, so a step added beside a moved pin is a workflow change
+  # and runs as one. A push to main that is not an automatic release is never scoped, and
+  # that full matrix is what lets develop skip: the cut is still proven.
+  #
+  # The same paths scope the cheap jobs, which each run only when the diff can reach
+  # what they check: go.mod and go.sum need go and lint, the chart's two release files
+  # need the chart validation and the release rehearsal, the docs site, a workflow pin
+  # and Renovate's config need none, and a file on no rule needs all five. A mixed
+  # diff is the union of the rows it matches.
   #
   # A push diffs against develop's last green run, not github.event.before: a
   # push to develop cancels the run before it, so the commit it replaced may
   # never have finished its e2e (or failed it), and a documentation commit on
   # top must not wave that code through. A green run either ran the e2e or was
-  # itself documentation on top of one that did, so everything since it is what
-  # this push has to answer for.
+  # itself documentation or a dependency update on top of one that did, so
+  # everything since it is what this push has to answer for.
   #
   # A pull request diffs from the merge base of its base and head shas to its
   # head sha: the branch's own commits, without what develop gained after the
@@ -317,6 +358,11 @@ jobs:
       apps: ${{ steps.changes.outputs.apps }}
       platform: ${{ steps.changes.outputs.platform }}
       cells: ${{ steps.changes.outputs.cells }}
+      go: ${{ steps.changes.outputs.go }}
+      lint: ${{ steps.changes.outputs.lint }}
+      shellcheck: ${{ steps.changes.outputs.shellcheck }}
+      chart: ${{ steps.changes.outputs.chart }}
+      rehearsal: ${{ steps.changes.outputs.rehearsal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,18 +387,14 @@ jobs:
         run: |
           set -euo pipefail
           # Every way of not knowing answers "every app": one KEY=VALUE line per output.
-          everything() { printf 'e2e=true\napps=\nplatform=true\ncells=true\n' >> "$GITHUB_OUTPUT"; }
+          everything() {
+            printf 'e2e=true\napps=\nplatform=true\ncells=true\n' >> "$GITHUB_OUTPUT"
+            printf 'go=true\nlint=true\nshellcheck=true\nchart=true\nrehearsal=true\n' >> "$GITHUB_OUTPUT"
+          }
           mode=""
           base=""
           head=""
-          if [ -n "$REF_INPUT" ] && [ -n "$OVERLAY_REF" ] &&
-             [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
-            # ci.yaml's image-bump-test: develop with this bump laid over it, scoped by
-            # the pull request's own diff.
-            mode=bump
-            base=$PR_BASE
-            head=$PR_HEAD
-          elif [ -n "$REF_INPUT" ]; then
+          if [ -n "$REF_INPUT" ]; then
             reason="a called run for another ref"
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = develop ]; then
             mode=pr
@@ -363,6 +405,8 @@ jobs:
             head=$HEAD
             # The base: the newest push to develop whose whole ci run passed. A
             # cancelled or failed run is not one, so its commits stay in the diff.
+            # A scoped or skipped run that passed is one: the merge push into main
+            # runs the full matrix, so a run that proved less is still a fair base.
             if ! base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?branch=develop&event=push&status=success&per_page=1" \
                   --jq '.workflow_runs[0].head_sha // empty') || [ -z "$base" ]; then
               echo "::warning::no green run on develop to diff against; running the e2e"
@@ -390,8 +434,9 @@ jobs:
             elif [ "$inert" = true ]; then
               # Since the last tag main took only files that ship nothing and that no
               # e2e asserts: there is nothing to scope, and the release job refuses too.
-              echo "only inert files changed since the last tag: nothing an e2e asserts moved" >&2
+              echo "only inert files changed since the last tag: nothing a test reads moved" >&2
               printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
+              printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n' >> "$GITHUB_OUTPUT"
               exit 0
             elif [ "$released" = true ]; then
               echo "::warning::hack/release decided a release without naming the tag it is since; running the e2e"
@@ -400,18 +445,18 @@ jobs:
               reason="a push to main that is not an automatic release"
             fi
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
-            # main's own suite, on a tree the pull request only bumps (an inert file beside
-            # a bump is passed over): nothing the e2e asserts moved, and the image-bump-test
-            # call and the push this merge makes both prove the bump where it lands.
+            # A bump into main is tested here, on main's merge ref -- the tree it ships --
+            # scoped by its own diff (an inert file beside it is passed over).
             images=""
             if images=$(go run ./hack/release images "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/images.err"); then :; fi
             sed 's/^/images: /' "${RUNNER_TEMP}/images.err" >&2
             if [ "$images" = "images=true" ]; then
-              echo "only the release and inert files changed: the e2e runs on develop's call and on the push the merge makes" >&2
-              printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            if [ -z "$images" ]; then
+              # From the merge base: Renovate rebases only on a conflict, so a
+              # branch behind main must not count main's newer bumps as its own.
+              mode=bump
+              base=$(git merge-base "$PR_BASE" "$PR_HEAD")
+              head=$PR_HEAD
+            elif [ -z "$images" ]; then
               echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
               reason="hack/release could not decide whether this is an image bump"
             else
@@ -440,8 +485,9 @@ jobs:
   # own cluster on its own runner, so a green compile is not a precondition for
   # a cluster to boot -- `needs: [go, chart]` only made every run hold an e2e
   # runner idle for the 7.4 minutes go takes. They wait for `changes` alone,
-  # which is seconds. A failure in either job still fails the run, so no
-  # assertion is let through.
+  # which is seconds -- as do the cheap jobs above, for the answer whether they
+  # are needed. A failure in either job still fails the run, so no assertion is
+  # let through.
   #
   # e2e-kind is the all-apps smoke -- the port band, the resource pressure, the
   # NetworkPolicy across everything -- so it runs for every change the e2e runs
@@ -681,20 +727,27 @@ jobs:
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
       - run: hack/e2e-box.sh ${{ matrix.scenario }}
 
-  # ---- one cell per catalog app ---------------------------------------------
+  # ---- the app cells, packed into shards -------------------------------------
   # The app cells are the catalog's, not this file's: hack/e2ecells prints one cell
   # per app with the apps its `requires` bring (jfa-go brings Jellyfin, Tautulli Plex),
   # how the chart serves it and the paths it leaves out of the login. A new catalog app
   # gets a cell with no edit here, and the completeness test keeps its
   # hack/e2e/apps file beside it.
   #
+  # `-shard` packs those cells into a few jobs: one kind cluster, one image and box
+  # build, one platform install, and each of the shard's cells run in turn on it. A
+  # cell's own cost is its measured job time less the setup every job pays, and no
+  # shard's cells exceed hack/e2ecells' budget; a cell whose release runs an app
+  # another cell brings shares no shard with it, so no app is installed twice.
+  #
   # The setup job exists because `strategy.matrix` cannot run a program: it prints the
-  # JSON once and the cells read it through fromJSON. It is also the one job that
+  # JSON once and the shards read it through fromJSON. It is also the one job that
   # needs the Go toolchain and nothing else, so a broken matrix fails in seconds.
   #
-  # `-apps` is the changes job's selection, space-separated: those apps' cells and no
-  # others. An empty one prints every app's cell, which is a push to develop and a run
-  # on main, and `cells` is what says a platform-only bump runs none of them.
+  # `-apps` is the changes job's selection, space-separated: the cells that prove those
+  # apps and no others, packed the same way. An empty one prints every app's cell,
+  # which is a push to develop and a run on main, and `cells` is what says a
+  # platform-only bump runs none of them.
   e2e-cells:
     needs: [changes]
     if: needs.changes.outputs.e2e == 'true' && needs.changes.outputs.cells == 'true'
@@ -712,44 +765,45 @@ jobs:
           go-version-file: go.mod
           cache: false
       - id: cells
-        name: the cells, from the catalog
+        name: the shards, from the catalog
         env:
           E2E_APPS: ${{ needs.changes.outputs.apps }}
         run: |
-          go run ./hack/e2ecells -apps "$E2E_APPS" > cells.json
+          go run ./hack/e2ecells -shard -apps "$E2E_APPS" > cells.json
           {
             echo 'matrix<<EOF'
             cat cells.json
             echo EOF
           } >> "$GITHUB_OUTPUT"
-          python3 -c 'import json,sys; print(len(json.load(open("cells.json"))["include"]), "cells")'
+          python3 -c 'import json,sys; s=json.load(open("cells.json"))["include"]; print(len(s), "shards:", "; ".join(e["name"] for e in s))'
 
-  # One kind cluster per app: the platform layer, box's install of that app alone (and
-  # the apps the catalog says it needs), then Ready, the route behind the login (or the
-  # app's own, where the catalog says so), its client paths without a session, and the
-  # image the pod reports. One job per cell, fail-fast off: a cell that reds is that
-  # app, and the rest still report. Each cell names its cluster after its app, so two
-  # cells never share a node; they are separate runners, so nothing else is shared.
+  # One kind cluster per shard, not per app: the platform layer, the image and box
+  # build and the registry are paid once, then each cell of the shard runs its own
+  # install of that one app (and the apps the catalog says it needs), its source, the
+  # migration, Ready, the route behind the login (or the app's own, where the catalog
+  # says so), its client paths without a session, and the image the pod reports. Each
+  # cell prints `==> PASS (cell <app>)` or `==> FAIL (cell <app>)` with that app's
+  # diagnostics, and the shard carries on to the next cell where the cluster is still
+  # usable; fail-fast off, so one shard's red does not hide the rest.
   #
-  # The timeout is hack/e2ecells's: twice the slowest measured job (6m, nzbget), the
-  # round trip included. A cell's own log ends with the `wall time (cell)` it took.
-  e2e-cell:
+  # The timeout is hack/e2ecells's, per shard: twice the setup and its cells' measured
+  # times, never under a one-app cell's. A shard's own log ends with `wall time (shard
+  # <apps>)`, and every cell's with `wall time (cell <app>)`.
+  e2e-shard:
     needs: [changes, e2e-cells]
     if: needs.changes.outputs.e2e == 'true'
-    name: e2e-cell (${{ matrix.app }})
+    name: e2e-shard (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.e2e-cells.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.timeout }}
     env:
-      # The cell's own facts, printed by hack/e2ecells from the catalog: the app under
-      # test, the apps its release runs, and how the chart serves it.
-      E2E_CELL_APP: ${{ matrix.app }}
-      E2E_CELL_APPS: ${{ matrix.apps }}
-      E2E_CELL_EXPOSURE: ${{ matrix.exposure }}
-      E2E_CELL_LOGIN: ${{ matrix.login }}
-      E2E_CELL_CLIENT_PATHS: ${{ matrix.clientPaths }}
+      # The shard's cells, printed by hack/e2ecells from the catalog: per cell, the app
+      # under test, the apps its release runs, and how the chart serves it. The name
+      # the job shows is the same list, cut where a job name would be too long.
+      E2E_SHARD_NAME: ${{ matrix.name }}
+      E2E_SHARD_CELLS: ${{ matrix.cells }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -793,7 +847,7 @@ jobs:
             sudo apparmor_parser -R /etc/apparmor.d/transmission
           fi
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
-      - run: hack/e2e-box.sh cell
+      - run: hack/e2e-box.sh shard
 
   # ---- one kind cluster per wiring group ------------------------------------
   # The groups are hack/e2e/groups.yaml's, not this file's: hack/e2egroups prints one

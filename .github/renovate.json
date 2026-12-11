@@ -64,7 +64,7 @@
       "enabled": true
     },
     {
-      "description": "A pull request is rebased only on a conflict, never because its base moved. Into main, its proof is the bump laid over develop (ci.yaml's image-bump-test), which what main gained cannot change, and the push its merge makes proves the same diff again, on main, before the release job cuts anything. Into develop, the push its merge makes runs develop's own checks over the result. Rebasing would re-run every open pull request's CI for a diff it does not change. A conflict still rebases: that is the one case where the change has to be replayed.",
+      "description": "A pull request is rebased only on a conflict, never because its base moved. Into main, its proof is its scoped run on main's merge ref, the tree it ships; what main gains after that run is proven by the push its merge makes, which runs the same diff again on main before the release job cuts anything. Into develop, the push its merge makes runs develop's own checks over the result. Rebasing would re-run every open pull request's CI for a diff it does not change. A conflict still rebases: that is the one case where the change has to be replayed.",
       "matchBaseBranches": ["main", "develop"],
       "rebaseWhen": "conflicted"
     },
@@ -193,10 +193,24 @@
       "groupName": "docs site"
     },
     {
+      "description": "The docs site's group merges itself once its checks are green, majors aside: the site ships nothing a user installs, and docs.yaml's build is its proof. A major (Astro, Starlight) can change how pages are written, so it waits.",
+      "matchBaseBranches": ["develop"],
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["patch", "minor", "digest", "lockFileMaintenance"],
+      "automerge": true
+    },
+    {
       "matchBaseBranches": ["develop"],
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
       "groupName": "test images"
+    },
+    {
+      "description": "A shellcheck minor can bring new checks that need code changes, so shellcheck leaves the test images group: its pull request is read before it merges and never merges itself.",
+      "matchBaseBranches": ["develop"],
+      "matchDepNames": ["koalaman/shellcheck"],
+      "groupName": "shellcheck",
+      "automerge": false
     }
   ]
 }

@@ -389,7 +389,7 @@ hack/e2e-kind.sh         the chart through helm, on kind
 hack/e2e-box.sh          the chart through box: platform scenarios, app cells, wiring groups
 hack/e2e/apps/           one file per catalog app: its values, source seed and read-back
 hack/e2e/groups.yaml     the wiring groups: which apps share a cluster, one stack per group
-hack/e2ecells/           prints the cell matrix from catalog.yaml
+hack/e2ecells/           prints the cell matrix, and the shards it packs the cells into
 hack/e2egroups/          prints the group matrix from groups.yaml and catalog.yaml
 hack/e2eapps/            the completeness check over hack/e2e/apps
 hack/changes/            the e2e's selection: what a pull request's diff proves
@@ -407,12 +407,19 @@ Dockerfile               the image the wiring Job and the init containers run
 - Every pull request and every push to main or develop: gofmt, `go vet`, `go test -race`,
   `go mod tidy -diff`, golangci-lint on what the branch adds since develop, shellcheck over
   every script `hack/shell-files` names, `helm lint` with kubeconform against 1.30, 1.34 and
-  1.37, and the release rehearsal (the release's own scripts on the tree).
-- The e2e is scoped by `hack/changes` on pull requests into develop. A change whose paths the
-  allowlist maps to one app runs that app's cell and the groups that run it; a path off the
-  allowlist, or a change outside the app entries of a chart file, runs everything; a change
-  that is only documentation runs none. A push to develop always runs the full e2e, and a
-  push diffs against develop's last green run.
+  1.37, and the release rehearsal (the release's own scripts on the tree). `hack/changes`
+  scopes those five by the same paths it scopes the e2e by: `go.mod` and `go.sum` run the go
+  and lint jobs, the chart's two release files run the chart job and the rehearsal, the docs
+  site, a workflow pin and Renovate's config run none, and a file on no rule runs all five.
+- The e2e is scoped by `hack/changes` on pull requests into develop and on pushes to it. A
+  change whose paths the allowlist maps to one app runs that app's cell and the groups that
+  run it; a path off the allowlist, or a change outside the app entries of a chart file, runs
+  everything; a change that is only documentation runs none. A dependency update — `go.mod` and
+  `go.sum`, the docs site, a workflow's pinned action or toolchain version, Renovate's config —
+  runs none either, on its pull request and on the push that merges it, and a moved platform
+  pin beside it runs the platform scenarios and no cell; the lines a workflow moved are read,
+  so a new step is a workflow change. The cut is safe because a push to main that is not an
+  automatic release is never scoped. A push diffs against develop's last green run.
 - An automatic release is scoped by its own change, the chart's two release files. A pull
   request into main that moves only `variants.yaml` and `platform.yaml` runs no e2e on main's
   own tree, and its develop call runs the apps a moved image names, the platform scenarios a
@@ -424,10 +431,13 @@ Dockerfile               the image the wiring Job and the init containers run
     Radarr, through `helm`, with qBittorrent on its `lt1.2` variant. It asserts the wiring
     ConfigMap, the hardlink proof, a wiring re-run that writes nothing, and one
     Prowlarr → qBittorrent → import as a hardlink grab.
-  - app cells (`hack/e2ecells`): one kind cluster per catalog app, with the apps its
-    `requires` bring. The cell seeds a source install, migrates it, then asserts every pod
-    Ready, the route behind the login (or the app's own), its client paths without a session,
-    and its state read back through its own API.
+  - app cells (`hack/e2ecells`): one cell per catalog app, with the apps its
+    `requires` bring, packed a few to a shard. A shard is one kind cluster, one image
+    and box build and one platform install, with its cells run in turn on it; each cell
+    seeds a source install, migrates it, then asserts every pod Ready, the route behind
+    the login (or the app's own), its client paths without a session, and its state read
+    back through its own API. A cell whose release runs an app another cell brings
+    shares no shard with it, so no app is installed twice.
   - wiring groups (`hack/e2egroups` and `hack/e2e/groups.yaml`): one cluster per stack, every
     `calls` edge in it asserted on the wiring Job's receipt and through each caller's own
     test of each callee; the cross-app group's references are seeded in a source install and

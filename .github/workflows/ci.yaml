@@ -35,70 +35,18 @@ jobs:
   test:
     uses: ./.github/workflows/test.yaml
 
-  # ---- an image bump, tested by the tree it lands on --------------------------
+  # ---- an image bump, tested by the tree it ships ----------------------------
   #
-  # Renovate opens app-image and platform-pin pull requests against main, and a
-  # pull request runs the tests of the branch it targets: main's, which lag
-  # develop's between releases. That is how Tautulli 2.19.1 passed main's suite
-  # and broke on develop's. So a pull request into main whose whole change is the
-  # two files an automatic release ships also runs develop's suite, with the pull
-  # request's files laid over develop; its failure fails the pull request. Any
-  # other pull request is unchanged.
-  #
-  # The file set is hack/internal/releasefiles' (`release images`, which reads the
-  # same set `decide` releases on), never a second list in YAML. Renovate's own
-  # config is inert there: a pull request that only moves it is answered like a bump,
-  # and the scoped run says there is nothing to scope. A tool that cannot decide
-  # fails this job rather than answering "not a bump": a check that silently skipped
-  # is an assertion not held.
-  image-bump:
-    if: github.event_name == 'pull_request' && github.base_ref == 'main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      images: ${{ steps.decide.outputs.images }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The diff is base...head: both sides, and the merge base between
-          # them.
-          fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false # one small command: no entry of its own
-      - name: is this pull request an image bump
-        id: decide
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          # stdout is KEY=VALUE for $GITHUB_OUTPUT; the reason on stderr is this
-          # step's log.
-          go run ./hack/release images "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
-
-  # develop's suite, with this pull request's bump merged into it; a back-merge
-  # would produce the same tree, tested before it exists. The workflow file is
-  # develop's too: a local path resolves from the calling commit, which is main's,
-  # and main's test.yaml is the last release's -- its jobs drive the scripts and
-  # the runner the way that release did, not the way develop's tree needs (a
-  # scenario develop renamed, a runner setup step develop added). The two inputs
-  # are the interface main and develop share across a release.
-  #
-  # test.yaml's changes job scopes this call by the bump's own diff: a moved app
-  # image runs that app's cells and groups, a moved platform pin the platform
-  # scenarios and no cell. It reads the pull request's shas from this event, which
-  # a called workflow inherits, so no third input carries them. The push that merges
-  # the bump runs the same diff again, on main, and only then does the release job
-  # decide.
-  image-bump-test:
-    needs: [image-bump]
-    if: needs.image-bump.outputs.images == 'true'
-    uses: swizzin/s5n/.github/workflows/test.yaml@develop
-    with:
-      ref: develop
-      overlay-ref: ${{ github.event.pull_request.head.sha }}
+  # A pull request into main whose whole change is the two files an automatic
+  # release ships is tested by test.yaml's own run, above: the bump on main's
+  # merge ref, scoped by its diff (a moved image runs that app's shard and groups,
+  # a moved pin the platform scenarios). That is the tree the merge pushes and the
+  # release publishes, so a bump that needs code main does not have yet (Flood 4.17
+  # and develop's rpcfilter column) fails here, before it merges. It replaced a call
+  # that laid the bump over develop instead: that caught a bump develop's tree would
+  # break (Tautulli 2.19.1), and missed one main's would. A bump develop breaks is
+  # still caught before it ships: the back-merge's test-develop call and develop's
+  # next push run it, and the next release is cut from develop.
 
   # ---- release: the decision, and the tag -------------------------------------
   #
@@ -217,8 +165,8 @@ jobs:
 
   # A push made with GITHUB_TOKEN starts no workflow, so the merge above runs
   # nothing on develop by itself: this call is that run, on the branch the next
-  # release comes from. The workflow file is develop's, as in image-bump-test: a
-  # local path resolves from main, whose test.yaml is the last release's suite.
+  # release comes from. The workflow file is develop's: a local path resolves
+  # from main, whose test.yaml is the last release's suite.
   test-develop:
     needs: [backmerge]
     if: needs.backmerge.result == 'success'

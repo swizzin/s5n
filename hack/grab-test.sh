@@ -270,11 +270,11 @@ fi
 log "syncing indexers to the Arr"
 api prowlarr POST /api/v1/command '{"name":"ApplicationIndexerSync","forceSync":true}' >/dev/null
 
-indexer_synced() { api sonarr GET /api/v3/indexer | grep -q 's5n-grab'; }
+indexer_synced() { local out; out=$(api sonarr GET /api/v3/indexer) && grep -q 's5n-grab' <<<"$out"; }
 log "waiting for the indexer to sync into Sonarr"
 wait_until 150 "Sonarr to list s5n-grab" indexer_synced
 
-in_queue() { api sonarr GET "/api/v3/queue?pageSize=50" | grep -qF "$RELEASE_MATCH"; }
+in_queue() { local out; out=$(api sonarr GET "/api/v3/queue?pageSize=50") && grep -qF "$RELEASE_MATCH" <<<"$out"; }
 grab() { api sonarr POST /api/v3/command "{\"name\":\"EpisodeSearch\",\"episodeIds\":[${episode_id}]}" >/dev/null; }
 
 # The first search after an indexer appears can run before Sonarr has cached it and return
