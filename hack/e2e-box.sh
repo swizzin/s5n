@@ -139,7 +139,7 @@ NGF_VERSION=${NGF_VERSION:-2.8.1}
 # Pebble 2.10.3, the ACME test server the fresh scenario proves HTTP-01 against.
 PEBBLE_IMAGE=${PEBBLE_IMAGE:-ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef}  # renovate: datasource=docker
 # curl, for the NetworkPolicy probes: it asks the login directly, which must time out.
-CURL_IMAGE=${CURL_IMAGE:-docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93}  # renovate: datasource=docker
+CURL_IMAGE=${CURL_IMAGE:-docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c}  # renovate: datasource=docker
 
 KEEP=""
 SCENARIO=all
@@ -507,7 +507,7 @@ box_logs() {
 # box only installs published charts (docs/box.md), so the e2e publishes one from this
 # tree to a distribution container on 127.0.0.1 -- the only host box speaks plain HTTP
 # to. The kind cluster never pulls the chart: box runs on the host.
-REGISTRY_IMAGE=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c  # renovate: datasource=docker
+REGISTRY_IMAGE=registry:3@sha256:66d78699d82f4e3d727920a71d4eea2fca96629a9179a92e3e5374c93283fdf5  # renovate: datasource=docker
 REGISTRY=s5n-e2e-registry-${SCENARIO}-${E2E_ID}
 log "OCI registry (distribution 3.1.2) on 127.0.0.1 only (container ${REGISTRY})"
 docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
