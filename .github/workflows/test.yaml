@@ -213,7 +213,7 @@ jobs:
           version: ${{ env.HELM_VERSION }}
       - name: install kubeconform
         run: |
-          curl -fsSLo kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
           mkdir -p "$HOME/.local/bin" && tar -xzf kubeconform.tgz -C "$HOME/.local/bin" kubeconform && rm kubeconform.tgz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -255,7 +255,7 @@ jobs:
           version: ${{ env.HELM_VERSION }}
       - name: install kubeconform
         run: |
-          curl -fsSLo kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o kubeconform.tgz "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  kubeconform.tgz" | sha256sum -c -
           mkdir -p "$HOME/.local/bin" && tar -xzf kubeconform.tgz -C "$HOME/.local/bin" kubeconform && rm kubeconform.tgz
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -515,10 +515,24 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      # Docker Hub refuses anonymous pulls from shared runner addresses often
+      # enough to fail a job before any test runs (registry:3, the kind node
+      # image). The daemon pulls docker.io through Google's public mirror and
+      # falls back to Docker Hub when the mirror misses; every image here is
+      # pinned by digest, so the bytes are the same either way.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -eu
+          conf=/etc/docker/daemon.json
+          if sudo test -s "$conf"; then cur=$(sudo cat "$conf"); else cur='{}'; fi
+          jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' <<<"$cur" | sudo tee "$conf" >/dev/null
+          sudo systemctl restart docker
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: install kind
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kind"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -591,6 +605,20 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      # Docker Hub refuses anonymous pulls from shared runner addresses often
+      # enough to fail a job before any test runs (registry:3, the kind node
+      # image). The daemon pulls docker.io through Google's public mirror and
+      # falls back to Docker Hub when the mirror misses; every image here is
+      # pinned by digest, so the bytes are the same either way.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -eu
+          conf=/etc/docker/daemon.json
+          if sudo test -s "$conf"; then cur=$(sudo cat "$conf"); else cur='{}'; fi
+          jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' <<<"$cur" | sudo tee "$conf" >/dev/null
+          sudo systemctl restart docker
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: nft is on the runner
         run: command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
       - name: merge the pull request's release files into this ref
@@ -695,17 +723,31 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      # Docker Hub refuses anonymous pulls from shared runner addresses often
+      # enough to fail a job before any test runs (registry:3, the kind node
+      # image). The daemon pulls docker.io through Google's public mirror and
+      # falls back to Docker Hub when the mirror misses; every image here is
+      # pinned by digest, so the bytes are the same either way.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -eu
+          conf=/etc/docker/daemon.json
+          if sudo test -s "$conf"; then cur=$(sudo cat "$conf"); else cur='{}'; fi
+          jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' <<<"$cur" | sudo tee "$conf" >/dev/null
+          sudo systemctl restart docker
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: install kind
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kind"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: install kubectl
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kubectl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -821,17 +863,31 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      # Docker Hub refuses anonymous pulls from shared runner addresses often
+      # enough to fail a job before any test runs (registry:3, the kind node
+      # image). The daemon pulls docker.io through Google's public mirror and
+      # falls back to Docker Hub when the mirror misses; every image here is
+      # pinned by digest, so the bytes are the same either way.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -eu
+          conf=/etc/docker/daemon.json
+          if sudo test -s "$conf"; then cur=$(sudo cat "$conf"); else cur='{}'; fi
+          jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' <<<"$cur" | sudo tee "$conf" >/dev/null
+          sudo systemctl restart docker
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: install kind
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kind"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: install kubectl
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kubectl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -934,17 +990,31 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      # Docker Hub refuses anonymous pulls from shared runner addresses often
+      # enough to fail a job before any test runs (registry:3, the kind node
+      # image). The daemon pulls docker.io through Google's public mirror and
+      # falls back to Docker Hub when the mirror misses; every image here is
+      # pinned by digest, so the bytes are the same either way.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -eu
+          conf=/etc/docker/daemon.json
+          if sudo test -s "$conf"; then cur=$(sudo cat "$conf"); else cur='{}'; fi
+          jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' <<<"$cur" | sudo tee "$conf" >/dev/null
+          sudo systemctl restart docker
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - name: install kind
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
           echo "${KIND_SHA256}  $HOME/.local/bin/kind" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kind"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: install kubectl
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
           echo "${KUBECTL_SHA256}  $HOME/.local/bin/kubectl" | sha256sum -c -
           chmod +x "$HOME/.local/bin/kubectl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
