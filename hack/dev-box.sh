@@ -99,7 +99,7 @@ cmd_build() {
   local base dev
   base=$(chart_version) || exit 1
   # The version is a release's: the next patch has to be counted from a real one.
-  if ! printf '%s' "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+  if ! grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$base"; then
     echo "dev-box: charts/s5n/Chart.yaml version '${base}' is not <major>.<minor>.<patch>" >&2
     exit 1
   fi
@@ -178,8 +178,9 @@ cmd_build() {
       exit 1
     }
   done
-  if ! helm template dev-box "$tgz" -n seedbox -f "$build_work/charts/s5n/ci/no-apps-values.yaml" |
-    grep -qF "image: ${image}"; then
+  local rendered
+  if ! rendered=$(helm template dev-box "$tgz" -n seedbox -f "$build_work/charts/s5n/ci/no-apps-values.yaml") ||
+    ! grep -qF "image: ${image}" <<<"$rendered"; then
     echo "dev-box: $(basename "$tgz") does not render ${image}: the chart does not name the image this build makes" >&2
     exit 1
   fi
@@ -454,13 +455,14 @@ cmd_serve() {
   # page another build started is replaced rather than answering for the wrong files.
   mkdir -p "$served/releases/download"
   printf 'dev-box release page %s\n' "$dir" >"$served/serve-check"
-  local page_running="" page_mapped=""
+  local page_running="" page_mapped="" page_body=""
   if docker inspect "$RELEASES_CONTAINER" >/dev/null 2>&1; then
     page_running=$(docker inspect --format '{{.State.Running}}' "$RELEASES_CONTAINER")
     page_mapped=$(docker port "$RELEASES_CONTAINER" 8000/tcp 2>/dev/null | head -1 | sed 's/.*://' || true)
   fi
   if [ "$page_running" = true ] && [ "$page_mapped" = "$releases_port" ] &&
-    curl -fsS "http://127.0.0.1:${releases_port}/serve-check" 2>/dev/null | grep -qxF "dev-box release page ${dir}"; then
+    page_body=$(curl -fsS "http://127.0.0.1:${releases_port}/serve-check" 2>/dev/null) &&
+    grep -qxF "dev-box release page ${dir}" <<<"$page_body"; then
     echo "== reusing the release page ${RELEASES_CONTAINER} on 127.0.0.1:${releases_port}"
   else
     if docker inspect "$RELEASES_CONTAINER" >/dev/null 2>&1; then
@@ -474,7 +476,8 @@ cmd_serve() {
       { echo "dev-box: could not bind 127.0.0.1:${releases_port}; pass --releases-port with a free one" >&2; exit 1; }
     local j
     for j in $(seq 1 30); do
-      curl -fsS "http://127.0.0.1:${releases_port}/serve-check" 2>/dev/null | grep -qxF "dev-box release page ${dir}" && break
+      page_body=$(curl -fsS "http://127.0.0.1:${releases_port}/serve-check" 2>/dev/null) &&
+        grep -qxF "dev-box release page ${dir}" <<<"$page_body" && break
       if [ "$j" = 30 ]; then
         echo "dev-box: the release page never answered on 127.0.0.1:${releases_port}; the container's logs are 'docker logs ${RELEASES_CONTAINER}'" >&2
         exit 1

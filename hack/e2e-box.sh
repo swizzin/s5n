@@ -412,7 +412,7 @@ if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migr
   }
 fi
 # The registry is a container on this host: it must not outlive the run.
-# shellcheck disable=SC2317 # the EXIT trap runs it, after the script's own last line
+# shellcheck disable=SC2317,SC2329 # the EXIT trap runs it, after the script's own last line
 cleanup() {
   # The line every log ends with has to be the scenario's own answer.
   local code=$?
@@ -592,7 +592,7 @@ sign_chart "$CHART_VERSION" || exit 1
 
 # A leftover cluster from an interrupted run is deleted, not reused: its platform would make
 # the probes say "use".
-if $KIND get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+if leftover_clusters=$($KIND get clusters 2>/dev/null) && grep -qx "$CLUSTER" <<<"$leftover_clusters"; then
   log "deleting the leftover kind cluster (this test needs a fresh one)"
   $KIND delete cluster --name "$CLUSTER"
 fi
@@ -866,8 +866,9 @@ platform_spec() {
 
 # The probe is the Gateway's own status; a throwaway Service's name is a tripwire.
 no_probe_service() {
-  if $K get service -A --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null |
-    grep -qx box-loadbalancer-probe; then
+  local service_names
+  if service_names=$($K get service -A --no-headers -o custom-columns=NAME:.metadata.name 2>/dev/null) &&
+    grep -qx box-loadbalancer-probe <<<"$service_names"; then
     echo "something created a box-loadbalancer-probe Service: the Gateway is the probe"
     fail=1
   fi
@@ -916,7 +917,9 @@ host_cert() { printf 's5n-tls-%s' "$(printf '%s' "$1" | tr '.' '-')"; }
 # whose other platforms were never fetched, and kind's import fails on the first.
 retag_pinned() {
   local node="${CLUSTER}-control-plane"
-  if ! docker exec "$node" ctr --namespace k8s.io images ls -q | grep -qxF "$1@$2"; then
+  local images
+  if ! images=$(docker exec "$node" ctr --namespace k8s.io images ls -q) ||
+    ! grep -qxF "$1@$2" <<<"$images"; then
     if ! docker exec "$node" crictl pull "$1@$2" >/dev/null; then
       echo "pulling $1@$2 into the node failed"
       return 1
@@ -1280,12 +1283,12 @@ assert_oidc() { # assert_oidc <domain> <app> <environment prefix>
       for want in 'oidc:' 'enabled: true' "clientId: \"${NS}-${app}\"" \
                   "issuerUrl: \"https://${domain}/auth\"" 'trustProxyHeaders: true' \
                   'password:' 'enabled: false'; do
-        printf '%s' "$config" | grep -qF -- "$want" ||
+        grep -qF -- "$want" <<<"$config" ||
           { echo "${app}'s config.yaml has no ${want}"; fail=1; }
       done
-      printf '%s' "$config" | grep -qF 'noauth: true' &&
+      grep -qF 'noauth: true' <<<"$config" &&
         { echo "${app}'s config.yaml carries noauth beside the provider"; fail=1; }
-      printf '%s' "$config" | grep -qi 'clientSecret' &&
+      grep -qi 'clientSecret' <<<"$config" &&
         { echo "${app}'s config.yaml carries the client secret: a ConfigMap is not a Secret"; fail=1; }
       secret_name=$($K -n "$NS" get statefulset "$app" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FILEBROWSER_OIDC_CLIENT_SECRET")].valueFrom.secretKeyRef.name}' 2>/dev/null || true)
       local secret_key
@@ -1374,17 +1377,17 @@ for c in conf.get("identity_providers", {}).get("oidc", {}).get("clients", []):
   esac
 
   # The policy is this seedbox's and admits only this box's account.
-  printf '%s' "$policy" | grep -q "authorization_policy: '${NS}'" ||
+  grep -q "authorization_policy: '${NS}'" <<<"$policy" ||
     { echo "${app}'s client does not name this box's authorization policy"; fail=1; }
-  printf '%s' "$policy" | grep -q "user:${LOGIN}" ||
+  grep -q "user:${LOGIN}" <<<"$policy" ||
     { echo "the policy admits no ${LOGIN}: the rule and the login's account disagree"; fail=1; }
 
   # The anchor, when the box's certificate is not publicly trusted: the root the pod mounts.
   anchor=$($K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null || true)
   if [ -n "$anchor" ]; then
-    printf '%s' "$anchor" | grep -q "BEGIN CERTIFICATE" ||
+    grep -q "BEGIN CERTIFICATE" <<<"$anchor" ||
       { echo "the anchor ConfigMap carries no certificate"; fail=1; }
-    printf '%s' "$anchor" | grep -q "PRIVATE KEY" &&
+    grep -q "PRIVATE KEY" <<<"$anchor" &&
       { echo "the anchor ConfigMap carries a private key"; fail=1; }
     echo "  anchor: $(printf '%s' "$anchor" | grep -c 'BEGIN CERTIFICATE') certificate(s) in ${NS}/s5n-host-ca"
   else
@@ -3297,12 +3300,12 @@ PYPBH
   echo "  startup-wizard init container exit: ${jf_init_exit}"
   [ "$jf_init_exit" = 0 ] || { echo "the wizard's init container did not succeed (${jf_init_exit})"; fail=1; }
   jf_init_log=$($K -n "$NS" logs jellyfin-0 -c startup-wizard 2>/dev/null || true)
-  printf '%s\n' "$jf_init_log" | grep -q 'startup wizard: complete' ||
+  grep -q 'startup wizard: complete' <<<"$jf_init_log" ||
     { echo "the init container has no 'startup wizard: complete' line"; fail=1; }
-  printf '%s\n' "$jf_init_log" | grep -q 'Kestrel is listening on 127.0.0.1' ||
+  grep -q 'Kestrel is listening on 127.0.0.1' <<<"$jf_init_log" ||
     { echo "the init container's server did not bind loopback"; fail=1; }
   jf_main_mounts=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{range .spec.containers[?(@.name=="jellyfin")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
-  if printf '%s\n' "$jf_main_mounts" | grep -qxF keys; then
+  if grep -qxF keys <<<"$jf_main_mounts"; then
     echo "the app container mounts the person's Jellyfin password"
     fail=1
   fi
@@ -4300,7 +4303,7 @@ EOF
   esac
   # Every app is a row, ready ones included: the fresh box's qBittorrent is up, on
   # the image it runs in its own column.
-  printf '%s\n' "$status_out" | grep -qE '^· qbittorrent +[^ ]+ +ready ' ||
+  grep -qE '^· qbittorrent +[^ ]+ +ready ' <<<"$status_out" ||
     { echo "the apps block does not list qbittorrent on its image and ready:"; printf '%s\n' "$status_out" | grep -iE 'qbittorrent' | head -3; fail=1; }
   # No timer file where status looks is "timer not installed", before any clock time.
   status_none=$("$WORK/box" status --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
@@ -4399,8 +4402,12 @@ PY
     python3 -c 'import json,sys; d=json.load(sys.stdin); v=d["apps"]["sonarr"]["resources"]["limits"]["memory"]; print("release sonarr memory limit =", v); sys.exit(0 if v=="1Gi" else 1)' ||
     { echo "the release does not hold the edited value"; fail=1; }
   # The container spec carrying the new limit is the proof it reached the workload.
-  $K -n "$NS" get statefulset sonarr -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}' |
-    grep -qx '1Gi' || { echo "sonarr's pod spec does not carry the new limit"; fail=1; }
+  local sonarr_memory
+  if ! sonarr_memory=$($K -n "$NS" get statefulset sonarr -o jsonpath='{.spec.template.spec.containers[0].resources.limits.memory}') ||
+    ! grep -qx '1Gi' <<<"$sonarr_memory"; then
+    echo "sonarr's pod spec does not carry the new limit"
+    fail=1
+  fi
 
   # The other file must be untouched: the grant is root's and nothing changed.
   [ "$(sha256sum "$WORK/grant.yaml" | cut -d' ' -f1)" = "$grant_before" ] ||
@@ -5230,12 +5237,12 @@ PY
     *"· s5n ${CHART_VERSION}") ;;
     *) echo "box status does not report the deployed release on an empty box: ${status_first}"; fail=1 ;;
   esac
-  printf '%s\n' "$status_out" | sed -n 2p | grep -qE '^  ● ok ' ||
+  grep -qE '^  ● ok ' < <(sed -n 2p <<<"$status_out") ||
     { echo "box status lists a problem on an empty box"; fail=1; }
-  printf '%s\n' "$status_out" | grep -qxF "apps" ||
+  grep -qxF "apps" <<<"$status_out" ||
     { echo "box status has no apps block on an empty box"; fail=1; }
   # The heading is followed by its one `none` row, never by an app.
-  printf '%s\n' "$status_out" | sed -n '/^apps$/,+1p' | grep -qxF '· none' ||
+  grep -qxF '· none' < <(sed -n '/^apps$/,+1p' <<<"$status_out") ||
     { echo "the apps block on an empty box does not say none"; fail=1; }
 
   # ---- the claims outlive the release ----------------------------------------
@@ -5564,18 +5571,18 @@ PY
   listeners=$($K -n s5n-gateway get gateway s5n -o jsonpath='{range .spec.listeners[*]}{.name}{"\n"}{end}')
   certs=$($K -n s5n-gateway get certificate -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
   for want in "http-${new_flat}" "https-${new_flat}" "https-${box_flat}"; do
-    printf '%s\n' "$listeners" | grep -qx -- "$want" ||
+    grep -qx -- "$want" <<<"$listeners" ||
       { echo "the Gateway has no listener ${want} after the rename:"; printf '%s\n' "$listeners"; fail=1; }
   done
   for gone in "http-${old_flat}" "https-${old_flat}"; do
-    if printf '%s\n' "$listeners" | grep -qx -- "$gone"; then
+    if grep -qx -- "$gone" <<<"$listeners"; then
       echo "the Gateway still has the listener ${gone} for a name box no longer serves"
       fail=1
     fi
   done
-  printf '%s\n' "$certs" | grep -qx -- "s5n-tls-${new_flat}" ||
+  grep -qx -- "s5n-tls-${new_flat}" <<<"$certs" ||
     { echo "requests.${DOMAIN} has no Certificate after the rename:"; printf '%s\n' "$certs"; fail=1; }
-  if printf '%s\n' "$certs" | grep -qx -- "s5n-tls-${old_flat}"; then
+  if grep -qx -- "s5n-tls-${old_flat}" <<<"$certs"; then
     echo "the Certificate for ${SEERR_HOST} outlived the name box stopped serving"
     fail=1
   fi
@@ -5756,8 +5763,12 @@ PY
   [ -n "$root_crt" ] || { echo "the box root's Secret cert-manager/s5n-root-ca is empty or missing"; fail=1; }
   # Browsers are withdrawing trust from CA keys on P-256, so box writes a P-384 one.
   printf '%s\n' "$root_crt" >"$WORK/root-ca.pem"
-  openssl x509 -in "$WORK/root-ca.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
-    { echo "the box root's key is not ECDSA P-384"; fail=1; }
+  local root_text
+  if ! root_text=$(openssl x509 -in "$WORK/root-ca.pem" -noout -text 2>/dev/null) ||
+    ! grep -q "ASN1 OID: secp384r1" <<<"$root_text"; then
+    echo "the box root's key is not ECDSA P-384"
+    fail=1
+  fi
   # A CA issuer over the root, not the bare self-signed one 0.3.0 shipped.
   [ "$($K get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}' || true)" = s5n-root-ca ] ||
     { echo "s5n-selfsigned is not a CA issuer over s5n-root-ca"; fail=1; }
@@ -6053,8 +6064,12 @@ EOF
   done
   [ -n "$p256_root" ] || { echo "the P-256 root never came back"; fail=1; }
   printf '%s\n' "$p256_root" >"$WORK/root-ca-p256.pem"
-  openssl x509 -in "$WORK/root-ca-p256.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: prime256v1" ||
-    { echo "the simulated previous root is not ECDSA P-256"; fail=1; }
+  local p256_text
+  if ! p256_text=$(openssl x509 -in "$WORK/root-ca-p256.pem" -noout -text 2>/dev/null) ||
+    ! grep -q "ASN1 OID: prime256v1" <<<"$p256_text"; then
+    echo "the simulated previous root is not ECDSA P-256"
+    fail=1
+  fi
   # A host issued from that root is what the upgrade has to move.
   $K -n s5n-gateway delete secret "$cert" --ignore-not-found >/dev/null ||
     { echo "could not delete the host's Secret to issue it from the P-256 root"; fail=1; }
@@ -6084,8 +6099,12 @@ EOF
     { echo "the plan did not name the root's replacement"; fail=1; }
   rekey_root=$($K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' | base64 -d || true)
   printf '%s\n' "$rekey_root" >"$WORK/root-ca-rekeyed.pem"
-  openssl x509 -in "$WORK/root-ca-rekeyed.pem" -noout -text 2>/dev/null | grep -q "ASN1 OID: secp384r1" ||
-    { echo "the root is not ECDSA P-384 after the upgrade"; fail=1; }
+  local rekey_text
+  if ! rekey_text=$(openssl x509 -in "$WORK/root-ca-rekeyed.pem" -noout -text 2>/dev/null) ||
+    ! grep -q "ASN1 OID: secp384r1" <<<"$rekey_text"; then
+    echo "the root is not ECDSA P-384 after the upgrade"
+    fail=1
+  fi
   [ "$rekey_root" != "$p256_root" ] ||
     { echo "bootstrap kept the P-256 root"; fail=1; }
   $K -n s5n-gateway wait --for=condition=Ready "certificate/$cert" --timeout=180s || fail=1
@@ -7824,7 +7843,7 @@ upgrade_box() {
     fail=1
     return 0
   fi
-  if ! printf '%s\n' "$published" | grep -qxF "$UPGRADE_FROM"; then
+  if ! grep -qxF "$UPGRADE_FROM" <<<"$published"; then
     echo "ghcr holds no ${UPGRADE_FROM}, the release this scenario installs: updates from it cannot be tested"
     fail=1
     return 0
@@ -8220,7 +8239,7 @@ box_node_run() { # box_node_run <uid> <net-admin: 0|1> <node> <box arguments...>
 # way to write the guard for real without filtering this machine.
 box_node_root() { box_node_run 0 1 "$@"; }
 # box_node_root_nocap is the same without CAP_NET_ADMIN: a container's root.
-# shellcheck disable=SC2317 # node_bootstrap runs what it is handed as its third argument
+# shellcheck disable=SC2317,SC2329 # node_bootstrap runs what it is handed as its third argument
 box_node_root_nocap() { box_node_run 0 0 "$@"; }
 # box_node_nobody is the uid the guard keeps out, inside the same namespaces.
 box_node_nobody() { box_node_run 65534 0 "$@"; }
@@ -9626,7 +9645,7 @@ migrate_source_tautulli() { # migrate_source_tautulli <src> <key out>
   [ -s "$file" ] || { echo "the source Tautulli wrote no config.ini"; return 1; }
   # A key with a capital in it would be one Tautulli never reads (ConfigObj keys are
   # case-sensitive), so the migration would count a setting that never was one.
-  if sed -n 's/^\([^ ]*\) = .*/\1/p' "$file" | grep -q '[A-Z]'; then
+  if grep -q '[A-Z]' < <(sed -n 's/^\([^ ]*\) = .*/\1/p' "$file"); then
     echo "the source Tautulli's config.ini has keys with capitals in them, and the app writes and reads lower-case ones only:"
     sed -n 's/^\([^ ]*\) = .*/\1/p' "$file" | grep '[A-Z]' | head -3 | sed 's/^/    /'
     return 1
@@ -10033,7 +10052,7 @@ EOF
     return 1
   fi
   # The source's Movies section is box's movies directory.
-  if ! printf '%s\n' "$got" | grep -qx 'root:/data/media/movies'; then
+  if ! grep -qx 'root:/data/media/movies' <<<"$got"; then
     echo "Plex's section on the source's Movies is not /data/media/movies after the migration:"
     printf '%s\n' "$got" | sed 's/^/    /'
     return 1
@@ -10381,8 +10400,9 @@ PY
   fi
   grep -qF "nothing to change" "$WORK/apply-rehearsal-again.txt" ||
     { echo "a second box apply on the rehearsal box changed the release:"; cat "$WORK/apply-rehearsal-again.txt"; return 1; }
-  if kubectl --context "$ctx" -n "$NS" get networkpolicy s5n-egress -o yaml 2>/dev/null \
-    | grep -q '0.0.0.0/0'; then
+  local np_yaml
+  if np_yaml=$(kubectl --context "$ctx" -n "$NS" get networkpolicy s5n-egress -o yaml 2>/dev/null) &&
+    grep -q '0.0.0.0/0' <<<"$np_yaml"; then
     echo "a second box apply unlocked the rehearsal box: its egress policy has the internet rule again"
     return 1
   fi
@@ -11450,7 +11470,7 @@ print(((rec.get("autobrr") or {}).get("clients") or {}).get(sys.argv[1], ""))' "
         { echo "the box's Tautulli config.ini has no \"${want}\""; fail=1; }
     done
     # The app's spelling, kept: the rewriter edits values, never key names.
-    if sed -n 's/^\([^ ]*\) = .*/\1/p' <<<"$tautulli_conf" | grep -q '[A-Z]'; then
+    if grep -q '[A-Z]' < <(sed -n 's/^\([^ ]*\) = .*/\1/p' <<<"$tautulli_conf"); then
       echo "the box's Tautulli config.ini gained a key with a capital in it, and the app writes and reads lower-case ones only:"
       sed -n 's/^\([^ ]*\) = .*/\1/p' <<<"$tautulli_conf" | grep '[A-Z]' | head -3 | sed 's/^/    /'
       fail=1
@@ -12610,7 +12630,7 @@ migrate_source_apps() { # migrate_source_apps <file> <src> <uid> <gid> <app>...
 
 # migrate_apps_src_read_key <config.xml>: one Arr's API key, waiting for the app to
 # write it.
-# shellcheck disable=SC2317 # called from hack/e2e/apps/*.sh
+# shellcheck disable=SC2317,SC2329 # called from hack/e2e/apps/*.sh
 migrate_apps_src_read_key() { # migrate_apps_src_read_key <config.xml>
   local i
   for i in $(seq 1 180); do

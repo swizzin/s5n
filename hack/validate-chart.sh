@@ -172,10 +172,12 @@ grep -q 'image: ghcr.io/swizzin/qbittorrent:' <<<"$qbt_default" ||
   { echo "the default render's qBittorrent is not the project's own build"; exit 1; }
 grep -q 'ghcr.io/home-operations/qbittorrent' <<<"$qbt_default" &&
   { echo "the default render names the home-operations qBittorrent image"; exit 1; }
-helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
-  --set apps.qbittorrent.image.variant=home-operations |
-  grep -q 'image: ghcr.io/home-operations/qbittorrent:' ||
-  { echo "the home-operations variant names no home-operations image: a box already on it cannot keep that builder"; exit 1; }
+if ! qbt_home=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set apps.qbittorrent.image.variant=home-operations) ||
+  ! grep -q 'image: ghcr.io/home-operations/qbittorrent:' <<<"$qbt_home"; then
+  echo "the home-operations variant names no home-operations image: a box already on it cannot keep that builder"
+  exit 1
+fi
 echo "== default qBittorrent: the project's own build, with home-operations still selectable"
 
 # The two 10 Gbit libtorrent 2.1 builds are seeded with the disk queue they were measured
@@ -1088,7 +1090,7 @@ route_objects() { # route_objects <values file> [helm args...]: kind/name of eve
     awk '/^kind: /{kind=$2} /^  name: /{print kind "/" $2}'
 }
 has_object() { # has_object <kind/name> <objects>
-  printf '%s\n' "$2" | grep -qxF -- "$1"
+  grep -qxF -- "$1" <<<"$2"
 }
 routed=$(route_objects charts/s5n/ci/4k-values.yaml)
 has_object HTTPRoute/qbittorrent "$routed" ||
@@ -1345,8 +1347,8 @@ docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 svc = next(d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "rtorrent-peers")
 print(next(p["port"] for p in svc["spec"]["ports"] if p["protocol"] == "UDP"))')
 dht_on=$(rtorrent_dht "$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml)")
-printf '%s\n' "$dht_on" | grep -qx 'dht.mode.set = auto' || { echo "DHT is not on by default: $dht_on"; exit 1; }
-printf '%s\n' "$dht_on" | grep -qx "dht.override_port.set = $rt_port" \
+grep -qx 'dht.mode.set = auto' <<<"$dht_on" || { echo "DHT is not on by default: $dht_on"; exit 1; }
+grep -qx "dht.override_port.set = $rt_port" <<<"$dht_on" \
   || { echo "DHT is not on the UDP peer port $rt_port: $dht_on"; exit 1; }
 [ "$(printf '%s\n' "$dht_on" | grep -c '^dht.add_node = ')" -ge 1 ] || { echo "DHT has no bootstrap node: $dht_on"; exit 1; }
 dht_off=$(rtorrent_dht "$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \

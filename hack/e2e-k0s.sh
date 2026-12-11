@@ -548,7 +548,7 @@ if [ "$HOP" = 1 ]; then
   echo "  before: node kubelet ${before_kubelet}, $(printf '%s\n' "$before_pods" | grep -c .) app pods"
 
   hop_check=$("$BOX" update --check --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" 2>&1) || true
-  if ! printf '%s\n' "$hop_check" | grep -Fq "${START_K0S} → ${CUR_K0S}"; then
+  if ! grep -Fq "${START_K0S} → ${CUR_K0S}" <<<"$hop_check"; then
     echo "box update --check does not plan the k0s move:"
     printf '%s\n' "$hop_check" | sed 's/^/    /'
     fail=1

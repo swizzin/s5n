@@ -165,10 +165,11 @@ mkdir -p "$(dirname "$KUBECONFIG")"
 chmod 600 "$KUBECONFIG"
 log "kubeconfig: ${KUBECONFIG} (~/.kube/config is not used)"
 
-if $KIND get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+if kind_clusters=$($KIND get clusters 2>/dev/null) && grep -qx "$CLUSTER" <<<"$kind_clusters"; then
   # A kept cluster can outlive its kubeconfig (a cleared cache): export it again
   # rather than fail on a missing kind-<cluster> context.
-  if ! kubectl config get-contexts "$CTX" -o name 2>/dev/null | grep -qx "$CTX"; then
+  if ! ctx_names=$(kubectl config get-contexts "$CTX" -o name 2>/dev/null) ||
+    ! grep -qx "$CTX" <<<"$ctx_names"; then
     log "exporting the existing kind cluster's kubeconfig"
     $KIND export kubeconfig --name "$CLUSTER"
   fi
@@ -1223,11 +1224,11 @@ then :; else fail=1; fi
 # comma-separated and unquoted (a quoted value is one bogus subnet).
 qbit_conf=$($K -n "$NS" exec qbittorrent-0 -- sh -c 'grep -E "^(AuthSubnetWhitelist|AuthSubnetWhitelistEnabled|LocalHostAuth)=" /config/qBittorrent/qBittorrent.conf' 2>/dev/null || true)
 echo "  qBittorrent.conf: $(printf '%s' "$qbit_conf" | tr '\n' ' ')"
-printf '%s\n' "$qbit_conf" | grep -qxF "LocalHostAuth=false" ||
+grep -qxF "LocalHostAuth=false" <<<"$qbit_conf" ||
   { echo "qBittorrent.conf does not skip the login for loopback"; fail=1; }
-printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelistEnabled=true" ||
+grep -qxF "AuthSubnetWhitelistEnabled=true" <<<"$qbit_conf" ||
   { echo "qBittorrent.conf does not enable the subnet whitelist"; fail=1; }
-printf '%s\n' "$qbit_conf" | grep -qxF "AuthSubnetWhitelist=10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7" ||
+grep -qxF "AuthSubnetWhitelist=10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7" <<<"$qbit_conf" ||
   { echo "qBittorrent.conf does not carry the five private ranges in QSettings' list form"; fail=1; }
 
 # Transmission's RPC answers only to a request carrying the session id it hands out with
@@ -1504,17 +1505,17 @@ jf_init_exit=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{.status.initContaine
 echo "startup-wizard init container exit: ${jf_init_exit}"
 [ "$jf_init_exit" = 0 ] || { echo "the wizard's init container did not succeed (${jf_init_exit}): the app should not be serving"; fail=1; }
 jf_init_log=$($K -n "$NS" logs jellyfin-0 -c startup-wizard 2>/dev/null || true)
-printf '%s\n' "$jf_init_log" | grep -q 'startup wizard: complete' ||
+grep -q 'startup wizard: complete' <<<"$jf_init_log" ||
   { echo "the init container has no 'startup wizard: complete' line: the wizard was not closed in the pod"; fail=1; }
-printf '%s\n' "$jf_init_log" | grep -q 'Kestrel is listening on 127.0.0.1' ||
+grep -q 'Kestrel is listening on 127.0.0.1' <<<"$jf_init_log" ||
   { echo "the init container's server did not bind loopback: a pod-network peer could have reached the open wizard"; fail=1; }
 jf_main_mounts=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{range .spec.containers[?(@.name=="jellyfin")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
-if printf '%s\n' "$jf_main_mounts" | grep -qxF keys; then
+if grep -qxF keys <<<"$jf_main_mounts"; then
   echo "the app container mounts the person's Jellyfin password"
   fail=1
 fi
 jf_init_mounts=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{range .spec.initContainers[?(@.name=="startup-wizard")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
-printf '%s\n' "$jf_init_mounts" | grep -qxF keys ||
+grep -qxF keys <<<"$jf_init_mounts" ||
   { echo "the wizard's init container does not mount the person's password"; fail=1; }
 
 # The host serves the app from its own root; its public info is both the readiness probe
@@ -1703,13 +1704,13 @@ if [ -z "$jf_after" ] || [ "$jf_after" = "$jf_before" ]; then
   echo "jellyfin-0 was not replaced: the restart this check needs did not happen"; fail=1
 fi
 jf_wiz_again=$($K -n "$NS" logs jellyfin-0 -c startup-wizard 2>/dev/null || true)
-printf '%s\n' "$jf_wiz_again" | grep -q 'startup wizard: already complete' ||
+grep -q 'startup wizard: already complete' <<<"$jf_wiz_again" ||
   { echo "the restarted pod did not skip a complete wizard"; fail=1; }
 jf_net_exit=$($K -n "$NS" get pod jellyfin-0 -o jsonpath='{.status.initContainerStatuses[?(@.name=="network-config")].state.terminated.exitCode}' || true)
 jf_net_log=$($K -n "$NS" logs jellyfin-0 -c network-config 2>/dev/null || true)
-echo "network-config on the restart: exit ${jf_net_exit}, $(printf '%s\n' "$jf_net_log" | grep -m1 'jellyfin-config:' || true)"
+echo "network-config on the restart: exit ${jf_net_exit}, $(grep -m1 'jellyfin-config:' <<<"$jf_net_log" || true)"
 [ "$jf_net_exit" = 0 ] || { echo "network-config did not succeed on the restart (${jf_net_exit}): the bind address is not cleared"; fail=1; }
-printf '%s\n' "$jf_net_log" | grep -q 'binds every interface' ||
+grep -q 'binds every interface' <<<"$jf_net_log" ||
   { echo "network-config did not clear the bind address on the restart"; fail=1; }
 jf_live_net=$(docker exec "${CLUSTER}-control-plane" grep -o '<LocalNetworkAddresses[^>]*>' "$jf_net" | head -1 || true)
 echo "network.xml after the restart: ${jf_live_net}"
@@ -1736,14 +1737,14 @@ emby_init_exit=$($K -n "$NS" get pod emby-0 -o jsonpath='{.status.initContainerS
 echo "startup-wizard init container exit: ${emby_init_exit}"
 [ "$emby_init_exit" = 0 ] || { echo "Emby's wizard init container did not succeed (${emby_init_exit}): the app should not be serving"; fail=1; }
 emby_init_log=$($K -n "$NS" logs emby-0 -c startup-wizard 2>/dev/null || true)
-printf '%s\n' "$emby_init_log" | grep -q 'startup wizard: complete' ||
+grep -q 'startup wizard: complete' <<<"$emby_init_log" ||
   { echo "the init container has no 'startup wizard: complete' line: the wizard was not closed in the pod"; fail=1; }
 emby_main_mounts=$($K -n "$NS" get pod emby-0 -o jsonpath='{range .spec.containers[?(@.name=="emby")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
-if printf '%s\n' "$emby_main_mounts" | grep -qxF keys; then
+if grep -qxF keys <<<"$emby_main_mounts"; then
   echo "the app container mounts the person's Emby password"; fail=1
 fi
 emby_init_mounts=$($K -n "$NS" get pod emby-0 -o jsonpath='{range .spec.initContainers[?(@.name=="startup-wizard")]}{range .volumeMounts[*]}{.name}{"\n"}{end}{end}' || true)
-printf '%s\n' "$emby_init_mounts" | grep -qxF keys ||
+grep -qxF keys <<<"$emby_init_mounts" ||
   { echo "the wizard's init container does not mount the person's password"; fail=1; }
 
 # The API is mounted under /emby, and its public info is what a client reads before it holds
@@ -1857,7 +1858,7 @@ echo "GET https://${PBH_HOST}/api/downloaders/transmission/status -> ${code} (wa
 [ "$code" = 404 ] || { echo "PBH answers for a Transmission downloader it should not hold: ${code}"; fail=1; }
 
 # The token is a Secret key the app reads through its environment, never the pod spec.
-if $K -n "$NS" get statefulset pbh -o json | grep -qF "$pbh_token"; then
+if pbh_json=$($K -n "$NS" get statefulset pbh -o json) && grep -qF "$pbh_token" <<<"$pbh_json"; then
   echo "PBH's WebUI token is in the pod spec"; fail=1
 fi
 

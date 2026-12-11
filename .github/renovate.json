@@ -204,6 +204,13 @@
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
       "groupName": "test images"
+    },
+    {
+      "description": "A shellcheck minor can bring new checks that need code changes, so shellcheck leaves the test images group: its pull request is read before it merges and never merges itself.",
+      "matchBaseBranches": ["develop"],
+      "matchDepNames": ["koalaman/shellcheck"],
+      "groupName": "shellcheck",
+      "automerge": false
     }
   ]
 }

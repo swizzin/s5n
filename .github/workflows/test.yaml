@@ -53,7 +53,7 @@ env:
   # shellcheck runs from its release image: a tag and a digest are one pin, and the only
   # form Renovate moves whole (its docker datasource writes both in one pull request). A
   # tarball's sha256 it cannot write, which is what hack/k0s-sums exists for.
-  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb # renovate: datasource=docker
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 # renovate: datasource=docker
 
 jobs:
   # ---- the compiler cache: one key per family, and why -----------------------
