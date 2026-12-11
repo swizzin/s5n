@@ -299,9 +299,9 @@ jobs:
   # the net change since the last s5n-v* tag is only the two release files, that diff
   # is what this run proves, by the same rule a bump's pull request gets -- the scope
   # is tag to HEAD, so two bumps merged one after the other are both in it. Anything
-  # else -- a hand fix, a major, a decide that cannot read the tag -- is the full
-  # matrix, and the release job still waits on this run: a release's e2e is scoped,
-  # never skipped.
+  # else -- a hand fix, a structural chart change, a decide that cannot read the
+  # tag -- is the full matrix, and the release job still waits on this run: a
+  # release's e2e is scoped, never skipped.
   #
   # The allowlist scopes a push to develop as it scopes a pull request into it: what the
   # diff names is what runs, so a change to one app costs that app's cell and no platform

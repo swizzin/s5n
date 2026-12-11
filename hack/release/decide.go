@@ -148,8 +148,11 @@ func parseVariants(b []byte) (map[string]map[string]variant, error) {
 }
 
 // variantReason: how many app images moved, and the reason to refuse when one did not move
-// the way a release may. A patch, minor or digest change is a move (renovate.json merges an app
-// minor on main); a major tag, a changed repository, or an added or removed app or variant is not.
+// the way a release may. Any upgrade of a tag or digest is a move: renovate.json merges a
+// patch, minor or digest by itself and leaves a major to a person, so a major on main is
+// already a maintainer's call, and refusing it again would hold every later bump behind it
+// until a hand cut. A changed repository, an added or removed app or variant, or a downgrade
+// is not a bump at all, and is refused.
 func variantReason(oldApps, newApps map[string]map[string]variant) (int, string) {
 	moved := 0
 	for _, key := range unionKeys(oldApps, newApps) {
@@ -169,12 +172,10 @@ func variantReason(oldApps, newApps map[string]map[string]variant) (int, string)
 			moved++ // digest-only
 		default:
 			switch classify(oldV.Tag, newV.Tag) {
-			case bumpPatch, bumpMinor:
+			case bumpPatch, bumpMinor, bumpMajor:
 				moved++
-			case bumpMajor:
-				return 0, "variant " + key.String() + ": " + oldV.Tag + " -> " + newV.Tag + " is a major bump"
 			default:
-				return 0, "variant " + key.String() + ": " + oldV.Tag + " -> " + newV.Tag + " is not a patch, minor or digest bump"
+				return 0, "variant " + key.String() + ": " + oldV.Tag + " -> " + newV.Tag + " is not an upgrade"
 			}
 		}
 	}
@@ -212,9 +213,11 @@ func isK0sSumKey(key string) bool {
 	return strings.HasPrefix(key, "k0sSHA256")
 }
 
-// pinReason: how many pins moved, and the reason to refuse when one moved past a minor, or past
-// a patch for k0s (a Kubernetes minor, which no CI job boots) or a 0.x pin (semver's breaking
-// position). The
+// pinReason: how many pins moved, and the reason to refuse when one did not move the way a
+// release may. Any upgrade is a move: renovate.json merges a patch by itself and leaves a k0s
+// minor, a 0.x minor and every major to a person, so what reached main past a patch is already
+// a maintainer's call (the same rule as variantReason). An added or removed pin, or a
+// downgrade, is refused. The
 // k0s sums add nothing -- a k0s bump is counted once on the k0s line -- and sums that move
 // without that line are refused, since they would describe an unpinned release.
 func pinReason(oldPins, newPins map[string]string) (int, string) {
@@ -240,20 +243,10 @@ func pinReason(oldPins, newPins map[string]string) (int, string) {
 		switch classify(pinVersion(oldV), pinVersion(newV)) {
 		case bumpNone:
 			moved++ // the version did not move: only the digest did
-		case bumpPatch:
+		case bumpPatch, bumpMinor, bumpMajor:
 			moved++
-		case bumpMinor:
-			if key == "k0s" {
-				return 0, "pin k0s: " + oldV + " -> " + newV + " is a minor bump: a Kubernetes minor, and no CI job boots k0s"
-			}
-			if preOne(pinVersion(oldV)) {
-				return 0, "pin " + key + ": " + oldV + " -> " + newV + " is a minor bump of a 0.x version, which semver lets break"
-			}
-			moved++
-		case bumpMajor:
-			return 0, "pin " + key + ": " + oldV + " -> " + newV + " is a major bump"
 		default:
-			return 0, "pin " + key + ": " + oldV + " -> " + newV + " is not a patch, minor or digest bump"
+			return 0, "pin " + key + ": " + oldV + " -> " + newV + " is not an upgrade"
 		}
 	}
 	return moved, ""
@@ -269,12 +262,6 @@ func pinVersion(value string) string {
 		return ref[i+1:]
 	}
 	return ref
-}
-
-// preOne reports whether a version is 0.x, where a minor is semver's breaking change.
-func preOne(v string) bool {
-	sv, err := semver.NewVersion(v)
-	return err == nil && sv.Major() == 0
 }
 
 // bump is how one tag or pin moved between two releases.

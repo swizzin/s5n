@@ -55,7 +55,7 @@ func TestDecideOnTheShippedPlatformFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Release {
-		t.Errorf("a metallb minor on the shipped file released: %+v", d)
+	if !d.Release || d.Version != "0.3.1" {
+		t.Errorf("a metallb minor on the shipped file (merged by hand: metallb is 0.x): %+v, want a 0.3.1 release", d)
 	}
 }

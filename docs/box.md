@@ -1394,13 +1394,15 @@ on both branches, so work on `develop` is built and tested against the platform 
 ship on. On `main`, an app image's patch, minor or digest bump merges itself as soon as
 the e2e its own diff needs is green -- that app's cells, or a moved pin's platform
 scenarios -- a minor in a pull request of its own; a major waits for the
-maintainer. Platform pins follow the same rule, except k0s (always the maintainer's) and a
-0.x pin's minor. Renovate groups the patch and digest bumps that
+maintainer's merge. Platform pins follow the same rule, except that a k0s minor and a 0.x
+pin's minor wait for the maintainer too. Renovate groups the patch and digest bumps that
 land in one window into one pull request. There is no waiting period: the upstream projects
 stage their own releases, and holding a build longer adds age, not testing. On every
 push to `main`, if `main` has changed since the last `s5n-v*` tag and every change since
-is one of those bumps, CI raises the chart's patch version and tags it. Any other change
-on `main` waits for a maintainer's release, and the job names it — except Renovate's own
+is a bump of those two files -- one Renovate merged, or a major the maintainer merged,
+since that merge is the call -- CI raises the chart's patch version and tags it. Any other
+change on `main` (an added or removed variant or pin, a changed repository, a downgrade, any
+other file) waits for a maintainer's release, and the job names it — except Renovate's own
 config (`.github/renovate.json`), which Renovate reads from `main` and nothing ships, so
 tuning Renovate never holds a release (nor makes one). A push whose only change since the
 last tag is that config runs no e2e either: nothing an e2e asserts moved, and the job says
@@ -2531,7 +2533,8 @@ images. Their pins ship in the chart:
    cell. On `main`, a patch or minor bump merges itself as soon as
    it is green, and the push cuts a chart patch release like any image bump. A major waits
    for the maintainer, and so do a k0s minor (a Kubernetes minor: `box update` moves one
-   per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break). A k0s patch or
+   per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break); once the
+   maintainer merges one, its push releases like any other bump. A k0s patch or
    respin merges on a green `e2e-k0s` run, which boots k0s on the runner and hops it.
 3. `box update` takes the pins from each release it moves through and brings the
    components box manages to them before that release's seedbox moves, k0s first, with
