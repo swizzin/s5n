@@ -81,6 +81,10 @@ jobs:
   # minute, and it would double the archive. Three entries per branch that
   # pushes -- a few hundred MB each -- against the 10 GB a repository gets.
   go:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.go != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,6 +126,10 @@ jobs:
         run: go run ./hack/k0s-sums --check
 
   lint:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.lint != 'false'
     runs-on: ubuntu-latest
     steps:
       # The whole history: --new-from-merge-base needs the merge base with
@@ -157,6 +165,10 @@ jobs:
   # script does is silent otherwise. The listing is hack/shell-files, so a new script is
   # linted without anyone adding it to a list here.
   shellcheck:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.shellcheck != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -175,6 +187,10 @@ jobs:
           docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE" "${files[@]}"
 
   chart:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.chart != 'false'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -217,6 +233,10 @@ jobs:
   # render check (the chart naming the image by tag and digest) is what a
   # post-push failure would otherwise show up as.
   release-rehearsal:
+    # A job's line is false only when the diff cannot reach what it checks, and an
+    # absent line (an old caller, a changes failure) runs it.
+    needs: [changes]
+    if: needs.changes.outputs.rehearsal != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -245,6 +265,12 @@ jobs:
       - run: hack/release-rehearsal.sh
 
   # ---- whether an e2e is worth a runner, and which apps it proves -------------
+  #
+  # This job answers two questions, and every other job in this file waits on it:
+  # whether an e2e is worth a runner and which apps it proves, and which of the cheap
+  # jobs -- go, lint, shellcheck, chart, release-rehearsal -- the diff can reach at
+  # all. It costs seconds and saves the ones it skips; a job runs unless its line is
+  # exactly false, so an old caller, an empty output or a failure here runs all of it.
   #
   # A run whose whole change is documentation skips both e2e jobs, because such a
   # change cannot alter what they assert and on develop that is the common case:
@@ -281,12 +307,27 @@ jobs:
   # even when it is one app's file: develop is what a release ships, and a scoping
   # miss belongs on develop's own run rather than after the cut.
   #
+  # A dependency update is the one change develop passes over, on its pull request and
+  # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
+  # action or toolchain version, and Renovate's own config change what a build
+  # downloads, not what an e2e asserts. A moved platform pin beside them runs the
+  # platform scenarios and no cell, since a pin is what those install. hack/changes
+  # reads the lines that moved, so a step added beside a moved pin is a workflow change
+  # and runs as one. The merge push into main is never scoped, and that full matrix is
+  # what lets develop skip: the cut is still proven.
+  #
+  # The same paths scope the cheap jobs, which each run only when the diff can reach
+  # what they check: go.mod and go.sum need go and lint, the chart's two release files
+  # need the chart validation and the release rehearsal, the docs site, a workflow pin
+  # and Renovate's config need none, and a file on no rule needs all five. A mixed
+  # diff is the union of the rows it matches.
+  #
   # A push diffs against develop's last green run, not github.event.before: a
   # push to develop cancels the run before it, so the commit it replaced may
   # never have finished its e2e (or failed it), and a documentation commit on
   # top must not wave that code through. A green run either ran the e2e or was
-  # itself documentation on top of one that did, so everything since it is what
-  # this push has to answer for.
+  # itself documentation or a dependency update on top of one that did, so
+  # everything since it is what this push has to answer for.
   #
   # A pull request diffs from the merge base of its base and head shas to its
   # head sha: the branch's own commits, without what develop gained after the
@@ -317,6 +358,11 @@ jobs:
       apps: ${{ steps.changes.outputs.apps }}
       platform: ${{ steps.changes.outputs.platform }}
       cells: ${{ steps.changes.outputs.cells }}
+      go: ${{ steps.changes.outputs.go }}
+      lint: ${{ steps.changes.outputs.lint }}
+      shellcheck: ${{ steps.changes.outputs.shellcheck }}
+      chart: ${{ steps.changes.outputs.chart }}
+      rehearsal: ${{ steps.changes.outputs.rehearsal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,7 +387,10 @@ jobs:
         run: |
           set -euo pipefail
           # Every way of not knowing answers "every app": one KEY=VALUE line per output.
-          everything() { printf 'e2e=true\napps=\nplatform=true\ncells=true\n' >> "$GITHUB_OUTPUT"; }
+          everything() {
+            printf 'e2e=true\napps=\nplatform=true\ncells=true\n' >> "$GITHUB_OUTPUT"
+            printf 'go=true\nlint=true\nshellcheck=true\nchart=true\nrehearsal=true\n' >> "$GITHUB_OUTPUT"
+          }
           mode=""
           base=""
           head=""
@@ -363,6 +412,8 @@ jobs:
             head=$HEAD
             # The base: the newest push to develop whose whole ci run passed. A
             # cancelled or failed run is not one, so its commits stay in the diff.
+            # A scoped or skipped run that passed is one: the merge push into main
+            # runs the full matrix, so a run that proved less is still a fair base.
             if ! base=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?branch=develop&event=push&status=success&per_page=1" \
                   --jq '.workflow_runs[0].head_sha // empty') || [ -z "$base" ]; then
               echo "::warning::no green run on develop to diff against; running the e2e"
@@ -390,8 +441,9 @@ jobs:
             elif [ "$inert" = true ]; then
               # Since the last tag main took only files that ship nothing and that no
               # e2e asserts: there is nothing to scope, and the release job refuses too.
-              echo "only inert files changed since the last tag: nothing an e2e asserts moved" >&2
+              echo "only inert files changed since the last tag: nothing a test reads moved" >&2
               printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
+              printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n' >> "$GITHUB_OUTPUT"
               exit 0
             elif [ "$released" = true ]; then
               echo "::warning::hack/release decided a release without naming the tag it is since; running the e2e"
@@ -409,6 +461,15 @@ jobs:
             if [ "$images" = "images=true" ]; then
               echo "only the release and inert files changed: the e2e runs on develop's call and on the push the merge makes" >&2
               printf 'e2e=false\napps=\nplatform=false\ncells=false\n' >> "$GITHUB_OUTPUT"
+              # The cheap jobs still follow what moved: the chart and the release
+              # scripts for a release file, nothing for an inert one.
+              jobs=""
+              if jobs=$(go run ./hack/changes jobs "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/jobs.err"); then
+                printf '%s\n' "$jobs" >> "$GITHUB_OUTPUT"
+              else
+                sed 's/^/jobs: /' "${RUNNER_TEMP}/jobs.err" >&2
+                echo "::warning::hack/changes could not scope the cheap jobs; they all run"
+              fi
               exit 0
             fi
             if [ -z "$images" ]; then
@@ -440,8 +501,9 @@ jobs:
   # own cluster on its own runner, so a green compile is not a precondition for
   # a cluster to boot -- `needs: [go, chart]` only made every run hold an e2e
   # runner idle for the 7.4 minutes go takes. They wait for `changes` alone,
-  # which is seconds. A failure in either job still fails the run, so no
-  # assertion is let through.
+  # which is seconds -- as do the cheap jobs above, for the answer whether they
+  # are needed. A failure in either job still fails the run, so no assertion is
+  # let through.
   #
   # e2e-kind is the all-apps smoke -- the port band, the resource pressure, the
   # NetworkPolicy across everything -- so it runs for every change the e2e runs
