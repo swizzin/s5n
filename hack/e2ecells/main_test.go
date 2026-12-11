@@ -245,3 +245,221 @@ func TestAnUnknownAppIsAnError(t *testing.T) {
 		t.Fatal("a name the catalog does not have printed a matrix")
 	}
 }
+
+// mustShards is every cell packed, which is what a full run's matrix holds.
+func mustShards(t *testing.T, cat *catalog.Catalog, selection string) []Shard {
+	t.Helper()
+	shards, err := Shards(cat, Selection(selection))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shards
+}
+
+// shardCells decodes a shard's cells, as the scenario's job does.
+func shardCells(t *testing.T, s Shard) []Cell {
+	t.Helper()
+	var cells []Cell
+	if err := json.Unmarshal([]byte(s.Cells), &cells); err != nil {
+		t.Fatalf("shard %q holds no cells: %v", s.Name, err)
+	}
+	return cells
+}
+
+// TestOneAppIsOneShard: a selection of one app is one job proving that app.
+func TestOneAppIsOneShard(t *testing.T) {
+	shards := mustShards(t, load(t), "radarr")
+	if len(shards) != 1 {
+		t.Fatalf("one app packed into %d shards", len(shards))
+	}
+	if shards[0].Apps != "radarr" {
+		t.Errorf("the shard proves %q, want radarr", shards[0].Apps)
+	}
+	cells := shardCells(t, shards[0])
+	if len(cells) != 1 || cells[0].App != "radarr" {
+		t.Fatalf("the shard's cells are %+v, want radarr alone", cells)
+	}
+	if cells[0].Apps != "radarr" || cells[0].Exposure == "" || cells[0].Login == "" {
+		t.Errorf("the packed cell lost what the catalog gives it: %+v", cells[0])
+	}
+	if shards[0].Timeout < cellTimeout {
+		t.Errorf("the shard's timeout is %d minutes, under a cell's %d", shards[0].Timeout, cellTimeout)
+	}
+}
+
+// TestTheFullCatalogIsAHandfulOfShards: every app lands in exactly one shard, no shard
+// holds another's app twice, every shard is inside the budget, and the count is the one
+// the budget was chosen for.
+func TestTheFullCatalogIsAHandfulOfShards(t *testing.T) {
+	cat := load(t)
+	shards := mustShards(t, cat, "")
+	if len(shards) != 7 {
+		t.Errorf("the full catalog packed into %d shards, want 7", len(shards))
+	}
+	seen := map[string]int{}
+	proved := 0
+	for _, s := range shards {
+		cells := shardCells(t, s)
+		load := 0
+		ran := map[string]bool{}
+		for _, cell := range cells {
+			seen[cell.App]++
+			proved++
+			load += Own(cell.App)
+			for _, app := range strings.Fields(cell.Apps) {
+				if ran[app] {
+					t.Errorf("shard %q installs %s twice", s.Name, app)
+				}
+				ran[app] = true
+			}
+		}
+		if load > shardBudgetSeconds {
+			t.Errorf("shard %q holds %ds of work, over the budget of %ds", s.Name, load, shardBudgetSeconds)
+		}
+		if got := strings.Join(cellApps(cells), " "); got != s.Apps {
+			t.Errorf("shard %q says it proves %q and holds %q", s.Name, s.Apps, got)
+		}
+		if s.Timeout < cellTimeout {
+			t.Errorf("shard %q has a timeout of %d minutes, under a cell's %d", s.Name, s.Timeout, cellTimeout)
+		}
+	}
+	if proved != len(cat.Apps()) {
+		t.Errorf("the shards prove %d cells, want all %d apps", proved, len(cat.Apps()))
+	}
+	for app, n := range seen {
+		if n != 1 {
+			t.Errorf("%s is proved %d times", app, n)
+		}
+	}
+}
+
+// cellApps is the apps a shard's cells prove, in their order.
+func cellApps(cells []Cell) []string {
+	out := make([]string, 0, len(cells))
+	for _, cell := range cells {
+		out = append(out, cell.App)
+	}
+	return out
+}
+
+// TestOverlappingCellsStayApart: a cell whose release runs an app another cell brings
+// cannot share its shard: bazarr brings sonarr, Tautulli/Seerr/Maintainerr bring Plex,
+// flood brings rTorrent and jfa-go brings Jellyfin.
+func TestOverlappingCellsStayApart(t *testing.T) {
+	cat := load(t)
+	for _, pair := range [][2]string{
+		{"sonarr", "bazarr"},
+		{"tautulli", "seerr"},
+		{"tautulli", "maintainerr"},
+		{"seerr", "maintainerr"},
+		{"rtorrent", "flood"},
+		{"jellyfin", "jfa-go"},
+	} {
+		shards := mustShards(t, cat, pair[0]+" "+pair[1])
+		where := map[string]int{}
+		for i, s := range shards {
+			for _, cell := range shardCells(t, s) {
+				where[cell.App] = i
+			}
+		}
+		if where[pair[0]] == where[pair[1]] {
+			t.Errorf("%s and %s share shard %d, and one brings the other", pair[0], pair[1], where[pair[0]])
+		}
+	}
+}
+
+// TestAShardNeverRepeatsAnApp: the rule holds for every shard of the full catalog, not
+// only for the pairs chosen above.
+func TestAShardNeverRepeatsAnApp(t *testing.T) {
+	cat := load(t)
+	byName := map[string]catalog.App{}
+	for _, app := range cat.Apps() {
+		byName[app.Name] = app
+	}
+	for _, s := range mustShards(t, cat, "") {
+		ran := map[string]bool{}
+		for _, cell := range shardCells(t, s) {
+			for _, app := range closure(byName, cell.App) {
+				if ran[app] {
+					t.Errorf("shard %q runs %s in two of its cells", s.Name, app)
+				}
+				ran[app] = true
+			}
+		}
+	}
+}
+
+// TestAnUnmeasuredAppGetsTheDefault: a catalog app this build has no measurement for is
+// packed as the slowest cell measured, never refused.
+func TestAnUnmeasuredAppGetsTheDefault(t *testing.T) {
+	if got := Weight("nosuchapp"); got != defaultWeightSeconds {
+		t.Errorf("an unmeasured app weighs %ds, want the default %ds", got, defaultWeightSeconds)
+	}
+	if got, want := Own("nosuchapp"), defaultWeightSeconds-sharedSetupSeconds; got != want {
+		t.Errorf("an unmeasured app costs %ds on top of the setup, want %ds", got, want)
+	}
+	// A measured one is its own number, less the setup.
+	if got, want := Own("netronome"), cellWeightsSeconds["netronome"]-sharedSetupSeconds; got != want {
+		t.Errorf("netronome costs %ds on top of the setup, want %ds", got, want)
+	}
+}
+
+// TestAShardsNameFitsAJobName: the matrix name is the shard's apps, cut where the list
+// would not fit, with the count of the ones left out.
+func TestAShardsNameFitsAJobName(t *testing.T) {
+	long := []string{"transmission", "maintainerr", "nzbhydra2", "filebrowser", "qbittorrent"}
+	name := shardName(long)
+	if len(name) > nameWidth {
+		t.Errorf("the name %q is %d characters, over %d", name, len(name), nameWidth)
+	}
+	if !strings.HasSuffix(name, " +2") {
+		t.Errorf("the name %q does not say how many apps it left out", name)
+	}
+	short := []string{"sonarr", "radarr"}
+	if got := shardName(short); got != "sonarr radarr" {
+		t.Errorf("a short shard is named %q, want its apps", got)
+	}
+}
+
+// TestAShardsTimeoutFollowsItsCells: twice the estimated wall time, and never under a
+// one-app cell's, so a hung step fails its job instead of the run.
+func TestAShardsTimeoutFollowsItsCells(t *testing.T) {
+	if got := shardTimeout(36); got != cellTimeout {
+		t.Errorf("a one-app shard's timeout is %d minutes, want a cell's %d", got, cellTimeout)
+	}
+	small, big := shardTimeout(300), shardTimeout(500)
+	if big <= small {
+		t.Errorf("500s of cells get %d minutes and 300s get %d: the timeout does not follow the cells", big, small)
+	}
+	if want := (2*(sharedSetupSeconds+500) + 59) / 60; big != want {
+		t.Errorf("500s of cells get %d minutes, want %d", big, want)
+	}
+}
+
+// TestShardMatrixIsJSONForWorkflow: the output is the object `fromJSON` hands to
+// strategy.matrix, and every entry names its apps, carries its cells and a timeout.
+func TestShardMatrixIsJSONForWorkflow(t *testing.T) {
+	raw, err := json.Marshal(ShardMatrix{Include: mustShards(t, load(t), "")})
+	if err != nil {
+		t.Fatalf("marshal the shard matrix: %v", err)
+	}
+	var read struct {
+		Include []struct {
+			Name    string `json:"name"`
+			Apps    string `json:"apps"`
+			Cells   string `json:"cells"`
+			Timeout int    `json:"timeout"`
+		} `json:"include"`
+	}
+	if err := json.Unmarshal(raw, &read); err != nil {
+		t.Fatalf("unmarshal the shard matrix: %v", err)
+	}
+	if len(read.Include) == 0 {
+		t.Fatal("the shard matrix is empty")
+	}
+	for _, entry := range read.Include {
+		if entry.Name == "" || entry.Apps == "" || entry.Cells == "" || entry.Timeout <= 0 {
+			t.Errorf("entry %+v does not name its shard, its apps, its cells and a timeout", entry)
+		}
+	}
+}
