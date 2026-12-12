@@ -456,9 +456,9 @@ func TestSettleCallsOutEveryUnsettledValue(t *testing.T) {
 	// reason, in the plan the caller hands on to apply.
 	want := []plan.HostRule{
 		{Host: "10.244.0.56", Port: 32400, App: "plex", Default: true,
-			Why: "rewritten to plex: it is Maintainerr's Plex connection, and this box runs one Plex"},
+			Why: "rewritten to plex: Maintainerr's Plex connection; one Plex installed"},
 		{Host: "example.com", Port: 443, App: "qbittorrent", Default: true,
-			Why: "rewritten to qbittorrent: it is a qBittorrent downloader, and this box runs one qBittorrent"},
+			Why: "rewritten to qbittorrent: qBittorrent downloader; one qBittorrent installed"},
 	}
 	if got := settled.Hosts[len(settled.Hosts)-len(want):]; !reflect.DeepEqual(got, want) {
 		t.Errorf("the rules Settle added = %+v, want %+v", got, want)
@@ -482,10 +482,10 @@ func TestSettleCallsOutEveryUnsettledValue(t *testing.T) {
 		"  192.0.2.10:8081 (switched off, so nothing dials it)",
 		"    autobrr: autobrr.db client.host",
 		"rewritten to plex:",
-		"  10.244.0.56:32400 (it is Maintainerr's Plex connection, and this box runs one Plex)",
+		"  10.244.0.56:32400 (Maintainerr's Plex connection; one Plex installed)",
 		"    maintainerr: maintainerr.sqlite settings.plex_hostname",
 		"rewritten to qbittorrent:",
-		"  example.com:443 (it is a qBittorrent downloader, and this box runs one qBittorrent)",
+		"  example.com:443 (qBittorrent downloader; one qBittorrent installed)",
 		"    pbh: config/config.yml client/qbt_main/endpoint",
 	}
 	if got := called.Lines(); !reflect.DeepEqual(got, wantLines) {
@@ -805,8 +805,8 @@ func TestSummaryNamesEveryDefaultAndLeft(t *testing.T) {
 	}
 	lines := strings.Join(shown.Lines(), "\n")
 	for _, want := range []string{
-		"default: 10.244.0.56:32400 (rewritten to plex: it is Maintainerr's Plex connection, and this box runs one Plex)",
-		"default: example.com:443 (rewritten to qbittorrent: it is a qBittorrent downloader, and this box runs one qBittorrent)",
+		"default: 10.244.0.56:32400 (rewritten to plex: Maintainerr's Plex connection; one Plex installed)",
+		"default: example.com:443 (rewritten to qbittorrent: qBittorrent downloader; one qBittorrent installed)",
 		"sonarr: left as it is: 172.17.0.1:443 (switched off, so nothing dials it)",
 		"radarr: left as it is: 172.17.0.1:10365 (switched off, so nothing dials it)",
 		"autobrr: left as it is: 192.0.2.10:8081 (switched off, so nothing dials it)",

@@ -769,10 +769,10 @@ func (u *Updater) reportPlan(res Result, check bool) {
 	r := u.report()
 	if res.NothingHeld {
 		line := "nothing is held"
-		detail := "no failed release is held above the one this box runs"
+		detail := "no failed release is held above the installed one"
 		if res.Retried != "" && versionsEqual(res.Retried, res.Installed) {
 			// The hold is the failure the person is looking at, not a stale one.
-			line = fmt.Sprintf("nothing to retry: the box already runs %s, whose update failed", res.Installed)
+			line = fmt.Sprintf("nothing to retry: %s is installed and its update failed", res.Installed)
 			if step := res.state.LastStep; step != nil && step.Gate != "" && versionsEqual(step.To, res.Retried) {
 				line += " at its " + step.Gate + " gate"
 			}

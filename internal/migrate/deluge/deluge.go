@@ -305,7 +305,7 @@ func (a *analysis) imageOwned(name string, image []imagePath, fields map[string]
 		fields[p.key] = marshal(p.image)
 		changed = true
 		a.change(name, p.key, 1)
-		a.notes = append(a.notes, fmt.Sprintf("%s is the image's own, and this box runs the chart's image: %s → %s", p.key, stored, p.image))
+		a.notes = append(a.notes, fmt.Sprintf("%s: set for the chart's image: %s → %s", p.key, stored, p.image))
 	}
 	return changed
 }

@@ -189,7 +189,7 @@ func (d *decision) downloaders(in rewrite.Input, rep *rewrite.Report) error {
 			if name, ok := d.proposes(in, typ); ok {
 				rep.Defaults = append(rep.Defaults, rewrite.Default{
 					Host: u.Hostname(), Port: port, App: name,
-					Why: "it is a qBittorrent downloader, and this box runs one qBittorrent",
+					Why: "qBittorrent downloader; one qBittorrent installed",
 				})
 			}
 			continue

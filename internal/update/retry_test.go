@@ -97,7 +97,7 @@ func TestARetryOfTheReleaseTheBoxAlreadyRunsNamesTheWayOut(t *testing.T) {
 		t.Fatalf("result = %+v, want the held release the box already runs", res)
 	}
 	out := h.out.String()
-	if !strings.Contains(out, "nothing to retry: the box already runs 0.5.0, whose update failed at its health gate") {
+	if !strings.Contains(out, "nothing to retry: 0.5.0 is installed and its update failed at its health gate") {
 		t.Fatalf("the run does not say why there is nothing to retry:\n%s", out)
 	}
 	if !strings.Contains(out, "$ sudo box rollback sonarr") {

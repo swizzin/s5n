@@ -88,7 +88,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 		rep.Notes = append(rep.Notes, "config.toml is not carried: the chart writes the listen address, port, URL base and login, so its speed-test, GeoIP, Tailscale and agent settings revert to the defaults")
 	}
 	if settings.Type != "" && !strings.EqualFold(settings.Type, "sqlite") {
-		return rep, fmt.Errorf("netronome: %s names a %s database, and box runs the SQLite one the chart configures, so its users, results and schedules are not a file this migration can carry", configName, settings.Type)
+		return rep, fmt.Errorf("netronome: %s names a %s database; only SQLite is supported, so users, results and schedules are not carried", configName, settings.Type)
 	}
 	dbPath, err := databasePath(in.Dir, settings.Path)
 	if err != nil {

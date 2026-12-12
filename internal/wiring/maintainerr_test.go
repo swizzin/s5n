@@ -223,7 +223,7 @@ func TestWiringSkipsMaintainerrsPlexStepOnAJellyfinBox(t *testing.T) {
 	if s == nil || s.Result != stepSkipped {
 		t.Fatalf("maintainerr/plex = %+v, want skipped on a box with no Plex", s)
 	}
-	if !strings.Contains(s.Detail, "Maintainerr's own UI") {
+	if !strings.Contains(s.Detail, "Maintainerr's UI") {
 		t.Fatalf("the skipped row does not say where its server is set up: %q", s.Detail)
 	}
 	if f.maintainerrSaves != 0 || f.maintainerrPatches != 0 {

@@ -242,8 +242,8 @@ func TestTheImagesOwnPathsAreTheChartImages(t *testing.T) {
 	}
 	notes := strings.Join(rep.Notes, "\n")
 	for _, key := range []string{"WebDir", "ConfigTemplate", "CertStore", "UnrarCmd", "SevenZipCmd", "DaemonUsername"} {
-		if !strings.Contains(notes, key+" is the image's own") {
-			t.Errorf("no note says %s is the image's own:\n%s", key, notes)
+		if !strings.Contains(notes, key+": set for the chart's image") {
+			t.Errorf("no note says %s is set for the chart's image:\n%s", key, notes)
 		}
 	}
 	if strings.Contains(notes, "ScriptDir is the image's own") {

@@ -35,7 +35,7 @@ func TestPreflightRefusals(t *testing.T) {
 			mutate: func(f *fixture, env *Env) {
 				env.Enabled = func(name string) bool { return name == "sonarr" }
 			},
-			want: "already runs sonarr",
+			want: "sonarr is already installed",
 		},
 		{
 			name: "the instance directory holds something",
@@ -200,7 +200,7 @@ func TestPreflightCollectsEveryProblem(t *testing.T) {
 	if err == nil {
 		t.Fatal("preflight accepted it")
 	}
-	for _, want := range []string{"storage.data.path", "already runs qbittorrent", "already runs sonarr"} {
+	for _, want := range []string{"storage.data.path", "qbittorrent is already installed", "sonarr is already installed"} {
 		if !contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, err)
 		}

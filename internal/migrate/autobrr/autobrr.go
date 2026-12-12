@@ -380,8 +380,8 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 		case !typesBoxRuns[strings.ToUpper(kind.String)]:
 			rep.Left = append(rep.Left, rewrite.Left{
 				File: dbName, Where: where, What: address(clientName, p),
-				Why: fmt.Sprintf("%s client: this box runs qBittorrent and the Arrs", kind.String),
-				Detail: fmt.Sprintf("%q is a %s client and this box runs only qBittorrent and the Arrs, so a rewrite would point autobrr at an app that is not there; delete it in autobrr if you do not need it",
+				Why: fmt.Sprintf("%s client: only qBittorrent and the Arrs are installed", kind.String),
+				Detail: fmt.Sprintf("%q is a %s client; only qBittorrent and the Arrs are installed. Delete it in autobrr if unused",
 					label, kind.String),
 			})
 			continue
@@ -432,7 +432,7 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 			}
 			rep.Defaults = append(rep.Defaults, rewrite.Default{
 				Host: clientName, Port: p, App: app,
-				Why: fmt.Sprintf("it is a %s client, and this box runs one %s", kind.String, app),
+				Why: fmt.Sprintf("%s client; one %s installed", kind.String, app),
 			})
 		}
 	}

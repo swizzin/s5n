@@ -615,8 +615,8 @@ func TestRollbackNamesTheAppNotAnInstance(t *testing.T) {
 		{"sonarr", ""},
 		{"radarr", ""},
 		{"sonarr-4k", "sonarr-4k is an instance of sonarr: every instance of an app runs one image, so `box rollback sonarr` puts all of them back together"},
-		{"plex", "plex is not an app this seedbox runs: box rollback takes an app from your values (radarr, sonarr)"},
-		{"lidarr", "lidarr is not an app this seedbox runs: box rollback takes an app from your values (radarr, sonarr)"},
+		{"plex", "plex is not installed: rollback takes one of radarr, sonarr"},
+		{"lidarr", "lidarr is not installed: rollback takes one of radarr, sonarr"},
 	}
 	for _, tc := range cases {
 		err := checkEnabledApp("/srv/s5n/config", values, tc.app)

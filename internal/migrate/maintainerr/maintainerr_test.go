@@ -271,7 +271,7 @@ func TestDownloadClientProposesQBittorrent(t *testing.T) {
 	}
 	want := rewrite.Default{
 		Host: "192.0.2.9", Port: 8080, App: "qbittorrent",
-		Why: "it is Maintainerr's qbittorrent connection, and this box runs one qbittorrent",
+		Why: "Maintainerr's qbittorrent connection; one qbittorrent installed",
 	}
 	var got []rewrite.Default
 	for _, d := range rep.Defaults {
@@ -350,7 +350,7 @@ func TestUnsettledPlexConnectionProposesPlex(t *testing.T) {
 	}
 	want := rewrite.Default{
 		Host: "192.0.2.56", Port: 32400, App: "plex",
-		Why: "it is Maintainerr's Plex connection, and this box runs one Plex",
+		Why: "Maintainerr's Plex connection; one Plex installed",
 	}
 	if len(rep.Defaults) != 1 || rep.Defaults[0] != want {
 		t.Fatalf("Defaults = %+v, want %+v", rep.Defaults, want)

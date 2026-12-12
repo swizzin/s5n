@@ -292,7 +292,7 @@ func (a *analysis) imageOwned(fields map[string]json.RawMessage) bool {
 		}
 	}
 	if cur, ok := stringValue(fields["pidfile"]); ok && cur != "" {
-		a.notes = append(a.notes, fmt.Sprintf("pidfile is the image's own, and this box runs the app as its pod's one process: %s → empty", cur))
+		a.notes = append(a.notes, fmt.Sprintf("pidfile: unused in the container: %s → empty", cur))
 		set("pidfile", json.RawMessage(`""`))
 	}
 	return changed

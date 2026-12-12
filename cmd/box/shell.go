@@ -276,7 +276,7 @@ func shellImage(chart release.Chart) (string, error) {
 		return "", fmt.Errorf("chart %s: the %s variant names no repository and tag", chart.Version, shellName)
 	}
 	if image.Digest == "" {
-		return "", fmt.Errorf("chart %s: the %s variant has no digest, and box runs no image it cannot pin", chart.Version, shellName)
+		return "", fmt.Errorf("chart %s: the %s variant has no digest; box runs only pinned images", chart.Version, shellName)
 	}
 	return image.Repository + ":" + image.Tag + "@" + image.Digest, nil
 }
