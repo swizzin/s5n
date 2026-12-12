@@ -110,7 +110,7 @@ func TestPlanMarksWhatARunDoesToEachComponent(t *testing.T) {
 		}
 	}
 	want := "  + cert-manager " + pins.CertManager + " · admission policies\n" +
-		"  ~ MetalLB " + pins.MetalLB + "; upgrading from 0.0.1\n" +
+		"  ~ MetalLB 0.0.1 → " + pins.MetalLB + "\n" +
 		"  = Envoy Gateway " + pins.EnvoyGateway + "\n"
 	text := plainPlan(t, plan)
 	if text != want {
@@ -121,7 +121,7 @@ func TestPlanMarksWhatARunDoesToEachComponent(t *testing.T) {
 	// is what repairs a cluster where they were removed. They are the log's
 	// (rule 5), so the screen above folds them and the transcript keeps them.
 	details := strings.Join(detailLines(plan), "\n")
-	for _, line := range []string{"plan: + ClusterIssuers: Let's Encrypt, plus self-signed", "plan: + IPAddressPool: this node's IP as a /32, over L2"} {
+	for _, line := range []string{"plan: + ClusterIssuers: Let's Encrypt, self-signed", "plan: + IPAddressPool: node IP /32, L2"} {
 		if !strings.Contains(details, line+"\n") {
 			t.Fatalf("the log is missing %q:\n%s", line, details)
 		}
@@ -163,7 +163,7 @@ func TestPlanTrustsTheClusterNetworksFirst(t *testing.T) {
 		t.Fatalf("the step trusts %v", got)
 	}
 	text := plainPlan(t, plan)
-	line := "firewalld's trusted zone"
+	line := "firewalld trusted zone"
 	if !strings.Contains(text, line) {
 		t.Fatalf("the plan does not say what it does to the host:\n%s", text)
 	}

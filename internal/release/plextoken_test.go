@@ -109,7 +109,7 @@ func TestApplySeedsThePlexTokenFromPlexItself(t *testing.T) {
 	if !strings.Contains(out, "· plex-token     read from Plex's Preferences.xml") {
 		t.Fatalf("apply did not say where the token came from:\n%s", out)
 	}
-	if !strings.Contains(out, "running its hooks") {
+	if !strings.Contains(out, "· hooks") {
 		t.Fatalf("apply did not say what it installs the unchanged release for:\n%s", out)
 	}
 	// The token is never printed by the step, diff, values or receipt.

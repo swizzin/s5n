@@ -360,7 +360,7 @@ func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Open
 		// A rehearsal starts its own box: locking a live one would cut its
 		// internet without asking.
 		if apps := enabledApps(sb); len(apps) > 0 {
-			return in, fmt.Errorf("this box already runs %s, and a rehearsal is disposable: it installs its own box on a clean host, so the live box is never locked or touched", strings.Join(apps, ", "))
+			return in, fmt.Errorf("already installed: %s. A rehearsal needs a clean host and never touches a live box", strings.Join(apps, ", "))
 		}
 		// Write the gate address first: a grant saying rehearsal without one
 		// renders nothing. Every pod waits on it, and the proof dials it.
@@ -1400,8 +1400,8 @@ func migrateProveLock(ctx context.Context, cs kubernetes.Interface, chart releas
 		return fmt.Errorf("the rehearsal gate in the grant: %w", err)
 	}
 	h := out.Start(say.Op{
-		Label: "proving the network lock",
-		Plain: "network lock: proving it from inside " + namespace,
+		Label: "testing network lock",
+		Plain: "network lock: testing from inside " + namespace,
 	})
 	rep, err := netproof.ProveEgress(ctx, client, netproof.Options{
 		Namespace: namespace,

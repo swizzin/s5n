@@ -190,7 +190,7 @@ func TestUnsettledClientProposesItsApp(t *testing.T) {
 	}
 	want := rewrite.Default{
 		Host: "192.0.2.10", Port: 8081, App: "qbittorrent",
-		Why: "it is a QBITTORRENT client, and this box runs one qbittorrent",
+		Why: "QBITTORRENT client; one qbittorrent installed",
 	}
 	if len(rep.Defaults) != 1 || rep.Defaults[0] != want {
 		t.Fatalf("Defaults = %+v, want %+v", rep.Defaults, want)

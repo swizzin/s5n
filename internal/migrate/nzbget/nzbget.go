@@ -126,7 +126,7 @@ func run(in rewrite.Input, write bool) (rewrite.Report, error) {
 			return rep, fmt.Errorf("nzbget: %s: %w", configName, err)
 		}
 		note(p.key)
-		rep.Notes = append(rep.Notes, fmt.Sprintf("%s is the image's own, and this box runs the chart's image: %s → %s", p.key, cur, p.image))
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%s: set for the chart's image: %s → %s", p.key, cur, p.image))
 	}
 
 	for key, n := range counts {

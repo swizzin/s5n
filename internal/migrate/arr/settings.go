@@ -286,7 +286,7 @@ func (a *analysis) downloadClient(p provider) error {
 		a.left = append(a.left, rewrite.Left{
 			File: a.file, Where: where + ".host", What: ad.text(),
 			Why: fmt.Sprintf("%s client: this box does not run one", p.implementation),
-			Detail: fmt.Sprintf("%q is a %s client and this box runs no app that speaks its protocol, so a rewrite would point it at something that cannot answer; delete it in the Arr if you do not need it",
+			Detail: fmt.Sprintf("%q is a %s client; no installed app speaks its protocol. Delete it in the Arr if unused",
 				p.name, p.implementation),
 		})
 		return nil

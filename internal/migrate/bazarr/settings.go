@@ -144,7 +144,7 @@ func (a *analysis) mappings(key, arr string) error {
 			a.left = append(a.left, rewrite.Left{
 				File: settingsFile, Where: where, What: pair[0] + " -> " + pair[1],
 				Why:    "this box does not run exactly one " + arr + ", so the mapping cannot say whose path it is",
-				Detail: fmt.Sprintf("general.%s maps an Arr's path onto this app's. box runs %d %s instance(s), so it left the pair as the source wrote it; check it in the app if this Bazarr is wired to one of them.", key, len(a.in.Runs[arr]), arr),
+				Detail: fmt.Sprintf("general.%s maps an Arr's path onto Bazarr's; %d %s instance(s) installed, so it is left as is. Check it in Bazarr if wired to one of them.", key, len(a.in.Runs[arr]), arr),
 			})
 		}
 		return nil

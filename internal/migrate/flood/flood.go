@@ -231,7 +231,7 @@ func decide(in rewrite.Input, rep *rewrite.Report) (work, error) {
 		w.moves = append(w.moves, move{from: path.Join(dbDir, moveOne), to: path.Join(dbDir, noLoginAccount)})
 		rep.Notes = append(rep.Notes, fmt.Sprintf("moved %s's settings and feeds to the account Flood reads without a login; its Flood account is not carried, because the box's login is the only one", accountName(accounts)))
 	} else if len(accounts) > 0 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("kept %d Flood accounts' settings and feeds: box runs Flood without accounts, so they are not read", len(accounts)))
+		rep.Notes = append(rep.Notes, fmt.Sprintf("kept %d Flood accounts' settings and feeds; unused: Flood runs without accounts", len(accounts)))
 	}
 	for _, id := range accountDirs(entries) {
 		label := path.Join(dbDir, id)
@@ -389,8 +389,8 @@ func dropClient(d doc, username string) (bool, *rewrite.Left) {
 		Where: "client " + username,
 		What:  kind,
 		Why:   "the box's Flood drives qBittorrent",
-		Detail: fmt.Sprintf("%s's Flood account is stored with a %s connection; box runs Flood without accounts, "+
-			"pointed at its own qBittorrent, so the row is carried as stored and the connection is not used", username, kind),
+		Detail: fmt.Sprintf("%s's Flood account has a %s connection; Flood runs without accounts on its own qBittorrent, "+
+			"so the row is carried as stored and the connection is unused", username, kind),
 	}
 }
 

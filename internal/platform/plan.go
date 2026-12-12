@@ -88,7 +88,9 @@ func componentLine(c planComponent, s Step) say.Item {
 		return say.Item{Mark: say.Install, Text: base}
 	}
 	text := base
-	if why := notAtPin(s.InstalledVersion, s.Release.Version); why != "" {
+	if from, ok := upgradeFrom(s.InstalledVersion, s.Release.Version); ok {
+		text = c.name + " " + from + " → " + s.Release.Version
+	} else if why := notAtPin(s.InstalledVersion, s.Release.Version); why != "" {
 		text += "; " + why
 	}
 	return say.Item{Mark: say.Change, Text: text}

@@ -1144,7 +1144,7 @@ func (r *Runner) work(ctx context.Context, res *Result) error {
 			// A Jellyfin box's server is set up in Maintainerr's own UI, so there is
 			// no token to write and nothing to wait for.
 			res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepSkipped,
-				Detail: "this box runs jellyfin and no plex: set its server up in Maintainerr's own UI"})
+				Detail: "jellyfin installed, no plex: set the server up in Maintainerr's UI"})
 			r.stepLog(maintainerrPlexStep, stepSkipped+" (jellyfin)")
 		} else if plexIdentity == nil {
 			res.Steps = append(res.Steps, Step{Name: maintainerrPlexStep, Result: stepPending, Detail: plexNotDeployed})

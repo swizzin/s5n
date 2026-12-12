@@ -373,7 +373,7 @@ func askAddress(in rewrite.Input, file, where string, rep *rewrite.Report, res p
 		if name, ok := in.Sole(propose); ok {
 			rep.Defaults = append(rep.Defaults, rewrite.Default{
 				Host: host, Port: port, App: name,
-				Why: "it is Maintainerr's " + appLabel(propose) + " connection, and this box runs one " + appLabel(propose),
+				Why: "Maintainerr's " + appLabel(propose) + " connection; one " + appLabel(propose) + " installed",
 			})
 		}
 	}

@@ -116,7 +116,7 @@ func (d *Decision) detectGuard(ctx context.Context, plan *Plan) {
 		plan.Steps = append([]Step{{
 			Kind: StepGuardRemove,
 			What: "removing the host guard",
-			Plan: "host guard: off, so any process on this host can reach every app without the login",
+			Plan: "host guard: off · any local process reaches every app without the login",
 		}}, plan.Steps...)
 		return
 	}

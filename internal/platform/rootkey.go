@@ -149,7 +149,7 @@ func (r *RootKey) Replace(ctx context.Context) (bool, error) {
 	if !key.replace() {
 		return false, nil
 	}
-	step := r.report().Start(say.Op{Label: "replacing box's root (its key is " + key.label + ")"})
+	step := r.report().Start(say.Op{Label: "replacing root key (" + key.label + ")"})
 	if err := cl.Delete(ctx, "", "v1", "Secret", CertManagerNamespace, RootSecretName); err != nil {
 		step.Failed(err)
 		return false, fmt.Errorf("replacing box's root: %w", err)

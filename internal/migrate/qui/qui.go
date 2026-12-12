@@ -619,7 +619,7 @@ func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, re
 					if name, ok := in.Sole(app); ok {
 						rep.Defaults = append(rep.Defaults, rewrite.Default{
 							Host: u.Hostname(), Port: rewrite.URLPort(u), App: name,
-							Why: "it is a qBittorrent instance, and this box runs one qBittorrent",
+							Why: "qBittorrent instance; one qBittorrent installed",
 						})
 					}
 				}

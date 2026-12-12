@@ -573,7 +573,7 @@ func preflightApp(p *plan.Plan, env Env, st *State, config *safefs.Anchor, name 
 	dst := filepath.Join(env.ConfigRoot, name)
 	if !has(st.Moved, name) {
 		if env.Enabled != nil && env.Enabled(name) {
-			items = append(items, fmt.Sprintf("apps.%s: this seedbox already runs %s; migrate adopts into a seedbox whose apps are off, so run `box configure` with %s left off and apply again", name, name, name))
+			items = append(items, fmt.Sprintf("apps.%s: %s is already installed; migrate adopts only into apps that are off. Run `box configure` with %s off and apply again", name, name, name))
 		}
 		if rootExists(config.Root(), name) {
 			if empty, err := rootEmptyDir(config.Root(), name); err != nil || !empty {

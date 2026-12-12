@@ -633,7 +633,7 @@ func checkEnabledApp(root string, values map[string]any, app string) error {
 			}
 		}
 	}
-	return fmt.Errorf("%s is not an app this seedbox runs: box rollback takes an app from your values (%s)", app, strings.Join(enabled, ", "))
+	return fmt.Errorf("%s is not installed: rollback takes one of %s", app, strings.Join(enabled, ", "))
 }
 
 // checkAppName refuses an app that is not one path element: the key names a

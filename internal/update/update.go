@@ -436,7 +436,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	res := Result{}
 	// The registry and the cluster are read before the plan prints anything: one
 	// line, so a slow release listing is not a screen that says nothing.
-	reading := u.report().Start(say.Op{Label: "reading what this box runs"})
+	reading := u.report().Start(say.Op{Label: "checking install"})
 	defer reading.Done("")
 	if u.Charts == nil {
 		return res, errors.New("no chart source: box reads its chart from the registry")
@@ -769,10 +769,10 @@ func (u *Updater) reportPlan(res Result, check bool) {
 	r := u.report()
 	if res.NothingHeld {
 		line := "nothing is held"
-		detail := "no failed release is held above the one this box runs"
+		detail := "no failed release is held above the installed one"
 		if res.Retried != "" && versionsEqual(res.Retried, res.Installed) {
 			// The hold is the failure the person is looking at, not a stale one.
-			line = fmt.Sprintf("nothing to retry: the box already runs %s, whose update failed", res.Installed)
+			line = fmt.Sprintf("nothing to retry: %s is installed and its update failed", res.Installed)
 			if step := res.state.LastStep; step != nil && step.Gate != "" && versionsEqual(step.To, res.Retried) {
 				line += " at its " + step.Gate + " gate"
 			}

@@ -62,7 +62,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	// answer (unlike a URL in a config that may name any app, this one cannot).
 	jf, sole := in.Sole("jellyfin")
 	if !sole {
-		return rep, fmt.Errorf("jfa-go: this box runs no single Jellyfin, and the app creates its accounts on one")
+		return rep, fmt.Errorf("jfa-go: needs exactly one Jellyfin installed")
 	}
 	settings := jfaconf.Settings{
 		URLBase:        ep.URLBase,
@@ -78,7 +78,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 		return rep, fmt.Errorf("jfa-go: %w", err)
 	}
 	if jfaconf.Get(raw, "jellyfin", "type") == "emby" {
-		rep.Notes = append(rep.Notes, "the source invited people onto an Emby server; this box runs Jellyfin, and jfa-go now creates Jellyfin accounts")
+		rep.Notes = append(rep.Notes, "source invites were for Emby; jfa-go now creates Jellyfin accounts")
 	}
 	out, changes := jfaconf.Seal(raw, settings)
 	for _, c := range changes {
