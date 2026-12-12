@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -220,7 +221,11 @@ func (s *Seerr) EnsureArr(ctx context.Context, spec SeerrArrSpec, ownedID int, r
 		}
 		desired = out
 	case Updated:
-		if err := s.client.Put(ctx, fmt.Sprintf("%s/%d", path, desired.Int("id")), desired, &out); err != nil {
+		// The id goes in the path only: Seerr checks the body against its OpenAPI
+		// spec, where id is read-only, and refuses an entry that carries it.
+		body := maps.Clone(desired)
+		delete(body, "id")
+		if err := s.client.Put(ctx, fmt.Sprintf("%s/%d", path, desired.Int("id")), body, &out); err != nil {
 			return EnsureResult{}, fmt.Errorf("update %s server %q: %w", spec.Kind, spec.Name, err)
 		}
 	}

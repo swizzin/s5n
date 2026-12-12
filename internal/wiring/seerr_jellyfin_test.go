@@ -236,6 +236,11 @@ func (f *fakeSeerr) arrSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
 		}
+		// Seerr validates the body against its OpenAPI spec, where id is read-only.
+		if _, ok := body["id"]; ok {
+			http.Error(w, `{"message":"request/body/id is read-only"}`, http.StatusBadRequest)
+			return
+		}
 		if id < 0 || id >= len(f.arrs[kind]) {
 			http.Error(w, `{"message":"Settings instance not found"}`, http.StatusNotFound)
 			return
