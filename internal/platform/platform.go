@@ -553,7 +553,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 				return res, err
 			}
 			r.Detail("firewalld trusts " + strings.Join(s.CIDRs, " and "))
-			res.Installed = append(res.Installed, "firewalld's trusted zone")
+			res.Installed = append(res.Installed, "firewalld trusted zone")
 		case StepGatewayAddress:
 			answer, err := d.gatewayAddress(ctx, s.Mode)
 			if err != nil {
@@ -1266,7 +1266,7 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 		Component: bootstrap.ComponentGateway,
 		Kind:      StepManifests,
 		What:      gatewayStepName(gatewayClass, installEnvoy),
-		Plan:      "the s5n Gateway and its path policy",
+		Plan:      "s5n Gateway and path policy",
 		Documents: objects,
 	})
 
@@ -1281,7 +1281,7 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 		Component: bootstrap.ComponentCertManager,
 		Kind:      StepIssuers,
 		What:      fmt.Sprintf("ClusterIssuers %s and %s", LetsEncryptIssuer, SelfSignedIssuer),
-		Plan:      "ClusterIssuers: Let's Encrypt, plus self-signed",
+		Plan:      "ClusterIssuers: Let's Encrypt, self-signed",
 		Documents: issuers,
 	})
 
@@ -1385,12 +1385,12 @@ func withFirewall(plan Plan, fw bootstrap.FirewallState) Plan {
 	}
 	if len(fw.CIDRs) > 0 {
 		// The plan names the zone and its networks; the screen row is the zone alone.
-		line := "firewalld's trusted zone: " + strings.Join(fw.CIDRs, " and ")
+		line := "firewalld trusted zone: " + strings.Join(fw.CIDRs, " and ")
 		plan.Steps = append([]Step{{
 			Kind:    StepFirewall,
 			Already: fw.Trusted,
 			What:    line,
-			Plan:    "firewalld's trusted zone",
+			Plan:    "firewalld trusted zone",
 			CIDRs:   append([]string(nil), fw.CIDRs...),
 		}}, plan.Steps...)
 	}
@@ -1442,7 +1442,7 @@ func metalLBSteps(pins release.Versions, unless Condition) []Step {
 			Kind:      StepPool,
 			Unless:    unless,
 			What:      fmt.Sprintf("IPAddressPool %s (the node's InternalIP as a /32) and L2Advertisement %s", MetalLBPoolName, MetalLBL2Name),
-			Plan:      "IPAddressPool: this node's IP as a /32, over L2",
+			Plan:      "IPAddressPool: node IP /32, L2",
 		},
 	}
 }

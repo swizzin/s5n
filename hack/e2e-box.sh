@@ -2404,13 +2404,13 @@ fresh() {
   bootstrap_log=$(box_log bootstrap)
   [ -n "$bootstrap_log" ] ||
     { echo "box bootstrap wrote no run log under ${BOX_LOG_DIR}"; find "${BOX_LOG_DIR}" -maxdepth 1 -name '*.log' 2>/dev/null | head; fail=1; }
-  grep -qF "plan: + the s5n Gateway and its path policy, HTTP on :80" "$bootstrap_log" ||
+  grep -qF "plan: + s5n Gateway and path policy, HTTP on :80" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's step"; fail=1; }
   grep -qF "plan: ? Gateway s5n-gateway/s5n getting an address" "$bootstrap_log" ||
     { echo "the log does not carry the Gateway's address as the question"; fail=1; }
-  grep -qF "plan: ? IPAddressPool: this node's IP as a /32, over L2" "$bootstrap_log" ||
+  grep -qF "plan: ? IPAddressPool: node IP /32, L2" "$bootstrap_log" ||
     { echo "the log does not carry the MetalLB pool as conditional"; fail=1; }
-  grep -qF "plan: + ClusterIssuers: Let's Encrypt, plus self-signed" "$bootstrap_log" ||
+  grep -qF "plan: + ClusterIssuers: Let's Encrypt, self-signed" "$bootstrap_log" ||
     { echo "the log does not carry root's ClusterIssuers"; fail=1; }
   # The Gateway's status decided the install and the address answered.
   grep -qF "the Gateway has no address (AddressNotAssigned) after waiting up to 15s; installing MetalLB" "$bootstrap_log" ||

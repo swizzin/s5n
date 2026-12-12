@@ -27,7 +27,7 @@ func TestPreviewIsBuildPlanWithTheFirewallLine(t *testing.T) {
 	if plan.Steps[0].Kind != StepFirewall {
 		t.Fatalf("the preview's first step is %q, want the firewall", plan.Steps[0].Kind)
 	}
-	if plan.Steps[0].Plan != "firewalld's trusted zone" {
+	if plan.Steps[0].Plan != "firewalld trusted zone" {
 		t.Errorf("the firewall line is %q, want the zone alone: the networks are what the step does", plan.Steps[0].Plan)
 	}
 	if !strings.Contains(plan.Steps[0].What, "10.244.0.0/16 and 10.96.0.0/12") {
@@ -38,7 +38,7 @@ func TestPreviewIsBuildPlanWithTheFirewallLine(t *testing.T) {
 		t.Fatal("the previewed plan renders nothing")
 	}
 	rendered := strings.Join(texts(items), "\n")
-	for _, want := range []string{"Envoy Gateway", "cert-manager", "MetalLB", "firewalld's trusted zone"} {
+	for _, want := range []string{"Envoy Gateway", "cert-manager", "MetalLB", "firewalld trusted zone"} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("the previewed plan does not name %q:\n%s", want, rendered)
 		}

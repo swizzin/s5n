@@ -725,7 +725,7 @@ func TestAnUnchangedReleaseIsInstalledForItsHooks(t *testing.T) {
 	if strings.Contains(f.out.String(), "nothing to change") {
 		t.Fatalf("an apply whose work is the hooks was reported as nothing to change:\n%s", f.out)
 	}
-	if !strings.Contains(f.out.String(), "running its hooks") {
+	if !strings.Contains(f.out.String(), "· hooks") {
 		t.Fatalf("box did not say why it installed an unchanged release:\n%s", f.out)
 	}
 }

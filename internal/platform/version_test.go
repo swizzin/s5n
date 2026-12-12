@@ -57,7 +57,7 @@ func TestNotAtPin(t *testing.T) {
 	}{
 		{"at the pin", "v0.16.1", "0.16.1", ""},
 		{"not deployed yet", "", "0.16.1", ""},
-		{"another version", "0.15.0", "0.16.1", "upgrading from 0.15.0"},
+		{"another version", "0.15.0", "0.16.1", ""},
 		{"unreadable deployed", "corrupt", "0.16.1", `the deployed release reports "corrupt", which is not a version box can read`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1170,7 +1170,7 @@ func TestApplyUpgradesAnotherVersion(t *testing.T) {
 	if strings.Join(upgraded, ",") != EnvoyGatewayRelease+","+MetalLBRelease {
 		t.Fatalf("upgrades = %v, want Envoy Gateway and MetalLB", upgraded)
 	}
-	if !strings.Contains(f.log.String(), "~ MetalLB "+pins.MetalLB) {
+	if !strings.Contains(f.log.String(), "~ MetalLB 0.15.0 → "+pins.MetalLB) {
 		t.Fatalf("the plan did not mark the MetalLB upgrade: %q", f.log.String())
 	}
 }
@@ -1635,13 +1635,13 @@ func TestApplyTrustsTheHostsFirewallBeforeAnythingIsInstalled(t *testing.T) {
 	if f.tr.steps[0] != "confirm" || len(f.tr.steps) < 2 || f.tr.steps[1] != "trust:10.244.0.0/16,10.96.0.0/12" {
 		t.Fatalf("the firewall is not the first write after the confirm: %v", f.tr.steps)
 	}
-	if !strings.Contains(f.log.String(), "plan: + firewalld's trusted zone") {
+	if !strings.Contains(f.log.String(), "plan: + firewalld trusted zone") {
 		t.Fatalf("the plan does not carry the host line:\n%s", f.log.String())
 	}
 	if !strings.Contains(f.log.String(), "firewalld trusts 10.244.0.0/16 and 10.96.0.0/12") {
 		t.Fatalf("the run does not say what the host now trusts:\n%s", f.log.String())
 	}
-	if len(res.Installed) == 0 || res.Installed[0] != "firewalld's trusted zone" {
+	if len(res.Installed) == 0 || res.Installed[0] != "firewalld trusted zone" {
 		t.Fatalf("the result does not record the host change: %v", res.Installed)
 	}
 }

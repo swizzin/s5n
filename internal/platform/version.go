@@ -44,5 +44,20 @@ func notAtPin(installed, pinned string) string {
 	if _, err := semver.NewVersion(installed); err != nil {
 		return fmt.Sprintf("the deployed release reports %q, which is not a version box can read", installed)
 	}
-	return "upgrading from " + installed
+	return ""
+}
+
+// upgradeFrom is the deployed version a plan line moves from, when both it and the
+// pin are versions and they differ: the line says "installed → pinned".
+func upgradeFrom(installed, pinned string) (string, bool) {
+	if installed == "" || AtPin(installed, pinned) {
+		return "", false
+	}
+	if _, err := semver.NewVersion(installed); err != nil {
+		return "", false
+	}
+	if _, err := semver.NewVersion(pinned); err != nil {
+		return "", false
+	}
+	return installed, true
 }

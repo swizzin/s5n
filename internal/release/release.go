@@ -774,7 +774,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			r.Line(fmt.Sprintf("%s in %s · %s → %s", ReleaseName, namespace, installed.ChartVersion, chart.Version))
 		case hooksWait:
 			// Only the hook is left to run, on the deployed version.
-			r.Line(fmt.Sprintf("%s in %s · %s, running its hooks", ReleaseName, namespace, chart.Version))
+			r.Line(fmt.Sprintf("%s in %s · %s · hooks", ReleaseName, namespace, chart.Version))
 		default:
 			// Only work outside the release remains.
 			r.Line(fmt.Sprintf("%s in %s · the release is unchanged", ReleaseName, namespace))
