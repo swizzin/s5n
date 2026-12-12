@@ -1009,6 +1009,19 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	r.Detail(fmt.Sprintf("installing %s in %s", ReleaseName, namespace))
 	rev, err := client.Upgrade(ctx, chart, values)
 	if err != nil {
+		// A failed wiring hook fails the upgrade, and Helm's error says only that
+		// the Job failed. The Job still wrote this run's receipt: its rows and
+		// reason are the answer, and Helm's words go to the log.
+		if rec, ok := a.hookReceipt(ctx, client, started, opts.SkipHooks); ok {
+			res.Receipt = rec
+			r.Detail(fmt.Sprintf("helm: %v", err))
+			err = say.Reported{Err: wiringError(rec, err)}
+			upgrade.Failed(err)
+			if !a.ReceiptByCaller {
+				ReportReceipt(r, rec, rehearsalOf(values))
+			}
+			return res, a.undoAfterUpgrade(ctx, client, store, created, withSnapshotDirs(err, snapDirs))
+		}
 		upgrade.Failed(err)
 		return res, a.undoAfterUpgrade(ctx, client, store, created, withSnapshotDirs(err, snapDirs))
 	}
@@ -1065,10 +1078,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	if receipt.Status != "ok" {
 		// The receipt's rows say what failed: drawn here, or kept for the caller
 		// that draws them.
-		if receipt.Error != "" {
-			return res, withSnapshotDirs(say.Reported{Err: fmt.Errorf("wiring failed: %s", receipt.Error)}, snapDirs)
-		}
-		return res, withSnapshotDirs(say.Reported{Err: errors.New("wiring failed: the receipt does not say ok")}, snapDirs)
+		return res, withSnapshotDirs(say.Reported{Err: wiringError(receipt, nil)}, snapDirs)
 	}
 	// Keep the newest two copies per app; a failed prune costs disk, never the
 	// apply.
@@ -1328,6 +1338,51 @@ func forcedIssuer(values map[string]any) string {
 	tls, _ := values["tls"].(map[string]any)
 	forced, _ := tls["issuer"].(string)
 	return strings.TrimSpace(forced)
+}
+
+// hookReceipt is this run's receipt after a failed upgrade, read once: the hook has
+// finished by the time Helm answers, so there is nothing to wait for. ok is false
+// when hooks did not run, nothing was written, or the receipt is an earlier run's.
+func (a *Applier) hookReceipt(ctx context.Context, client ReleaseClient, since time.Time, skipHooks bool) (Receipt, bool) {
+	if skipHooks {
+		return Receipt{}, false
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	rec, err := client.Receipt(rctx)
+	if err != nil || rec.StartedAt.Before(since.Add(-2*time.Second)) || rec.Status == "ok" {
+		return Receipt{}, false
+	}
+	return rec, true
+}
+
+// WiringError is a receipt that does not say ok, as an error: the Job's own
+// reason, and the Helm error it came with, if any, for errors.Is.
+type WiringError struct {
+	Reason string
+	cause  error
+}
+
+func (e *WiringError) Error() string { return "wiring failed: " + e.Reason }
+
+func (e *WiringError) Unwrap() error { return e.cause }
+
+// wiringError names what the Job said failed: its error line, else its first
+// failed check.
+func wiringError(rec Receipt, cause error) *WiringError {
+	reason := strings.TrimSpace(rec.Error)
+	if reason == "" {
+		for _, step := range rec.Steps {
+			if step.Result == stateFailed {
+				reason = step.Name + ": " + step.Detail
+				break
+			}
+		}
+	}
+	if reason == "" {
+		reason = "the receipt does not say ok"
+	}
+	return &WiringError{Reason: reason, cause: cause}
 }
 
 // waitReceipt waits for this run's receipt: one from an earlier revision is not

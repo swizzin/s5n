@@ -1216,9 +1216,15 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 	// Read Helm's answer now, not box's assumption about the step.
 	state, stateErr := rel.State(cctx)
 	msg := fmt.Sprintf("update %s to %s: ", res.Name, step.To)
-	if gate == gateApply {
+	var wiring *release.WiringError
+	switch {
+	case gate == gateApply:
 		msg += fmt.Sprintf("the apply failed (%v)", cause)
-	} else {
+	case errors.As(cause, &wiring):
+		// The Job's own reason is the answer; how box reached the hook is the log's.
+		cause = wiring
+		msg += wiring.Error()
+	default:
 		msg += fmt.Sprintf("the %s gate failed (%v)", gate, cause)
 	}
 	switch {

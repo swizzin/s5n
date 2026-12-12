@@ -879,6 +879,54 @@ func TestWiringFailureFailsTheApply(t *testing.T) {
 	}
 }
 
+// A wiring Job that fails its hook fails Helm's upgrade with "Job Failed"; the
+// receipt it still wrote is the answer, on screen and in the error.
+func TestAFailedWiringHookShowsTheReceipt(t *testing.T) {
+	f := newFakes(t)
+	helmErr := errors.New("apply s5n in testbox: post-upgrade hooks failed: resource Job/testbox/s5n-wiring not ready. status: Failed, message: Job Failed. failed: 3/1")
+	f.rel.upgradeErr = helmErr
+	f.rel.receipt = Receipt{
+		Status:    "failed",
+		StartedAt: time.Now().Add(time.Minute),
+		Error:     "seerr/radarr: request/body/id is read-only",
+		Steps: []Step{
+			{Name: "seerr/ready", Result: "ok"},
+			{Name: "seerr/radarr", Result: "failed", Detail: "request/body/id is read-only"},
+		},
+	}
+	res, err := f.apply(t)
+	if err == nil || !strings.Contains(err.Error(), "wiring failed: seerr/radarr: request/body/id is read-only") {
+		t.Fatalf("error = %v, want the Job's reason", err)
+	}
+	if strings.Contains(err.Error(), "Job Failed") {
+		t.Fatalf("error %q still leads with Helm's hook text", err)
+	}
+	if !errors.Is(err, helmErr) {
+		t.Fatalf("error %v does not wrap Helm's", err)
+	}
+	var wiring *WiringError
+	if !errors.As(err, &wiring) {
+		t.Fatalf("error %v is not a WiringError", err)
+	}
+	if res.Receipt.Status != "failed" {
+		t.Fatalf("Result.Receipt = %+v, want the failed receipt for the caller", res.Receipt)
+	}
+	if out := f.out.String(); !strings.Contains(out, "seerr/radarr") || !strings.Contains(out, "read-only") {
+		t.Fatalf("the failed check is not on screen:\n%s", out)
+	}
+}
+
+// A receipt from an earlier run says nothing about this hook: Helm's error stands.
+func TestAFailedHookWithAnOldReceiptKeepsHelmsError(t *testing.T) {
+	f := newFakes(t)
+	f.rel.upgradeErr = errors.New("apply s5n in testbox: post-upgrade hooks failed: Job Failed")
+	f.rel.receipt = Receipt{Status: "failed", StartedAt: time.Now().Add(-time.Hour), Error: "sonarr/ready: an old failure"}
+	_, err := f.apply(t)
+	if err == nil || !strings.Contains(err.Error(), "Job Failed") || strings.Contains(err.Error(), "an old failure") {
+		t.Fatalf("error = %v, want Helm's own and not the old receipt", err)
+	}
+}
+
 func TestTheReceiptIsOneRowAndTheRestIsTheLog(t *testing.T) {
 	f := newFakes(t)
 	f.rel.receipt = Receipt{

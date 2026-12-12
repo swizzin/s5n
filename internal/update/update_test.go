@@ -2133,3 +2133,25 @@ func TestARecordWithoutVariantsPullsTheInstalledChart(t *testing.T) {
 		t.Fatalf("steps = %+v, want sonarr moving", res.Steps)
 	}
 }
+
+// A wiring failure the apply can name leads the step's error with the Job's own
+// reason, not the path box took to the hook.
+func TestAWiringGateFailureNamesTheFailedCheck(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	reason := "seerr/radarr: update radarr server: Bad Request: request/body/id is read-only"
+	h.app.errSeq = map[string][]error{"0.5.0": {nil, &release.WiringError{Reason: reason}}}
+
+	_, err := h.run(t, false)
+	want := "update s5n to 0.5.0: wiring failed: " + reason + "; s5n is on 0.5.0 (revision 4, deployed)"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %v, want %q", err, want)
+	}
+	if strings.Contains(err.Error(), "with its hooks") {
+		t.Fatalf("error %q still names the path to the hook", err)
+	}
+	if rec := h.state.state.LastStep; rec == nil || rec.Gate != gateWiring || !strings.Contains(rec.Error, reason) {
+		t.Fatalf("LastStep = %+v, want the wiring gate and the Job's reason", rec)
+	}
+}
