@@ -164,7 +164,7 @@ func (c *Certificates) Apply(ctx context.Context) ([]CertificateResult, error) {
 	r := c.report()
 	// The reads before the first write are the API's answer for cert-manager and the
 	// checks root's objects need: one live line, since the screen has none here.
-	check := r.Start(say.Op{Label: "checking this cluster's certificates"})
+	check := r.Start(say.Op{Label: "checking certificates"})
 	defer check.Done("")
 	cl, err := c.Open()
 	if err != nil {

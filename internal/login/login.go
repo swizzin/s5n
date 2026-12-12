@@ -505,7 +505,7 @@ func (d *Decision) Reconcile(ctx context.Context, opts RulesOptions) (bool, erro
 	// things that moved with it (rule 5).
 	d.report().Detail("login page: configuration, mark and favicon")
 	return d.write(ctx, cl, opts, files,
-		say.Op{Label: "reconciling the login's page"},
+		say.Op{Label: "updating login page"},
 		say.Row{Mark: say.MarkDone, Name: "login", State: "updated"})
 }
 

@@ -1545,7 +1545,7 @@ func TestABareApplySaysItIsReadingTheRelease(t *testing.T) {
 	if len(rec.started) == 0 {
 		t.Fatal("the apply started no step")
 	}
-	if got := rec.started[0]; !strings.Contains(got, "reading the release from the registry") {
+	if got := rec.started[0]; !strings.Contains(got, "pulling chart") {
 		t.Fatalf("the first step is %q, want the chart read", got)
 	}
 	if !strings.Contains(f.out.String(), "s5n "+testChart(t).Version) {

@@ -894,7 +894,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	// reads: the deployed release, the cluster-derived values, a tag pin's registry
 	// answer. On a slow API server that is a screen that says nothing, so the reads
 	// are one line, and the transcript gets the line without a row of its own.
-	reads := out.Start(say.Op{Label: "reading this box's release"})
+	reads := out.Start(say.Op{Label: "checking install"})
 	kc, err := release.ResolveKubeconfig(*o.kubeconfig, os.Getenv("KUBECONFIG"), bootstrap.FilesystemRecords{Path: recordPath})
 	if err != nil {
 		return res, err

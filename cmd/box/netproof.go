@@ -97,8 +97,8 @@ func proveNetworkPolicy(ctx context.Context, kc, namespace string, chart release
 		return fmt.Errorf("cluster client: %w", err)
 	}
 	h := out.Start(say.Op{
-		Label: "proving the network policy",
-		Plain: "network policy: proving a deny-all policy is enforced in " + namespace,
+		Label: "testing network policy",
+		Plain: "network policy: testing deny-all enforcement in " + namespace,
 	})
 	rep, err := netproof.ProveIngress(ctx, netproof.Cluster{Client: cs}, netproof.IngressOptions{
 		Namespace: namespace,

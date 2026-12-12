@@ -832,7 +832,7 @@ has_receipt() { # has_receipt <transcript>
 # assert_netpol_proof: the apply proved the cluster's CNI enforces NetworkPolicy and
 # the record carries the answer, so the scenario's later applies do not repeat it.
 assert_netpol_proof() { # assert_netpol_proof <transcript> <record>
-  grep -qF "network policy: proving a deny-all policy is enforced in " "$1" ||
+  grep -qF "network policy: testing deny-all enforcement in " "$1" ||
     { echo "the apply did not prove the cluster enforces NetworkPolicy"; fail=1; }
   grep -qF "network policy: enforced" "$1" ||
     { echo "the network policy proof did not report an outcome"; fail=1; }

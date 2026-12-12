@@ -36,7 +36,7 @@ func TestThePlanSaysWhatItIsReading(t *testing.T) {
 	if len(rec.started) == 0 {
 		t.Fatalf("the run started no step before its plan:\n%s", h.out)
 	}
-	if got := rec.started[0]; !strings.Contains(got, "reading what this box runs") {
+	if got := rec.started[0]; !strings.Contains(got, "checking install") {
 		t.Fatalf("the first step is %q, want the read the plan makes", got)
 	}
 	// It is a live line, not a transcript one: the documented screen still opens

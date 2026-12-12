@@ -345,7 +345,7 @@ func (d *Decision) Apply(ctx context.Context, components []bootstrap.ComponentRe
 func (d *Decision) PlanFor(ctx context.Context, components []bootstrap.ComponentResult) (Plan, error) {
 	// What this reads is the cluster and the registry, and the plan it makes is the
 	// first thing that prints: one line covers the apparent pause before it.
-	reading := d.report().Start(say.Op{Label: "reading the platform's releases"})
+	reading := d.report().Start(say.Op{Label: "checking platform releases"})
 	defer reading.Done("")
 	components, err := Manage(ctx, components, d.Releases)
 	if err != nil {
@@ -417,8 +417,8 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 	// says what the run is doing however long the API takes.
 	check := r.Start(say.Op{
 		Name:  "access",
-		Label: "checking this kubeconfig may install the platform",
-		Plain: "checking this kubeconfig may install the platform",
+		Label: "checking cluster access",
+		Plain: "checking cluster access",
 	})
 	cl, err := d.Open()
 	if err != nil {

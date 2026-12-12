@@ -1400,8 +1400,8 @@ func migrateProveLock(ctx context.Context, cs kubernetes.Interface, chart releas
 		return fmt.Errorf("the rehearsal gate in the grant: %w", err)
 	}
 	h := out.Start(say.Op{
-		Label: "proving the network lock",
-		Plain: "network lock: proving it from inside " + namespace,
+		Label: "testing network lock",
+		Plain: "network lock: testing from inside " + namespace,
 	})
 	rep, err := netproof.ProveEgress(ctx, client, netproof.Options{
 		Namespace: namespace,

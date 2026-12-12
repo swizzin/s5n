@@ -1900,7 +1900,7 @@ func TestThePlatformSaysWhatItIsReading(t *testing.T) {
 	if len(rec.started) == 0 {
 		t.Fatal("the plan started no step")
 	}
-	if got := rec.started[0]; !strings.Contains(got, "reading the platform's releases") {
+	if got := rec.started[0]; !strings.Contains(got, "checking platform releases") {
 		t.Fatalf("the first step is %q, want the read the plan makes", got)
 	}
 	if got := strings.TrimSpace(f.log.String()); got != "" {

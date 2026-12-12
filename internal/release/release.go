@@ -513,7 +513,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	if opts.Chart != nil {
 		chart = *opts.Chart
 	} else {
-		pulling := r.Start(say.Op{Label: "reading the release from the registry"})
+		pulling := r.Start(say.Op{Label: "pulling chart"})
 		chart, err = a.loadChart(ctx, opts)
 		if err != nil {
 			pulling.Failed(err)

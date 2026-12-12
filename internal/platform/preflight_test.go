@@ -181,7 +181,7 @@ func TestApplyShowsTheAccessCheckWhileItRuns(t *testing.T) {
 		t.Fatalf("Apply = %v", err)
 	}
 	out := f.log.String()
-	start := strings.Index(out, "checking this kubeconfig may install the platform")
+	start := strings.Index(out, "checking cluster access")
 	if start < 0 {
 		t.Fatalf("nothing says what the run is doing while it checks access:\n%s", out)
 	}
