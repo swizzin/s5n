@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"golang.org/x/sync/errgroup"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	helmregistry "helm.sh/helm/v4/pkg/registry"
 	"oras.land/oras-go/v2/errdef"
@@ -144,7 +145,7 @@ func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]
 			from = v
 		}
 	}
-	var out []Published
+	var want []string
 	versions := 0
 	for _, tag := range tags {
 		v, err := semver.NewVersion(tag)
@@ -155,18 +156,37 @@ func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]
 		if from != nil && !v.GreaterThan(from) {
 			continue
 		}
-		chart, err := o.chart(p, tag)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Published{
-			Version:     tag,
-			MinBox:      strings.TrimSpace(chart.Annotations[MinBoxAnnotation]),
-			UpgradeFrom: strings.TrimSpace(chart.Annotations[UpgradeFromAnnotation]),
-		})
+		want = append(want, tag)
 	}
 	if versions == 0 {
 		return nil, o.noVersionError(p.repo, fmt.Errorf("no published release is a version box can read"))
+	}
+	// Each release is verified and pulled whole, about a second apiece, so they
+	// are read in parallel, each worker in its own registry session.
+	out := make([]Published, len(want))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(listWorkers)
+	for i, tag := range want {
+		g.Go(func() error {
+			wp, err := o.open(gctx, ref)
+			if err != nil {
+				return err
+			}
+			defer wp.Close()
+			chart, err := o.chart(wp, tag)
+			if err != nil {
+				return err
+			}
+			out[i] = Published{
+				Version:     tag,
+				MinBox:      strings.TrimSpace(chart.Annotations[MinBoxAnnotation]),
+				UpgradeFrom: strings.TrimSpace(chart.Annotations[UpgradeFromAnnotation]),
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, _ := semver.NewVersion(out[i].Version)
@@ -175,6 +195,9 @@ func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]
 	})
 	return out, nil
 }
+
+// listWorkers bounds the releases Releases pulls at once.
+const listWorkers = 6
 
 // puller is one registry session and its private Helm home; Close removes it.
 type puller struct {
