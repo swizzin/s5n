@@ -67,7 +67,7 @@ func (f *fakeCharts) Releases(_ context.Context, _ release.ChartRef, floor strin
 	var out []release.Published
 	for _, r := range f.releases {
 		v, err := semver.NewVersion(r.Version)
-		if err != nil || v.LessThan(from) {
+		if err != nil || !v.GreaterThan(from) {
 			continue
 		}
 		out = append(out, r)

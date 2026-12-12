@@ -119,10 +119,11 @@ func (o *OCIChart) Load(ctx context.Context, ref ChartRef) (Chart, error) {
 	return o.chart(p, chosen)
 }
 
-// Releases lists published releases at or above floor, oldest first. Old charts
-// may not be readable by today's box (no platform pins, no schema), so starting
-// at the installed release avoids failing on history. A release at or above the
-// floor that cannot be read is still an error; an empty listing is current.
+// Releases lists published releases above floor, oldest first. The floor is the
+// installed release: it is already running, so it is not pulled or verified
+// again, and older charts may not be readable by today's box (no platform pins,
+// no schema). A release above the floor that cannot be read is still an error;
+// an empty listing is current.
 // Pulled charts are cached, so the settled release is not downloaded twice.
 // Non-version tags and prereleases are left out: box never installs one unasked.
 func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]Published, error) {
@@ -151,7 +152,7 @@ func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]
 			continue
 		}
 		versions++
-		if from != nil && v.LessThan(from) {
+		if from != nil && !v.GreaterThan(from) {
 			continue
 		}
 		chart, err := o.chart(p, tag)

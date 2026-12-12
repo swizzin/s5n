@@ -35,8 +35,8 @@ import (
 // floor up.
 type ChartSource interface {
 	release.ChartSource
-	// Releases lists published releases at or above floor, oldest first; an
-	// empty list means the box is current, not an error.
+	// Releases lists published releases above floor, oldest first; an empty
+	// list means the box is current, not an error.
 	Releases(ctx context.Context, ref release.ChartRef, floor string) ([]release.Published, error)
 }
 
@@ -506,8 +506,8 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	repo := opts.Apply.ChartRepo
-	// List from the installed release: an update never moves backwards, and
-	// older charts may not even be readable today.
+	// List above the installed release: an update never moves backwards, the
+	// installed chart is not pulled again, and older ones may not be readable.
 	releases, err := u.Charts.Releases(ctx, release.ChartRef{Repo: repo}, installed.ChartVersion)
 	if err != nil {
 		return res, err
@@ -526,9 +526,16 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if res.Name == "" {
 		res.Name = release.ReleaseName
 	}
-	// Nothing at or above installed means the release is current; a named target is
+	// Nothing above installed means the release is current; a named target is
 	// still read. Pins are resolved either way, below: a rebuilt tag is work.
 	noNewer := len(releases) == 0 && strings.TrimSpace(opts.Apply.ChartVersion) == ""
+	// The installed release is still a candidate, the one selection lands on when
+	// every newer release is skipped; its floors come from Helm's record.
+	releases = append([]release.Published{{
+		Version:     installed.ChartVersion,
+		MinBox:      strings.TrimSpace(installed.Chart.Annotations[release.MinBoxAnnotation]),
+		UpgradeFrom: strings.TrimSpace(installed.Chart.Annotations[release.UpgradeFromAnnotation]),
+	}}, releases...)
 	target := installed.ChartVersion
 	if opts.Retry {
 		// The hold is lifted for this run only: the target is named here rather

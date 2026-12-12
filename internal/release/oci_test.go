@@ -332,7 +332,7 @@ func vintageChart(t *testing.T, base []byte, version string) []byte {
 	return archiveChart(t, ch)
 }
 
-func TestOCIReleasesNeverPullsBelowTheFloor(t *testing.T) {
+func TestOCIReleasesPullOnlyAboveTheInstalledRelease(t *testing.T) {
 	c := newCharts(t)
 	base := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
 	for _, rel := range []struct{ version, minBox, upgradeFrom string }{
@@ -351,10 +351,9 @@ func TestOCIReleasesNeverPullsBelowTheFloor(t *testing.T) {
 	src := c.source("0.4.0")
 	got, err := src.Releases(context.Background(), ChartRef{Repo: c.ref().Repo}, "0.5.0")
 	if err != nil {
-		t.Fatalf("Releases from 0.5.0 up: %v", err)
+		t.Fatalf("Releases above 0.5.0: %v", err)
 	}
 	want := []Published{
-		{Version: "0.5.0", MinBox: "0.4.0", UpgradeFrom: "0.4.0"},
 		{Version: "0.6.0", MinBox: "0.5.0", UpgradeFrom: "0.5.0"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -362,6 +361,9 @@ func TestOCIReleasesNeverPullsBelowTheFloor(t *testing.T) {
 	}
 	if _, pulled := src.pulled["0.0.9"]; pulled {
 		t.Fatalf("the listing pulled 0.0.9, which is below the installed release: %v", src.pulled)
+	}
+	if _, pulled := src.pulled["0.5.0"]; pulled {
+		t.Fatalf("the listing pulled 0.5.0, the installed release: %v", src.pulled)
 	}
 }
 
