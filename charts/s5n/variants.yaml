@@ -290,8 +290,8 @@ flood:
     # at v4.16.4), and it writes only its rundir, the directory FLOOD_OPTION_RUNDIR names:
     # config.ts creates <rundir>/db and <rundir>/temp and writes <rundir>/flood.secret.
     repository: ghcr.io/jesec/flood
-    tag: "4.17.0"
-    digest: sha256:4209f3fd3935be0d49de038089dbce6f50115f5eb8af7723b61ae7e83c5b0acf
+    tag: "4.17.1"
+    digest: sha256:46cc67e758b9f9cb311bf3fe1f36a8643f006f28d75e596357757d8a66a55e15
 
 maintainerr:
   default:
