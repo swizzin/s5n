@@ -51,13 +51,13 @@ func (o *OCIChart) verifySignature(p *puller, version, digest string) error {
 	who := fmt.Sprintf("chart %s %s", chartName(p.repo), version)
 	signature, err := o.fetchSignature(p, url)
 	if errors.Is(err, errNoSignature) {
-		return fmt.Errorf("%s: no signature at %s, and box installs only a chart whose digest it can verify", who, url)
+		return fmt.Errorf("%s: no signature at %s; box installs only signed charts", who, url)
 	}
 	if err != nil {
-		return fmt.Errorf("%s: cannot read its signature at %s: %w", who, url, err)
+		return fmt.Errorf("%s: signature at %s unreadable: %w", who, url, err)
 	}
 	if o.VerifyChart == nil {
-		return fmt.Errorf("%s: this box was built without a signing key, so it cannot verify a chart: replace box by hand", who)
+		return fmt.Errorf("%s: box was built without a signing key and cannot verify charts; replace box by hand", who)
 	}
 	if err := o.VerifyChart(version, digest, signature); err != nil {
 		return fmt.Errorf("%s: %w", who, err)
