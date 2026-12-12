@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -49,14 +50,82 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	body := strings.Join(strings.Fields(e.Body), " ")
+	body := appMessage(e.Body)
+	if body == "" {
+		body = strings.Join(strings.Fields(e.Body), " ")
+	}
 	if len(body) > 300 {
 		body = body[:300] + "…"
 	}
+	status := fmt.Sprintf("%d %s", e.Status, http.StatusText(e.Status))
 	if body == "" {
-		return fmt.Sprintf("%s %s: %s", e.Method, e.URL, http.StatusText(e.Status))
+		return fmt.Sprintf("%s %s: %s", e.Method, e.URL, status)
 	}
-	return fmt.Sprintf("%s %s: %s: %s", e.Method, e.URL, http.StatusText(e.Status), body)
+	return fmt.Sprintf("%s %s: %s: %s", e.Method, e.URL, status, body)
+}
+
+// appMessage is the app's own words from a JSON error body, or "" for a body in
+// no shape it knows:
+//
+//	{"message": "..."}                          Seerr, Node apps
+//	{"error": "..."}                            Go and Python apps
+//	{"title": "...", "errors": {"F": ["..."]}}  ASP.NET problem details (Arrs)
+//	[{"propertyName": "F", "errorMessage": "..."}]  Arr validation failures
+func appMessage(body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" || (body[0] != '{' && body[0] != '[') {
+		return ""
+	}
+	var list []struct {
+		PropertyName string `json:"propertyName"`
+		ErrorMessage string `json:"errorMessage"`
+	}
+	if json.Unmarshal([]byte(body), &list) == nil {
+		var parts []string
+		for _, v := range list {
+			switch {
+			case v.ErrorMessage == "":
+			case v.PropertyName == "":
+				parts = append(parts, v.ErrorMessage)
+			default:
+				parts = append(parts, v.PropertyName+": "+v.ErrorMessage)
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	var obj struct {
+		Message string          `json:"message"`
+		Error   json.RawMessage `json:"error"`
+		Title   string          `json:"title"`
+		Errors  json.RawMessage `json:"errors"`
+	}
+	if json.Unmarshal([]byte(body), &obj) != nil {
+		return ""
+	}
+	if m := strings.TrimSpace(obj.Message); m != "" {
+		return m
+	}
+	var errText string
+	if json.Unmarshal(obj.Error, &errText) == nil && strings.TrimSpace(errText) != "" {
+		return strings.TrimSpace(errText)
+	}
+	if obj.Title == "" {
+		return ""
+	}
+	var fields map[string][]string
+	if json.Unmarshal(obj.Errors, &fields) != nil || len(fields) == 0 {
+		return obj.Title
+	}
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := []string{obj.Title}
+	for _, name := range names {
+		parts = append(parts, name+": "+strings.Join(fields[name], ", "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // IsNotFound reports whether err is a 404 from this package.
