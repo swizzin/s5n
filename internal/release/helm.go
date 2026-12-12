@@ -138,6 +138,9 @@ type ReleaseState struct {
 	ChartVersion string
 	Revision     int
 	Status       string
+	// Chart is the deployed chart from Helm's own record: name, version,
+	// annotations and variants.yaml. Variants is nil when the record has none.
+	Chart Chart
 }
 
 // State reads the chart version, revision and status: what is running, which an
@@ -155,15 +158,16 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 		return ReleaseState{}, fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
 	}
 	state := ReleaseState{Exists: true, Revision: acc.Version(), Status: acc.Status()}
-	switch ch := acc.Chart().(type) {
+	var ch *chartv2.Chart
+	switch c := acc.Chart().(type) {
 	case *chartv2.Chart:
-		if ch.Metadata != nil {
-			state.ChartVersion = ch.Metadata.Version
-		}
+		ch = c
 	case chartv2.Chart:
-		if ch.Metadata != nil {
-			state.ChartVersion = ch.Metadata.Version
-		}
+		ch = &c
+	}
+	if ch != nil && ch.Metadata != nil {
+		state.ChartVersion = ch.Metadata.Version
+		state.Chart = recordedChart(ch)
 	}
 	if state.ChartVersion == "" {
 		// Without it an update cannot say what it moves from, and guessing would
@@ -171,6 +175,26 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 		return ReleaseState{}, fmt.Errorf("release %s in %s: Helm does not record which chart version it was deployed with", h.Release, h.Namespace)
 	}
 	return state, nil
+}
+
+// recordedChart is the part of a stored chart update compares against. Helm
+// keeps Files in its record but not Raw, so variants.yaml is read from Files;
+// one over MaxChartFile is left out rather than trusted.
+func recordedChart(ch *chartv2.Chart) Chart {
+	c := Chart{
+		Ref:         "deployed release",
+		Name:        ch.Metadata.Name,
+		Version:     ch.Metadata.Version,
+		AppVersion:  ch.Metadata.AppVersion,
+		Annotations: ch.Metadata.Annotations,
+	}
+	for _, f := range ch.Files {
+		if f != nil && f.Name == "variants.yaml" && len(f.Data) <= MaxChartFile {
+			c.Variants = f.Data
+			break
+		}
+	}
+	return c
 }
 
 // Deployed reports Helm's deployed status; a hook can fail a release after its

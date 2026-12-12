@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"helm.sh/helm/v4/pkg/action"
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/release/common"
 	v1release "helm.sh/helm/v4/pkg/release/v1"
@@ -68,6 +69,33 @@ func TestHelmStateNamesTheInstalledChart(t *testing.T) {
 	}
 	if !state.Exists || state.ChartVersion != "0.4.0" || state.Revision != 3 || state.Status != string(common.StatusDeployed) {
 		t.Fatalf("State = %+v, want 0.4.0 at revision 3, deployed", state)
+	}
+}
+
+func TestHelmStateCarriesTheRecordedChart(t *testing.T) {
+	h := helmWithReleases(t)
+	variants := []byte("sonarr:\n  default:\n    repository: example/sonarr\n")
+	rel := &v1release.Release{
+		Name:      h.Release,
+		Namespace: h.Namespace,
+		Version:   2,
+		Info:      &v1release.Info{Status: common.StatusDeployed},
+		Chart: &chartv2.Chart{
+			Metadata: &chartv2.Metadata{Name: "s5n", Version: "0.8.2", AppVersion: "0.8.2", APIVersion: "v2",
+				Annotations: map[string]string{UpgradeFromAnnotation: "0.8.0"}},
+			Files: []*chartcommon.File{{Name: "README.md", Data: []byte("x")}, {Name: "variants.yaml", Data: variants}},
+		},
+	}
+	if err := h.cfg.Releases.Create(rel); err != nil {
+		t.Fatalf("store release: %v", err)
+	}
+	state, err := h.State(context.Background())
+	if err != nil {
+		t.Fatalf("State: %v", err)
+	}
+	c := state.Chart
+	if c.Name != "s5n" || c.Version != "0.8.2" || c.Annotations[UpgradeFromAnnotation] != "0.8.0" || !bytes.Equal(c.Variants, variants) {
+		t.Fatalf("Chart = %+v, want s5n 0.8.2 with its annotations and variants.yaml from the record", c)
 	}
 }
 

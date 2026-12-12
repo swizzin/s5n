@@ -512,11 +512,15 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	// Load the installed chart even when current: its name and variants are
-	// the old side of every comparison.
-	fromChart, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: installed.ChartVersion})
-	if err != nil {
-		return res, fmt.Errorf("the box is on chart %s, which cannot be read: %w", installed.ChartVersion, err)
+	// The old side of every comparison is the chart Helm deployed, read from its
+	// record: the box is already running it, so it is not pulled or verified
+	// again. A record without variants.yaml would compare as "no image moves"
+	// and skip a step's snapshots, so that one case pulls the release instead.
+	fromChart := installed.Chart
+	if len(fromChart.Variants) == 0 {
+		if fromChart, err = u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: installed.ChartVersion}); err != nil {
+			return res, fmt.Errorf("the box is on chart %s, which cannot be read: %w", installed.ChartVersion, err)
+		}
 	}
 	res.Name = fromChart.Name
 	if res.Name == "" {

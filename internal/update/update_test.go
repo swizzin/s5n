@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2088,5 +2089,47 @@ func TestAFailedConvergeStopsTheHopWithTheChartWhereItWas(t *testing.T) {
 	}
 	if res.state.LastStep == nil || res.state.LastStep.Outcome != OutcomeFailed {
 		t.Fatalf("the record kept %+v, want the failed hop", res.state.LastStep)
+	}
+}
+
+// The installed chart is read from Helm's record, never pulled again: a box on a
+// release the registry cannot serve or verify any more still updates off it.
+func TestTheInstalledChartComesFromHelmsRecord(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	installed := h.charts.charts["0.4.0"]
+	h.rel.state.Chart = release.Chart{Name: installed.Name, Version: installed.Version, Variants: installed.Variants}
+	delete(h.charts.charts, "0.4.0") // the registry no longer serves it
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"sonarr"}) {
+		t.Fatalf("steps = %+v, want one step moving sonarr, compared against the record's variants", res.Steps)
+	}
+	if slices.Contains(h.charts.loads, "0.4.0") {
+		t.Fatalf("loads = %v, want the installed release never pulled", h.charts.loads)
+	}
+}
+
+// A record without variants.yaml cannot say which images move, so the release is
+// pulled rather than compared as "nothing moves".
+func TestARecordWithoutVariantsPullsTheInstalledChart(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.rel.state.Chart = release.Chart{Name: "s5n", Version: "0.4.0"}
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !slices.Contains(h.charts.loads, "0.4.0") {
+		t.Fatalf("loads = %v, want the installed release pulled", h.charts.loads)
+	}
+	if len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"sonarr"}) {
+		t.Fatalf("steps = %+v, want sonarr moving", res.Steps)
 	}
 }
