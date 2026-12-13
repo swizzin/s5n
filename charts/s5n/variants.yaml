@@ -87,8 +87,8 @@ transmission:
     # `USER nobody:nogroup` (apps/transmission/Dockerfile:41 at home-operations/containers@2026.11.1),
     # catatonit as the entrypoint (:45), one process, and /config as its only volume (:43).
     repository: ghcr.io/home-operations/transmission
-    tag: "4.1.4"
-    digest: sha256:4d7179443512c84e564e2c8c5e5f17b0db069f63a48eded5f0e371f7429a7463
+    tag: "4.1.5"
+    digest: sha256:2c23fede18261a1b664f8ccabbbce9cb0955d8db182b7b2dc36cb67ebf2d088f
 
 rtorrent:
   default:
@@ -164,8 +164,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.126"
-    digest: sha256:112fdf096d9561451abe26530f1e659951e0b6bc2456e91e3499b72b1acb297b
+    tag: "0.25.143"
+    digest: sha256:06c033c1ff50eb99bd2f02070571a0c619a9f86cf7fe6cba24b78187d5f85e47
 
 nzbhydra2:
   default:
@@ -334,8 +334,8 @@ calibre-web:
     # (README of github.com/swizzin/containers apps/calibre-web). No ebook-convert: conversion
     # is off, and the slim image is why.
     repository: ghcr.io/swizzin/calibre-web
-    tag: "0.6.27"
-    digest: sha256:34046ff4c45e104a6a8ab7c4b39a01f1245887705a6a16e119a3cbfa3307d093
+    tag: "0.6.28"
+    digest: sha256:9839ac52c2024af683593accf7d67e10dfff070707f1b614f49d2c4cf009d000
 
 navidrome:
   default:
