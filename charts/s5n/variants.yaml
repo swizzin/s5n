@@ -130,13 +130,13 @@ deluge:
     # line, and the one its alert thread does not crash under.
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0"
-    digest: sha256:551ffc2ae921b31d6c7f9beb5a8cc3179c8f5eb4c914c046f832682089d7f713
+    digest: sha256:089d69c9651038a0ce95482c7d8537668c005728ef24d08b31786117b722627b
   lt1.2:
     # The same release on libtorrent 1.2.20, for parity with qBittorrent's default variant;
     # it carries the 1.2 alert-thread crash under load (apps/deluge/README.md, "Tags").
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0-lt1.2.20"
-    digest: sha256:970f00d17fabd256855579c3fd004d7a4519a88f4e9873cfe17259baeeb012c9
+    digest: sha256:7ae06ca1a49bf1f7700c791d5efe806138366149b11b87ffca62582d81e2aa7a
 
 sonarr:
   default:
