@@ -16,7 +16,7 @@ qbittorrent:
     # a reason to run another: the same image as lt2.1, whose block says what 2.1 is.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1"
-    digest: sha256:0223c80cd23fe3f8792465af9abccad482acef362c9a09c467f4682214416f10
+    digest: sha256:5ca2031fc9b973fd594d0cf2d1812ec61245505d8e2c6427baf896c012718121
   home-operations:
     # The image the default variant named until the project built its own. A box on
     # `default` moves to the project's build; this is the name that keeps home-operations'
@@ -33,7 +33,7 @@ qbittorrent:
     # qBittorrent's, and libtorrent's release is pinned by the digest alone.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2"
-    digest: sha256:c821c3efed591004f7662fceb5b29e21186d7288415f35bc2fbbcf7a120ec905
+    digest: sha256:581cab19ea202026a9895f571d51171f48f6cb1a04d5cbf5db5f23b9430ca578
   lt1.2-10g:
     # lt1.2 with two larger compiled-in network buffers for 10 Gbit links --
     # max_peer_recv_buffer_size 4 MiB and send_not_sent_low_watermark 1 MiB -- and nothing
@@ -42,21 +42,21 @@ qbittorrent:
     # keep musl's allocator.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2-10g"
-    digest: sha256:6d6ccae807e55bc4a8303fdc9210c68a161ba4dbbbb5d4b3df911787736c423d
+    digest: sha256:d5f626c445105dfa30a5b722ddc0130ebb8a582143843a749df2e736c415a2fa
   lt2.1:
     # The same build on libtorrent 2.1. 2.0 copied files through mmap; 2.1 reads and writes
     # with pread/pwrite and a cache of its own (src/session.cpp:492, src/pread_disk_io.cpp:329
     # at v2.1.3), sized from qBittorrent's Session\DiskQueueSize.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1"
-    digest: sha256:0223c80cd23fe3f8792465af9abccad482acef362c9a09c467f4682214416f10
+    digest: sha256:5ca2031fc9b973fd594d0cf2d1812ec61245505d8e2c6427baf896c012718121
   lt2.1-10g:
     # lt2.1 with the same two buffers, and nothing else: the libtorrent line and the link
     # profile are independent axes. The chart seeds a 512 MiB Session\DiskQueueSize on it
     # (internal/qbtconf), the size a 10 Gbit link was measured with.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1-10g"
-    digest: sha256:764341836cf63571780666056e8ce2493c5243c08b45d1971130ef4afa2de00c
+    digest: sha256:a2f5b209bef3fb7e225c7be541b340be18fb28754bcea8d0d8e1ddd1ef1b3cd5
   lt1.2-10g-znver3:
     # The one build profile the e2e does not run: compiled for AMD Zen 3 (-march=znver3), so it
     # dies with SIGILL on CI's runners and most hosts, and amd64 only. What tests it instead is
