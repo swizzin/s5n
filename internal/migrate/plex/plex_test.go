@@ -2,10 +2,8 @@ package plex
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +114,7 @@ func setup(t *testing.T, prefs, rows string, withDB bool) (rewrite.Input, *fakeR
 func TestRewritesPreferencesAndLibrary(t *testing.T) {
 	ctx := context.Background()
 	in, runner := setup(t, prefsFixture, dbRows, true)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +137,7 @@ func TestRewritesPreferencesAndLibrary(t *testing.T) {
 		t.Errorf("the read script queries directories:\n%s", read)
 	}
 
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter{runPass}).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.writes) != 1 {
@@ -193,11 +191,11 @@ func TestRewritesPreferencesAndLibrary(t *testing.T) {
 
 func TestCheckWritesNothing(t *testing.T) {
 	in, runner := setup(t, prefsFixture, dbRows, true)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter{runPass}).Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
 	if len(runner.writes) != 0 {
@@ -213,7 +211,7 @@ func TestRelativeMediaFileIsUncovered(t *testing.T) {
 		"@media_parts|10|/srv/media/Movies/Example Film (2020)/Example Film (2020).mkv",
 		"@media_parts|10|Example Film (2020)/Example Film (2020).mkv", 1)
 	in, runner := setup(t, prefsFixture, rows, true)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +221,7 @@ func TestRelativeMediaFileIsUncovered(t *testing.T) {
 	if u := rep.Uncovered[0]; u.Key != "media_parts.file" || u.Path != "Example Film (2020)/Example Film (2020).mkv" {
 		t.Errorf("Uncovered[0] = %+v", u)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter{runPass}).Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 	if len(runner.writes) != 0 {
@@ -237,7 +235,7 @@ func TestUncoveredRootPathBlocks(t *testing.T) {
 	rows := strings.Replace(dbRows, "@section_locations|2|/srv/media/TV",
 		"@section_locations|2|/mnt/other/TV", 1)
 	in, _ := setup(t, prefsFixture, rows, true)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +250,7 @@ func TestUncoveredPreferenceBlocks(t *testing.T) {
 	prefs := strings.Replace(prefsFixture, `TranscoderTempDirectory="/srv/apps/plex/transcode"`,
 		`TranscoderTempDirectory="/mnt/other/transcode"`, 1)
 	in, _ := setup(t, prefs, dbRows, true)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,13 +264,13 @@ func TestNeedsTheRunner(t *testing.T) {
 	ctx := context.Background()
 	in, _ := setup(t, prefsFixture, dbRows, true)
 	in.Run = nil
-	_, err := rewriter{}.Check(ctx, in)
+	_, err := rewriter{runPass}.Check(ctx, in)
 	if err == nil || !strings.Contains(err.Error(), "Plex SQLite") {
 		t.Fatalf("Check without a runner = %v, want a refusal naming Plex SQLite", err)
 	}
 	// Without a database there is nothing the runner would be needed for.
 	noDB, _ := setup(t, prefsFixture, dbRows, false)
-	if _, err := (rewriter{}).Check(ctx, noDB); err != nil {
+	if _, err := (rewriter{runPass}).Check(ctx, noDB); err != nil {
 		t.Errorf("Check of a Preferences.xml only = %v", err)
 	}
 }
@@ -283,7 +281,7 @@ func TestNoPlexHomeIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rewriter{}.Check(context.Background(), rewrite.Input{App: "plex", Dir: dir, Plan: p})
+	_, err = rewriter{runPass}.Check(context.Background(), rewrite.Input{App: "plex", Dir: dir, Plan: p})
 	if err == nil || !strings.Contains(err.Error(), prefsName) {
 		t.Fatalf("Check of an empty directory = %v, want a refusal naming Preferences.xml", err)
 	}
@@ -303,7 +301,7 @@ func TestDatabaseInTheDataDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, filepath.FromSlash(dbRel)), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,38 +314,6 @@ func TestDatabaseInTheDataDir(t *testing.T) {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
 
 // TestFollowsTheLibrarysCategory: the plan's rule for the library directory is more
 // specific than the library's, so roots and files follow it onto the category.
@@ -400,7 +366,7 @@ apps:
 		Targets: map[string]rewrite.Endpoint{"plex": {Host: "plex", Port: 32400}},
 		Run:     runner.run,
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter{runPass}).Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if len(runner.writes) != 1 {

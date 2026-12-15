@@ -72,14 +72,14 @@ func TestArrRootFolderMovesByTheArrsRules(t *testing.T) {
 	exec(t, in.Dir, `UPDATE override_rule SET rootFolder = '/library/media/Movies'`)
 	exec(t, in.Dir, `UPDATE media_request SET rootFolder = '/library/media/Old Requests'`)
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rep.Uncovered) > 0 {
 		t.Fatalf("an Arr's root folder was looked up in Seerr's own table: %v", rep.Uncovered)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	f := readSettings(t, in.Dir)
@@ -186,7 +186,7 @@ hosts:
 	in.Plan = p
 	exec(t, in.Dir, `UPDATE override_rule SET rootFolder = '/library/Movies'`)
 	exec(t, in.Dir, `UPDATE media_request SET rootFolder = '/library/Movies'`)
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	f := readSettings(t, in.Dir)

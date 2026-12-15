@@ -88,7 +88,7 @@ func TestPlexSQLiteDocker(t *testing.T) {
 		Run:     run,
 	}
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestPlexSQLiteDocker(t *testing.T) {
 		}
 	}
 
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter{runPass}).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,7 +136,7 @@ func TestPlexSQLiteDocker(t *testing.T) {
 	}
 
 	// A second pass over the database the shell just wrote has nothing to do.
-	rep2, err := rewriter{}.Check(ctx, in)
+	rep2, err := rewriter{runPass}.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}

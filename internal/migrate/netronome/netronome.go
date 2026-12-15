@@ -35,7 +35,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("netronome", rewriter{}) }
+func init() { rewrite.Register("netronome", rewriter) }
 
 const (
 	configName = "config.toml"
@@ -61,17 +61,7 @@ var rowLabels = map[string][2]string{
 	tableSchedules:  {"schedule", "schedules"},
 }
 
-type rewriter struct{}
-
-// Check reads the database and reports what it holds, writing nothing.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}

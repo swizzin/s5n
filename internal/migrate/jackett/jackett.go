@@ -31,7 +31,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
-func init() { rewrite.Register("jackett", rewriter{}) }
+func init() { rewrite.Register("jackett", rewriter) }
 
 // configName is the app's settings file under its data folder (internal/jackconf).
 const configName = jackconf.ServerConfig
@@ -41,15 +41,7 @@ const configName = jackconf.ServerConfig
 // at v0.25.97).
 const indexerDir = "Jackett/Indexers"
 
-type rewriter struct{}
-
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}

@@ -233,7 +233,7 @@ func TestAlreadyTheBoxesSourceIsANoOp(t *testing.T) {
 	exec(t, in.Dir, `INSERT INTO access_rules (source, path, rule_data) VALUES ('data', '/films', '{}')`)
 	before := userDoc(t, in.Dir)
 
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestAlreadyTheBoxesSourceIsANoOp(t *testing.T) {
 	if len(rep.Notes) != 0 {
 		t.Fatalf("notes for a database that already says /data: %v", rep.Notes)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if after := userDoc(t, in.Dir); !jsonEqual(t, before, after) {
@@ -267,7 +267,7 @@ func TestRewritesTheSourceAPathAndName(t *testing.T) {
 	exec(t, in.Dir, `INSERT INTO access_rules (source, path, rule_data) VALUES ('Media', '/Films', '{}')`)
 	exec(t, in.Dir, `INSERT INTO quotas (id, source, path, user_id, limit_bytes) VALUES ('q', 'Media', '/Films', 'u', 0)`)
 
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestRewritesTheSourceAPathAndName(t *testing.T) {
 		t.Errorf("changes in places this test does not name: %v", got)
 	}
 
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 
@@ -344,7 +344,7 @@ func TestRewritesTheSourceAPathAndName(t *testing.T) {
 
 	// A second pass has nothing to do: the box's source is a no-op and no row
 	// points at the other.
-	rep2, err := rewriter{}.Check(context.Background(), in)
+	rep2, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestAnUnmappedSourcePathBlocks(t *testing.T) {
   sources:
     - path: /elsewhere
 `, userJSON("/elsewhere", "/elsewhere", "/elsewhere", "/elsewhere", "/elsewhere"))
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestAnUnmappedSourcePathBlocks(t *testing.T) {
 		t.Fatalf("Uncovered = %v, want the one path no rule covers", rep.Uncovered)
 	}
 	before := userDoc(t, in.Dir)
-	if _, err := (rewriter{}).Write(context.Background(), in); err == nil {
+	if _, err := (rewriter).Write(context.Background(), in); err == nil {
 		t.Fatal("Write accepted a plan that does not settle every source path")
 	}
 	if after := userDoc(t, in.Dir); !jsonEqual(t, before, after) {
@@ -383,7 +383,7 @@ func TestAStalePathIsLeftAndCalledOut(t *testing.T) {
   sources:
     - path: /data
 `, userJSON("/gone", "/gone", "/gone", "/gone", "/gone"))
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestALocalAccountIsLeftAndCalledOut(t *testing.T) {
   sources:
     - path: /data
 `, local)
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestALocalAccountIsLeftAndCalledOut(t *testing.T) {
 // only record of what it had.
 func TestNoConfigFileStillRewrites(t *testing.T) {
 	in := setup(t, "", userJSON("/media", "/media", "/media", "/media", "/media"))
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +450,7 @@ func TestNoConfigFileStillRewrites(t *testing.T) {
 	if len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], configName) {
 		t.Fatalf("Notes = %v, want one line saying the config file is absent", rep.Notes)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if scope := userDoc(t, in.Dir)["backendScopes"].([]any)[0].(map[string]any); scope["path"] != "/data" {
@@ -466,7 +466,7 @@ func TestNoDatabaseIsANote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(context.Background(), rewrite.Input{App: "filebrowser", Dir: dir, Plan: p})
+	rep, err := rewriter.Check(context.Background(), rewrite.Input{App: "filebrowser", Dir: dir, Plan: p})
 	if err != nil {
 		t.Fatal(err)
 	}

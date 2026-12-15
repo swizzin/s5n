@@ -2,10 +2,8 @@ package seerr
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,14 +183,14 @@ func setup(t *testing.T, settings string) rewrite.Input {
 func TestRewritesDirectoriesAndConnections(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, settingsFixture)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))
@@ -232,7 +230,7 @@ func TestRewritesDirectoriesAndConnections(t *testing.T) {
 	}
 
 	// A second pass has nothing to do: the connections name the box's endpoints.
-	rep2, err := rewriter{}.Check(ctx, in)
+	rep2, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +248,7 @@ func TestHistoryPathNeitherBlocksNorRewrites(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, settingsFixture)
 	exec(t, in.Dir, `UPDATE media_request SET rootFolder = '/mnt/other/Requests'`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +258,7 @@ func TestHistoryPathNeitherBlocksNorRewrites(t *testing.T) {
 	if rep.Blocked() {
 		t.Error("history blocked the migration")
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := readColumn(t, in.Dir, "media_request", "rootFolder"); got != "/mnt/other/Requests" {
@@ -286,7 +284,7 @@ func TestHistoryPathNeitherBlocksNorRewrites(t *testing.T) {
 
 	// Several are still one line, counted.
 	exec(t, in.Dir, `INSERT INTO media_request (id, type, serverId, rootFolder) VALUES (2, 'tv', 1, '/mnt/other/Shows'), (3, 'movie', 0, '/mnt/other/Films')`)
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,10 +308,10 @@ func TestMissingBaseURLIsAdded(t *testing.T) {
 		t.Fatal("fixture did not lose its baseUrl")
 	}
 	in := setup(t, settings)
-	if _, err := (rewriter{}).Check(ctx, in); err != nil {
+	if _, err := (rewriter).Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))
@@ -331,11 +329,11 @@ func TestMissingBaseURLIsAdded(t *testing.T) {
 
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t, settingsFixture)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter).Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
 }
@@ -344,14 +342,14 @@ func TestUncoveredLivePathBlocks(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, settingsFixture)
 	exec(t, in.Dir, `UPDATE override_rule SET rootFolder = '/mnt/other/Movies'`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rep.Uncovered) != 1 || rep.Uncovered[0].Key != "override_rule.rootFolder" {
 		t.Fatalf("Uncovered = %v", rep.Uncovered)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -360,7 +358,7 @@ func TestUncoveredSettingsPathBlocks(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, strings.Replace(settingsFixture,
 		`"activeDirectory": "/srv/media/Movies"`, `"activeDirectory": "/mnt/other/Movies"`, 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +375,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, strings.Replace(settingsFixture,
 		"\"hostname\": \"localhost\",\n      \"port\": 7878", "\"hostname\": \"192.0.2.10\",\n      \"port\": 7878", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +386,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 		t.Errorf("Unclassified[0] = %+v", got)
 	}
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +399,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 func TestServiceNameConnection(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, settingsFixture)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +415,7 @@ func TestOverrideRuleNamesBothArrsAndTheyAgree(t *testing.T) {
 	in := setup(t, settingsFixture)
 	exec(t, in.Dir, `UPDATE override_rule SET radarrServiceId = 0, sonarrServiceId = 1, rootFolder = '/srv/media/Shared'`)
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +425,7 @@ func TestOverrideRuleNamesBothArrsAndTheyAgree(t *testing.T) {
 	if len(rep.Left) != 0 {
 		t.Errorf("Left = %+v, want none: both Arrs give the same folder", rep.Left)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := readColumn(t, in.Dir, "override_rule", "rootFolder"); got != "/data/media/Shared" {
@@ -448,7 +446,7 @@ func TestOverrideRuleBothArrsDisagreeIsLeft(t *testing.T) {
 		Paths: []plan.PathRule{{From: "/srv/media", To: "/data/tv"}},
 	}
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +462,7 @@ func TestOverrideRuleBothArrsDisagreeIsLeft(t *testing.T) {
 	if !strings.Contains(rep.Left[0].Detail, "do not agree about /srv/media/Shared") {
 		t.Errorf("detail = %q, want the sentence naming the folder", rep.Left[0].Detail)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := readColumn(t, in.Dir, "override_rule", "rootFolder"); got != "/srv/media/Shared" {
@@ -479,7 +477,7 @@ func TestOverrideRuleWithNoArrIsCalledOut(t *testing.T) {
 	in := setup(t, settingsFixture)
 	exec(t, in.Dir, `UPDATE override_rule SET radarrServiceId = NULL, sonarrServiceId = NULL`)
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,10 +498,10 @@ func TestMediaRequestMovesByTheArrItWasSentTo(t *testing.T) {
 	// Seerr's own table knows nothing about the library; the Arrs' rules move these.
 	in.Plan.Apps["seerr"] = plan.App{Kind: plan.Kubernetes, Source: "seerr", Config: "/srv/apps/seerr"}
 
-	if _, err := (rewriter{}).Check(ctx, in); err != nil {
+	if _, err := (rewriter).Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sqlitedb.OpenReadOnly(ctx, filepath.Join(in.Dir, filepath.FromSlash(dbName)))
@@ -551,38 +549,6 @@ func readColumn(t *testing.T, dir, table, column string) string {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
 
 // jellyfinSettings is a Seerr set up against a Jellyfin: the server it signs its
 // people in to and dials is that block, not Plex's.
@@ -634,14 +600,14 @@ func TestJellyfinModeMovesTheServerItSignsInTo(t *testing.T) {
 		"jellyfin": {Host: "jellyfin", Port: 8096},
 		"seerr":    {Host: "seerr", Port: 5055},
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))

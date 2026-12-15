@@ -2,9 +2,7 @@ package tautulli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,12 +96,12 @@ func rewritten(t *testing.T, text string) map[string]string {
 	t.Helper()
 	in := setupFile(t, text)
 	ctx := context.Background()
-	if rep, err := (rewriter{}).Check(ctx, in); err != nil {
+	if rep, err := (rewriter).Check(ctx, in); err != nil {
 		t.Fatal(err)
 	} else if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	return read(t, in.Dir)
@@ -132,14 +130,14 @@ func respelled(ini string) string {
 
 func TestRewritesPathsAddressesAndListenSettings(t *testing.T) {
 	in := setup(t)
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, in.Dir)
@@ -189,7 +187,7 @@ func TestRewritesPathsAddressesAndListenSettings(t *testing.T) {
 		}
 	}
 	// A second pass has nothing to do: pms_ip names the box's own endpoint.
-	rep2, err := rewriter{}.Check(context.Background(), in)
+	rep2, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +250,7 @@ func lookupFold(ini map[string]string, where string) (string, bool) {
 func TestKeepsTheKeySpellingOnDisk(t *testing.T) {
 	in := setupFile(t, respelled(fixture))
 	ctx := context.Background()
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(filepath.Join(in.Dir, configName))
@@ -281,7 +279,7 @@ func TestReportNamesTheSpellingTheFileUses(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := setupFile(t, tt.text)
-			rep, err := rewriter{}.Check(context.Background(), in)
+			rep, err := rewriter.Check(context.Background(), in)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -306,11 +304,11 @@ func TestReportNamesTheSpellingTheFileUses(t *testing.T) {
 
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter).Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
 }
@@ -323,7 +321,7 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, configName), []byte(patched), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +331,7 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	if !rep.Blocked() {
 		t.Error("an uncovered path did not block")
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -345,7 +343,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, configName), []byte(patched), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +355,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	}
 	// The plan can keep it as stored.
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,14 +368,14 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, configName), []byte(patched), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("a discovered Service was not settled: %v", rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, in.Dir)["PMS/pms_ip"]; got != "plex" {
@@ -403,38 +401,6 @@ func read(t *testing.T, dir string) map[string]string {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
 
 // withLogin is the fixture with the source's own web login configured: a name, a
 // hashed password and the two flags saying the value is a hash.
@@ -458,7 +424,7 @@ pms_ssl = 1
 // chart's init container re-seals on every start (internal/ttlconf).
 func TestSwitchesTheAppsOwnLoginOffAndSaysSo(t *testing.T) {
 	in := setupFile(t, withLogin+"\npath_map = /srv/plex=/config/plex\n")
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,7 +437,7 @@ func TestSwitchesTheAppsOwnLoginOffAndSaysSo(t *testing.T) {
 	if !said {
 		t.Fatalf("the plan does not say the app's own login is off: %v", rep.Notes)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, in.Dir)
@@ -498,14 +464,14 @@ func TestTheImagesOwnGitPathIsEmptied(t *testing.T) {
 		t.Fatal("the fixture holds no empty git_path to patch")
 	}
 	in := setupFile(t, patched)
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v", rep.Uncovered)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, in.Dir)["General/git_path"]; got != "" {

@@ -14,11 +14,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -28,7 +26,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("autobrr", rewriter{}) }
+func init() { rewrite.Register("autobrr", rewriter) }
 
 const (
 	configName = "config.toml"
@@ -59,17 +57,7 @@ var typesBoxRuns = map[string]bool{"QBITTORRENT": true, "SONARR": true, "RADARR"
 // actionPaths are the macro-capable path columns (action.go:17-24).
 var actionPaths = []string{"exec_cmd", "watch_folder", "save_path", "download_path"}
 
-type rewriter struct{}
-
-// Check reads both files and reports what it would change, writing nothing.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
@@ -77,7 +65,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	if !ok {
 		return rep, fmt.Errorf("autobrr: the plan has no endpoint for %q", in.App)
 	}
-	t := tally{}
+	t := rewrite.Tally{}
 
 	tomlEdits, err := planTOML(in, end, t, &rep)
 	if err != nil {
@@ -87,7 +75,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	if err != nil {
 		return rep, err
 	}
-	rep.Changes = t.changes()
+	rep.Changes = t.Changes()
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("autobrr: the plan does not settle every path and address; nothing was written")
 	}
@@ -133,7 +121,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 }
 
 // planTOML is config.toml: the log file's path and the listen settings.
-func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Report) ([]tomlEdit, error) {
+func planTOML(in rewrite.Input, end rewrite.Endpoint, t rewrite.Tally, rep *rewrite.Report) ([]tomlEdit, error) {
 	path := filepath.Join(in.Dir, configName)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -158,7 +146,7 @@ func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Repo
 			})
 		} else if moved != v.str {
 			edits = append(edits, v.setString(moved))
-			t.add(configName, "logPath", "path")
+			t.Add(configName, "logPath", "path")
 		}
 	}
 
@@ -184,21 +172,21 @@ func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Repo
 		case !ok:
 			// A commented-out setting is not one: the chart's value is added.
 			edits = append(edits, insertString(s.key, s.value))
-			t.add(configName, s.key, s.what)
+			t.Add(configName, s.key, s.what)
 		case v.str != s.value:
 			if s.isStr {
 				edits = append(edits, v.setString(s.value))
 			} else {
 				edits = append(edits, v.setLiteral(s.value))
 			}
-			t.add(configName, s.key, s.what)
+			t.Add(configName, s.key, s.what)
 		}
 	}
 	// Legacy mode rewrites URLs for a proxy that strips the prefix, and nothing
 	// strips here; with the chart's baseUrl it would build the wrong links.
 	if v, ok := f.get("baseUrlModeLegacy"); ok && base != "" && v.str == "true" {
 		edits = append(edits, v.setLiteral("false"))
-		t.add(configName, "baseUrlModeLegacy", "url base mode")
+		t.Add(configName, "baseUrlModeLegacy", "url base mode")
 	}
 	return edits, nil
 }
@@ -223,7 +211,7 @@ func (e dbEdit) apply(ctx context.Context, db *sql.DB) error {
 }
 
 // planDB is every client's address, every action's path, and the one account.
-func planDB(ctx context.Context, in rewrite.Input, t tally, rep *rewrite.Report) ([]dbEdit, error) {
+func planDB(ctx context.Context, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report) ([]dbEdit, error) {
 	path := filepath.Join(in.Dir, dbName)
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
@@ -335,7 +323,7 @@ func tableEmpty(ctx context.Context, db *sql.DB, table string) (bool, error) {
 // 19-24), its port column left at whatever the form wrote. Two rows are left and
 // called out rather than refused: a type box does not run, and a switched-off
 // client nothing dials, whose unsettled address is not a gap.
-func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep *rewrite.Report) ([]dbEdit, error) {
+func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report) ([]dbEdit, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, name, type, host, port, tls, enabled FROM client`)
 	if err != nil {
 		return nil, fmt.Errorf("autobrr: read client: %w", err)
@@ -379,7 +367,7 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 		switch {
 		case !typesBoxRuns[strings.ToUpper(kind.String)]:
 			rep.Left = append(rep.Left, rewrite.Left{
-				File: dbName, Where: where, What: address(clientName, p),
+				File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
 				Why: fmt.Sprintf("%s client: only qBittorrent and the Arrs are installed", kind.String),
 				Detail: fmt.Sprintf("%q is a %s client; only qBittorrent and the Arrs are installed. Delete it in autobrr if unused",
 					label, kind.String),
@@ -387,10 +375,10 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 			continue
 		case res.Verdict == plan.Unclassified && off:
 			rep.Left = append(rep.Left, rewrite.Left{
-				File: dbName, Where: where, What: address(clientName, p),
+				File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
 				Why: "switched off, so nothing dials it",
 				Detail: fmt.Sprintf("%q is switched off, so %s is never dialled and nothing is migrated to it",
-					label, address(clientName, p)),
+					label, rewrite.HostPort(clientName, p)),
 			})
 			continue
 		}
@@ -408,16 +396,16 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 			}
 			if host != want {
 				edits = append(edits, dbEdit{tableClient, "host", id, want})
-				t.add(dbName, tableClient+".host", "host")
+				t.Add(dbName, tableClient+".host", "host")
 			}
 			if !arr && p != end.Port {
 				edits = append(edits, dbEdit{tableClient, keyPort, id, end.Port})
-				t.add(dbName, tableClient+"."+keyPort, "port")
+				t.Add(dbName, tableClient+"."+keyPort, "port")
 			}
 			// Plain HTTP inside the release.
 			if tls.Int64 != 0 {
 				edits = append(edits, dbEdit{tableClient, "tls", id, 0})
-				t.add(dbName, tableClient+".tls", "tls")
+				t.Add(dbName, tableClient+".tls", "tls")
 			}
 		case plan.Leave:
 		default:
@@ -440,7 +428,7 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 }
 
 // planActions rewrites the four macro-capable path columns.
-func planActions(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep *rewrite.Report) ([]dbEdit, error) {
+func planActions(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report) ([]dbEdit, error) {
 	var edits []dbEdit
 	for _, column := range actionPaths {
 		rows, err := db.QueryContext(ctx, fmt.Sprintf(
@@ -464,7 +452,7 @@ func planActions(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep
 			}
 			if moved != value {
 				edits = append(edits, dbEdit{"action", column, id, moved})
-				t.add(dbName, "action."+column, "path")
+				t.Add(dbName, "action."+column, "path")
 			}
 		}
 		rows.Close()
@@ -536,34 +524,4 @@ func splitAddress(host string) (string, int) {
 		}
 	}
 	return host, 0
-}
-
-// address is host:port, or the host alone when no port was stored.
-func address(host string, port int) string {
-	if port == 0 {
-		return host
-	}
-	return net.JoinHostPort(host, strconv.Itoa(port))
-}
-
-// tally counts edits by file, key and kind, which is how a plan shows them.
-type tally map[[3]string]int
-
-func (t tally) add(file, where, what string) { t[[3]string{file, where, what}]++ }
-
-func (t tally) changes() []rewrite.Change {
-	out := make([]rewrite.Change, 0, len(t))
-	for k, n := range t {
-		out = append(out, rewrite.Change{File: k[0], Where: k[1], What: k[2], Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		if out[i].Where != out[j].Where {
-			return out[i].Where < out[j].Where
-		}
-		return out[i].What < out[j].What
-	})
-	return out
 }

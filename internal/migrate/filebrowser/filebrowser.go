@@ -27,7 +27,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("filebrowser", rewriter{}) }
+func init() { rewrite.Register("filebrowser", rewriter) }
 
 const (
 	// dbName is the database at the config root (FILEBROWSER_DATABASE_PATH, the
@@ -44,18 +44,7 @@ const (
 // source.
 const targetName = "data"
 
-type rewriter struct{}
-
-// Check reads the database and reports every stored source reference it would
-// rewrite.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // source is one source: the directory and its name, derived when unnamed.
 type source struct {

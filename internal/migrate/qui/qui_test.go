@@ -2,10 +2,8 @@ package qui
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -239,7 +237,7 @@ func TestUnsettledInstanceProposesTheBoxsQBittorrent(t *testing.T) {
 	in := setup(t)
 	exec(t, in.Dir, `INSERT INTO string_pool (value) VALUES ('http://192.0.2.10:8081');
 		UPDATE instances SET host_id = (SELECT id FROM string_pool WHERE value = 'http://192.0.2.10:8081') WHERE id = 1;`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +253,7 @@ func TestUnsettledInstanceProposesTheBoxsQBittorrent(t *testing.T) {
 	in.Runs["qbittorrent"] = []string{"qbittorrent", "qbittorrent-4k"}
 	exec(t, in.Dir, `INSERT INTO string_pool (value) VALUES ('http://192.0.2.10:8081');
 		UPDATE instances SET host_id = (SELECT id FROM string_pool WHERE value = 'http://192.0.2.10:8081') WHERE id = 1;`)
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,14 +268,14 @@ func TestUnsettledInstanceProposesTheBoxsQBittorrent(t *testing.T) {
 func TestRewritesPathsAndConnections(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	cfg := readConfig(t, in.Dir)
@@ -345,7 +343,7 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 	}
 
 	// A second pass has nothing to do, and no address is unclassified.
-	rep2, err := rewriter{}.Check(ctx, in)
+	rep2, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +373,7 @@ func TestDataDirOutsideTheConfigIsAGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := rewrite.Input{App: "qui", Dir: dir, Plan: p, Targets: targets()}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +386,7 @@ func TestDataDirOutsideTheConfigIsAGap(t *testing.T) {
 	if !found {
 		t.Fatalf("Uncovered = %v, want the data directory", rep.Uncovered)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered data directory")
 	}
 }
@@ -426,7 +424,7 @@ func TestDataDirInsideTheConfigIsFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := rewrite.Input{App: "qui", Dir: dir, Plan: p, Targets: targets()}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,11 +438,11 @@ func TestDataDirInsideTheConfigIsFollowed(t *testing.T) {
 
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter).Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
 }
@@ -464,14 +462,14 @@ func TestInstanceURLResolvesByItsPath(t *testing.T) {
 	// Coverage settles it; the rest of the stored path is the source's shape.
 	exec(t, in.Dir, `INSERT INTO string_pool (value) VALUES ('https://panel.example.com/qbittorrent/torrents');
 		UPDATE instances SET host_id = (SELECT id FROM string_pool WHERE value = 'https://panel.example.com/qbittorrent/torrents') WHERE id = 1;`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("an instance URL with a path on a host of paths is not settled: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := query(t, in.Dir)["instances.host"]; got != "http://qbittorrent:8080" {
@@ -483,7 +481,7 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
 	exec(t, in.Dir, `UPDATE dir_scan_directories SET path = '/mnt/other/Movies' WHERE id = 1`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +494,7 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	if !found {
 		t.Fatalf("Uncovered = %v, want the directory", rep.Uncovered)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -506,7 +504,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	in := setup(t)
 	exec(t, in.Dir, `INSERT OR IGNORE INTO string_pool (value) VALUES ('http://192.0.2.10:8081');
 		UPDATE instances SET host_id = (SELECT id FROM string_pool WHERE value = 'http://192.0.2.10:8081') WHERE id = 1;`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +515,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 		t.Errorf("Unclassified[0] = %+v", got)
 	}
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,14 +528,14 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 func TestServiceNameConnection(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("the Service name was not settled: %v", rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := query(t, in.Dir)["arr_instances.base_url"]; got != "http://sonarr:8989/sonarr" {
@@ -631,35 +629,3 @@ func exec(t *testing.T, dir, sql string) {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}

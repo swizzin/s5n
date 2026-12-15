@@ -22,7 +22,7 @@ import (
 	"github.com/swizzin/s5n/internal/stconf"
 )
 
-func init() { rewrite.Register("syncthing", rewriter{}) }
+func init() { rewrite.Register("syncthing", rewriter) }
 
 // configName is the source's whole state beside its identity files.
 const configName = "config.xml"
@@ -31,15 +31,7 @@ const configName = "config.xml"
 // new device and has to accept it again.
 var identity = []string{"cert.pem", "key.pem"}
 
-type rewriter struct{}
-
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // run is both passes, so the two reports stay identical.
 func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {

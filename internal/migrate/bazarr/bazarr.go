@@ -20,7 +20,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("bazarr", rewriter{}) }
+func init() { rewrite.Register("bazarr", rewriter) }
 
 const (
 	// settingsFile is config.yaml under the config directory (config.py's
@@ -30,15 +30,7 @@ const (
 	dbFile = "db/bazarr.db"
 )
 
-type rewriter struct{}
-
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // run is both passes: read the two files, decide every edit, and (Write only)
 // make them, so the two reports stay the same.

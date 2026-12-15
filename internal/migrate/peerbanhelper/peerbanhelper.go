@@ -27,7 +27,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
-func init() { rewrite.Register("pbh", rewriter{}) }
+func init() { rewrite.Register("pbh", rewriter) }
 
 const (
 	// configRel is config.yml under the directory given as /config: PBH's home is
@@ -56,27 +56,17 @@ const (
 	appQBittorrent = "qbittorrent"
 )
 
-type rewriter struct{}
-
-// Check reads config.yml and reports what it would change, writing nothing.
-func (rewriter) Check(_ context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(_ context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, true)
-}
+var rewriter rewrite.Pass = run
 
 // decision is both passes' work, so Write cannot exceed its Check's report.
 type decision struct {
 	file  *ymlFile
 	edits []ymlEdit
-	tally tally
+	tally rewrite.Tally
 	owned []rewrite.Owned
 }
 
-func run(in rewrite.Input, write bool) (rewrite.Report, error) {
+func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
 	path := filepath.Join(in.Dir, filepath.FromSlash(configRel))
 	raw, err := os.ReadFile(path)
@@ -91,14 +81,14 @@ func run(in rewrite.Input, write bool) (rewrite.Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("peerbanhelper: %s: %w", configRel, err)
 	}
-	d := &decision{file: file, tally: tally{}}
+	d := &decision{file: file, tally: rewrite.Tally{}}
 	if err := d.listen(in); err != nil {
 		return rep, err
 	}
 	if err := d.downloaders(in, &rep); err != nil {
 		return rep, err
 	}
-	rep.Changes = d.tally.changes()
+	rep.Changes = d.tally.Changes()
 	rep.Owned = d.owned
 	sortOwned(rep.Owned)
 	if write && rep.Blocked() {
@@ -145,7 +135,7 @@ func (d *decision) listen(in rewrite.Input) error {
 				configRel, sectionServer, k.key)
 		}
 		d.edits = append(d.edits, edit)
-		d.tally.add(configRel, sectionServer+"/"+k.key, k.what)
+		d.tally.Add(configRel, sectionServer+"/"+k.key, k.what)
 	}
 	return nil
 }
@@ -197,7 +187,7 @@ func (d *decision) downloaders(in rewrite.Input, rep *rewrite.Report) error {
 		end, ok := in.Targets[res.App]
 		if !ok {
 			return fmt.Errorf("peerbanhelper: %s %s: the plan points %s at %q, which has no endpoint on the box",
-				configRel, where, address(u.Hostname(), port), res.App)
+				configRel, where, rewrite.HostPort(u.Hostname(), port), res.App)
 		}
 		// A downloader's endpoint is the plain address: PBH appends /api/v2 and
 		// strips one trailing slash (QBittorrentConfigImpl.java:33-35), and box
@@ -209,7 +199,7 @@ func (d *decision) downloaders(in rewrite.Input, rep *rewrite.Report) error {
 				return fmt.Errorf("peerbanhelper: %s: cannot set %s", configRel, where)
 			}
 			d.edits = append(d.edits, edit)
-			d.tally.add(configRel, where, "host")
+			d.tally.Add(configRel, where, "host")
 		}
 		// Wiring adopts whichever client's downloader the source had. This pass
 		// records the qBittorrent one, filed under the string id `client:` uses
@@ -251,33 +241,4 @@ func sortOwned(owned []rewrite.Owned) {
 		}
 		return owned[i].StringID < owned[j].StringID
 	})
-}
-
-func address(host string, port int) string {
-	if port == 0 {
-		return host
-	}
-	return fmt.Sprintf("%s:%d", host, port)
-}
-
-// tally counts edits by file, key and kind, which is how a plan shows them.
-type tally map[[3]string]int
-
-func (t tally) add(file, where, what string) { t[[3]string{file, where, what}]++ }
-
-func (t tally) changes() []rewrite.Change {
-	out := make([]rewrite.Change, 0, len(t))
-	for k, n := range t {
-		out = append(out, rewrite.Change{File: k[0], Where: k[1], What: k[2], Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		if out[i].Where != out[j].Where {
-			return out[i].Where < out[j].Where
-		}
-		return out[i].What < out[j].What
-	})
-	return out
 }

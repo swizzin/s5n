@@ -2,6 +2,7 @@ package autobrr
 
 import (
 	"context"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,9 +63,9 @@ func accountRows(t *testing.T, dir string) map[int64]string {
 func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, withUsers(`INSERT INTO users (id, username, password) VALUES (7, 'source-login', 'a-hash');`))
-	before := treeHash(t, in.Dir)
+	before := rewritetest.TreeHash(t, in.Dir)
 
-	rep, err := (rewriter{}).Check(ctx, in)
+	rep, err := (rewriter).Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,11 +73,11 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 	if len(rep.Accounts) != 1 || rep.Accounts[0] != want[0] {
 		t.Fatalf("Check reported accounts %+v, want %+v", rep.Accounts, want)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check wrote something: %s -> %s", before, after)
 	}
 
-	wrote, err := (rewriter{}).Write(ctx, in)
+	wrote, err := (rewriter).Write(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 	}
 
 	// A second pass has nothing to rename.
-	again, err := (rewriter{}).Check(ctx, in)
+	again, err := (rewriter).Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,14 +102,14 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 // changes nothing.
 func TestAnAccountAlreadyBoxsIsNotRenamed(t *testing.T) {
 	in := setup(t, withUsers(`INSERT INTO users (id, username, password) VALUES (1, 's5n', 'a-hash');`))
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rep.Accounts) != 0 {
 		t.Errorf("an account already named s5n was reported as %+v", rep.Accounts)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if got := accountRows(t, in.Dir); len(got) != 1 || got[1] != "s5n" {
@@ -127,7 +128,7 @@ func TestNoAccountIsNothingToDo(t *testing.T) {
 		"no table at all": dbFixture,
 	} {
 		in := setup(t, sql)
-		rep, err := (rewriter{}).Check(ctx, in)
+		rep, err := (rewriter).Check(ctx, in)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -144,7 +145,7 @@ func TestTwoAccountsAreRefused(t *testing.T) {
 	in := setup(t, withUsers(`
 INSERT INTO users (id, username, password) VALUES (1, 'source-login', 'a-hash');
 INSERT INTO users (id, username, password) VALUES (2, 'another-login', 'another-hash');`))
-	_, err := rewriter{}.Check(context.Background(), in)
+	_, err := rewriter.Check(context.Background(), in)
 	if err == nil {
 		t.Fatal("a database with two accounts was accepted")
 	}

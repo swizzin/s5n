@@ -2,9 +2,7 @@ package maintainerr
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -152,7 +150,7 @@ func setup(t *testing.T) rewrite.Input {
 
 func TestRewritesEveryConnection(t *testing.T) {
 	in := setup(t)
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +176,7 @@ func TestRewritesEveryConnection(t *testing.T) {
 		}
 	}
 
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	values := readSettingsRow(t, in.Dir)
@@ -206,7 +204,7 @@ func TestRewritesEveryConnection(t *testing.T) {
 	}
 
 	// A second pass has nothing to do, and no address is unclassified.
-	rep2, err := rewriter{}.Check(context.Background(), in)
+	rep2, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,11 +218,11 @@ func TestRewritesEveryConnection(t *testing.T) {
 
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter).Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
 }
@@ -233,7 +231,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	in := setup(t)
 	ctx := context.Background()
 	exec(t, in.Dir, `UPDATE settings SET seerr_url = 'http://192.0.2.10:5055' WHERE id = 1`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,13 +242,13 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 		got.File != dbName || got.Where != "settings.seerr_url" {
 		t.Errorf("Unclassified[0] = %+v", got)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an unclassified address")
 	}
 	// The left-as-stored case is the plan saying so.
 	p := in.Plan
 	p.Hosts = append(p.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +263,7 @@ func TestDownloadClientProposesQBittorrent(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
 	exec(t, in.Dir, `UPDATE settings SET download_client_url = 'http://192.0.2.9:8080' WHERE id = 1`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +286,7 @@ func TestDownloadClientProposesQBittorrent(t *testing.T) {
 	in = setup(t)
 	in.Runs["qbittorrent"] = []string{"qbittorrent", "qbittorrent-4k"}
 	exec(t, in.Dir, `UPDATE settings SET download_client_url = 'http://192.0.2.9:8080' WHERE id = 1`)
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,14 +317,14 @@ func TestURLColumnsResolveByPath(t *testing.T) {
 	}
 	exec(t, in.Dir, `UPDATE settings SET download_client_url = 'https://panel.example.com/qbittorrent/api' WHERE id = 1;
 		UPDATE sonarr_settings SET url = 'https://panel.example.com/sonarr/api/v3' WHERE id = 1`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("URLs with paths on a host of paths are not settled: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readSettingsRow(t, in.Dir)["download_client_url"]; got != "http://qbittorrent:8080" {
@@ -344,7 +342,7 @@ func TestUnsettledPlexConnectionProposesPlex(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
 	exec(t, in.Dir, `UPDATE settings SET plex_hostname = '192.0.2.56', plex_port = 32400 WHERE id = 1`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +363,7 @@ func TestUnsettledPlexConnectionProposesPlex(t *testing.T) {
 	delete(in.Targets, "plex")
 	delete(in.Runs, "plex")
 	exec(t, in.Dir, `UPDATE settings SET plex_hostname = '192.0.2.56' WHERE id = 1`)
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +375,7 @@ func TestUnsettledPlexConnectionProposesPlex(t *testing.T) {
 	in = setup(t)
 	in.Runs["plex"] = []string{"plex", "plex-4k"}
 	exec(t, in.Dir, `UPDATE settings SET plex_hostname = '192.0.2.56' WHERE id = 1`)
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +391,7 @@ func TestUnparseableURLIsRefused(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
 	exec(t, in.Dir, `UPDATE radarr_settings SET url = 'not a url'`)
-	if _, err := (rewriter{}).Check(ctx, in); err == nil {
+	if _, err := (rewriter).Check(ctx, in); err == nil {
 		t.Error("a settings value that is not a URL did not stop the run")
 	}
 }
@@ -402,7 +400,7 @@ func TestExternalMediaServersAreNoted(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
 	exec(t, in.Dir, `UPDATE settings SET jellyfin_url = 'https://jellyfin.example.com'`)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,35 +469,3 @@ func readURL(t *testing.T, dir, table string) string {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}

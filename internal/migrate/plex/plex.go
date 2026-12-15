@@ -18,7 +18,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
@@ -27,7 +26,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
-func init() { rewrite.Register("plex", rewriter{}) }
+func init() { rewrite.Register("plex", rewriter{runPass}) }
 
 // NeedsRunner: Plex's database is written only through the `Plex SQLite` its
 // own image ships (see Input.Run), never through stock SQLite.
@@ -51,30 +50,19 @@ const (
 // data directory at /config, and a Plex home one level down.
 var supportCandidates = carry.PlexHomeDirs
 
-type rewriter struct{}
-
-// Check reads Preferences.xml and queries the database with SELECTs, writing
-// nothing.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+type rewriter struct{ rewrite.Pass }
 
 // decision is everything both passes work out.
 type decision struct {
 	prefs    *prefsFile
 	prefEdit []prefEdit
 	dbMoved  []dbRow
-	tally    tally
+	tally    rewrite.Tally
 }
 
-func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
+func runPass(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
-	d := decision{tally: tally{}}
+	d := decision{tally: rewrite.Tally{}}
 	support, err := supportDirIn(in.Dir)
 	if err != nil {
 		return rep, err
@@ -118,7 +106,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	} else {
 		rep.Notes = append(rep.Notes, displayDBPath(support)+" is not in the staged config; nothing to rewrite in it")
 	}
-	rep.Changes = d.tally.changes()
+	rep.Changes = d.tally.Changes()
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("plex: the plan does not settle every path; nothing was written")
 	}
@@ -182,7 +170,7 @@ func displayPath(support, name string) string {
 func displayDBPath(support string) string { return displayPath(support, dbRel) }
 
 // planPrefs is every path attribute and the one holding a list.
-func planPrefs(in rewrite.Input, f *prefsFile, file string, t tally, rep *rewrite.Report) []prefEdit {
+func planPrefs(in rewrite.Input, f *prefsFile, file string, t rewrite.Tally, rep *rewrite.Report) []prefEdit {
 	var edits []prefEdit
 	for _, name := range prefsPaths {
 		a, ok := f.get(name)
@@ -198,7 +186,7 @@ func planPrefs(in rewrite.Input, f *prefsFile, file string, t tally, rep *rewrit
 		}
 		if moved != a.value {
 			edits = append(edits, a.replace(moved, name, "path"))
-			t.add(file, name, "path")
+			t.Add(file, name, "path")
 		}
 	}
 	if a, ok := f.get(prefsList); ok && strings.TrimSpace(a.value) != "" {
@@ -223,7 +211,7 @@ func planPrefs(in rewrite.Input, f *prefsFile, file string, t tally, rep *rewrit
 		}
 		if changed {
 			edits = append(edits, a.replace(joinList(items, seps), prefsList, "path"))
-			t.add(file, prefsList, "path")
+			t.Add(file, prefsList, "path")
 		}
 	}
 	return edits
@@ -238,7 +226,7 @@ type dbRow struct {
 
 // planDB decides each row's value; a library:// or metadata:// URI is not a path
 // and is left alone.
-func planDB(in rewrite.Input, rows []dbRow, file string, t tally, rep *rewrite.Report) []dbRow {
+func planDB(in rewrite.Input, rows []dbRow, file string, t rewrite.Tally, rep *rewrite.Report) []dbRow {
 	var moved []dbRow
 	for _, r := range rows {
 		value, gap, changed := rewriteRow(in, r)
@@ -251,7 +239,7 @@ func planDB(in rewrite.Input, rows []dbRow, file string, t tally, rep *rewrite.R
 		if !changed {
 			continue
 		}
-		t.add(file, r.table+"."+r.column, "path")
+		t.Add(file, r.table+"."+r.column, "path")
 		moved = append(moved, dbRow{table: r.table, column: r.column, id: r.id, value: value})
 	}
 	return moved
@@ -355,26 +343,4 @@ func trimSpace(s string) (head, core, tail string) {
 	}
 	start := strings.Index(s, core)
 	return s[:start], core, s[start+len(core):]
-}
-
-// tally counts edits by file, key and kind, which is how a plan shows them.
-type tally map[[3]string]int
-
-func (t tally) add(file, where, what string) { t[[3]string{file, where, what}]++ }
-
-func (t tally) changes() []rewrite.Change {
-	out := make([]rewrite.Change, 0, len(t))
-	for k, n := range t {
-		out = append(out, rewrite.Change{File: k[0], Where: k[1], What: k[2], Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		if out[i].Where != out[j].Where {
-			return out[i].Where < out[j].Where
-		}
-		return out[i].What < out[j].What
-	})
-	return out
 }

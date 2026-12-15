@@ -24,20 +24,12 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
-func init() { rewrite.Register("jfa-go", rewriter{}) }
+func init() { rewrite.Register("jfa-go", rewriter) }
 
 // configName is the app's settings file under its data directory.
 const configName = "config.ini"
 
-type rewriter struct{}
-
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}

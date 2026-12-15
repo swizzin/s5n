@@ -2,6 +2,7 @@ package qui
 
 import (
 	"context"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,9 +73,9 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 	ctx := context.Background()
 	in := withUser(t, `INSERT INTO user (id, username, password_hash) VALUES (1, 'source-login', 'a-hash');
 		INSERT INTO dashboard_settings (id, user_id) VALUES (1, 1);`)
-	before := treeHash(t, in.Dir)
+	before := rewritetest.TreeHash(t, in.Dir)
 
-	rep, err := (rewriter{}).Check(ctx, in)
+	rep, err := (rewriter).Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,11 +83,11 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 	if len(rep.Accounts) != 1 || rep.Accounts[0] != want {
 		t.Fatalf("Check reported accounts %+v, want %+v", rep.Accounts, want)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check wrote something: %s -> %s", before, after)
 	}
 
-	wrote, err := (rewriter{}).Write(ctx, in)
+	wrote, err := (rewriter).Write(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 		t.Errorf("the dashboard settings refer to user %v, want the same row 1", refs)
 	}
 
-	again, err := (rewriter{}).Check(ctx, in)
+	again, err := (rewriter).Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +114,14 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 // TestAnAccountAlreadyBoxsIsNotRenamed: nothing to do.
 func TestAnAccountAlreadyBoxsIsNotRenamed(t *testing.T) {
 	in := withUser(t, `INSERT INTO user (id, username, password_hash) VALUES (1, 's5n', 'a-hash');`)
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rep.Accounts) != 0 {
 		t.Errorf("an account already named s5n was reported as %+v", rep.Accounts)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if name, _ := userRows(t, in.Dir); name != "s5n" {
@@ -139,7 +140,7 @@ func TestNoAccountIsNothingToDo(t *testing.T) {
 		if sql != "" {
 			exec(t, in.Dir, sql)
 		}
-		rep, err := (rewriter{}).Check(ctx, in)
+		rep, err := (rewriter).Check(ctx, in)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -158,7 +159,7 @@ func TestTwoAccountsAreRefused(t *testing.T) {
 	exec(t, in.Dir, `DROP TABLE user;
 		CREATE TABLE user (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL);
 		INSERT INTO user (id, username, password_hash) VALUES (1, 'source-login', 'a-hash'), (2, 'another-login', 'another-hash');`)
-	_, err := rewriter{}.Check(context.Background(), in)
+	_, err := rewriter.Check(context.Background(), in)
 	if err == nil {
 		t.Fatal("a database with two accounts was accepted")
 	}

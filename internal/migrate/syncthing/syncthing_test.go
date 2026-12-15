@@ -91,7 +91,7 @@ func TestItMovesTheFoldersAndDropsTheGUIsLogin(t *testing.T) {
 	in := input(t, "2.1.7")
 	source := sourceConfig(t, "2.1.7")
 
-	rep, err := (rewriter{}).Check(context.Background(), in)
+	rep, err := (rewriter).Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestItMovesTheFoldersAndDropsTheGUIsLogin(t *testing.T) {
 		t.Error("the report says the API key changed")
 	}
 
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	want := strings.ReplaceAll(source, `path="/var/syncthing/config/Sync"`, `path="/config/Sync"`)
@@ -148,7 +148,7 @@ func TestItMovesTheFoldersAndDropsTheGUIsLogin(t *testing.T) {
 // login move, and elements this version has that 2.x dropped survive.
 func TestA1xConfigIsRewrittenToo(t *testing.T) {
 	in := input(t, "1.27")
-	rep, err := (rewriter{}).Write(context.Background(), in)
+	rep, err := (rewriter).Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -233,7 +233,7 @@ func staged(t *testing.T, planDoc, config string) rewrite.Input {
 // absolute path the plan settles, so the box's copy holds no path it cannot read.
 func TestItExpandsAFolderPathWrittenFromTheHome(t *testing.T) {
 	in := staged(t, syncthingHomePlan, homeConfig)
-	rep, err := (rewriter{}).Check(context.Background(), in)
+	rep, err := (rewriter).Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestItExpandsAFolderPathWrittenFromTheHome(t *testing.T) {
 	if _, ok := changes(rep)["folder[tilde]/path"]; !ok {
 		t.Errorf("the report does not name the expanded folder path: %v", rep.Changes)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	out := read(t, in.Dir)
@@ -256,7 +256,7 @@ func TestItExpandsAFolderPathWrittenFromTheHome(t *testing.T) {
 		t.Errorf("the result still holds a ~ path:\n%s", out)
 	}
 	// The absolute path is the plan's target, so a second pass has nothing to do.
-	again, err := (rewriter{}).Write(context.Background(), in)
+	again, err := (rewriter).Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("second Write: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestAFolderPathWithNoKnownHomeIsRefused(t *testing.T) {
 	doc := strings.Replace(syncthingHomePlan, "    home: /var/syncthing\n    homeHost: /srv/apps/syncthing\n", "", 1)
 	in := staged(t, doc, homeConfig)
 	source := read(t, in.Dir)
-	_, err := (rewriter{}).Check(context.Background(), in)
+	_, err := (rewriter).Check(context.Background(), in)
 	if err == nil {
 		t.Fatal("Check accepted a ~ folder path with no home to expand it from")
 	}
@@ -292,7 +292,7 @@ func TestAnUncoveredFolderPathStopsTheWrite(t *testing.T) {
 		Paths: []plan.PathRule{{From: "/var/syncthing/config", To: "/config"}},
 	}
 	source := read(t, in.Dir)
-	rep, err := (rewriter{}).Check(context.Background(), in)
+	rep, err := (rewriter).Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestAnUncoveredFolderPathStopsTheWrite(t *testing.T) {
 	if !rep.Blocked() {
 		t.Error("a folder path no rule covers did not block the run")
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err == nil {
+	if _, err := (rewriter).Write(context.Background(), in); err == nil {
 		t.Fatal("Write accepted a folder path no rule covers")
 	}
 	if got := read(t, in.Dir); got != source {
@@ -314,11 +314,11 @@ func TestAnUncoveredFolderPathStopsTheWrite(t *testing.T) {
 // rewriter twice without a second different answer.
 func TestWriteIsIdempotent(t *testing.T) {
 	in := input(t, "2.1.7")
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatalf("first Write: %v", err)
 	}
 	once := read(t, in.Dir)
-	rep, err := (rewriter{}).Write(context.Background(), in)
+	rep, err := (rewriter).Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("second Write: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestAHomeWithoutItsIdentityIsRefused(t *testing.T) {
 			if err := os.Remove(filepath.Join(in.Dir, missing)); err != nil {
 				t.Fatal(err)
 			}
-			_, err := (rewriter{}).Check(context.Background(), in)
+			_, err := (rewriter).Check(context.Background(), in)
 			if err == nil {
 				t.Fatalf("Check accepted a home without %s", missing)
 			}
@@ -358,7 +358,7 @@ func TestAConfigThatIsNotThereIsANote(t *testing.T) {
 	if err := os.Remove(filepath.Join(in.Dir, configName)); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := (rewriter{}).Check(context.Background(), in)
+	rep, err := (rewriter).Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}

@@ -2,9 +2,7 @@ package autobrr
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,14 +155,14 @@ func TestArrRowResolvesByItsURLPath(t *testing.T) {
 		{Host: "panel.example.com", Path: "/sonarr", App: "sonarr"},
 		{Host: "panel.example.com", Path: "/qbittorrent", App: "qbittorrent"},
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("an Arr URL with a path on a host of paths is not settled: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readClients(t, in.Dir)[2].host; got != "http://sonarr:8989/sonarr" {
@@ -184,7 +182,7 @@ func runs() map[string][]string {
 func TestUnsettledClientProposesItsApp(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, strings.Replace(dbFixture, "'localhost', 8081, 1", "'192.0.2.10', 8081, 1", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +197,7 @@ func TestUnsettledClientProposesItsApp(t *testing.T) {
 	// Two qBittorrents: nothing can be proposed.
 	in = setup(t, strings.Replace(dbFixture, "'localhost', 8081, 1", "'192.0.2.10', 8081, 1", 1))
 	in.Runs["qbittorrent"] = []string{"qbittorrent", "qbittorrent-4k"}
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,14 +213,14 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 	// An Arr row's shape: a whole URL in host, the port column left at the form's
 	// 10000; a bare host with the port in the column is a client's shape.
 	in := setup(t, arrFixture())
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 
@@ -282,7 +280,7 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 	}
 
 	// A second pass has nothing to do, and no address is unclassified.
-	rep2, err := rewriter{}.Check(context.Background(), in)
+	rep2, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,11 +294,11 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t, dbFixture)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter).Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
 }
@@ -309,14 +307,14 @@ func TestUncoveredActionPathBlocks(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, strings.Replace(dbFixture,
 		"'/srv/downloads')", "'/mnt/other')", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rep.Uncovered) != 1 || rep.Uncovered[0].Key != "action.download_path" {
 		t.Fatalf("Uncovered = %v", rep.Uncovered)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -325,7 +323,7 @@ func TestUnclassifiedClientAddressBlocks(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, strings.Replace(dbFixture,
 		"'sonarr.default.svc'", "'192.0.2.10'", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +334,7 @@ func TestUnclassifiedClientAddressBlocks(t *testing.T) {
 		t.Errorf("Unclassified[0] = %+v", got)
 	}
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +349,7 @@ func TestMacroOnlyValueIsRelative(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, strings.Replace(dbFixture,
 		"'/srv/downloads/{{ .Category }}'", "'{{ .TorrentName }}'", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +365,7 @@ func TestDisabledClientIsLeft(t *testing.T) {
 	fixture := strings.Replace(dbFixture, "'localhost', 8081, 1", "'192.0.2.10', 8081, 1", 1)
 	on := setup(t, fixture)
 
-	rep, err := rewriter{}.Check(ctx, on)
+	rep, err := rewriter.Check(ctx, on)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +374,7 @@ func TestDisabledClientIsLeft(t *testing.T) {
 	}
 
 	off := setup(t, strings.Replace(fixture, "'qBittorrent', 1,", "'qBittorrent', 0,", 1))
-	rep, err = rewriter{}.Check(ctx, off)
+	rep, err = rewriter.Check(ctx, off)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +387,7 @@ func TestDisabledClientIsLeft(t *testing.T) {
 	if !strings.Contains(rep.Left[0].Why, "switched off") {
 		t.Errorf("why = %q, want it to say the client is switched off", rep.Left[0].Why)
 	}
-	if _, err := (rewriter{}).Write(ctx, off); err != nil {
+	if _, err := (rewriter).Write(ctx, off); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readClients(t, off.Dir)[1]; got.host != "192.0.2.10" {
@@ -405,7 +403,7 @@ func TestClientTypeBoxDoesNotRunIsLeft(t *testing.T) {
 		"VALUES (2, 'Sonarr', 1, 'SONARR', 'sonarr.default.svc', 8989, 1);",
 		"VALUES (2, 'Deluge', 1, 'DELUGE', '192.0.2.10', 8112, 0);", 1)
 	in := setup(t, fixture)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +416,7 @@ func TestClientTypeBoxDoesNotRunIsLeft(t *testing.T) {
 	if !strings.Contains(rep.Left[0].Why, "DELUGE") {
 		t.Errorf("why = %q, want it to name the client's type", rep.Left[0].Why)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readClients(t, in.Dir)[2]; got.host != "192.0.2.10" || got.port != 8112 {
@@ -437,7 +435,7 @@ func TestLidarrClient(t *testing.T) {
 	in.Targets["lidarr"] = rewrite.Endpoint{Host: "lidarr", Port: 8686, URLBase: "/lidarr"}
 	in.Runs["lidarr"] = []string{"lidarr"}
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +445,7 @@ func TestLidarrClient(t *testing.T) {
 	if len(rep.Left) != 0 {
 		t.Errorf("Left = %+v, want none: box runs the app this client dials", rep.Left)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	// A bare host and a port column, like the Sonarr row: it keeps that shape.
@@ -528,35 +526,3 @@ func readActions(t *testing.T, dir string) map[string]string {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}

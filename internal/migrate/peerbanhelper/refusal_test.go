@@ -24,7 +24,7 @@ func TestHTTPSEndpointWithoutAPortIsPort443(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestHTTPSEndpointWithoutAPortIsPort443(t *testing.T) {
 	}
 
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "qbt.example.org", Port: 443, App: "qbittorrent"})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -24,7 +23,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("maintainerr", rewriter{}) }
+func init() { rewrite.Register("maintainerr", rewriter) }
 
 // dbName is Maintainerr's database, at the root of DATA_DIR (dataDir.ts at
 // v3.32.0).
@@ -57,17 +56,7 @@ var settingsExternal = []string{"jellyfin_url", "emby_url", "ombi_url", "streamy
 // arrTables are the Arr connections: one table per Arr, each row a server.
 var arrTables = []string{"radarr_settings", "sonarr_settings"}
 
-type rewriter struct{}
-
-// Check reads the database and reports every connection it would rewrite.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // run is both passes: gather the edits, then (Write only) apply them, so the two
 // reports stay identical.
@@ -89,7 +78,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	}
 	defer db.Close()
 
-	t := tally{}
+	t := rewrite.Tally{}
 	edits, err := settingsEdits(ctx, db, in, &rep, t)
 	if err != nil {
 		return rep, err
@@ -99,7 +88,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 		return rep, err
 	}
 	edits = append(edits, arr...)
-	rep.Changes = t.changes()
+	rep.Changes = t.Changes()
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("maintainerr: the plan does not settle every connection; nothing was written")
 	}
@@ -142,7 +131,7 @@ func (e edit) apply(ctx context.Context, db *sql.DB) error {
 
 // settingsEdits is the one settings row: Plex, the URLs it calls, and the note
 // for the media servers box does not migrate.
-func settingsEdits(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Report, t tally) ([]edit, error) {
+func settingsEdits(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Report, t rewrite.Tally) ([]edit, error) {
 	row, err := readSettings(ctx, db, t)
 	if err != nil || row == nil {
 		return nil, err
@@ -167,12 +156,12 @@ type settingsRow struct {
 	by       map[string]sql.NullString
 	external []string
 	edits    []edit
-	tally    tally
+	tally    rewrite.Tally
 }
 
 // readSettings is the row with the columns the file actually has: assuming the
 // newest schema would refuse an older install.
-func readSettings(ctx context.Context, db *sql.DB, t tally) (*settingsRow, error) {
+func readSettings(ctx context.Context, db *sql.DB, t rewrite.Tally) (*settingsRow, error) {
 	columns, err := columnsOf(ctx, db, "settings")
 	if err != nil {
 		return nil, err
@@ -224,13 +213,13 @@ func readSettings(ctx context.Context, db *sql.DB, t tally) (*settingsRow, error
 
 // set is one column's new value, added only when it differs: a second pass over a
 // written copy has nothing to report.
-func (r *settingsRow) set(column, value, what string, t tally) {
+func (r *settingsRow) set(column, value, what string, t rewrite.Tally) {
 	if cur, ok := r.by[column]; ok && cur.Valid && cur.String == value {
 		return
 	}
 	r.by[column] = sql.NullString{String: value, Valid: true}
 	r.edits = append(r.edits, edit{table: "settings", column: column, id: r.id, value: value})
-	t.add("settings."+column, what)
+	t.Add(dbName, "settings."+column, what)
 }
 
 // plex is the Plex connection: host and port move together or not at all, and
@@ -289,7 +278,7 @@ func (r *settingsRow) urls(in rewrite.Input, rep *rewrite.Report) error {
 }
 
 // arrEdits is one URL per Arr server row.
-func arrEdits(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Report, t tally) ([]edit, error) {
+func arrEdits(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Report, t rewrite.Tally) ([]edit, error) {
 	var edits []edit
 	for _, table := range arrTables {
 		columns, err := columnsOf(ctx, db, table)
@@ -326,7 +315,7 @@ func arrEdits(ctx context.Context, db *sql.DB, in rewrite.Input, rep *rewrite.Re
 			}
 			if moved := end.URL(); moved != raw {
 				edits = append(edits, edit{table: table, column: "url", id: id, value: moved})
-				t.add(table+".url", "url")
+				t.Add(dbName, table+".url", "url")
 			}
 		}
 		rows.Close()
@@ -359,7 +348,7 @@ func askAddress(in rewrite.Input, file, where string, rep *rewrite.Report, res p
 		if !ok {
 			return rewrite.Endpoint{}, false, fmt.Errorf(
 				"maintainerr: %s %s: the plan points %s at %q, which has no endpoint on the box",
-				file, where, address(host, port), res.App)
+				file, where, rewrite.HostPort(host, port), res.App)
 		}
 		return end, true, nil
 	case plan.Leave:
@@ -386,13 +375,6 @@ func appLabel(app string) string {
 		return "Plex"
 	}
 	return app
-}
-
-func address(host string, port int) string {
-	if port == 0 {
-		return host
-	}
-	return fmt.Sprintf("%s:%d", host, port)
 }
 
 // parseURL is a stored URL; one with no scheme is refused, not guessed at.
@@ -430,26 +412,4 @@ func columnsOf(ctx context.Context, db *sql.DB, table string) (map[string]bool, 
 		out[name] = true
 	}
 	return out, rows.Err()
-}
-
-// tally counts edits by file, key and kind, which is how a plan shows them.
-type tally map[[3]string]int
-
-func (t tally) add(where, what string) { t[[3]string{dbName, where, what}]++ }
-
-func (t tally) changes() []rewrite.Change {
-	out := make([]rewrite.Change, 0, len(t))
-	for k, n := range t {
-		out = append(out, rewrite.Change{File: k[0], Where: k[1], What: k[2], Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		if out[i].Where != out[j].Where {
-			return out[i].Where < out[j].Where
-		}
-		return out[i].What < out[j].What
-	})
-	return out
 }

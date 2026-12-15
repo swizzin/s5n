@@ -29,7 +29,7 @@ VALUES (2, 'Sonarr', 1, 'SONARR', 'sonarr.default.svc', 8989, 1);`, arrRowAsStor
 func TestArrClientPortIsTheURLs(t *testing.T) {
 	in := setup(t, arrFixture())
 	in.Plan.Hosts = []plan.HostRule{{Service: "sonarr.default", Port: 8989, App: "sonarr"}}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +46,14 @@ func TestArrClientHostStaysAURL(t *testing.T) {
 	// The fixture's rule has no port, so this test does not depend on the
 	// port fix above.
 	in := setup(t, strings.Replace(arrFixture(), "http://sonarr:8989/", "http://sonarr.default.svc:8989/", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("Blocked: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readClients(t, in.Dir)[2].host, "http://sonarr:8989/sonarr"; got != want {
@@ -70,14 +70,14 @@ func TestQbittorrentURLHostKeepsItsPortColumn(t *testing.T) {
 	in := setup(t, strings.Replace(dbFixture,
 		"VALUES (1, 'qBittorrent', 1, 'QBITTORRENT', 'localhost', 8081, 1);",
 		"VALUES (1, 'qBittorrent', 1, 'QBITTORRENT', 'http://localhost', 8081, 1);", 1))
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rep.Blocked() {
 		t.Fatalf("a qBittorrent row at http://localhost, port column 8081, was not read at 8081: %v", rep.Unclassified)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readClients(t, in.Dir)[1], (client{"qbittorrent", 8080, 0}); got != want {

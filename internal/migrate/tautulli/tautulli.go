@@ -33,7 +33,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 )
 
-func init() { rewrite.Register("tautulli", rewriter{}) }
+func init() { rewrite.Register("tautulli", rewriter) }
 
 // configName is config.ini in the directory given as --config (plexpy/config.py:
 // FILENAME).
@@ -102,19 +102,9 @@ const gitPath = ""
 
 type key struct{ section, name string }
 
-type rewriter struct{}
+var rewriter rewrite.Pass = run
 
-// Check reads config.ini and reports what it would change, writing nothing.
-func (rewriter) Check(_ context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(_ context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, true)
-}
-
-func run(in rewrite.Input, write bool) (rewrite.Report, error) {
+func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
 	path := filepath.Join(in.Dir, configName)
 	raw, err := os.ReadFile(path)

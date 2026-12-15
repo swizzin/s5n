@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -28,7 +27,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("seerr", rewriter{}) }
+func init() { rewrite.Register("seerr", rewriter) }
 
 const (
 	settingsName = "settings.json"
@@ -39,24 +38,14 @@ const (
 	colRootFolder = "rootFolder"
 )
 
-type rewriter struct{}
-
-// Check reports what it would change, writing nothing.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // decision is what both passes work out, so Write cannot exceed its Check.
 type decision struct {
 	settings *jsonFile
 	edits    []edit
 	dbEdits  []sqlEdit
-	tally    tally
+	tally    rewrite.Tally
 	// arrs is every configured Arr by id and the connection it resolved to, which
 	// turns a database folder into a path in that Arr's filesystem.
 	arrs map[service]plan.Resolution
@@ -72,7 +61,7 @@ type service struct {
 
 func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
-	d := decision{tally: tally{}, arrs: map[service]plan.Resolution{}}
+	d := decision{tally: rewrite.Tally{}, arrs: map[service]plan.Resolution{}}
 	settingsPath := filepath.Join(in.Dir, settingsName)
 	raw, err := os.ReadFile(settingsPath)
 	switch {
@@ -93,7 +82,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	if err := planDB(ctx, in, &d, &rep); err != nil {
 		return rep, err
 	}
-	rep.Changes = d.tally.changes()
+	rep.Changes = d.tally.Changes()
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("seerr: the plan does not settle every path and address; nothing was written")
 	}
@@ -219,7 +208,7 @@ func (d *decision) arrRootFolder(in rewrite.Input, f *jsonFile, where string, n 
 		return
 	}
 	d.edits = append(d.edits, f.setString(n, moved, "path"))
-	d.tally.add(settingsName, where, "path")
+	d.tally.Add(settingsName, where, "path")
 }
 
 // planArrConnection rewrites an Arr entry and says what it resolved to. `baseUrl`
@@ -250,20 +239,20 @@ func planAddress(in rewrite.Input, f *jsonFile, base, hostKey, baseKey string, d
 		end, ok := in.Targets[res.App]
 		if !ok {
 			return res, true, fmt.Errorf("seerr: %s: the plan points %s at %q, which has no endpoint on the box",
-				settingsName, address(hostNode.str, port), res.App)
+				settingsName, rewrite.HostPort(hostNode.str, port), res.App)
 		}
 		if hostNode.str != end.Host {
 			d.edits = append(d.edits, f.setString(hostNode, end.Host, "host"))
-			d.tally.add(settingsName, base+"/"+hostKey, "host")
+			d.tally.Add(settingsName, base+"/"+hostKey, "host")
 		}
 		if havePort && portNode.raw != strconv.Itoa(end.Port) {
 			d.edits = append(d.edits, f.setRaw(portNode, strconv.Itoa(end.Port), "port"))
-			d.tally.add(settingsName, base+"/port", "port")
+			d.tally.Add(settingsName, base+"/port", "port")
 		}
 		// Plain HTTP inside the release.
 		if haveSSL && sslNode.raw != "false" {
 			d.edits = append(d.edits, f.setRaw(sslNode, "false", "tls"))
-			d.tally.add(settingsName, base+"/useSsl", "tls")
+			d.tally.Add(settingsName, base+"/useSsl", "tls")
 		}
 		d.setBaseURL(f, base, baseKey, end)
 	case plan.Leave:
@@ -288,7 +277,7 @@ func (d *decision) setBaseURL(f *jsonFile, base, baseKey string, end rewrite.End
 			return
 		}
 		d.edits = append(d.edits, f.setString(n, end.URLBase, "url base"))
-		d.tally.add(settingsName, where, "url base")
+		d.tally.Add(settingsName, where, "url base")
 		return
 	}
 	if end.URLBase == "" {
@@ -301,7 +290,7 @@ func (d *decision) setBaseURL(f *jsonFile, base, baseKey string, end rewrite.End
 	enc, _ := json.Marshal(end.URLBase)
 	if e, ok := f.addMember(obj, baseKey, string(enc), "url base"); ok {
 		d.edits = append(d.edits, e)
-		d.tally.add(settingsName, where, "url base")
+		d.tally.Add(settingsName, where, "url base")
 	}
 }
 
@@ -480,7 +469,7 @@ func (d *decision) overrideRule(in rewrite.Input, id int64, folder string, named
 			return
 		}
 		d.dbEdits = append(d.dbEdits, dbEdit{table: "override_rule", column: colRootFolder, id: id, value: moved})
-		d.tally.add(dbName, where, "path")
+		d.tally.Add(dbName, where, "path")
 	default:
 		d.left(rep, rewrite.Left{
 			Where: where, What: folder,
@@ -556,7 +545,7 @@ func (d *decision) requests(ctx context.Context, db *sql.DB, in rewrite.Input, r
 			continue
 		}
 		d.dbEdits = append(d.dbEdits, dbEdit{table: table, column: colRootFolder, id: r.id, value: moved})
-		d.tally.add(dbName, table+".rootFolder", "path")
+		d.tally.Add(dbName, table+".rootFolder", "path")
 	}
 	if history > 0 {
 		// One count line, not one per row: leaving history is the decision.
@@ -591,33 +580,4 @@ func hasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, err
 	}
 	defer rows.Close()
 	return rows.Next(), rows.Err()
-}
-
-func address(host string, port int) string {
-	if port == 0 {
-		return host
-	}
-	return fmt.Sprintf("%s:%d", host, port)
-}
-
-// tally counts edits by file, key and kind, which is how a plan shows them.
-type tally map[[3]string]int
-
-func (t tally) add(file, where, what string) { t[[3]string{file, where, what}]++ }
-
-func (t tally) changes() []rewrite.Change {
-	out := make([]rewrite.Change, 0, len(t))
-	for k, n := range t {
-		out = append(out, rewrite.Change{File: k[0], Where: k[1], What: k[2], Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		if out[i].Where != out[j].Where {
-			return out[i].Where < out[j].Where
-		}
-		return out[i].What < out[j].What
-	})
-	return out
 }

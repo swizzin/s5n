@@ -20,7 +20,7 @@ import (
 	"github.com/swizzin/s5n/internal/nzbconf"
 )
 
-func init() { rewrite.Register("nzbget", rewriter{}) }
+func init() { rewrite.Register("nzbget", rewriter) }
 
 // configName is NZBGet's one settings file, the path the image passes as
 // --configfile (apps/nzbget/entrypoint.sh:3,50 in home-operations/containers at
@@ -63,17 +63,9 @@ var imagePaths = []struct{ key, image string }{
 	{"RequiredDir", ""},
 }
 
-type rewriter struct{}
+var rewriter rewrite.Pass = run
 
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, false)
-}
-
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, true)
-}
-
-func run(in rewrite.Input, write bool) (rewrite.Report, error) {
+func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
 	path := filepath.Join(in.Dir, configName)
 	raw, err := os.ReadFile(path)

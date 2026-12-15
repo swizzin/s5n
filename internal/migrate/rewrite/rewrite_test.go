@@ -3,6 +3,7 @@ package rewrite
 import (
 	"context"
 	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
@@ -150,5 +151,38 @@ hosts:
 				t.Fatalf("Resolve(%q, %d) = %+v, want a rewrite to %s", tt.host, tt.port, res, tt.want)
 			}
 		})
+	}
+}
+
+func TestPassMirrorsCheckAndWrite(t *testing.T) {
+	var modes []bool
+	p := Pass(func(_ context.Context, _ Input, write bool) (Report, error) {
+		modes = append(modes, write)
+		return Report{App: "app"}, nil
+	})
+	if _, err := p.Check(context.Background(), Input{}); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if _, err := p.Write(context.Background(), Input{}); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if len(modes) != 2 || modes[0] || !modes[1] {
+		t.Fatalf("the pass saw write flags %v, want [false true]", modes)
+	}
+}
+
+func TestTallyCountsAndOrders(t *testing.T) {
+	tally := Tally{}
+	tally.Add("b.json", "z", "path")
+	tally.Add("a.json", "y", "host")
+	tally.Add("a.json", "y", "host")
+	tally.AddN("a.json", "x", "dropped", 4)
+	want := []Change{
+		{File: "a.json", Where: "x", What: "dropped", Count: 4},
+		{File: "a.json", Where: "y", What: "host", Count: 2},
+		{File: "b.json", Where: "z", What: "path", Count: 1},
+	}
+	if got := tally.Changes(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Changes() = %+v, want %+v", got, want)
 	}
 }

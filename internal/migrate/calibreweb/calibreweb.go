@@ -19,7 +19,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("calibre-web", rewriter{}) }
+func init() { rewrite.Register("calibre-web", rewriter) }
 
 // dbName is the app's settings database (cps/config_sql.py:58 at 0.6.27).
 const dbName = "app.db"
@@ -38,17 +38,7 @@ var imagePaths = []string{"config_binariesdir", "config_converterpath", "config_
 // the app never serves https itself.
 var tlsPaths = []string{"config_certfile", "config_keyfile"}
 
-type rewriter struct{}
-
-// Check reads the database and reports every path it would rewrite.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // edit is one column set back to the value the rewrite chose.
 type edit struct {

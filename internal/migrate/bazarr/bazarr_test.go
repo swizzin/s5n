@@ -187,7 +187,7 @@ func runs() map[string][]string {
 func TestRewritesBothArrsAndTheLibrary(t *testing.T) {
 	in := setup(t)
 	ctx := context.Background()
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,14 +227,14 @@ func TestRewritesBothArrsAndTheLibrary(t *testing.T) {
 		t.Fatal("Check changed the settings file")
 	}
 
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	assertWrittenSettings(t, in.Dir)
 	assertWrittenPaths(t, in.Dir)
 
 	// A second check has nothing to say and its Write changes nothing.
-	again, err := rewriter{}.Check(ctx, in)
+	again, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestRewritesBothArrsAndTheLibrary(t *testing.T) {
 		t.Fatalf("second check = %+v, want no changes", again)
 	}
 	written := mustRead(t, filepath.Join(in.Dir, settingsFile))
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if string(mustRead(t, filepath.Join(in.Dir, settingsFile))) != string(written) {
@@ -265,7 +265,7 @@ func TestASwitchedOffSideIsLeftAndSaidSo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestASwitchedOffSideIsLeftAndSaidSo(t *testing.T) {
 	if len(rep.Left) != 1 || rep.Left[0].Where != "radarr.ip" || !strings.Contains(rep.Left[0].Why, "switched off") {
 		t.Fatalf("Left = %+v, want the radarr side left and explained", rep.Left)
 	}
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := parseSettings(mustRead(t, filepath.Join(in.Dir, settingsFile))).scalar("radarr", "ip"); v != "203.0.113.9" {
@@ -292,7 +292,7 @@ func TestAnAddressNoRuleCoversBlocks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, settingsFile), doc.bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestAnAddressNoRuleCoversBlocks(t *testing.T) {
 func TestAMappingWithTwoArrsIsLeft(t *testing.T) {
 	in := setup(t)
 	in.Runs["sonarr"] = []string{"sonarr", "sonarr-4k"}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestAStoredPathNoRuleCoversBlocks(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestAStoredPathNoRuleCoversBlocks(t *testing.T) {
 // one.
 func TestTheFileIsOnlyTouchedWhereItMust(t *testing.T) {
 	in := setup(t)
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.NewReplacer(

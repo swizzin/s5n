@@ -2,9 +2,7 @@ package netronome
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -118,7 +116,7 @@ func writeDB(t *testing.T, path, sql string) {
 func TestCarriesTheDatabaseAndDropsTheChartsConfig(t *testing.T) {
 	in := setup(t, configFixture, dbFixture)
 
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -134,7 +132,7 @@ func TestCarriesTheDatabaseAndDropsTheChartsConfig(t *testing.T) {
 		}
 	}
 
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(in.Dir, configName)); !os.IsNotExist(err) {
@@ -150,10 +148,10 @@ func TestCarriesTheDatabaseAndDropsTheChartsConfig(t *testing.T) {
 // check reported, and the next run must not report it again.
 func TestASecondPassOverItsOwnWorkIsClean(t *testing.T) {
 	in := setup(t, configFixture, dbFixture)
-	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+	if _, err := (rewriter).Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("the second Check: %v", err)
 	}
@@ -171,11 +169,11 @@ func TestASecondPassOverItsOwnWorkIsClean(t *testing.T) {
 // TestTheWriteMakesExactlyWhatTheCheckReported: apply refuses a write that
 // reports anything its check did not, and the operator confirmed the check.
 func TestTheWriteMakesExactlyWhatTheCheckReported(t *testing.T) {
-	checked, err := rewriter{}.Check(context.Background(), setup(t, configFixture, dbFixture))
+	checked, err := rewriter.Check(context.Background(), setup(t, configFixture, dbFixture))
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	wrote, err := (rewriter{}).Write(context.Background(), setup(t, configFixture, dbFixture))
+	wrote, err := (rewriter).Write(context.Background(), setup(t, configFixture, dbFixture))
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -207,7 +205,7 @@ port = 7575
 	writeFile(t, filepath.Join(dir, named+"-wal"), "wal")
 	in := rewrite.Input{App: "netronome", Dir: dir}
 
-	rep, err := (rewriter{}).Write(context.Background(), in)
+	rep, err := (rewriter).Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -237,7 +235,7 @@ path = "/config/netronome.db"
 `)
 	writeDB(t, filepath.Join(dir, dbName), dbFixture)
 	in := rewrite.Input{App: "netronome", Dir: dir}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -256,7 +254,7 @@ path = "history.db"
 `)
 	writeDB(t, filepath.Join(dir, "history.db"), dbFixture)
 	in := rewrite.Input{App: "netronome", Dir: dir}
-	rep, err := (rewriter{}).Write(context.Background(), in)
+	rep, err := (rewriter).Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -276,7 +274,7 @@ func TestRefusesADatabaseOutsideTheConfigDirectory(t *testing.T) {
 type = "sqlite"
 path = "/data/netronome.db"
 `)
-	_, err := rewriter{}.Check(context.Background(), rewrite.Input{App: "netronome", Dir: dir})
+	_, err := rewriter.Check(context.Background(), rewrite.Input{App: "netronome", Dir: dir})
 	if err == nil {
 		t.Fatal("Check accepted a database outside the config directory")
 	}
@@ -296,7 +294,7 @@ type = "postgres"
 host = "db"
 dbname = "netronome"
 `)
-	_, err := rewriter{}.Check(context.Background(), rewrite.Input{App: "netronome", Dir: dir})
+	_, err := rewriter.Check(context.Background(), rewrite.Input{App: "netronome", Dir: dir})
 	if err == nil {
 		t.Fatal("Check accepted a PostgreSQL database")
 	}
@@ -311,7 +309,7 @@ dbname = "netronome"
 // source with no history, not a gap.
 func TestASourceThatNeverRanHasNothingToCarry(t *testing.T) {
 	in := setup(t, "", "")
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -329,11 +327,11 @@ func TestASourceThatNeverRanHasNothingToCarry(t *testing.T) {
 // TestCheckWritesNothing: the confirm is shown before anything is written.
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t, configFixture, dbFixture)
-	before := treeHash(t, in.Dir)
-	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+	before := rewritetest.TreeHash(t, in.Dir)
+	if _, err := (rewriter).Check(context.Background(), in); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the staged config: %s, was %s", after, before)
 	}
 }
@@ -377,30 +375,3 @@ func hasNote(rep rewrite.Report, want string) bool {
 }
 
 // treeHash is every name and byte of a directory, in one digest.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel + "\x00"))
-		if d.IsDir() {
-			return nil
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		h.Write(raw)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}

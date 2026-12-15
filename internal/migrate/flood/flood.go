@@ -24,7 +24,7 @@ import (
 	"github.com/swizzin/s5n/internal/safefs"
 )
 
-func init() { rewrite.Register("flood", rewriter{}) }
+func init() { rewrite.Register("flood", rewriter) }
 
 const (
 	dbDir = "db"
@@ -50,17 +50,7 @@ const (
 	whatPath = "path"
 )
 
-type rewriter struct{}
-
-// Check reads the database and reports what it would change, writing nothing.
-func (rewriter) Check(_ context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(_ context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, true)
-}
+var rewriter rewrite.Pass = run
 
 // edit is one file to replace, and the mode its source file has.
 type edit struct {
@@ -79,7 +69,7 @@ type work struct {
 	moves []move
 }
 
-func run(in rewrite.Input, write bool) (rewrite.Report, error) {
+func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
 	if in.Plan == nil {
 		return rep, fmt.Errorf("flood: the plan is missing, so no stored path can be settled")

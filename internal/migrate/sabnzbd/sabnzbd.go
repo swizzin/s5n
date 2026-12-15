@@ -19,7 +19,7 @@ import (
 	"github.com/swizzin/s5n/internal/sabconf"
 )
 
-func init() { rewrite.Register("sabnzbd", rewriter{}) }
+func init() { rewrite.Register("sabnzbd", rewriter) }
 
 // configName is SABnzbd's one settings file, in the directory the image passes as
 // --config-file (apps/sabnzbd/entrypoint.sh in home-operations/containers).
@@ -36,17 +36,9 @@ const (
 	keyPassword    = "password"
 )
 
-type rewriter struct{}
+var rewriter rewrite.Pass = run
 
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, false)
-}
-
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(in, true)
-}
-
-func run(in rewrite.Input, write bool) (rewrite.Report, error) {
+func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
 	path := filepath.Join(in.Dir, configName)
 	raw, err := os.ReadFile(path)

@@ -231,6 +231,12 @@ func (a Address) Text() string {
 	return net.JoinHostPort(a.Host, strconv.Itoa(a.Port))
 }
 
+// HostPort formats an address as an app stores it: host:port, or the host alone
+// when it stored no port.
+func HostPort(host string, port int) string {
+	return Address{Host: host, Port: port}.Text()
+}
+
 // Left is one stored value a pass leaves exactly as it is, and why. The why is
 // the reason only; the caller puts "left as it is" in front of it.
 type Left struct {
@@ -290,6 +296,49 @@ type Rewriter interface {
 // anything, so a run that cannot start images refuses up front.
 type RunnerUser interface {
 	NeedsRunner() bool
+}
+
+// Pass is a rewriter written as one function over both passes: Check calls it
+// with write false and Write with write true, so both report the same work.
+type Pass func(ctx context.Context, in Input, write bool) (Report, error)
+
+// Check reads and reports what it would change, writing nothing.
+func (p Pass) Check(ctx context.Context, in Input) (Report, error) {
+	return p(ctx, in, false)
+}
+
+// Write makes the changes Check reported, in the staged copy only.
+func (p Pass) Write(ctx context.Context, in Input) (Report, error) {
+	return p(ctx, in, true)
+}
+
+// Tally counts edits by file, key and kind, which is how a plan shows them.
+type Tally map[[3]string]int
+
+// Add counts one edit.
+func (t Tally) Add(file, where, what string) { t[[3]string{file, where, what}]++ }
+
+// AddN counts n edits at once.
+func (t Tally) AddN(file, where, what string, n int) {
+	t[[3]string{file, where, what}] += n
+}
+
+// Changes returns the counted edits ordered by file, where and what.
+func (t Tally) Changes() []Change {
+	out := make([]Change, 0, len(t))
+	for k, n := range t {
+		out = append(out, Change{File: k[0], Where: k[1], What: k[2], Count: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].File != out[j].File {
+			return out[i].File < out[j].File
+		}
+		if out[i].Where != out[j].Where {
+			return out[i].Where < out[j].Where
+		}
+		return out[i].What < out[j].What
+	})
+	return out
 }
 
 var registry = map[string]Rewriter{}

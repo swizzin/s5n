@@ -2,9 +2,7 @@ package peerbanhelper
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"io/fs"
+	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,9 +113,9 @@ func TestRegistered(t *testing.T) {
 func TestRewritesListenSettingsAndDownloaders(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
-	before := treeHash(t, in.Dir)
+	before := rewritetest.TreeHash(t, in.Dir)
 
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,16 +129,16 @@ func TestRewritesListenSettingsAndDownloaders(t *testing.T) {
 	if !rep.Blocked() {
 		t.Error("an unclassified downloader did not block")
 	}
-	if after := treeHash(t, in.Dir); after != before {
+	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err == nil {
+	if _, err := (rewriter).Write(ctx, in); err == nil {
 		t.Error("Write ran with an unclassified address")
 	}
 
 	// The plan can keep the NAS where it is.
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +171,7 @@ func TestRewritesListenSettingsAndDownloaders(t *testing.T) {
 		t.Errorf("Owned = %#v, want %#v", rep.Owned, wantOwned)
 	}
 
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(configRel)))
@@ -208,7 +206,7 @@ func TestRewritesListenSettingsAndDownloaders(t *testing.T) {
 
 	// A second pass has nothing to do: the downloader names the box, and
 	// in.Resolve knows its own endpoints.
-	rep2, err := rewriter{}.Check(ctx, in)
+	rep2, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,10 +235,10 @@ func TestAddsListenKeysTheFileLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	if _, err := (rewriter{}).Check(ctx, in); err != nil {
+	if _, err := (rewriter).Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter{}).Write(ctx, in); err != nil {
+	if _, err := (rewriter).Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(configRel)))
@@ -264,7 +262,7 @@ func TestAddsListenKeysTheFileLacks(t *testing.T) {
 // rewrite.
 func TestMissingConfigIsNoted(t *testing.T) {
 	in := rewrite.Input{App: "pbh", Dir: t.TempDir()}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +300,7 @@ apps:`, 1))
 	if err := os.WriteFile(filepath.Join(in.Dir, filepath.FromSlash(configRel)), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -312,7 +310,7 @@ apps:`, 1))
 	if len(rep.Defaults) != 0 {
 		t.Errorf("Defaults = %+v, want none: the path settled them outright", rep.Defaults)
 	}
-	got, err := rewriter{}.Write(ctx, in)
+	got, err := rewriter.Write(ctx, in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -344,7 +342,7 @@ func mustPlan(t *testing.T, doc string) *plan.Plan {
 func TestUnsettledQbittorrentDownloaderProposesTheBoxsClient(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
-	rep, err := rewriter{}.Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +364,7 @@ func TestUnsettledQbittorrentDownloaderProposesTheBoxsClient(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, filepath.FromSlash(configRel)), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +376,7 @@ func TestUnsettledQbittorrentDownloaderProposesTheBoxsClient(t *testing.T) {
 	// called out.
 	in = setup(t)
 	in.Runs["qbittorrent"] = []string{"qbittorrent", "qbittorrent-4k"}
-	rep, err = rewriter{}.Check(ctx, in)
+	rep, err = rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,35 +389,3 @@ func TestUnsettledQbittorrentDownloaderProposesTheBoxsClient(t *testing.T) {
 }
 
 // treeHash is every file's name, mode and bytes: a pass that writes changes it.
-func treeHash(t *testing.T, dir string) string {
-	t.Helper()
-	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		h.Write([]byte(rel))
-		h.Write([]byte(info.Mode().String()))
-		if d.IsDir() {
-			return nil
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		h.Write(b)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}

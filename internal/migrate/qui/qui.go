@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -27,7 +26,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
-func init() { rewrite.Register("qui", rewriter{}) }
+func init() { rewrite.Register("qui", rewriter) }
 
 const (
 	configName = "config.toml"
@@ -60,17 +59,7 @@ var scanCaches = []string{
 	"instance_backup_runs",
 }
 
-type rewriter struct{}
-
-// Check reads both files and reports what it would change, writing nothing.
-func (rewriter) Check(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, false)
-}
-
-// Write makes exactly the changes Check reported, in the staged copy only.
-func (rewriter) Write(ctx context.Context, in rewrite.Input) (rewrite.Report, error) {
-	return run(ctx, in, true)
-}
+var rewriter rewrite.Pass = run
 
 // work is what both passes decide, so Write cannot drift from its Check.
 type work struct {
@@ -85,12 +74,12 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	if !ok {
 		return rep, fmt.Errorf("qui: the plan has no endpoint for %q", in.App)
 	}
-	t := tally{}
+	t := rewrite.Tally{}
 	w, err := decide(ctx, in, end, t, &rep)
 	if err != nil {
 		return rep, err
 	}
-	rep.Changes = t.changes()
+	rep.Changes = t.Changes()
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("qui: the plan does not settle every path and address; nothing was written")
 	}
@@ -149,7 +138,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 
 // decide reads config.toml and qui.db and builds the work, the same for both
 // passes.
-func decide(ctx context.Context, in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Report) (work, error) {
+func decide(ctx context.Context, in rewrite.Input, end rewrite.Endpoint, t rewrite.Tally, rep *rewrite.Report) (work, error) {
 	var w work
 	edits, err := planTOML(in, end, t, rep)
 	if err != nil {
@@ -286,7 +275,7 @@ func underConfig(p string) (string, bool) {
 }
 
 // planTOML is config.toml: the paths and the listen settings.
-func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Report) ([]tomlEdit, error) {
+func planTOML(in rewrite.Input, end rewrite.Endpoint, t rewrite.Tally, rep *rewrite.Report) ([]tomlEdit, error) {
 	path := filepath.Join(in.Dir, configName)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -315,7 +304,7 @@ func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Repo
 		}
 		if moved != v.str {
 			edits = append(edits, v.setString(moved))
-			t.add(configName, key, "path")
+			t.Add(configName, key, "path")
 		}
 	}
 	for _, s := range []struct {
@@ -335,7 +324,7 @@ func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Repo
 			// value is added so the file agrees with the release.
 			if s.key == "baseUrl" {
 				edits = append(edits, insertString(s.key, s.value))
-				t.add(configName, s.key, s.what)
+				t.Add(configName, s.key, s.what)
 			}
 		case v.str != s.value:
 			if s.isStr {
@@ -343,7 +332,7 @@ func planTOML(in rewrite.Input, end rewrite.Endpoint, t tally, rep *rewrite.Repo
 			} else {
 				edits = append(edits, v.setLiteral(s.value))
 			}
-			t.add(configName, s.key, s.what)
+			t.Add(configName, s.key, s.what)
 		}
 	}
 	return edits, nil
@@ -403,7 +392,7 @@ func (e internEdit) apply(ctx context.Context, tx *sql.Tx) error {
 
 // planConfigColumns rewrites the plain TEXT path columns: scan directories, the
 // orphan ignore list, external programs, backups and the hardlink base.
-func planConfigColumns(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep *rewrite.Report, w *work) error {
+func planConfigColumns(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, w *work) error {
 	type column struct {
 		table, column     string
 		key               string
@@ -473,7 +462,7 @@ func planConfigColumns(ctx context.Context, db *sql.DB, in rewrite.Input, t tall
 			w.dbEdits = append(w.dbEdits, dbEdit{
 				table: c.table, column: c.column, key: c.key, keyID: r.id, value: moved,
 			})
-			t.add(dbName, where, "path")
+			t.Add(dbName, where, "path")
 		}
 	}
 	return nil
@@ -546,7 +535,7 @@ func rewriteMappings(in rewrite.Input, where, raw string) (string, []plan.Uncove
 
 // planInterned rewrites the two interned connections: instance URL and Arr base
 // URLs.
-func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, rep *rewrite.Report, w *work) error {
+func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, w *work) error {
 	for _, c := range []struct{ table, column string }{
 		{"instances", "host"},
 		{"arr_instances", "base_url"},
@@ -594,7 +583,7 @@ func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, re
 				end, ok := in.Targets[res.App]
 				if !ok {
 					return fmt.Errorf("qui: %s: the plan points %s at %q, which has no endpoint on the box",
-						where, address(u.Hostname(), rewrite.URLPort(u)), res.App)
+						where, rewrite.HostPort(u.Hostname(), rewrite.URLPort(u)), res.App)
 				}
 				moved := end.URL()
 				if moved == r.value {
@@ -603,7 +592,7 @@ func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, re
 				w.dbEdits = append(w.dbEdits, internEdit{
 					table: c.table, column: poolColumn, id: r.id, old: r.value, value: moved,
 				})
-				t.add(dbName, where, "url")
+				t.Add(dbName, where, "url")
 			case plan.Leave:
 			default:
 				rep.Unclassified = append(rep.Unclassified, rewrite.Address{
@@ -630,7 +619,7 @@ func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t tally, re
 }
 
 // planCaches empties the scan and backup-run tables, counted per table.
-func planCaches(ctx context.Context, db *sql.DB, t tally, w *work) error {
+func planCaches(ctx context.Context, db *sql.DB, t rewrite.Tally, w *work) error {
 	for _, table := range scanCaches {
 		rows, err := db.QueryContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table)
 		if err != nil {
@@ -663,7 +652,7 @@ func planCaches(ctx context.Context, db *sql.DB, t tally, w *work) error {
 			continue
 		}
 		w.drops = append(w.drops, table)
-		t.addN(dbName, table, "dropped", count)
+		t.AddN(dbName, table, "dropped", count)
 	}
 	return nil
 }
@@ -689,40 +678,4 @@ func parseURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%q is not a URL with a host", raw)
 	}
 	return u, nil
-}
-
-func address(host string, port int) string {
-	if port == 0 {
-		return host
-	}
-	return fmt.Sprintf("%s:%d", host, port)
-}
-
-// tally counts edits by file, key and kind, which is how a plan shows them.
-type tally map[[3]string]int
-
-func (t tally) add(file, where, what string) {
-	t[[3]string{file, where, what}]++
-}
-
-// addN counts n at once: a dropped table is one line with its row count.
-func (t tally) addN(file, where, what string, n int) {
-	t[[3]string{file, where, what}] += n
-}
-
-func (t tally) changes() []rewrite.Change {
-	out := make([]rewrite.Change, 0, len(t))
-	for k, n := range t {
-		out = append(out, rewrite.Change{File: k[0], Where: k[1], What: k[2], Count: n})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].File != out[j].File {
-			return out[i].File < out[j].File
-		}
-		if out[i].Where != out[j].Where {
-			return out[i].Where < out[j].Where
-		}
-		return out[i].What < out[j].What
-	})
-	return out
 }

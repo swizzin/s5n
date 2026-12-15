@@ -70,7 +70,7 @@ func TestCheckNamesTheBoxsJellyfinAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestWriteRepointsTheFileAndKeepsThePersonsSettings(t *testing.T) {
 	dir := writeSource(t, source)
 	in := oneJellyfin()
 	in.Dir = dir
-	rep, err := rewriter{}.Write(context.Background(), in)
+	rep, err := rewriter.Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestWriteRepointsTheFileAndKeepsThePersonsSettings(t *testing.T) {
 		t.Error("Write reported no changes")
 	}
 
-	again, err := rewriter{}.Check(context.Background(), in)
+	again, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check over the written file: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestAnEmbySourceIsReported(t *testing.T) {
 	dir := writeSource(t, strings.Replace(source, "type = jellyfin", "type = emby", 1))
 	in := oneJellyfin()
 	in.Dir = dir
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestAPlanWithoutJellyfinIsRefused(t *testing.T) {
 	in.Dir = dir
 	delete(in.Targets, "jellyfin")
 	delete(in.Runs, "jellyfin")
-	_, err := rewriter{}.Check(context.Background(), in)
+	_, err := rewriter.Check(context.Background(), in)
 	if err == nil {
 		t.Fatal("Check accepted a box with no Jellyfin")
 	}
@@ -181,7 +181,7 @@ func TestAPlanWithoutJellyfinIsRefused(t *testing.T) {
 func TestAMissingConfigIsANote(t *testing.T) {
 	in := oneJellyfin()
 	in.Dir = t.TempDir()
-	rep, err := rewriter{}.Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
