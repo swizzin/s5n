@@ -105,14 +105,14 @@ rutorrent:
     # the spectrogram plugin stay off. The tree is copied to the pod's emptyDir by its
     # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
     repository: ghcr.io/swizzin/rutorrent
-    tag: "5.3.28"
-    digest: sha256:9042e26fad4c3f0479217893df9340b86d2165ae191444f6c7a7980f5f60746a
+    tag: "5.3.29"
+    digest: sha256:ad2ae614ca8e81d7bd634d2d7ffc1ed904e8a85fa4b19875500bd119a3d74e0e
   full:
     # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
     # Same tree, same php-fpm; only the two programs differ.
     repository: ghcr.io/swizzin/rutorrent
-    tag: "5.3.28-full"
-    digest: sha256:e2e254b6e243b5b6d2783288ed6cd326424e8a3ea8b7620c7bd4df85433e2821
+    tag: "5.3.29-full"
+    digest: sha256:b79c6c7cfb4238d990471ba601a6ac11481868317a55d93513f96b779082255d
 
 nginx:
   default:
