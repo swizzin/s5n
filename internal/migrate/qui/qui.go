@@ -543,75 +543,93 @@ func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.T
 		// 010 recreates these tables without the plain column, so the reference
 		// column says whether the table is there at all.
 		poolColumn := c.column + "_id"
-		if ok, err := hasColumn(ctx, db, c.table, poolColumn); err != nil {
+		ok, err := hasColumn(ctx, db, c.table, poolColumn)
+		if err != nil {
 			return err
-		} else if !ok {
+		}
+		if !ok {
 			continue
 		}
-		rows, err := db.QueryContext(ctx, fmt.Sprintf(
-			`SELECT r.id, p.value FROM %s r JOIN string_pool p ON r.%s = p.id`,
-			c.table, poolColumn))
+		found, err := internRows(ctx, db, c.table, c.column, poolColumn)
 		if err != nil {
-			return fmt.Errorf("qui: read %s.%s: %w", c.table, c.column, err)
-		}
-		type row struct {
-			id    int64
-			value string
-		}
-		var found []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.value); err != nil {
-				rows.Close()
-				return fmt.Errorf("qui: read %s.%s: %w", c.table, c.column, err)
-			}
-			found = append(found, r)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("qui: read %s.%s: %w", c.table, c.column, err)
+			return err
 		}
 		for _, r := range found {
-			u, err := parseURL(r.value)
-			if err != nil {
-				return fmt.Errorf("qui: %s.%s: %w", c.table, c.column, err)
+			if err := planIntern(in, t, rep, w, c.table, c.column, poolColumn, r); err != nil {
+				return err
 			}
-			where := c.table + "." + c.column
-			// A whole URL: its path settles which app it meant on a host of paths.
-			res := in.ResolveURL(u)
-			switch res.Verdict {
-			case plan.Rewrite:
-				end, ok := in.Targets[res.App]
-				if !ok {
-					return fmt.Errorf("qui: %s: the plan points %s at %q, which has no endpoint on the box",
-						where, rewrite.HostPort(u.Hostname(), rewrite.URLPort(u)), res.App)
-				}
-				moved := end.URL()
-				if moved == r.value {
-					continue
-				}
-				w.dbEdits = append(w.dbEdits, internEdit{
-					table: c.table, column: poolColumn, id: r.id, old: r.value, value: moved,
+		}
+	}
+	return nil
+}
+
+type internRow struct {
+	id    int64
+	value string
+}
+
+func internRows(ctx context.Context, db *sql.DB, table, column, poolColumn string) ([]internRow, error) {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(
+		`SELECT r.id, p.value FROM %s r JOIN string_pool p ON r.%s = p.id`,
+		table, poolColumn))
+	if err != nil {
+		return nil, fmt.Errorf("qui: read %s.%s: %w", table, column, err)
+	}
+	var found []internRow
+	for rows.Next() {
+		var r internRow
+		if err := rows.Scan(&r.id, &r.value); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("qui: read %s.%s: %w", table, column, err)
+		}
+		found = append(found, r)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("qui: read %s.%s: %w", table, column, err)
+	}
+	return found, nil
+}
+
+func planIntern(in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, w *work, table, column, poolColumn string, r internRow) error {
+	u, err := parseURL(r.value)
+	if err != nil {
+		return fmt.Errorf("qui: %s.%s: %w", table, column, err)
+	}
+	where := table + "." + column
+	// A whole URL: its path settles which app it meant on a host of paths.
+	res := in.ResolveURL(u)
+	switch res.Verdict {
+	case plan.Rewrite:
+		end, ok := in.Targets[res.App]
+		if !ok {
+			return fmt.Errorf("qui: %s: the plan points %s at %q, which has no endpoint on the box",
+				where, rewrite.HostPort(u.Hostname(), rewrite.URLPort(u)), res.App)
+		}
+		moved := end.URL()
+		if moved == r.value {
+			return nil
+		}
+		w.dbEdits = append(w.dbEdits, internEdit{
+			table: table, column: poolColumn, id: r.id, old: r.value, value: moved,
+		})
+		t.Add(dbName, where, "url")
+	case plan.Leave:
+	default:
+		rep.Unclassified = append(rep.Unclassified, rewrite.Address{
+			App: in.App, File: dbName, Where: where, Host: u.Hostname(), Port: rewrite.URLPort(u),
+		})
+		// The instance column is a qBittorrent by name: an unsettled address
+		// is the box's, when there is one.
+		app := appQBittorrent
+		if table == "arr_instances" {
+			app = ""
+		}
+		if app != "" {
+			if name, ok := in.Sole(app); ok {
+				rep.Defaults = append(rep.Defaults, rewrite.Default{
+					Host: u.Hostname(), Port: rewrite.URLPort(u), App: name,
+					Why: "qBittorrent instance; one qBittorrent installed",
 				})
-				t.Add(dbName, where, "url")
-			case plan.Leave:
-			default:
-				rep.Unclassified = append(rep.Unclassified, rewrite.Address{
-					App: in.App, File: dbName, Where: where, Host: u.Hostname(), Port: rewrite.URLPort(u),
-				})
-				// The instance column is a qBittorrent by name: an unsettled address
-				// is the box's, when there is one.
-				app := appQBittorrent
-				if c.table == "arr_instances" {
-					app = ""
-				}
-				if app != "" {
-					if name, ok := in.Sole(app); ok {
-						rep.Defaults = append(rep.Defaults, rewrite.Default{
-							Host: u.Hostname(), Port: rewrite.URLPort(u), App: name,
-							Why: "qBittorrent instance; one qBittorrent installed",
-						})
-					}
-				}
 			}
 		}
 	}

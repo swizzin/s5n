@@ -338,93 +338,120 @@ func planClients(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Ta
 		if err := rows.Scan(&id, &name, &kind, &host, &port, &tls, &enabled); err != nil {
 			return nil, fmt.Errorf("autobrr: read client: %w", err)
 		}
-		// An Arr is dialled by its host URL alone; anything else is host and port.
-		arr := strings.Contains(host, "://") && !hostPlusPort[strings.ToUpper(kind.String)]
-		clientName, urlPort := splitAddress(host)
-		p := urlPort
-		if !arr {
-			p = int(port.Int64)
-			if p == 0 {
-				p = urlPort
-			}
+		got, err := planClient(in, id, name, kind, host, port, tls, enabled, t, rep)
+		if err != nil {
+			return nil, err
 		}
-		label := name.String
-		if label == "" {
-			label = fmt.Sprintf("client %d", id)
-		}
-		where := tableClient + ".host"
-		// An Arr's URL path settles it on a host of paths; a client stores host
-		// and port, which is all its rule needs.
-		res := in.Resolve(clientName, p)
-		if arr {
-			if u, err := url.Parse(strings.TrimSpace(host)); err == nil {
-				res = in.ResolveURL(u)
-			}
-		}
-		// A type box does not run, and a switched-off client nothing dials: left
-		// and called out, because neither is a gap in the plan.
-		off := enabled.Valid && enabled.Int64 == 0
-		switch {
-		case !typesBoxRuns[strings.ToUpper(kind.String)]:
-			rep.Left = append(rep.Left, rewrite.Left{
-				File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
-				Why: fmt.Sprintf("%s client: only qBittorrent and the Arrs are installed", kind.String),
-				Detail: fmt.Sprintf("%q is a %s client; only qBittorrent and the Arrs are installed. Delete it in autobrr if unused",
-					label, kind.String),
-			})
-			continue
-		case res.Verdict == plan.Unclassified && off:
-			rep.Left = append(rep.Left, rewrite.Left{
-				File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
-				Why: "switched off, so nothing dials it",
-				Detail: fmt.Sprintf("%q is switched off, so %s is never dialled and nothing is migrated to it",
-					label, rewrite.HostPort(clientName, p)),
-			})
-			continue
-		}
-		switch res.Verdict {
-		case plan.Rewrite:
-			end, ok := in.Targets[res.App]
-			if !ok {
-				return nil, fmt.Errorf("autobrr: client %d: the plan points %s at %q, which has no endpoint on the box",
-					id, clientName, res.App)
-			}
-			want := end.Host
-			if arr {
-				// Still the URL autobrr dials: box's scheme, Service, port and base.
-				want = end.URL()
-			}
-			if host != want {
-				edits = append(edits, dbEdit{tableClient, "host", id, want})
-				t.Add(dbName, tableClient+".host", "host")
-			}
-			if !arr && p != end.Port {
-				edits = append(edits, dbEdit{tableClient, keyPort, id, end.Port})
-				t.Add(dbName, tableClient+"."+keyPort, "port")
-			}
-			// Plain HTTP inside the release.
-			if tls.Int64 != 0 {
-				edits = append(edits, dbEdit{tableClient, "tls", id, 0})
-				t.Add(dbName, tableClient+".tls", "tls")
-			}
-		case plan.Leave:
-		default:
-			rep.Unclassified = append(rep.Unclassified, rewrite.Address{
-				App: in.App, File: dbName, Where: where, Host: clientName, Port: p,
-			})
-			// The type says what the address can only mean; with two instances
-			// nothing is proposed.
-			app, ok := clientApp(strings.ToUpper(kind.String))
-			if _, sole := in.Sole(app); !ok || !sole {
-				continue
-			}
-			rep.Defaults = append(rep.Defaults, rewrite.Default{
-				Host: clientName, Port: p, App: app,
-				Why: fmt.Sprintf("%s client; one %s installed", kind.String, app),
-			})
-		}
+		edits = append(edits, got...)
 	}
 	return edits, rows.Err()
+}
+
+func planClient(in rewrite.Input, id int64, name, kind sql.NullString, host string, port, tls, enabled sql.NullInt64, t rewrite.Tally, rep *rewrite.Report) ([]dbEdit, error) {
+	// An Arr is dialled by its host URL alone; anything else is host and port.
+	arr := strings.Contains(host, "://") && !hostPlusPort[strings.ToUpper(kind.String)]
+	clientName, urlPort := splitAddress(host)
+	p := urlPort
+	if !arr {
+		p = int(port.Int64)
+		if p == 0 {
+			p = urlPort
+		}
+	}
+	label := name.String
+	if label == "" {
+		label = fmt.Sprintf("client %d", id)
+	}
+	where := tableClient + ".host"
+	res := resolveClient(in, clientName, p, host, arr)
+	// A type box does not run, and a switched-off client nothing dials: left
+	// and called out, because neither is a gap in the plan.
+	off := enabled.Valid && enabled.Int64 == 0
+	if clientLeft(rep, kind, label, where, clientName, p, res, off) {
+		return nil, nil
+	}
+	return clientEdits(in, t, rep, id, kind, clientName, host, p, tls, res, arr, where)
+}
+
+// resolveClient settles a client's stored address: an Arr's URL path settles it
+// on a host of paths; a client stores host and port, which is all its rule needs.
+func resolveClient(in rewrite.Input, clientName string, p int, host string, arr bool) plan.Resolution {
+	res := in.Resolve(clientName, p)
+	if arr {
+		if u, err := url.Parse(strings.TrimSpace(host)); err == nil {
+			res = in.ResolveURL(u)
+		}
+	}
+	return res
+}
+
+// clientLeft records a client the plan leaves alone and reports whether it did.
+func clientLeft(rep *rewrite.Report, kind sql.NullString, label, where, clientName string, p int, res plan.Resolution, off bool) bool {
+	switch {
+	case !typesBoxRuns[strings.ToUpper(kind.String)]:
+		rep.Left = append(rep.Left, rewrite.Left{
+			File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
+			Why: fmt.Sprintf("%s client: only qBittorrent and the Arrs are installed", kind.String),
+			Detail: fmt.Sprintf("%q is a %s client; only qBittorrent and the Arrs are installed. Delete it in autobrr if unused",
+				label, kind.String),
+		})
+		return true
+	case res.Verdict == plan.Unclassified && off:
+		rep.Left = append(rep.Left, rewrite.Left{
+			File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
+			Why: "switched off, so nothing dials it",
+			Detail: fmt.Sprintf("%q is switched off, so %s is never dialled and nothing is migrated to it",
+				label, rewrite.HostPort(clientName, p)),
+		})
+		return true
+	}
+	return false
+}
+
+func clientEdits(in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, id int64, kind sql.NullString, clientName, host string, p int, tls sql.NullInt64, res plan.Resolution, arr bool, where string) ([]dbEdit, error) {
+	var edits []dbEdit
+	switch res.Verdict {
+	case plan.Rewrite:
+		end, ok := in.Targets[res.App]
+		if !ok {
+			return nil, fmt.Errorf("autobrr: client %d: the plan points %s at %q, which has no endpoint on the box",
+				id, clientName, res.App)
+		}
+		want := end.Host
+		if arr {
+			// Still the URL autobrr dials: box's scheme, Service, port and base.
+			want = end.URL()
+		}
+		if host != want {
+			edits = append(edits, dbEdit{tableClient, "host", id, want})
+			t.Add(dbName, tableClient+".host", "host")
+		}
+		if !arr && p != end.Port {
+			edits = append(edits, dbEdit{tableClient, keyPort, id, end.Port})
+			t.Add(dbName, tableClient+"."+keyPort, "port")
+		}
+		// Plain HTTP inside the release.
+		if tls.Int64 != 0 {
+			edits = append(edits, dbEdit{tableClient, "tls", id, 0})
+			t.Add(dbName, tableClient+".tls", "tls")
+		}
+	case plan.Leave:
+	default:
+		rep.Unclassified = append(rep.Unclassified, rewrite.Address{
+			App: in.App, File: dbName, Where: where, Host: clientName, Port: p,
+		})
+		// The type says what the address can only mean; with two instances
+		// nothing is proposed.
+		app, ok := clientApp(strings.ToUpper(kind.String))
+		if _, sole := in.Sole(app); !ok || !sole {
+			return nil, nil
+		}
+		rep.Defaults = append(rep.Defaults, rewrite.Default{
+			Host: clientName, Port: p, App: app,
+			Why: fmt.Sprintf("%s client; one %s installed", kind.String, app),
+		})
+	}
+	return edits, nil
 }
 
 // planActions rewrites the four macro-capable path columns.
