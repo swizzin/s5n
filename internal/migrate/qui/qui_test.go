@@ -275,7 +275,7 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	cfg := readConfig(t, in.Dir)
@@ -386,7 +386,7 @@ func TestDataDirOutsideTheConfigIsAGap(t *testing.T) {
 	if !found {
 		t.Fatalf("Uncovered = %v, want the data directory", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered data directory")
 	}
 }
@@ -439,7 +439,7 @@ func TestDataDirInsideTheConfigIsFollowed(t *testing.T) {
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t)
 	before := rewritetest.TreeHash(t, in.Dir)
-	if _, err := (rewriter).Check(context.Background(), in); err != nil {
+	if _, err := rewriter.Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {
@@ -469,7 +469,7 @@ func TestInstanceURLResolvesByItsPath(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("an instance URL with a path on a host of paths is not settled: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := query(t, in.Dir)["instances.host"]; got != "http://qbittorrent:8080" {
@@ -494,7 +494,7 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	if !found {
 		t.Fatalf("Uncovered = %v, want the directory", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -535,7 +535,7 @@ func TestServiceNameConnection(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("the Service name was not settled: %v", rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := query(t, in.Dir)["arr_instances.base_url"]; got != "http://sonarr:8989/sonarr" {

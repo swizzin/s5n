@@ -132,7 +132,7 @@ func TestRewritesListenSettingsAndDownloaders(t *testing.T) {
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {
 		t.Errorf("Check changed the config: %s -> %s", before, after)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an unclassified address")
 	}
 
@@ -171,7 +171,7 @@ func TestRewritesListenSettingsAndDownloaders(t *testing.T) {
 		t.Errorf("Owned = %#v, want %#v", rep.Owned, wantOwned)
 	}
 
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(configRel)))
@@ -235,10 +235,10 @@ func TestAddsListenKeysTheFileLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	in.Plan.Hosts = append(in.Plan.Hosts, plan.HostRule{Host: "192.0.2.10", Leave: true})
-	if _, err := (rewriter).Check(ctx, in); err != nil {
+	if _, err := rewriter.Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(configRel)))

@@ -97,7 +97,7 @@ func read(t *testing.T, dir string) *sabconf.File {
 // the obfuscated server password are the app's own and stay as they are.
 func TestRewritesThePathsAndSwitchesTheLoginOff(t *testing.T) {
 	in := input(t, sourcePlan)
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestRewritesThePathsAndSwitchesTheLoginOff(t *testing.T) {
 		t.Fatalf("Check wrote to the file:\n%s", before)
 	}
 
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	f := read(t, in.Dir)
@@ -155,14 +155,14 @@ func TestAPathNoRuleCoversBlocks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, configName), []byte(ini), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rep.Blocked() {
 		t.Fatalf("uncovered = %v, want the path reported", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err == nil {
+	if _, err := rewriter.Write(context.Background(), in); err == nil {
 		t.Fatal("Write succeeded with an uncovered path")
 	}
 	if got, _ := read(t, in.Dir).Get("misc", "complete_dir"); got != "/srv/elsewhere/complete" {
@@ -174,7 +174,7 @@ func TestAPathNoRuleCoversBlocks(t *testing.T) {
 // this package does not own is unchanged.
 func TestTheFileIsOnlyTouchedWhereItMust(t *testing.T) {
 	in := input(t, sourcePlan)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(filepath.Join(in.Dir, configName))
@@ -189,7 +189,7 @@ func TestTheFileIsOnlyTouchedWhereItMust(t *testing.T) {
 			t.Errorf("the rewrite lost %q:\n%s", keep, raw)
 		}
 	}
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}

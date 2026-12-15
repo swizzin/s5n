@@ -59,7 +59,7 @@ func TestCheckReportsTheChartsKeysAndWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestCheckReportsTheChartsKeysAndWritesNothing(t *testing.T) {
 
 func TestWriteResetsTheChartsKeysAndKeepsTheRest(t *testing.T) {
 	in := input(t)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, "nzbhydra.yml"))
@@ -150,7 +150,7 @@ func TestAMissingFileIsANote(t *testing.T) {
 func TestAnUnknownPortIsRefused(t *testing.T) {
 	in := input(t)
 	in.Targets = nil
-	if _, err := (rewriter).Write(context.Background(), in); err == nil {
+	if _, err := rewriter.Write(context.Background(), in); err == nil {
 		t.Fatal("the rewriter wrote a file without knowing the chart's port")
 	}
 }
@@ -160,7 +160,7 @@ func TestAFileThatIsNotTheAppsIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, "nzbhydra.yml"), []byte("something: else\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err == nil {
+	if _, err := rewriter.Write(context.Background(), in); err == nil {
 		t.Fatal("the rewriter accepted a file without the app's main block")
 	}
 }

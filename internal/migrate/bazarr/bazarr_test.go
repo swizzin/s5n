@@ -227,7 +227,7 @@ func TestRewritesBothArrsAndTheLibrary(t *testing.T) {
 		t.Fatal("Check changed the settings file")
 	}
 
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	assertWrittenSettings(t, in.Dir)
@@ -242,7 +242,7 @@ func TestRewritesBothArrsAndTheLibrary(t *testing.T) {
 		t.Fatalf("second check = %+v, want no changes", again)
 	}
 	written := mustRead(t, filepath.Join(in.Dir, settingsFile))
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if string(mustRead(t, filepath.Join(in.Dir, settingsFile))) != string(written) {
@@ -275,7 +275,7 @@ func TestASwitchedOffSideIsLeftAndSaidSo(t *testing.T) {
 	if len(rep.Left) != 1 || rep.Left[0].Where != "radarr.ip" || !strings.Contains(rep.Left[0].Why, "switched off") {
 		t.Fatalf("Left = %+v, want the radarr side left and explained", rep.Left)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := parseSettings(mustRead(t, filepath.Join(in.Dir, settingsFile))).scalar("radarr", "ip"); v != "203.0.113.9" {
@@ -355,7 +355,7 @@ func TestAStoredPathNoRuleCoversBlocks(t *testing.T) {
 // one.
 func TestTheFileIsOnlyTouchedWhereItMust(t *testing.T) {
 	in := setup(t)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	want := strings.NewReplacer(

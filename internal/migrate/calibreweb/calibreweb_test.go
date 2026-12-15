@@ -131,7 +131,7 @@ func TestRewritesTheLibraryAndLeavesTheUsers(t *testing.T) {
 		}
 	}
 
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if v := query(t, in, `SELECT config_calibre_dir FROM settings`); v.(sql.NullString).String != "/data/media/books" {
@@ -163,7 +163,7 @@ func TestRewritesTheSplitLibraryOnlyWhileItIsOn(t *testing.T) {
 		return a
 	}()
 	in.Plan = p
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if v := query(t, in, `SELECT config_calibre_split_dir FROM settings`); v.(sql.NullString).String != "/data/downloads/books" {
@@ -171,11 +171,11 @@ func TestRewritesTheSplitLibraryOnlyWhileItIsOn(t *testing.T) {
 	}
 
 	off := setup(t, fixture)
-	if _, err := (rewriter).Write(context.Background(), off); err != nil {
+	if _, err := rewriter.Write(context.Background(), off); err != nil {
 		t.Fatal(err)
 	}
 	// The fixture's split directory is empty and the split is off: no change row.
-	rep, err := (rewriter).Check(context.Background(), off)
+	rep, err := rewriter.Check(context.Background(), off)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestAnUncoveredLibraryBlocksTheWrite(t *testing.T) {
 	p.Apps["calibre-web"] = a
 	in.Plan = p
 
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestAnUncoveredLibraryBlocksTheWrite(t *testing.T) {
 // A second pass over a written copy has nothing to report.
 func TestASecondPassChangesNothing(t *testing.T) {
 	in := setup(t, fixture)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := rewriter.Check(context.Background(), in)

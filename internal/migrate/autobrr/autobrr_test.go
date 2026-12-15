@@ -162,7 +162,7 @@ func TestArrRowResolvesByItsURLPath(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("an Arr URL with a path on a host of paths is not settled: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readClients(t, in.Dir)[2].host; got != "http://sonarr:8989/sonarr" {
@@ -220,7 +220,7 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 
@@ -295,7 +295,7 @@ func TestRewritesPathsAndConnections(t *testing.T) {
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t, dbFixture)
 	before := rewritetest.TreeHash(t, in.Dir)
-	if _, err := (rewriter).Check(context.Background(), in); err != nil {
+	if _, err := rewriter.Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {
@@ -314,7 +314,7 @@ func TestUncoveredActionPathBlocks(t *testing.T) {
 	if len(rep.Uncovered) != 1 || rep.Uncovered[0].Key != "action.download_path" {
 		t.Fatalf("Uncovered = %v", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -387,7 +387,7 @@ func TestDisabledClientIsLeft(t *testing.T) {
 	if !strings.Contains(rep.Left[0].Why, "switched off") {
 		t.Errorf("why = %q, want it to say the client is switched off", rep.Left[0].Why)
 	}
-	if _, err := (rewriter).Write(ctx, off); err != nil {
+	if _, err := rewriter.Write(ctx, off); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readClients(t, off.Dir)[1]; got.host != "192.0.2.10" {
@@ -416,7 +416,7 @@ func TestClientTypeBoxDoesNotRunIsLeft(t *testing.T) {
 	if !strings.Contains(rep.Left[0].Why, "DELUGE") {
 		t.Errorf("why = %q, want it to name the client's type", rep.Left[0].Why)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readClients(t, in.Dir)[2]; got.host != "192.0.2.10" || got.port != 8112 {
@@ -445,7 +445,7 @@ func TestLidarrClient(t *testing.T) {
 	if len(rep.Left) != 0 {
 		t.Errorf("Left = %+v, want none: box runs the app this client dials", rep.Left)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	// A bare host and a port column, like the Sonarr row: it keeps that shape.

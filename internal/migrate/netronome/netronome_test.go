@@ -132,7 +132,7 @@ func TestCarriesTheDatabaseAndDropsTheChartsConfig(t *testing.T) {
 		}
 	}
 
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(in.Dir, configName)); !os.IsNotExist(err) {
@@ -148,7 +148,7 @@ func TestCarriesTheDatabaseAndDropsTheChartsConfig(t *testing.T) {
 // check reported, and the next run must not report it again.
 func TestASecondPassOverItsOwnWorkIsClean(t *testing.T) {
 	in := setup(t, configFixture, dbFixture)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	rep, err := rewriter.Check(context.Background(), in)
@@ -173,7 +173,7 @@ func TestTheWriteMakesExactlyWhatTheCheckReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	wrote, err := (rewriter).Write(context.Background(), setup(t, configFixture, dbFixture))
+	wrote, err := rewriter.Write(context.Background(), setup(t, configFixture, dbFixture))
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -205,7 +205,7 @@ port = 7575
 	writeFile(t, filepath.Join(dir, named+"-wal"), "wal")
 	in := rewrite.Input{App: "netronome", Dir: dir}
 
-	rep, err := (rewriter).Write(context.Background(), in)
+	rep, err := rewriter.Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -254,7 +254,7 @@ path = "history.db"
 `)
 	writeDB(t, filepath.Join(dir, "history.db"), dbFixture)
 	in := rewrite.Input{App: "netronome", Dir: dir}
-	rep, err := (rewriter).Write(context.Background(), in)
+	rep, err := rewriter.Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestASourceThatNeverRanHasNothingToCarry(t *testing.T) {
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t, configFixture, dbFixture)
 	before := rewritetest.TreeHash(t, in.Dir)
-	if _, err := (rewriter).Check(context.Background(), in); err != nil {
+	if _, err := rewriter.Check(context.Background(), in); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {

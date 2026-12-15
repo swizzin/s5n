@@ -190,7 +190,7 @@ func TestRewritesDirectoriesAndConnections(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))
@@ -258,7 +258,7 @@ func TestHistoryPathNeitherBlocksNorRewrites(t *testing.T) {
 	if rep.Blocked() {
 		t.Error("history blocked the migration")
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := readColumn(t, in.Dir, "media_request", "rootFolder"); got != "/mnt/other/Requests" {
@@ -308,10 +308,10 @@ func TestMissingBaseURLIsAdded(t *testing.T) {
 		t.Fatal("fixture did not lose its baseUrl")
 	}
 	in := setup(t, settings)
-	if _, err := (rewriter).Check(ctx, in); err != nil {
+	if _, err := rewriter.Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))
@@ -330,7 +330,7 @@ func TestMissingBaseURLIsAdded(t *testing.T) {
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t, settingsFixture)
 	before := rewritetest.TreeHash(t, in.Dir)
-	if _, err := (rewriter).Check(context.Background(), in); err != nil {
+	if _, err := rewriter.Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {
@@ -349,7 +349,7 @@ func TestUncoveredLivePathBlocks(t *testing.T) {
 	if len(rep.Uncovered) != 1 || rep.Uncovered[0].Key != "override_rule.rootFolder" {
 		t.Fatalf("Uncovered = %v", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -425,7 +425,7 @@ func TestOverrideRuleNamesBothArrsAndTheyAgree(t *testing.T) {
 	if len(rep.Left) != 0 {
 		t.Errorf("Left = %+v, want none: both Arrs give the same folder", rep.Left)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := readColumn(t, in.Dir, "override_rule", "rootFolder"); got != "/data/media/Shared" {
@@ -462,7 +462,7 @@ func TestOverrideRuleBothArrsDisagreeIsLeft(t *testing.T) {
 	if !strings.Contains(rep.Left[0].Detail, "do not agree about /srv/media/Shared") {
 		t.Errorf("detail = %q, want the sentence naming the folder", rep.Left[0].Detail)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := readColumn(t, in.Dir, "override_rule", "rootFolder"); got != "/srv/media/Shared" {
@@ -498,10 +498,10 @@ func TestMediaRequestMovesByTheArrItWasSentTo(t *testing.T) {
 	// Seerr's own table knows nothing about the library; the Arrs' rules move these.
 	in.Plan.Apps["seerr"] = plan.App{Kind: plan.Kubernetes, Source: "seerr", Config: "/srv/apps/seerr"}
 
-	if _, err := (rewriter).Check(ctx, in); err != nil {
+	if _, err := rewriter.Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sqlitedb.OpenReadOnly(ctx, filepath.Join(in.Dir, filepath.FromSlash(dbName)))
@@ -607,7 +607,7 @@ func TestJellyfinModeMovesTheServerItSignsInTo(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(in.Dir, settingsName))

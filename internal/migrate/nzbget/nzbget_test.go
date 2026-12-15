@@ -69,7 +69,7 @@ func input(t *testing.T, doc, conf string) rewrite.Input {
 // the server, the port and the login are the app's own.
 func TestRewritesTheRootsAndCategoryDirectories(t *testing.T) {
 	in := input(t, sourcePlan, sourceConf)
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestRewritesTheRootsAndCategoryDirectories(t *testing.T) {
 		t.Fatalf("Check wrote to the file:\n%s", before)
 	}
 
-	rep, err = (rewriter).Write(context.Background(), in)
+	rep, err = rewriter.Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}
@@ -125,14 +125,14 @@ func TestRewritesTheRootsAndCategoryDirectories(t *testing.T) {
 // settle a source path, and a gap stops every app before one file is written.
 func TestAnAbsolutePathWithNoRuleBlocksTheWrite(t *testing.T) {
 	in := input(t, strings.Replace(sourcePlan, "/downloads\n        to: /data/downloads", "/elsewhere\n        to: /data/downloads", 1), sourceConf)
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 	if len(rep.Uncovered) == 0 {
 		t.Fatalf("no gap was reported for a path the plan does not cover")
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err == nil {
+	if _, err := rewriter.Write(context.Background(), in); err == nil {
 		t.Fatal("Write accepted a plan with a gap")
 	}
 }
@@ -146,7 +146,7 @@ func TestTheImagesOwnConfigIsAlreadyCoherent(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := input(t, sourcePlan, string(raw))
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestAMissingConfIsNotedNotFailed(t *testing.T) {
 	if err := os.Remove(filepath.Join(in.Dir, configName)); err != nil {
 		t.Fatal(err)
 	}
-	rep, err := (rewriter).Check(context.Background(), in)
+	rep, err := rewriter.Check(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -202,7 +202,7 @@ Category1.DestDir=/downloads/complete/tv
 // edit: the config claim moves them.
 func TestTheImagesOwnPathsAreTheChartImages(t *testing.T) {
 	in := input(t, sourcePlan, linuxserverConf)
-	rep, err := (rewriter).Write(context.Background(), in)
+	rep, err := rewriter.Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("Write: %v", err)
 	}

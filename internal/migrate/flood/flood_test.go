@@ -66,7 +66,7 @@ func TestOneAccountBecomesTheAccountFloodReadsWithoutALogin(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("the fixture's paths are all under rules: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 
@@ -110,7 +110,7 @@ func TestASourceWithNoAccountsIsRewrittenWhereItIs(t *testing.T) {
 	if rep.Blocked() || len(rep.Notes) != 0 {
 		t.Fatalf("a source with no accounts has nothing to move: blocked=%v notes=%v", rep.Blocked(), rep.Notes)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := ruleDestinations(t, in.Dir, "db", noLoginAccount); got != "/data/downloads/Feeds" {
@@ -145,7 +145,7 @@ func TestASecondAccountIsKeptAndNamed(t *testing.T) {
 	if strings.Join(left, ",") != "Transmission" {
 		t.Errorf("left = %v, want the one Transmission connection", left)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	for _, account := range []string{"qwH6s7BUFEcPswiB", "N8zGYFAgaqxlW2B4"} {
@@ -192,7 +192,7 @@ func TestAnAccountRowWithNoDirectoryIsNotMoved(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("a row with no directory is not a gap: %v", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(in.Dir, "db", noLoginAccount)); !os.IsNotExist(err) {
@@ -222,7 +222,7 @@ func TestAnUncoveredDestinationStopsTheRun(t *testing.T) {
 	if len(rep.Uncovered) != 1 || rep.Uncovered[0].Path != "/srv/other/Feeds" {
 		t.Fatalf("Uncovered = %v, want the rule's destination", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Fatal("Write succeeded on an uncovered destination")
 	}
 	after, err := os.ReadFile(file)
@@ -265,7 +265,7 @@ func TestAnUncoveredMountPointIsLeftAndNamed(t *testing.T) {
 	if strings.Join(names, ",") != "/mnt/other" {
 		t.Errorf("Left = %v, want the mount point the box does not have", names)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 }
@@ -276,7 +276,7 @@ func TestCheckWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t, "account")
 	before := snapshot(t, in.Dir)
-	if _, err := (rewriter).Check(ctx, in); err != nil {
+	if _, err := rewriter.Check(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if after := snapshot(t, in.Dir); after != before {

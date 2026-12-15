@@ -128,7 +128,7 @@ func TestCheckReportsTheChartsKeysAndWritesNothing(t *testing.T) {
 
 func TestWriteSetsTheChartsKeysAndKeepsTheOperators(t *testing.T) {
 	in := input(t)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	got := readConfig(t, in)
@@ -166,14 +166,14 @@ func TestWriteSetsTheChartsKeysAndKeepsTheOperators(t *testing.T) {
 
 func TestASecondWriteChangesNothing(t *testing.T) {
 	in := input(t)
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	before, err := os.ReadFile(filepath.Join(in.Dir, "Jackett", "ServerConfig.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep, err := (rewriter).Write(context.Background(), in)
+	rep, err := rewriter.Write(context.Background(), in)
 	if err != nil {
 		t.Fatalf("second Write: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestAnUncoveredBlackholeStopsTheWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err == nil {
+	if _, err := rewriter.Write(context.Background(), in); err == nil {
 		t.Fatal("Write went ahead with a path the plan does not settle")
 	}
 	after, err := os.ReadFile(filepath.Join(in.Dir, "Jackett", "ServerConfig.json"))
@@ -220,7 +220,7 @@ func TestAFileTheAppDidNotWriteIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in.Dir, "Jackett", "ServerConfig.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (rewriter).Check(context.Background(), in); err == nil {
+	if _, err := rewriter.Check(context.Background(), in); err == nil {
 		t.Fatal("a half-written settings file was guessed at")
 	}
 }

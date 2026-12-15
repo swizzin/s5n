@@ -96,12 +96,12 @@ func rewritten(t *testing.T, text string) map[string]string {
 	t.Helper()
 	in := setupFile(t, text)
 	ctx := context.Background()
-	if rep, err := (rewriter).Check(ctx, in); err != nil {
+	if rep, err := rewriter.Check(ctx, in); err != nil {
 		t.Fatal(err)
 	} else if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	return read(t, in.Dir)
@@ -137,7 +137,7 @@ func TestRewritesPathsAddressesAndListenSettings(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v, unclassified %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, in.Dir)
@@ -250,7 +250,7 @@ func lookupFold(ini map[string]string, where string) (string, bool) {
 func TestKeepsTheKeySpellingOnDisk(t *testing.T) {
 	in := setupFile(t, respelled(fixture))
 	ctx := context.Background()
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(filepath.Join(in.Dir, configName))
@@ -305,7 +305,7 @@ func TestReportNamesTheSpellingTheFileUses(t *testing.T) {
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t)
 	before := rewritetest.TreeHash(t, in.Dir)
-	if _, err := (rewriter).Check(context.Background(), in); err != nil {
+	if _, err := rewriter.Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {
@@ -331,7 +331,7 @@ func TestUncoveredPathBlocks(t *testing.T) {
 	if !rep.Blocked() {
 		t.Error("an uncovered path did not block")
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an uncovered path")
 	}
 }
@@ -375,7 +375,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("a discovered Service was not settled: %v", rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, in.Dir)["PMS/pms_ip"]; got != "plex" {
@@ -437,7 +437,7 @@ func TestSwitchesTheAppsOwnLoginOffAndSaysSo(t *testing.T) {
 	if !said {
 		t.Fatalf("the plan does not say the app's own login is off: %v", rep.Notes)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	got := read(t, in.Dir)
@@ -471,7 +471,7 @@ func TestTheImagesOwnGitPathIsEmptied(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: uncovered %v", rep.Uncovered)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(t, in.Dir)["General/git_path"]; got != "" {

@@ -75,7 +75,7 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 		INSERT INTO dashboard_settings (id, user_id) VALUES (1, 1);`)
 	before := rewritetest.TreeHash(t, in.Dir)
 
-	rep, err := (rewriter).Check(ctx, in)
+	rep, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 		t.Errorf("Check wrote something: %s -> %s", before, after)
 	}
 
-	wrote, err := (rewriter).Write(ctx, in)
+	wrote, err := rewriter.Write(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestTheAccountsNameBecomesBoxs(t *testing.T) {
 		t.Errorf("the dashboard settings refer to user %v, want the same row 1", refs)
 	}
 
-	again, err := (rewriter).Check(ctx, in)
+	again, err := rewriter.Check(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestAnAccountAlreadyBoxsIsNotRenamed(t *testing.T) {
 	if len(rep.Accounts) != 0 {
 		t.Errorf("an account already named s5n was reported as %+v", rep.Accounts)
 	}
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if name, _ := userRows(t, in.Dir); name != "s5n" {
@@ -140,7 +140,7 @@ func TestNoAccountIsNothingToDo(t *testing.T) {
 		if sql != "" {
 			exec(t, in.Dir, sql)
 		}
-		rep, err := (rewriter).Check(ctx, in)
+		rep, err := rewriter.Check(ctx, in)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

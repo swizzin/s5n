@@ -176,7 +176,7 @@ func TestRewritesEveryConnection(t *testing.T) {
 		}
 	}
 
-	if _, err := (rewriter).Write(context.Background(), in); err != nil {
+	if _, err := rewriter.Write(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	values := readSettingsRow(t, in.Dir)
@@ -219,7 +219,7 @@ func TestRewritesEveryConnection(t *testing.T) {
 func TestCheckWritesNothing(t *testing.T) {
 	in := setup(t)
 	before := rewritetest.TreeHash(t, in.Dir)
-	if _, err := (rewriter).Check(context.Background(), in); err != nil {
+	if _, err := rewriter.Check(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	if after := rewritetest.TreeHash(t, in.Dir); after != before {
@@ -242,7 +242,7 @@ func TestUnclassifiedAddressBlocks(t *testing.T) {
 		got.File != dbName || got.Where != "settings.seerr_url" {
 		t.Errorf("Unclassified[0] = %+v", got)
 	}
-	if _, err := (rewriter).Write(ctx, in); err == nil {
+	if _, err := rewriter.Write(ctx, in); err == nil {
 		t.Error("Write ran with an unclassified address")
 	}
 	// The left-as-stored case is the plan saying so.
@@ -324,7 +324,7 @@ func TestURLColumnsResolveByPath(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("URLs with paths on a host of paths are not settled: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	if got := readSettingsRow(t, in.Dir)["download_client_url"]; got != "http://qbittorrent:8080" {
@@ -391,7 +391,7 @@ func TestUnparseableURLIsRefused(t *testing.T) {
 	ctx := context.Background()
 	in := setup(t)
 	exec(t, in.Dir, `UPDATE radarr_settings SET url = 'not a url'`)
-	if _, err := (rewriter).Check(ctx, in); err == nil {
+	if _, err := rewriter.Check(ctx, in); err == nil {
 		t.Error("a settings value that is not a URL did not stop the run")
 	}
 }

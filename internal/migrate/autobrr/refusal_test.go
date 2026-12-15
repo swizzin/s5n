@@ -53,7 +53,7 @@ func TestArrClientHostStaysAURL(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("Blocked: %v %v", rep.Uncovered, rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readClients(t, in.Dir)[2].host, "http://sonarr:8989/sonarr"; got != want {
@@ -77,7 +77,7 @@ func TestQbittorrentURLHostKeepsItsPortColumn(t *testing.T) {
 	if rep.Blocked() {
 		t.Fatalf("a qBittorrent row at http://localhost, port column 8081, was not read at 8081: %v", rep.Unclassified)
 	}
-	if _, err := (rewriter).Write(ctx, in); err != nil {
+	if _, err := rewriter.Write(ctx, in); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readClients(t, in.Dir)[1], (client{"qbittorrent", 8080, 0}); got != want {
