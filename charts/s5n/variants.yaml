@@ -147,8 +147,8 @@ sonarr:
 radarr:
   default:
     repository: ghcr.io/home-operations/radarr
-    tag: "7.1.0.10948"
-    digest: sha256:d259bde2be6b1997c1832cf981d50017f919b305ed3dc9ce445c4661956553f3
+    tag: "7.1.1.11035"
+    digest: sha256:413f77b7d1620fab6cf6910f1872d86326d0f18bb6eef9c5c98cdbb497670a2c
 
 prowlarr:
   default:
@@ -164,8 +164,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.143"
-    digest: sha256:06c033c1ff50eb99bd2f02070571a0c619a9f86cf7fe6cba24b78187d5f85e47
+    tag: "0.25.176"
+    digest: sha256:20101f03d0053574d8259bc50f60a21f610d8bb7fe928637329fa3a6f5230b8b
 
 nzbhydra2:
   default:
@@ -187,8 +187,8 @@ lidarr:
 bazarr:
   default:
     repository: ghcr.io/home-operations/bazarr
-    tag: "1.6.2"
-    digest: sha256:6c40dfa683f767d28d1dc502837ed0a5a57682a84231f03e704e2b3f61b25a46
+    tag: "1.6.3"
+    digest: sha256:5afbb62d26aab61e98f0e238176d0d0e06618c17f48e02a7c201262de2bfe1a9
 
 sabnzbd:
   default:
