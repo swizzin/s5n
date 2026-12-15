@@ -387,5 +387,3 @@ func TestUnsettledQbittorrentDownloaderProposesTheBoxsClient(t *testing.T) {
 		t.Errorf("Unclassified = %v, want the address still reported and left", rep.Unclassified)
 	}
 }
-
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.

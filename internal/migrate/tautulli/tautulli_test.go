@@ -400,8 +400,6 @@ func read(t *testing.T, dir string) map[string]string {
 	return out
 }
 
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.
-
 // withLogin is the fixture with the source's own web login configured: a name, a
 // hashed password and the two flags saying the value is a hash.
 const withLogin = `[General]

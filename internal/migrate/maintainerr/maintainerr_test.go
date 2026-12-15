@@ -467,5 +467,3 @@ func readURL(t *testing.T, dir, table string) string {
 	}
 	return out
 }
-
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.

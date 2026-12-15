@@ -548,8 +548,6 @@ func readColumn(t *testing.T, dir, table, column string) string {
 	return out
 }
 
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.
-
 // jellyfinSettings is a Seerr set up against a Jellyfin: the server it signs its
 // people in to and dials is that block, not Plex's.
 const jellyfinSettings = `{

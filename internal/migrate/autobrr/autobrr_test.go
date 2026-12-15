@@ -524,5 +524,3 @@ func readActions(t *testing.T, dir string) map[string]string {
 		"save_path": save, "download_path": download,
 	}
 }
-
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.

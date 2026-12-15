@@ -627,5 +627,3 @@ func exec(t *testing.T, dir, sql string) {
 		t.Fatal(err)
 	}
 }
-
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.

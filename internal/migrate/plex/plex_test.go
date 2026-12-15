@@ -313,8 +313,6 @@ func TestDatabaseInTheDataDir(t *testing.T) {
 	}
 }
 
-// treeHash is every file's name, mode and bytes: a pass that writes changes it.
-
 // TestFollowsTheLibrarysCategory: the plan's rule for the library directory is more
 // specific than the library's, so roots and files follow it onto the category.
 func TestFollowsTheLibrarysCategory(t *testing.T) {

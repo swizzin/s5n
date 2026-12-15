@@ -373,5 +373,3 @@ func hasNote(rep rewrite.Report, want string) bool {
 	}
 	return false
 }
-
-// treeHash is every name and byte of a directory, in one digest.
