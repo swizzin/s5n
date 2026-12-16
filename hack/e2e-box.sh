@@ -507,7 +507,7 @@ box_logs() {
 # box only installs published charts (docs/box.md), so the e2e publishes one from this
 # tree to a distribution container on 127.0.0.1 -- the only host box speaks plain HTTP
 # to. The kind cluster never pulls the chart: box runs on the host.
-REGISTRY_IMAGE=registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2  # renovate: datasource=docker
+REGISTRY_IMAGE=registry:3@sha256:41d26afe8fcc6a4207477775043700b6a3af939268b9d5b44b8af9bd6aeef2c0  # renovate: datasource=docker
 REGISTRY=s5n-e2e-registry-${SCENARIO}-${E2E_ID}
 log "OCI registry (distribution 3.1.2) on 127.0.0.1 only (container ${REGISTRY})"
 docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
