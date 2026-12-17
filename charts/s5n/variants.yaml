@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.188"
-    digest: sha256:c7a13a252211ec3d5ca6bd9daab374e02174df14d7f44e12c065f58d2c769971
+    tag: "0.25.204"
+    digest: sha256:0ee72c354c8b42babeefa03b44c890de3b1d229bb492c4b521fc62180699e85c
 
 nzbhydra2:
   default:
@@ -174,7 +174,7 @@ sabnzbd:
     # only what the environment cannot express (internal/sabconf).
     repository: ghcr.io/home-operations/sabnzbd
     tag: "5.2.0"
-    digest: sha256:1994bfa20c4caa21f37fecc4c8f0939db98ee6d6863b2c9505f92bded022f986
+    digest: sha256:ad31f86a7bcbdb6503ccef8e1df94b02271106de9d857de4ce9f303f3a46b810
 
 nzbget:
   default:
