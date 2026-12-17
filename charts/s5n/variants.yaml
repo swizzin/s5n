@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.176"
-    digest: sha256:20101f03d0053574d8259bc50f60a21f610d8bb7fe928637329fa3a6f5230b8b
+    tag: "0.25.188"
+    digest: sha256:c7a13a252211ec3d5ca6bd9daab374e02174df14d7f44e12c065f58d2c769971
 
 nzbhydra2:
   default:
