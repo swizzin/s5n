@@ -2030,6 +2030,23 @@ data. Everything it will change is written down before it changes anything.
   and an unattended run without the flag refuses in one line naming it. That answer
   is checked against the mounts discovery read: a directory none of them is under is
   not this source's data.
+- **Every stored path is adopted (decided).** Discovery reads every data path the apps
+  stored, across every app and client in the plan, and translates each one to a host
+  path through the app's own mounts. It groups the host paths by filesystem. The
+  anchored root's filesystem widens to the deepest common directory of the anchored
+  root and every stored path on that filesystem; `data.downloads` and `data.media` are
+  relative to the wider root and may be nested (`data/torrents`). Each other filesystem
+  gets its own root, at its paths' deepest common directory, adopted as an extra mount
+  at `/data/<name>` (`storage.mounts.<name>.path`). The mount name comes from the
+  root's base name, lowercased and reduced to the grant's allowed characters, with
+  `-2`, `-3` when names clash. Hardlinks never crossed filesystems on the source, so
+  the Arrs copy on import there. A root that would be `/` or a system tree (`/bin`,
+  `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/root`, `/run`, `/sbin`,
+  `/sys`, `/usr`, `/var`, or `/home` itself) is refused with the `mv` that moves one
+  tree beside the other, then run discovery again. A host-backed mount that holds no
+  stored path stays ignored, as before. The plan's `data` is a list of
+  `{root, mount, downloads, media, folders}`; exactly one entry has no `mount`, and
+  only that primary entry carries downloads, media and folders.
 - **Downloads and media are each optional (decided).** A source can have no
   downloads directory (no client ran), no library (nothing mounted one), or neither;
   `data.downloads` and `data.media` are written only for the directory the source
