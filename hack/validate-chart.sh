@@ -875,12 +875,13 @@ echo "== filebrowser render: one wait-for-login on its own pod, none on qui or a
 
 # No app route keeps Envoy's 15s request timeout: a long request (autobrr cleaning a large
 # database, an Arr's bulk import) answered 504 by the gateway is cut off in the app too.
-# Only the slash redirect, which has no backend, has none to set.
+# Only the slash redirect, which has no backend, has none to set. The dashboard route is
+# checked with its own block: its API rule lifts the timeout, its page rule serves files.
 routes=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/catalog-values.yaml |
-  awk '/^---/{if(kind=="HTTPRoute")print name, refs, zero; kind=""; name=""; refs=0; zero=0}
+  awk '/^---/{if(kind=="HTTPRoute" && name != "t-dashboard")print name, refs, zero; kind=""; name=""; refs=0; zero=0}
        /^kind: /{kind=$2} /^  name: /{if(name=="")name=$2}
        /^ *backendRefs:/{refs++} /^ *request: 0s$/{zero++}
-       END{if(kind=="HTTPRoute")print name, refs, zero}')
+       END{if(kind=="HTTPRoute" && name != "t-dashboard")print name, refs, zero}')
 [ -n "$routes" ] || { echo "the catalog render has no HTTPRoute"; exit 1; }
 while read -r name refs zero; do
   [ "$refs" -gt 0 ] || continue
@@ -1532,15 +1533,23 @@ if "routes" in json.loads(os.environ["ROUTES_DEFAULT"]):
 PY
 echo "== apps.<app>.route: wiring.json carries the printed apps' state, false only where the Gateway publishes none"
 
-# The dashboard is off by default, so the default render carries none of it. On, it is one
-# ConfigMap, one Deployment and Service under the API's own ServiceAccount, a route whose
-# API rule has no request timeout (the status stream is one connection) and whose page rule
-# goes to the same Service, and the API's own policy. The API reads each app's status from
-# its Service's EndpointSlices, so its Role is endpointslices get/list/watch and nothing
-# else, no app's policy admits it, and its only egress is the API server. The page's files
-# are in the s5n image, so the one pod serves them.
-if grep -qi dashboard <<<"$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml)"; then
-  echo "the default render carries the dashboard: it is off by default"; exit 1
+# The dashboard is on by default: the default render carries the ConfigMap, Deployment,
+# Service, route, Role and NetworkPolicy, and a render that turns it off carries none of
+# them. On, it is one pod serving the page and the API: a route whose API rule has no
+# request timeout (the status stream is one connection) and whose page rule goes to the
+# same Service, and the API's own policy. The API reads each app's status from its
+# Service's EndpointSlices, so its Role is endpointslices get/list/watch and nothing else,
+# no app's policy admits it, and its only egress is the API server. The page's files are
+# in the s5n image, so the one pod serves them.
+default_dashboard_objects=$(route_objects charts/s5n/ci/default-values.yaml)
+for want in ConfigMap/t-dashboard Deployment/t-dashboard-api Service/t-dashboard-api \
+            HTTPRoute/t-dashboard Role/t-dashboard-api NetworkPolicy/t-dashboard-api; do
+  has_object "$want" "$default_dashboard_objects" ||
+    { echo "the default render has no ${want}: the dashboard is on by default"; exit 1; }
+done
+if grep -qi dashboard <<<"$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/default-values.yaml \
+  --set dashboard.enabled=false)"; then
+  echo "dashboard.enabled=false still renders the dashboard"; exit 1
 fi
 dash=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/dashboard-values.yaml \
   --set 'networkPolicy.apiServerCIDRs[0]=10.0.0.1/32')
@@ -1675,7 +1684,7 @@ docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 cm = next(d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "t-dashboard")
 print(next(a.get("version", "-") for a in json.loads(cm["data"]["apps.json"])["apps"] if a["id"] == "sonarr"))')
 [ "$digest_version" = - ] || { echo "a digest-only pin still names a version ($digest_version)"; exit 1; }
-echo "== dashboard: off by default; on, one pod serves the page and the API, status comes from EndpointSlices under a get/list/watch Role, no app admits the API, its egress is the API server, and the attention record is an optional read-only mount"
+echo "== dashboard: on by default; one pod serves the page and the API, status comes from EndpointSlices under a get/list/watch Role, no app admits the API, its egress is the API server, the attention record is an optional read-only mount, and off renders none of it"
 
 # Every config init container's settings are the chart's JSON, decoded strictly by the
 # app's seeder at pod start. s5n seed --check decodes each rendered container's settings,

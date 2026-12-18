@@ -134,11 +134,11 @@ secrets:
   # while unclaimed, so it does nothing on an upgrade.
   plexClaimToken: ""
 
-# The dashboard: the box's front page at /, and the read-only API it reads its data from
-# (contract/box-api-v1.schema.json, served under /api/box/v1/). The page's files are in
-# the s5n image, so one pod serves both. Off by default.
+# The s5n dashboard: the apps on your box, at / behind the login. Its read-only API
+# under /api/box/v1/ answers from memory, and the page's files are in the s5n image, so
+# one pod serves both. On by default. To turn it off, set dashboard.enabled: false.
 dashboard:
-  enabled: false
+  enabled: true
   api:
     resources:
       # A request answers from memory: the config as bytes, its gzip copy, and one status
