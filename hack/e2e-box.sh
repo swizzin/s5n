@@ -724,11 +724,6 @@ if [ "$SCENARIO" = fresh ]; then
 
 tls:
   issuer: letsencrypt
-
-dashboard:
-  # One pod serves the page at / and the API whose status it shows, proved below
-  # behind the login.
-  enabled: true
 EOF
 fi
 

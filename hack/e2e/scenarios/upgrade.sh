@@ -496,12 +496,20 @@ wiring:
   image:
     tag: ${IMAGE_TAG}
 EOF
+  if grep -q '^dashboard:' "$WORK/values.yaml"; then
+    echo "the published install's values file names the dashboard: the default would prove nothing"; fail=1; return 0
+  fi
   if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
     --kubeconfig "$WORK/kubeconfig" >"$WORK/update-upgrade.txt" 2>&1; then
     cat "$WORK/update-upgrade.txt"
   else
     cat "$WORK/update-upgrade.txt"; fail=1; return 0
+  fi
+  # The update from 0.6.0 migrates the grant's old apps.*.enabled keys into this
+  # file, so it is not byte-identical; the dashboard needs no key written here.
+  if grep -q '^dashboard:' "$WORK/values.yaml"; then
+    echo "box update wrote a dashboard key into the values file"; fail=1
   fi
 
   # The plan: from, to, and one row per step the floors require.
@@ -558,5 +566,26 @@ PY
   gw_addr=$($K -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}') ||
     { echo "the Gateway has no address to ask the login at after the update"; fail=1; return 0; }
   upgrade_login "after the update" "$gw_addr"
+  # ---- the dashboard: on by default ----------------------------------------
+  # The published install's values file names no dashboard key; this chart's default
+  # renders it, and `box update` leaves the values file alone.
+  log "the dashboard: s5n-dashboard-api is Ready and answers behind the login"
+  $K -n "$NS" get deployment s5n-dashboard-api >/dev/null 2>&1 ||
+    { echo "the upgrade left no s5n-dashboard-api Deployment"; fail=1; }
+  $K -n "$NS" rollout status deployment/s5n-dashboard-api --timeout=300s >/dev/null ||
+    { echo "s5n-dashboard-api is not Ready after the update"; fail=1; }
+  local dash_jar="$WORK/upgrade-dashboard-jar.txt" dash_code
+  rm -f "$dash_jar"
+  portal_login "$dash_jar" "$LOGIN" "$AUTHELIA_PASSWORD" "https://${DOMAIN}/api/box/v1/apps" "$gw_addr" -
+  echo "  dashboard after the update: POST /auth/api/firstfactor: ${PORTAL_CODE}"
+  [ "$PORTAL_CODE" = 200 ] ||
+    { echo "the portal refused the box's own account for the dashboard after the update (${PORTAL_CODE})"; fail=1; }
+  dash_code=$(curl -sS -k -o /dev/null -w '%{http_code}' -b "$dash_jar" \
+    --resolve "${DOMAIN}:443:${gw_addr}" \
+    -H 'Accept: application/json' -H 'X-Requested-With: XMLHttpRequest' \
+    "https://${DOMAIN}/api/box/v1/apps" 2>/dev/null || true)
+  echo "  dashboard after the update: GET /api/box/v1/apps with that session: ${dash_code}"
+  [ "$dash_code" = 200 ] ||
+    { echo "the dashboard's API answered ${dash_code} after the update, want 200"; fail=1; }
 }
 

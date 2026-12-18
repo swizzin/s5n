@@ -194,6 +194,30 @@ if not doc.get("logout"):
 print("  dashboard: signed in as %s" % doc["user"])
 PY
 
+  # The edge overwrites a client-sent Remote-User, and the dashboard route has no
+  # header filter of its own: a forged header must still read as the admitted login.
+  code=$(curl -sS -o "$WORK/dashboard-me-forged.json" -w '%{http_code}' -b "$jar" \
+    --resolve "${DOMAIN}:443:${addr}" "${ca_args[@]}" \
+    -H 'Remote-User: intruder' \
+    -H 'Accept: application/json' -H 'X-Requested-With: XMLHttpRequest' \
+    "https://${DOMAIN}/api/box/v1/me" 2>"$WORK/dashboard.err" || true)
+  echo "  dashboard: GET /api/box/v1/me with a forged Remote-User: ${code}"
+  [ "$code" = 200 ] || { echo "me with a forged Remote-User answered ${code}"; fail=1; }
+  LOGIN="$LOGIN" python3 - "$WORK/dashboard-me-forged.json" <<'PY' || fail=1
+import json
+import os
+import sys
+
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except ValueError:
+    sys.exit("me with a forged Remote-User is not JSON: %r" % open(sys.argv[1], encoding="utf-8").read()[:200])
+if doc.get("user") != os.environ["LOGIN"]:
+    sys.exit("me with a forged Remote-User names %r, want the admitted account %r"
+             % (doc.get("user"), os.environ["LOGIN"]))
+print("  dashboard: a forged Remote-User still reads as %s" % doc["user"])
+PY
+
   # The status stream is one connection the route must not time out, and it opens with
   # the snapshot rather than an empty page.
   curl -sS -N --max-time 2 -b "$jar" \

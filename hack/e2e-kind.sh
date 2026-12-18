@@ -1481,10 +1481,13 @@ if [ -n "$asset" ]; then
 fi
 code=$(host_get "$SEERR_HOST" /api/v1/settings/public /dev/null)
 echo "GET https://${SEERR_HOST}/api/v1/settings/public -> ${code}"; [ "$code" = 200 ] || fail=1
-# The old path is gone from the box's own host: /seerr finds no route.
-code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/seerr/" || true)
-echo "GET https://${DOMAIN}/seerr/ -> ${code} (want 404)"
-[ "$code" = 404 ] || { echo "/seerr still answers ${code} on the box's host: a path route was left behind"; fail=1; }
+# The old path is gone from the box's own host: no route serves Seerr there, so
+# the dashboard's front-door route catches /seerr/ and answers its shell.
+code=$(gw_get -s -o "$WORK/seerr-old-path.html" -w '%{http_code}' "https://${DOMAIN}/seerr/" || true)
+echo "GET https://${DOMAIN}/seerr/ -> ${code} (want 200: the dashboard's shell)"
+[ "$code" = 200 ] || { echo "/seerr answered ${code} on the box's host, want the dashboard's shell"; fail=1; }
+grep -q '<title>s5n' "$WORK/seerr-old-path.html" ||
+  { echo "/seerr on the box's host did not land on the dashboard shell: a path route was left behind"; fail=1; }
 
 # Port 80 for the box's own name is a redirect; each app host's port-80 listener exists
 # for the challenge and the redirect.
@@ -3378,9 +3381,11 @@ echo "  qui/instance: ${qui_instance} (expected ok: its dial is unchanged)"
 if $K -n "$NS" get httproute qbittorrent >/dev/null 2>&1; then
   echo "apps.qbittorrent.route=false left its HTTPRoute behind"; fail=1
 fi
-code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/qbittorrent/" || true)
-echo "GET /qbittorrent/ via gateway -> ${code} (want 404: no route carries it)"
-[ "$code" = 404 ] || { echo "an unpublished app still answers through the Gateway: ${code}"; fail=1; }
+code=$(gw_get -s -o "$WORK/qbittorrent-route-off.html" -w '%{http_code}' "https://${DOMAIN}/qbittorrent/" || true)
+echo "GET /qbittorrent/ via gateway -> ${code} (want 200: the dashboard's shell)"
+[ "$code" = 200 ] || { echo "with its route off, /qbittorrent/ answered ${code}, want the dashboard's shell"; fail=1; }
+grep -q '<title>s5n' "$WORK/qbittorrent-route-off.html" ||
+  { echo "with its route off, /qbittorrent/ was not answered by the dashboard shell"; fail=1; }
 # The workload is untouched, and qui's own page still serves the instance it lists.
 ready=$($K -n "$NS" get statefulset qbittorrent -o jsonpath='{.status.readyReplicas}' || true)
 echo "  qBittorrent ready replicas: ${ready}"

@@ -33,6 +33,17 @@ next_patch() {
   python3 -c 'import sys; v = sys.argv[1].split("."); v[-1] = str(int(v[-1]) + 1); print(".".join(v))' "$1"
 }
 
+# dashboard_off_assert <when>: the box runs with dashboard.enabled: false. The values
+# file still carries the switch, and no dashboard Deployment or Service is rendered.
+dashboard_off_assert() {
+  local when=$1 found
+  grep -A1 '^dashboard:$' "$WORK/values.yaml" | grep -qx '  enabled: false' ||
+    { echo "the values file lost dashboard.enabled: false ${when}"; fail=1; }
+  found=$($K -n "$NS" get deployment,service -o name 2>/dev/null | grep -i dashboard || true)
+  [ -z "$found" ] ||
+    { echo "the dashboard rendered ${when} with dashboard.enabled: false: ${found}"; fail=1; }
+}
+
 # variant_pin <app>: "repository tag digest" from this tree's variants.yaml, the image release A runs.
 variant_pin() {
   python3 - "$1" <<'PY'
@@ -217,6 +228,13 @@ PY
 
 # shellcheck disable=SC2034 # read by another file of the run (hack/e2e-box.sh sources them all)
 update_box() {
+  # The dashboard is off for this box, and the update below leaves the values file alone.
+  cat >>"$WORK/values.yaml" <<'EOF'
+
+dashboard:
+  enabled: false
+EOF
+
   # ---- release A ------------------------------------------------------------
   log "box bootstrap: the platform layer, then root's first install (release A, ${CHART_VERSION})"
   if bootstrap "$WORK/bootstrap1.txt"; then
@@ -229,6 +247,7 @@ update_box() {
   has_receipt "$WORK/bootstrap1.txt" ||
     { echo "box did not report a healthy receipt"; fail=1; }
   [ "$fail" = 0 ] || return 0
+  dashboard_off_assert "after the install"
 
   # ---- a granted mount: a second host directory under /data -----------------
   # --paths-in-node is the scenario's standing switch, so the mount's point under the
@@ -469,6 +488,7 @@ EOF
 
   log "box update: the step moves both apps, and box puts sonarr back on the image it ran"
   update_b_started=$(date -u +%Y-%m-%dT%H:%M:%SZ) || true
+  values_before_update=$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)
   if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
     --kubeconfig "$WORK/kubeconfig" >"$WORK/update-b.txt" 2>&1; then
@@ -476,6 +496,9 @@ EOF
   else
     cat "$WORK/update-b.txt"; fail=1; return 0
   fi
+  [ "$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)" = "$values_before_update" ] ||
+    { echo "box update rewrote the values file"; fail=1; }
+  dashboard_off_assert "after the update"
 
   # The release from before the platform layer was passed over, not read: the plan
   # starts at the release this box runs.
@@ -671,6 +694,7 @@ PY
   log "release C: sonarr's image moves again, so the hold lapses"
   retag_pinned "$sonarr_repo" "$sonarr_digest" "$RESTORED_TAG" || { fail=1; return 0; }
   update_chart "$WORK/chart-c" "$release_c" sonarr "$RESTORED_TAG" prowlarr "$MOVED_TAG"
+  values_before_update=$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)
   if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
     --kubeconfig "$WORK/kubeconfig" >"$WORK/update-c.txt" 2>&1; then
@@ -678,6 +702,9 @@ PY
   else
     cat "$WORK/update-c.txt"; fail=1; return 0
   fi
+  [ "$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)" = "$values_before_update" ] ||
+    { echo "box update rewrote the values file on the release C step"; fail=1; }
+  dashboard_off_assert "after the release C update"
   grep -qF "sonarr moves with the release again: s5n ${release_c} pins ${RESTORED_TAG}, not ${BROKEN_TAG}" "$WORK/update-c.txt" ||
     { echo "box did not say the hold lapsed when ${release_c} pinned ${RESTORED_TAG}:"; grep -i "moves with the release again" "$WORK/update-c.txt" | head -3; fail=1; }
   wait_image_ready sonarr-0 "${sonarr_repo}:${RESTORED_TAG}" ||
