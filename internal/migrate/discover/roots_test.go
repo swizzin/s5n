@@ -11,6 +11,25 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 )
 
+// A stored path that does not exist yet (a watch folder or a category the app
+// would create) shares the filesystem of its nearest existing ancestor; it is
+// not a filesystem of its own.
+func TestDeviceOfAMissingPathUsesItsAncestor(t *testing.T) {
+	dir := t.TempDir()
+	d := &discovery{}
+	want, err := d.device(dir)
+	if err != nil {
+		t.Fatalf("device of an existing directory: %v", err)
+	}
+	got, err := d.device(filepath.Join(dir, "missing", "deeper"))
+	if err != nil {
+		t.Fatalf("device of a missing path: %v", err)
+	}
+	if got != want {
+		t.Fatalf("device of a missing path = %d, want %d (its existing ancestor's filesystem)", got, want)
+	}
+}
+
 func fastresume(t *testing.T, savePath string) []byte {
 	t.Helper()
 	v := bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
