@@ -105,10 +105,23 @@ apps:
 
 func TestLoadPlanNamesTheSnapshot(t *testing.T) {
 	snapshot := "/var/lib/s5n/migrate/migrate-20261117T090000Z-final.tar.gz"
-	if _, err := loadPlan(&bundle.Opened{Path: snapshot, Plan: []byte("version: 3\napps: {}\n")}); err == nil {
+	if _, err := loadPlan(&bundle.Opened{Path: snapshot, Plan: []byte("version: 4\napps: {}\n")}); err == nil {
 		t.Fatal("a plan of another version was accepted")
 	} else if !strings.Contains(err.Error(), snapshot+":"+archive.PlanName) {
 		t.Errorf("the refusal does not name the snapshot: %v", err)
+	}
+}
+
+func TestLoadPlanNamesTheWritingBox(t *testing.T) {
+	snapshot := "/var/lib/s5n/migrate/migrate-20261117T090000Z-final.tar.gz"
+	_, err := loadPlan(&bundle.Opened{Path: snapshot, Box: "1.2.3", Plan: []byte("version: 4\napps: {}\n")})
+	if err == nil {
+		t.Fatal("a newer plan was accepted")
+	}
+	for _, want := range []string{"newer box", "1.2.3", "box update"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal = %v, want it to name %q", err, want)
+		}
 	}
 }
 

@@ -117,7 +117,7 @@ func TestVersion1IsRefusedWithTheWayForward(t *testing.T) {
 	if !errors.As(err, &perr) {
 		t.Fatalf("error is %T, want *plan.Error: %v", err, err)
 	}
-	for _, want := range []string{"version 1", "this box reads version 2", "re-run `box migrate discover`"} {
+	for _, want := range []string{"version 1", "this box reads version 3", "re-run `box migrate discover`"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %q, want it to name %q", err, want)
 		}

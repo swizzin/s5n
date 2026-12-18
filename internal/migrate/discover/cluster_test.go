@@ -123,7 +123,7 @@ func TestClusterReadsALiveSource(t *testing.T) {
 	if !reflect.DeepEqual(p.Apps, want) {
 		t.Fatalf("apps:\n got %#v\nwant %#v", p.Apps, want)
 	}
-	if !reflect.DeepEqual(p.Data, &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"}) {
+	if !reflect.DeepEqual(p.PrimaryData(), &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"}) {
 		t.Fatalf("data: %#v", p.Data)
 	}
 	if !reflect.DeepEqual(p.Hosts, []plan.HostRule{{Service: "sonarr.media", App: "sonarr", Port: 80}}) {

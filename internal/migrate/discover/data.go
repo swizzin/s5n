@@ -69,7 +69,7 @@ var downloadClientNames = func() string {
 // cannot share an inode, the one thing this migration keeps. A source with no
 // download client at all has the person name the root (findDataWithoutClient).
 // The library's directories map onto box's categories.
-func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
+func (d *discovery) findData(ctx context.Context) ([]plan.Data, error) {
 	client, name := d.downloadClient()
 	if client == nil {
 		return d.findDataWithoutClient(ctx)
@@ -115,11 +115,15 @@ func (d *discovery) findData(ctx context.Context) (*plan.Data, error) {
 	if media != "" {
 		data.Folders = d.mediaFolders(root, media, placed)
 	}
-	if media != "" && downloads == media {
-		return nil, movedByHand(root, downloadsHost, mediaHosts,
-			fmt.Sprintf("the downloads and the library are both under %s", path.Join(root, media)))
+	entries, err := d.expandData(ctx, data, placed)
+	if err != nil {
+		return nil, err
 	}
-	return data, nil
+	if media != "" && data.Downloads == data.Media {
+		return nil, movedByHand(data.Root, downloadsHost, mediaHosts,
+			fmt.Sprintf("the downloads and the library are both under %s", path.Join(data.Root, data.Media)))
+	}
+	return entries, nil
 }
 
 // downloadClient is the instance of the first client in downloadClients the
@@ -201,7 +205,7 @@ func (d *discovery) downloadsTree(in *instance, name, savePath string, placed []
 // finds under it, the library from the Arrs' root folders and the mounts and the
 // downloads from the one mount that is not the library; either may be absent, and
 // a source with neither adopts the root alone.
-func (d *discovery) findDataWithoutClient(ctx context.Context) (*plan.Data, error) {
+func (d *discovery) findDataWithoutClient(ctx context.Context) ([]plan.Data, error) {
 	root, err := d.dataRoot()
 	if err != nil {
 		return nil, err
@@ -228,11 +232,15 @@ func (d *discovery) findDataWithoutClient(ctx context.Context) (*plan.Data, erro
 	if media != "" {
 		data.Folders = d.mediaFolders(root, media, placed)
 	}
-	if downloads != "" && downloads == media {
-		return nil, movedByHand(root, downloadsHost, mediaHosts,
-			fmt.Sprintf("the downloads and the library are both under %s", path.Join(root, media)))
+	entries, err := d.expandData(ctx, data, placed)
+	if err != nil {
+		return nil, err
 	}
-	return data, nil
+	if downloads != "" && data.Downloads == data.Media {
+		return nil, movedByHand(data.Root, downloadsHost, mediaHosts,
+			fmt.Sprintf("the downloads and the library are both under %s", path.Join(data.Root, data.Media)))
+	}
+	return entries, nil
 }
 
 // dataRoot is the root a source with no download client is adopted at: the one
@@ -738,7 +746,7 @@ func (d *discovery) transmissionSavePath(in *instance) (string, bool, error) {
 // rtorrentSavePath is directory.default.set in the rc the source kept (or its older
 // spelling), and the mount the chart names when the source never wrote one.
 func (d *discovery) rtorrentSavePath(in *instance) (string, bool, error) {
-	for _, name := range []string{"rtorrent.rc", ".rtorrent.rc"} {
+	for _, name := range []string{rtorrentRC, ".rtorrent.rc"} {
 		data, ok, err := appConfig{d: d, dir: in.configDir}.file(name)
 		if err != nil {
 			return "", false, fmt.Errorf("read rTorrent's rc: %w", err)
@@ -781,9 +789,9 @@ func (d *discovery) qbtSavePath(qbit *instance) (string, bool, error) {
 		doc := qbtconf.Parse(data)
 		for _, key := range []struct{ section, key string }{
 			// Session/DefaultSavePath, escaped as QSettings writes it.
-			{"BitTorrent", `Session\DefaultSavePath`},
+			{"BitTorrent", keySessionDefaultPath},
 			// The chart's init container seeds that section, and an install
-			{preferencesSection, `Session\DefaultSavePath`},
+			{preferencesSection, keySessionDefaultPath},
 			// Pre-4.2, folded forward on first start.
 			{preferencesSection, `Downloads\SavePath`},
 		} {

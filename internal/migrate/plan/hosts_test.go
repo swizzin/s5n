@@ -183,7 +183,7 @@ apps:
 
 func TestDataRenames(t *testing.T) {
 	p := mustParse(t, hostsPlan)
-	got := p.Data.Renames()
+	got := p.PrimaryData().Renames()
 	if len(got) != 1 || got[0] != [2]string{"Downloads", "downloads"} {
 		t.Errorf("Renames() = %v, want only Downloads -> downloads", got)
 	}
@@ -208,7 +208,7 @@ func TestDataDirectoriesAreOptional(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
-			if got := p.Data.Renames(); !reflect.DeepEqual(got, tt.want) {
+			if got := p.PrimaryData().Renames(); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Renames() = %v, want %v", got, tt.want)
 			}
 		})
@@ -220,8 +220,8 @@ func TestParseRefusesBadDataAndHosts(t *testing.T) {
 	tests := []struct{ name, extra, want string }{
 		{"relative root", "data: {root: srv, downloads: d, media: m}\n", `root "srv" is not an absolute path`},
 		{"root is /", "data: {root: /, downloads: d, media: m}\n", "root is /"},
-		{"nested downloads", "data: {root: /srv, downloads: a/b, media: m}\n", `downloads "a/b" must be one directory`},
-		{"dotdot", "data: {root: /srv, downloads: .., media: m}\n", `downloads ".." must be one directory`},
+		{"absolute downloads", "data: {root: /srv, downloads: /a/b, media: m}\n", `downloads "/a/b" must be a directory under root`},
+		{"dotdot", "data: {root: /srv, downloads: .., media: m}\n", `downloads ".." must be a directory under root`},
 		{"same dir twice", "data: {root: /srv, downloads: x, media: x}\n", `downloads and media are both "x"`},
 		{"swapped", "data: {root: /srv, downloads: media, media: Media}\n", "swapped"},
 		{"neither service nor host", "hosts: [{app: q}]\n", "exactly one of service and host"},

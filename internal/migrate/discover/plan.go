@@ -12,9 +12,9 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/plan"
 )
 
-// plan assembles the file: apps with their path tables, the data root, addresses
+// plan assembles the file: apps with their path tables, the data roots, addresses
 // and leftovers.
-func (d *discovery) plan(data *plan.Data) *plan.Plan {
+func (d *discovery) plan(data []plan.Data) *plan.Plan {
 	// Host rules come first: the Ingress names are the domain box must answer to.
 	hosts := d.hostRules()
 	p := &plan.Plan{
@@ -172,7 +172,7 @@ func envID(env map[string]string, name string) (int, bool) {
 // pathRules is one app's table. It is per app because each mounted the same data
 // differently, and one app's table on another's files would move a path it never
 // had (internal/migrate/plan).
-func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
+func (d *discovery) pathRules(in *instance, data []plan.Data) []plan.PathRule {
 	// The config mount maps to box's /config: the same directory, a rule rather
 	// than a gap.
 	rules := []plan.PathRule{{From: in.configMount, To: "/config"}}
@@ -210,15 +210,15 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 			}
 			continue
 		}
-		rel, ok := trimDir(vol.HostPath, data.Root)
-		if !ok {
+		out, covered := dataMountRules(path.Clean(m.Path), vol.HostPath, data)
+		if !covered {
 			d.rep.Ignored = append(d.rep.Ignored, Ignored{
 				App: in.name, Mount: path.Clean(m.Path), Volume: vol.String(), Host: vol.HostPath,
-				Why: "the host directory is not under the data root " + data.Root,
+				Why: ignoredMountWhy(data),
 			})
 			continue
 		}
-		for _, r := range mountRules(path.Clean(m.Path), rel, data) {
+		for _, r := range out {
 			if seen[r.From] {
 				// One container path is one directory; a second rule would leave
 				// the winner to the list's order.
@@ -237,6 +237,43 @@ func (d *discovery) pathRules(in *instance, data *plan.Data) []plan.PathRule {
 		}
 	}
 	return rules
+}
+
+// dataMountRules maps one host mount onto every data root it intersects.
+func dataMountRules(mountPath, hostMount string, data []plan.Data) ([]plan.PathRule, bool) {
+	var out []plan.PathRule
+	covered := false
+	for i := range data {
+		root := &data[i]
+		if root.Mount == "" {
+			if rel, ok := trimDir(hostMount, root.Root); ok {
+				covered = true
+				out = append(out, mountRules(mountPath, rel, root)...)
+			}
+			continue
+		}
+		if r := extraMountRules(mountPath, hostMount, root); len(r) > 0 {
+			covered = true
+			out = append(out, r...)
+		}
+	}
+	return out, covered
+}
+
+// ignoredMountWhy says why a host mount is not under any data root.
+func ignoredMountWhy(data []plan.Data) string {
+	why := "the host directory is not under any data root"
+	if len(data) == 0 {
+		return why
+	}
+	if len(data) == 1 {
+		return "the host directory is not under the data root " + data[0].Root
+	}
+	roots := make([]string, 0, len(data))
+	for i := range data {
+		roots = append(roots, data[i].Root)
+	}
+	return why + " (" + strings.Join(roots, ", ") + ")"
 }
 
 // covers reports whether a mount's container path is dir or holds it, at a
@@ -270,6 +307,28 @@ func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 		}, folderRules(mountPath, data)...)
 	}
 	return []plan.PathRule{{From: mountPath, To: contractPath(rel, data)}}
+}
+
+// extraMountRules maps one app mount that intersects an extra root onto
+// /data/<mount>. Unlike the primary root, an extra root has no downloads or media
+// renames: its paths keep their names under the mount.
+func extraMountRules(mountPath, hostMount string, root *plan.Data) []plan.PathRule {
+	base := "/data/" + root.Mount
+	if rel, ok := trimDir(hostMount, root.Root); ok {
+		to := base
+		if rel != "" {
+			to = path.Join(base, rel)
+		}
+		return []plan.PathRule{{From: mountPath, To: to}}
+	}
+	if rel, ok := trimDir(root.Root, hostMount); ok {
+		from := mountPath
+		if rel != "" {
+			from = path.Join(mountPath, rel)
+		}
+		return []plan.PathRule{{From: from, To: base}}
+	}
+	return nil
 }
 
 // folderRules is every library directory under mediaPath, mapped onto the
