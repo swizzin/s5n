@@ -1207,7 +1207,7 @@ func TestApplyInstallsCertManager(t *testing.T) {
 	if len(res.NotHandled) != 0 {
 		t.Fatalf("cert-manager was left unhandled: %+v", res.NotHandled)
 	}
-	if !strings.Contains(f.log.String(), "installing cert-manager v1.21.3 (Helm, cert-manager)") {
+	if want := "installing cert-manager " + pins.CertManager + " (Helm, cert-manager)"; !strings.Contains(f.log.String(), want) {
 		t.Fatalf("cert-manager was not printed: %q", f.log.String())
 	}
 }
