@@ -84,12 +84,32 @@ dump() {
   echo "==> failure: the newest box run log"
   newest=$(boxlog "")
   [ -z "$newest" ] || tail -n 200 "$newest"
+  echo "==> failure: k0scontroller status"
+  systemctl status --no-pager --full k0scontroller.service 2>&1 || true
+  echo "==> failure: k0s process AppArmor label"
+  k0s_pid=$(systemctl show -p MainPID --value k0scontroller.service 2>/dev/null || true)
+  if [ -n "$k0s_pid" ] && [ "$k0s_pid" != "0" ]; then
+    echo "MainPID ${k0s_pid}"
+    k0s_attr=""
+    for attr in "/proc/$k0s_pid/attr/apparmor/current" "/proc/$k0s_pid/attr/current"; do
+      if [ -r "$attr" ]; then k0s_attr=$attr; break; fi
+    done
+    if [ -n "$k0s_attr" ]; then
+      echo "${k0s_attr}: $(cat "$k0s_attr" 2>&1 || true)"
+    else
+      echo "no readable AppArmor label under /proc/${k0s_pid}/attr"
+    fi
+  else
+    echo "no k0scontroller MainPID"
+  fi
   echo "==> failure: k0scontroller journal"
-  journalctl -u k0scontroller --no-pager -n 300 2>&1 || true
+  journalctl -u k0scontroller --no-pager -n 200 2>&1 || true
   if command -v k0s >/dev/null 2>&1 && [ -r "$K0S_KUBECONFIG" ]; then
     echo "==> failure: pods"
     k get pods -A -o wide 2>&1 || true
-    echo "==> failure: recent events"
+    echo "==> failure: recent ${NS} events"
+    k -n "$NS" get events --sort-by=.lastTimestamp 2>&1 | tail -n 80 || true
+    echo "==> failure: recent events in all namespaces"
     k get events -A --sort-by=.lastTimestamp 2>&1 | tail -n 40 || true
   fi
 }
@@ -604,12 +624,13 @@ if [ "$(uname -m)" = x86_64 ]; then
   [ -n "$before_qbt" ] || fatal "no qbittorrent pod before the existing-box update"
 
   update_existing="$WORK/update-existing.txt"
-  if "$BOX" update --yes --chart-version "$INSTALL_CHART" \
-    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" >"$update_existing" 2>&1; then
-    cat "$update_existing"
-  else
-    cat "$update_existing"
-    fail=1
+  update_code=0
+  timeout --kill-after=30 480 "$BOX" update --yes --chart-version "$INSTALL_CHART" \
+    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" 2>&1 |
+    tee "$update_existing" || update_code=$?
+  if [ "$update_code" -ne 0 ]; then
+    echo "box update in the existing-box path exited ${update_code} (124 is the 480s timeout)"
+    exit "$update_code"
   fi
   grep -qF "restarted under the s5n-runtime profile; recreated transmission" "$update_existing" ||
     { echo "box update did not report the confinement restart and recreated transmission"; fail=1; }
