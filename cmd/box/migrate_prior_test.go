@@ -256,7 +256,9 @@ func TestCutoverKeepsAnAppNewSinceTheEarlierRead(t *testing.T) {
 		}
 		// And with them the library mapping, whose every directory became a
 		// category of an app that read does not have.
-		p.Data.Folders = nil
+		if primary := p.PrimaryData(); primary != nil {
+			primary.Folders = nil
+		}
 	})
 	writePrior(t, dir, time.Now().Add(-time.Hour), earlier)
 

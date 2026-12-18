@@ -739,7 +739,7 @@ func transmissionPort(_ string, conf appConfig, _ map[string]string) (int, bool,
 // rtorrentPort is the peer port the source's rc announces, read by the rewriter's own
 // parser so a migration keeps the number discover proposed.
 func rtorrentPort(_ string, conf appConfig, _ map[string]string) (int, bool, error) {
-	for _, name := range []string{"rtorrent.rc", ".rtorrent.rc"} {
+	for _, name := range []string{rtorrentRC, ".rtorrent.rc"} {
 		data, ok, err := conf.file(name)
 		if err != nil {
 			return 0, false, err

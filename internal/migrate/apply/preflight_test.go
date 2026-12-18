@@ -137,6 +137,35 @@ func TestPreflightRefusals(t *testing.T) {
 	}
 }
 
+// Adopting onto an existing box needs each extra data root already granted as
+// a mount with the same name and path, and names the configure command that
+// grants it.
+func TestPreflightRequiresAnExtraRootsMount(t *testing.T) {
+	f := newFixture(t)
+	doc := strings.Replace(f.doc, "version: 2\ndata:\n  root: "+f.dataRoot+"\n  downloads: Downloads\n  media: media\n",
+		"version: 3\ndata:\n  - root: "+f.dataRoot+"\n    downloads: Downloads\n    media: media\n  - root: /mnt/disk2\n    mount: disk2\n", 1)
+	p, err := plan.Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("parse the plan: %v", err)
+	}
+	env := f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))
+	before := hashTree(t, f.root)
+	err = Preflight(p, []byte(doc), env)
+	if err == nil {
+		t.Fatal("preflight accepted an extra root with no grant mount")
+	}
+	for _, want := range []string{"sudo box configure --mount disk2=/mnt/disk2", "data mount disk2"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal = %v, want %q", err, want)
+		}
+	}
+	sameTree(t, "the host", before, hashTree(t, f.root))
+	env.Mounts = map[string]string{"disk2": "/mnt/disk2"}
+	if err := Preflight(p, []byte(doc), env); err != nil {
+		t.Fatalf("preflight refused a plan whose mount the grant has: %v", err)
+	}
+}
+
 // A source that ran no download client and mounted no library names neither
 // directory, and the plan adopts the root alone: preflight has nothing to rename
 // and passes, where a plan naming a directory that is gone is refused.

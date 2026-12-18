@@ -34,6 +34,9 @@ type Env struct {
 	// ConfigRoot and DataRoot are the grant's two host paths: an instance's
 	// directory goes under the first, renames happen in the second.
 	ConfigRoot, DataRoot string
+	// Mounts are the grant's extra mounts, by name and host path, which a plan's
+	// extra data roots must match.
+	Mounts map[string]string
 	// Configs holds one config tree per app, as the snapshot carries them; the
 	// plan's `config:` is informational, since apply never reads the source host.
 	Configs string
@@ -100,6 +103,9 @@ type Summary struct {
 	// Renames and MediaRenames are the data and library renames (plan.Data).
 	Renames      []string
 	MediaRenames []string
+	// Roots are each data root as host path -> container path, with the note an
+	// extra mount carries.
+	Roots []DataRoot
 	// HomeRenames are the folders the run moves out of an app's home into the
 	// data root, as `~/Ace to /data/sync/Ace`.
 	HomeRenames []string
@@ -116,6 +122,17 @@ type Summary struct {
 	DefaultRules []plan.Default
 	// Carried are the notes about what each staged config holds.
 	Carried []Carried
+}
+
+// DataRoot is one adopted host root and where the apps see it.
+type DataRoot struct {
+	Host      string
+	Container string
+	// Copy says an import there is a copy, not a hardlink: the root is on
+	// another filesystem.
+	Copy bool
+	// Why is the widened-root line, when the primary root widened.
+	Why string
 }
 
 // Carried is one app's note about what its staged config holds.
@@ -194,6 +211,7 @@ func (s Summary) Lines() []string {
 			rows = append(rows, fmt.Sprintf("%s: left as it is: %s (%s)", in.App, l.What, l.Why))
 		}
 	}
+	rows = append(rows, dataRootLines(s.Roots)...)
 	for _, r := range s.Renames {
 		rows = append(rows, "data: rename "+r)
 	}
@@ -231,6 +249,23 @@ func (s Summary) Lines() []string {
 	}
 	for _, o := range s.Outside {
 		rows = append(rows, "not migrated: "+o)
+	}
+	return rows
+}
+
+// dataRootLines lists each adopted root as host path -> container path, with
+// the copy note an extra mount carries and the widened-root line when set.
+func dataRootLines(roots []DataRoot) []string {
+	var rows []string
+	for _, root := range roots {
+		line := fmt.Sprintf("data: %s -> %s", root.Host, root.Container)
+		if root.Copy {
+			line += " (copy on import: hardlinks do not cross filesystems)"
+		}
+		rows = append(rows, line)
+		if root.Why != "" {
+			rows = append(rows, "data: "+root.Why)
+		}
 	}
 	return rows
 }
@@ -448,6 +483,7 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 	if data != nil {
 		defer data.Close()
 	}
+	items = append(items, preflightMounts(p, env)...)
 	items = append(items, preflightData(p, env, st, data)...)
 	items = append(items, preflightHome(p, env, st, data)...)
 	for _, name := range planApps(p) {
@@ -459,11 +495,12 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 // dataRoot opens the data root a plan renames in, or nothing when it renames nothing:
 // a rehearsal moves no data, so it needs no root.
 func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
-	if p.Data == nil || env.Rehearsal {
+	primary := p.PrimaryData()
+	if primary == nil || env.Rehearsal {
 		return nil, nil
 	}
-	if !sameRoot(env.DataRoot, p.Data.Root) {
-		return nil, fmt.Errorf("data.root is %s and this seedbox's storage.data.path is %s: a migration adopts the data where it is, so the plan's root has to be the grant's path", p.Data.Root, env.DataRoot)
+	if !sameRoot(env.DataRoot, primary.Root) {
+		return nil, fmt.Errorf("data.root is %s and this seedbox's storage.data.path is %s: a migration adopts the data where it is, so the plan's root has to be the grant's path", primary.Root, env.DataRoot)
 	}
 	data, err := openRoot(env.DataRoot, env)
 	if err != nil {
@@ -490,8 +527,29 @@ func sameRoot(a, b string) bool {
 // preflightData checks the two directories a rename moves, and the library's own,
 // naming each inside the data root's handle: a path the plan's user could have
 // pointed elsewhere is never what is checked.
+// preflightMounts checks every extra root against the grant's mounts: adopting
+// onto an installed box needs the mount already granted, with the same name and
+// path. A survey before an install has no box yet, so the install grants them.
+func preflightMounts(p *plan.Plan, env Env) []string {
+	if env.deferred {
+		return nil
+	}
+	var items []string
+	for _, d := range p.Data {
+		if d.Mount == "" {
+			continue
+		}
+		have, ok := env.Mounts[d.Mount]
+		if !ok || !sameRoot(have, d.Root) {
+			items = append(items, fmt.Sprintf("data mount %s is %s and this seedbox has no grant mount with that name and path: run `sudo box configure --mount %s=%s`",
+				d.Mount, d.Root, d.Mount, d.Root))
+		}
+	}
+	return items
+}
+
 func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []string {
-	d := p.Data
+	d := p.PrimaryData()
 	if d == nil || data == nil {
 		return nil
 	}
@@ -803,20 +861,21 @@ func (m *migration) summary() Summary {
 		DefaultRules: m.p.DefaultRules(),
 		Rehearsal:    m.env.Rehearsal,
 	}
+	s.Roots = planRoots(m.p.Data)
 	for _, name := range planApps(m.p) {
 		if note, _ := m.carried(name); note != "" {
 			s.Carried = append(s.Carried, Carried{App: name, Note: note})
 		}
 	}
 	// A rehearsal renames nothing (renameData), so its rows say what the real
-	if m.p.Data != nil {
-		for _, pair := range m.p.Data.Renames() {
+	if primary := m.p.PrimaryData(); primary != nil {
+		for _, pair := range primary.Renames() {
 			if has(m.st.Renamed, pair[0]) {
 				continue
 			}
 			s.Renames = append(s.Renames, pair[0]+" to "+pair[1])
 		}
-		for _, pair := range m.p.Data.MediaRenames() {
+		for _, pair := range primary.MediaRenames() {
 			if has(m.st.Renamed, mediaKey(pair[0])) {
 				continue
 			}
@@ -870,6 +929,19 @@ func (m *migration) summary() Summary {
 		s.Stopped += rep.Stopped
 	}
 	return s
+}
+
+// planRoots is each data entry as the confirm shows it.
+func planRoots(data []plan.Data) []DataRoot {
+	var roots []DataRoot
+	for _, root := range data {
+		if root.Mount == "" {
+			roots = append(roots, DataRoot{Host: root.Root, Container: "/data", Why: root.Why})
+			continue
+		}
+		roots = append(roots, DataRoot{Host: root.Root, Container: "/data/" + root.Mount, Copy: true})
+	}
+	return roots
 }
 
 // alreadyEnabled reports whether the seedbox switches an instance on already.
@@ -988,7 +1060,7 @@ func flattenChanges(changes []rewrite.Change) []string {
 // seedbox's user's, so a parent swapped for a link under it would otherwise make
 // root rename whatever the link names.
 func (m *migration) renameData() error {
-	if m.p.Data == nil || m.env.Rehearsal {
+	if m.p.PrimaryData() == nil || m.env.Rehearsal {
 		// A rehearsal never renames: the source may be live, and the data may
 		// not even be on this host.
 		return nil
@@ -998,7 +1070,7 @@ func (m *migration) renameData() error {
 		return err
 	}
 	defer data.Close()
-	for _, pair := range m.p.Data.Renames() {
+	for _, pair := range m.p.PrimaryData().Renames() {
 		from, to := pair[0], pair[1]
 		if has(m.st.Renamed, from) {
 			continue
@@ -1038,13 +1110,17 @@ func (m *migration) renameData() error {
 // emptied -- the source's 4K/ holding 4K/Movies and 4K/TV -- goes too, and only
 // when it is empty.
 func (m *migration) renameLibrary(data *safefs.Anchor) error {
+	primary := m.p.PrimaryData()
+	if primary == nil {
+		return nil
+	}
 	var parents []string
-	for _, pair := range m.p.Data.MediaRenames() {
+	for _, pair := range primary.MediaRenames() {
 		key := mediaKey(pair[0])
 		if has(m.st.Renamed, key) {
 			continue
 		}
-		from, to, ok := mediaRename(data.Root(), m.p.Data, pair)
+		from, to, ok := mediaRename(data.Root(), primary, pair)
 		if !ok {
 			if rootExists(data.Root(), to) {
 				// A rename an earlier run made without recording it: the

@@ -224,8 +224,8 @@ func TestParseRefusals(t *testing.T) {
 	}{
 		{
 			name: "a newer version",
-			src:  "version: 3\napps: {}\n",
-			want: "version 3: this box reads version 2",
+			src:  "version: 4\napps: {}\n",
+			want: "version 4: this box reads version 3; the plan is from a newer box, so update box with `box update`",
 		},
 		{
 			name: "a version 1 plan names the way forward",
@@ -235,7 +235,7 @@ func TestParseRefusals(t *testing.T) {
 		{
 			name: "a missing version",
 			src:  "apps: {}\n",
-			want: "version 0: this box reads version 2",
+			want: "version 0: this box reads version 3",
 		},
 		{
 			name: "an unknown key at the top",
@@ -355,7 +355,7 @@ func TestParseRefusals(t *testing.T) {
 }
 
 func TestParseNamesEveryProblemAtOnce(t *testing.T) {
-	_, err := Parse([]byte(`version: 3
+	_, err := Parse([]byte(`version: 2
 apps:
   q:
     kind: kubernetes
@@ -372,10 +372,10 @@ apps:
 	if !errors.As(err, &perr) {
 		t.Fatalf("error is %T, want *plan.Error: %v", err, err)
 	}
-	if len(perr.Problems) != 3 {
-		t.Fatalf("problems = %v, want the version and both relative paths", perr.Problems)
+	if len(perr.Problems) != 2 {
+		t.Fatalf("problems = %v, want both relative paths", perr.Problems)
 	}
-	for _, want := range []string{"version 3", `from "downloads"`, `to "data/downloads"`} {
+	for _, want := range []string{`from "downloads"`, `to "data/downloads"`} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %q, want it to name %q", err, want)
 		}
@@ -384,14 +384,14 @@ apps:
 
 func TestLoadNamesTheFile(t *testing.T) {
 	name := filepath.Join(t.TempDir(), "plan.yaml")
-	if err := os.WriteFile(name, []byte("version: 3\napps: {}\n"), 0o600); err != nil {
+	if err := os.WriteFile(name, []byte("version: 4\napps: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Load(name)
 	if err == nil {
-		t.Fatal("Load accepted version 3")
+		t.Fatal("Load accepted version 4")
 	}
-	if !strings.Contains(err.Error(), "plan "+name+": version 3") {
+	if !strings.Contains(err.Error(), "plan "+name+": version 4") {
 		t.Fatalf("error = %q, want it to name the file and the version", err)
 	}
 }

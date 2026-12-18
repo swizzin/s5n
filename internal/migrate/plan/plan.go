@@ -16,9 +16,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Version is the only plan version this box reads: a plan is a promise about
-// what apply will do, so an unknown shape is refused, not half-applied.
-const Version = 2
+// Version is the plan version this box writes and the only newer shape it
+// understands. A version 2 plan still reads: its one data root becomes a
+// one-entry list.
+const Version = 3
 
 // Plan is the whole file.
 type Plan struct {
@@ -26,9 +27,10 @@ type Plan struct {
 	// Source is the install the plan was read from; absent for a hand-written
 	// plan.
 	Source *Source `yaml:"source,omitempty"`
-	// Data is where the source kept downloads and media, when box adopts them
-	// in place. Absent, apply touches no data.
-	Data *Data `yaml:"data,omitempty"`
+	// Data are the host roots box adopts where they are. The first with no Mount
+	// is the primary root at /data; every other is an extra mount at
+	// /data/<mount>. Absent, apply touches no data.
+	Data []Data `yaml:"data,omitempty"`
 	// Domain is the DNS name discovery read off the source, the run's default
 	// answer; empty when the source could not say and the run asks.
 	Domain string `yaml:"domain,omitempty"`
@@ -158,11 +160,70 @@ func Load(name string) (*Plan, error) {
 
 // Parse reads and checks a plan. Unknown keys are refused: a misspelled key
 // would otherwise be a rule that silently does nothing.
-func Parse(data []byte) (*Plan, error) {
-	var p Plan
+func Parse(data []byte) (*Plan, error) { return ParseWithBox(data, "") }
+
+// ParseWithBox reads and checks a plan written by box at the given version. The
+// version is only used to name the writing box when the plan is newer.
+func ParseWithBox(data []byte, box string) (*Plan, error) {
+	raw, err := parseRaw(data)
+	if err != nil {
+		return nil, err
+	}
+	p := &Plan{
+		Version: raw.Version,
+		Source:  raw.Source,
+		Domain:  raw.Domain,
+		Apps:    raw.Apps,
+		Hosts:   raw.Hosts,
+		Outside: raw.Outside,
+	}
+	if raw.Data.Kind != 0 {
+		switch raw.Version {
+		case 2:
+			if raw.Data.Kind != yaml.MappingNode {
+				return nil, &Error{Problems: []string{"data: version 2 writes one data root, and this is not a mapping"}}
+			}
+			var d Data
+			if err := decodeStrict(&raw.Data, &d); err != nil {
+				return nil, &Error{Problems: []string{err.Error()}}
+			}
+			p.Data = []Data{d}
+		case Version:
+			if raw.Data.Kind != yaml.SequenceNode {
+				return nil, &Error{Problems: []string{"data: version 3 writes a list of roots"}}
+			}
+			if err := decodeStrict(&raw.Data, &p.Data); err != nil {
+				return nil, &Error{Problems: []string{err.Error()}}
+			}
+		}
+	}
+	if p.Version == 2 {
+		p.Version = Version
+	}
+	if problems := p.check(box); len(problems) > 0 {
+		return nil, &Error{Problems: problems}
+	}
+	return p, nil
+}
+
+// planFile is the plan as YAML holds it: data is a node because version 2 wrote
+// one object and version 3 writes a list.
+type planFile struct {
+	Version int            `yaml:"version"`
+	Source  *Source        `yaml:"source,omitempty"`
+	Data    yaml.Node      `yaml:"data,omitempty"`
+	Domain  string         `yaml:"domain,omitempty"`
+	Apps    map[string]App `yaml:"apps"`
+	Hosts   []HostRule     `yaml:"hosts,omitempty"`
+	Outside []string       `yaml:"outside,omitempty"`
+}
+
+// parseRaw reads the file once with unknown keys refused.
+func parseRaw(data []byte) (*planFile, error) {
+	var raw planFile
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&p); err != nil {
+	if err := dec.Decode(&raw); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, &Error{Problems: []string{"is empty; a plan names the apps to migrate"}}
 		}
@@ -173,22 +234,36 @@ func Parse(data []byte) (*Plan, error) {
 	if err := dec.Decode(&extra); err == nil {
 		return nil, &Error{Problems: []string{"has more than one YAML document"}}
 	}
-	if problems := p.check(); len(problems) > 0 {
-		return nil, &Error{Problems: problems}
+	return &raw, nil
+}
+
+// decodeStrict decodes one node with unknown keys refused.
+func decodeStrict(node *yaml.Node, out any) error {
+	raw, err := yaml.Marshal(node)
+	if err != nil {
+		return err
 	}
-	return &p, nil
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	return dec.Decode(out)
+}
+
+// PrimaryData is the one data entry without a mount, when the plan has one.
+func (p *Plan) PrimaryData() *Data {
+	for i := range p.Data {
+		if p.Data[i].Mount == "" {
+			return &p.Data[i]
+		}
+	}
+	return nil
 }
 
 // check enforces what a rule has to be for Rewrite to be total, normalising
 // every path it accepts. Problems come back together: an operator fixes the file
 // once.
-func (p *Plan) check() []string {
+func (p *Plan) check(box string) []string {
 	var problems []string
-	if p.Version != Version {
-		problem := fmt.Sprintf("version %d: this box reads version %d", p.Version, Version)
-		if p.Version < Version {
-			problem += "; an older version is from an older box, so re-run `box migrate discover`"
-		}
+	if problem := versionProblem(p.Version, box); problem != "" {
 		problems = append(problems, problem)
 	}
 	problems = append(problems, p.checkSource()...)
@@ -237,6 +312,21 @@ func (p *Plan) check() []string {
 	problems = append(problems, p.checkHosts()...)
 	problems = append(problems, p.checkDomain()...)
 	return problems
+}
+
+// versionProblem refuses a plan of another shape and says which way to go.
+func versionProblem(version int, box string) string {
+	if version == Version {
+		return ""
+	}
+	problem := fmt.Sprintf("version %d: this box reads version %d", version, Version)
+	if version < Version {
+		return problem + "; an older version is from an older box, so re-run `box migrate discover`"
+	}
+	if box != "" {
+		return problem + fmt.Sprintf("; the plan is from a newer box (%s), so update box with `box update`", box)
+	}
+	return problem + "; the plan is from a newer box, so update box with `box update`"
 }
 
 // appNames is every app in the plan, sorted, so a refusal reads the same way

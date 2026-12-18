@@ -38,6 +38,9 @@ type fixture struct {
 	dataPath string
 	// askDataRoot answers that question; nil is a run with no terminal to ask.
 	askDataRoot func(defaultRoot string) (string, error)
+	// device says which paths share a filesystem; nil puts every fixture path on
+	// one filesystem.
+	device func(path string) (uint64, error)
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -305,6 +308,10 @@ func (f *fixture) discoverErr(t *testing.T) error {
 
 func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 	t.Helper()
+	device := f.device
+	if device == nil {
+		device = func(string) (uint64, error) { return 0, nil }
+	}
 	return Discover(context.Background(), NewDirectory(f.manifests), Options{
 		Variants:    f.variants,
 		Categories:  f.categories,
@@ -312,6 +319,7 @@ func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 		TempDir:     t.TempDir(),
 		DataPath:    f.dataPath,
 		AskDataRoot: f.askDataRoot,
+		Device:      device,
 		// The plan records when the source was read; a whole-plan comparison
 		// needs the clock to be the test's, not the wall's.
 		Now: func() time.Time { return readAt },

@@ -45,7 +45,7 @@ type homeRename struct {
 // from a directory directly under App.Home onto the data root. A hand-written plan
 // without a home has none, and moves nothing.
 func homeRenames(p *plan.Plan) []homeRename {
-	if p == nil || p.Data == nil {
+	if p == nil || len(p.Data) == 0 {
 		return nil
 	}
 	var out []homeRename
@@ -196,7 +196,7 @@ func targetParent(data *safefs.Anchor, rel string) fs.FileInfo {
 // only move a folder may make, so the two trees are named through the handles they
 // were opened on and the rename is one renameat between them.
 func (m *migration) renameHome() error {
-	if m.p.Data == nil || m.env.Rehearsal {
+	if len(m.p.Data) == 0 || m.env.Rehearsal {
 		return nil
 	}
 	renames := homeRenames(m.p)

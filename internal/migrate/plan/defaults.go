@@ -47,8 +47,8 @@ func (p *Plan) DefaultRules() []Default {
 	}
 	// A library directory discovery had to choose is a default too: it renames
 	// the operator's own data.
-	if p.Data != nil {
-		for _, f := range p.Data.Folders {
+	for _, d := range p.Data {
+		for _, f := range d.Folders {
 			if !f.Default {
 				continue
 			}

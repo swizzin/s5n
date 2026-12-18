@@ -87,14 +87,14 @@ func TestDiscoverTwoArrs(t *testing.T) {
 			Taken: readAt.Format(time.RFC3339),
 			Kinds: []string{plan.Kubernetes},
 		},
-		Data: &plan.Data{
+		Data: []plan.Data{{
 			Root: "/srv/library",
 			// The source calls it Downloads; apply renames it to the
 			// contract's downloads, which is why the rules below say
 			// /data/downloads already.
 			Downloads: "Downloads",
 			Media:     "media",
-		},
+		}},
 		Apps: map[string]plan.App{
 			"sonarr": {
 				Kind: plan.Kubernetes, Image: "lscr.io/linuxserver/sonarr:4.0.14",
@@ -211,12 +211,24 @@ func TestDiscoverLeavesALibraryOnAnotherFilesystem(t *testing.T) {
 	f.file(t, "/srv/apps/radarr/config.xml", "<Config><Port>7878</Port></Config>\n")
 	f.bytes(t, "/srv/apps/radarr/radarr.db", arrDB(t, "/library/movies"))
 
-	p, rep := f.discover(t)
-	if p.Data.Media != "media" {
-		t.Fatalf("the library is %q, want the directory the other Arrs' root folders name", p.Data.Media)
+	f.device = func(p string) (uint64, error) {
+		if strings.HasPrefix(p, "/srv/media") {
+			return 2, nil
+		}
+		return 1, nil
 	}
-	if len(p.Data.Folders) != 0 {
-		t.Fatalf("a library on another filesystem was mapped: %#v", p.Data.Folders)
+	p, rep := f.discover(t)
+	if p.PrimaryData().Media != "media" {
+		t.Fatalf("the library is %q, want the directory the other Arrs' root folders name", p.PrimaryData().Media)
+	}
+	if len(p.PrimaryData().Folders) != 0 {
+		t.Fatalf("a library on another filesystem was mapped: %#v", p.PrimaryData().Folders)
+	}
+	if len(p.Data) != 2 || p.Data[1].Root != "/srv/media/movies" || p.Data[1].Mount != "movies" {
+		t.Fatalf("data = %#v, want /srv/media/movies as the movies mount", p.Data)
+	}
+	if got, ok := p.Rewrite("radarr", "/library/movies"); !ok || got != "/data/movies" {
+		t.Fatalf("radarr: /library/movies rewrites to %q (%v), want /data/movies", got, ok)
 	}
 	if !mentions(rep.Notes, "/srv/apps/radarr") && !mentions(rep.Notes, "/library/movies") {
 		t.Fatalf("the notes do not name the root folder left alone: %#v", rep.Notes)
@@ -632,7 +644,7 @@ func TestDiscoverSyncthingOnlySourceNamesTheLibraryMount(t *testing.T) {
 	f.file(t, "/srv/library/syncthing/config/key.pem", "the source's key")
 
 	p, _ := f.discover(t)
-	if p.Data == nil || p.Data.Media != "media" {
+	if p.PrimaryData() == nil || p.PrimaryData().Media != "media" {
 		t.Fatalf("the media directory = %#v, want the media mount beside the downloads", p.Data)
 	}
 }
@@ -977,7 +989,7 @@ func TestDiscoverNoArrNamesItsLibrary(t *testing.T) {
 		},
 	})
 	p, rep := f.discover(t)
-	if !reflect.DeepEqual(p.Data, &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"}) {
+	if !reflect.DeepEqual(p.PrimaryData(), &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"}) {
 		t.Fatalf("data: %#v", p.Data)
 	}
 	var noted bool
@@ -1012,10 +1024,10 @@ func TestDiscoverRenamesTheContractDirs(t *testing.T) {
 	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDB(t, "/data/media/tv"))
 
 	p, _ := f.discover(t)
-	if !reflect.DeepEqual(p.Data, &plan.Data{Root: "/srv/data", Downloads: "downloads", Media: "media"}) {
+	if !reflect.DeepEqual(p.PrimaryData(), &plan.Data{Root: "/srv/data", Downloads: "downloads", Media: "media"}) {
 		t.Fatalf("data: %#v", p.Data)
 	}
-	if got := p.Data.Renames(); len(got) != 0 {
+	if got := p.PrimaryData().Renames(); len(got) != 0 {
 		t.Fatalf("a layout already named as the contract wants would be renamed: %#v", got)
 	}
 	// A mount of the root itself gives the app one rule per contract

@@ -239,7 +239,7 @@ func TestMigrateDiscoverWritesASurveyThatHoldsNoConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the plan does not read back: %v", err)
 	}
-	if p.Data == nil || p.Data.Root != "/srv/library" || p.Data.Downloads != "Downloads" || p.Data.Media != "media" {
+	if p.PrimaryData() == nil || p.PrimaryData().Root != "/srv/library" || p.PrimaryData().Downloads != "Downloads" || p.PrimaryData().Media != "media" {
 		t.Errorf("data = %+v, want /srv/library with Downloads and media", p.Data)
 	}
 	for _, name := range []string{"qbittorrent", "sonarr"} {
@@ -258,7 +258,7 @@ func TestMigrateDiscoverWritesASurveyThatHoldsNoConfig(t *testing.T) {
 		"s5n migration report · survey · " + filepath.Base(out),
 		"\nsummary\n",
 		"\napps\n  qbittorrent  from qbittorrent · in media · config /srv/apps/qbittorrent\n",
-		"\ndata\n  root     /srv/library\n",
+		"\ndata\n  root     /srv/library · → /data\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report does not say %q:\n%s", want, text)
@@ -616,7 +616,7 @@ func TestReadAsksASourceWithNoDownloadClientForItsDataRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the read with --data-path: %v", err)
 	}
-	if read.plan.Data == nil || read.plan.Data.Root != "/srv/library" || read.plan.Data.Media != "media" {
+	if read.plan.PrimaryData() == nil || read.plan.PrimaryData().Root != "/srv/library" || read.plan.PrimaryData().Media != "media" {
 		t.Fatalf("data = %#v, want the root the flag named and the library under it", read.plan.Data)
 	}
 }
