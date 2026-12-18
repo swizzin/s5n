@@ -47,7 +47,7 @@ func readReport(read migrationRead, mode archive.Mode, snapshot string, taken ti
 	p := read.plan
 	d.Counts = readCounts(p, read)
 	for _, s := range []report.Section{
-		{Title: valuesAppsKey, Rows: appReportRows(p)},
+		{Title: "apps", Rows: appReportRows(p)},
 		{Title: "data", Rows: dataReportRows(p)},
 		{Title: "paths", Rows: pathReportRows(p)},
 		{Title: "addresses", Rows: addressReportRows(p)},
@@ -83,7 +83,7 @@ func readCounts(p *plan.Plan, read migrationRead) []report.Count {
 	}
 	before := len(p.Outside) + len(read.report.Skipped) + len(read.report.Ignored)
 	return []report.Count{
-		{Label: valuesAppsKey, Value: strconv.Itoa(len(p.Apps))},
+		{Label: "apps", Value: strconv.Itoa(len(p.Apps))},
 		{Label: "addresses", Value: fmt.Sprintf("%d rewritten · %d left as it is", rewritten, left)},
 		{Label: "data", Value: fmt.Sprintf("%d renames · %d library directories", renames, folders)},
 		{Label: "decisions", Value: strconv.Itoa(decided)},
@@ -309,7 +309,7 @@ func readDigest(d report.Doc, out say.Reporter) {
 		counts[c.Label] = c.Value
 	}
 	rows := []say.Row{
-		{Mark: say.MarkDone, Name: "read", Facts: []string{counts[valuesAppsKey] + " apps", counts["addresses"]}},
+		{Mark: say.MarkDone, Name: "read", Facts: []string{counts["apps"] + " apps", counts["addresses"]}},
 	}
 	if n := counts["decisions"]; n != "" && n != "0" {
 		rows = append(rows, say.Row{Mark: say.MarkDone, Name: "decided", Facts: []string{n}})

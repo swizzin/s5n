@@ -15,19 +15,28 @@ import (
 )
 
 // device returns the filesystem id of a host path. The real one is st_dev; a
-// test hands its own through Options.Device.
+// test hands its own through Options.Device. A stored path may not exist yet (a
+// watch folder or a category the app would create), so a missing path takes its
+// nearest existing ancestor's filesystem rather than becoming one of its own.
 func (d *discovery) device(p string) (uint64, error) {
 	if d.opt.Device != nil {
 		return d.opt.Device(p)
 	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(p, &st); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return 0, nil
+	for {
+		var st syscall.Stat_t
+		err := syscall.Stat(p, &st)
+		if err == nil {
+			return uint64(st.Dev), nil
 		}
-		return 0, err
+		if !errors.Is(err, fs.ErrNotExist) {
+			return 0, err
+		}
+		parent := path.Dir(p)
+		if parent == p {
+			return 0, err
+		}
+		p = parent
 	}
-	return uint64(st.Dev), nil
 }
 
 // expandData settles the plan's data roots from every path the apps stored. The
