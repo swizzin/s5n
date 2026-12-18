@@ -213,3 +213,43 @@ jobs:
     uses: swizzin/s5n/.github/workflows/test.yaml@develop
     with:
       ref: develop
+
+  # A back-merge that pushes can still leave develop red: a bump main's tree
+  # passes can break a test develop has (the cert-manager pin in #377). That
+  # failure lives in main's run, which nobody reads, so it opens one "develop
+  # failed after a back-merge" issue (or comments on the open one); the next
+  # test-develop that passes closes it.
+  report-develop:
+    needs: [release, test-develop]
+    if: always() && needs.test-develop.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write # report a red develop where a person reads it
+    steps:
+      - name: report develop's tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OUTCOME: ${{ needs.test-develop.result }}
+          VERSION: ${{ needs.release.outputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="develop failed after a back-merge"
+          number=$(gh issue list -R "$REPO" --state open --label develop-failed \
+            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          [[ $OUTCOME == cancelled ]] && exit 0
+          if [[ $OUTCOME == success ]]; then
+            [[ -z $number ]] && exit 0
+            gh issue close "$number" -R "$REPO" --comment "develop passes again after s5n-v$VERSION: $RUN_URL"
+            exit 0
+          fi
+          body="s5n-v$VERSION merged into develop, and develop's tests failed on the result. Fix develop before cutting a lane from it."$'\n\n'"Run: $RUN_URL"
+          if [[ -n $number ]]; then
+            gh issue comment "$number" -R "$REPO" --body "$body"
+            exit 0
+          fi
+          # Creating the label fails once it exists, which is every run after the first.
+          gh label create develop-failed -R "$REPO" --color B60205 \
+            --description "develop's tests failed after main merged into it" >/dev/null 2>&1 || true
+          gh issue create -R "$REPO" --title "$title" --label develop-failed --body "$body"
