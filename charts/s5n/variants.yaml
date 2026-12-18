@@ -73,7 +73,7 @@ rtorrent:
     # SCGI socket under /run/rtorrent (README of github.com/swizzin/containers apps/rtorrent).
     repository: ghcr.io/swizzin/rtorrent
     tag: "0.16.29"
-    digest: sha256:bcb86509a0d008daee0dfe2ce0c0da98c20f02596a369dd4dd1e7c778f5ca1ab
+    digest: sha256:be5397a64f8adcd670632110f6693320d8a1641a95e6a78be8e5718c309becfc
 
 rutorrent:
   default:
@@ -82,13 +82,13 @@ rutorrent:
     # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.29"
-    digest: sha256:ad2ae614ca8e81d7bd634d2d7ffc1ed904e8a85fa4b19875500bd119a3d74e0e
+    digest: sha256:f2d28fe6f804862e321e314869a710b262a6c8a0233c1864fa8fb60cd89c1c4e
   full:
     # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
     # Same tree, same php-fpm; only the two programs differ.
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.29-full"
-    digest: sha256:b79c6c7cfb4238d990471ba601a6ac11481868317a55d93513f96b779082255d
+    digest: sha256:d2ad1dd561c845a04c13a50524847247007e09923385b4d5bc15dbac12e4cdd3
 
 nginx:
   default:
@@ -106,13 +106,13 @@ deluge:
     # line, and the one its alert thread does not crash under.
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0"
-    digest: sha256:089d69c9651038a0ce95482c7d8537668c005728ef24d08b31786117b722627b
+    digest: sha256:c86e01708eb3609d9b811206e1a2042d2e3b43922a5d7df93ab61c448fad3a9a
   lt1.2:
     # The same release on libtorrent 1.2.20, for parity with qBittorrent's default variant;
     # it carries the 1.2 alert-thread crash under load (apps/deluge/README.md, "Tags").
     repository: ghcr.io/swizzin/deluge
     tag: "2.2.0-lt1.2.20"
-    digest: sha256:7ae06ca1a49bf1f7700c791d5efe806138366149b11b87ffca62582d81e2aa7a
+    digest: sha256:129fb32cd2253a0892bcc324a15da22a6b75448ef93635bc6b91d6fb58f788d2
 
 sonarr:
   default:
@@ -292,7 +292,7 @@ jfa-go:
     # apps/jfa-go: built from the release tarball, frontend embedded, no cgo).
     repository: ghcr.io/swizzin/jfa-go
     tag: "0.6.0"
-    digest: sha256:cd85fbd29f06e6094ee58919aebe9e895161e47afc7f8aa563c03b5bdeb04be7
+    digest: sha256:b844e1742dfd59cd9170a3632c936f4266d058c5a0b471d476238b842b96634e
 
 pbh:
   default:
@@ -311,7 +311,7 @@ calibre-web:
     # is off, and the slim image is why.
     repository: ghcr.io/swizzin/calibre-web
     tag: "0.6.28"
-    digest: sha256:9839ac52c2024af683593accf7d67e10dfff070707f1b614f49d2c4cf009d000
+    digest: sha256:b154c2ee7774db1041d71908644241a323fd5b848c6ef8641e07c571d05b608b
 
 navidrome:
   default:
@@ -341,7 +341,7 @@ toolbox:
   default:
     repository: ghcr.io/swizzin/toolbox
     tag: "1.0.0"
-    digest: sha256:c249b509a55d6e068749e2fa0a9ac6dc19cb4fcb462ac36158bdecfe86fc43bf
+    digest: sha256:d29edfa0663fb4cdc3d7f547f783bf2538d9416b03cc1d6d4e0e52eea0bfe8a7
 
 # The s5n image itself: the wiring Job and the credential init containers. An empty tag
 # means the chart's appVersion, the tag this repo publishes the image under.
