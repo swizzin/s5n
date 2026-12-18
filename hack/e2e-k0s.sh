@@ -2,7 +2,8 @@
 # The guard and the cluster on a real host, not kind: a CI runner that is thrown away.
 #
 # `box bootstrap --yes` installs k0s from the pinned, checksummed release, the platform
-# and three apps; this script then proves what a person gets on such a host: the host
+# and the bootstrap apps (Transmission on amd64 too); this script then proves what a
+# person gets on such a host: the host
 # guard's table in the runner's own netns and its boot unit, a restart that puts the
 # table back, a k0s hop to the tree's pin with every app container left running, the
 # release's own s5n image running its wiring Job, the login and an app route over the
@@ -135,9 +136,29 @@ json.dump({"Replace": {sys.argv[1]: sys.argv[2]}}, open(sys.argv[3], "w"))
 PY
 go build -o "$SIGN_DIR/sign" ./hack/sign
 
+PROFILE=cri-containerd.apparmor.d
+CHART_DIR=charts/s5n
+if [ "$(uname -m)" = x86_64 ]; then
+  # Proof point 2: keep #208's RuntimeDefault chart unchanged and only confine the
+  # k0s runtime under an unconfined-flag profile of our own, so runc's change into
+  # a pod profile is not stacked with &unconfined. k0s PR 8793 does the same for
+  # containerd; it is not in the pinned k0s yet.
+  cat >"$WORK/s5n-test-runtime" <<'RUNTIME_PROFILE_EOF'
+profile s5n-test-runtime flags=(unconfined) {
+}
+RUNTIME_PROFILE_EOF
+  apparmor_parser -Kr "$WORK/s5n-test-runtime" ||
+    fatal "the proof runtime AppArmor profile did not load"
+  mkdir -p /etc/systemd/system/k0scontroller.service.d
+  cat >/etc/systemd/system/k0scontroller.service.d/10-s5n-apparmor.conf <<'UNIT_EOF'
+[Service]
+AppArmorProfile=s5n-test-runtime
+UNIT_EOF
+fi
+
 RELEASES="$WORK/releases"
 mkdir -p "$WORK/charts" "$RELEASES/releases/download/s5n-v${CHART_VERSION}"
-helm package charts/s5n --destination "$WORK/charts" >/dev/null
+helm package "$CHART_DIR" --destination "$WORK/charts" >/dev/null
 helm push "$WORK/charts/s5n-${CHART_VERSION}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
 chart_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
   "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${CHART_VERSION}" 2>/dev/null |
@@ -265,7 +286,7 @@ fi
 
 if [ -n "$START_K0S" ]; then
   log "the ${LEG}: install on k0s ${START_K0S}, then box update to ${CUR_K0S}"
-  cp -a charts/s5n "$WORK/prehop"
+  cp -a "$CHART_DIR" "$WORK/prehop"
   sed -i "s/^version: .*/version: ${PREHOP_VERSION}/" "$WORK/prehop/Chart.yaml"
   python3 - "$WORK/prehop/platform.yaml" "$START_K0S" "$amd_sum" "$arm_sum" <<'PY'
 import re, sys
@@ -350,13 +371,21 @@ IMAGE_IMPORT_PID=$!
 # ---- the install -------------------------------------------------------------
 # A fresh host: box installs k0s, the platform (Envoy Gateway, MetalLB, cert-manager,
 # the login, the admission policy) and the guard, then hands over to configure, which
-# writes the grant and values and applies the three apps. No plan-only switch: the table
-# and the boot unit are this job's subject.
+# writes the grant and values and applies the bootstrap apps. No plan-only switch: the
+# table and the boot unit are this job's subject.
+# Transmission is added on amd64 only: the check below proves containerd confines its
+# daemon under the runner's loaded path profile, and arm64 runs none of it.
+APPS="qbittorrent,sonarr,filebrowser"
+APPS_LOG="qbittorrent, sonarr, filebrowser"
+if [ "$(uname -m)" = x86_64 ]; then
+  APPS="${APPS},transmission"
+  APPS_LOG="${APPS_LOG}, transmission"
+fi
 bootstrap_args=(bootstrap --yes
   --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --chart-version "$INSTALL_CHART"
   --domain "$DOMAIN" --namespace "$NS"
   --data-path "$DATA_PATH" --config-path "$CONFIG_PATH"
-  --apps "qbittorrent,sonarr,filebrowser"
+  --apps "$APPS"
   --puid 1000 --pgid 1000
   --login "$LOGIN" --password-file "$WORK/password")
 
@@ -391,8 +420,75 @@ if [ -n "$foreign_cni" ]; then
   }
 fi
 
-log "box bootstrap --yes: k0s, the platform, and qbittorrent, sonarr, filebrowser"
-if ! "$WORK/box" "${bootstrap_args[@]}" 2>&1 | tee "$WORK/bootstrap.txt"; then
+log "box bootstrap --yes: k0s, the platform, and ${APPS_LOG}"
+# The chart wait allows fifteen minutes, as long as this job: a pod that never
+# becomes Ready would be cancelled with no verdict. A first install here takes under
+# a minute, so stop it well short and print what the pods and the kernel say.
+bootstrap_code=0
+timeout --kill-after=30 300 "$WORK/box" "${bootstrap_args[@]}" 2>&1 |
+  tee "$WORK/bootstrap.txt" || bootstrap_code=$?
+if [ "$bootstrap_code" != 0 ]; then
+  if [ "$bootstrap_code" = 124 ] || [ "$bootstrap_code" = 137 ]; then
+    echo "box bootstrap did not finish in 5 minutes"
+    echo "the runner's transmission AppArmor profile:"
+    grep -i '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || true
+    echo "box's AppArmor inputs:"
+    ls -ld /sys/kernel/security/apparmor /sys/module/apparmor/parameters/enabled 2>&1 || true
+    od -An -c /sys/module/apparmor/parameters/enabled 2>&1 || true
+    grep -n 'appArmor' /etc/s5n/seedboxes/root.yaml 2>&1 || true
+    echo "the containerd process and apparmor_parser:"
+    pgrep -a -x containerd 2>/dev/null || true
+    pgrep -a -x k0s 2>/dev/null || true
+    command -v apparmor_parser || echo "apparmor_parser is not on PATH"
+    ls -l /usr/sbin/apparmor_parser /sbin/apparmor_parser /usr/bin/apparmor_parser 2>&1 || true
+    echo "containerd configuration files:"
+    grep -n -i -E 'apparmor|containerd' /etc/k0s/k0s.yaml 2>/dev/null | head -40 || true
+    find /etc/k0s /etc/containerd /var/lib/k0s -maxdepth 3 -type f \
+      \( -name '*containerd*.toml' -o -name 'config.toml' \) -print 2>/dev/null |
+      while IFS= read -r f; do
+        echo "containerd config ${f}:"
+        grep -n -i -E 'apparmor|disable_plugins|disabled_plugins|io.containerd.cri|imports|default_runtime' "$f" | head -80 || true
+      done
+    echo "the runner's cri-containerd AppArmor profile:"
+    grep -i 'cri-containerd' /sys/kernel/security/apparmor/profiles 2>/dev/null || true
+    for dir in /sys/kernel/security/apparmor/policy/profiles/*cri-containerd*; do
+      [ -d "$dir" ] || continue
+      echo "loaded profile ${dir}:"
+      cat "${dir}/name" 2>/dev/null || true
+      echo
+    done
+    for pod in transmission-0 qbittorrent-0; do
+      pod_uid=$(k -n "$NS" get pod "$pod" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+      [ -n "$pod_uid" ] || continue
+      echo "process labels in ${pod} (${pod_uid}):"
+      for proc in /proc/[0-9]*; do
+        proc_cgroup=$(cat "$proc/cgroup" 2>/dev/null || true)
+        case "$proc_cgroup" in
+          *"$pod_uid"* | *"${pod_uid//-/_}"*) ;;
+          *) continue ;;
+        esac
+        proc_pid=${proc#/proc/}
+        proc_comm=$(cat "$proc/comm" 2>/dev/null || true)
+        proc_nspid=$(sed -n 's/^NSpid:[[:space:]]*//p' "$proc/status" 2>/dev/null || true)
+        proc_label=""
+        for attr in "$proc/attr/apparmor/current" "$proc/attr/current"; do
+          if [ -r "$attr" ]; then proc_label=$(cat "$attr" 2>/dev/null || true); break; fi
+        done
+        echo "  pid ${proc_pid} comm=${proc_comm} nspid=[${proc_nspid}] label=${proc_label}"
+      done
+    done
+    tx_pod=$(k -n "$NS" get pod -l app.kubernetes.io/name=transmission -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    if [ -n "$tx_pod" ]; then
+      echo "the Transmission pod:"
+      k -n "$NS" get pod "$tx_pod" -o wide 2>&1 || true
+      echo "the Transmission pod's security context:"
+      k -n "$NS" get pod "$tx_pod" -o jsonpath='{.spec.securityContext}{"\n"}' 2>&1 || true
+      echo "the Transmission pod's output:"
+      k -n "$NS" logs "$tx_pod" --all-containers --tail=80 2>&1 || true
+    fi
+    echo "AppArmor denials in the kernel log:"
+    dmesg 2>/dev/null | grep -i 'apparmor="DENIED"' | tail -20 || true
+  fi
   fatal "box bootstrap failed"
 fi
 grep -m1 -i 'k0s v' "$WORK/bootstrap.txt" || true
@@ -440,6 +536,178 @@ wire_phase=$(k -n "$NS" get pod "$wire_pod" -o jsonpath='{.status.phase}' 2>/dev
   echo "the wiring pod ended ${wire_phase:-unknown}, not Succeeded: the image was not in the node"
   fail=1
 }
+
+# ---- Transmission and hostname under containerd's AppArmor profile ----------
+# Ubuntu's path profiles (transmission-daemon, hostname, ...) stack inside a pod's
+# runtime default profile and keep denying the paths they refuse. The proof: with
+# the k0s runtime confined out of the special unconfined profile, #208's
+# RuntimeDefault is a single profile, Transmission becomes Ready under it, and
+# neither its daemon nor hostname carries a `//&` stack.
+if [ "$(uname -m)" = x86_64 ]; then
+  log "Transmission's daemon runs under containerd's AppArmor profile"
+  k0s_label=""
+  while IFS= read -r pid; do
+    for attr in "/proc/$pid/attr/apparmor/current" "/proc/$pid/attr/current"; do
+      if [ -r "$attr" ]; then k0s_label=$(cat "$attr" 2>/dev/null || true); break; fi
+    done
+    [ -n "$k0s_label" ] && break
+  done < <(pgrep -x k0s 2>/dev/null || true)
+  echo "  k0s runtime label: ${k0s_label:-not read}"
+  # A pass proves nothing if the runner image dropped the profile a path exec would take.
+  apparmor_profiles=/sys/kernel/security/apparmor/profiles
+  runner_profile=$(grep -m1 '^transmission-daemon ' "$apparmor_profiles" 2>/dev/null || true)
+  if [ -n "$runner_profile" ]; then
+    echo "  runner profile: ${runner_profile}"
+  else
+    echo "  runner profile: none loaded in ${apparmor_profiles}"
+    echo "the runner has no transmission-daemon AppArmor profile loaded: the check proves nothing without it (the runner image changed)"
+    fail=1
+  fi
+  tx_pod=""
+  tx_ready=""
+  for i in $(seq 1 60); do
+    tx_pod=$(k -n "$NS" get pod -l app.kubernetes.io/name=transmission -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    tx_ready=$(k -n "$NS" get pod "$tx_pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    if [ -n "$tx_pod" ] && [ "$tx_ready" = "True" ]; then break; fi
+    [ "$i" = 60 ] && fatal "the transmission pod never became Ready"
+    sleep 2
+  done
+  tx_uid=$(k -n "$NS" get pod "$tx_pod" -o jsonpath='{.metadata.uid}')
+  [ -n "$tx_uid" ] || fatal "the transmission pod reports no UID"
+  tx_uid_cgroup=${tx_uid//-/_}
+  # The daemon's comm is its name truncated to 15 characters; its cgroup ties the host
+  # process to this pod's container rather than to any other transmission-daemon.
+  tx_pid=""
+  for proc in /proc/[0-9]*; do
+    [ "$(cat "$proc/comm" 2>/dev/null || true)" = "transmission-da" ] || continue
+    proc_cgroup=$(cat "$proc/cgroup" 2>/dev/null || true)
+    case "$proc_cgroup" in
+      *"$tx_uid"* | *"$tx_uid_cgroup"*)
+        tx_pid=${proc#/proc/}
+        break
+        ;;
+    esac
+  done
+  if [ -z "$tx_pid" ]; then
+    echo "no transmission-daemon process belongs to pod ${tx_pod} (${tx_uid})"
+    fail=1
+  else
+    label_file=""
+    for candidate in /proc/"$tx_pid"/attr/apparmor/current /proc/"$tx_pid"/attr/current; do
+      if [ -r "$candidate" ]; then label_file=$candidate; break; fi
+    done
+    if [ -z "$label_file" ]; then
+      echo "cannot read an AppArmor label for pid ${tx_pid}"
+      fail=1
+    else
+      label=$(cat "$label_file" 2>/dev/null || true)
+      echo "  pid ${tx_pid} in ${tx_pod}: ${label} (${label_file})"
+      case "$label" in
+        "${PROFILE} (enforce)") : ;;
+        *"//&"*)
+          echo "the Transmission daemon is under a stacked AppArmor profile: ${label}"
+          fail=1
+          ;;
+        *)
+          echo "the Transmission daemon label is '${label}', not ${PROFILE} (enforce)"
+          fail=1
+          ;;
+      esac
+    fi
+  fi
+  # The denial surfaced as a daemon that could not write its config; the chart mounts the
+  # instance's /config at $CONFIG_PATH/transmission, where Transmission saves settings.json.
+  tx_settings="$CONFIG_PATH/transmission/settings.json"
+  if [ -f "$tx_settings" ]; then
+    echo "  Transmission wrote ${tx_settings}"
+  else
+    echo "the Transmission daemon did not write ${tx_settings}:"
+    find "$CONFIG_PATH/transmission" -maxdepth 1 -ls 2>&1 | sed 's/^/    /' || true
+    fail=1
+  fi
+  hostname_bin=$(k -n "$NS" exec "$tx_pod" -c transmission -- sh -c '
+    h=/usr/bin/hostname
+    [ -x "$h" ] || h=$(command -v hostname)
+    printf "%s\n" "$h"
+  ' 2>/dev/null || true)
+  [ -n "$hostname_bin" ] || { echo "the transmission pod has no hostname binary"; fail=1; }
+  if [ -n "$hostname_bin" ]; then
+    hostname_real=$(k -n "$NS" exec "$tx_pod" -c transmission -- readlink -f "$hostname_bin" 2>/dev/null || true)
+    [ -n "$hostname_real" ] || hostname_real=$hostname_bin
+    echo "  hostname binary: ${hostname_bin} (${hostname_real})"
+    cat >"$WORK/s5n-test-hostname" <<HOSTNAME_PROFILE
+profile s5n-test-hostname ${hostname_real} flags=(attach_disconnected) {
+  deny /** rwkx,
+}
+HOSTNAME_PROFILE
+    apparmor_parser -Kr "$WORK/s5n-test-hostname" ||
+      fatal "the hostname path profile did not load"
+    hn_out=""
+    if hn_out=$(k -n "$NS" exec "$tx_pod" -c transmission -- sh -c '
+      h=$1
+      echo "binary ${h}"
+      "$h" || exit 1
+      echo "label $(cat /proc/self/attr/apparmor/current 2>/dev/null || cat /proc/self/attr/current)"
+    ' sh "$hostname_bin" 2>&1); then
+      printf '%s\n' "$hn_out" | sed 's/^/  hostname: /'
+    else
+      echo "the hostname probe failed:"
+      printf '%s\n' "$hn_out" | sed 's/^/    /'
+      fail=1
+    fi
+    case "$hn_out" in
+      *"label ${PROFILE} (enforce)"*) : ;;
+      *)
+        echo "the hostname probe did not report ${PROFILE} (enforce)"
+        fail=1
+        ;;
+    esac
+    hn_fifo=/tmp/s5n-hostname-fifo
+    k -n "$NS" exec "$tx_pod" -c transmission -- sh -c "
+      rm -f ${hn_fifo}
+      mkfifo ${hn_fifo}
+      exec ${hostname_bin} -F ${hn_fifo}
+    " >/dev/null 2>&1 &
+    hn_job=$!
+    hn_pid=""
+    for i in $(seq 1 200); do
+      while IFS= read -r pid; do
+        pc=$(cat "/proc/$pid/cgroup" 2>/dev/null || true)
+        case "$pc" in
+          *"$tx_uid"* | *"$tx_uid_cgroup"*) hn_pid=$pid; break ;;
+        esac
+      done < <(pgrep -x hostname 2>/dev/null || true)
+      [ -n "$hn_pid" ] && break
+      kill -0 "$hn_job" 2>/dev/null || break
+      sleep 0.1
+    done
+    hn_label=""
+    if [ -n "$hn_pid" ]; then
+      for attr in "/proc/$hn_pid/attr/apparmor/current" "/proc/$hn_pid/attr/current"; do
+        if [ -r "$attr" ]; then hn_label=$(cat "$attr" 2>/dev/null || true); break; fi
+      done
+      kill -9 "$hn_pid" >/dev/null 2>&1 || true
+    fi
+    wait "$hn_job" 2>/dev/null || true
+    echo "  hostname process label: ${hn_label:-not observed}"
+    case "$hn_label" in
+      "${PROFILE} (enforce)") : ;;
+      "")
+        echo "no hostname process label was read"
+        fail=1
+        ;;
+      *"//&"*)
+        echo "hostname stacked a host path profile: ${hn_label}"
+        fail=1
+        ;;
+      *)
+        echo "the hostname label is '${hn_label}', not ${PROFILE} (enforce)"
+        fail=1
+        ;;
+    esac
+    apparmor_parser -R "$WORK/s5n-test-hostname" >/dev/null 2>&1 || true
+  fi
+fi
 
 # ---- the guard in this runner's netns ---------------------------------------
 log "the host guard: the proof box ran, and the table it wrote"
@@ -709,7 +977,8 @@ grep -qF "s5n ${CHART_VERSION}" "$WORK/status.txt" || {
   echo "box status does not report release ${CHART_VERSION}"
   fail=1
 }
-for app in qbittorrent sonarr filebrowser; do
+IFS=, read -r -a app_list <<<"$APPS"
+for app in "${app_list[@]}"; do
   grep -Eq "${app} +.*ready" "$WORK/status.txt" || {
     echo "box status has no ready row for ${app}"
     fail=1
@@ -788,7 +1057,7 @@ for i in $(seq 1 100); do
   sleep 0.1
 done
 
-cp -a charts/s5n "$WORK/broken"
+cp -a "$CHART_DIR" "$WORK/broken"
 sed -i "s/^version: .*/version: ${BROKEN_CHART}/" "$WORK/broken/Chart.yaml"
 python3 - "$WORK/broken/platform.yaml" "$BROKEN_K0S" "$broken_sum" <<'PY'
 import re, sys
