@@ -1432,7 +1432,9 @@ on both branches, so work on `develop` is built and tested against the platform 
 ship on. On `main`, an app image's patch, minor or digest bump merges itself as soon as
 the e2e its own diff needs is green -- that app's cells, or a moved pin's platform
 scenarios -- a minor in a pull request of its own; a major waits for the
-maintainer's merge. Platform pins follow the same rule, except that a k0s minor and a 0.x
+maintainer's merge. rTorrent and ruTorrent are the exception: their patch and digest
+bumps move together in one pull request, which merges itself once the e2e is green, so the
+client pin and the ruTorrent image stay paired. Platform pins follow the same rule, except that a k0s minor and a 0.x
 pin's minor wait for the maintainer too. Renovate groups the patch and digest bumps that
 land in one window into one pull request. There is no waiting period: the upstream projects
 stage their own releases, and holding a build longer adds age, not testing. On every

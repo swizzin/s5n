@@ -84,6 +84,15 @@
       "automerge": true
     },
     {
+      "description": "rTorrent and ruTorrent move together on main: their patch and digest bumps go into one pull request, which merges itself once the e2e is green, so the client pin and the ruTorrent image stay paired. Jackett and qBittorrent keep the app images group.",
+      "matchFileNames": ["charts/s5n/variants.yaml"],
+      "matchBaseBranches": ["main"],
+      "matchUpdateTypes": ["patch", "digest"],
+      "matchPackageNames": ["ghcr.io/swizzin/rtorrent", "ghcr.io/swizzin/rutorrent"],
+      "groupName": "rtorrent and rutorrent",
+      "automerge": true
+    },
+    {
       "description": "A minor app image bump on main merges itself once the full e2e is green, in a pull request of its own (no groupName: one app's broken minor must not hold the others back, and its red e2e is what keeps it out). The e2e installs, wires and signs in to every app, which is what catches a minor that changes an app's login or API.",
       "matchFileNames": ["charts/s5n/variants.yaml"],
       "matchBaseBranches": ["main"],
