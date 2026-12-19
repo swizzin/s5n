@@ -82,6 +82,8 @@ type profile struct {
 	// expansion is a t.multicall of allowlisted getters and a literal separator, so
 	// the exact bytes are what may pass and nothing else carrying `$` may.
 	literals map[string]bool
+	// rewriteDefaultDir drops a load argument setting the daemon's default directory.
+	rewriteDefaultDir bool
 }
 
 // profileFor is the policy of a --listen name. A name with no table refuses

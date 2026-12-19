@@ -63,6 +63,14 @@ method it does not need: the Arrs on port 5000, the toolbox on 5001, and Flood o
 5002 through the filter's SCGI listener when Flood drives rTorrent. The web page never
 carries `/RPC2`; ruTorrent's own browser calls go from PHP to the pod's socket directly.
 
+An add at `/data/downloads` carries a directory argument that repeats the daemon's
+default. The filter drops that argument from an add through the Arrs, autobrr or Flood
+listeners, and the torrent opens at the download root with its label and starts as usual.
+
+Moves are different. A move of an existing torrent to `/data/downloads` itself is not
+rewritten. A newer rTorrent refuses it and leaves the torrent where it was, so move the
+torrent into a subdirectory instead.
+
 ## Download clients
 
 Every Arr that takes qBittorrent also takes rTorrent: box gives each Sonarr, Radarr and
