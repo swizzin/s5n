@@ -321,6 +321,15 @@ group_box() {
   group_receipt $receipts || fail=1
   # shellcheck disable=SC2086 # one row per word, from the matrix
   group_edge_tests $receipts || fail=1
+  # The torrent group runs rTorrent with Flood and autobrr, the two clients
+  # that add at the daemon's default directory through the method filter.
+  case "${E2E_GROUP_NAME:-}" in
+    torrent)
+      log "the torrent group's live default-directory adds"
+      e2e_app_flood_rtorrent_add_check || fail=1
+      e2e_app_autobrr_rtorrent_add_check || fail=1
+      ;;
+  esac
 }
 
 # group_install_box <app>...: the group switched on by a fresh install: the platform

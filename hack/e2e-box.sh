@@ -981,6 +981,8 @@ configure_took() { # configure_took <label> <seconds>
 . hack/e2e/scenarios/migrate-keep.sh
 # shellcheck source=hack/e2e/lib/source.sh
 . hack/e2e/lib/source.sh
+# shellcheck source=hack/e2e/lib/rtorrent-state.sh
+. hack/e2e/lib/rtorrent-state.sh
 # shellcheck source=hack/e2e/scenarios/migrate-home.sh
 . hack/e2e/scenarios/migrate-home.sh
 # shellcheck source=hack/e2e/scenarios/cell.sh

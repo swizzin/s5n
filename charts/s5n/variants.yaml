@@ -72,8 +72,8 @@ rtorrent:
     # (--without-ncurses), tini as PID 1, PHP CLI for ruTorrent's event handlers, and the
     # SCGI socket under /run/rtorrent (README of github.com/swizzin/containers apps/rtorrent).
     repository: ghcr.io/swizzin/rtorrent
-    tag: "0.16.29"
-    digest: sha256:be5397a64f8adcd670632110f6693320d8a1641a95e6a78be8e5718c309becfc
+    tag: "0.16.30"
+    digest: sha256:1ace4162ab4dd40def106ad0081322ab9496c790ddbfee1c26f71b0d84828576
 
 rutorrent:
   default:
@@ -357,5 +357,5 @@ s5n:
 s5n-prep:
   default:
     repository: ghcr.io/swizzin/s5n-prep
-    tag: "c-8821bd032eac1ad8"
+    tag: "c-777be3e881e3d9d5"
     digest: ""
