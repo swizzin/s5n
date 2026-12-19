@@ -224,7 +224,18 @@ func (f *Filter) handleSCGI(conn net.Conn, p *profile) {
 		_ = writeSCGIReply(conn, faultRefused, "method not allowed: "+faultName(err))
 		return
 	}
-	rep, err := f.roundTrip(context.Background(), body)
+	forward, err := f.rewriteDefaultDirectory(context.Background(), p, c, body)
+	if err != nil {
+		_ = conn.SetDeadline(time.Now().Add(f.opts.Timeout))
+		f.logf("%s %s denied: %v", p.name, remote, err)
+		_ = writeSCGIReply(conn, faultRefused, "method not allowed: "+faultName(err))
+		return
+	}
+	rep, err := f.roundTrip(context.Background(), forward)
+	// The default-directory query and the forwarded call used this
+	// connection's time too; give the answer its own deadline so a fail-open
+	// reply still reaches the caller.
+	_ = conn.SetDeadline(time.Now().Add(f.opts.Timeout))
 	if err != nil {
 		f.logf("%s %s: %v", p.name, remote, err)
 		_ = writeSCGIStatus(conn, http.StatusBadGateway, "text/plain", []byte("the rTorrent socket did not answer\n"))
@@ -365,8 +376,14 @@ func (f *Filter) rpc2(w http.ResponseWriter, r *http.Request, p *profile) {
 		writeFault(w, faultRefused, "method not allowed: "+faultName(err))
 		return
 	}
+	forward, err := f.rewriteDefaultDirectory(r.Context(), p, c, body)
+	if err != nil {
+		f.logf("%s %s denied: %v", p.name, r.RemoteAddr, err)
+		writeFault(w, faultRefused, "method not allowed: "+faultName(err))
+		return
+	}
 
-	rep, err := f.roundTrip(r.Context(), body)
+	rep, err := f.roundTrip(r.Context(), forward)
 	if err != nil {
 		f.logf("%s %s: %v", p.name, r.RemoteAddr, err)
 		http.Error(w, "the rTorrent socket did not answer", http.StatusBadGateway)

@@ -49,7 +49,7 @@ var arrsLoads = map[string]getter{
 	"d.directory.set": {args: 1},
 	// autobrr, internal/action/run_rtorrent.go:44-90 at v1.92.0 over go-rtorrent
 	// v1.13.0 (Field.Cmd and Command name the command, rtorrent.go:198-216).
-	"d.directory_base.set": {args: 1},
+	methodDirectoryBaseSet: {args: 1},
 	"view.set_visible":     {args: 1},
 }
 
@@ -190,7 +190,7 @@ var floodLoads = map[string]getter{
 	"d.tied_to_file.set":    {args: 1},
 	methodCustomSet:         {args: 2},
 	"d.directory.set":       {args: 1},
-	"d.directory_base.set":  {args: 1},
+	methodDirectoryBaseSet:  {args: 1},
 	"d.custom1.set":         {args: 1},
 	methodCustom2Set:        {args: 1},
 	"d.down.sequential.set": {args: 1},
@@ -298,7 +298,7 @@ var floodMethods = func() map[string]rule {
 		methodCustom2Set:        {lead: []role{roleValue}},
 		"d.tied_to_file.set":    {lead: []role{roleValue}},
 		"d.directory.set":       {lead: []role{roleValue}},
-		"d.directory_base.set":  {lead: []role{roleValue}},
+		methodDirectoryBaseSet:  {lead: []role{roleValue}},
 		"d.down.sequential.set": {lead: []role{roleValue}},
 		"d.connection_seed.set": {lead: []role{roleValue}},
 		"d.tracker.insert":      {lead: []role{roleValue, roleValue}},
@@ -386,7 +386,7 @@ var toolboxMethods = func() map[string]rule {
 		// --move, --move-and-set and --move-to-host, torrent/rtorrent.py:428-533
 		// and rtcontrol.py:540-575.
 		"d.directory.set":      {lead: []role{roleValue}},
-		"d.directory_base.set": {lead: []role{roleValue}},
+		methodDirectoryBaseSet: {lead: []role{roleValue}},
 		"load.verbose":         {lead: []role{roleValue}, rest: roleLoad, limit: 8},
 		"load.raw_verbose":     {lead: []role{roleValue}, rest: roleLoad, limit: 8},
 		// RtorrentItem.set_throttle, torrent/rtorrent.py:319-321.
@@ -412,9 +412,9 @@ var toolboxMethods = func() map[string]rule {
 
 // profiles is the policy each --listen name gets.
 var profiles = map[Profile]*profile{
-	Arrs:    {name: string(Arrs), methods: arrsMethods, fields: arrsFields, loads: arrsLoads},
+	Arrs:    {name: string(Arrs), methods: arrsMethods, fields: arrsFields, loads: arrsLoads, rewriteDefaultDir: true},
 	Toolbox: {name: string(Toolbox), methods: toolboxMethods, fields: toolboxFields, loads: toolboxLoads},
-	Flood:   {name: string(Flood), methods: floodMethods, fields: floodFields, loads: floodLoads, literals: floodLiterals},
+	Flood:   {name: string(Flood), methods: floodMethods, fields: floodFields, loads: floodLoads, literals: floodLiterals, rewriteDefaultDir: true},
 }
 
 func mergeGetters(base, extra map[string]getter) map[string]getter {

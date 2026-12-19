@@ -77,6 +77,57 @@ PY
   migrate_forward_stop
 }
 
+# e2e_app_flood_rtorrent_add_check: one torrent added through Flood's own API at
+# the daemon's default directory, then read back from the daemon. The same call
+# passes on the current pin and with the filter dropping the redundant
+# d.directory.set argument; the assertion is the resulting torrent's state.
+e2e_app_flood_rtorrent_add_check() {
+  local name="s5n-e2e-flood-multi" label="s5n-e2e-flood"
+  local torrent="$WORK/flood-add.torrent" meta="$WORK/flood-add.json" hash rc
+  rtorrent_e2e_stage_multifile "$NS" pod/rtorrent-0 "$name" "$torrent" "$meta" || return 1
+  hash=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["infohash"])' "$meta") || return 1
+  migrate_forward "$NS" svc/flood 3000 || return 1
+  if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}/flood" "$torrent" "$label" <<'PY'
+import base64, http.cookiejar, json, sys, urllib.error, urllib.request
+
+base, torrent_path, label = sys.argv[1:4]
+jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+def api(path, body=None, method="GET"):
+    request = urllib.request.Request(
+        base + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method=method,
+    )
+    try:
+        with opener.open(request, timeout=60) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        raise SystemExit(f"flood {method} {path} answered {err.code}: {err.read().decode('utf-8', 'replace')[:300]}")
+    return json.loads(raw) if raw.strip() else None
+
+auth = api("/api/auth/authenticate", {}, "POST")
+if not auth.get("success"):
+    raise SystemExit(f"flood refused its own authenticate route: {auth!r}")
+
+payload = {
+    "files": [base64.b64encode(open(torrent_path, "rb").read()).decode()],
+    "destination": "/data/downloads",
+    "tags": [label],
+    "start": True,
+}
+api("/api/torrents/add-files", payload, "POST")
+PY
+  then
+    migrate_forward_stop
+    return 1
+  fi
+  migrate_forward_stop
+  rtorrent_e2e_assert_state "$NS" "$hash" "$name" "/data/downloads/$name" "$label" flood || return 1
+}
+
 # e2e_app_flood_check <destination file>: the box's Flood answers its own API, its
 # Deployment carries the flags of the one client apps.flood.client names, and it
 # lists that client's torrents. Its own login is off, so the cookie comes from its
@@ -229,4 +280,5 @@ socket.on("error", (err) => { console.error(err.message); process.exit(1); });
     return 1
   fi
   echo "  flood: the filter's SCGI port refuses execute.throw, and nothing ran"
+  e2e_app_flood_rtorrent_add_check || return 1
 }
