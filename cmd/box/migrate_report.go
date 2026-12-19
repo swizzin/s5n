@@ -73,9 +73,9 @@ func readCounts(p *plan.Plan, read migrationRead) []report.Count {
 		rewritten++
 	}
 	renames, folders := 0, 0
-	if p.Data != nil {
-		renames = len(p.Data.Renames())
-		folders = len(p.Data.MediaRenames())
+	if primary := p.PrimaryData(); primary != nil {
+		renames = len(primary.Renames())
+		folders = len(primary.MediaRenames())
 	}
 	decided := 0
 	for _, g := range read.settled {
@@ -121,19 +121,37 @@ func appReportRows(p *plan.Plan) []report.Row {
 	return rows
 }
 
-// dataReportRows is the data root and its renamed directories.
+// dataReportRows is each data root and the primary root's renamed directories.
 func dataReportRows(p *plan.Plan) []report.Row {
-	if p.Data == nil {
+	if len(p.Data) == 0 {
 		return nil
 	}
-	rows := []report.Row{{Name: rowRoot, Facts: []string{p.Data.Root}}}
-	if renames := pairs(p.Data.Renames()); len(renames) > 0 {
+	var rows []report.Row
+	for _, d := range p.Data {
+		if d.Mount == "" {
+			facts := []string{d.Root, "→ /data"}
+			if d.Why != "" {
+				facts = append(facts, d.Why)
+			}
+			rows = append(rows, report.Row{Name: rowRoot, Facts: facts})
+			continue
+		}
+		rows = append(rows, report.Row{
+			Name:  "mount " + d.Mount,
+			Facts: []string{d.Root, "→ /data/" + d.Mount, "copies on import: hardlinks do not cross filesystems"},
+		})
+	}
+	d := p.PrimaryData()
+	if d == nil {
+		return rows
+	}
+	if renames := pairs(d.Renames()); len(renames) > 0 {
 		rows = append(rows, report.Row{Name: "renames", Facts: []string{renames}})
 	}
-	if folders := pairs(p.Data.MediaRenames()); len(folders) > 0 {
+	if folders := pairs(d.MediaRenames()); len(folders) > 0 {
 		rows = append(rows, report.Row{Name: "library", Facts: []string{folders}})
 	}
-	for _, f := range p.Data.Folders {
+	for _, f := range d.Folders {
 		if f.From != f.To || f.Why == "" {
 			continue
 		}

@@ -234,12 +234,16 @@ func snapshotPlan(file, name string) (*plan.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parsePlan(raw, name)
+	box := ""
+	if m, err := archive.Read(file); err == nil {
+		box = m.Box
+	}
+	return parsePlan(raw, name, box)
 }
 
 // parsePlan names the snapshot and entry a refusal is about.
-func parsePlan(raw []byte, file string) (*plan.Plan, error) {
-	p, err := plan.Parse(raw)
+func parsePlan(raw []byte, file, box string) (*plan.Plan, error) {
+	p, err := plan.ParseWithBox(raw, box)
 	if err != nil {
 		var perr *plan.Error
 		if errors.As(err, &perr) {
@@ -562,7 +566,7 @@ func appliedOnBox(planBytes []byte, sb *seedbox.Seedbox, values map[string]any) 
 
 // loadPlan parses the plan the snapshot carries.
 func loadPlan(opened *bundle.Opened) (*plan.Plan, error) {
-	return parsePlan(opened.Plan, opened.Path)
+	return parsePlan(opened.Plan, opened.Path, opened.Box)
 }
 
 // snapshotBulk is the unevicted part of a snapshot, counted and staged once.
@@ -622,6 +626,13 @@ func migrateEnv(p *plan.Plan, opened *bundle.Opened, o *migrateApplyFlags, sb *s
 			env.ConfigRoot = v.Path
 		case volumeData:
 			env.DataRoot = v.Path
+		default:
+			if v.Mount != "" {
+				if env.Mounts == nil {
+					env.Mounts = map[string]string{}
+				}
+				env.Mounts[v.Mount] = v.Path
+			}
 		}
 	}
 	if env.ConfigRoot == "" || env.DataRoot == "" {
@@ -1351,9 +1362,12 @@ func rehearsalSourceHost(p *plan.Plan) error {
 	if host, err := os.Hostname(); err == nil && p.Source != nil && sameHost(p.Source.Host, host) {
 		why = append(why, fmt.Sprintf("source.host is %s, this host", p.Source.Host))
 	}
-	if p.Data != nil && strings.TrimSpace(p.Data.Root) != "" {
-		if entries, err := os.ReadDir(p.Data.Root); err == nil && len(entries) > 0 {
-			why = append(why, fmt.Sprintf("%s exists here and is not empty", p.Data.Root))
+	for _, d := range p.Data {
+		if strings.TrimSpace(d.Root) == "" {
+			continue
+		}
+		if entries, err := os.ReadDir(d.Root); err == nil && len(entries) > 0 {
+			why = append(why, fmt.Sprintf("%s exists here and is not empty", d.Root))
 		}
 	}
 	if len(why) == 0 {

@@ -24,9 +24,9 @@ import (
 // owner the source's files belonged to.
 func planWithData() *plan.Plan {
 	return &plan.Plan{
-		Version: 2,
+		Version: plan.Version,
 		Source:  &plan.Source{Host: "media-host", Taken: "2026-11-17T09:00:00Z", Owner: &plan.Owner{UID: 1000, GID: 1000}, Kinds: []string{"kubernetes"}},
-		Data:    &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"},
+		Data:    []plan.Data{{Root: "/srv/library", Downloads: "Downloads", Media: "media"}},
 		Apps: map[string]plan.App{
 			"sonarr": {Kind: "kubernetes", Source: "sonarr", Config: "/srv/apps/sonarr", Namespace: "media"},
 		},
@@ -69,6 +69,26 @@ func TestInstallAnswersComeFromThePlan(t *testing.T) {
 		"--grant /etc/s5n/seedboxes/root.yaml",
 		"--values /root/.config/box/values.yaml",
 	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the answers do not carry %q: %v", want, got)
+		}
+	}
+}
+
+func TestInstallAnswersCarryExtraMounts(t *testing.T) {
+	o, inst := installFlagSet(t)
+	*inst.domain = "box.example.com"
+	*inst.login = "someone"
+	*inst.password = "/run/password"
+	*inst.configPath = "/srv/config"
+	p := planWithData()
+	p.Data = append(p.Data, plan.Data{Root: "/mnt/disk2", Mount: "disk2"})
+	got, err := installAnswers(o, inst, p, false)
+	if err != nil {
+		t.Fatalf("installAnswers: %v", err)
+	}
+	joined := strings.Join(got, " ")
+	for _, want := range []string{"--mount disk2=/mnt/disk2", "--data-path /srv/library"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("the answers do not carry %q: %v", want, got)
 		}

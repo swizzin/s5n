@@ -102,7 +102,7 @@ func TestDiscoverFindsTheDataRootFromTransmission(t *testing.T) {
 
 	p, _ := f.discover(t)
 	roundTrip(t, p)
-	if want := (&plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}); !reflect.DeepEqual(p.Data, want) {
+	if want := (&plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}); !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 	if got := p.Apps["transmission"].Ports; !reflect.DeepEqual(got, []int{9091}) {
@@ -154,7 +154,7 @@ func TestDiscoverFindsTheDataRootFromDeluge(t *testing.T) {
 	p, _ := f.discover(t)
 	roundTrip(t, p)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 }
@@ -168,7 +168,7 @@ func TestDiscoverReadsDelugesMovedDownloads(t *testing.T) {
 
 	p, _ := f.discover(t)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 }
@@ -182,7 +182,7 @@ func TestDiscoverFindsTheDataRootFromSABnzbd(t *testing.T) {
 
 	p, _ := f.discover(t)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 	if got, ok := p.Rewrite("sabnzbd", "/downloads/complete/TV"); !ok || got != "/data/downloads/complete/TV" {
@@ -199,7 +199,7 @@ func TestDiscoverFindsTheDataRootFromNZBGet(t *testing.T) {
 
 	p, _ := f.discover(t)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 }
@@ -221,7 +221,7 @@ func TestDiscoverFindsTheDataRootWithAUsenetClientOverTheRoot(t *testing.T) {
 
 	p, _ := f.discover(t)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 }
@@ -235,7 +235,7 @@ func TestDiscoverNotesADataPathTheClientOverrides(t *testing.T) {
 	f.dataPath = "/srv/elsewhere"
 
 	p, rep := f.discover(t)
-	if p.Data == nil || p.Data.Root != "/srv/library" {
+	if p.PrimaryData() == nil || p.PrimaryData().Root != "/srv/library" {
 		t.Fatalf("data = %#v, want the root the client's save path names", p.Data)
 	}
 	if !mentions(rep.Notes, "--data-path") {
@@ -252,7 +252,7 @@ func TestDiscoverTakesTheDataRootThePersonNames(t *testing.T) {
 	p, _ := f.discover(t)
 	roundTrip(t, p)
 	want := &plan.Data{Root: "/srv/library", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 	if got, ok := p.Rewrite("sonarr", "/library/TV"); !ok || got != "/data/media/TV" {
@@ -281,7 +281,7 @@ func TestDiscoverAsksForTheDataRootAndOffersTheLibrarysParent(t *testing.T) {
 	if asked != "/srv/library" {
 		t.Fatalf("the question offered %q, want /srv/library, the parent the library mounts share", asked)
 	}
-	if p.Data == nil || p.Data.Root != "/srv/library" || p.Data.Media != "library" {
+	if p.PrimaryData() == nil || p.PrimaryData().Root != "/srv/library" || p.PrimaryData().Media != "library" {
 		t.Fatalf("data = %#v, want the root the answer named", p.Data)
 	}
 }
@@ -307,7 +307,7 @@ func TestDiscoverAdoptsDownloadsWithNoLibrary(t *testing.T) {
 	p, rep := f.discover(t)
 	roundTrip(t, p)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 	if !mentions(rep.Notes, "no library") {
@@ -333,7 +333,7 @@ func TestDiscoverReadsTwoTreesWithNoClient(t *testing.T) {
 	p, _ := f.discover(t)
 	roundTrip(t, p)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 }
@@ -358,7 +358,7 @@ func TestDiscoverReadsTheDataRootsOwnChildren(t *testing.T) {
 	p, _ := f.discover(t)
 	roundTrip(t, p)
 	want := &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "library"}
-	if !reflect.DeepEqual(p.Data, want) {
+	if !reflect.DeepEqual(p.PrimaryData(), want) {
 		t.Fatalf("data = %#v, want %#v", p.Data, want)
 	}
 	// The root's mount maps to the box's two directories, so what Plex stored is
@@ -382,12 +382,12 @@ func TestDiscoverMapsTheLibraryOntoBoxCategories(t *testing.T) {
 		{From: "Movies", To: "movies"},
 		{From: "TV", To: "tv"},
 	}
-	if len(p.Data.Folders) != len(want) {
-		t.Fatalf("data.folders = %#v, want %#v", p.Data.Folders, want)
+	if len(p.PrimaryData().Folders) != len(want) {
+		t.Fatalf("data.folders = %#v, want %#v", p.PrimaryData().Folders, want)
 	}
 	for i := range want {
-		if p.Data.Folders[i] != want[i] {
-			t.Fatalf("data.folders = %#v, want %#v", p.Data.Folders, want)
+		if p.PrimaryData().Folders[i] != want[i] {
+			t.Fatalf("data.folders = %#v, want %#v", p.PrimaryData().Folders, want)
 		}
 	}
 	for name, category := range categories() {
@@ -460,7 +460,7 @@ func TestDiscoverChoosesBetweenTwoRootFoldersWithAReason(t *testing.T) {
 	}))
 	p, rep := f.discover(t)
 	var got []plan.MediaFolder
-	for _, folder := range p.Data.Folders {
+	for _, folder := range p.PrimaryData().Folders {
 		if folder.To == "movies" {
 			got = append(got, folder)
 		}
@@ -490,7 +490,7 @@ func TestDiscoverLeavesARootFolderOutsideTheLibrary(t *testing.T) {
 		{implementation: "QBittorrent", enabled: true, category: "Movies"},
 	}))
 	p, rep := f.discover(t)
-	for _, folder := range p.Data.Folders {
+	for _, folder := range p.PrimaryData().Folders {
 		if folder.To == "movies" {
 			t.Fatalf("a root folder outside the library was mapped: %#v", folder)
 		}
@@ -507,15 +507,15 @@ func TestDiscoverMapsABoxNamedLibraryToItself(t *testing.T) {
 	}))
 	p, _ := f.discover(t)
 	var got *plan.MediaFolder
-	for i := range p.Data.Folders {
-		if p.Data.Folders[i].To == "movies" {
-			got = &p.Data.Folders[i]
+	for i := range p.PrimaryData().Folders {
+		if p.PrimaryData().Folders[i].To == "movies" {
+			got = &p.PrimaryData().Folders[i]
 		}
 	}
 	if got == nil || got.From != "movies" {
 		t.Fatalf("a box-named library mapped as %#v, want movies -> movies", got)
 	}
-	if renames := p.Data.MediaRenames(); len(renames) != 3 {
+	if renames := p.PrimaryData().MediaRenames(); len(renames) != 3 {
 		t.Errorf("MediaRenames() = %v, want the three the source named otherwise", renames)
 	}
 }
@@ -523,8 +523,8 @@ func TestDiscoverMapsABoxNamedLibraryToItself(t *testing.T) {
 func TestDiscoverWithoutChartCategoriesKeepsTheLibrary(t *testing.T) {
 	f := arrInstall(t)
 	p, rep := f.discover(t)
-	if len(p.Data.Folders) != 0 {
-		t.Fatalf("a read with no categories mapped %#v", p.Data.Folders)
+	if len(p.PrimaryData().Folders) != 0 {
+		t.Fatalf("a read with no categories mapped %#v", p.PrimaryData().Folders)
 	}
 	if !mentions(rep.Notes, "no chart categories") {
 		t.Errorf("the notes do not say the read had no categories: %#v", rep.Notes)

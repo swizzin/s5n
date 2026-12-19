@@ -50,7 +50,7 @@ apps:
 
 func TestDataMediaRenames(t *testing.T) {
 	p := mustParse(t, foldersPlan)
-	got := p.Data.MediaRenames()
+	got := p.PrimaryData().MediaRenames()
 	want := [][2]string{{"Movies", "movies"}, {"4K/Movies", "movies-4k"}, {"TV", "tv"}}
 	if len(got) != len(want) {
 		t.Fatalf("MediaRenames() = %v, want %v", got, want)
@@ -61,7 +61,7 @@ func TestDataMediaRenames(t *testing.T) {
 		}
 	}
 	// The folders are steps inside the library, which is renamed first.
-	if renames := p.Data.Renames(); len(renames) != 2 || renames[1] != [2]string{"library", "media"} {
+	if renames := p.PrimaryData().Renames(); len(renames) != 2 || renames[1] != [2]string{"library", "media"} {
 		t.Errorf("Renames() = %v, want Downloads -> downloads and library -> media", renames)
 	}
 }
@@ -82,10 +82,10 @@ apps:
     config: /srv/apps/radarr
     category: movies
 `)
-	if got := p.Data.Renames(); len(got) != 0 {
+	if got := p.PrimaryData().Renames(); len(got) != 0 {
 		t.Fatalf("a box-named source is renamed: %v", got)
 	}
-	if got := p.Data.MediaRenames(); len(got) != 0 {
+	if got := p.PrimaryData().MediaRenames(); len(got) != 0 {
 		t.Fatalf("a box-named library is renamed: %v", got)
 	}
 }

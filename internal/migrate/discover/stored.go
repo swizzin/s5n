@@ -1,0 +1,686 @@
+package discover
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/swizzin/s5n/internal/migrate/bencode"
+	"github.com/swizzin/s5n/internal/migrate/carry"
+	"github.com/swizzin/s5n/internal/migrate/plan"
+	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
+	"github.com/swizzin/s5n/internal/nzbconf"
+	"github.com/swizzin/s5n/internal/qbtconf"
+	"github.com/swizzin/s5n/internal/sabconf"
+)
+
+const (
+	rtorrentRC            = "rtorrent.rc"
+	keySessionDefaultPath = `Session\DefaultSavePath`
+	appPlex               = "plex"
+	appSyncthing          = "syncthing"
+	bitTorrentSection     = "BitTorrent"
+	keySavePathJSON       = "save_path"
+	keyDownloadPathJSON   = "download_path"
+	keyDownloadDirSetting = "download_dir"
+	keyDirectorySetting   = "directory"
+	rtorrentDotRC         = ".rtorrent.rc"
+)
+
+// storedPath is one path an app stored, as the app saw it and on the host.
+type storedPath struct {
+	app       string
+	container string
+	host      string
+}
+
+// storedPaths is every data path any app or client in the plan stored, translated
+// through the app's own mounts and config mount excluded.
+func (d *discovery) storedPaths(ctx context.Context, placed []placed) ([]storedPath, error) {
+	var out []storedPath
+	for _, p := range placed {
+		if p.host == "" {
+			continue
+		}
+		out = append(out, storedPath{app: p.instance, container: p.container, host: path.Clean(p.host)})
+	}
+	for _, in := range d.instances {
+		paths, err := d.appStoredPaths(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		for _, stored := range paths {
+			stored = strings.TrimSpace(stored)
+			if stored == "" || !path.IsAbs(stored) {
+				continue
+			}
+			stored = path.Clean(stored)
+			if in.onConfig(stored) {
+				continue
+			}
+			host, ok := in.wl.hostDirOf(in.container, stored)
+			if !ok || host == "" {
+				continue
+			}
+			out = append(out, storedPath{app: in.name, container: stored, host: path.Clean(host)})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		switch {
+		case out[i].app != out[j].app:
+			return out[i].app < out[j].app
+		case out[i].container != out[j].container:
+			return out[i].container < out[j].container
+		}
+		return out[i].host < out[j].host
+	})
+	return out, nil
+}
+
+// appStoredPaths reads the paths one app stored in its own files.
+func (d *discovery) appStoredPaths(ctx context.Context, in *instance) ([]string, error) {
+	switch in.app {
+	case qbittorrentApp:
+		return d.qbitStoredPaths(ctx, in)
+	case transmissionApp:
+		return d.transmissionStoredPaths(in)
+	case delugeApp:
+		return d.delugeStoredPaths(in)
+	case rtorrentApp:
+		return d.rtorrentStoredPaths(in)
+	case sabnzbdApp:
+		return d.sabnzbdStoredPaths(in)
+	case nzbgetApp:
+		return d.nzbgetStoredPaths(in)
+	case appPlex:
+		return d.plexStoredPaths(ctx, in)
+	case appSyncthing:
+		return d.syncthingStoredPaths(in)
+	case navidromeApp:
+		if in.musicFolder != "" {
+			return []string{in.musicFolder}, nil
+		}
+	}
+	return nil, nil
+}
+
+// configFile reads one file of an app's config through its handle.
+func (d *discovery) configFile(in *instance, name string) ([]byte, bool, error) {
+	return appConfig{d: d, dir: in.configDir}.file(name)
+}
+
+// configHas reports whether a file exists in an app's config directory.
+func (d *discovery) configHas(in *instance, name string) bool {
+	tree, err := d.opt.Config.Open(in.configDir)
+	if err != nil {
+		return false
+	}
+	defer tree.Close()
+	parent := path.Dir(name)
+	if parent == "." {
+		parent = "."
+	}
+	entries, err := tree.ReadDir(parent)
+	if err != nil {
+		return false
+	}
+	base := path.Base(name)
+	for _, e := range entries {
+		if e.Name() == base && !e.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// qbitStoredPaths reads qBittorrent's config paths, categories, watched folders,
+// RSS rules and every torrent in both resume stores.
+func (d *discovery) qbitStoredPaths(ctx context.Context, in *instance) ([]string, error) {
+	var out []string
+	readers := []func(*instance) ([]string, error){
+		d.qbitConfStoredPaths,
+		d.qbitJSONStoredPaths,
+		func(in *instance) ([]string, error) { return d.qbitFastresumePaths(in), nil },
+	}
+	for _, read := range readers {
+		paths, err := read(in)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, paths...)
+	}
+	paths, err := d.qbitResumeDB(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, paths...), nil
+}
+
+func (d *discovery) qbitConfStoredPaths(in *instance) ([]string, error) {
+	raw, ok, err := d.configFile(in, "qBittorrent/qBittorrent.conf")
+	if err != nil || !ok {
+		return nil, err
+	}
+	doc := qbtconf.Parse(raw)
+	var out []string
+	for _, key := range []struct{ section, key string }{
+		{bitTorrentSection, keySessionDefaultPath},
+		{bitTorrentSection, `Session\TempPath`},
+		{preferencesSection, keySessionDefaultPath},
+		{preferencesSection, `Downloads\SavePath`},
+		{preferencesSection, `Downloads\TempPath`},
+		{preferencesSection, `Downloads\FinishedTorrentExportDir`},
+		{preferencesSection, `Downloads\FinishedTorrentExportDirectory`},
+		{preferencesSection, `Downloads\TorrentExportDirectory`},
+		{preferencesSection, `Downloads\ScanDirsLastPath`},
+	} {
+		if v, ok := doc.Get(key.section, key.key); ok {
+			if p := strings.TrimSpace(qbtconf.Unquote(v)); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (d *discovery) qbitJSONStoredPaths(in *instance) ([]string, error) {
+	var out []string
+	raw, ok, err := d.configFile(in, "qBittorrent/categories.json")
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		out = append(out, jsonObjectPaths(raw, []string{keySavePathJSON, keyDownloadPathJSON, "savePath", "downloadPath"})...)
+	}
+	raw, ok, err = d.configFile(in, "qBittorrent/watched_folders.json")
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		var watched map[string]map[string]any
+		if json.Unmarshal(raw, &watched) == nil {
+			for folder, opts := range watched {
+				if path.IsAbs(folder) {
+					out = append(out, folder)
+				}
+				collectJSONStrings(opts["add_torrent_params"], []string{keySavePathJSON, keyDownloadPathJSON}, &out)
+			}
+		}
+	}
+	raw, ok, err = d.configFile(in, "qBittorrent/rss/download_rules.json")
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		var rules map[string]map[string]any
+		if json.Unmarshal(raw, &rules) == nil {
+			for _, rule := range rules {
+				collectJSONStrings(rule, []string{"savePath", keySavePathJSON, keyDownloadPathJSON}, &out)
+			}
+		}
+	}
+	return out, nil
+}
+
+func jsonObjectPaths(raw []byte, keys []string) []string {
+	var top map[string]map[string]any
+	if json.Unmarshal(raw, &top) != nil {
+		return nil
+	}
+	var out []string
+	for _, opts := range top {
+		collectJSONStrings(opts, keys, &out)
+	}
+	return out
+}
+
+func (d *discovery) qbitFastresumePaths(in *instance) []string {
+	return d.bencodeFilesIn(in, "qBittorrent/BT_backup", ".fastresume")
+}
+
+// bencodeFilesIn reads the stored paths out of every matching resume file in
+// one config directory.
+func (d *discovery) bencodeFilesIn(in *instance, dir, suffix string) []string {
+	tree, err := d.opt.Config.Open(in.configDir)
+	if err != nil {
+		return nil
+	}
+	defer tree.Close()
+	entries, err := tree.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || (suffix != "" && !strings.HasSuffix(e.Name(), suffix)) {
+			continue
+		}
+		raw, err := tree.ReadFile(dir + "/" + e.Name())
+		if err != nil {
+			continue
+		}
+		if paths, err := bencodeStoredPaths(raw); err == nil {
+			out = append(out, paths...)
+		}
+	}
+	return out
+}
+
+func (d *discovery) qbitResumeDB(ctx context.Context, in *instance) ([]string, error) {
+	const name = "qBittorrent/torrents.db"
+	if !d.configHas(in, name) {
+		return nil, nil
+	}
+	tmp, err := os.MkdirTemp(d.opt.TempDir, "discover-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
+	if err != nil {
+		return nil, fmt.Errorf("copy %s's database: %w", in.name, err)
+	}
+	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
+	copyPath := filepath.Join(tmp, "torrents.db")
+	if err := copyDatabase(appConfig{d: d, dir: in.configDir}, name, copyPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || err.Error() == "nothing to copy" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("%s's %s: %w", in.name, name, err)
+	}
+	db, err := sqlitedb.OpenReadOnly(ctx, copyPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s's database: %w", in.name, err)
+	}
+	defer db.Close()
+	if ok, err := sqlitedb.HasTable(ctx, db, "torrents"); err != nil || !ok {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, "SELECT target_save_path, download_path, libtorrent_resume_data FROM torrents")
+	if err != nil {
+		return nil, fmt.Errorf("%s's torrents: %w", in.name, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var save, download sql.NullString
+		var blob []byte
+		if err := rows.Scan(&save, &download, &blob); err != nil {
+			return nil, fmt.Errorf("%s's torrents: %w", in.name, err)
+		}
+		if save.Valid && save.String != "" {
+			out = append(out, save.String)
+		}
+		if download.Valid && download.String != "" {
+			out = append(out, download.String)
+		}
+		if len(blob) > 0 {
+			if paths, err := bencodeStoredPaths(blob); err == nil {
+				out = append(out, paths...)
+			}
+		}
+	}
+	return out, rows.Err()
+}
+
+// bencodeStoredPaths reads the path keys libtorrent and qBittorrent store in a
+// resume record.
+func bencodeStoredPaths(raw []byte) ([]string, error) {
+	v, err := bencode.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	collectBencodePaths(&v, map[string]bool{
+		"save_path": true, "qBt-savePath": true, "qBt-downloadPath": true, "part_file_dir": true,
+		"destination": true, "incomplete_dir": true, "incomplete-dir": true,
+		keyDirectorySetting: true, "directory_base": true, "tied_to_file": true, "path": true,
+	}, &out)
+	if mapped := v.Lookup("mapped_files"); mapped != nil && mapped.Kind == bencode.List {
+		for i := range mapped.List {
+			if e := &mapped.List[i]; e.Kind == bencode.String && path.IsAbs(string(e.Bytes)) {
+				out = append(out, string(e.Bytes))
+			}
+		}
+	}
+	return out, nil
+}
+
+func collectBencodePaths(v *bencode.Value, keys map[string]bool, out *[]string) {
+	switch v.Kind {
+	case bencode.Dict:
+		for i := range v.Dict {
+			val := &v.Dict[i].Value
+			if keys[string(v.Dict[i].Key)] && val.Kind == bencode.String && path.IsAbs(string(val.Bytes)) {
+				*out = append(*out, string(val.Bytes))
+			}
+			collectBencodePaths(val, keys, out)
+		}
+	case bencode.List:
+		for i := range v.List {
+			collectBencodePaths(&v.List[i], keys, out)
+		}
+	}
+}
+
+func (d *discovery) transmissionStoredPaths(in *instance) ([]string, error) {
+	var out []string
+	settings, err := d.transmissionSettingsPaths(in)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, settings...)
+	out = append(out, d.transmissionResumePaths(in)...)
+	return out, nil
+}
+
+func (d *discovery) transmissionSettingsPaths(in *instance) ([]string, error) {
+	raw, ok, err := d.configFile(in, "settings.json")
+	if err != nil || !ok {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil, nil
+	}
+	var out []string
+	for _, key := range []string{"download-dir", keyDownloadDirSetting, "incomplete-dir", "incomplete_dir", "watch-dir", "watch_dir"} {
+		var s string
+		if raw, ok := fields[key]; ok && json.Unmarshal(raw, &s) == nil && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (d *discovery) transmissionResumePaths(in *instance) []string {
+	return d.bencodeFilesIn(in, "resume", ".resume")
+}
+
+func parseDelugeConf(raw []byte) map[string]json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var header json.RawMessage
+	var fields map[string]json.RawMessage
+	if dec.Decode(&header) == nil && dec.Decode(&fields) == nil {
+		return fields
+	}
+	return nil
+}
+
+func (d *discovery) delugeStoredPaths(in *instance) ([]string, error) {
+	var out []string
+	if raw, ok, err := d.configFile(in, "core.conf"); err != nil {
+		return nil, err
+	} else if ok {
+		fields := parseDelugeConf(raw)
+		for _, key := range []string{"download_location", "torrentfiles_location", "move_completed_path", "autoadd_location", "download_location_paths_list", "move_completed_paths_list"} {
+			raw, ok := fields[key]
+			if !ok {
+				continue
+			}
+			var s string
+			if json.Unmarshal(raw, &s) == nil && s != "" {
+				out = append(out, s)
+			}
+			var list []string
+			if json.Unmarshal(raw, &list) == nil {
+				out = append(out, list...)
+			}
+		}
+	}
+	if raw, ok, err := d.configFile(in, "autoadd.conf"); err != nil {
+		return nil, err
+	} else if ok {
+		// The auto-add file is a concatenated JSON object whose values are watch
+		// folders, each a mapping of path settings.
+		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
+			var top map[string]any
+			if json.Unmarshal(raw[i+1:], &top) == nil {
+				collectJSONStrings(top, []string{"path", "abspath", "download_location", "move_completed_path"}, &out)
+			}
+		}
+	}
+	if raw, ok, err := d.configFile(in, "state/torrents.fastresume"); err != nil {
+		return nil, err
+	} else if ok {
+		if paths, derr := bencodeStoredPaths(raw); derr == nil {
+			out = append(out, paths...)
+		}
+	}
+	return out, nil
+}
+
+func collectJSONStrings(v any, keys []string, out *[]string) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			s, isStr := val.(string)
+			if isStr {
+				for _, want := range keys {
+					if k == want && path.IsAbs(s) {
+						*out = append(*out, s)
+					}
+				}
+			}
+			collectJSONStrings(val, keys, out)
+		}
+	case []any:
+		for _, item := range x {
+			collectJSONStrings(item, keys, out)
+		}
+	}
+}
+
+func (d *discovery) rtorrentStoredPaths(in *instance) ([]string, error) {
+	out, err := d.rtorrentRCPaths(in)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, d.rtorrentSessionPaths(in)...), nil
+}
+
+func (d *discovery) rtorrentRCPaths(in *instance) ([]string, error) {
+	for _, name := range []string{rtorrentRC, rtorrentDotRC} {
+		raw, ok, err := d.configFile(in, name)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		var out []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			switch strings.TrimSpace(key) {
+			case "directory.default.set", keyDirectorySetting, "directory_base":
+				if value = strings.TrimSpace(value); path.IsAbs(value) {
+					out = append(out, value)
+				}
+			}
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+func (d *discovery) rtorrentSessionPaths(in *instance) []string {
+	var out []string
+	for _, dir := range []string{"sessions", ".sessions"} {
+		out = append(out, d.bencodeFilesIn(in, dir, "")...)
+	}
+	return out
+}
+
+func (d *discovery) sabnzbdStoredPaths(in *instance) ([]string, error) {
+	raw, ok, err := d.configFile(in, "sabnzbd.ini")
+	if err != nil || !ok {
+		return nil, err
+	}
+	f, err := sabconf.Parse(raw)
+	if err != nil {
+		return nil, nil
+	}
+	var out []string
+	for _, key := range []string{"complete_dir", "download_dir", "script_dir", "nzb_backup_dir"} {
+		if v, ok := f.Get("misc", key); ok && strings.TrimSpace(v) != "" {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	for _, name := range f.Children("categories") {
+		if v, ok := f.Get("categories,"+name, "dir"); ok && strings.TrimSpace(v) != "" {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	return out, nil
+}
+
+func (d *discovery) nzbgetStoredPaths(in *instance) ([]string, error) {
+	raw, ok, err := d.configFile(in, "nzbget.conf")
+	if err != nil || !ok {
+		return nil, err
+	}
+	f, err := nzbconf.Parse(raw)
+	if err != nil {
+		return nil, nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, key := range []string{"DestDir", "InterDir", "UnpackPassFile"} {
+		if v, ok := f.Get(key); ok && strings.TrimSpace(v) != "" {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	for _, key := range f.Keys() {
+		index, ok := nzbconf.CategoryIndex(key)
+		if !ok || !strings.EqualFold(key, nzbconf.CategoryKey(index, "DestDir")) {
+			continue
+		}
+		if seen[strings.ToLower(key)] {
+			continue
+		}
+		seen[strings.ToLower(key)] = true
+		if v, ok := f.Get(key); ok && strings.TrimSpace(v) != "" {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	return out, nil
+}
+
+func (d *discovery) plexStoredPaths(ctx context.Context, in *instance) ([]string, error) {
+	var out []string
+	home := ""
+	for _, candidate := range carry.PlexHomeDirs {
+		if d.configHas(in, path.Join(candidate, carry.PlexPrefsName)) || d.configHas(in, path.Join(candidate, carry.PlexDBRel)) {
+			home = candidate
+			break
+		}
+	}
+	if home == "" {
+		return nil, nil
+	}
+	if raw, ok, err := d.configFile(in, path.Join(home, carry.PlexPrefsName)); err != nil {
+		return nil, err
+	} else if ok {
+		attrs := plexPrefsPaths(raw)
+		out = append(out, attrs...)
+	}
+	dbRel := path.Join(home, carry.PlexDBRel)
+	if !d.configHas(in, dbRel) {
+		return out, nil
+	}
+	tmp, err := os.MkdirTemp(d.opt.TempDir, "discover-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
+	if err != nil {
+		return nil, fmt.Errorf("copy %s's database: %w", in.name, err)
+	}
+	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
+	copyPath := filepath.Join(tmp, "plex.db")
+	if err := copyDatabase(appConfig{d: d, dir: in.configDir}, dbRel, copyPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || err.Error() == "nothing to copy" {
+			return out, nil
+		}
+		return nil, fmt.Errorf("%s's %s: %w", in.name, dbRel, err)
+	}
+	db, err := sqlitedb.OpenReadOnly(ctx, copyPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s's database: %w", in.name, err)
+	}
+	defer db.Close()
+	if ok, err := sqlitedb.HasTable(ctx, db, "section_locations"); err != nil || !ok {
+		return out, err
+	}
+	rows, err := db.QueryContext(ctx, "SELECT root_path FROM section_locations WHERE root_path IS NOT NULL AND root_path <> ''")
+	if err != nil {
+		return out, fmt.Errorf("%s's sections: %w", in.name, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return out, err
+		}
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
+func plexPrefsPaths(raw []byte) []string {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	var out []string
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok || start.Name.Local != "Preferences" {
+			continue
+		}
+		for _, a := range start.Attr {
+			if a.Name.Local == "CinemaTrailersPrerollID" {
+				for _, item := range strings.FieldsFunc(a.Value, func(r rune) bool { return r == ',' || r == ';' }) {
+					item = strings.TrimSpace(item)
+					if path.IsAbs(item) {
+						out = append(out, item)
+					}
+				}
+				continue
+			}
+			switch a.Name.Local {
+			case "TranscoderTempDirectory", "ButlerDatabaseBackupPath", "customCertificatePath", "iTunesLibraryXmlPath":
+				if strings.TrimSpace(a.Value) != "" {
+					out = append(out, strings.TrimSpace(a.Value))
+				}
+			}
+		}
+		return out
+	}
+}
+
+func (d *discovery) syncthingStoredPaths(in *instance) ([]string, error) {
+	raw, err := d.syncthingFolders(in)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, stored := range raw {
+		full, ok := plan.ExpandHome(in.home, stored)
+		if ok && path.IsAbs(full) {
+			out = append(out, full)
+		}
+	}
+	return out, nil
+}

@@ -69,7 +69,7 @@ func TestTheDiscoverScreenIsCountsAndTheReport(t *testing.T) {
 		"s5n migration report · survey · migrate-20261123T045038Z-survey.tar.gz",
 		"\nsummary\n",
 		"\napps\n  qbittorrent  from qbittorrent · in media · config /srv/apps/qbittorrent\n",
-		"\ndata\n  root     /srv/library\n  renames  Downloads → downloads\n",
+		"\ndata\n  root     /srv/library · → /data\n  renames  Downloads → downloads\n",
 		"\npaths\n  qbittorrent /config      left as it is\n",
 	} {
 		if !strings.Contains(string(beside), want) {

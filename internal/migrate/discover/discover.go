@@ -259,6 +259,9 @@ type Options struct {
 	// AskDataRoot asks the person for that root, offered the directory discovery
 	// found beside the source's library. Nil is a run with no terminal to ask.
 	AskDataRoot func(defaultRoot string) (string, error)
+	// Device returns the filesystem id of a host path, so discovery can group
+	// stored paths by filesystem. Nil means st_dev on this host.
+	Device func(path string) (uint64, error)
 }
 
 // Report is everything the operator should see that the plan does not hold.

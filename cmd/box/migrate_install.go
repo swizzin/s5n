@@ -420,8 +420,8 @@ func migrateSurvey(ctx context.Context, p *plan.Plan, opened *bundle.Opened, raw
 func surveyEnv(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog, chart release.Chart, values map[string]any, rehearsal bool, configRoot string) (apply.Env, error) {
 	var env apply.Env
 	env.ConfigRoot = configRoot
-	if p.Data != nil {
-		env.DataRoot = p.Data.Root
+	if primary := p.PrimaryData(); primary != nil {
+		env.DataRoot = primary.Root
 	}
 	env.Configs = filepath.Join(opened.Dir, archive.ConfigPrefix)
 	env.HostID = hostIdentity()
@@ -451,6 +451,8 @@ func migrationInit(inst *installFlags, charts *chartRelease, answers []string, s
 	iflg.switchesOn = switchesOn
 	iflg.sourcePorts = ports
 	iflg.takeDev(initDevFlags{pathsInNode: inst.pathsInNode})
+	iflg.mounts = &mountFlag{}
+	fs.Var(iflg.mounts, "mount", "a host directory this box serves at /data/<name>, as <name>=<dir> (repeatable); <name>= drops it (default: the grant's mounts)")
 	if err := fs.Parse(answers); err != nil {
 		return nil, fmt.Errorf("the plan's answers do not read as configure's flags: %w", err)
 	}
@@ -490,7 +492,8 @@ func installAnswers(o *migrateApplyFlags, inst *installFlags, p *plan.Plan, guid
 			return nil, err
 		}
 	}
-	if p.Data == nil || strings.TrimSpace(p.Data.Root) == "" {
+	primary := p.PrimaryData()
+	if primary == nil || strings.TrimSpace(primary.Root) == "" {
 		return nil, errors.New("the plan names no data root, and a host with no box has no storage to adopt into: `box migrate cutover` writes a plan with one")
 	}
 	// Apps go in off; the migration switches on what it moved later.
@@ -499,7 +502,12 @@ func installAnswers(o *migrateApplyFlags, inst *installFlags, p *plan.Plan, guid
 		// The files this run already has: install and adoption share one grant.
 		"--grant", *o.grantPath,
 		"--values", *o.valuesPath,
-		"--data-path", p.Data.Root,
+		"--data-path", primary.Root,
+	}
+	for _, d := range p.Data {
+		if d.Mount != "" {
+			answers = append(answers, "--mount", d.Mount+"="+d.Root)
+		}
 	}
 	// Pass a missing one only when present: init asks, or the refusal above.
 	for _, given := range []struct {

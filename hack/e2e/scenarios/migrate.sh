@@ -99,6 +99,11 @@ MIGRATE_TAUTULLI_PORT=8181
 # source host that says which account every Plex app should use. Synthetic, and
 # never signed in with: an unclaimed server answers any token.
 MIGRATE_PLEX_TOKEN="token-0000000000000000-synthetic"
+# A second filesystem for one torrent saved outside the data root: /dev/shm is a
+# tmpfs on the host and in every kind node. The host directory is what box on the
+# host reads; the node's directory is what the source and migrated pods mount.
+MIGRATE_SECOND_MOUNT=movies
+MIGRATE_TORRENT_NAME=s5n-e2e-sample.bin
 
 # The image box runs in as root: the static binary on an empty base, from the one already built.
 BOX_ROOT_IMAGE=s5n-e2e-box-root
@@ -420,6 +425,15 @@ migrate_forward_stop() {
 # containers write into; the keep scenario runs without them.
 migrate_source_manifests() { # migrate_source_manifests <file> <src> <uid> <gid> [with-accounts]
   local file=$1 src=$2 uid=$3 gid=$4 more=${5:-}
+  local second_mount="" second_volume=""
+  if [ -n "${MIGRATE_SECOND_DIR:-}" ]; then
+    second_mount="            - name: second
+              mountPath: /second"
+    second_volume="        - name: second
+          hostPath:
+            path: ${MIGRATE_SECOND_DIR}
+            type: Directory"
+  fi
   cat >"$file" <<EOF
 # The source install: what box finds, not what box makes, thrown away with the cluster.
 apiVersion: v1
@@ -470,6 +484,7 @@ spec:
               mountPath: /config
             - name: downloads
               mountPath: /downloads
+${second_mount}
       volumes:
         - name: config
           hostPath:
@@ -479,6 +494,7 @@ spec:
           hostPath:
             path: ${src}/var/data/Downloads
             type: Directory
+${second_volume}
 ---
 apiVersion: v1
 kind: Service
@@ -1176,14 +1192,23 @@ PY
 # its resume data on shutdown.
 migrate_source_torrent() { # migrate_source_torrent <password file>
   local pwfile=$1 base jar code i state
-  local name=s5n-e2e-sample.bin
+  local name=s5n-e2e-sample.bin savepath=/downloads/Movies
   printf 's5n e2e: a synthetic payload for the one torrent\n' >"$WORK/source/$name"
   python3 hack/make-torrent.py --file "$WORK/source/$name" --name "$name" \
     --announce http://tracker.example.invalid/announce \
     --out "$WORK/source/s5n-e2e-sample.torrent" --meta "$WORK/source/s5n-e2e-sample.json" \
     >/dev/null || { echo "could not build the source's test torrent"; return 1; }
-  mkdir -p "$WORK/hostfs/legacy/var/data/Downloads/Movies"
-  cp "$WORK/source/$name" "$WORK/hostfs/legacy/var/data/Downloads/Movies/$name"
+  if [ -n "${MIGRATE_SECOND_DIR:-}" ]; then
+    savepath="/second/Movies"
+    mkdir -p "$MIGRATE_SECOND_DIR/Movies"
+    cp "$WORK/source/$name" "$MIGRATE_SECOND_DIR/Movies/$name"
+    chmod -R a+rX "$MIGRATE_SECOND_DIR"
+    node_root "$CLUSTER" "mkdir -p '$MIGRATE_SECOND_DIR/Movies' && cp '$WORK/source/$name' '$MIGRATE_SECOND_DIR/Movies/$name' && chown -R '$(id -u):$(id -g)' '$MIGRATE_SECOND_DIR' && chmod -R a+rX '$MIGRATE_SECOND_DIR'" || {
+      echo "could not seed the second-filesystem torrent in the node"; return 1; }
+  else
+    mkdir -p "$WORK/hostfs/legacy/var/data/Downloads/Movies"
+    cp "$WORK/source/$name" "$WORK/hostfs/legacy/var/data/Downloads/Movies/$name"
+  fi
 
   migrate_forward "$MIGRATE_LEGACY_NS" svc/qbittorrent "$MIGRATE_QBIT_PORT" || return 1
   # The port is chosen inside migrate_forward, so the base is built after it.
@@ -1191,7 +1216,7 @@ migrate_source_torrent() { # migrate_source_torrent <password file>
   jar="$WORK/source/qbittorrent.jar"
   code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$jar" --max-time 30 \
     -F "torrents=@$WORK/source/s5n-e2e-sample.torrent" \
-    -F "savepath=/downloads/Movies" -F "category=Movies" -F "paused=false" -F "stopped=false" \
+    -F "savepath=${savepath}" -F "category=Movies" -F "paused=false" -F "stopped=false" \
     "$base/api/v2/torrents/add" 2>/dev/null || true)
   migrate_forward_stop
   case "$code" in
@@ -1788,6 +1813,7 @@ migrate_check_qbittorrent() { # migrate_check_qbittorrent <password>
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/categories" >"$WORK/qbittorrent-categories.json" 2>/dev/null || true
   curl -sS -b "$jar" --max-time 15 "$base/api/v2/torrents/info" >"$WORK/qbittorrent-torrents.json" 2>/dev/null || true
   # shellcheck disable=SC2086 # the categories are a list, one argument each
+  MIGRATE_TORRENT_SAVE_PATH="${MIGRATE_TORRENT_SAVE_PATH:-/data/downloads/Movies}" \
   python3 - "$WORK/qbittorrent-preferences.json" "$WORK/qbittorrent-categories.json" \
     "$WORK/qbittorrent-torrents.json" $MIGRATE_DOWNLOAD_CATEGORIES <<'PY'
 import json, os, sys
@@ -1816,9 +1842,12 @@ if os.path.exists(torrents_file.replace("qbittorrent-torrents", "source/qbittorr
         sys.exit(f"the migrated qBittorrent holds {len(mine)} of the source's torrent, want 1")
     if mine[0].get("category") != "Movies":
         sys.exit(f"the migrated torrent is in category {mine[0].get('category')!r}, want the one it was in (Movies)")
-    if mine[0].get("save_path") != "/data/downloads/Movies":
-        sys.exit(f"the migrated torrent saves under {mine[0].get('save_path')!r}, want /data/downloads/Movies")
-    note = "the torrent still in Movies under /data/downloads/Movies"
+    want_save = os.environ.get("MIGRATE_TORRENT_SAVE_PATH", "/data/downloads/Movies")
+    if mine[0].get("save_path") != want_save:
+        sys.exit(f"the migrated torrent saves under {mine[0].get('save_path')!r}, want {want_save}")
+    if mine[0].get("state") == "missingFiles":
+        sys.exit(f"the migrated torrent reports missingFiles: its files are not under {want_save}")
+    note = f"the torrent found its files under {want_save} ({mine[0].get('state')})"
 print(f"  qbittorrent: saves under {prefs.get('save_path')}, categories {', '.join(sorted(cats))} with no save path of their own, {note}")
 PY
 }
@@ -2215,6 +2244,10 @@ rehearsal_box() {
   ' <"$WORK/users_database.yml" || {
     echo "could not seed the rehearsal cluster's login state"; return 1; }
 
+  if [ -n "${MIGRATE_SECOND_DIR:-}" ]; then
+    node_root "$rcluster" "mkdir -p '$MIGRATE_SECOND_DIR/Movies' && chown -R '${puid}:${pgid}' '$MIGRATE_SECOND_DIR'" || {
+      echo "could not make the second-filesystem mount point in the rehearsal node"; return 1; }
+  fi
   # As root, in a container: a migration is a copy whose rewriters replace files,
   # and run as this script's user it would pass while box wrote files nobody else
   # could read -- which the ownership assertions below exist to catch.
@@ -2397,6 +2430,14 @@ migrate_box() {
   if [ "$puid" = 0 ] || [ "$pgid" = 0 ]; then
     echo "the migration's seedbox user ${puid}:${pgid} must not be root: box runs as root here"; fail=1; return 0
   fi
+  # A second filesystem on /dev/shm, a tmpfs on the host and in every node. The
+  # host directory is what box reads; the node's is what the source and migrated
+  # pods mount.
+  MIGRATE_SECOND_DIR="/dev/shm/s5n-e2e-migrate-second-${E2E_ID:-$$}"
+  MIGRATE_TORRENT_SAVE_PATH="/data/${MIGRATE_SECOND_MOUNT}"
+  rm -rf "$MIGRATE_SECOND_DIR"
+  mkdir -p "$MIGRATE_SECOND_DIR"
+  chmod 0777 "$MIGRATE_SECOND_DIR"
   # box as root, in a container (see box_root): a static binary, so no base image.
   mkdir -p "$WORK/boxroot"
   cp "$WORK/box" "$WORK/boxroot/box" || { echo "could not stage box for the root runs"; fail=1; return 0; }
@@ -2495,6 +2536,10 @@ migrate_box() {
     find '$WORK/hostfs/legacy' -type d -exec chmod a+rwx {} +
     find '$WORK/hostfs/legacy' -type f -exec chmod a+r {} +" || {
     echo "could not give the source tree to ${puid}:${pgid}"; fail=1; return 0; }
+  # The source pod's second volume is on the node's tmpfs; the directory has to be
+  # there before the pod starts, and the host has its own copy for discovery.
+  node_root "$CLUSTER" "mkdir -p '$MIGRATE_SECOND_DIR' && chown '${puid}:${pgid}' '$MIGRATE_SECOND_DIR'" || {
+    echo "could not make the second filesystem directory in the source node"; fail=1; return 0; }
 
   log "the source install: eight apps over host directories, in namespace ${MIGRATE_LEGACY_NS}"
   migrate_source_manifests "$WORK/source-manifests.yaml" "$src" "$puid" "$pgid" with-accounts
@@ -2715,6 +2760,8 @@ migrate_box() {
   # The data root and the two directories the run renames into box's layout.
   grep -qE '^  root +/.*' "$WORK/report-rows.txt" ||
     { echo "the report does not name the data root:"; sed -n '/^data$/,/^$/p' "$report"; fail=1; }
+  grep -qE "^  mount ${MIGRATE_SECOND_MOUNT} +${MIGRATE_SECOND_DIR}/Movies · → /data/${MIGRATE_SECOND_MOUNT} · copies on import" "$WORK/report-rows.txt" ||
+    { echo "the report does not name the second-filesystem mount:"; sed -n '/^data$/,/^$/p' "$report"; fail=1; }
   grep -qE '^  renames +Downloads → downloads · library → media$' "$WORK/report-rows.txt" ||
     { echo "the report does not name the two directories the run renames:"; sed -n '/^data$/,/^$/p' "$report"; fail=1; }
   # The page beside the snapshot is the one inside it, from one builder.
@@ -2822,6 +2869,9 @@ migrate_box() {
   mv "$src/var/data" "$WORK/source-data" ||
     { echo "could not move the source's data aside for the rehearsal"; fail=1; return 0; }
   mkdir -p "$src/var/data"
+  # The host's tmpfs copy is source data too; the node keeps its own copy for the
+  # migrated pod, and the rehearsal has no data on either filesystem.
+  rm -rf "$MIGRATE_SECOND_DIR/Movies"
   if ! rehearsal_box; then fail=1; fi
   rehearsal_cleanup "$src"
   [ "$fail" = 0 ] || return 0
@@ -2846,6 +2896,10 @@ migrate_box() {
   # app on it creates no app directory -- migrate moves those in.
   node_root "$CLUSTER" "chown '$puid:$pgid' '$CONFIG_PATH'" || {
     echo "could not give the config root to ${puid}:${pgid}"; fail=1; return 0; }
+  # The second filesystem's directory in the new node: the migrated torrent's file is
+  # there, so qBittorrent reads it at /data/${MIGRATE_SECOND_MOUNT}.
+  node_root "$CLUSTER" "mkdir -p '$MIGRATE_SECOND_DIR/Movies' '$DATA_PATH/${MIGRATE_SECOND_MOUNT}' && cp '$WORK/source/$MIGRATE_TORRENT_NAME' '$MIGRATE_SECOND_DIR/Movies/' && chown -R '${puid}:${pgid}' '$MIGRATE_SECOND_DIR' '$DATA_PATH/${MIGRATE_SECOND_MOUNT}' && chmod -R a+rX '$MIGRATE_SECOND_DIR'" || {
+    echo "could not seed the second filesystem in the new node"; fail=1; return 0; }
 
   # Nothing may have prepared the data categories: an existing `downloads` or
   # `media` would hide a rename that never ran.

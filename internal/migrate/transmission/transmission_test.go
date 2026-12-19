@@ -17,7 +17,7 @@ import (
 func testPlan() *plan.Plan {
 	return &plan.Plan{
 		Version: plan.Version,
-		Data:    &plan.Data{Root: "/srv/library", Downloads: "Downloads", Media: "media"},
+		Data:    []plan.Data{{Root: "/srv/library", Downloads: "Downloads", Media: "media"}},
 		Apps: map[string]plan.App{
 			"transmission": {Paths: []plan.PathRule{
 				{From: "/config", To: "/config"},
