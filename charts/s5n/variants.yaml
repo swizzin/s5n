@@ -82,13 +82,13 @@ rutorrent:
     # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.29"
-    digest: sha256:f2d28fe6f804862e321e314869a710b262a6c8a0233c1864fa8fb60cd89c1c4e
+    digest: sha256:eb164660d9da4962bd35acd811c90105d2c0a39e231839e6ad3ca131bb5e8b4f
   full:
     # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
     # Same tree, same php-fpm; only the two programs differ.
     repository: ghcr.io/swizzin/rutorrent
     tag: "5.3.29-full"
-    digest: sha256:d2ad1dd561c845a04c13a50524847247007e09923385b4d5bc15dbac12e4cdd3
+    digest: sha256:85764c17edfc94ac50ca5ae1a107d2a83e54e0e45c5478aeb3191255bdd05926
 
 nginx:
   default:
