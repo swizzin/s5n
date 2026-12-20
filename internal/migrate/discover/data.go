@@ -250,7 +250,6 @@ func (d *discovery) findDataWithoutClient(ctx context.Context) ([]plan.Data, err
 		if primary.Media, primary.Folders, err = d.mediaOnRoot(primary, mediaHosts, placed); err != nil {
 			return nil, err
 		}
-		media = primary.Media
 	}
 	if downloads != "" && primary.Downloads == primary.Media {
 		return nil, movedByHand(primary.Root, downloadsHost, mediaHosts,
@@ -1097,6 +1096,8 @@ func settingsCategory(settings, app string) string {
 // copyDatabase copies a SQLite database and the two companion files a WAL-mode
 // database needs, through the handle on the app's config directory. The WAL holds
 // the copying the database alone would read an older state than the app has.
+const nothingToCopy = "nothing to copy"
+
 func copyDatabase(conf appConfig, name, dest string) error {
 	tree, err := conf.d.opt.Config.Open(conf.dir)
 	if err != nil {
@@ -1117,7 +1118,7 @@ func copyDatabase(conf appConfig, name, dest string) error {
 		found = true
 	}
 	if !found {
-		return errors.New("nothing to copy")
+		return errors.New(nothingToCopy)
 	}
 	return nil
 }

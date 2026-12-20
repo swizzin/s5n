@@ -292,7 +292,7 @@ func (d *discovery) qbitResumeDB(ctx context.Context, in *instance) ([]string, e
 	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
 	copyPath := filepath.Join(tmp, "torrents.db")
 	if err := copyDatabase(appConfig{d: d, dir: in.configDir}, name, copyPath); err != nil {
-		if errors.Is(err, fs.ErrNotExist) || err.Error() == "nothing to copy" {
+		if errors.Is(err, fs.ErrNotExist) || err.Error() == nothingToCopy {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("%s's %s: %w", in.name, name, err)
@@ -611,7 +611,7 @@ func (d *discovery) plexStoredPaths(ctx context.Context, in *instance) ([]string
 	defer os.RemoveAll(tmp) //nolint:forbidigo // the 0700 directory this run made under a random name
 	copyPath := filepath.Join(tmp, "plex.db")
 	if err := copyDatabase(appConfig{d: d, dir: in.configDir}, dbRel, copyPath); err != nil {
-		if errors.Is(err, fs.ErrNotExist) || err.Error() == "nothing to copy" {
+		if errors.Is(err, fs.ErrNotExist) || err.Error() == nothingToCopy {
 			return out, nil
 		}
 		return nil, fmt.Errorf("%s's %s: %w", in.name, dbRel, err)
@@ -654,28 +654,31 @@ func plexPrefsPaths(raw []byte) []string {
 			continue
 		}
 		for _, a := range start.Attr {
-			if a.Name.Local == "CinemaTrailersPrerollID" {
-				for _, item := range strings.FieldsFunc(a.Value, func(r rune) bool { return r == ',' || r == ';' }) {
-					item = strings.TrimSpace(item)
-					if path.IsAbs(item) {
-						out = append(out, item)
-					}
-				}
-				continue
-			}
-			switch a.Name.Local {
-			case "TranscoderTempDirectory", "ButlerDatabaseBackupPath":
-				if strings.TrimSpace(a.Value) != "" {
-					out = append(out, strings.TrimSpace(a.Value))
-				}
-			case "customCertificatePath", "iTunesLibraryXmlPath":
-				// A file path names its directory as the data root.
-				if v := strings.TrimSpace(a.Value); path.IsAbs(v) {
-					out = append(out, path.Dir(v))
-				}
-			}
+			plexPrefsAttr(a.Name.Local, a.Value, &out)
 		}
 		return out
+	}
+}
+
+// plexPrefsAttr records one Preferences attribute that names a data directory;
+// a file-valued path names its directory, which is the root box can mount.
+func plexPrefsAttr(name, value string, out *[]string) {
+	switch name {
+	case "CinemaTrailersPrerollID":
+		for _, item := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ';' }) {
+			item = strings.TrimSpace(item)
+			if path.IsAbs(item) {
+				*out = append(*out, item)
+			}
+		}
+	case "TranscoderTempDirectory", "ButlerDatabaseBackupPath":
+		if v := strings.TrimSpace(value); v != "" {
+			*out = append(*out, v)
+		}
+	case "customCertificatePath", "iTunesLibraryXmlPath":
+		if v := strings.TrimSpace(value); path.IsAbs(v) {
+			*out = append(*out, path.Dir(v))
+		}
 	}
 }
 
