@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/swizzin/s5n/internal/catalog"
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/settingsdirs"
@@ -48,6 +49,10 @@ type fakeHost struct {
 	// readMax is the limit each read was given: a walk shows up here as a read that
 	// could have returned everything.
 	readMax []int
+	// users is the passwd fixture; homeBase is the new-user HOME base.
+	users    []homeguard.User
+	homeBase HomeBase
+	modes    map[string]fs.FileMode
 }
 
 // ownCall is one plan the fake host was handed, so a test can say what configure
@@ -61,15 +66,18 @@ type ownCall struct {
 
 func newFakeHost() *fakeHost {
 	return &fakeHost{
-		dirs:    map[string]bool{string(filepath.Separator): true},
-		files:   map[string]int64{},
-		owners:  map[string]owner{},
-		listing: map[string][]DirEntry{},
-		links:   map[string]string{},
-		access:  map[string]Access{},
-		unowned: map[string]error{},
-		mounts:  []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}},
-		free:    1600 * 1024 * 1024 * 1024,
+		dirs:     map[string]bool{string(filepath.Separator): true},
+		files:    map[string]int64{},
+		owners:   map[string]owner{},
+		listing:  map[string][]DirEntry{},
+		links:    map[string]string{},
+		access:   map[string]Access{},
+		unowned:  map[string]error{},
+		modes:    map[string]fs.FileMode{},
+		users:    []homeguard.User{{Name: "alice", UID: 1000, GID: 1000, Home: "/home/alice", Shell: "/bin/bash"}},
+		homeBase: HomeBase{Path: "/home", Source: "/etc/default/useradd"},
+		mounts:   []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}},
+		free:     1600 * 1024 * 1024 * 1024,
 	}
 }
 
@@ -174,8 +182,60 @@ func (h *fakeHost) MakeRoot(path string, uid, gid int) (bool, error) {
 	}
 	h.dirs[path] = true
 	h.owners[path] = owner{uid, gid}
+	h.modes[path] = 0o775
 	h.chowns = append(h.chowns, path)
 	return true, nil
+}
+
+func (h *fakeHost) MakeUserRoot(path string, gid int) (bool, error) {
+	if _, link := h.links[path]; link {
+		return false, fmt.Errorf("%s is a symlink: box makes a root as a plain directory and does not follow a link", path)
+	}
+	if _, ok := h.files[path]; ok {
+		return false, fmt.Errorf("%s is not a directory: box keeps a root as a directory", path)
+	}
+	if h.dirs[path] {
+		return false, nil
+	}
+	h.mkdirs = append(h.mkdirs, path)
+	for p := filepath.Dir(path); p != "/" && p != "."; p = filepath.Dir(p) {
+		if !h.dirs[p] {
+			h.dirs[p] = true
+			h.owners[p] = owner{0, 0}
+			h.modes[p] = 0o755
+		}
+	}
+	h.dirs[path] = true
+	h.owners[path] = owner{0, gid}
+	h.modes[path] = 0o750
+	h.chowns = append(h.chowns, path)
+	return true, nil
+}
+
+func (h *fakeHost) Users() ([]homeguard.User, error) {
+	return append([]homeguard.User(nil), h.users...), nil
+}
+
+func (h *fakeHost) HomeBase() (HomeBase, error) { return h.homeBase, nil }
+
+func (h *fakeHost) HomeProblem(dir string) string {
+	check := filepath.Clean(dir)
+	if resolved, err := h.Resolve(check); err == nil {
+		check = resolved
+	}
+	for _, u := range h.users {
+		if strings.TrimSpace(u.Home) == "" {
+			continue
+		}
+		home := filepath.Clean(u.Home)
+		if resolved, err := h.Resolve(home); err == nil {
+			home = resolved
+		}
+		if home == check {
+			return "is the login home of " + u.Name
+		}
+	}
+	return ""
 }
 
 // Own is the settings directories' write half on the fake host: the plan is recorded
@@ -209,6 +269,7 @@ type fakePrompt struct {
 
 	events []string
 	asked  []string // "key=default" for every Input, in order
+	fields []Input  // every Input, in order
 	notes  []string
 	// secretsAsked is every Secret field, in order, for the questions whose label
 	// and hint are part of what a person reads.
@@ -241,6 +302,7 @@ func (p *fakePrompt) pop(list *[]string) (string, bool) {
 func (p *fakePrompt) Input(f Input) (string, error) {
 	p.events = append(p.events, "input:"+f.Key)
 	p.asked = append(p.asked, f.Key+"="+f.Default)
+	p.fields = append(p.fields, f)
 	if p.cancelAt == "input" {
 		return "", ErrCancelled
 	}
@@ -432,7 +494,8 @@ func (h *harness) options() Options {
 		PGID:       1000,
 		// The login is a question like the others, and the flag is its starting
 		// answer.
-		Login: "alice",
+		Login:        "alice",
+		DefaultLogin: "alice",
 	}
 }
 
@@ -1038,10 +1101,10 @@ func TestExistingPathSummaryIsCheapAndBounded(t *testing.T) {
 			t.Fatalf("the report is missing %q:\n%s", want, note)
 		}
 	}
-	// No read is a walk; the data path's extra one is the owner probe, one entry
-	// rather than the tree.
-	if got := strings.Join(h.host.reads, " "); got != "/srv/s5n/data /srv/s5n/data /srv/s5n/config" {
-		t.Fatalf("ReadDir calls = %v, want the owner probe then the two paths", h.host.reads)
+	// No read is a walk; the data path's extra ones are the owner probes for the
+	// config default and the seedbox owner, one entry rather than the tree.
+	if got := strings.Join(h.host.reads, " "); got != "/srv/s5n/data /srv/s5n/data /srv/s5n/data /srv/s5n/config" {
+		t.Fatalf("ReadDir calls = %v, want the owner probes then the two paths", h.host.reads)
 	}
 	for i, max := range h.host.readMax {
 		if max > summaryEntries {
@@ -1515,7 +1578,8 @@ func TestThePodNetworkIsWrittenForAnAppThisRunSwitchesOff(t *testing.T) {
 
 // The two path questions offer the tree docs/box.md names, as an editable default:
 // a person on a fresh host should not have to know /srv/s5n from memory, and the
-// answer is still theirs to change.
+// answer is still theirs to change. The home filesystem is / here, so the tree is
+// /srv/s5n/alice; the prompt and report carry the reason.
 func TestThePathQuestionsOfferTheDefaultTree(t *testing.T) {
 	h := newHarness(t)
 	// The domain is answered; the two paths take the offered default (a bare enter).
@@ -1526,8 +1590,8 @@ func TestThePathQuestionsOfferTheDefaultTree(t *testing.T) {
 		t.Fatalf("init: %v\n%s", err, h.out)
 	}
 	want := map[string]bool{
-		"storage.data.path=/srv/s5n/data":     true,
-		"storage.config.path=/srv/s5n/config": true,
+		"storage.data.path=/srv/s5n/alice/data":     true,
+		"storage.config.path=/srv/s5n/alice/config": true,
 	}
 	for _, asked := range h.prompt.asked {
 		delete(want, asked)
@@ -1536,7 +1600,7 @@ func TestThePathQuestionsOfferTheDefaultTree(t *testing.T) {
 		t.Fatalf("the questions offered %v, want the default tree; asked: %v", want, h.prompt.asked)
 	}
 	grant := h.read(h.grantPath)
-	for _, path := range []string{"/srv/s5n/data", "/srv/s5n/config"} {
+	for _, path := range []string{"/srv/s5n/alice/data", "/srv/s5n/alice/config"} {
 		if !strings.Contains(grant, "path: "+path) {
 			t.Fatalf("the grant does not hold %s:\n%s", path, grant)
 		}

@@ -179,3 +179,27 @@ func TestAMissingPathUnderADirectoryBoxCannotAnchorOnIsRefusedAtTheQuestion(t *t
 		t.Fatalf("box made %v before refusing", h.host.mkdirs)
 	}
 }
+
+// The report carries the default tree box offered and the reason it chose its
+// filesystem, without changing the table's columns.
+func TestPathCheckPrintsTheDefaultTreeAndWhy(t *testing.T) {
+	check := PathCheck{
+		Reports: []PathReport{{
+			Kind:  "data",
+			Path:  "/home/s5n/alice/data",
+			Mount: Mount{Major: 8, Minor: 2, Point: "/home", FSType: "ext4", Source: "/dev/sdb1"},
+			Free:  900 * 1024 * 1024 * 1024,
+		}},
+		Default:    "/home/s5n/alice",
+		DefaultWhy: "/home is its own filesystem and holds alice's home",
+	}
+	text := check.Text()
+	for _, want := range []string{
+		"/home/s5n/alice/data",
+		"default /home/s5n/alice: /home is its own filesystem and holds alice's home",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the path report does not show %q:\n%s", want, text)
+		}
+	}
+}

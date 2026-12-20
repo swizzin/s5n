@@ -231,6 +231,16 @@ func inside(root, path string) (string, error) {
 // directory that is there is opened once, each level below it is made inside that handle,
 // and only the root itself is given to uid:gid. One already there keeps its owner.
 func MakeRoot(path string, uid, gid int) (made bool, err error) {
+	return makeRoot(path, uid, gid, 0o775)
+}
+
+// MakeUserRoot makes the default tree's per-user directory root:gid with mode
+// 0750, so the seedbox user can reach its tree and other users cannot list it.
+func MakeUserRoot(path string, gid int) (made bool, err error) {
+	return makeRoot(path, 0, gid, 0o750)
+}
+
+func makeRoot(path string, uid, gid int, leafMode fs.FileMode) (made bool, err error) {
 	if !filepath.IsAbs(path) {
 		return false, fmt.Errorf("%s is not an absolute path, and box makes a root only where the box's files name it in full", path)
 	}
@@ -259,7 +269,7 @@ func MakeRoot(path string, uid, gid int) (made bool, err error) {
 		// The levels above the root stay root's and nobody else's to write.
 		mode := fs.FileMode(0o755)
 		if i == len(names)-1 {
-			mode = 0o775
+			mode = leafMode
 		}
 		tree, err := safefs.Make(anchor, strings.Join(names[:i+1], "/"), mode)
 		if err != nil {

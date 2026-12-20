@@ -404,13 +404,30 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// A box that already backs a volume keeps its two paths: an apply refuses a new one
 	// after the files are written, so the question is not asked at all.
 	fixed := d.rootsFixed(ctx, sb, res.ReRun)
+	dataPrefill := prefill(base, grantNow, "storage.data.path")
+	configPrefill := prefill(base, grantNow, "storage.config.path")
+	dataHint := strings.TrimSpace(opts.DataPath)
+	if dataHint == "" {
+		dataHint = strings.TrimSpace(text(dataPrefill))
+	}
+	layout, layoutErr := d.defaultLayoutForPUID(d.layoutPUID(opts, grantNow, res.ReRun, dataHint), opts, grantNow, res.ReRun)
+	if layoutErr != nil {
+		// The default only names a path box offers; an answer already in hand
+		// or decided by a migration does not need one.
+		dataDecided := strings.TrimSpace(opts.DataPath) != "" || strings.TrimSpace(text(dataPrefill)) != ""
+		configDecided := strings.TrimSpace(opts.ConfigPath) != "" || strings.TrimSpace(text(configPrefill)) != ""
+		if !fixed && !opts.Adopting && !opts.Unattended && (!dataDecided || !configDecided) {
+			return res, d.stop(layoutErr)
+		}
+		layout = DefaultLayout{}
+	}
 
 	d.step(2, "where should your data and settings live?")
 	dataPath, answered, err := d.askRoot(textQuestion{
 		key: "storage.data.path", flag: dataPathFlag,
 		prompt: "data path", help: "downloads and media",
-		value: opts.DataPath, prefill: prefill(base, grantNow, "storage.data.path"),
-		fallback:   "/srv/s5n/data",
+		value: opts.DataPath, prefill: dataPrefill,
+		fallback: layout.Data(), fallbackWhy: layout.Reason,
 		unattended: opts.Unattended, decided: opts.Adopting, validate: validHostPath,
 	}, fixed)
 	if err != nil {
@@ -424,11 +441,18 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 			return res, err
 		}
 	}
+	// The data path settles which OS account owns the files when it already
+	// holds them; the config default follows that account too.
+	if nextLayout, nextErr := d.defaultLayoutForPUID(d.layoutPUID(opts, grantNow, res.ReRun, dataPath), opts, grantNow, res.ReRun); nextErr == nil {
+		layout = nextLayout
+	} else if !fixed && !opts.Adopting && !opts.Unattended && strings.TrimSpace(opts.ConfigPath) == "" && strings.TrimSpace(text(configPrefill)) == "" {
+		return res, d.stop(nextErr)
+	}
 	configPath, answered, err := d.askRoot(textQuestion{
 		key: "storage.config.path", flag: configPathFlag,
 		prompt: "config path", help: "the apps' settings",
-		value: opts.ConfigPath, prefill: prefill(base, grantNow, "storage.config.path"),
-		fallback:   "/srv/s5n/config",
+		value: opts.ConfigPath, prefill: configPrefill,
+		fallback: layout.Config(), fallbackWhy: layout.Reason,
 		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: validHostPath,
 	}, fixed)
 	if err != nil {
@@ -467,7 +491,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	if !opts.PathsInNode {
 		d.step(2, "where should your data and settings live?")
-		if err := d.reportPaths(paths, puid, pgid, opts.Unattended, fixed, opts.Adopting); err != nil {
+		if err := d.reportPaths(paths, puid, pgid, opts.Unattended, fixed, opts.Adopting, layout); err != nil {
 			return res, d.stop(err)
 		}
 	}
@@ -725,6 +749,9 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 				roots = append(roots, t.path)
 			}
 		}
+		if err := d.ensureDefaultParent(roots, layout, pgid); err != nil {
+			return res, err
+		}
 		// The two roots are the anchors the settings directories are resolved from.
 		res.Created, err = d.makeDirs(roots, puid, pgid)
 		if err != nil {
@@ -838,7 +865,9 @@ type textQuestion struct {
 	// fallback is what the prompt offers when no file and no flag has answered yet:
 	// a suggestion the person edits or accepts, never an unattended answer.
 	fallback string
-	validate func(string) error
+	// fallbackWhy is the reason shown with the offered default path.
+	fallbackWhy string
+	validate    func(string) error
 }
 
 func (d *Decision) askText(q textQuestion) (string, error) {
@@ -871,15 +900,19 @@ func (d *Decision) askText(q textQuestion) (string, error) {
 		return given, nil
 	}
 	def := strings.TrimSpace(text(q.prefill))
+	help := q.help
 	if def == "" {
 		def = q.fallback
+		if def != "" && q.fallbackWhy != "" {
+			help += " · default " + def + ": " + q.fallbackWhy
+		}
 	}
 	if given != "" {
 		// A flag in guided mode is the starting answer, which the operator can change.
 		def = given
 	}
 	return d.Prompt.Input(Input{
-		Key: q.key, Prompt: q.prompt, Help: q.help, Default: def, Validate: q.validate,
+		Key: q.key, Prompt: q.prompt, Help: help, Default: def, Validate: q.validate,
 	})
 }
 
@@ -1520,8 +1553,8 @@ type pathTarget struct {
 // reportPaths shows both paths and asks about each missing one in data-then-config
 // order; the answer is acted on after the last question. A data path the apps cannot
 // write stops the run, unless the box is installed or a migration is about to take it.
-func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fixed, adopting bool) error {
-	var check PathCheck
+func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fixed, adopting bool, layout DefaultLayout) error {
+	check := PathCheck{Default: layout.Root, DefaultWhy: layout.Reason}
 	for i := range paths {
 		rep, err := d.inspect(paths[i].kind, paths[i].path, uid, gid)
 		if err != nil {

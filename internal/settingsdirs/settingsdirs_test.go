@@ -398,3 +398,33 @@ func assertOwner(t *testing.T, path string, uid, gid int) {
 		t.Fatalf("%s is owned by %d:%d, want %d:%d", path, got[0], got[1], uid, gid)
 	}
 }
+
+// The default tree's per-user directory is root-owned with the seedbox's group
+// and 0750, while its parents stay root's.
+func TestMakeUserRootMakesRootOwnedUserDir0750(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: the default per-user directory is owned by root")
+	}
+	base := t.TempDir()
+	root := filepath.Join(base, "home", "s5n", "alice")
+	made, err := MakeUserRoot(root, 1000)
+	if err != nil {
+		t.Fatalf("MakeUserRoot: %v", err)
+	}
+	if !made {
+		t.Fatalf("%s was not reported as made", root)
+	}
+	assertOwner(t, root, 0, 1000)
+	if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o750 {
+		t.Fatalf("%s is %04o, want 0750: %v", root, info.Mode().Perm(), err)
+	}
+	for _, dir := range []string{filepath.Join(base, "home"), filepath.Join(base, "home", "s5n")} {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("%s was not made as a directory: %v", dir, err)
+		}
+		if info.Mode().Perm() != 0o755 {
+			t.Fatalf("%s is %04o, want 0755", dir, info.Mode().Perm())
+		}
+	}
+}

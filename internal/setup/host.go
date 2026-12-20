@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/safefs"
 	"github.com/swizzin/s5n/internal/settingsdirs"
 	"golang.org/x/sys/unix"
@@ -94,6 +95,61 @@ func (LinuxPathHost) ReadDir(path string, max int) ([]DirEntry, bool, error) {
 // one implementation, so configure and apply agree on how a root is made.
 func (LinuxPathHost) MakeRoot(path string, uid, gid int) (bool, error) {
 	return settingsdirs.MakeRoot(path, uid, gid)
+}
+
+// MakeUserRoot makes the default tree's root-owned per-user parent.
+func (LinuxPathHost) MakeUserRoot(path string, gid int) (bool, error) {
+	return settingsdirs.MakeUserRoot(path, gid)
+}
+
+// Users reads the host passwd through the shared parser.
+func (LinuxPathHost) Users() ([]homeguard.User, error) { return homeguard.Users() }
+
+// HomeProblem asks the shared home guard whether dir is a passwd home or holds
+// account markers.
+func (LinuxPathHost) HomeProblem(dir string) string { return homeguard.Problem(dir) }
+
+// HomeBase is the configured HOME base for a new account.
+func (LinuxPathHost) HomeBase() (HomeBase, error) { return configuredHomeBase(), nil }
+
+func configuredHomeBase() HomeBase {
+	return homeBaseFrom("/etc/default/useradd", "/etc/adduser.conf")
+}
+
+func homeBaseFrom(useraddPath, adduserPath string) HomeBase {
+	if value := configValue(useraddPath, "HOME"); value != "" {
+		return HomeBase{Path: value, Source: useraddPath}
+	}
+	if value := configValue(adduserPath, "DHOME"); value != "" {
+		return HomeBase{Path: value, Source: adduserPath}
+	}
+	return HomeBase{Path: "/home"}
+}
+
+func configValue(path, key string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	value := ""
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' && v[len(v)-1] == '"' || v[0] == '\'' && v[len(v)-1] == '\'') {
+			v = v[1 : len(v)-1]
+		}
+		if v != "" {
+			value = v
+		}
+	}
+	return value
 }
 
 // Owned checks the directory a missing root would be made under, without keeping it

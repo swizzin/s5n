@@ -255,12 +255,13 @@ func TestGuidedInitShowsTheLoginAndTheFileOwner(t *testing.T) {
 
 // bootstrap and init never create an OS user: the files belong to an existing
 // account, and only `box adduser` makes one. PathHost is init's whole write surface,
-// so the rule is checked here: it has the probes and two writes, and nothing that
-// could add an account.
+// so the rule is checked here: it has the probes and the root writes, read-only
+// account lookups, and nothing that could add an account.
 func TestTheHostSeamCannotCreateAnOSUser(t *testing.T) {
 	want := map[string]bool{
 		"Stat": true, "Lstat": true, "StatFS": true, "MountInfo": true, "Resolve": true,
-		"ReadDir": true, "MakeRoot": true, "Own": true, "CanWrite": true, "Owned": true,
+		"ReadDir": true, "MakeRoot": true, "MakeUserRoot": true, "Own": true, "CanWrite": true,
+		"Owned": true, "Users": true, "HomeBase": true, "HomeProblem": true,
 	}
 	typ := reflect.TypeOf((*PathHost)(nil)).Elem()
 	for i := 0; i < typ.NumMethod(); i++ {

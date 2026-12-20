@@ -28,6 +28,19 @@ func (u *UI) ShowPathCheck(check setup.PathCheck) error {
 	for i, row := range rows {
 		u.pathRow(row, warnings(check.Reports[i]), w, false)
 	}
+	if check.Default != "" {
+		line := "default " + check.Default
+		if check.DefaultWhy != "" {
+			line += ": " + check.DefaultWhy
+		}
+		width := u.width - 2
+		if width < 20 {
+			width = 20
+		}
+		for _, part := range wrapText(line, width) {
+			fmt.Fprintf(u.out, "  %s\n", u.chrome.paint(part, mutedStyle.Render(part)))
+		}
+	}
 	u.end()
 	return nil
 }

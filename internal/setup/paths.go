@@ -49,10 +49,14 @@ type PathReport struct {
 	SameDevice bool
 }
 
-// PathCheck is the whole report: one entry per host path. Structure rather than text,
-// so a prompter can draw a table and a coloured warning; Text is the plain rendering.
+// PathCheck is the whole report: one entry per host path, and the default tree
+// box offered with the reason it chose that filesystem. Structure rather than
+// text, so a prompter can draw a table and a coloured warning; Text is the plain
+// rendering.
 type PathCheck struct {
-	Reports []PathReport
+	Reports    []PathReport
+	Default    string
+	DefaultWhy string
 }
 
 // PathTitle is the report's heading: a lowercase noun, no colon (rule 9).
@@ -139,6 +143,12 @@ func (c PathCheck) Text() string {
 			cell(r.Kind, w[0]), cell(r.Path, w[1]), cell(r.State, w[2]), cell(r.Device, w[3]), cell(r.FSType, w[4]), r.Free)
 		for _, line := range r.Notes {
 			fmt.Fprintf(&b, "  %s  %s\n", strings.Repeat(" ", w[0]), line)
+		}
+	}
+	if c.Default != "" {
+		b.WriteString("\ndefault " + c.Default)
+		if c.DefaultWhy != "" {
+			b.WriteString(": " + c.DefaultWhy)
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

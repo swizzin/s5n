@@ -678,3 +678,32 @@ func TestTheBreadcrumbCarriesTheAppList(t *testing.T) {
 		t.Fatalf("the breadcrumb does not carry the app list:\n%s", text)
 	}
 }
+
+func TestPathCheckShowsTheDefaultTreeAndWhy(t *testing.T) {
+	var out bytes.Buffer
+	u := New(Options{Out: &out, Width: 60})
+	err := u.ShowPathCheck(setup.PathCheck{
+		Reports: []setup.PathReport{{
+			Kind:  "data",
+			Path:  "/home/s5n/alice/data",
+			Mount: setup.Mount{Major: 8, Minor: 2, Point: "/home", FSType: "ext4"},
+			Free:  900 << 30,
+		}},
+		Default:    "/home/s5n/alice",
+		DefaultWhy: "/home is its own filesystem and holds alice's home",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := stripANSI(out.String())
+	for _, want := range []string{"default /home/s5n/alice", "/home is its own filesystem"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the path block does not show %q:\n%s", want, text)
+		}
+	}
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		if lipgloss.Width(line) > 60 {
+			t.Fatalf("%d-column line in a 60-column report: %q", lipgloss.Width(line), line)
+		}
+	}
+}

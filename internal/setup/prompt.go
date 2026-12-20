@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/settingsdirs"
 )
 
@@ -160,6 +161,14 @@ type PathHost interface {
 	// Own does a settings-directory plan under root: a missing directory created, one
 	// with another owner given to uid:gid, every name resolved from a handle on root.
 	Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error)
+	// Users reads the host's passwd entries for the default tree's account lookup.
+	Users() ([]homeguard.User, error)
+	// HomeBase reads the configured HOME base for a new account.
+	HomeBase() (HomeBase, error)
+	// HomeProblem refuses a directory that is a passwd home or holds account markers.
+	HomeProblem(dir string) string
+	// MakeUserRoot makes the default tree's per-user directory root:gid, 0750.
+	MakeUserRoot(path string, gid int) (bool, error)
 }
 
 // FileInfo is what init needs from a stat: directory, link, owner.
