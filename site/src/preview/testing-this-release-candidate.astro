@@ -1,0 +1,32 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { Code } from '@astrojs/starlight/components';
+
+const source = import.meta.env.DOCS_PREVIEW_SOURCE;
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'Testing this release candidate',
+		description: 'How to try an unreleased box and chart.',
+	}}
+>
+	<p>
+		This preview is built from {source}. It is not a release and does not replace the{' '}
+		<a href="/">release documentation</a>.
+	</p>
+	<p>
+		An rc is a signed prerelease. A stable box ignores it unless you name it. Install the
+		box binary from the rc release after verifying its checksum and signature, then name
+		the rc chart version:
+	</p>
+	<Code
+		code={`sudo box update --check --chart-version <version>
+sudo box update --yes --chart-version <version>`}
+		lang="sh"
+	/>
+	<p>
+		Use the rc chart version named by the release tag. Normal <code>box update</code> and
+		the update timer stay on stable releases.
+	</p>
+</StarlightPage>

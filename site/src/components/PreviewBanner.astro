@@ -1,0 +1,36 @@
+---
+// The persistent preview marker: every page built with DOCS_PREVIEW_SOURCE carries it,
+// naming its source and linking to the released docs at the site root.
+const source = import.meta.env.DOCS_PREVIEW_SOURCE;
+---
+
+{
+	source && (
+		<div
+			class="preview-banner"
+			data-preview-banner
+			data-preview-source={source}
+			data-pagefind-ignore
+		>
+			Unreleased documentation for {source} — not a release. See the{' '}
+			<a href="/">release documentation</a>.
+		</div>
+	)
+}
+
+<style>
+	@layer starlight.core {
+		.preview-banner {
+			padding: var(--sl-nav-pad-y) var(--sl-nav-pad-x);
+			background-color: var(--sl-color-bg-accent);
+			color: var(--sl-color-text-invert);
+			line-height: var(--sl-line-height-headings);
+			text-align: center;
+			text-wrap: balance;
+			box-shadow: var(--sl-shadow-sm);
+		}
+		.preview-banner :global(a) {
+			color: var(--sl-color-text-invert);
+		}
+	}
+</style>

@@ -1,0 +1,8 @@
+---
+// Preview pages stay out of search indexes and carry the same banner as every other page.
+import Default from '@astrojs/starlight/components/Head.astro';
+const source = import.meta.env.DOCS_PREVIEW_SOURCE;
+---
+
+<Default />
+{source && <meta name="robots" content="noindex, nofollow" />}
