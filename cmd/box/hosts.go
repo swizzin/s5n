@@ -73,23 +73,7 @@ func (a updateHosts) Missing(ctx context.Context, plan release.HostPlan) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	return unionHosts(hosts, outdated), nil
-}
-
-// unionHosts is a's names then b's, deduplicated in first-named order.
-func unionHosts(a, b []string) []string {
-	seen := make(map[string]bool, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, list := range [][]string{a, b} {
-		for _, name := range list {
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			out = append(out, name)
-		}
-	}
-	return out
+	return release.Union(hosts, outdated), nil
 }
 
 // cluster is lazy: a run refused earlier never contacts the cluster.

@@ -163,8 +163,8 @@ type HostPruner interface {
 	Prune(ctx context.Context, plan HostPlan) error
 }
 
-// union is a's names then b's, deduplicated in first-named order.
-func union(a, b []string) []string {
+// Union is a's names then b's, deduplicated in first-named order.
+func Union(a, b []string) []string {
 	seen := make(map[string]bool, len(a)+len(b))
 	out := make([]string, 0, len(a)+len(b))
 	for _, list := range [][]string{a, b} {
@@ -1334,7 +1334,7 @@ func (a *Applier) hostPlan(ctx context.Context, opts Options, chart Chart, sb *s
 			if err != nil {
 				return plan, err
 			}
-			plan.Hosts = union(plan.Hosts, stale)
+			plan.Hosts = Union(plan.Hosts, stale)
 		}
 		plan.All = hosts
 	}

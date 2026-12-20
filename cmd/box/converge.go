@@ -19,7 +19,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -838,22 +837,6 @@ func allDigits(s string) bool {
 	return true
 }
 
-const (
-	kindDeployment      = "deployment"
-	kindStatefulSet     = "statefulset"
-	ownerKindDeployment = "Deployment"
-)
-
-type workloadTarget struct {
-	kind string
-	name string
-}
-
-type stackedPod struct {
-	name string
-	uid  types.UID
-}
-
 // recreateStackedWorkloads deletes every pod in namespace whose process
 // carries a stacked host profile, then waits until each owning Deployment or
 // StatefulSet has a Ready replacement pod with a new UID. It returns the
@@ -898,23 +881,11 @@ func recreateStackedWorkloads(ctx context.Context, cs kubernetes.Interface, name
 	}
 	sort.Slice(stacked, func(i, j int) bool { return stacked[i].name < stacked[j].name })
 	for _, pod := range stacked {
-		uid := pod.uid
-		err := cs.CoreV1().Pods(namespace).Delete(ctx, pod.name, metav1.DeleteOptions{
-			Preconditions: &metav1.Preconditions{UID: &uid},
-		})
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err := deleteReplacementPod(ctx, cs, namespace, pod.name, pod.uid); err != nil {
 			return nil, fmt.Errorf("delete stacked pod %s in %s: %w", pod.name, namespace, err)
 		}
 	}
-	var notReady []string
-	waited, err := wait.Until(ctx, budget, poll, func(ctx context.Context) (bool, error) {
-		ready, not, err := replacementsReady(ctx, cs, namespace, targets)
-		if err != nil {
-			return false, err
-		}
-		notReady = not
-		return ready, nil
-	})
+	waited, notReady, err := waitForReplacements(ctx, cs, namespace, targets, budget, poll, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -929,182 +900,12 @@ func recreateStackedWorkloads(ctx context.Context, cs kubernetes.Interface, name
 	return names, nil
 }
 
-// replacementsReady reports whether every target has at least as many Ready
-// pods with new UIDs as pods deleted for it. A target still waiting names the
-// replacement pod and the init or app container keeping it from Ready.
-func replacementsReady(ctx context.Context, cs kubernetes.Interface, namespace string, old map[workloadTarget]map[types.UID]bool) (bool, []string, error) {
-	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, nil, fmt.Errorf("list pods in %s: %w", namespace, err)
-	}
-	needDeployments := false
-	for target := range old {
-		if target.kind == kindDeployment {
-			needDeployments = true
-			break
-		}
-	}
-	replicaOwners := map[string]string{}
-	if needDeployments {
-		sets, err := cs.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return false, nil, fmt.Errorf("list ReplicaSets in %s: %w", namespace, err)
-		}
-		for i := range sets.Items {
-			rs := &sets.Items[i]
-			for _, ref := range rs.OwnerReferences {
-				if ref.Kind == ownerKindDeployment {
-					replicaOwners[rs.Name] = ref.Name
-					break
-				}
-			}
-		}
-	}
-	ready := map[workloadTarget]int{}
-	pending := map[workloadTarget][]*corev1.Pod{}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		target, ok := podWorkloadTarget(pod, replicaOwners)
-		if !ok {
-			continue
-		}
-		oldUIDs, tracked := old[target]
-		if !tracked {
-			continue
-		}
-		if pod.DeletionTimestamp == nil && podRunningAndReady(pod) && !oldUIDs[pod.UID] {
-			ready[target]++
-			continue
-		}
-		pending[target] = append(pending[target], pod)
-	}
-	keys := make([]workloadTarget, 0, len(old))
-	for target := range old {
-		keys = append(keys, target)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i].kind+"/"+keys[i].name < keys[j].kind+"/"+keys[j].name
-	})
-	var notReady []string
-	for _, target := range keys {
-		if ready[target] < len(old[target]) {
-			entry := target.kind + "/" + target.name
-			if detail := waitingReplacement(pending[target], old[target]); detail != "" {
-				entry += " (" + detail + ")"
-			}
-			notReady = append(notReady, entry)
-		}
-	}
-	return len(notReady) == 0, notReady, nil
-}
-
-// waitingReplacement names the replacement pod a target is waiting on, never
-// an old pod being deleted; the kubelet's init or app container state is what
-// says why the pod is not Ready yet.
-func waitingReplacement(pods []*corev1.Pod, old map[types.UID]bool) string {
-	var best *corev1.Pod
-	for _, pod := range pods {
-		if pod.DeletionTimestamp != nil || old[pod.UID] {
-			continue
-		}
-		if best == nil || pod.Name < best.Name {
-			best = pod
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	return podWaitDetail(best)
-}
-
-// podWaitDetail names the container holding a pod before Ready: a running or
-// waiting init container (for example wait-for-login), then the app container,
-// then the pod's own phase or Ready condition.
-func podWaitDetail(pod *corev1.Pod) string {
-	for _, st := range pod.Status.InitContainerStatuses {
-		if detail := containerWaitDetail(st, "init container"); detail != "" {
-			return pod.Name + ": " + detail
-		}
-	}
-	for _, st := range pod.Status.ContainerStatuses {
-		if detail := containerWaitDetail(st, "container"); detail != "" {
-			return pod.Name + ": " + detail
-		}
-	}
-	if pod.Status.Phase != "" && pod.Status.Phase != corev1.PodRunning {
-		return pod.Name + ": pod is " + strings.ToLower(string(pod.Status.Phase))
-	}
-	for _, cond := range pod.Status.Conditions {
-		if cond.Type == corev1.PodReady && cond.Status != corev1.ConditionTrue && cond.Reason != "" {
-			return pod.Name + ": pod is not Ready (" + cond.Reason + ")"
-		}
-	}
-	return pod.Name + ": not Ready"
-}
-
-// containerWaitDetail describes a container that has not finished its job: a
-// waiting reason, a non-zero exit, or a container still running before Ready.
-func containerWaitDetail(st corev1.ContainerStatus, role string) string {
-	switch {
-	case st.State.Waiting != nil:
-		reason := strings.TrimSpace(st.State.Waiting.Reason)
-		if reason == "" {
-			reason = "waiting"
-		}
-		return role + " " + st.Name + " is waiting (" + reason + ")"
-	case st.State.Terminated != nil && st.State.Terminated.ExitCode != 0:
-		line := fmt.Sprintf("%s %s exited %d", role, st.Name, st.State.Terminated.ExitCode)
-		if reason := strings.TrimSpace(st.State.Terminated.Reason); reason != "" {
-			line += " (" + reason + ")"
-		}
-		return line
-	case st.State.Running != nil:
-		if role == "init container" {
-			return role + " " + st.Name + " is running"
-		}
-		return role + " " + st.Name + " is running, not Ready"
-	}
-	return ""
-}
-
-// podWorkloadTarget maps a live pod to its Deployment or StatefulSet through
-// its owner references; replicaOwners maps ReplicaSet names to their Deployment.
-func podWorkloadTarget(pod *corev1.Pod, replicaOwners map[string]string) (workloadTarget, bool) {
-	for _, ref := range pod.OwnerReferences {
-		switch ref.Kind {
-		case "StatefulSet":
-			return workloadTarget{kind: kindStatefulSet, name: ref.Name}, true
-		case ownerKindDeployment:
-			return workloadTarget{kind: kindDeployment, name: ref.Name}, true
-		case "ReplicaSet":
-			if name, ok := replicaOwners[ref.Name]; ok {
-				return workloadTarget{kind: kindDeployment, name: name}, true
-			}
-		}
-	}
-	return workloadTarget{}, false
-}
-
 func podInCgroups(uid types.UID, cgroups []string) bool {
 	id := string(uid)
 	under := strings.ReplaceAll(id, "-", "_")
 	for _, cgroup := range cgroups {
 		if strings.Contains(cgroup, id) || strings.Contains(cgroup, under) {
 			return true
-		}
-	}
-	return false
-}
-
-// podRunningAndReady reports whether the kubelet has the pod Running with its
-// Ready condition true.
-func podRunningAndReady(pod *corev1.Pod) bool {
-	if pod.Status.Phase != corev1.PodRunning {
-		return false
-	}
-	for _, cond := range pod.Status.Conditions {
-		if cond.Type == corev1.PodReady {
-			return cond.Status == corev1.ConditionTrue
 		}
 	}
 	return false
