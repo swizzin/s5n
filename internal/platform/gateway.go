@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/wait"
 )
 
@@ -152,14 +153,33 @@ func NewGatewayProbe(kubeconfig string) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	helm := NewHelm(kubeconfig)
 	return &Gateway{
 		k: k,
 		envoyOwned: func(ctx context.Context) (bool, error) {
-			_, owned, exists, err := helm.Version(ctx, EnvoyGatewayRelease, EnvoyGatewayNamespace)
-			return owned && exists, err
+			return k.envoyGatewayOwnedByBox(ctx)
 		},
 	}, nil
+}
+
+// envoyGatewayOwnedByBox reads the Helm release record for Envoy Gateway through the
+// context-aware cluster client: the deployed release secret carries box's managed-by
+// label when box installed the release. An unowned or absent release is class-installed.
+func (k *Kubernetes) envoyGatewayOwnedByBox(ctx context.Context) (bool, error) {
+	if k == nil || k.cs == nil {
+		return false, nil
+	}
+	secrets, err := k.cs.CoreV1().Secrets(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "owner=helm,status=deployed,name=" + EnvoyGatewayRelease,
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range secrets.Items {
+		if secrets.Items[i].Labels[kube.ManagedByLabel] == kube.ManagedBy {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Address waits up to timeout for an address *and* Programmed: Envoy has the address
@@ -174,7 +194,14 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 	readOK := false
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	classInstalled := !g.boxInstalledEnvoy(waitCtx)
+	classInstalled := false
+	if g.envoyOwned != nil {
+		owned, ownerErr := g.envoyOwned(waitCtx)
+		if ownerErr != nil {
+			return answer, fmt.Errorf("check whether box installed Envoy Gateway: %w", ownerErr)
+		}
+		classInstalled = !owned
+	}
 	_, err := wait.Until(waitCtx, timeout, g.poll(), func(attemptCtx context.Context) (bool, error) {
 		current, err := g.current(attemptCtx, classInstalled)
 		if err != nil {
@@ -214,18 +241,6 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 		cancel()
 	}
 	return answer, nil
-}
-
-// boxInstalledEnvoy reports whether box owns the Envoy Gateway release it installed.
-// Only that known Kubernetes-provider layout is gated on the proxy rollout; a nil
-// callback is box's own layout in tests. Any read failure or unowned release is
-// treated as class-installed, never a reason to refuse a healthy Gateway.
-func (g *Gateway) boxInstalledEnvoy(ctx context.Context) bool {
-	if g.envoyOwned == nil {
-		return true
-	}
-	owned, err := g.envoyOwned(ctx)
-	return err == nil && owned
 }
 
 // Reachable asks address for HTTP on port 80, retrying until retry expires.

@@ -17,6 +17,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+
+	"github.com/swizzin/s5n/internal/kube"
 )
 
 // gatewayObject builds the part of a Gateway object the probe reads: status
@@ -252,6 +254,113 @@ func TestAddressKeepsTheLastAnswerWhenOnlyALaterReadStalls(t *testing.T) {
 	}
 	if answer.ProxyState != "proxy diagnosis" {
 		t.Fatalf("proxy state = %q, want the timeout diagnosis", answer.ProxyState)
+	}
+}
+
+// The Envoy Gateway ownership lookup is part of Address's bound: a stalled cluster
+// read must stop at the timeout or parent cancellation.
+func TestAddressOwnershipLookupIsBoundedByTimeout(t *testing.T) {
+	g := &Gateway{
+		envoyOwned: func(ctx context.Context) (bool, error) {
+			<-ctx.Done()
+			return false, ctx.Err()
+		},
+	}
+	start := time.Now()
+	_, err := g.Address(context.Background(), 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Address with a stalled ownership lookup = %v, want the deadline error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("Address took %s with a 20ms timeout", elapsed)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(15*time.Millisecond, cancel)
+	start = time.Now()
+	_, err = g.Address(ctx, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Address with a cancelled ownership lookup = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("Address took %s after the parent was cancelled", elapsed)
+	}
+}
+
+// The real ownership read cancels its Kubernetes request with the context it is given.
+func TestEnvoyGatewayOwnedByBoxHonoursContext(t *testing.T) {
+	cs, err := kubernetes.NewForConfig(&rest.Config{
+		Host: "http://127.0.0.1",
+		WrapTransport: func(http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &Kubernetes{cs: cs}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := k.envoyGatewayOwnedByBox(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("envoyGatewayOwnedByBox = %v, want the deadline error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("envoyGatewayOwnedByBox took %s with a 25ms context", elapsed)
+	}
+}
+
+// The deployed Helm release secret carries box's managed-by label only when box
+// installed Envoy Gateway; an unowned release is class-installed.
+func TestEnvoyGatewayOwnedByBoxReadsTheDeployedReleaseLabel(t *testing.T) {
+	secret := func(labels map[string]string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: "sh.helm.release.v1.envoy-gateway.v1", Namespace: EnvoyGatewayNamespace, Labels: labels,
+		}}
+	}
+	helmLabels := map[string]string{
+		"owner": "helm", "status": "deployed", "name": EnvoyGatewayRelease, kube.ManagedByLabel: kube.ManagedBy,
+	}
+	if owned, err := (&Kubernetes{cs: fake.NewSimpleClientset(secret(helmLabels))}).envoyGatewayOwnedByBox(context.Background()); err != nil || !owned {
+		t.Fatalf("envoyGatewayOwnedByBox(box-owned release) = %t, %v; want true", owned, err)
+	}
+	delete(helmLabels, kube.ManagedByLabel)
+	if owned, err := (&Kubernetes{cs: fake.NewSimpleClientset(secret(helmLabels))}).envoyGatewayOwnedByBox(context.Background()); err != nil || owned {
+		t.Fatalf("envoyGatewayOwnedByBox(class-installed release) = %t, %v; want false", owned, err)
+	}
+	if owned, err := (&Kubernetes{cs: fake.NewSimpleClientset()}).envoyGatewayOwnedByBox(context.Background()); err != nil || owned {
+		t.Fatalf("envoyGatewayOwnedByBox(no release) = %t, %v; want false", owned, err)
+	}
+}
+
+// An ownership read error fails Address; it must not guess class-installed and let a
+// box-installed Gateway mid-rollout pass on Programmed alone.
+func TestAddressOwnershipReadErrorDoesNotBypassTheProxyGate(t *testing.T) {
+	diagnosed := false
+	g := &Gateway{
+		reader: &fakeReader{answers: []GatewayAnswer{{
+			Address: "10.0.0.50", Status: "True", Reason: "Programmed", Message: "Address assigned",
+		}}},
+		Poll: time.Millisecond,
+		envoyOwned: func(context.Context) (bool, error) {
+			return false, errors.New("release secret read refused")
+		},
+		diagnose: func(context.Context) string {
+			diagnosed = true
+			return "proxy rollout incomplete"
+		},
+	}
+	answer, err := g.Address(context.Background(), 30*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "release secret read refused") {
+		t.Fatalf("Address with an ownership read error = %v, want the error", err)
+	}
+	if answer.Ready() || answer.ClassInstalled {
+		t.Fatalf("answer = %+v, want neither ready nor class-installed after an ownership read error", answer)
+	}
+	if diagnosed {
+		t.Fatal("proxy diagnosis ran after an ownership read error")
 	}
 }
 
