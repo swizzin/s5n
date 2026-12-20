@@ -301,6 +301,18 @@ func (r *Runner) ensurePbhDownloader(ctx context.Context, res *Result, p *apps.P
 	return r.ensureResult(res, step, result, err)
 }
 
+// removePbhTransmission deletes the Transmission downloader an earlier run recorded and
+// clears the record: PBH v9.7 dropped the module, so one left in ERROR is the Job's to
+// take away, and its health is never asked for. The row says so through Note.
+func (r *Runner) removePbhTransmission(ctx context.Context, res *Result, p *apps.Pbh, id string, owned *OwnedRecord) error {
+	err := p.RemoveDownloader(ctx, id)
+	if err == nil {
+		owned.SetPbhTransmissionID("")
+	}
+	return r.ensureResult(res, "pbh/downloader/transmission",
+		apps.EnsureResult{Change: apps.Updated, Note: "removed: PeerBanHelper no longer drives Transmission"}, err)
+}
+
 // loadOwned reads owned.json. An absent or unparsable record falls back to an empty
 // one, which makes every lookup adopt by name; note says why.
 //

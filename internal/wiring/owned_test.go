@@ -3,7 +3,6 @@ package wiring
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -38,7 +37,7 @@ func TestOwnedRecordRoundTrip(t *testing.T) {
 			Clients:      map[string]int{"qbit": 11},
 			Fingerprints: map[string]string{"qbit": "fp-autobrr"},
 		},
-		Pbh: &PbhOwned{Downloader: "qbittorrent-id"},
+		Pbh: &PbhOwned{Downloader: "qbittorrent-id", Transmission: "transmission-id"},
 		Seerr: map[string]SeerrOwned{
 			"seerr": {
 				Initialized: true,
@@ -168,24 +167,5 @@ func TestParseOwnedRecordAllocatesDefaultMaps(t *testing.T) {
 	}
 	if got.Pbh == nil {
 		t.Fatal("Pbh = nil, want allocated")
-	}
-}
-
-// An owned record written when PBH had a Transmission downloader keeps its
-// qBittorrent id and drops the old field on the next write.
-func TestParseOwnedRecordDropsTheOldPbhTransmission(t *testing.T) {
-	rec, err := ParseOwnedRecord([]byte(`{"version":1,"pbh":{"downloader":"qbittorrent-id","transmission":"transmission-id"}}`))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if rec.PbhDownloaderID() != "qbittorrent-id" {
-		t.Fatalf("pbh downloader = %q, want qbittorrent-id", rec.PbhDownloaderID())
-	}
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if strings.Contains(string(raw), `"transmission"`) {
-		t.Fatalf("marshal kept the old pbh transmission field: %s", raw)
 	}
 }
