@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -487,9 +488,38 @@ func (k *Kubernetes) ready(ctx context.Context, w Wait) (bool, error) {
 	case WaitCertificate:
 		ready, _, err := k.CertificateReady(ctx, w.Namespace, w.Name)
 		return ready, err
+	case WaitDNS:
+		return k.dnsReady(ctx, w.Namespace, w.Name)
 	default:
 		return false, fmt.Errorf("unknown wait kind %q", w.Kind)
 	}
+}
+
+// dnsReady reports whether the cluster DNS Service has a ready endpoint. A cluster
+// without that Service uses another resolver, so there is nothing to wait on.
+func (k *Kubernetes) dnsReady(ctx context.Context, namespace, name string) (bool, error) {
+	if _, err := k.cs.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	slices, err := k.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: discoveryv1.LabelServiceName + "=" + name,
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range slices.Items {
+		for _, endpoint := range slices.Items[i].Endpoints {
+			if len(endpoint.Addresses) == 0 {
+				continue
+			}
+			if endpoint.Conditions.Ready == nil || *endpoint.Conditions.Ready {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func deploymentReady(d *appsv1.Deployment) bool {

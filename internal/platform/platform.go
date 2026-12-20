@@ -67,6 +67,11 @@ const (
 	// MetalLBPoolName and MetalLBL2Name are box's pool and advertisement.
 	MetalLBPoolName = "s5n-pool"
 	MetalLBL2Name   = "s5n-l2"
+
+	// kubeDNSNamespace and kubeDNSService are the cluster DNS Service the proxy
+	// resolves its controller through (standard on k0s, kind and k3s).
+	kubeDNSNamespace = "kube-system"
+	kubeDNSService   = "kube-dns"
 )
 
 // Condition names what has to be false for a step to run: a question only a write can
@@ -109,6 +114,7 @@ const (
 	WaitDeployment  WaitKind = "deployment"
 	WaitDaemonSet   WaitKind = "daemonset"
 	WaitCertificate WaitKind = "certificate"
+	WaitDNS         WaitKind = "dns"
 )
 
 // Wait is one readiness check after a step; the cluster implementation bounds it.
@@ -128,6 +134,8 @@ func (w Wait) String() string {
 		return fmt.Sprintf("DaemonSet %s/%s", w.Namespace, w.Name)
 	case WaitCertificate:
 		return fmt.Sprintf("Certificate %s/%s", w.Namespace, w.Name)
+	case WaitDNS:
+		return fmt.Sprintf("DNS %s/%s", w.Namespace, w.Name)
 	default:
 		return fmt.Sprintf("Deployment %s/%s", w.Namespace, w.Name)
 	}
@@ -162,7 +170,9 @@ type Step struct {
 	// Documents are the step's objects, parsed and pointed at the chosen class at plan
 	// time, so the apply path is free of YAML.
 	Documents []map[string]any
-	Wait      []Wait
+	// Before waits before the step's write, for a prerequisite of the write itself.
+	Before []Wait
+	Wait   []Wait
 	// Unless makes the step conditional; MetalLB and its pool are skipped when the
 	// Gateway has an address without them.
 	Unless Condition
@@ -484,6 +494,12 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 				}
 			}
 		case StepManifests:
+			for _, w := range s.Before {
+				if err := d.await(ctx, cl, w); err != nil {
+					run.fail(err)
+					return res, err
+				}
+			}
 			r.Detail("applying " + s.What)
 			if err := cl.Apply(ctx, s.Documents); err != nil {
 				run.fail(err)
@@ -886,6 +902,9 @@ func gatewayFailure(answer GatewayAnswer, timeout time.Duration) error {
 	if answer.Message != "" {
 		reason += ": " + answer.Message
 	}
+	if answer.ProxyState != "" {
+		reason += "; " + answer.ProxyState
+	}
 	return fmt.Errorf("Gateway %s/%s %s after %s (%s)", GatewayNamespace, GatewayName, what, timeout, reason)
 }
 
@@ -920,11 +939,19 @@ func reasonOr(reason string) string {
 
 func (d *Decision) await(ctx context.Context, cl Cluster, w Wait) error {
 	r := d.report()
-	r.Detail("waiting for " + w.String())
-	if err := cl.Await(ctx, w); err != nil {
-		return fmt.Errorf("%s: %w", w, err)
+	label := w.String()
+	if w.Kind == WaitDNS {
+		label = "cluster DNS (" + w.Namespace + "/" + w.Name + ")"
 	}
-	r.Detail(w.String() + ": rolled out")
+	r.Detail("waiting for " + label)
+	if err := cl.Await(ctx, w); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	if w.Kind == WaitDNS {
+		r.Detail("cluster DNS is ready")
+	} else {
+		r.Detail(w.String() + ": rolled out")
+	}
 	return nil
 }
 
@@ -1268,6 +1295,9 @@ func BuildPlan(pins release.Versions, components []bootstrap.ComponentResult, ga
 		What:      gatewayStepName(gatewayClass, installEnvoy),
 		Plan:      "s5n Gateway and path policy",
 		Documents: objects,
+		// Envoy gets its readiness listener over xDS and resolves the controller by
+		// name: on a cluster still settling, wait for DNS before creating the Gateway.
+		Before: []Wait{{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService}},
 	})
 
 	// The issuers are root's and every seedbox's Certificate names one: applied after

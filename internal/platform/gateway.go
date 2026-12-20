@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -44,6 +46,11 @@ const (
 	// gatewayAddressNotAssigned is the standard Programmed reason for an unassigned
 	// address: the one condition MetalLB fixes. Any other reason is a failure.
 	gatewayAddressNotAssigned = "AddressNotAssigned"
+	// gatewayNoResources is the Programmed reason while Envoy's replicas roll out.
+	gatewayNoResources = "NoResources"
+	// envoyProxyLabels selects the Gateway's Envoy proxy Deployment and pods.
+	envoyProxyLabels = "app.kubernetes.io/name=envoy,gateway.envoyproxy.io/owning-gateway-name=" + GatewayName +
+		",gateway.envoyproxy.io/owning-gateway-namespace=" + GatewayNamespace
 )
 
 // GatewayAnswer is what the Gateway says about its address at the last read. Every
@@ -57,6 +64,8 @@ type GatewayAnswer struct {
 	Reason  string
 	Status  string
 	Message string
+	// ProxyState is the proxy pods' state and latest warning when the wait fails.
+	ProxyState string
 	// missing says there is no Gateway to ask, so the probe answers at once.
 	missing bool
 }
@@ -90,6 +99,9 @@ type Gateway struct {
 
 	// reader replaces the cluster read in tests.
 	reader gatewayReader
+	// proxyCheck and diagnose replace the cluster reads in tests.
+	proxyCheck func(context.Context) (bool, error)
+	diagnose   func(context.Context) string
 }
 
 // gatewayReader is the one read Address polls.
@@ -127,7 +139,10 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 		return answer, err
 	}
 	// A Gateway never Programmed is the last answer, not an error: the deadline
-	// decides.
+	// decides. The proxy's own state says why it did not get there.
+	if !answer.Programmed() && !answer.missing && answer.Reason != gatewayAddressNotAssigned && answer.Reason != "" {
+		answer.ProxyState = g.proxyDiagnosis(ctx)
+	}
 	return answer, nil
 }
 
@@ -160,10 +175,140 @@ func (g *Gateway) Reachable(ctx context.Context, address string, retry time.Dura
 }
 
 func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
+	var answer GatewayAnswer
+	var err error
 	if g.reader != nil {
-		return g.reader.read(ctx)
+		answer, err = g.reader.read(ctx)
+	} else {
+		answer, err = g.read(ctx)
 	}
-	return g.read(ctx)
+	if err != nil {
+		return answer, err
+	}
+	// Envoy Gateway's Programmed condition can lag a ready Deployment: trust the
+	// replicas themselves when its only complaint is that none are available.
+	if answer.Address != "" && !answer.Programmed() && answer.Reason == gatewayNoResources {
+		if ready, readyErr := g.proxyAvailable(ctx); readyErr == nil && ready {
+			answer.Status = conditionTrue
+			answer.Reason = "Programmed"
+			answer.Message = "Envoy proxy is available"
+		}
+	}
+	return answer, nil
+}
+
+// proxyAvailable reads the Envoy proxy Deployment's available replicas: the
+// controller's own Programmed test, read without its status cache.
+func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
+	if g.proxyCheck != nil {
+		return g.proxyCheck(ctx)
+	}
+	if g.k == nil || g.k.cs == nil {
+		return false, nil
+	}
+	deployments, err := g.k.cs.AppsV1().Deployments(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{LabelSelector: envoyProxyLabels})
+	if err != nil {
+		return false, err
+	}
+	for i := range deployments.Items {
+		if deployments.Items[i].Status.AvailableReplicas > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// proxyDiagnosis is the proxy pods' state, latest warning and last log lines, so a
+// failed wait says what held the data plane back.
+func (g *Gateway) proxyDiagnosis(ctx context.Context) string {
+	if g.diagnose != nil {
+		return g.diagnose(ctx)
+	}
+	if g.k == nil || g.k.cs == nil {
+		return ""
+	}
+	pods, err := g.k.cs.CoreV1().Pods(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{LabelSelector: envoyProxyLabels})
+	if err != nil {
+		return "envoy proxy pods unreadable: " + err.Error()
+	}
+	if len(pods.Items) == 0 {
+		return "envoy proxy: no pods in " + EnvoyGatewayNamespace + " for Gateway " + GatewayNamespace + "/" + GatewayName
+	}
+	parts := make([]string, 0, len(pods.Items))
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		state := fmt.Sprintf("pod %s %s", pod.Name, pod.Status.Phase)
+		var containers []string
+		for _, c := range pod.Status.ContainerStatuses {
+			desc := fmt.Sprintf("%s ready=%t restarts=%d", c.Name, c.Ready, c.RestartCount)
+			switch {
+			case c.State.Waiting != nil && c.State.Waiting.Reason != "":
+				desc += " waiting=" + c.State.Waiting.Reason
+			case c.State.Terminated != nil && c.State.Terminated.Reason != "":
+				desc += " terminated=" + c.State.Terminated.Reason
+			}
+			if last := c.LastTerminationState.Terminated; last != nil && last.Reason != "" {
+				desc += " last=" + last.Reason
+			}
+			containers = append(containers, desc)
+		}
+		if len(containers) > 0 {
+			state += " (" + strings.Join(containers, ", ") + ")"
+		}
+		if warning := g.lastProxyWarning(ctx, pod.Name); warning != "" {
+			state += ": " + warning
+		}
+		if log := g.proxyLog(ctx, pod.Name); log != "" {
+			state += "; log: " + log
+		}
+		parts = append(parts, state)
+	}
+	return "envoy proxy " + strings.Join(parts, "; ")
+}
+
+func (g *Gateway) lastProxyWarning(ctx context.Context, pod string) string {
+	events, err := g.k.cs.CoreV1().Events(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.name=" + pod})
+	if err != nil {
+		return ""
+	}
+	best := -1
+	var newest time.Time
+	for i := range events.Items {
+		e := &events.Items[i]
+		if e.Type != corev1.EventTypeWarning || e.Message == "" {
+			continue
+		}
+		at := e.LastTimestamp.Time
+		if at.IsZero() {
+			at = e.CreationTimestamp.Time
+		}
+		if best < 0 || at.After(newest) {
+			best, newest = i, at
+		}
+	}
+	if best < 0 {
+		return ""
+	}
+	return events.Items[best].Message
+}
+
+func (g *Gateway) proxyLog(ctx context.Context, pod string) string {
+	lines := int64(3)
+	stream, err := g.k.cs.CoreV1().Pods(EnvoyGatewayNamespace).GetLogs(pod, &corev1.PodLogOptions{
+		Container: "envoy",
+		TailLines: &lines,
+	}).Stream(ctx)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = stream.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(stream, 1024))
+	text := strings.TrimSpace(string(raw))
+	text = strings.Join(strings.Split(text, "\n"), " | ")
+	if len(text) > 400 {
+		text = text[len(text)-400:]
+	}
+	return text
 }
 
 // read is the Gateway's address and Programmed condition, whatever they say.

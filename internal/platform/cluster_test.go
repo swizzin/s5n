@@ -1,12 +1,19 @@
 package platform
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 )
@@ -239,5 +246,44 @@ func TestCertificateStatusWithoutAReadyCondition(t *testing.T) {
 	only := map[string]any{"conditions": []any{map[string]any{"type": "Issuing", "status": "True", "reason": "IncorrectIssuer"}}}
 	if ready, why := CertificateStatus(only, 2); ready || why == "" {
 		t.Fatalf("CertificateStatus(only Issuing, 2) = %v, %q: a certificate with no Ready condition was read as ready", ready, why)
+	}
+}
+
+// The DNS wait is satisfied by a ready endpoint of the cluster DNS Service, and a
+// cluster without that Service has no resolver to wait on.
+func TestAwaitDNSWaitsForAReadyEndpoint(t *testing.T) {
+	ctx := context.Background()
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: kubeDNSNamespace, Name: kubeDNSService}}
+	slice := func(ready bool) *discoveryv1.EndpointSlice {
+		return &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: kubeDNSNamespace,
+				Name:      kubeDNSService + "-probe",
+				Labels:    map[string]string{discoveryv1.LabelServiceName: kubeDNSService},
+			},
+			AddressType: discoveryv1.AddressTypeIPv4,
+			Endpoints: []discoveryv1.Endpoint{{
+				Addresses:  []string{"10.96.0.10"},
+				Conditions: discoveryv1.EndpointConditions{Ready: &ready},
+			}},
+		}
+	}
+	notReady := false
+	k := &Kubernetes{
+		cs:      fake.NewSimpleClientset(service, slice(notReady)),
+		Timeout: 20 * time.Millisecond,
+		Poll:    5 * time.Millisecond,
+	}
+	err := k.Await(ctx, Wait{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService})
+	if !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Await without a ready endpoint = %v, want ErrNotReady", err)
+	}
+	k.cs = fake.NewSimpleClientset(service, slice(true))
+	if err := k.Await(ctx, Wait{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService}); err != nil {
+		t.Fatalf("Await with a ready endpoint: %v", err)
+	}
+	k.cs = fake.NewSimpleClientset()
+	if err := k.Await(ctx, Wait{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService}); err != nil {
+		t.Fatalf("Await without the kube-dns Service: %v", err)
 	}
 }

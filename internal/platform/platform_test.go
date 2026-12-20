@@ -718,6 +718,7 @@ func TestApplyInstallsInOrder(t *testing.T) {
 		"Deployment cert-manager/cert-manager-cainjector",
 		"Deployment metallb-system/metallb-controller",
 		"DaemonSet metallb-system/metallb-speaker",
+		"DNS kube-system/kube-dns",
 	}
 	if strings.Join(waits, ",") != strings.Join(want, ",") {
 		t.Fatalf("waits = %v, want %v", waits, want)
@@ -775,6 +776,7 @@ func TestApplySkipsMetalLBWhenTheGatewayGetsAnAddress(t *testing.T) {
 		"confirm",
 		"install:" + EnvoyGatewayRelease,
 		"await:Deployment envoy-gateway-system/envoy-gateway",
+		"await:DNS kube-system/kube-dns",
 		"apply:Namespace",
 		"apply:ClusterIssuer",
 		"certificate-ready",
@@ -792,6 +794,23 @@ func TestApplySkipsMetalLBWhenTheGatewayGetsAnAddress(t *testing.T) {
 	}
 	if !strings.Contains(f.log.String(), "the Gateway answers on 10.0.0.50:80 (HTTP 404)") {
 		t.Fatalf("box did not print the reachability result: %q", f.log.String())
+	}
+}
+
+// The proxy gets its readiness listener over xDS and resolves the controller by
+// name: the Gateway is applied only once cluster DNS has an answer.
+func TestApplyWaitsForClusterDNSBeforeApplyingTheGateway(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{Address: "10.0.0.50"}}
+
+	if _, err := f.d.Apply(context.Background(), notProbed(bootstrap.ModeAuto)); err != nil {
+		t.Fatal(err)
+	}
+	got := f.tr.String()
+	dns := strings.Index(got, "await:DNS kube-system/kube-dns")
+	gw := strings.Index(got, "apply:Namespace")
+	if dns < 0 || gw < 0 || dns > gw {
+		t.Fatalf("trace = %s, want the cluster DNS wait before the Gateway is applied", got)
 	}
 }
 
@@ -822,6 +841,7 @@ func TestApplyInstallsMetalLBOnAddressNotAssigned(t *testing.T) {
 		"confirm",
 		"install:" + EnvoyGatewayRelease,
 		"await:Deployment envoy-gateway-system/envoy-gateway",
+		"await:DNS kube-system/kube-dns",
 		"apply:Namespace",
 		"apply:ClusterIssuer",
 		"certificate-ready",
@@ -1145,7 +1165,7 @@ func TestApplyVerifiesPinnedReleases(t *testing.T) {
 		t.Fatalf("the plan did not say the release is already there: %q", f.log.String())
 	}
 	// Readiness is still checked: a no-op run is verification, not silence.
-	if len(f.cl.awaits) != 6 {
+	if len(f.cl.awaits) != 7 {
 		t.Fatalf("waits = %v, want every readiness check", f.cl.awaits)
 	}
 }

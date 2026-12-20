@@ -264,3 +264,61 @@ func TestReachableAcceptsAHostname(t *testing.T) {
 		t.Fatalf("requested %q", got)
 	}
 }
+
+// Envoy Gateway can leave Programmed=False/NoResources after its Deployment has
+// recovered; the proxy's available replicas are the same test the controller uses.
+func TestGatewayTrustsReadyProxyReplicasWhenStatusLags(t *testing.T) {
+	reader := &fakeReader{answers: []GatewayAnswer{{
+		Address: "172.18.255.239",
+		Status:  "False",
+		Reason:  gatewayNoResources,
+		Message: "Envoy replicas unavailable",
+	}}}
+	g := &Gateway{
+		reader:     reader,
+		Poll:       time.Millisecond,
+		proxyCheck: func(context.Context) (bool, error) { return true, nil },
+	}
+	answer, err := g.Address(context.Background(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !answer.Programmed() || answer.Address != "172.18.255.239" {
+		t.Fatalf("answer = %+v, want Programmed with the Gateway's address", answer)
+	}
+	if answer.Reason != "Programmed" {
+		t.Fatalf("reason = %q, want Programmed", answer.Reason)
+	}
+}
+
+// The fallback does not hide a really unavailable proxy: the wait still times out
+// with the Gateway's own reason and the proxy pods' state.
+func TestGatewayReportsProxyStateWhenTheProxyIsNotReady(t *testing.T) {
+	reader := &fakeReader{answers: []GatewayAnswer{{
+		Address: "10.244.0.10",
+		Status:  "False",
+		Reason:  gatewayNoResources,
+		Message: "Envoy replicas unavailable",
+	}}}
+	g := &Gateway{
+		reader:     reader,
+		Poll:       time.Millisecond,
+		proxyCheck: func(context.Context) (bool, error) { return false, nil },
+		diagnose: func(context.Context) string {
+			return "envoy proxy pod envoy-x Running (envoy ready=false restarts=0): Startup probe failed"
+		},
+	}
+	answer, err := g.Address(context.Background(), 15*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Programmed() {
+		t.Fatal("Programmed() = true with no available proxy")
+	}
+	if !strings.Contains(answer.ProxyState, "envoy ready=false") {
+		t.Fatalf("proxy state = %q, want the envoy container's state", answer.ProxyState)
+	}
+	if err := gatewayFailure(answer, time.Minute); !strings.Contains(err.Error(), answer.ProxyState) {
+		t.Fatalf("refusal = %v, want the proxy state in it", err)
+	}
+}
