@@ -1912,6 +1912,28 @@ func TestABoxWithoutSnapshotSupportRefusesBeforeItStopsAnything(t *testing.T) {
 	}
 }
 
+func TestUpdateNeverChoosesAnRCUnasked(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0-rc.1", "0.4.0", "0.4.0", digestB)
+	h.charts.publish("0.5.0-rc.2", "0.4.0", "0.4.0", digestC)
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !res.Current || res.Target != "0.4.0" || len(res.Steps) != 0 {
+		t.Fatalf("result = %+v, want current 0.4.0 with no steps over rc releases", res)
+	}
+	if len(h.app.calls) != 0 || len(h.scales()) != 0 || len(h.snaps.takes) != 0 {
+		t.Fatalf("an unasked rc moved the box: applies=%d scales=%v snapshots=%d",
+			len(h.app.calls), h.scales(), len(h.snaps.takes))
+	}
+	if strings.Contains(h.out.String(), "0.5.0-rc") {
+		t.Fatalf("the update named an rc release:\n%s", h.out)
+	}
+}
+
 func TestAPinnedPrereleaseIsTheTarget(t *testing.T) {
 	h := newHarness(t)
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)

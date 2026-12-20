@@ -66,6 +66,27 @@ func TestSelectVersion(t *testing.T) {
 	}
 }
 
+// TestSelectVersionSkipsPrereleasesAboveStable: an rc newer than every stable
+// release is never selected unasked, and its min-box is not even read.
+func TestSelectVersionSkipsPrereleasesAboveStable(t *testing.T) {
+	called := map[string]int{}
+	got, skipped, err := SelectVersion(
+		[]string{"0.8.0", "0.9.0-rc.1", "0.9.0-rc.2"}, "0.9.0",
+		func(version string) (string, error) {
+			called[version]++
+			return "", nil
+		}, nil)
+	if err != nil {
+		t.Fatalf("SelectVersion: %v", err)
+	}
+	if got != "0.8.0" || len(skipped) != 0 {
+		t.Fatalf("selected %q (skipped %+v), want stable 0.8.0 with no skips", got, skipped)
+	}
+	if called["0.9.0-rc.1"] != 0 || called["0.9.0-rc.2"] != 0 {
+		t.Fatalf("SelectVersion read a prerelease's min-box: %v", called)
+	}
+}
+
 func TestSelectVersionSkipsAFailedRelease(t *testing.T) {
 	floors := map[string]string{"0.4.0": "", "0.5.0": "", "0.6.0": ""}
 	minBoxOf := func(version string) (string, error) { return floors[version], nil }

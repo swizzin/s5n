@@ -513,6 +513,59 @@ func TestUpdateReportsAMissingReleasePage(t *testing.T) {
 	}
 }
 
+// TestCheckAndUpdateCompareAnRCBoxWithStableLatest: an rc box takes stable 0.9.0
+// as newer, and stable 0.8.35 as not newer, so it stays put until 0.9.0 is latest.
+func TestCheckAndUpdateCompareAnRCBoxWithStableLatest(t *testing.T) {
+	seed := testKey(t)
+	newer := releaseOf(t, seed, "0.9.0")
+	server := newer.serve(t)
+	found, err := Check(context.Background(), Options{Version: "0.9.0-rc.1", BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("Check against 0.9.0: %v", err)
+	}
+	want := Available{Current: "0.9.0-rc.1", Latest: "0.9.0", Newer: true}
+	if found != want {
+		t.Fatalf("Check = %+v, want %+v", found, want)
+	}
+	path := installDir(t, "rc box")
+	opts := options(server, path)
+	opts.Version = "0.9.0-rc.1"
+	result, err := Update(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Update from rc to stable 0.9.0: %v", err)
+	}
+	if want := (Result{From: "0.9.0-rc.1", To: "0.9.0", Path: path, Previous: path + ".previous", Changed: true}); result != want {
+		t.Fatalf("Update returned %+v, want %+v", result, want)
+	}
+	assertContent(t, path, newer.binary)
+
+	older := releaseOf(t, seed, "0.8.35")
+	olderServer := older.serve(t)
+	found, err = Check(context.Background(), Options{Version: "0.9.0-rc.1", BaseURL: olderServer.URL})
+	if err != nil {
+		t.Fatalf("Check against 0.8.35: %v", err)
+	}
+	want = Available{Current: "0.9.0-rc.1", Latest: "0.8.35", Newer: false}
+	if found != want {
+		t.Fatalf("Check against 0.8.35 = %+v, want %+v", found, want)
+	}
+	path = installDir(t, "rc box")
+	opts = options(olderServer, path)
+	opts.Version = "0.9.0-rc.1"
+	older.asked = nil
+	result, err = Update(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Update against stable 0.8.35: %v", err)
+	}
+	if want := (Result{From: "0.9.0-rc.1", To: "0.9.0-rc.1", Path: path}); result != want {
+		t.Fatalf("Update against 0.8.35 returned %+v, want the rc box left alone", result)
+	}
+	if want := []string{"/releases/latest"}; !slices.Equal(older.asked, want) {
+		t.Fatalf("an rc box ahead of stable asked for %v, want %v", older.asked, want)
+	}
+	assertContent(t, path, []byte("rc box"))
+}
+
 func TestCheckReportsTheNewestRelease(t *testing.T) {
 	release := releaseOf(t, testKey(t), "0.5.0")
 	server := release.serve(t)
