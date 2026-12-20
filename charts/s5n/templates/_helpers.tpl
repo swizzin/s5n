@@ -411,6 +411,15 @@ s5n
 {{- toJson ($entry.clientPaths | default list) -}}
 {{- end -}}
 
+{{- /* s5n.portalPaths: the prefixes under an app's client paths that stay behind the box's
+       login (catalog.yaml's `portalPaths`), as a JSON list. The route serves each one before
+       the client-path rules and leaves the login's forwarding headers intact. */}}
+{{- define "s5n.portalPaths" -}}
+{{- $catalog := .root.Files.Get "catalog.yaml" | fromYaml -}}
+{{- $entry := get $catalog.apps .app | default dict -}}
+{{- toJson ($entry.portalPaths | default list) -}}
+{{- end -}}
+
 {{- /* s5n.loginForwardedHeaders: every header the login's ext-auth sets from the person
        it admitted (install/platform/authelia/manifests.yaml.tmpl, headersToBackend).
        One list, so the route cannot strip less than the login can add. */}}

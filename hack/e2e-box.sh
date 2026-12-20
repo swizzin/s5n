@@ -967,6 +967,8 @@ configure_took() { # configure_took <label> <seconds>
 . hack/e2e/lib/oidc.sh
 # shellcheck source=hack/e2e/lib/front-door.sh
 . hack/e2e/lib/front-door.sh
+# shellcheck source=hack/e2e/lib/api-keys.sh
+. hack/e2e/lib/api-keys.sh
 # shellcheck source=hack/e2e/lib/dashboard.sh
 . hack/e2e/lib/dashboard.sh
 # shellcheck source=hack/e2e/lib/invite.sh

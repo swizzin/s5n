@@ -152,6 +152,11 @@ type App struct {
 	// login and strips the login's forwarding headers on them, because such a
 	// client can send neither a portal session nor a trustworthy `Remote-User`.
 	ClientPaths []string `yaml:"clientPaths"`
+	// PortalPaths are literal prefixes under a ClientPaths entry that stay behind
+	// the box's login: the login asks for a session there and the route leaves its
+	// forwarding headers intact. An app's auth routes belong here, so its own
+	// sign-in is reached only through the portal.
+	PortalPaths []string `yaml:"portalPaths"`
 	// Snapshot lists the globs, relative to the app's config directory, whose
 	// files an image upgrade can rewrite beyond going back: a migrated database
 	// and its SQLite companions. box copies what they match before an update and
@@ -346,6 +351,7 @@ type manifestApp struct {
 	Calls       []string   `yaml:"calls"`
 	Requires    [][]string `yaml:"requires"`
 	ClientPaths []string   `yaml:"clientPaths"`
+	PortalPaths []string   `yaml:"portalPaths"`
 	Snapshot    []string   `yaml:"snapshot"`
 	Ports       []Port     `yaml:"ports"`
 	Questions   []Question `yaml:"questions"`
@@ -580,6 +586,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			Calls:       entry.Calls,
 			Requires:    entry.Requires,
 			ClientPaths: entry.ClientPaths,
+			PortalPaths: entry.PortalPaths,
 			Snapshot:    entry.Snapshot,
 			Ports:       entry.Ports,
 			Questions:   entry.Questions,
@@ -711,6 +718,7 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 	problems = append(problems, validateCalls(app, chartApps)...)
 	problems = append(problems, validateRequires(app, chartApps)...)
 	problems = append(problems, validateClientPaths(app)...)
+	problems = append(problems, validatePortalPaths(app)...)
 	problems = append(problems, validateSnapshot(app)...)
 	problems = append(problems, validatePorts(app, sch, portRows)...)
 	return append(problems, validateQuestions(app, sch)...)
@@ -874,6 +882,82 @@ func (c *Catalog) ClientPaths() map[string][]string {
 		}
 	}
 	return out
+}
+
+// PortalPaths returns each app's portal-only prefixes by app name, in manifest order:
+// these stay behind the login even though a client path above them bypasses it.
+func (c *Catalog) PortalPaths() map[string][]string {
+	out := make(map[string][]string, len(c.apps))
+	for _, a := range c.apps {
+		if len(a.PortalPaths) > 0 {
+			out[a.Name] = append([]string(nil), a.PortalPaths...)
+		}
+	}
+	return out
+}
+
+// validatePortalPaths checks the prefixes that stay behind the login under a client
+// path. They follow the client-path rules, and each must sit strictly under one of the
+// app's client paths at a segment boundary, or it would either exempt nothing or
+// claim the whole bypass.
+func validatePortalPaths(app *App) []string {
+	var problems []string
+	seen := map[string]int{}
+	for i, p := range app.PortalPaths {
+		where := fmt.Sprintf("apps.%s.portalPaths[%d]", app.Name, i)
+		p = strings.TrimSpace(p)
+		app.PortalPaths[i] = p
+		switch {
+		case p == "":
+			problems = append(problems, fmt.Sprintf("%s: is empty; name the path that stays behind the login, or drop the entry", where))
+			continue
+		case !strings.HasPrefix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q does not start with /", where, p))
+			continue
+		case p == "/":
+			problems = append(problems, fmt.Sprintf("%s: / is the whole app; name the one path that stays behind the login", where))
+			continue
+		case strings.HasSuffix(p, "/"):
+			problems = append(problems, fmt.Sprintf("%s: %q ends with /; the route and the login match the path and everything under it", where, p))
+			continue
+		case strings.Contains(p, "//"):
+			problems = append(problems, fmt.Sprintf("%s: %q has an empty path segment", where, p))
+			continue
+		}
+		if app.Exposure == ExposureHost {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s is served at a host of its own, where this prefix is the host's whole path; drop the entry", where, app.Name))
+			continue
+		}
+		if !clientPath(p) {
+			problems = append(problems, fmt.Sprintf("%s: %q holds a character a path has no business having (letters, digits, . _ ~ - and / only)", where, p))
+			continue
+		}
+		if j, dup := seen[p]; dup {
+			problems = append(problems, fmt.Sprintf("%s: %s is listed twice (also portalPaths[%d])", where, p, j))
+			continue
+		}
+		seen[p] = i
+		if app.Login == LoginOwn {
+			problems = append(problems, fmt.Sprintf("%s: apps.%s signs its users in itself, so its whole path already bypasses the login; drop the entry", where, app.Name))
+			continue
+		}
+		under := false
+		for _, cp := range app.ClientPaths {
+			if p == cp {
+				problems = append(problems, fmt.Sprintf("%s: %q is one of apps.%s's clientPaths, not under it; a portal path carves a prefix out of the bypass", where, p, app.Name))
+				under = true
+				break
+			}
+			if strings.HasPrefix(p, cp+"/") {
+				under = true
+				break
+			}
+		}
+		if !under {
+			problems = append(problems, fmt.Sprintf("%s: %q is not under any of apps.%s's clientPaths, so there is no bypass to carve it out of", where, p, app.Name))
+		}
+	}
+	return problems
 }
 
 // validateClientPaths checks the prefixes a phone or reader app reaches directly.

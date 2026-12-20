@@ -46,7 +46,7 @@ func fixtureValues() map[string]any {
 var selfLogin = []string{"plex", "seerr", "tautulli"}
 
 func TestRulesExact(t *testing.T) {
-	got := Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil)
+	got := Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil, nil)
 	host := "box.example.com"
 	want := []Rule{
 		{Domain: host, Policy: "bypass", Resources: []string{`^/auth([/?].*)?$`}},
@@ -72,7 +72,7 @@ func TestRulesExact(t *testing.T) {
 // qBittorrent's UI and API are behind the login: the Arrs reach it over the
 // cluster network, not through the Gateway.
 func TestRulesLeaveQBittorrentBehindTheLogin(t *testing.T) {
-	for _, r := range Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil) {
+	for _, r := range Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil, nil) {
 		for _, resource := range r.Resources {
 			if strings.HasPrefix(resource, `^/qbittorrent`) {
 				t.Fatalf("qBittorrent is exempted from the login by %q", resource)
@@ -89,7 +89,7 @@ func TestRulesSkipUnpublishedApps(t *testing.T) {
 	apps["sonarr"].(map[string]any)["route"] = false
 	apps["plex"].(map[string]any)["route"] = false
 	got := Rules("box.example.com", "alice", seedbox.Instances(values),
-		[]string{"plex.box.example.com"}, selfLogin, nil)
+		[]string{"plex.box.example.com"}, selfLogin, nil, nil)
 	for _, r := range got {
 		if r.Domain == "plex.box.example.com" {
 			t.Fatalf("the login has a rule for an unpublished app's host: %#v", r)
@@ -104,7 +104,7 @@ func TestRulesSkipUnpublishedApps(t *testing.T) {
 
 // A host with no apps still has a login: the portal is always there.
 func TestRulesWithNoApps(t *testing.T) {
-	got := Rules("box.example.com", "alice", nil, nil, nil, nil)
+	got := Rules("box.example.com", "alice", nil, nil, nil, nil, nil)
 	if len(got) != 2 {
 		t.Fatalf("rules = %#v, want the portal and the login", got)
 	}
@@ -120,7 +120,7 @@ func TestRulesWithNoApps(t *testing.T) {
 // <app>.<domain>, and a leftover path rule would serve a route the chart no longer
 // creates.
 func TestRulesFollowAnAppToItsOwnHost(t *testing.T) {
-	got := Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), []string{"plex.box.example.com", "seerr.box.example.com"}, selfLogin, nil)
+	got := Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), []string{"plex.box.example.com", "seerr.box.example.com"}, selfLogin, nil, nil)
 	host := "box.example.com"
 	want := []Rule{
 		{Domain: host, Policy: "bypass", Resources: []string{`^/auth([/?].*)?$`}},
@@ -149,7 +149,7 @@ func TestRulesFollowAnAppToItsOwnHost(t *testing.T) {
 // No rule mentions the ACME challenge: it is answered on the host's port-80
 // listener, which has no login, so a bypass would be dead config.
 func TestRulesMentionNoACMEChallenge(t *testing.T) {
-	for _, r := range Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil) {
+	for _, r := range Rules("box.example.com", "alice", seedbox.Instances(fixtureValues()), nil, selfLogin, nil, nil) {
 		for _, resource := range r.Resources {
 			if strings.Contains(resource, "acme-challenge") || strings.Contains(resource, ".well-known") {
 				t.Fatalf("rule %q still exempts the ACME challenge from the login", resource)
@@ -163,12 +163,12 @@ func TestRulesMentionNoACMEChallenge(t *testing.T) {
 func TestRulesBypassAnAppThatSignsItsUsersIn(t *testing.T) {
 	host := "box.example.com"
 	pathRule := Rule{Domain: host, Policy: PolicyBypass, Resources: []string{`^/qbittorrent([/?].*)?$`}}
-	if got := Rules(host, "alice", seedbox.Instances(fixtureValues()), nil, []string{"qbittorrent"}, nil); !hasRule(got, pathRule) {
+	if got := Rules(host, "alice", seedbox.Instances(fixtureValues()), nil, []string{"qbittorrent"}, nil, nil); !hasRule(got, pathRule) {
 		t.Fatalf("rules = %#v, want a bypass for the app under its path: %#v", got, pathRule)
 	}
 
 	hostRule := Rule{Domain: "qbittorrent." + host, Policy: PolicyBypass}
-	got := Rules(host, "alice", seedbox.Instances(fixtureValues()), []string{"qbittorrent.box.example.com"}, []string{"qbittorrent"}, nil)
+	got := Rules(host, "alice", seedbox.Instances(fixtureValues()), []string{"qbittorrent.box.example.com"}, []string{"qbittorrent"}, nil, nil)
 	if !hasRule(got, hostRule) {
 		t.Fatalf("rules = %#v, want the whole app host to bypass: %#v", got, hostRule)
 	}
@@ -177,7 +177,7 @@ func TestRulesBypassAnAppThatSignsItsUsersIn(t *testing.T) {
 // A name the list leaves out is behind the login: the list is the whole answer.
 func TestRulesLeaveAnAppOutOfTheBypass(t *testing.T) {
 	host := "box.example.com"
-	got := Rules(host, "alice", seedbox.Instances(fixtureValues()), nil, []string{"plex", "seerr"}, nil)
+	got := Rules(host, "alice", seedbox.Instances(fixtureValues()), nil, []string{"plex", "seerr"}, nil, nil)
 	for _, r := range got {
 		for _, resource := range r.Resources {
 			if strings.HasPrefix(resource, `^/tautulli`) {
@@ -199,7 +199,7 @@ func TestRulesExemptExactlyAClientPath(t *testing.T) {
 		"calibre-web": map[string]any{"enabled": true, "port": 1},
 	}}
 	paths := map[string][]string{"navidrome": {"/rest"}, "calibre-web": {"/opds"}}
-	got := Rules(host, "alice", seedbox.Instances(values), nil, nil, paths)
+	got := Rules(host, "alice", seedbox.Instances(values), nil, nil, paths, nil)
 	if !hasRule(got, Rule{Domain: host, Policy: PolicyBypass, Resources: []string{`^/navidrome/rest([/?].*)?$`}}) {
 		t.Fatalf("rules = %#v, want navidrome's /rest exempt", got)
 	}
@@ -230,6 +230,100 @@ func TestRulesExemptExactlyAClientPath(t *testing.T) {
 	}
 }
 
+// firstRule is the rule Authelia picks for path on host, as its first-match order runs.
+func firstRule(rules []Rule, host, path string) Rule {
+	for _, r := range rules {
+		if r.Domain != host {
+			continue
+		}
+		for _, res := range r.Resources {
+			if regexp.MustCompile(res).MatchString(path) {
+				return r
+			}
+		}
+	}
+	return Rule{}
+}
+
+// portalRulesMatch reports whether any one-factor rule on host matches path.
+func portalRulesMatch(rules []Rule, host, path string) bool {
+	for _, r := range rules {
+		if r.Domain != host || r.Policy != PolicyOneFactor {
+			continue
+		}
+		for _, res := range r.Resources {
+			if regexp.MustCompile(res).MatchString(path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A portal path carves an exception out of a client path: the portal rule comes before
+// the bypass and wins the first match, while the rest of the bypass still answers
+// without a session. The match is a path segment, not a string prefix.
+func TestRulesPortalPathsPrecedeTheBypass(t *testing.T) {
+	host := "box.example.com"
+	values := map[string]any{"apps": map[string]any{
+		"qui":     map[string]any{"enabled": true, "port": 1},
+		"autobrr": map[string]any{"enabled": true, "port": 1},
+	}}
+	clientPaths := map[string][]string{"qui": {"/api", "/proxy"}, "autobrr": {"/api"}}
+	portalPaths := map[string][]string{"qui": {"/api/auth"}, "autobrr": {"/api/auth"}}
+	got := Rules(host, "alice", seedbox.Instances(values), nil, nil, clientPaths, portalPaths)
+
+	authPaths := []string{
+		"/qui/api/auth",
+		"/qui/api/auth/",
+		"/qui/api/auth/login",
+		"/qui/api/auth/oidc/callback",
+		"/qui/api/auth?x=1",
+		"/autobrr/api/auth",
+		"/autobrr/api/auth/login",
+		"/autobrr/api/auth/validate",
+	}
+	for _, path := range authPaths {
+		r := firstRule(got, host, path)
+		if r.Policy != PolicyOneFactor || r.Subject != "alice" {
+			t.Errorf("%s first match = %#v, want one_factor for alice", path, r)
+		}
+	}
+	bypassPaths := []string{
+		"/qui/api/instances/",
+		"/qui/api/themes",
+		"/autobrr/api/healthz/readiness",
+		"/qui/proxy/x/api/v2/app/version",
+	}
+	for _, path := range append(bypassPaths, "/qui/api/authors", "/qui/api/authz") {
+		r := firstRule(got, host, path)
+		if r.Policy != PolicyBypass {
+			t.Errorf("%s first match = %#v, want bypass", path, r)
+		}
+		if portalRulesMatch(got, host, path) {
+			t.Errorf("portal rule matched %s, which only shares a string prefix", path)
+		}
+	}
+}
+
+// Without portal paths the rule list is the one the box always had: an empty map and
+// nil render the same rules.
+func TestRulesWithoutPortalPathsAreUnchanged(t *testing.T) {
+	values := fixtureValues()
+	clientPaths := map[string][]string{"navidrome": {"/rest"}}
+	withNil := Rules("box.example.com", "alice", seedbox.Instances(values), nil, selfLogin, clientPaths, nil)
+	withEmpty := Rules("box.example.com", "alice", seedbox.Instances(values), nil, selfLogin, clientPaths, map[string][]string{})
+	if !reflect.DeepEqual(withNil, withEmpty) {
+		t.Fatalf("nil portal paths = %#v\nempty portal paths = %#v", withNil, withEmpty)
+	}
+	// A portal path for an app that is off changes nothing either.
+	offApp := map[string][]string{"ghost": {"/api/auth"}}
+	withOff := Rules("box.example.com", "alice", seedbox.Instances(values), nil, selfLogin, clientPaths, offApp)
+	if !reflect.DeepEqual(withNil, withOff) {
+		t.Fatalf("a portal path for an app that is not there changed the rules: %#v", withOff)
+	}
+}
+
 // jfa-go's invite page is public and its admin page is at the app's own root, with
 // its invite list, accounts and API beside it under their own names. The login's rule
 // is anchored, so none of those is reached by the exempt page's prefix.
@@ -240,7 +334,7 @@ func TestJfaGosAdminPageAndAPIAreNotExempt(t *testing.T) {
 		"jellyfin": map[string]any{"enabled": true, "port": 1},
 	}}
 	paths := map[string][]string{"jfa-go": {"/invite", "/user/invite", "/lang/form", "/css", "/fonts"}}
-	got := Rules(host, "alice", seedbox.Instances(values), nil, nil, paths)
+	got := Rules(host, "alice", seedbox.Instances(values), nil, nil, paths, nil)
 	var exempt []*regexp.Regexp
 	for _, r := range got {
 		if r.Domain != host || r.Policy != PolicyBypass {
@@ -319,7 +413,7 @@ func TestRulesFollowASecondInstanceToItsOwnName(t *testing.T) {
 	}}
 	host := "box.example.com"
 	hosted := []string{"seerr." + host, "seerr-jellyfin." + host}
-	got := Rules(host, "alice", seedbox.Instances(values), hosted, []string{"seerr"}, nil)
+	got := Rules(host, "alice", seedbox.Instances(values), hosted, []string{"seerr"}, nil, nil)
 	for _, name := range hosted {
 		if !hasRule(got, Rule{Domain: name, Policy: PolicyBypass}) {
 			t.Fatalf("%s has no bypass rule:\n%+v", name, got)

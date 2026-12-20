@@ -45,6 +45,10 @@
 # these from the box's login and strips the login's forwarding headers on them: on a
 # bypassed path the login adds none, so removing them removes only what a client sent.
 #
+# `portalPaths` are literal prefixes under a `clientPaths` entry that stay behind the
+# box's login. Each gets its own route rule without the header removal, so the portal
+# authenticates the request and its forwarding headers reach the app intact.
+#
 # `ports` is the node ports an app exposes: `block` is the values key under the app
 # holding `port`, `service.type`, `service.annotations` and the user's `enabled`
 # switch, and `row` is the label `box configure` prints for the port it decides. A node
@@ -412,6 +416,10 @@ apps:
     # search imports indexers from (docs/features/search.md at v1.37.0). A missing edge here is
     # a connection the callee refuses with nothing in the app to say so.
     calls: [qbittorrent, sonarr, radarr, prowlarr]
+    # Its API keys work through the Gateway without the box's login; the auth routes stay
+    # behind it. The client proxy reaches qBittorrent through qui, never its own API.
+    clientPaths: [/api, /proxy]
+    portalPaths: [/api/auth]
     # Its database and config.toml, which is where its session secret lives: the credentials it
     # stores in the database are encrypted with that value, so the pair goes back together
     # (internal/config/config.go at v1.35.0: resolveConfigPath and the qui.db path).
@@ -439,6 +447,10 @@ apps:
     # own RPC port, which the chart's policy admits to autobrr's pods alone (templates/
     # networkpolicy.yaml), so this list gives it Deluge's web port and Deluge's pod gives it 58846.
     calls: [qbittorrent, transmission, rtorrent, deluge, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
+    # Its API keys work through the Gateway without the box's login; the auth routes stay
+    # behind it, so its password sign-in is reached only through the portal.
+    clientPaths: [/api]
+    portalPaths: [/api/auth]
     # Its SQLite database and config.toml (internal/database/database.go at v1.90.0:
     # dataSourceName(cfg.ConfigPath, "autobrr.db"); internal/config/config.go: config.toml).
     snapshot: [config.toml, autobrr.db, autobrr.db-wal, autobrr.db-shm]

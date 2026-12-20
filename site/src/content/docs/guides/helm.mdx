@@ -38,3 +38,28 @@ range is full. If the port is missing, the render error names the key and the ba
 
 The [values reference](/reference/values/) documents every key. `values.schema.json`
 rejects any key it doesn't know.
+
+## Paths that bypass the login
+
+The chart renders the routes only. It never writes your login's rules. `auth.edge: true`
+only confirms that a login stands in front of the Gateway. Your login still decides which
+paths need a session.
+
+Some apps serve a client that carries its own credential, and a few of those apps have auth
+routes that must stay behind your login. Keep these paths behind your login and let the
+others bypass it:
+
+| app | bypasses your login | stays behind your login |
+|---|---|---|
+| `autobrr` | `/autobrr/api` | `/autobrr/api/auth` |
+| `calibre-web` | `/calibre-web/opds` | |
+| `jfa-go` | `/jfa-go/invite`, `/jfa-go/user/invite`, `/jfa-go/lang/form`, `/jfa-go/css`, `/jfa-go/fonts` | |
+| `navidrome` | `/navidrome/rest` | |
+| `qui` | `/qui/api`, `/qui/proxy` | `/qui/api/auth` |
+
+When your login matches rules first to last, as Authelia does, put the keep-behind rule for
+`/qui/api/auth` and `/autobrr/api/auth` before the bypass rule for their `/api` prefix. A
+bypass rule that comes first catches the auth routes too.
+
+If you do nothing, requests with an API key hit your login and are sent to its sign-in page
+or refused, so the key never reaches the app. API keys just do not work.

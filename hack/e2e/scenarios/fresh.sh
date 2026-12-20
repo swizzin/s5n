@@ -2594,6 +2594,13 @@ for name, host in want.items():
 sys.exit(0 if ok else 1)
 PY
 
+  # ---- API keys reach qui and autobrr without the portal ---------------------
+  # Real keys are minted through each app's own session and used through the Gateway
+  # with no cookie; the auth routes stay behind the login and path variants reach no
+  # login unauthenticated.
+  log "API keys: qui and autobrr answer through the Gateway with no portal session"
+  assert_api_keys "$gw_addr" "$WORK/pebble-root.pem"
+
   # ---- rotating the qBittorrent password: nothing else holds it -------------
   # The credential is sealed into qBittorrent.conf and given to no app, so a rotation is
   # qBittorrent's alone: its init container re-seals the Secret's value at the next start

@@ -45,9 +45,14 @@ type Rule struct {
 // prefixes a phone or reader client reaches with its own credential: exactly those
 // bypass the login, anchored under the instance's prefix, and the chart's route
 // removes the login's forwarding headers there so a client cannot forge one.
+// portalPaths names, per app, prefixes under a client path that stay behind the
+// login: each one gets a one-factor rule before that app's bypass rule, and the
+// chart's route leaves the login's forwarding headers intact there.
 //
-// The order is the design: Authelia takes the first matching rule, and a client
-// presenting a key must never be asked for a form.
+// Bypass paths and portal paths are separate statements, and the order is the
+// design: Authelia takes the first matching rule. A portal path precedes its app's
+// bypass so an auth route is never exempted by the client path above it, while a
+// client presenting a key must never be asked for a form.
 //
 // There is deliberately no bypass for the ACME challenge: it arrives on the
 // host's port-80 listener, which carries no login, and Authelia refuses an http://
@@ -55,7 +60,7 @@ type Rule struct {
 //
 // An app whose route is off (`apps.<app>.route`) has no page on this box, so it
 // contributes no rule: a bypass for it would exempt a route nobody serves.
-func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string, clientPaths map[string][]string) []Rule {
+func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []string, clientPaths, portalPaths map[string][]string) []Rule {
 	rules := []Rule{
 		// The portal itself. Without this the redirect to /auth/ would be
 		// redirected to /auth/, forever.
@@ -95,6 +100,16 @@ func Rules(host, login string, instances []seedbox.Instance, hosted, ownLogin []
 			continue
 		}
 		prefix := regexpQuote("/" + inst.Name)
+		// A portal path carves an auth route out of a client path: it comes first, so
+		// first match sends the request to the portal, and the tail matches on path
+		// segment boundaries so /api/auth never catches /api/authors.
+		if paths := portalPaths[inst.App]; len(paths) > 0 {
+			resources := make([]string, 0, len(paths))
+			for _, p := range paths {
+				resources = append(resources, "^"+prefix+regexpQuote(p)+`([/?].*)?$`)
+			}
+			rules = append(rules, Rule{Domain: host, Policy: PolicyOneFactor, Subject: login, Resources: resources})
+		}
 		// A client path is exempt on its own, and nothing else under the app is:
 		// the tail matches the path, its children and its query, never a sibling
 		// that merely starts with the same letters.

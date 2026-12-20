@@ -489,6 +489,51 @@ func TestClientPathsAreReadAndChecked(t *testing.T) {
 	}
 }
 
+// A portal path is read and validated beside the client paths, and only a path
+// strictly under a client path can carve an exception out of it.
+func TestPortalPathsAreReadAndChecked(t *testing.T) {
+	manifest := strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/rest/auth]", 1)
+	cat, err := parseMini(t, manifest)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	alpha, _ := cat.App("alpha")
+	if strings.Join(alpha.PortalPaths, ",") != "/rest/auth" {
+		t.Fatalf("apps.alpha portalPaths = %v, want [/rest/auth]", alpha.PortalPaths)
+	}
+	if got := cat.PortalPaths()["alpha"]; len(got) != 1 || got[0] != "/rest/auth" {
+		t.Fatalf("Catalog.PortalPaths() = %v", cat.PortalPaths())
+	}
+}
+
+// The chart's API-key apps: qui keeps /api/auth behind the login while the rest of
+// /api and its client proxy bypass it; autobrr does the same for its /api.
+func TestTheChartsAPIKeyPaths(t *testing.T) {
+	manifest, values, schema := realChart(t)
+	cat, err := Parse("catalog.yaml", manifest, values, schema)
+	if err != nil {
+		t.Fatalf("parse the chart's catalog: %v", err)
+	}
+	for app, want := range map[string]struct{ client, portal string }{
+		"qui":     {"/api,/proxy", "/api/auth"},
+		"autobrr": {"/api", "/api/auth"},
+	} {
+		got, ok := cat.App(app)
+		if !ok {
+			t.Fatalf("the chart's catalog has no %s", app)
+		}
+		if strings.Join(got.ClientPaths, ",") != want.client {
+			t.Errorf("apps.%s clientPaths = %v, want %s", app, got.ClientPaths, want.client)
+		}
+		if strings.Join(got.PortalPaths, ",") != want.portal {
+			t.Errorf("apps.%s portalPaths = %v, want %s", app, got.PortalPaths, want.portal)
+		}
+		if got.Login != LoginPortal {
+			t.Errorf("apps.%s login = %q, want the portal", app, got.Login)
+		}
+	}
+}
+
 // The chart's two clients, at their pinned versions: Navidrome's Subsonic API under
 // /rest and Calibre-Web's OPDS feed under /opds.
 func TestTheChartsClientAPIPaths(t *testing.T) {
@@ -663,6 +708,61 @@ func TestHostileManifestIsNamed(t *testing.T) {
 			name:     "client path on an app at a host of its own",
 			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    exposure: host\n    clientPaths: [/rest]", 1),
 			wants:    []string{"apps.alpha.clientPaths[0]", "host of its own"},
+		},
+		{
+			name:     "portal path without a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [rest/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "does not start with /"},
+		},
+		{
+			name:     "portal path is the whole app",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "the whole app"},
+		},
+		{
+			name:     "portal path trails a slash",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/rest/auth/]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "ends with /"},
+		},
+		{
+			name:     "portal path holds a wildcard",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/rest/a*]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "no business having"},
+		},
+		{
+			name:     "portal path walks up",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/rest/../api]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "no business having"},
+		},
+		{
+			name:     "portal path twice",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/rest/auth, /rest/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[1]", "listed twice"},
+		},
+		{
+			name:     "portal path above no client path",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    portalPaths: [/api/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "not under", "clientPaths"},
+		},
+		{
+			name:     "portal path outside every client path",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/api/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "not under", "clientPaths"},
+		},
+		{
+			name:     "portal path equal to a client path",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest]\n    portalPaths: [/rest]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "not under", "clientPaths"},
+		},
+		{
+			name:     "portal path on an app with its own sign-in",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    login: own\n    clientPaths: [/rest]\n    portalPaths: [/rest/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "signs its users in itself"},
+		},
+		{
+			name:     "portal path on a host-exposed app",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    exposure: host\n    clientPaths: [/rest]\n    portalPaths: [/rest/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "host of its own"},
 		},
 	}
 	for _, tc := range cases {

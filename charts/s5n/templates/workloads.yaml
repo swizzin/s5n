@@ -2241,6 +2241,29 @@ spec:
               replaceFullPath: {{ printf "%s/" $urlBase }}
             statusCode: 301
     {{- end }}
+    {{- range $portalPath := include "s5n.portalPaths" (dict "root" $root "app" $inst.app) | fromJsonArray }}
+    {{- /* A portal path stays behind the login under a client path (internal/authelia). It is
+           longer than the client-path rule, so Gateway API's longest-prefix match sends it
+           here, and the route leaves the login's forwarding headers intact for the portal to
+           set. No request timeout, as every app route rule carries. */}}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ printf "%s%s" $urlBase $portalPath }}
+      timeouts:
+        request: 0s
+      {{- if and (eq $exposure "path") $cfg.rewritePath }}
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+      {{- end }}
+      backendRefs:
+        - name: {{ $inst.name }}
+          port: {{ $cfg.port }}
+    {{- end }}
     {{- range $clientPath := include "s5n.clientPaths" (dict "root" $root "app" $inst.app) | fromJsonArray }}
     {{- /* A phone or reader client sends its own credential and no portal session, so this
            path bypasses the login (internal/authelia). On a bypassed path the login forwards

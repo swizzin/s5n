@@ -151,22 +151,27 @@ echo "== a chart version and appVersion bump: every app pod template is byte-ide
 # A client path is exempt from the login (catalog.yaml's clientPaths), so the route must
 # remove every header the login forwards on it: on a bypassed path the login adds none,
 # and without the removal a client's own Remote-User reaches an app that trusts it.
+# A portal path stays behind the login under a client path (catalog.yaml's portalPaths),
+# so its route must not remove any forwarding header: the portal authenticates the
+# request and the app reads the person it admitted.
 all_render=$(helm template t charts/s5n -n seedbox -f charts/s5n/ci/all-apps-values.yaml \
   --set gateway.host=box.example.com)
 client_rule() { # client_rule <app> <path>: one route rule, up to its backend
   # awk stops reading at its rule; printf's broken pipe then is not a failure.
-  { printf '%s\n' "$all_render" || true; } | awk -v app="$app" -v path="value: $2" '
+  { printf '%s\n' "$all_render" || true; } | awk -v app="$app" -v want="value: $2" '
     /^---$/ { buf = ""; kind = ""; name = "" }
     { buf = buf $0 "\n" }
     /^kind: / { kind = $2 }
     /^  name: / && kind == "HTTPRoute" { name = $2 }
-    !on && name == app && index($0, path) { on = 1; out = buf; next }
+    { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+    !on && name == app && line == want { on = 1; out = buf; next }
     on { out = out $0 "\n"; if (/backendRefs:/) { print out; exit } }
   '
 }
 for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
             jfa-go:/jfa-go/invite jfa-go:/jfa-go/user/invite jfa-go:/jfa-go/lang/form \
-            jfa-go:/jfa-go/css jfa-go:/jfa-go/fonts; do
+            jfa-go:/jfa-go/css jfa-go:/jfa-go/fonts \
+            qui:/qui/api qui:/qui/proxy autobrr:/autobrr/api; do
   app=${pair%%:*}
   rule=$(client_rule "$app" "${pair#*:}")
   case "$rule" in
@@ -180,6 +185,47 @@ for pair in navidrome:/navidrome/rest calibre-web:/calibre-web/opds \
       { echo "${pair#*:} does not remove ${header}"; exit 1; }
   done
 done
+for pair in qui:/qui/api/auth autobrr:/autobrr/api/auth; do
+  app=${pair%%:*}
+  rule=$(client_rule "$app" "${pair#*:}")
+  case "$rule" in
+    *"value: ${pair#*:}"*) : ;;
+    *) echo "no HTTPRoute rule serves ${pair#*:}: the auth route falls to the client bypass, not the portal"; exit 1 ;;
+  esac
+  grep -q '^ *request: 0s$' <<<"$rule" ||
+    { echo "${pair#*:} does not lift Envoy's 15s request timeout"; exit 1; }
+  for header in remote-user remote-groups remote-email remote-name; do
+    if grep -q -- "- ${header}" <<<"$rule"; then
+      echo "${pair#*:} removes ${header}: the portal's forwarding header would not reach the app"
+      exit 1
+    fi
+  done
+done
+# The chart renders routes only and never a login or its access-control rules. A chart
+# user's own login still gates every path not listed as a bypass, so a login or rule
+# object here would be one a chart user did not write.
+{ printf '%s\n' "$all_render" || true; } | python3 -c '
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
+bad_kinds = {"SecurityPolicy", "ExtAuth", "AuthorizationPolicy", "AuthenticationFilter"}
+bad_keys = {"access_control", "extAuth", "forwardAuth"}
+def keys(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield str(k)
+            yield from keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from keys(v)
+for d in docs:
+    if d.get("kind") in bad_kinds:
+        sys.exit("the chart render carries %s: the chart ships no login or its rules" % d.get("kind"))
+    for key in keys(d):
+        if key in bad_keys:
+            sys.exit("the chart render carries %s: the chart ships no login or its rules" % key)
+' || exit 1
+echo "== chart-only: the release renders routes, no login or access-control object"
+
 # jfa-go's admin page is its base without the slash, and the app answers "/jfa-go/" by
 # redirecting back to "/jfa-go": an Exact redirect on the route would be a loop.
 jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '
@@ -190,7 +236,7 @@ jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '
 ')
 [ -z "$jfa_exact" ] ||
   { echo "jfa-go's route has an Exact redirect, and the app redirects the slash back: a loop"; exit 1; }
-echo "== client paths: the route removes every header the login forwards, and jfa-go's admin page has no redirect loop"
+echo "== client paths: the route removes every header the login forwards, portal paths remove none, and jfa-go's admin page has no redirect loop"
 
 # jfa-go's image carries the binary as its entrypoint with `-data /config`, HOME and both
 # XDG roots in /config and its cache in /tmp (github.com/swizzin/containers apps/jfa-go,

@@ -24,3 +24,17 @@ own rather than ask you for two passwords.
 - **IRC announce channels and indexers.**
 - **Filters and actions:** what to grab, and which client to send it to. SABnzbd, NZBGet
   and qui's qBittorrent proxy are actions you can add.
+
+## API access
+
+Create an API key in Settings → API keys. Send it in the `X-API-Token` header, or as the
+`apikey` query parameter, to `https://<domain>/autobrr/api/...`. You do not need a portal
+session for those requests. The normal page sign-in is unchanged, and autobrr's auth
+routes stay behind the box login.
+
+An API key works from the internet, so treat it like a password. A key carries only the
+permissions you pick when you create it; give a client the least it needs.
+
+There is no separate switch to turn API access off. A key works while the app is on and
+the key is valid. Delete the keys to revoke them, or turn the app off or set
+`apps.autobrr.route: false` to remove its Gateway route and API.

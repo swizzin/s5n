@@ -190,6 +190,7 @@ func (a applyHosts) rules(cl login.Cluster, plan release.HostPlan) setup.RuleFun
 			Hosted:      plan.Rule.Hosted,
 			OwnLogin:    plan.Rule.OwnLogin,
 			ClientPaths: plan.Rule.ClientPaths,
+			PortalPaths: plan.Rule.PortalPaths,
 			Namespace:   plan.Rule.Namespace,
 			OIDC:        plan.Rule.OIDC,
 		})
@@ -296,6 +297,7 @@ func loginRules(plan release.HostPlan) login.RulesOptions {
 		Hosted:      plan.Rule.Hosted,
 		OwnLogin:    plan.Rule.OwnLogin,
 		ClientPaths: plan.Rule.ClientPaths,
+		PortalPaths: plan.Rule.PortalPaths,
 		Namespace:   plan.Rule.Namespace,
 		OIDC:        plan.Rule.OIDC,
 	}

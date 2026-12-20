@@ -1611,6 +1611,7 @@ func loginOptions(chart release.Chart, l setup.Login, pathsInNode bool) login.Op
 		Hosted:      l.Hosted,
 		OwnLogin:    l.OwnLogin,
 		ClientPaths: l.ClientPaths,
+		PortalPaths: l.PortalPaths,
 		Namespace:   l.Namespace,
 		OIDC:        l.OIDC,
 	}
