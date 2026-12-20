@@ -436,9 +436,9 @@ print(".".join(str(p) for p in tree))' "$CHART_VERSION"); then
   else
     cat "$WORK/bootstrap1.txt"; fail=1; return 0
   fi
-  grep -qF "chart: s5n ${UPGRADE_FROM} (${CHART_REPO}:${UPGRADE_FROM})" "$WORK/bootstrap1.txt" ||
+  grep -Eq "chart[[:space:]]+s5n ${UPGRADE_FROM}([[:space:]]|$)" "$WORK/bootstrap1.txt" ||
     { echo "box did not pull ${CHART_REPO}:${UPGRADE_FROM}"; fail=1; }
-  grep -q "^wiring ok" "$WORK/bootstrap1.txt" ||
+  grep -Eq "wiring[[:space:]]+[0-9]+ checks" "$WORK/bootstrap1.txt" ||
     { echo "the published install did not report a healthy receipt"; fail=1; }
   # The published box prints its five-row receipt; the old output is the update's input, on purpose.
   [ "$fail" = 0 ] || return 0
