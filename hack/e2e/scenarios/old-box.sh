@@ -228,7 +228,7 @@ old_box_port_forward() { # old_box_port_forward <pod> <container-port>
   local pod=$1 port=$2 i
   OB_PF_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-  $K -n "$NS" port-forward "pod/${pod}" "${OB_PF_PORT}:${port}" >"$WORK/old-box-pf-${pod}.log" 2>&1 &
+  k -n "$NS" port-forward "pod/${pod}" "${OB_PF_PORT}:${port}" >"$WORK/old-box-pf-${pod}.log" 2>&1 &
   OB_PF_PID=$!
   for i in $(seq 1 30); do
     if curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:${OB_PF_PORT}/" 2>/dev/null; then
@@ -264,11 +264,11 @@ print(r[0]["revision"] if r else 0)' 2>/dev/null || true
 }
 
 old_box_apps_ready() { # old_box_apps_ready <label>
-  if ! $K -n "$NS" wait --for=condition=Ready pod \
+  if ! k -n "$NS" wait --for=condition=Ready pod \
     -l 'app.kubernetes.io/instance=s5n,s5n.io/app' --timeout=420s >"$WORK/old-box-ready-$1.txt" 2>&1; then
     echo "  ${1}: not every app is Ready:"
     sed 's/^/    /' "$WORK/old-box-ready-$1.txt"
-    $K -n "$NS" get pods
+    k -n "$NS" get pods
     fail=1
     return 1
   fi
@@ -276,7 +276,7 @@ old_box_apps_ready() { # old_box_apps_ready <label>
 }
 
 old_box_wiring_status() {
-  $K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' 2>/dev/null |
+  k -n "$NS" get cm s5n-wiring -o jsonpath='{.data.status\.json}' 2>/dev/null |
     python3 -c 'import json,sys
 try:
     print(json.load(sys.stdin).get("status") or "")
@@ -319,7 +319,7 @@ if bad:
     sys.exit("the platform is not this tree's pin %s:\n  %s" % (when, "\n  ".join(bad)))
 print("  platform %s: %s" % (when, ", ".join("%s %s" % (name, want[name]) for name in sorted(want))))
 PY
-  login_image=$($K -n s5n-system get deploy authelia -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  login_image=$(k -n s5n-system get deploy authelia -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
   if [ "$login_image" != "$AUTHELIA_IMAGE" ]; then
     echo "the login runs '${login_image}', want this tree's pin ${AUTHELIA_IMAGE} ${when}"
     fail=1
@@ -345,7 +345,7 @@ old_box_cert_curve() { # old_box_cert_curve <pem>
 }
 
 old_box_root_cert() { # old_box_root_cert <out.pem>
-  $K -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
+  k -n cert-manager get secret s5n-root-ca -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
     base64 -d >"$1" || true
   grep -q "BEGIN CERTIFICATE" "$1"
 }
@@ -353,11 +353,11 @@ old_box_root_cert() { # old_box_root_cert <out.pem>
 old_box_host_cert_name() {
   local name
   name="s5n-tls-$(printf '%s' "$DOMAIN" | tr '.' '-')"
-  if $K -n s5n-gateway get certificate "$name" >/dev/null 2>&1; then
+  if k -n s5n-gateway get certificate "$name" >/dev/null 2>&1; then
     printf '%s' "$name"
     return 0
   fi
-  $K -n s5n-gateway get certificates -o json 2>/dev/null | python3 -c 'import json, sys
+  k -n s5n-gateway get certificates -o json 2>/dev/null | python3 -c 'import json, sys
 domain = sys.argv[1]
 for c in json.load(sys.stdin).get("items", []):
     if domain in ((c.get("spec") or {}).get("dnsNames") or []):
@@ -366,7 +366,7 @@ for c in json.load(sys.stdin).get("items", []):
 }
 
 old_box_host_ca() { # old_box_host_ca <cert name> <ca out>
-  $K -n s5n-gateway get secret "$1" -o jsonpath='{.data.ca\.crt}' 2>/dev/null |
+  k -n s5n-gateway get secret "$1" -o jsonpath='{.data.ca\.crt}' 2>/dev/null |
     base64 -d >"$2" || true
   grep -q "BEGIN CERTIFICATE" "$2"
 }
@@ -374,7 +374,7 @@ old_box_host_ca() { # old_box_host_ca <cert name> <ca out>
 old_box_login() { # old_box_login <label> <root-ca-file>
   local label=$1 root=$2 gw code location body
   local jar="$WORK/old-box-login-${label}.jar" hdrs="$WORK/old-box-login-${label}.hdrs"
-  gw=$($K -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)
+  gw=$(k -n s5n-gateway get gateway s5n -o jsonpath='{.status.addresses[0].value}' 2>/dev/null || true)
   [ -n "$gw" ] || { echo "the Gateway has no address for the login ${label}"; fail=1; return 0; }
   rm -f "$jar"
   : >"$hdrs"
@@ -434,7 +434,7 @@ sys.exit(0 if json.load(open(sys.argv[1])).get("status") == "OK" else 1)' \
 
 old_box_sonarr_naming() { # old_box_sonarr_naming <set|check>
   local mode=$1 key code
-  key=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.sonarr-apikey}' 2>/dev/null | base64 -d || true)
+  key=$(k -n "$NS" get secret s5n-keys -o jsonpath='{.data.sonarr-apikey}' 2>/dev/null | base64 -d || true)
   [ -n "$key" ] || { echo "the release Secret holds no sonarr API key"; fail=1; return 0; }
   old_box_port_forward sonarr-0 8989 || { fail=1; return 0; }
   if [ "$mode" = set ]; then
@@ -484,7 +484,7 @@ except Exception:
 
 old_box_qbt_login() { # old_box_qbt_login <jar>
   local jar=$1 password code
-  password=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qbittorrent-password}' 2>/dev/null | base64 -d || true)
+  password=$(k -n "$NS" get secret s5n-keys -o jsonpath='{.data.qbittorrent-password}' 2>/dev/null | base64 -d || true)
   [ -n "$password" ] || { echo "the release Secret holds no qBittorrent password"; return 1; }
   code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -c "$jar" \
     --data-urlencode "username=admin" --data-urlencode "password=${password}" \
@@ -524,17 +524,17 @@ old_box_torrent_add() {
 
 old_box_restart_qbt() {
   local old_uid new_uid="" i
-  old_uid=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+  old_uid=$(k -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
   [ -n "$old_uid" ] || { echo "no qbittorrent pod before its restart"; fail=1; return 0; }
-  $K -n "$NS" delete pod qbittorrent-0 --wait=true --timeout=180s >/dev/null ||
+  k -n "$NS" delete pod qbittorrent-0 --wait=true --timeout=180s >/dev/null ||
     { echo "could not restart qbittorrent-0"; fail=1; return 0; }
   for i in $(seq 1 90); do
-    new_uid=$($K -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+    new_uid=$(k -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
     [ -n "$new_uid" ] && [ "$new_uid" != "$old_uid" ] && break
     sleep 2
   done
   if [ -z "$new_uid" ] || [ "$new_uid" = "$old_uid" ] ||
-    ! $K -n "$NS" wait --for=condition=Ready pod/qbittorrent-0 --timeout=300s >/dev/null 2>&1; then
+    ! k -n "$NS" wait --for=condition=Ready pod/qbittorrent-0 --timeout=300s >/dev/null 2>&1; then
     echo "qbittorrent-0 did not come back Ready after its restart"
     fail=1
     return 0
@@ -572,9 +572,9 @@ print("%s %s %s" % (t.get("category", ""), t.get("state", ""), t.get("total_size
 
 old_box_peers_port() { # old_box_peers_port <when> <want>
   local when=$1 want=$2 port nodeport
-  port=$($K -n "$NS" get service qbittorrent-peers \
+  port=$(k -n "$NS" get service qbittorrent-peers \
     -o jsonpath='{.spec.ports[?(@.name=="bt-tcp")].port}' 2>/dev/null || true)
-  nodeport=$($K -n "$NS" get service qbittorrent-peers \
+  nodeport=$(k -n "$NS" get service qbittorrent-peers \
     -o jsonpath='{.spec.ports[?(@.name=="bt-tcp")].nodePort}' 2>/dev/null || true)
   echo "  peers Service ${when}: port=${port:-none} nodePort=${nodeport:-none} (want ${want})"
   if [ "$port" != "$want" ] || [ "$nodeport" != "$want" ]; then
@@ -670,7 +670,7 @@ PY
 old_box_release_state() {
   local rev secrets pods
   rev=$(old_box_helm_revision)
-  secrets=$($K -n "$NS" get secret -l owner=helm,name=s5n \
+  secrets=$(k -n "$NS" get secret -l owner=helm,name=s5n \
     -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.resourceVersion} {end}' 2>/dev/null || true)
   pods=$(app_pods) || true
   printf 'rev=%s\nsecrets=%s\npods=%s\n' "$rev" "$secrets" "$pods"
@@ -726,9 +726,9 @@ old_box_assert_guard() {
     { echo "${GUARD_UNIT} is not enabled after the update"; fail=1; }
   grep -qF "ExecStart=${BOX} host-guard load --record ${RECORD_FILE}" "/etc/systemd/system/${GUARD_UNIT}" ||
     { echo "${GUARD_UNIT} does not load the record with the installed box"; fail=1; }
-  qbt_pod=$($K -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-  qbt_ip=$($K -n "$NS" get pod "$qbt_pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
-  qbt_port=$($K -n "$NS" get pod "$qbt_pod" -o jsonpath='{.spec.containers[0].ports[?(@.name=="http")].containerPort}' 2>/dev/null || true)
+  qbt_pod=$(k -n "$NS" get pod -l app.kubernetes.io/name=qbittorrent -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+  qbt_ip=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+  qbt_port=$(k -n "$NS" get pod "$qbt_pod" -o jsonpath='{.spec.containers[0].ports[?(@.name=="http")].containerPort}' 2>/dev/null || true)
   [ -n "$qbt_pod" ] && [ -n "$qbt_ip" ] && [ -n "$qbt_port" ] ||
     { echo "cannot find the qBittorrent pod's address for the guard probe"; fail=1; return 0; }
   target="${qbt_ip}:${qbt_port}"
@@ -872,7 +872,7 @@ old_box() {
   cert_name=$(old_box_host_cert_name)
   [ -n "$cert_name" ] ||
     { echo "no host Certificate for ${DOMAIN} in s5n-gateway after the old install"; fail=1; return 0; }
-  $K -n s5n-gateway get secret "$cert_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
+  k -n s5n-gateway get secret "$cert_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
     base64 -d >"$old_leaf" || true
   grep -q "BEGIN CERTIFICATE" "$old_leaf" ||
     { echo "the old host Certificate Secret ${cert_name} has no tls.crt"; fail=1; return 0; }
@@ -887,8 +887,8 @@ old_box() {
       echo "the old host leaf's ca.crt matches neither the old root nor the leaf"
       fail=1
     fi
-    if $K -n "$NS" get configmap s5n-host-ca >/dev/null 2>&1; then
-      $K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null >"$WORK/old-box-host-ca.pem" || true
+    if k -n "$NS" get configmap s5n-host-ca >/dev/null 2>&1; then
+      k -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null >"$WORK/old-box-host-ca.pem" || true
       if ! old_box_same_cert "$(cat "$WORK/old-box-host-ca.pem")" "$(cat "$old_leaf_ca")"; then
         echo "the old s5n-host-ca ConfigMap does not carry the old leaf's CA"
         fail=1
@@ -898,7 +898,7 @@ old_box() {
     old_leaf_ca_fp=""
     echo "  old host leaf ${old_leaf_fp}: no ca.crt (bare self-signed)"
   fi
-  issuer_shape=$($K get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}/{.spec.selfSigned}' 2>/dev/null || true)
+  issuer_shape=$(k get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}/{.spec.selfSigned}' 2>/dev/null || true)
   echo "  old s5n-selfsigned: ${issuer_shape}"
   old_box_login before "$old_root"
   [ "$fail" = 0 ] || return 0
@@ -987,9 +987,9 @@ EOF
   wiring_status=$(old_box_wiring_status)
   [ "$wiring_status" = ok ] ||
     { echo "the final wiring receipt says '${wiring_status}', want ok"; fail=1; }
-  job_start=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.startTime}' 2>/dev/null || true)
-  job_done=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.status.completionTime}' 2>/dev/null || true)
-  job_image=$($K -n "$NS" get job s5n-wiring -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  job_start=$(k -n "$NS" get job s5n-wiring -o jsonpath='{.status.startTime}' 2>/dev/null || true)
+  job_done=$(k -n "$NS" get job s5n-wiring -o jsonpath='{.status.completionTime}' 2>/dev/null || true)
+  job_image=$(k -n "$NS" get job s5n-wiring -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
   if [ -z "$job_start" ] || [ -z "$job_done" ]; then
     echo "the final step left no completed wiring Job (start '${job_start}', completion '${job_done}')"
     fail=1
@@ -1044,7 +1044,7 @@ PY
   cert_name=$(old_box_host_cert_name)
   [ -n "$cert_name" ] ||
     { echo "no host Certificate for ${DOMAIN} after the update"; fail=1; return 0; }
-  $K -n s5n-gateway get secret "$cert_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
+  k -n s5n-gateway get secret "$cert_name" -o jsonpath='{.data.tls\.crt}' 2>/dev/null |
     base64 -d >"$new_leaf" || true
   grep -q "BEGIN CERTIFICATE" "$new_leaf" ||
     { echo "the final host Certificate Secret ${cert_name} has no tls.crt"; fail=1; return 0; }
@@ -1061,12 +1061,12 @@ PY
   openssl verify -CAfile "$new_root" "$new_leaf" >/dev/null 2>&1 ||
     { echo "the final host leaf does not verify against the final root"; fail=1; }
   echo "  final host leaf ${new_leaf_fp}: chains to the P-384 root"
-  $K -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null >"$WORK/old-box-host-ca-final.pem"
+  k -n "$NS" get configmap s5n-host-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null >"$WORK/old-box-host-ca-final.pem"
   grep -q "BEGIN CERTIFICATE" "$WORK/old-box-host-ca-final.pem" ||
     { echo "the final seedbox namespace has no s5n-host-ca ConfigMap"; fail=1; }
   old_box_same_cert "$(cat "$WORK/old-box-host-ca-final.pem")" "$(cat "$new_root")" ||
     { echo "s5n-host-ca does not match the final root"; fail=1; }
-  issuer_shape=$($K get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}/{.spec.selfSigned}' 2>/dev/null || true)
+  issuer_shape=$(k get clusterissuer s5n-selfsigned -o jsonpath='{.spec.ca.secretName}/{.spec.selfSigned}' 2>/dev/null || true)
   echo "  final s5n-selfsigned: ${issuer_shape}"
   [ "$issuer_shape" = "s5n-root-ca/" ] ||
     { echo "s5n-selfsigned is not a CA issuer over s5n-root-ca"; fail=1; }
