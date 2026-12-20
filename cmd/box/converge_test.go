@@ -94,7 +94,7 @@ type fakeConvergeProbe struct{ asked int }
 
 func (f *fakeConvergeProbe) Address(context.Context, time.Duration) (platform.GatewayAnswer, error) {
 	f.asked++
-	return platform.GatewayAnswer{Address: "192.0.2.10", Status: "True"}, nil
+	return platform.GatewayAnswer{Address: "192.0.2.10", Status: "True", ProxyReady: true}, nil
 }
 
 func (f *fakeConvergeProbe) Reachable(context.Context, string, time.Duration) (int, error) {

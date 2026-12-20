@@ -71,9 +71,8 @@ type GatewayAnswer struct {
 	Message string
 	// ProxyState is the proxy pods' state and latest warning when the wait fails.
 	ProxyState string
-	// ProxyReady says box verified the Envoy proxy Deployment completed its rollout
-	// while the controller's own Programmed condition still reports NoResources. The
-	// controller's Status, Reason and Message stay exactly as read.
+	// ProxyReady says box verified the Envoy proxy Deployment or DaemonSet completed
+	// its rollout. The controller's Status, Reason and Message stay exactly as read.
 	ProxyReady bool
 	// missing says there is no Gateway to ask, so the probe answers at once.
 	missing bool
@@ -82,9 +81,13 @@ type GatewayAnswer struct {
 // Programmed reports whether the controller's own Programmed condition is True.
 func (a GatewayAnswer) Programmed() bool { return a.Status == conditionTrue }
 
-// Ready reports whether box can proceed: the controller's Programmed condition, or a
-// completed Envoy proxy rollout when the controller's status lags behind it.
-func (a GatewayAnswer) Ready() bool { return a.Programmed() || a.ProxyReady }
+// Ready reports whether box can proceed: the controller reports Programmed (or still
+// NoResources while its status lags) and box verified the Envoy proxy rollout
+// completed. The controller's Programmed test alone passes while an old ReplicaSet is
+// still available or a DaemonSet rollout is partial, so it is not enough.
+func (a GatewayAnswer) Ready() bool {
+	return a.ProxyReady && (a.Programmed() || a.Reason == gatewayNoResources)
+}
 
 // ReadySource names the proxy-rollout fallback and the controller condition it saw,
 // or "" when the controller itself says Programmed.
@@ -148,8 +151,10 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 		timeout = ProbeTimeout
 	}
 	var answer GatewayAnswer
-	_, err := wait.Until(ctx, timeout, g.poll(), func(ctx context.Context) (bool, error) {
-		current, err := g.current(ctx)
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := wait.Until(waitCtx, timeout, g.poll(), func(attemptCtx context.Context) (bool, error) {
+		current, err := g.current(attemptCtx)
 		if err != nil {
 			return false, err
 		}
@@ -157,8 +162,11 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 		return (current.Address != "" && current.Ready()) || current.missing, nil
 	})
 	if err != nil {
-		// The last answer goes back with the error too: the wait still saw something.
-		return answer, err
+		if ctx.Err() != nil || waitCtx.Err() == nil {
+			// The caller's context or a real read error, with the last answer.
+			return answer, err
+		}
+		// The wait's own deadline cancelled a stalled API read: the wait is over.
 	}
 	// A Gateway never Programmed is the last answer, not an error: the deadline
 	// decides. The proxy's own state says why it did not get there.
@@ -213,10 +221,11 @@ func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
 	if err != nil {
 		return answer, err
 	}
-	// Envoy Gateway's Programmed condition can lag a ready Deployment: when its only
-	// complaint is that none are available, verify the proxy rollout itself. Keep the
-	// controller's Status, Reason and Message as read; ReadySource names the fallback.
-	if answer.Address != "" && !answer.Programmed() && answer.Reason == gatewayNoResources {
+	// Envoy Gateway's Programmed condition passes as soon as one old replica is
+	// available, and can also lag a ready Deployment with NoResources: verify the
+	// proxy rollout whenever the controller reports Programmed or NoResources. Keep
+	// the controller's Status, Reason and Message as read.
+	if answer.Address != "" && (answer.Programmed() || answer.Reason == gatewayNoResources) {
 		if ready, readyErr := g.proxyAvailable(ctx); readyErr == nil && ready {
 			answer.ProxyReady = true
 		}
@@ -233,16 +242,19 @@ func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
 // shape kubectl rollout status waits for instead, via proxyRolledOut and
 // proxyDaemonSetRolledOut; a terminating workload does not count.
 //
-// A pod that passes readiness has already received its initial xDS for this Gateway's
+// A pod that passes readiness has fetched an xDS snapshot carrying this Gateway's valid
 // listeners: the readiness probe is :19003/ready
 // (internal/infrastructure/kubernetes/proxy/resource.go:168-179,
-// internal/xds/bootstrap/bootstrap.go:51-52). Envoy Gateway v1.10.1 adds that ready
-// listener to xDS IR (internal/gatewayapi/listener.go:746-765), translates it with the
-// Gateway's HTTP listeners in the same pass (internal/xds/translator/translator.go:266,494-505)
-// and publishes the snapshot atomically (internal/xds/runner/runner.go:401). The pod
-// bootstrap uses dynamic LDS only (internal/xds/bootstrap/bootstrap.yaml.tpl:66-67) and
-// has no static 19003 listener, so readiness cannot pass before that snapshot arrives;
-// box still checks HTTP on :80 in reachable.
+// internal/xds/bootstrap/bootstrap.go:51-52). Envoy Gateway v1.10.1 adds the ready
+// listener to the Gateway's xDS IR unconditionally and its valid Gateway listeners
+// beside it (internal/gatewayapi/listener.go:310-325,746-765); invalid listeners are
+// skipped from IR. The xDS translator puts the ready listener and the Gateway's HTTP
+// listeners in one ResourceVersionTable (internal/xds/translator/translator.go:252,266-277,494-505),
+// and the runner publishes that table as one snapshot only when translation returns no
+// error (internal/xds/runner/runner.go:394-401). The pod bootstrap uses dynamic LDS
+// only (internal/xds/bootstrap/bootstrap.yaml.tpl:66-67) and has no static 19003
+// listener, so readiness cannot pass before the snapshot arrives; a skipped or failed
+// listener cannot silently pass because box still checks HTTP on :80 in reachable.
 func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 	if g.proxyCheck != nil {
 		return g.proxyCheck(ctx)
@@ -254,9 +266,15 @@ func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	found, complete := false, true
 	for i := range deployments.Items {
-		if proxyRolledOut(&deployments.Items[i]) {
-			return true, nil
+		d := &deployments.Items[i]
+		if d.DeletionTimestamp != nil {
+			continue
+		}
+		found = true
+		if !proxyRolledOut(d) {
+			complete = false
 		}
 	}
 	daemonSets, err := g.k.cs.AppsV1().DaemonSets(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{LabelSelector: envoyProxyLabels})
@@ -264,11 +282,16 @@ func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	for i := range daemonSets.Items {
-		if proxyDaemonSetRolledOut(&daemonSets.Items[i]) {
-			return true, nil
+		ds := &daemonSets.Items[i]
+		if ds.DeletionTimestamp != nil {
+			continue
+		}
+		found = true
+		if !proxyDaemonSetRolledOut(ds) {
+			complete = false
 		}
 	}
-	return false, nil
+	return found && complete, nil
 }
 
 // proxyRolledOut is kubectl rollout status's test for a Deployment: the controller

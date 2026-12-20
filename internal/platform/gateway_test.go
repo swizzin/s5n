@@ -13,7 +13,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 )
 
 // gatewayObject builds the part of a Gateway object the probe reads: status
@@ -119,13 +121,17 @@ func TestAnswerOfUnreconciled(t *testing.T) {
 }
 
 func TestAddressReturnsImmediatelyWhenTheGatewayHasOne(t *testing.T) {
-	g := &Gateway{reader: &fakeReader{answers: []GatewayAnswer{{Address: "10.0.0.50", Status: "True"}}}, Poll: time.Millisecond}
+	g := &Gateway{
+		reader:     &fakeReader{answers: []GatewayAnswer{{Address: "10.0.0.50", Status: "True"}}},
+		Poll:       time.Millisecond,
+		proxyCheck: func(context.Context) (bool, error) { return true, nil },
+	}
 	answer, err := g.Address(context.Background(), 50*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer.Address != "10.0.0.50" {
-		t.Fatalf("address = %q", answer.Address)
+	if answer.Address != "10.0.0.50" || !answer.Ready() {
+		t.Fatalf("answer = %+v, want the address ready", answer)
 	}
 }
 
@@ -138,13 +144,21 @@ func TestAddressKeepsPollingThroughNoResources(t *testing.T) {
 		{Address: "172.18.255.239", Status: "False", Reason: "NoResources", Message: "Envoy replicas unavailable"},
 		{Address: "172.18.255.239", Status: "True", Reason: "Programmed"},
 	}}
-	g := &Gateway{reader: reader, Poll: time.Millisecond}
+	checks := 0
+	g := &Gateway{
+		reader: reader,
+		Poll:   time.Millisecond,
+		proxyCheck: func(context.Context) (bool, error) {
+			checks++
+			return checks >= 3, nil
+		},
+	}
 	answer, err := g.Address(context.Background(), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer.Address != "172.18.255.239" || !answer.Programmed() {
-		t.Fatalf("answer = %+v, want the address Programmed", answer)
+	if answer.Address != "172.18.255.239" || !answer.Programmed() || !answer.Ready() {
+		t.Fatalf("answer = %+v, want the address Programmed and ready", answer)
 	}
 	if reader.calls != 3 {
 		t.Fatalf("reads = %d, want three: two NoResources then Programmed", reader.calls)
@@ -298,6 +312,46 @@ func TestGatewayTrustsReadyProxyReplicasWhenStatusLags(t *testing.T) {
 	}
 	if got, want := answer.ReadySource(), "Envoy proxy rollout complete; controller status still NoResources"; got != want {
 		t.Fatalf("ReadySource() = %q, want %q", got, want)
+	}
+}
+
+// The controller's Programmed=True test passes with an old ReplicaSet still
+// available, so box must wait for the proxy rollout to complete even when the
+// controller says Programmed.
+func TestProgrammedGatewayIsNotReadyDuringAProxyRollout(t *testing.T) {
+	labels := proxyLabels()
+	one := int32(1)
+	mid := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "envoy-current", Namespace: EnvoyGatewayNamespace, Labels: labels, Generation: 3,
+		},
+		Spec: appsv1.DeploymentSpec{Replicas: &one},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration: 3, UpdatedReplicas: 0, Replicas: 1, AvailableReplicas: 1,
+		},
+	}
+	g := &Gateway{
+		reader: &fakeReader{answers: []GatewayAnswer{{
+			Address: "10.0.0.50", Status: "True", Reason: "Programmed", Message: "Address assigned",
+		}}},
+		Poll: 5 * time.Millisecond,
+		k:    &Kubernetes{cs: fake.NewSimpleClientset(mid)},
+		diagnose: func(context.Context) string {
+			return "proxy rollout incomplete"
+		},
+	}
+	answer, err := g.Address(context.Background(), 25*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !answer.Programmed() || answer.Status != "True" || answer.Reason != "Programmed" || answer.Message != "Address assigned" {
+		t.Fatalf("controller condition was changed: %+v", answer)
+	}
+	if answer.Ready() || answer.ProxyReady {
+		t.Fatalf("box accepted a Gateway mid-rollout: %+v", answer)
+	}
+	if !strings.Contains(answer.ProxyState, "proxy rollout incomplete") {
+		t.Fatalf("proxy state = %q, want the rollout diagnosis", answer.ProxyState)
 	}
 }
 
@@ -492,6 +546,93 @@ func TestProxyFallbackIgnoresATerminatingDeployment(t *testing.T) {
 	}
 	if answer.Reason != gatewayNoResources || answer.Status != "False" {
 		t.Fatalf("controller condition changed: %+v", answer)
+	}
+}
+
+// An old complete Deployment must not satisfy the fallback while the current proxy
+// DaemonSet is still unready.
+func TestProxyFallbackRequiresEveryNonTerminatingProxyWorkloadComplete(t *testing.T) {
+	labels := proxyLabels()
+	one := int32(1)
+	old := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "envoy-old", Namespace: EnvoyGatewayNamespace, Labels: labels, Generation: 1,
+		},
+		Spec: appsv1.DeploymentSpec{Replicas: &one},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration: 1, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1,
+		},
+	}
+	current := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "envoy-current", Namespace: EnvoyGatewayNamespace, Labels: labels, Generation: 1,
+		},
+		Status: appsv1.DaemonSetStatus{
+			ObservedGeneration: 1, DesiredNumberScheduled: 1, UpdatedNumberScheduled: 0,
+			NumberAvailable: 0, NumberUnavailable: 1,
+		},
+	}
+	g := &Gateway{
+		reader: &fakeReader{answers: []GatewayAnswer{{
+			Address: "10.0.0.50", Status: "False", Reason: gatewayNoResources, Message: "Envoy replicas unavailable",
+		}}},
+		Poll: 5 * time.Millisecond,
+		k:    &Kubernetes{cs: fake.NewSimpleClientset(old, current)},
+	}
+	answer, err := g.Address(context.Background(), 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Ready() || answer.ProxyReady {
+		t.Fatalf("Gateway accepted an old Deployment while the current DaemonSet is unready: %+v", answer)
+	}
+}
+
+// A stalled proxy-workload read is cancelled at the wait bound instead of holding
+// Address open.
+func TestGatewayAddressIsBoundedWhenTheProxyReadStalls(t *testing.T) {
+	cs, err := kubernetes.NewForConfig(&rest.Config{
+		Host: "http://127.0.0.1",
+		WrapTransport: func(http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &Gateway{
+		reader: &fakeReader{answers: []GatewayAnswer{{
+			Address: "10.0.0.50", Status: "False", Reason: gatewayNoResources, Message: "Envoy replicas unavailable",
+		}}},
+		Poll: 5 * time.Millisecond,
+		k:    &Kubernetes{cs: cs},
+	}
+	type result struct {
+		answer GatewayAnswer
+		err    error
+	}
+	done := make(chan result, 1)
+	start := time.Now()
+	go func() {
+		answer, err := g.Address(context.Background(), 40*time.Millisecond)
+		done <- result{answer, err}
+	}()
+	select {
+	case got := <-done:
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("Address took %s with a 40ms timeout", elapsed)
+		}
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.answer.Ready() || got.answer.ProxyReady {
+			t.Fatalf("stalled proxy read accepted the Gateway: %+v", got.answer)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Address blocked past its timeout on a stalled proxy read")
 	}
 }
 

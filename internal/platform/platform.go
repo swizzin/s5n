@@ -68,10 +68,11 @@ const (
 	MetalLBPoolName = "s5n-pool"
 	MetalLBL2Name   = "s5n-l2"
 
-	// kubeDNSNamespace and kubeDNSService are the cluster DNS Service the proxy
-	// resolves its controller through (standard on k0s, kind and k3s).
+	// kubeDNSNamespace, kubeDNSService and corednsService are the cluster DNS Service
+	// the proxy resolves its controller through (standard on k0s, kind and k3s).
 	kubeDNSNamespace = "kube-system"
 	kubeDNSService   = "kube-dns"
+	corednsService   = "coredns"
 )
 
 // Condition names what has to be false for a step to run: a question only a write can
@@ -892,11 +893,14 @@ func (d *Decision) probe() (GatewayProbe, error) {
 }
 
 // gatewayFailure is the refusal when an address layer will not fix the Gateway: it has
-// an address but is not Programmed, or none and a reason MetalLB cannot answer.
+// an address but is not ready, or none and a reason MetalLB cannot answer.
 func gatewayFailure(answer GatewayAnswer, timeout time.Duration) error {
 	what := "has no address and is not Programmed"
 	if answer.Address != "" {
 		what = "has address " + answer.Address + " but is not Programmed"
+		if answer.Programmed() {
+			what = "has address " + answer.Address + " but its Envoy proxy rollout is not complete"
+		}
 	}
 	reason := reasonOr(answer.Reason)
 	if answer.Message != "" {

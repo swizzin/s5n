@@ -182,9 +182,11 @@ func (f *fakeProbe) Address(_ context.Context, timeout time.Duration) (GatewayAn
 	if len(f.answers) > 1 {
 		f.answers = f.answers[1:]
 	}
-	// An answer with an address means Programmed too, unless a test says otherwise.
+	// An answer with an address means Programmed with a complete proxy rollout too,
+	// unless a test says otherwise.
 	if answer.Address != "" && answer.Status == "" {
 		answer.Status = "True"
+		answer.ProxyReady = true
 	}
 	return answer, nil
 }
@@ -893,6 +895,31 @@ func TestApplyStopsOnAnAddressThatIsNotProgrammed(t *testing.T) {
 	}
 	if f.probe.reachCalls != 0 {
 		t.Fatal("the reachability check ran on a Gateway that had already failed")
+	}
+}
+
+// A Gateway whose controller says Programmed while its Envoy proxy rollout is still
+// incomplete is refused with the proxy's state, not called ready on the condition alone.
+func TestApplyStopsWhenProgrammedButProxyRolloutIncomplete(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{
+		Address: "172.18.255.239",
+		Status:  "True",
+		Reason:  "Programmed",
+		Message: "Address assigned",
+	}}
+
+	_, err := f.d.Apply(context.Background(), notProbed(bootstrap.ModeAuto))
+	if err == nil {
+		t.Fatal("box accepted a Gateway with an incomplete proxy rollout")
+	}
+	for _, want := range []string{"has address 172.18.255.239 but its Envoy proxy rollout is not complete", "Programmed: Address assigned"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if len(f.rel.installed) != 1 || f.rel.installed[0].Name != EnvoyGatewayRelease {
+		t.Fatalf("releases = %+v, want only Envoy Gateway", f.rel.installed)
 	}
 }
 

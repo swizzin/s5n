@@ -453,11 +453,16 @@ func (k *Kubernetes) Await(ctx context.Context, w Wait) error {
 	if poll <= 0 {
 		poll = 2 * time.Second
 	}
-	waited, err := wait.Until(ctx, timeout, poll, func(ctx context.Context) (bool, error) {
-		return k.ready(ctx, w)
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	waited, err := wait.Until(waitCtx, timeout, poll, func(attemptCtx context.Context) (bool, error) {
+		return k.ready(attemptCtx, w)
 	})
 	if err != nil {
-		return err
+		if ctx.Err() != nil || waitCtx.Err() == nil {
+			return err
+		}
+		// The wait's own deadline cancelled a stalled API read: the wait is over.
 	}
 	if waited.Done {
 		return nil
@@ -498,7 +503,8 @@ func (k *Kubernetes) ready(ctx context.Context, w Wait) (bool, error) {
 // dnsReady reports whether the cluster DNS Service has a ready endpoint. The DNS
 // Service has two names in the field, kube-dns and coredns, and is labelled
 // k8s-app=kube-dns like netproof's lookup; a cluster with none of those uses another
-// resolver, so there is nothing to wait on.
+// resolver, so there is nothing to wait on. A cluster DNS workload deployed before its
+// Service is created does wait for the Service instead of passing early.
 func (k *Kubernetes) dnsReady(ctx context.Context, namespace, name string) (bool, error) {
 	services, err := k.cs.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -507,12 +513,19 @@ func (k *Kubernetes) dnsReady(ctx context.Context, namespace, name string) (bool
 	var dnsServices []string
 	for i := range services.Items {
 		svc := &services.Items[i]
-		if svc.Name == name || svc.Name == "coredns" || svc.Labels["k8s-app"] == "kube-dns" {
+		if svc.Name == name || svc.Name == corednsService || svc.Labels["k8s-app"] == kubeDNSService {
 			dnsServices = append(dnsServices, svc.Name)
 		}
 	}
 	if len(dnsServices) == 0 {
-		return true, nil
+		deployed, err := k.clusterDNSWorkload(ctx, namespace, name)
+		if err != nil {
+			return false, err
+		}
+		if !deployed {
+			return true, nil
+		}
+		return false, nil
 	}
 	for _, svc := range dnsServices {
 		slices, err := k.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
@@ -530,6 +543,42 @@ func (k *Kubernetes) dnsReady(ctx context.Context, namespace, name string) (bool
 					return true, nil
 				}
 			}
+		}
+	}
+	return false, nil
+}
+
+// clusterDNSWorkload reports whether a cluster DNS Deployment, DaemonSet or StatefulSet
+// exists while its Service is missing.
+func (k *Kubernetes) clusterDNSWorkload(ctx context.Context, namespace, name string) (bool, error) {
+	matches := func(objName string, labels map[string]string) bool {
+		return objName == name || objName == corednsService || labels["k8s-app"] == kubeDNSService
+	}
+	deployments, err := k.cs.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, err
+	}
+	for i := range deployments.Items {
+		if matches(deployments.Items[i].Name, deployments.Items[i].Labels) {
+			return true, nil
+		}
+	}
+	daemonSets, err := k.cs.AppsV1().DaemonSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, err
+	}
+	for i := range daemonSets.Items {
+		if matches(daemonSets.Items[i].Name, daemonSets.Items[i].Labels) {
+			return true, nil
+		}
+	}
+	statefulSets, err := k.cs.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, err
+	}
+	for i := range statefulSets.Items {
+		if matches(statefulSets.Items[i].Name, statefulSets.Items[i].Labels) {
+			return true, nil
 		}
 	}
 	return false, nil

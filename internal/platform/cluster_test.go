@@ -3,17 +3,21 @@ package platform
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 )
@@ -285,6 +289,47 @@ func TestAwaitDNSWaitsForAReadyEndpoint(t *testing.T) {
 	k.cs = fake.NewSimpleClientset()
 	if err := k.Await(ctx, Wait{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService}); err != nil {
 		t.Fatalf("Await without the kube-dns Service: %v", err)
+	}
+}
+
+// A cluster DNS workload can exist before its Service is created; WaitDNS must wait
+// for the Service instead of passing immediately.
+func TestAwaitDNSWaitsWhileTheServiceIsNotCreatedYet(t *testing.T) {
+	coredns := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: kubeDNSNamespace}}
+	k := &Kubernetes{
+		cs:      fake.NewSimpleClientset(coredns),
+		Timeout: 20 * time.Millisecond,
+		Poll:    5 * time.Millisecond,
+	}
+	err := k.Await(context.Background(), Wait{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService})
+	if !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Await with CoreDNS deployed and its Service missing = %v, want ErrNotReady", err)
+	}
+}
+
+// A stalled API request is cancelled by the wait's own deadline instead of holding
+// Await past its bound.
+func TestAwaitDNSIsBoundedWhenTheAPIStalls(t *testing.T) {
+	cs, err := kubernetes.NewForConfig(&rest.Config{
+		Host: "http://127.0.0.1",
+		WrapTransport: func(http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &Kubernetes{cs: cs, Timeout: 30 * time.Millisecond, Poll: 5 * time.Millisecond}
+	start := time.Now()
+	err = k.Await(context.Background(), Wait{Kind: WaitDNS, Namespace: kubeDNSNamespace, Name: kubeDNSService})
+	if !errors.Is(err, ErrNotReady) {
+		t.Fatalf("Await with a stalled API = %v, want ErrNotReady", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("Await took %s with a 30ms timeout", elapsed)
 	}
 }
 
