@@ -34,3 +34,14 @@ func startupTheme(valuesPath string) string {
 	}
 	return name
 }
+
+// lenientTheme resolves the theme for the reporter the floor pass draws with:
+// unreadable or malformed values fall back to the default instead of stopping
+// before stones. A run that continues checks values strictly after the pass.
+func lenientTheme(valuesPath string) string {
+	name, err := themeName(valuesPath)
+	if err != nil {
+		return theme.Default().Name
+	}
+	return name
+}

@@ -103,6 +103,24 @@ func CheckInstallFloor(installed string) error {
 	return checkFloor(installed, InstallFloor)
 }
 
+// CheckOldestRelease refuses an install older than firstFloor, which no floor
+// row reads. NextStone, PlanStones and the stone pass share this refusal so an
+// old install never reaches the registry or a stone that would refuse it.
+func CheckOldestRelease(installed string) error {
+	iv, err := semver.NewVersion(strings.TrimSpace(installed))
+	if err != nil {
+		return fmt.Errorf("installed release %q is not a version: %v", installed, err)
+	}
+	return checkOldestVersion(installed, iv)
+}
+
+func checkOldestVersion(installed string, iv *semver.Version) error {
+	if iv.LessThan(semver.MustParse(firstFloor)) {
+		return fmt.Errorf("installed release %s is older than %s, the oldest release box updates. Reinstall and run `sudo box bootstrap` again", installed, firstFloor)
+	}
+	return nil
+}
+
 // NextStone returns the one stepping stone that moves installed over floor, or
 // nil when installed is at or above floor. An install older than firstFloor is
 // refused explicitly: no row reads it. The stone is the row whose floor range
@@ -123,8 +141,8 @@ func NextStone(installed, floor string, history []FloorRaise, releases []release
 	if err != nil {
 		return nil, err
 	}
-	if iv.LessThan(semver.MustParse(firstFloor)) {
-		return nil, fmt.Errorf("installed release %s is older than %s, the oldest release box updates. Reinstall and run `sudo box bootstrap` again", installed, firstFloor)
+	if err := checkOldestVersion(installed, iv); err != nil {
+		return nil, err
 	}
 	matched := -1
 	var prev *semver.Version

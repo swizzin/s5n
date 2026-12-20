@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/swizzin/s5n/internal/attention"
@@ -230,18 +231,62 @@ func runUpdate(ctx context.Context, args []string) {
 	}
 
 	yes, plain := o.unattended()
-	out := newOutput(terminalSet(plain), yes, startupTheme(*o.valuesPath))
+	out := newOutput(terminalSet(plain), yes, lenientTheme(*o.valuesPath))
 	defer out.Close()
 	// The confirms below are the update's, not the setup questions'.
 	setPhase(out, "update")
+
+	if *o.timer {
+		// The timer's own decision needs root's file and update.json before any
+		// stone: off and not-due wakes change nothing.
+		conf, _, err := hostconf.Load(hostconf.Path(*o.record))
+		if err != nil {
+			out.Error(err)
+			os.Exit(1)
+		}
+		if conf.HoldBox {
+			// The flag and the file are one decision.
+			*o.holdBox = true
+		}
+		charts := func(ctx context.Context) error { return updateCharts(ctx, o, out, resolver, conf) }
+		t := timerRun{
+			Conf:  conf,
+			Path:  hostconf.Path(*o.record),
+			State: update.FileState{Path: o.statePath()},
+			Out:   out,
+			Stones: func(ctx context.Context) (bool, error) {
+				return floorStones(ctx, o, out, yes, plain, func(kc, namespace string) stoneMachine {
+					return newStoneMachine(o, out, kc, namespace)
+				})
+			},
+			Update: timerUpdate(o, func(ctx context.Context) error {
+				return updateRun{
+					Box:    newBoxUpdate(out, os.Args[1:], os.Environ(), o.selfUpdateOptions(boxReleases)),
+					Charts: charts,
+				}.run(ctx)
+			}),
+			// Read health here, so it happens even if the chart half stopped.
+			Health: func(ctx context.Context) { healthOnly(ctx, o, out, conf) },
+		}
+		// A timer never rolls back the box; --rollback-box is root's hand.
+		if err := t.run(ctx); err != nil {
+			out.Error(err)
+			os.Exit(exitStatus(err))
+		}
+		return
+	}
+
 	// Below the install floor, older published boxes step the release over it
 	// before this binary reads the old install's files or replaces box.
-	handled, err := floorStones(ctx, o, out, yes, plain, func(kc, namespace string) stoneMachine {
+	handled, floorErr, valuesErr := updateBeforeStrict(ctx, o, out, yes, plain, func(kc, namespace string) stoneMachine {
 		return newStoneMachine(o, out, kc, namespace)
 	})
-	if err != nil {
-		out.Error(err)
-		os.Exit(exitStatus(err))
+	if floorErr != nil {
+		out.Error(floorErr)
+		os.Exit(exitStatus(floorErr))
+	}
+	if valuesErr != nil {
+		fatal(valuesErr, 1)
 	}
 	if handled {
 		return
@@ -256,29 +301,6 @@ func runUpdate(ctx context.Context, args []string) {
 	if conf.HoldBox {
 		// The flag and the file are one decision.
 		*o.holdBox = true
-	}
-	if *o.timer {
-		charts := func(ctx context.Context) error { return updateCharts(ctx, o, out, resolver, conf) }
-		t := timerRun{
-			Conf:  conf,
-			Path:  hostconf.Path(*o.record),
-			State: update.FileState{Path: o.statePath()},
-			Out:   out,
-			Update: func(ctx context.Context) error {
-				return updateRun{
-					Box:    newBoxUpdate(out, os.Args[1:], os.Environ(), o.selfUpdateOptions(boxReleases)),
-					Charts: charts,
-				}.run(ctx)
-			},
-			// Read health here, so it happens even if the chart half stopped.
-			Health: func(ctx context.Context) { healthOnly(ctx, o, out, conf) },
-		}
-		// A timer never rolls back the box; --rollback-box is root's hand.
-		if err := t.run(ctx); err != nil {
-			out.Error(err)
-			os.Exit(exitStatus(err))
-		}
-		return
 	}
 
 	// Replace box first, so the release settled on meets min-box. It re-executes
@@ -297,6 +319,29 @@ func runUpdate(ctx context.Context, args []string) {
 		}
 		out.Error(err)
 		os.Exit(exitStatus(err))
+	}
+}
+
+// updateBeforeStrict runs the stone pass, then resolves the theme from
+// values.yaml for a run that still has update work. A stone steps an old
+// install before this strict parse; handled true means --check listed stones.
+func updateBeforeStrict(ctx context.Context, o *updateFlags, out say.Reporter, yes, plain bool, machine func(kc, namespace string) stoneMachine) (handled bool, floorErr, valuesErr error) {
+	handled, floorErr = floorStones(ctx, o, out, yes, plain, machine)
+	if floorErr != nil || handled {
+		return handled, floorErr, nil
+	}
+	_, valuesErr = themeName(*o.valuesPath)
+	return false, nil, valuesErr
+}
+
+// timerUpdate is a due timer wake's work after its stones: the strict
+// values/theme read runs before the box and chart work.
+func timerUpdate(o *updateFlags, run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if _, err := themeName(*o.valuesPath); err != nil {
+			return err
+		}
+		return run(ctx)
 	}
 }
 
@@ -457,6 +502,7 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		State:      update.FileState{Path: o.statePath()},
 		Notify:     func(_ context.Context, n update.Notice) { tell(n) },
 		BoxVersion: version,
+		Floor:      update.InstallFloor,
 		Say:        out,
 	}
 	res, err := up.Run(ctx, o.runOptions(stepOpts, answerChanged))
@@ -712,11 +758,52 @@ func stoneArgs(o *updateFlags, yes, plain bool, step update.StoneStep) []string 
 	return args
 }
 
+// stoneTarget is the named --chart-version, refused when it is below floor.
+func stoneTarget(o *updateFlags, floor string) (*semver.Version, error) {
+	target := strings.TrimSpace(*o.chart.version)
+	if target == "" {
+		return nil, nil
+	}
+	targetV, err := semver.NewVersion(target)
+	if err != nil {
+		return nil, fmt.Errorf("--chart-version %q is not a version: %v", target, err)
+	}
+	floorV, err := semver.NewVersion(strings.TrimSpace(floor))
+	if err != nil {
+		return nil, fmt.Errorf("install floor %q is not a version: %v", floor, err)
+	}
+	if targetV.LessThan(floorV) {
+		return nil, fmt.Errorf("--chart-version %s is below the install floor %s: box does not move a release below the floor and no stepping stone ran",
+			target, floor)
+	}
+	return targetV, nil
+}
+
+// stoneReleasesUpTo keeps the releases a stone may reach when the operator
+// named a --chart-version: none of them may pass that target.
+func stoneReleasesUpTo(releases []release.Published, target *semver.Version) []release.Published {
+	if target == nil {
+		return releases
+	}
+	kept := make([]release.Published, 0, len(releases))
+	for _, r := range releases {
+		v, err := semver.NewVersion(strings.TrimSpace(r.Version))
+		if err != nil || !v.GreaterThan(target) {
+			kept = append(kept, r)
+		}
+	}
+	return kept
+}
+
 // stepOver runs the stepping stones an install below floor needs, re-reading
 // the installed release after each. --check prints the stones and runs none,
 // returning true so the run stops before reading the old install.
 func (m stoneMachine) stepOver(ctx context.Context, out say.Reporter, o *updateFlags, yes, plain bool) (bool, error) {
 	floor := m.floor()
+	target, err := stoneTarget(o, floor)
+	if err != nil {
+		return false, err
+	}
 	ran := map[string]bool{}
 	for {
 		installed, exists, err := m.Installed(ctx)
@@ -733,10 +820,14 @@ func (m stoneMachine) stepOver(ctx context.Context, out say.Reporter, o *updateF
 		if !below {
 			return false, nil
 		}
+		if err := update.CheckOldestRelease(installed); err != nil {
+			return false, err
+		}
 		releases, err := m.Releases(ctx, installed)
 		if err != nil {
 			return false, err
 		}
+		releases = stoneReleasesUpTo(releases, target)
 		if *o.check {
 			steps, err := update.PlanStones(installed, floor, m.history(), releases)
 			if err != nil {

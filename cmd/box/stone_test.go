@@ -196,6 +196,164 @@ func TestStepOverRefusesAnInstallOlderThanTheOldestRelease(t *testing.T) {
 	}
 }
 
+// An install older than 0.6.0 is refused before the registry is listed, in both
+// a run and --check.
+func TestStepOverRefusesAnInstallOlderThanTheOldestBeforeListing(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		name := "run"
+		if check {
+			name = "check"
+		}
+		t.Run(name, func(t *testing.T) {
+			listed := 0
+			ran := false
+			m := stoneMachine{
+				Floor:     update.InstallFloor,
+				History:   update.FloorHistory,
+				Installed: states("0.5.9"),
+				Releases: func(context.Context, string) ([]release.Published, error) {
+					listed++
+					return nil, errors.New("the chart registry did not answer")
+				},
+				Run: func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+					ran = true
+					return nil
+				},
+			}
+			args := []string{"--values", "/tmp/example-values.yaml"}
+			if check {
+				args = append(args, "--check")
+			}
+			o := stoneFlags(t, args...)
+			var out bytes.Buffer
+			handled, err := m.stepOver(context.Background(), &say.Plain{W: &out}, o, false, false)
+			if err == nil || !strings.Contains(err.Error(), "older than 0.6.0") || !strings.Contains(err.Error(), "oldest release box updates") {
+				t.Fatalf("stepOver = %v, want the explicit below-oldest refusal", err)
+			}
+			if handled || ran {
+				t.Fatalf("handled = %v, ran = %v; want no stone for an old install", handled, ran)
+			}
+			if listed != 0 {
+				t.Fatalf("stepOver listed the registry %d times before refusing an install older than 0.6.0", listed)
+			}
+		})
+	}
+}
+
+// The stone's reach cannot pass a named --chart-version, and a target below the
+// floor is refused before any listing or stone.
+func TestStepOverStopsTheStoneAtANamedChartVersion(t *testing.T) {
+	releases := []release.Published{
+		{Version: "0.8.32", MinBox: "0.8.32", UpgradeFrom: "0.6.0"},
+		{Version: "0.8.35", MinBox: "0.8.32", UpgradeFrom: "0.6.0"},
+		{Version: "0.9.0", MinBox: "0.9.0", UpgradeFrom: "0.8.32"},
+	}
+	for _, tc := range []struct {
+		name      string
+		target    string
+		installed []string
+		wantReach string
+		check     bool
+		wantRuns  int
+		handled   bool
+	}{
+		{name: "target at the floor", target: "0.8.32", installed: []string{"0.8.31", "0.8.32"}, wantReach: "0.8.32", wantRuns: 1},
+		{name: "target above the floor", target: "0.9.0", installed: []string{"0.8.31", "0.8.35"}, wantReach: "0.8.35", wantRuns: 1},
+		{name: "check names the same reach", target: "0.8.32", installed: []string{"0.8.31"}, wantReach: "0.8.32", check: true, wantRuns: 0, handled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runStoneTargetCase(t, releases, tc.target, tc.installed, tc.wantReach, tc.check, tc.wantRuns, tc.handled)
+		})
+	}
+}
+
+func runStoneTargetCase(t *testing.T, releases []release.Published, target string, installed []string, wantReach string, check bool, wantRuns int, handledWant bool) {
+	t.Helper()
+	var ran [][]string
+	var out bytes.Buffer
+	m := stoneMachine{
+		Floor:     update.InstallFloor,
+		History:   update.FloorHistory,
+		Installed: states(installed...),
+		Releases:  func(context.Context, string) ([]release.Published, error) { return releases, nil },
+		Run: func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	args := []string{"--values", "/tmp/example-values.yaml", "--chart-version", target}
+	if check {
+		args = append(args, "--check")
+	}
+	o := stoneFlags(t, args...)
+	handled, err := m.stepOver(context.Background(), &say.Plain{W: &out}, o, false, false)
+	if err != nil {
+		t.Fatalf("stepOver: %v\n%s", err, out.String())
+	}
+	if handled != handledWant {
+		t.Fatalf("handled = %v, want %v", handled, handledWant)
+	}
+	if len(ran) != wantRuns {
+		t.Fatalf("stones run = %v, want %d", ran, wantRuns)
+	}
+	if check {
+		checkStoneOutput(t, out.String(), installed[0], wantReach)
+		return
+	}
+	if len(ran) == 0 || !slices.Contains(ran[0], "--chart-version") {
+		t.Fatalf("stone args = %v, want --chart-version", ran)
+	}
+	if got := ran[0][slices.Index(ran[0], "--chart-version")+1]; got != wantReach {
+		t.Fatalf("stone reached %s, want %s for the named target", got, wantReach)
+	}
+}
+
+func checkStoneOutput(t *testing.T, output, installed, wantReach string) {
+	t.Helper()
+	for _, want := range []string{
+		"release " + installed + " is below the install floor 0.8.32",
+		"updating to " + wantReach + " with box 0.8.32",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("--check output %q does not name %q", output, want)
+		}
+	}
+	if strings.Contains(output, "0.8.35") {
+		t.Fatalf("--check listed a reach past the named target: %q", output)
+	}
+}
+
+func TestStepOverRefusesANamedTargetBelowTheFloor(t *testing.T) {
+	listed, ran := 0, false
+	m := stoneMachine{
+		Floor:     update.InstallFloor,
+		History:   update.FloorHistory,
+		Installed: states("0.8.31"),
+		Releases: func(context.Context, string) ([]release.Published, error) {
+			listed++
+			return []release.Published{{Version: "0.8.35", MinBox: "0.8.32", UpgradeFrom: "0.6.0"}}, nil
+		},
+		Run: func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+			ran = true
+			return nil
+		},
+	}
+	for _, target := range []string{"0.8.31", "0.6.0"} {
+		t.Run(target, func(t *testing.T) {
+			listed, ran = 0, false
+			var out bytes.Buffer
+			o := stoneFlags(t, "--values", "/tmp/example-values.yaml", "--chart-version", target)
+			handled, err := m.stepOver(context.Background(), &say.Plain{W: &out}, o, false, false)
+			if err == nil || !strings.Contains(err.Error(), "--chart-version "+target) || !strings.Contains(err.Error(), "below the install floor 0.8.32") {
+				t.Fatalf("stepOver = %v, want a refusal naming the target and floor", err)
+			}
+			if handled || ran || listed != 0 {
+				t.Fatalf("handled=%v ran=%v listed=%d; want nothing run or listed for a target below the floor", handled, ran, listed)
+			}
+		})
+	}
+}
+
 func TestStepOverPropagatesTheStonesExitStatus(t *testing.T) {
 	history := []update.FloorRaise{{Floor: "0.9.0", Stone: "0.8.25"}}
 	releases := []release.Published{{Version: "0.9.0", MinBox: "0.8.0"}}
@@ -251,6 +409,100 @@ func TestStepOverAtTheFloorContinuesToTheChartUpdate(t *testing.T) {
 	}
 	if handled || out.Len() != 0 {
 		t.Fatalf("at the floor stepOver = (%v, %q), want continue and no lines", handled, out.String())
+	}
+}
+
+// A malformed values file does not stop the floor pass: the stone runs first,
+// and only a run that still has work parses values strictly.
+func TestUpdateBeforeStrictRunsStonesBeforeParsingValues(t *testing.T) {
+	dir := t.TempDir()
+	kubeconfig := filepath.Join(dir, "kubeconfig")
+	if err := os.WriteFile(kubeconfig, []byte("apiVersion: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(dir, "cluster.yaml")
+	if err := os.WriteFile(record, []byte(fmt.Sprintf("kubeconfig: %q\n", kubeconfig)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grant := filepath.Join(dir, "root.yaml")
+	if err := os.WriteFile(grant, []byte("namespace: alice\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	values := filepath.Join(dir, "values.yaml")
+	if err := os.WriteFile(values, []byte("1: bad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", "")
+	for _, tc := range []struct {
+		name          string
+		installed     []string
+		check         bool
+		wantStone     string
+		wantHandled   bool
+		wantValuesErr bool
+	}{
+		{"the stone runs before values parse", []string{"0.8.31", "0.8.32"}, false, "0.8.32", false, true},
+		{"no stone still reports the values error", []string{"0.8.32"}, false, "", false, true},
+		{"check stops before values parse", []string{"0.8.31"}, true, "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runUpdateBeforeStrictCase(t, kubeconfig, grant, record, values, tc.installed, tc.check, tc.wantStone, tc.wantHandled, tc.wantValuesErr)
+		})
+	}
+}
+
+func runUpdateBeforeStrictCase(t *testing.T, kubeconfig, grant, record, values string, installed []string, check bool, wantStone string, wantHandled, wantValuesErr bool) {
+	t.Helper()
+	var ran []string
+	machine := func(kc, namespace string) stoneMachine {
+		if kc != kubeconfig {
+			t.Errorf("stone pass read kubeconfig %q, want %q", kc, kubeconfig)
+		}
+		if namespace != "alice" {
+			t.Errorf("stone pass read namespace %q, want alice", namespace)
+		}
+		return stoneMachine{
+			Floor:     update.InstallFloor,
+			History:   update.FloorHistory,
+			Installed: states(installed...),
+			Releases: func(context.Context, string) ([]release.Published, error) {
+				return []release.Published{
+					{Version: "0.8.32", MinBox: "0.8.32", UpgradeFrom: "0.6.0"},
+					{Version: "0.8.33", MinBox: "0.8.32", UpgradeFrom: "0.6.0"},
+				}, nil
+			},
+			Run: func(_ context.Context, version string, _ []string, _ io.Reader, _, _ io.Writer) error {
+				ran = append(ran, version)
+				return nil
+			},
+		}
+	}
+	args := []string{"--values", values, "--grant", grant, "--record", record}
+	if check {
+		args = append(args, "--check")
+	}
+	o := stoneFlags(t, args...)
+	var out bytes.Buffer
+	handled, floorErr, valuesErr := updateBeforeStrict(context.Background(), o, &say.Plain{W: &out}, false, false, machine)
+	if floorErr != nil {
+		t.Fatalf("updateBeforeStrict floor: %v\n%s", floorErr, out.String())
+	}
+	if handled != wantHandled {
+		t.Fatalf("handled = %v, want %v", handled, wantHandled)
+	}
+	if wantStone == "" {
+		if len(ran) != 0 {
+			t.Fatalf("stones run = %v, want none", ran)
+		}
+	} else if !slices.Equal(ran, []string{wantStone}) {
+		t.Fatalf("stones run = %v, want [%s] before values parse", ran, wantStone)
+	}
+	if wantValuesErr {
+		if valuesErr == nil || !strings.Contains(valuesErr.Error(), "mapping keys must be plain strings") {
+			t.Fatalf("values error = %v, want the strict malformed-values error", valuesErr)
+		}
+	} else if valuesErr != nil {
+		t.Fatalf("values error = %v, want none when the run stopped before update", valuesErr)
 	}
 }
 

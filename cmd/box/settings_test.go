@@ -60,6 +60,15 @@ func TestAnUnknownThemeStopsWithTheList(t *testing.T) {
 	}
 }
 
+func TestLenientThemeFallsBackOnMalformedValues(t *testing.T) {
+	if got := lenientTheme(writeValues(t, "1: bad\n")); got != theme.Default().Name {
+		t.Fatalf("lenientTheme(malformed) = %q, want the default %q", got, theme.Default().Name)
+	}
+	if got := lenientTheme(writeValues(t, "theme: gruvbox\n")); got != "gruvbox" {
+		t.Fatalf("lenientTheme(gruvbox) = %q, want gruvbox", got)
+	}
+}
+
 func TestTheValuesThemeReachesTheReporter(t *testing.T) {
 	path := writeValues(t, "theme: gruvbox\n")
 	out := newOutput(tui.Terminal{Stdin: true, Stdout: true, TERM: "xterm-256color"}, true, startupTheme(path))

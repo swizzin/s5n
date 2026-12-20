@@ -1949,6 +1949,90 @@ func TestAChartVersionOlderThanTheBoxIsRefused(t *testing.T) {
 	}
 }
 
+// The chart half enforces the floor when the floor pass stepped aside: an
+// install below the installed box's floor is refused before any listing or step.
+func TestUpdaterRefusesAnInstallBelowTheFloor(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		name := "run"
+		if check {
+			name = "check"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.u.Floor = InstallFloor
+			h.u.BoxVersion = "0.9.0"
+			h.rel.state.ChartVersion = "0.8.31"
+			common := variants(digestA)
+			h.charts.publishVariants("0.8.31", "0.8.25", "0.6.0", common)
+			h.charts.publishVariants("0.8.32", "0.8.32", "0.6.0", common)
+			h.charts.publishVariants("0.8.33", "0.8.32", "0.6.0", common)
+			h.charts.publishVariants("0.8.35", "0.8.32", "0.6.0", common)
+			h.charts.publishVariants("0.9.0", "0.9.0", "0.8.32", common)
+
+			res, err := h.run(t, check)
+			if err == nil {
+				t.Fatalf("box 0.9.0 updated an install on chart 0.8.31 below its floor %s: target %s, %d steps, %d applies",
+					InstallFloor, res.Target, len(res.Steps), len(h.app.calls))
+			}
+			for _, want := range []string{"install floor " + InstallFloor, "no stepping stone ran", "sudo box update"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not name %q", err, want)
+				}
+			}
+			if strings.HasSuffix(err.Error(), ".") {
+				t.Errorf("refusal %q ends with a full stop", err)
+			}
+			if res.Installed != "0.8.31" || len(res.Steps) != 0 || len(h.app.calls) != 0 {
+				t.Fatalf("refused result = %+v with %d applies, want no steps or applies", res, len(h.app.calls))
+			}
+			if len(h.charts.floors) != 0 || len(h.charts.loads) != 0 {
+				t.Fatalf("refused update listed or loaded charts: floors=%v loads=%v", h.charts.floors, h.charts.loads)
+			}
+		})
+	}
+}
+
+func TestUpdaterFloorAllowsAReleaseAtOrAboveIt(t *testing.T) {
+	h := newHarness(t)
+	h.u.Floor = InstallFloor
+	h.u.BoxVersion = "0.9.0"
+	h.rel.state.ChartVersion = "0.8.32"
+	common := variants(digestA)
+	h.charts.publishVariants("0.8.32", "0.8.32", "0.8.32", common)
+	h.charts.publishVariants("0.8.33", "0.8.32", "0.8.32", common)
+	h.charts.publishVariants("0.9.0", "0.9.0", "0.8.32", common)
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("floor-satisfying update: %v\n%s", err, h.out)
+	}
+	if res.Target != "0.9.0" || len(res.Steps) != 1 || len(h.app.calls) != 2 {
+		t.Fatalf("result = %+v with %d applies, want one step to 0.9.0 and two applies", res, len(h.app.calls))
+	}
+}
+
+// The stone box 0.8.32 compiles InstallFloor 0.6.0, so its own update of
+// 0.8.31 proceeds while a 0.9.0 box refuses it.
+func TestUpdaterFloorLetsTheStoneBoxUpdateBelowTheNewFloor(t *testing.T) {
+	h := newHarness(t)
+	h.u.Floor = "0.6.0"
+	h.u.BoxVersion = "0.8.32"
+	h.rel.state.ChartVersion = "0.8.31"
+	common := variants(digestA)
+	h.charts.publishVariants("0.8.31", "0.8.32", "0.6.0", common)
+	h.charts.publishVariants("0.8.32", "0.8.32", "0.6.0", common)
+	h.charts.publishVariants("0.8.35", "0.8.32", "0.6.0", common)
+	h.charts.publishVariants("0.9.0", "0.9.0", "0.8.32", common)
+
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatalf("stone-box update: %v\n%s", err, h.out)
+	}
+	if res.Target != "0.8.35" || len(res.Steps) != 1 || len(h.app.calls) != 2 {
+		t.Fatalf("result = %+v with %d applies, want one step to 0.8.35 and two applies", res, len(h.app.calls))
+	}
+}
+
 // notices records what the run told it: the events a person who is not watching
 // would read, in the order they happened.
 type notices struct{ got []Notice }

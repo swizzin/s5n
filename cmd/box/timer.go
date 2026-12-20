@@ -28,6 +28,9 @@ type timerRun struct {
 	Now func() time.Time
 	Out say.Reporter
 
+	// Stones runs the install-floor pass when a wake is due, before Update.
+	// Nil skips it.
+	Stones func(context.Context) (bool, error)
 	// Update runs only when a check is due: box, then charts.
 	Update func(context.Context) error
 	// Health is read after Update on a due wake whatever it returned, and alone
@@ -57,10 +60,17 @@ func (t timerRun) run(ctx context.Context) error {
 		return err
 	}
 	if state.Due(t.now(), t.Conf.Interval) {
-		// Read health here, whatever Update returned: a failed check leaves
-		// LastCheck unwritten, so without this a registry outage would silence
-		// every health notice. The wake still exits 1.
-		err := t.Update(ctx)
+		// Read health here, whatever the stones or Update returned: a failed
+		// check leaves LastCheck unwritten, so without this a registry outage
+		// would silence every health notice. The wake still exits 1.
+		var err error
+		handled := false
+		if t.Stones != nil {
+			handled, err = t.Stones(ctx)
+		}
+		if err == nil && !handled {
+			err = t.Update(ctx)
+		}
 		if t.Health != nil {
 			t.Health(ctx)
 		}

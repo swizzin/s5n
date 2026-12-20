@@ -148,6 +148,162 @@ func TestTimerDueUpdatesThenReadsHealth(t *testing.T) {
 	}
 }
 
+// A due wake runs the floor stones before the update, then health even though
+// the stone wrote LastCheck: the due decision was already made.
+func TestTimerDueRunsStonesThenUpdateThenHealth(t *testing.T) {
+	now := at(4, 1)
+	state := &timerState{state: update.State{LastCheck: at(3, 0)}}
+	var events []string
+	var out bytes.Buffer
+	tr := timerRun{
+		Conf:  hostconf.Config{Timer: true, Interval: time.Hour},
+		Path:  "box.yaml",
+		State: state,
+		Now:   fixed(now),
+		Out:   &say.Plain{W: &out},
+		Stones: func(context.Context) (bool, error) {
+			events = append(events, "stones")
+			// The stone writes the same update.json another binary records.
+			s := state.state
+			s.Checked(now)
+			state.state = s
+			state.saves++
+			return false, nil
+		},
+		Update: func(context.Context) error {
+			events = append(events, "update")
+			return nil
+		},
+		Health: func(context.Context) { events = append(events, "health") },
+	}
+	if err := tr.run(context.Background()); err != nil {
+		t.Fatalf("timer: %v\n%s", err, out.String())
+	}
+	if !reflect.DeepEqual(events, []string{"stones", "update", "health"}) {
+		t.Fatalf("events = %v, want stones, update, health", events)
+	}
+	if !state.state.LastCheck.Equal(now) || state.saves != 1 {
+		t.Fatalf("LastCheck = %v with %d saves, want the stone's %v write and the update still run", state.state.LastCheck, state.saves, now)
+	}
+}
+
+func TestTimerOffAndNotDueRunNoStones(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		conf       hostconf.Config
+		last, now  time.Time
+		wantHealth int
+	}{
+		{"off", hostconf.Config{Timer: false, Interval: time.Hour}, at(3, 0), at(4, 1), 0},
+		{"not due", hostconf.Config{Timer: true, Interval: time.Hour}, at(4, 0), at(4, 1), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &timerState{state: update.State{LastCheck: tc.last}}
+			var events []string
+			var out bytes.Buffer
+			tr := timerRun{
+				Conf:  tc.conf,
+				Path:  "box.yaml",
+				State: state,
+				Now:   fixed(tc.now),
+				Out:   &say.Plain{W: &out},
+				Stones: func(context.Context) (bool, error) {
+					events = append(events, "stones")
+					return false, nil
+				},
+				Update: func(context.Context) error {
+					events = append(events, "update")
+					return nil
+				},
+				Health: func(context.Context) { events = append(events, "health") },
+			}
+			if err := tr.run(context.Background()); err != nil {
+				t.Fatalf("timer: %v\n%s", err, out.String())
+			}
+			if len(events) != tc.wantHealth {
+				t.Fatalf("events = %v, want only %d health reads and no stones or update", events, tc.wantHealth)
+			}
+			if tc.wantHealth == 1 && !reflect.DeepEqual(events, []string{"health"}) {
+				t.Fatalf("events = %v, want health read alone", events)
+			}
+			if state.saves != 0 || !state.state.LastCheck.Equal(tc.last) {
+				t.Fatalf("state = %+v with %d saves, want unchanged", state.state, state.saves)
+			}
+		})
+	}
+}
+
+func TestTimerDueRunsStonesBeforeStrictValuesParse(t *testing.T) {
+	values := writeValues(t, "1: bad\n")
+	o := stoneFlags(t, "--values", values)
+	now := at(4, 1)
+	state := &timerState{state: update.State{LastCheck: at(3, 0)}}
+	var events []string
+	updated := false
+	var out bytes.Buffer
+	tr := timerRun{
+		Conf:  hostconf.Config{Timer: true, Interval: time.Hour},
+		Path:  "box.yaml",
+		State: state,
+		Now:   fixed(now),
+		Out:   &say.Plain{W: &out},
+		Stones: func(context.Context) (bool, error) {
+			events = append(events, "stones")
+			s := state.state
+			s.Checked(now)
+			state.state = s
+			return false, nil
+		},
+		Update: timerUpdate(o, func(context.Context) error {
+			updated = true
+			events = append(events, "update")
+			return nil
+		}),
+		Health: func(context.Context) { events = append(events, "health") },
+	}
+	err := tr.run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "mapping keys must be plain strings") {
+		t.Fatalf("timer = %v, want the strict malformed-values error after the stone", err)
+	}
+	if !reflect.DeepEqual(events, []string{"stones", "health"}) {
+		t.Fatalf("events = %v, want the stone before the values parse, then health", events)
+	}
+	if updated {
+		t.Fatal("malformed values still reached the box and chart update")
+	}
+	if !state.state.LastCheck.Equal(now) {
+		t.Fatalf("LastCheck = %v, want the stone's %v write", state.state.LastCheck, now)
+	}
+}
+
+func TestTimerReadsHealthAfterAFailedStone(t *testing.T) {
+	state := &timerState{state: update.State{LastCheck: at(3, 0)}}
+	events := 0
+	updated := false
+	var out bytes.Buffer
+	tr := timerRun{
+		Conf:  hostconf.Config{Timer: true, Interval: time.Hour},
+		Path:  "box.yaml",
+		State: state,
+		Now:   fixed(at(4, 1)),
+		Out:   &say.Plain{W: &out},
+		Stones: func(context.Context) (bool, error) {
+			return false, errors.New("stone failed")
+		},
+		Update: func(context.Context) error { updated = true; return nil },
+		Health: func(context.Context) { events++ },
+	}
+	if err := tr.run(context.Background()); err == nil || !strings.Contains(err.Error(), "stone failed") {
+		t.Fatalf("timer = %v, want the stone's error", err)
+	}
+	if updated {
+		t.Fatal("a failed stone still ran the update")
+	}
+	if events != 1 {
+		t.Fatalf("health reads = %d, want 1 after a failed stone", events)
+	}
+}
+
 func TestTimerReadsHealthEvenWhenTheUpdateFails(t *testing.T) {
 	state := &timerState{}
 	body := &timerBody{updateErr: errors.New("the registry is down")}

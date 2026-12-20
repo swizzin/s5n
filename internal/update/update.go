@@ -277,6 +277,9 @@ type Updater struct {
 	PinStore PinStore
 	// BoxVersion is compared with every release's min-box; "dev" skips it.
 	BoxVersion string
+	// Floor is the install floor this box enforces on the installed release
+	// before planning; empty skips the check, as a stone box at an older floor.
+	Floor string
 	// K0sRunning is the version this host's k0s binary reports, or "" for a box whose
 	// cluster is not box's. Nil plans no k0s hop, and the one-minor rule never applies.
 	K0sRunning func(ctx context.Context) (string, error)
@@ -495,6 +498,16 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 			release.ReleaseName, namespace)
 	}
 	res.Installed = installed.ChartVersion
+	if u.Floor != "" {
+		below, err := BelowFloor(installed.ChartVersion, u.Floor)
+		if err != nil {
+			return res, err
+		}
+		if below {
+			return res, fmt.Errorf("installed release %s is below the install floor %s and no stepping stone ran; run `sudo box update` again",
+				installed.ChartVersion, u.Floor)
+		}
+	}
 	if opts.Retry {
 		// A held release the box already runs, or one it has moved past, is a step
 		// that ended: a passing step drops the failures at or below it.
