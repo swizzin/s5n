@@ -26,6 +26,8 @@ The same as [Sonarr](/apps/sonarr/), for films:
 
 ## A 4K instance
 
-`radarr-4k` has its own library (`/data/media/movies-4k`), category and address. Switch the
-`4k` entry on in the grant, as for [Sonarr](/apps/sonarr/#a-4k-instance), then run
-`box apply`.
+`radarr-4k` has its own library (`/data/media/movies-4k`), its own category and its own
+address. Root adds it to the grant with `sudo box allow radarr --instance 4k`. You turn it
+on with `apps.radarr.run: [radarr, radarr-4k]` in `~/.config/box/values.yaml`, or with
+`box install radarr --instance 4k`, as for [Sonarr](/apps/sonarr/#a-4k-instance). Run
+`box apply` after editing the file.

@@ -31,5 +31,7 @@ beside `bazarr`, reading `sonarr-4k` and `radarr-4k`.
 
 ## A 4K instance
 
-Switch the `4k` entry on under `apps.bazarr.instances` in the grant, as for
-[Sonarr](/apps/sonarr/#a-4k-instance), then run `box apply`.
+Root adds `bazarr-4k` to the grant with `sudo box allow bazarr --instance 4k`. You turn it
+on with `apps.bazarr.run: [bazarr, bazarr-4k]` in `~/.config/box/values.yaml`, or with
+`box install bazarr --instance 4k`, as for [Sonarr](/apps/sonarr/#a-4k-instance). Run
+`box apply` after editing the file.
