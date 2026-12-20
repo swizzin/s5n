@@ -278,21 +278,11 @@ func readPlatformK0s(path string) (string, error) {
 	return pins.K0s, nil
 }
 
-// previousK0s is the highest published release's k0s pin and the tag it was read from. A
-// tag with no platform.yaml is a release from before the platform layer, and no previous
-// pin to compare with.
+// previousK0s is the highest stable published release's k0s pin and the tag it was
+// read from. A tag with no platform.yaml is a release from before the platform layer,
+// and no previous pin to compare with.
 func previousK0s(p planner, tags []string) (string, string, error) {
-	var newest *semver.Version
-	tag := ""
-	for _, t := range tags {
-		v, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(t), tagPrefix))
-		if err != nil {
-			continue
-		}
-		if newest == nil || v.GreaterThan(newest) {
-			newest, tag = v, strings.TrimSpace(t)
-		}
-	}
+	tag := stableTag(tags, tagPrefix, "")
 	if tag == "" {
 		return "", "", nil
 	}

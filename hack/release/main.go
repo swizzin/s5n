@@ -17,6 +17,7 @@
 // Usage:
 //
 //	release decide              the push's verdict, KEY=VALUE on stdout
+//	release previous-tag        the newest stable tag of a family, s5n-v* or box-v*
 //	release notes PREV NEW      the s5n-v* release body between two refs
 //	release notes --all REF     every app image and platform pin a ref ships
 //	release images BASE HEAD    whether a pull request only bumps those files
@@ -35,8 +36,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-
-	"github.com/Masterminds/semver/v3"
 )
 
 func main() {
@@ -50,6 +49,8 @@ func main() {
 			usage()
 		}
 		err = decideCmd()
+	case "previous-tag":
+		err = previousTagCmd(os.Args[2:])
 	case "notes":
 		err = notesCmd(os.Args[2:])
 	case "images":
@@ -73,7 +74,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: release decide | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release floors | release bump")
+	fmt.Fprintln(os.Stderr, "usage: release decide | release previous-tag [--family s5n|box] [--exclude <tag>] | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release floors | release bump")
 	os.Exit(2)
 }
 
@@ -163,29 +164,14 @@ func (p planner) decide() (Decision, error) {
 	return decideRange(changed, files[0], files[1], files[2], files[3], version)
 }
 
-// lastTag is the highest s5n-v* tag by semver, and its version without the prefix; empty
-// when the family has never been released.
+// lastTag is the highest stable s5n-v* tag by semver and its version without the
+// prefix; empty when the family has never had a stable release.
 func (p planner) lastTag() (tag, version string, err error) {
-	out, err := p.git("tag", "--list", tagPrefix+"*")
+	tag, err = p.previousTag(tagPrefix, "")
 	if err != nil {
 		return "", "", err
 	}
-	var best *semver.Version
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		v := strings.TrimPrefix(line, tagPrefix)
-		sv, err := semver.NewVersion(v)
-		if err != nil {
-			continue
-		}
-		if best == nil || sv.GreaterThan(best) {
-			best, tag, version = sv, line, v
-		}
-	}
-	return tag, version, nil
+	return tag, strings.TrimPrefix(tag, tagPrefix), nil
 }
 
 // changedSince is the net diff between the tag and HEAD, so a merge commit contributes the
