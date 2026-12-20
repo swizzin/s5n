@@ -1361,8 +1361,8 @@ root, and `--check` lists them without running any. `box apply` and `box rollbac
 below the floor refuse before writing anything and name `box update`.
 
 box compiles the raises in oldest-first: each row gives the new floor and the newest box
-that still reads the previous floor. Raising the floor is one change: delete the
-compatibility code and add its row, naming a published box release, in the same commit.
+that still reads the previous floor. The row lands first, naming a published box release,
+and the compatibility code it retires is deleted in the same release, never before the row.
 `hack/release floors` checks the table, keeps the floor at or below the chart's
 `upgrade-from`, and requires each stone's box tag outside a cut.
 
