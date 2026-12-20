@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	wantProfile = "profile s5n-runtime flags=(unconfined) {\n}\n"
-	wantDropIn  = "[Unit]\nAfter=apparmor.service\n\n[Service]\nAppArmorProfile=s5n-runtime\n"
+	wantProfile = "# box reloads containerd's default pod profile under this label\n" +
+		"profile s5n-runtime flags=(unconfined) {\n}\n"
+	priorProfile = "profile s5n-runtime flags=(unconfined) {\n}\n"
+	wantDropIn   = "[Unit]\nAfter=apparmor.service\n\n[Service]\nAppArmorProfile=s5n-runtime\n"
 )
 
 // fakeRunner records each host command and optionally fails or runs a hook.
@@ -373,5 +375,199 @@ func TestRemoveIsANoOpWhenNothingIsThere(t *testing.T) {
 	}
 	if len(r.calls) != 0 {
 		t.Errorf("Remove ran commands on a host with no bridge: %q", r.calls)
+	}
+}
+
+func TestContainerdDefaultProfileNamesTheRuntimeAndKeepsContainerdRules(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"abi/3.0", "tunables/global", "abstractions/base"} {
+		p := filepath.Join(root, appArmorDir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("# test macro\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := containerdDefaultProfile(root, "")
+	for _, want := range []string{
+		"abi <abi/3.0>,\n",
+		"#include <tunables/global>\n",
+		"profile cri-containerd.apparmor.d flags=(attach_disconnected,mediate_deleted) {\n",
+		"  #include <abstractions/base>\n",
+		"  signal (receive) peer=unconfined,\n",
+		"  signal (receive) peer=s5n-runtime,\n",
+		"  signal (send,receive) peer=cri-containerd.apparmor.d,\n",
+		"  signal (send,receive) peer=cri-containerd.apparmor.d//&unconfined,\n",
+		"  deny mount,\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "peer=/rootlesskit") {
+		t.Errorf("profile has a rootlesskit rule without one:\n%s", got)
+	}
+	withRootless := containerdDefaultProfile(root, "/usr/bin/rootlesskit")
+	if !strings.Contains(withRootless, "  signal (receive) peer=/usr/bin/rootlesskit,\n") {
+		t.Errorf("profile missing the rootlesskit rule:\n%s", withRootless)
+	}
+	// Without /etc/apparmor.d macros, fall back to defining @{PROC} only.
+	bare := containerdDefaultProfile(t.TempDir(), "")
+	if !strings.HasPrefix(bare, "@{PROC}=/proc/\n\nprofile ") {
+		t.Errorf("bare profile = %q", bare)
+	}
+}
+
+func TestEnsureReloadsLoadedContainerdDefaultProfile(t *testing.T) {
+	root := appArmorRoot(t, "Y\n", one())
+	profilePath := filepath.Join(root, profileFile)
+	profiles := filepath.Join(root, profilesFile)
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profilePath, []byte(priorProfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profiles), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profiles, []byte("cri-containerd.apparmor.d (enforce)\ns5n-runtime (unconfined)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	var reloadedText string
+	runInput := func(_ context.Context, input, name string, args ...string) error {
+		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+		reloadedText = input
+		return nil
+	}
+	run := func(_ context.Context, name string, args ...string) error {
+		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+		return nil
+	}
+	changed, err := Ensure(context.Background(), Options{Root: root, Run: run, RunInput: runInput})
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !changed {
+		t.Error("Ensure reported no change when it wrote the drop-in")
+	}
+	if len(calls) != 3 || calls[0] != "apparmor_parser -Kr "+profilePath || calls[1] != "apparmor_parser -Kr" || calls[2] != "systemctl daemon-reload" {
+		t.Errorf("calls = %q, want the runtime profile load, containerd reload then daemon-reload", calls)
+	}
+	if reloadedText == "" {
+		t.Fatal("Ensure did not reload cri-containerd.apparmor.d")
+	}
+	if !strings.Contains(reloadedText, "signal (receive) peer=s5n-runtime,") {
+		t.Errorf("reloaded profile does not allow signals from %s:\n%s", ProfileName, reloadedText)
+	}
+}
+
+func TestEnsureFailsWhenContainerdDefaultProfileCannotReload(t *testing.T) {
+	root := appArmorRoot(t, "Y\n", one())
+	profilePath := filepath.Join(root, profileFile)
+	profiles := filepath.Join(root, profilesFile)
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profilePath, []byte(priorProfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profiles), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profiles, []byte("cri-containerd.apparmor.d (enforce)\ns5n-runtime (unconfined)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runInput := func(_ context.Context, input, name string, args ...string) error {
+		if name == "apparmor_parser" && len(args) == 1 && args[0] == "-Kr" && strings.Contains(input, containerdProfileName) {
+			return errors.New("parser refused replacement")
+		}
+		return nil
+	}
+	run := func(_ context.Context, name string, args ...string) error { return nil }
+	if _, err := Ensure(context.Background(), Options{Root: root, Run: run, RunInput: runInput}); err == nil {
+		t.Fatal("Ensure succeeded although the containerd default profile did not reload")
+	}
+	if DropInPresent(root) {
+		t.Error("Ensure wrote the drop-in after a failed containerd profile reload")
+	}
+}
+
+// An old bridge profile file triggers the one-time process-policy reload; once
+// the revised profile is on disk, Ensure is a no-op with containerd loaded.
+func TestEnsureReloadsContainerdProfileOnceAndIsIdempotent(t *testing.T) {
+	root := appArmorRoot(t, "Y\n", one())
+	profilePath := filepath.Join(root, profileFile)
+	profiles := filepath.Join(root, profilesFile)
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profilePath, []byte(priorProfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profiles), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profiles, []byte("cri-containerd.apparmor.d (enforce)\ns5n-runtime (unconfined)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	run := func(_ context.Context, name string, args ...string) error {
+		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+		return nil
+	}
+	runInput := func(_ context.Context, input, name string, args ...string) error {
+		if !strings.Contains(input, "signal (receive) peer="+ProfileName+",") {
+			t.Fatalf("reloaded profile does not carry the runtime peer: %q", input)
+		}
+		calls = append(calls, strings.Join(append([]string{name}, args...), " "))
+		return nil
+	}
+	opts := Options{Root: root, Run: run, RunInput: runInput}
+	changed, err := Ensure(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("first Ensure: %v", err)
+	}
+	if !changed {
+		t.Error("first Ensure reported no change while replacing the profile text")
+	}
+	if len(calls) != 3 {
+		t.Fatalf("first Ensure calls = %q, want profile load, containerd reload, daemon reload", calls)
+	}
+	calls = nil
+	changed, err = Ensure(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("second Ensure: %v", err)
+	}
+	if changed || len(calls) != 0 {
+		t.Errorf("second Ensure = changed %v, calls %q; want an idempotent no-op", changed, calls)
+	}
+}
+
+// A stdin-less test seam must fail instead of silently reloading an empty profile.
+func TestEnsureRequiresRunInputWhenReloadingContainerdProfile(t *testing.T) {
+	root := appArmorRoot(t, "Y\n", one())
+	profilePath := filepath.Join(root, profileFile)
+	profiles := filepath.Join(root, profilesFile)
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profilePath, []byte(priorProfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profiles), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profiles, []byte("cri-containerd.apparmor.d (enforce)\ns5n-runtime (unconfined)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(_ context.Context, name string, args ...string) error { return nil }
+	if _, err := Ensure(context.Background(), Options{Root: root, Run: run}); err == nil || !strings.Contains(err.Error(), "RunInput") {
+		t.Fatalf("Ensure with a stdin-less runner = %v, want a RunInput refusal", err)
+	}
+	if DropInPresent(root) {
+		t.Error("Ensure wrote the drop-in after refusing the containerd profile reload")
 	}
 }

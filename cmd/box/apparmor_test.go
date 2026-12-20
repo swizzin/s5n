@@ -172,6 +172,30 @@ func TestConfigureEnsureOnlyOnManagedRootHost(t *testing.T) {
 	}
 }
 
+func TestConfigureEnsureLeavesARetiredK0sProfileAlone(t *testing.T) {
+	root := appArmorTestRoot(t, true, true)
+	useHostAppArmorRoot(t, root)
+	useEuid(t, 0)
+	previous := configureHostAppArmorRetired
+	configureHostAppArmorRetired = func(context.Context) bool { return true }
+	t.Cleanup(func() { configureHostAppArmorRetired = previous })
+	called := 0
+	useHostAppArmorEnsure(t, func(context.Context, hostapparmor.Options) (bool, error) {
+		called++
+		return true, nil
+	})
+	var out bytes.Buffer
+	if err := ensureConfigureAppArmor(context.Background(), appArmorRecordPath(t, bootstrap.SourceK0sManaged), false, &say.Plain{W: &out}); err != nil {
+		t.Fatalf("ensureConfigureAppArmor: %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("Ensure called %d times on a k0s that manages AppArmor", called)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("a retired k0s configure warned: %q", out.String())
+	}
+}
+
 func TestConfigureEnsureChangedPrintsRestartWarning(t *testing.T) {
 	root := appArmorTestRoot(t, true, true)
 	useHostAppArmorRoot(t, root)

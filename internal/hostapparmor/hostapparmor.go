@@ -19,19 +19,24 @@ import (
 
 // Host paths box owns for the AppArmor runtime bridge.
 const (
-	ProfileName    = "s5n-runtime"
-	profileFile    = "etc/apparmor.d/s5n-runtime"
-	dropInFile     = "etc/systemd/system/k0scontroller.service.d/10-s5n-apparmor.conf"
-	enabledFile    = "sys/module/apparmor/parameters/enabled"
-	securityFS     = "sys/kernel/security/apparmor"
-	profilesFile   = "sys/kernel/security/apparmor/profiles"
-	restrictedFile = "proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"
+	ProfileName           = "s5n-runtime"
+	containerdProfileName = "cri-containerd.apparmor.d"
+	profileFile           = "etc/apparmor.d/s5n-runtime"
+	dropInFile            = "etc/systemd/system/k0scontroller.service.d/10-s5n-apparmor.conf"
+	enabledFile           = "sys/module/apparmor/parameters/enabled"
+	securityFS            = "sys/kernel/security/apparmor"
+	profilesFile          = "sys/kernel/security/apparmor/profiles"
+	restrictedFile        = "proc/sys/kernel/apparmor_restrict_unprivileged_unconfined"
+	appArmorDir           = "etc/apparmor.d"
 )
 
 // The profile grants everything unconfined grants; only the label changes, so
 // runc's change into a pod profile is not stacked with AppArmor's special
-// unconfined profile.
-const profileContents = "profile " + ProfileName + " flags=(unconfined) {\n}\n"
+// unconfined profile. The comment revision makes a box upgrading from the old
+// profile text reload containerd's loaded default profile once; later runs see
+// the file unchanged and do not touch the loaded policy again.
+const profileContents = "# box reloads containerd's default pod profile under this label\n" +
+	"profile " + ProfileName + " flags=(unconfined) {\n}\n"
 
 const dropInContents = "[Unit]\n" +
 	"After=apparmor.service\n" +
@@ -52,6 +57,9 @@ type Options struct {
 	Root string
 	// Run runs a host command (apparmor_parser, systemctl); nil uses the host.
 	Run func(ctx context.Context, name string, args ...string) error
+	// RunInput runs a host command with input on stdin (apparmor_parser
+	// reading a profile from stdin); nil uses the host.
+	RunInput func(ctx context.Context, input, name string, args ...string) error
 }
 
 func rootOr(root string) string {
@@ -87,12 +95,17 @@ func Probe(root string) State {
 
 // Loaded reports whether the s5n-runtime profile is loaded in the kernel.
 func Loaded(root string) bool {
+	return profileLoaded(root, ProfileName)
+}
+
+// profileLoaded reports whether name is in the kernel's loaded-profile list.
+func profileLoaded(root, name string) bool {
 	data, err := os.ReadFile(filepath.Join(rootOr(root), profilesFile))
 	if err != nil {
 		return false
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, ProfileName+" (") {
+		if strings.HasPrefix(line, name+" (") {
 			return true
 		}
 	}
@@ -119,14 +132,17 @@ func Ensure(ctx context.Context, opts Options) (changed bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("write %s: %w", profilePath, err)
 	}
-	if wroteProfile || !Loaded(root) {
+	reload := wroteProfile || !Loaded(root)
+	if reload {
 		if err := runHost(ctx, opts, "apparmor_parser", "-Kr", profilePath); err != nil {
 			return wroteProfile, fmt.Errorf("load AppArmor profile %s: %w", profilePath, err)
 		}
 		changed = true
 	}
-	if wroteProfile {
-		changed = true
+	if reload {
+		if err := replaceContainerdProfile(ctx, root, opts); err != nil {
+			return changed, err
+		}
 	}
 	dropInPath := filepath.Join(root, dropInFile)
 	wroteDropIn, err := writeIfChanged(dropInPath, dropInContents)
@@ -140,6 +156,120 @@ func Ensure(ctx context.Context, opts Options) (changed bool, err error) {
 		changed = true
 	}
 	return changed, nil
+}
+
+// replaceContainerdProfile reloads containerd's default pod profile when it is
+// already loaded. containerd generates that profile with its daemon's current
+// AppArmor label in the signal-receive rule and does not replace an already
+// loaded one; a box moving onto the s5n-runtime profile would otherwise keep
+// signaling from s5n-runtime denied for pods created under RuntimeDefault.
+func replaceContainerdProfile(ctx context.Context, root string, opts Options) error {
+	if !profileLoaded(root, containerdProfileName) {
+		return nil
+	}
+	text := containerdDefaultProfile(root, rootlessKitPath())
+	if err := runHostInput(ctx, opts, text, "apparmor_parser", "-Kr"); err != nil {
+		return fmt.Errorf("reload %s for the %s runtime profile: %w", containerdProfileName, ProfileName, err)
+	}
+	return nil
+}
+
+// rootlessKitPath is containerd's own check for the RootlessKit rule its
+// default profile includes when the binary is installed.
+func rootlessKitPath() string {
+	path, err := exec.LookPath("rootlesskit")
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
+// containerdDefaultProfile renders containerd's default pod AppArmor profile
+// with this host's runtime as its daemon profile. The rules follow containerd
+// v2.3's contrib/apparmor/template.go; box only reloads the profile containerd
+// itself generated, with the new daemon label containerd will run under.
+func containerdDefaultProfile(root, rootlessKit string) string {
+	var b strings.Builder
+	if appArmorMacroExists(root, "abi/3.0") {
+		b.WriteString("abi <abi/3.0>,\n")
+	}
+	if appArmorMacroExists(root, "tunables/global") {
+		b.WriteString("#include <tunables/global>\n")
+	} else {
+		b.WriteString("@{PROC}=/proc/\n")
+	}
+	b.WriteString("\nprofile " + containerdProfileName + " flags=(attach_disconnected,mediate_deleted) {\n")
+	if appArmorMacroExists(root, "abstractions/base") {
+		b.WriteString("  #include <abstractions/base>\n")
+	}
+	rootless := ""
+	if rootlessKit != "" {
+		rootless = "  # https://github.com/containerd/nerdctl/issues/2730\n  signal (receive) peer=" + rootlessKit + ",\n"
+	}
+	profile := strings.NewReplacer(
+		"{{NAME}}", containerdProfileName,
+		"{{DAEMON}}", ProfileName,
+		"{{ROOTLESS}}", rootless,
+	).Replace(`
+
+  network,
+  # Disallow AF_ALG (Linux kernel crypto API); see https://copy.fail/
+  deny network alg,
+  # Disallow AF_VSOCK to prevent host/guest communication.
+  deny network vsock,
+  capability,
+  file,
+  umount,
+  # Host (privileged) processes may send signals to container processes.
+  signal (receive) peer=unconfined,
+  # runc may send signals to container processes.
+  signal (receive) peer=runc,
+  # crun may send signals to container processes.
+  signal (receive) peer=crun,
+  # Manager may send signals to container processes.
+  signal (receive) peer={{DAEMON}},
+  # Container processes may send signals amongst themselves.
+  signal (send,receive) peer={{NAME}},
+  # With kernel.apparmor_restrict_unprivileged_unconfined=1, an unprivileged
+  # profile change is converted to stacking, producing "{{NAME}}//&unconfined".
+  # Allow signals to peers with this stacked label as well.
+  signal (send,receive) peer={{NAME}}//&unconfined,
+{{ROOTLESS}}
+  deny @{PROC}/* w,   # deny write for all files directly in /proc (not in a subdir)
+  # deny write to files not in /proc/<number>/** or /proc/sys/**
+  deny @{PROC}/{[^1-9/],[^1-9/][^0-9/],[^1-9s/][^0-9y/][^0-9s/],[^1-9/][^0-9/][^0-9/][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,  # deny /proc/sys except /proc/sys/k* (effectively /proc/sys/kernel)
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,  # deny everything except shm* in /proc/sys/kernel/
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+
+  deny mount,
+
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # allow processes within the container to trace each other,
+  # provided all other LSM and yama setting allow it.
+  ptrace (trace,tracedby,read,readby) peer={{NAME}},
+  # Same stacked-label peer as the signal rule above.
+  ptrace (trace,tracedby,read,readby) peer={{NAME}}//&unconfined,
+}
+`)
+	b.WriteString(profile)
+	return b.String()
+}
+
+// appArmorMacroExists reports whether containerd would find the named AppArmor
+// include or ABI macro under root's /etc/apparmor.d.
+func appArmorMacroExists(root, name string) bool {
+	_, err := os.Stat(filepath.Join(rootOr(root), appArmorDir, name))
+	return err == nil
 }
 
 // Reload reloads the profile text when present.
@@ -213,6 +343,27 @@ func removeFile(path string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// runHostInput runs one command with stdin through the caller's runner or
+// this host.
+func runHostInput(ctx context.Context, opts Options, input, name string, args ...string) error {
+	if opts.RunInput != nil {
+		return opts.RunInput(ctx, input, name, args...)
+	}
+	if opts.Run != nil {
+		return fmt.Errorf("run %s with input: Options.RunInput is nil (Options.Run cannot carry stdin)", name)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if said := strings.TrimSpace(string(out)); said != "" {
+			return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, said)
+		}
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
 }
 
 // runHost runs one command through the caller's runner or this host.
