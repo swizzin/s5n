@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,6 +85,153 @@ func TestCheckUpgradeFrom(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCheckUpgradeFromOldBox: an old-box scenario starts below the chart's upgrade-from
+// and its release is covered by the shipped floor table's stepping stone.
+func TestCheckUpgradeFromOldBox(t *testing.T) {
+	tests := []struct {
+		name         string
+		chart        []byte
+		e2e          []byte
+		oldBox       [][]byte
+		wantErr      []string
+		namesOldFile int
+	}{
+		{
+			name:   "an old-box scenario from 0.6.0 is covered by the stone",
+			chart:  chartYAML("0.8.32"),
+			e2e:    e2eSh("0.8.32"),
+			oldBox: [][]byte{e2eSh("0.6.0")},
+		},
+		{
+			name:   "an old-box scenario from 0.8.31 is covered by the stone",
+			chart:  chartYAML("0.8.32"),
+			e2e:    e2eSh("0.8.32"),
+			oldBox: [][]byte{e2eSh("0.8.31")},
+		},
+		{
+			name:   "two old-box scenarios are both checked",
+			chart:  chartYAML("0.8.32"),
+			e2e:    e2eSh("0.8.32"),
+			oldBox: [][]byte{e2eSh("0.6.0"), e2eSh("0.8.31")},
+		},
+		{
+			name:         "an old-box scenario below the oldest release is refused",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.32"),
+			oldBox:       [][]byte{e2eSh("0.5.9")},
+			wantErr:      []string{"UPGRADE_FROM 0.5.9", "older than 0.6.0"},
+			namesOldFile: 0,
+		},
+		{
+			name:         "an old-box scenario at the floor is refused",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.32"),
+			oldBox:       [][]byte{e2eSh("0.8.32")},
+			wantErr:      []string{"UPGRADE_FROM is 0.8.32", "not below", upgradeFromKey + " 0.8.32"},
+			namesOldFile: 0,
+		},
+		{
+			name:         "an old-box scenario above the floor is refused",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.32"),
+			oldBox:       [][]byte{e2eSh("0.9.0")},
+			wantErr:      []string{"UPGRADE_FROM is 0.9.0", "not below"},
+			namesOldFile: 0,
+		},
+		{
+			name:         "an old-box scenario names no release",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.32"),
+			oldBox:       [][]byte{[]byte("#!/usr/bin/env bash\n")},
+			wantErr:      []string{"no UPGRADE_FROM= line"},
+			namesOldFile: 0,
+		},
+		{
+			name:         "an old-box scenario has a malformed UPGRADE_FROM",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.32"),
+			oldBox:       [][]byte{e2eSh("next")},
+			wantErr:      []string{"UPGRADE_FROM \"next\" is not a version"},
+			namesOldFile: 0,
+		},
+		{
+			name:         "the main scenario's drift is still refused with an old-box path present",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.31"),
+			oldBox:       [][]byte{e2eSh("0.6.0")},
+			wantErr:      []string{"UPGRADE_FROM is 0.8.31", upgradeFromKey + " is 0.8.32", e2eFile, chartFile},
+			namesOldFile: -1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkOldBoxCase(t, tt.chart, tt.e2e, tt.oldBox, tt.wantErr, tt.namesOldFile)
+		})
+	}
+}
+
+// writeOldBoxCase writes one chart, main upgrade scenario and old-box scenarios.
+func writeOldBoxCase(t *testing.T, chart, e2e []byte, oldBox [][]byte) (string, string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	chartPath := filepath.Join(dir, chartFile)
+	e2ePath := filepath.Join(dir, e2eFile)
+	for _, f := range []struct {
+		path string
+		body []byte
+	}{
+		{chartPath, chart},
+		{e2ePath, e2e},
+	} {
+		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.path, f.body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldPaths := make([]string, len(oldBox))
+	for i, body := range oldBox {
+		oldPaths[i] = filepath.Join(dir, "hack", "e2e", "scenarios", fmt.Sprintf("old-box-%d.sh", i))
+		if err := os.MkdirAll(filepath.Dir(oldPaths[i]), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(oldPaths[i], body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return chartPath, e2ePath, oldPaths
+}
+
+// checkOldBoxCase runs checkUpgradeFrom over a written fixture and asserts its answer.
+func checkOldBoxCase(t *testing.T, chart, e2e []byte, oldBox [][]byte, wantErr []string, namesOldFile int) {
+	t.Helper()
+	chartPath, e2ePath, oldPaths := writeOldBoxCase(t, chart, e2e, oldBox)
+	_, err := checkUpgradeFrom(chartPath, e2ePath, oldPaths...)
+	if len(wantErr) == 0 {
+		if err != nil {
+			t.Fatalf("checkUpgradeFrom: %v", err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatal("checkUpgradeFrom accepted the old-box scenario")
+	}
+	for _, want := range wantErr {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not name %q", err, want)
+		}
+	}
+	if namesOldFile >= 0 {
+		if namesOldFile >= len(oldPaths) {
+			t.Fatalf("bad namesOldFile %d", namesOldFile)
+		}
+		if !strings.Contains(err.Error(), oldPaths[namesOldFile]) {
+			t.Errorf("refusal %q does not name the old-box scenario file", err)
+		}
 	}
 }
 
@@ -185,7 +333,11 @@ func TestTheShippedFloorTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkInstallFloor(f, nil, false); err != nil {
+	var tags []string
+	for _, row := range update.FloorHistory {
+		tags = append(tags, boxTagPrefix+row.Stone)
+	}
+	if err := checkInstallFloor(f, tags, false); err != nil {
 		t.Fatalf("the shipped install floor table: %v", err)
 	}
 }

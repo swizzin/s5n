@@ -210,15 +210,20 @@ func TestOCIPicksTheNewestReleaseBoxCanUse(t *testing.T) {
 	c := newCharts(t)
 	// This box matches the shipped chart, the newest it can use.
 	box := chartVersion(t, c.chart(t))
+	nextVersion, err := parseVersion(box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := fmt.Sprintf("%d.%d.%d", nextVersion.Major(), nextVersion.Minor(), nextVersion.Patch()+1)
 
-	// A second release, 0.9.0, whose floor is above this box.
+	// A second release, one patch above the shipped chart, whose floor is above this box.
 	data := packageChart(t, filepath.Join("..", "..", "charts", "s5n"))
 	ch, err := loader.LoadArchive(bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	setChartVersion(t, ch, "0.9.0", "9.9.9")
-	c.push(t, "0.9.0", archiveChart(t, ch))
+	setChartVersion(t, ch, next, "9.9.9")
+	c.push(t, next, archiveChart(t, ch))
 
 	var log bytes.Buffer
 	src := c.source(box)
@@ -227,10 +232,10 @@ func TestOCIPicksTheNewestReleaseBoxCanUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pull: %v\n%s", err, log.String())
 	}
-	if got.Version == "0.9.0" {
-		t.Fatalf("installed 0.9.0 although it needs box 9.9.9")
+	if got.Version == next {
+		t.Fatalf("installed %s although it needs box 9.9.9", next)
 	}
-	if !strings.Contains(log.String(), "0.9.0 is newer but needs box 9.9.9") {
+	if !strings.Contains(log.String(), next+" is newer but needs box 9.9.9") {
 		t.Fatalf("the skipped release is not named:\n%s", log.String())
 	}
 }

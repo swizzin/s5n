@@ -72,8 +72,8 @@ func e2eUpgradeFrom(path string) (string, error) {
 }
 
 // checkUpgradeFrom: the e2e's upgrade scenario installs the release the chart's floor names,
-// or the two have drifted and the scenario proves a floor no user is promised.
-func checkUpgradeFrom(chartPath, e2ePath string) (chartFloors, error) {
+// and any old-box scenario installs a release below it that the shipped floor table steps over.
+func checkUpgradeFrom(chartPath, e2ePath string, oldBoxPaths ...string) (chartFloors, error) {
 	f, err := readChartFloors(chartPath)
 	if err != nil {
 		return f, err
@@ -89,7 +89,42 @@ func checkUpgradeFrom(chartPath, e2ePath string) (chartFloors, error) {
 		return f, fmt.Errorf("%s's UPGRADE_FROM is %s but %s's %s is %s: the upgrade scenario installs the release the floor names",
 			e2ePath, e2e, chartPath, upgradeFromKey, f.UpgradeFrom)
 	}
+	for _, oldBoxPath := range oldBoxPaths {
+		if err := checkOldBoxUpgradeFrom(oldBoxPath, chartPath, f.UpgradeFrom); err != nil {
+			return f, err
+		}
+	}
 	return f, nil
+}
+
+// checkOldBoxUpgradeFrom: an old-box scenario starts below the chart's upgrade-from and
+// the shipped floor table has a stepping stone for its release.
+func checkOldBoxUpgradeFrom(path, chartPath, chartUpgradeFrom string) error {
+	from, err := e2eUpgradeFrom(path)
+	if err != nil {
+		return err
+	}
+	fromV, err := semver.NewVersion(strings.TrimSpace(from))
+	if err != nil {
+		return fmt.Errorf("%s's UPGRADE_FROM %q is not a version: %v", path, from, err)
+	}
+	upgradeFrom, err := semver.NewVersion(strings.TrimSpace(chartUpgradeFrom))
+	if err != nil {
+		return fmt.Errorf("%s: %s %q is not a version: %v", chartPath, upgradeFromKey, chartUpgradeFrom, err)
+	}
+	if !fromV.LessThan(upgradeFrom) {
+		return fmt.Errorf("%s's UPGRADE_FROM is %s, not below %s's %s %s: an old-box scenario installs a release below the floor",
+			path, from, chartPath, upgradeFromKey, chartUpgradeFrom)
+	}
+	step, err := update.NextStone(from, update.InstallFloor, update.FloorHistory,
+		[]release.Published{{Version: update.InstallFloor, MinBox: update.InstallFloor}})
+	if err != nil {
+		return fmt.Errorf("%s's UPGRADE_FROM %s is not covered by box's install floor table: %w", path, from, err)
+	}
+	if step == nil {
+		return fmt.Errorf("%s's UPGRADE_FROM is %s, not below the install floor %s", path, from, update.InstallFloor)
+	}
+	return nil
 }
 
 // cutInProgress reports whether Chart.yaml's version is a release still to be tagged: no
@@ -116,6 +151,7 @@ func cutInProgress(version string, tags []string) (bool, error) {
 // runs on every pull request, the second is a file against the tag before it, and the third
 // builds the box the floor names, so it runs only at a cut.
 func floorsCmd() error {
+	// Release's old-box e2e from 0.6.0 plugs in as an additional path here when it lands.
 	f, err := checkUpgradeFrom(chartFile, e2eFile)
 	if err != nil {
 		return err

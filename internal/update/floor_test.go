@@ -26,6 +26,7 @@ func TestValidateFloorHistory(t *testing.T) {
 		wantErr string
 	}{
 		{name: "empty today", history: nil, floor: "0.6.0"},
+		{name: "the shipped row", history: []FloorRaise{{Floor: "0.8.32", Stone: "0.8.32"}}, floor: "0.8.32"},
 		{name: "two raises", history: two, floor: "1.0.0"},
 		{name: "floor does not rise", history: []FloorRaise{{Floor: "0.9.0", Stone: "0.8.25"}, {Floor: "0.9.0", Stone: "0.9.30"}}, floor: "0.9.0", wantErr: "does not rise"},
 		{name: "floor falls", history: []FloorRaise{{Floor: "0.9.0", Stone: "0.8.25"}, {Floor: "0.8.5", Stone: "0.9.30"}}, floor: "0.8.5", wantErr: "does not rise"},
@@ -55,6 +56,13 @@ func TestValidateFloorHistory(t *testing.T) {
 
 // TestTheShippedFloorTable validates the table box actually compiles in.
 func TestTheShippedFloorTable(t *testing.T) {
+	if InstallFloor != "0.8.32" {
+		t.Fatalf("InstallFloor = %s, want 0.8.32", InstallFloor)
+	}
+	want := []FloorRaise{{Floor: "0.8.32", Stone: "0.8.32"}}
+	if !reflect.DeepEqual(FloorHistory, want) {
+		t.Fatalf("FloorHistory = %+v, want %+v", FloorHistory, want)
+	}
 	if err := ValidateFloorHistory(FloorHistory, InstallFloor); err != nil {
 		t.Fatalf("the shipped floor table: %v", err)
 	}
@@ -76,6 +84,9 @@ func TestInstallFloorIsTheChartsUpgradeFrom(t *testing.T) {
 		if got != InstallFloor {
 			t.Fatalf("box's InstallFloor is %s but the chart's %s is %s", InstallFloor, release.UpgradeFromAnnotation, got)
 		}
+		if got != "0.8.32" {
+			t.Fatalf("box's InstallFloor is %s and the chart's %s is %s, want 0.8.32 on both", InstallFloor, release.UpgradeFromAnnotation, got)
+		}
 		return
 	}
 	t.Fatalf("charts/s5n/Chart.yaml has no %s annotation", release.UpgradeFromAnnotation)
@@ -87,8 +98,11 @@ func TestCheckInstallFloor(t *testing.T) {
 		refused   bool
 	}{
 		{installed: "0.5.9", refused: true},
-		{installed: "0.6.0"},
-		{installed: "0.8.0"},
+		{installed: "0.6.0", refused: true},
+		{installed: "0.8.0", refused: true},
+		{installed: "0.8.31", refused: true},
+		{installed: "0.8.32"},
+		{installed: "0.8.33"},
 	} {
 		err := CheckInstallFloor(tc.installed)
 		if tc.refused {
@@ -112,6 +126,11 @@ func TestPlanStones(t *testing.T) {
 		pub("1.0.0", "0.9.0"),
 		pub("1.1.0", "1.0.0"),
 	}
+	shippedReleases := []release.Published{
+		pub("0.8.32", "0.8.32"),
+		pub("0.8.33", "0.8.32"),
+		pub("0.9.0", "0.9.0"),
+	}
 	cases := []struct {
 		name      string
 		installed string
@@ -134,10 +153,42 @@ func TestPlanStones(t *testing.T) {
 			want:      nil,
 		},
 		{
-			name:      "below the floor with no recorded stone refuses",
+			name:      "below the oldest release refuses explicitly",
 			installed: "0.5.0",
 			floor:     "0.6.0",
-			wantErr:   "no stepping stone takes release",
+			wantErr:   "older than 0.6.0",
+		},
+		{
+			name:      "the shipped row takes 0.6.0 to box 0.8.32 and the newest 0.8.x release",
+			installed: "0.6.0",
+			floor:     InstallFloor,
+			history:   FloorHistory,
+			releases:  shippedReleases,
+			want:      []StoneStep{{Installed: "0.6.0", Stone: "0.8.32", Floor: "0.8.32", Reach: "0.8.33"}},
+		},
+		{
+			name:      "the shipped row takes 0.8.31 to box 0.8.32 and never 0.9.0",
+			installed: "0.8.31",
+			floor:     InstallFloor,
+			history:   FloorHistory,
+			releases:  shippedReleases,
+			want:      []StoneStep{{Installed: "0.8.31", Stone: "0.8.32", Floor: "0.8.32", Reach: "0.8.33"}},
+		},
+		{
+			name:      "the shipped table runs no stone at 0.8.32",
+			installed: "0.8.32",
+			floor:     InstallFloor,
+			history:   FloorHistory,
+			releases:  shippedReleases,
+			want:      nil,
+		},
+		{
+			name:      "the shipped table refuses an install older than 0.6.0",
+			installed: "0.5.9",
+			floor:     InstallFloor,
+			history:   FloorHistory,
+			releases:  shippedReleases,
+			wantErr:   "older than 0.6.0",
 		},
 		{
 			name:      "one raise picks its stone and reach",
@@ -230,4 +281,62 @@ func TestPlanStones(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNextStoneRefusesAnInstallOlderThanTheOldestRelease(t *testing.T) {
+	releases := []release.Published{
+		pub("0.8.32", "0.8.32"),
+		pub("0.8.33", "0.8.32"),
+		pub("0.9.0", "0.9.0"),
+	}
+	step, err := NextStone("0.5.9", InstallFloor, FloorHistory, releases)
+	if step != nil {
+		t.Fatalf("NextStone(0.5.9) = %+v, want a refusal, not a stepping stone", step)
+	}
+	if err == nil || !strings.Contains(err.Error(), "older than 0.6.0") || !strings.Contains(err.Error(), "oldest release box updates") || !strings.Contains(err.Error(), "bootstrap") {
+		t.Fatalf("NextStone(0.5.9) = %v, want the explicit below-oldest refusal", err)
+	}
+	if strings.Contains(err.Error(), "bug in box") || strings.Contains(err.Error(), "no stepping stone") {
+		t.Fatalf("NextStone(0.5.9) = %v, want the explicit refusal, not the row-match fallback", err)
+	}
+	steps, err := PlanStones("0.5.9", InstallFloor, FloorHistory, releases)
+	if steps != nil || err == nil || !strings.Contains(err.Error(), "older than 0.6.0") {
+		t.Fatalf("PlanStones(0.5.9) = %+v, %v; want the same explicit refusal", steps, err)
+	}
+}
+
+// TestTheShippedRowReachesOnlyTheNewestEightLineRelease replays the statechart's
+// StoneLandsOnFloor invariant against the shipped constants and the real stone plan.
+func TestTheShippedRowReachesOnlyTheNewestEightLineRelease(t *testing.T) {
+	releases := []release.Published{
+		pub("0.8.32", "0.8.32"),
+		pub("0.8.33", "0.8.32"),
+		pub("0.9.0", "0.9.0"),
+	}
+	for _, installed := range []string{"0.6.0", "0.8.31"} {
+		step, err := NextStone(installed, InstallFloor, FloorHistory, releases)
+		if err != nil {
+			t.Fatalf("NextStone(%s): %v", installed, err)
+		}
+		want := StoneStep{Installed: installed, Stone: "0.8.32", Floor: "0.8.32", Reach: "0.8.33"}
+		if step == nil || *step != want {
+			t.Fatalf("NextStone(%s) = %+v, want %+v", installed, step, want)
+		}
+		if step.Reach == "0.9.0" {
+			t.Fatalf("NextStone(%s) reached the 0.9.0 chart, whose min-box 0.9.0 the stone cannot meet", installed)
+		}
+		t.Logf("NextStone(%s) = stone %s, floor %s, reach %s", installed, step.Stone, step.Floor, step.Reach)
+		steps, err := PlanStones(installed, InstallFloor, FloorHistory, releases)
+		if err != nil {
+			t.Fatalf("PlanStones(%s): %v", installed, err)
+		}
+		if len(steps) != 1 || steps[0] != want {
+			t.Fatalf("PlanStones(%s) = %+v, want [%+v]", installed, steps, want)
+		}
+	}
+	step, err := NextStone("0.8.32", InstallFloor, FloorHistory, releases)
+	if err != nil || step != nil {
+		t.Fatalf("NextStone(0.8.32) = %+v, %v; want no stone at the floor", step, err)
+	}
+	t.Logf("NextStone(0.8.32) = no stone")
 }

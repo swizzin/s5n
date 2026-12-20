@@ -405,16 +405,16 @@ func TestRollbackRefusesBeforeAnythingStops(t *testing.T) {
 			tweak: func(h *rollbackHarness) {
 				h.r.Floor = InstallFloor
 			},
-			want: "installed release 0.5.0 is below the install floor 0.6.0. Run `sudo box update` first",
+			want: fmt.Sprintf("installed release 0.5.0 is below the install floor %s. Run `sudo box update` first", InstallFloor),
 		},
 		{
 			name: "the snapshot returns the app to a release below the floor",
 			tweak: func(h *rollbackHarness) {
 				h.r.Floor = InstallFloor
-				h.charts.publishVariants("0.6.0", "", "", rollbackVariants())
-				h.rel.state.ChartVersion = "0.6.0"
+				h.charts.publishVariants(InstallFloor, "", "", rollbackVariants())
+				h.rel.state.ChartVersion = InstallFloor
 			},
-			want: "sonarr can't roll back to release 0.4.0. It is below the install floor 0.6.0",
+			want: fmt.Sprintf("sonarr can't roll back to release 0.4.0. It is below the install floor %s", InstallFloor),
 		},
 	}
 	for _, tc := range cases {

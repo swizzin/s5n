@@ -6,15 +6,16 @@
 # published release: 0.6.1's and 0.6.2's update listing read every chart ghcr holds
 # and failed on one from before platform.yaml.
 #
-# The scenario mirrors every published chart and fetches box 0.6.0 from its GitHub
+# The scenario mirrors every published chart and fetches box 0.8.32 from its GitHub
 # release, installs with it, puts state in, publishes this tree's chart as the next
-# version, and runs this tree's box update. The tree's box moves the box, never the
-# published one: `box update` replaces itself first, and the signature is over the
-# release page's sha256sums.txt, which this tree cannot sign. It is the only scenario
-# that needs the internet.
+# version, and runs this tree's box update. 0.8.32 is the chart's upgrade-from, so the
+# update goes straight to the tree's chart with no stepping stone: this is the direct
+# floor boundary leg. The tree's box moves the box, never the published one: `box update`
+# replaces itself first, and the signature is over the release page's sha256sums.txt,
+# which this tree cannot sign. It is the only scenario that needs the internet.
 
-# The oldest release box updates from (Chart.yaml's upgrade-from, docs/box.md "A minimum box version").
-UPGRADE_FROM=0.6.0
+# The release the chart's upgrade-from names (docs/box.md "A minimum box version").
+UPGRADE_FROM=0.8.32
 # The real releases, not the mirror: the point is what a user's box pulls.
 PUBLISHED_CHARTS_REPO=oci://ghcr.io/swizzin/charts/s5n
 BOX_RELEASES_URL=https://github.com/swizzin/s5n/releases/download
@@ -426,7 +427,8 @@ print(".".join(str(p) for p in tree))' "$CHART_VERSION"); then
   fi
   BOX_BIN="$PUBLISHED_BOX"
   INSTALL_VERSION="$UPGRADE_FROM"
-  # The published release's own catalog: every app here except lidarr, bazarr, sabnzbd and filebrowser.
+  # The published release's catalog also has lidarr, bazarr, sabnzbd and filebrowser;
+  # this scenario installs the apps below to keep the run short.
   APPS="qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,qui,autobrr,maintainerr,pbh"
   PUBLISHED_TRANSCRIPTS="$WORK/bootstrap1.txt"
   if bootstrap "$WORK/bootstrap1.txt"; then
@@ -511,8 +513,12 @@ EOF
   else
     cat "$WORK/update-upgrade.txt"; fail=1; return 0
   fi
-  # The update from 0.6.0 migrates the grant's old apps.*.enabled keys into this
-  # file, so it is not byte-identical; the dashboard needs no key written here.
+  # The floor boundary: 0.8.32 is at the install floor, so no stone runs and no floor
+  # line prints.
+  if grep -qE 'below the install floor|updating to .* with box ' "$WORK/update-upgrade.txt"; then
+    echo "the update from ${UPGRADE_FROM} ran a stepping stone instead of going straight to the tree's chart:"; fail=1; return 0
+  fi
+  # `box update` leaves the values file alone; the dashboard needs no key written here.
   if grep -q '^dashboard:' "$WORK/values.yaml"; then
     echo "box update wrote a dashboard key into the values file"; fail=1
   fi

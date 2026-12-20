@@ -174,7 +174,7 @@ func TestStepOverCheckListsTheStonesAndRunsNothing(t *testing.T) {
 	}
 }
 
-func TestStepOverRefusesBelowTheFloorWithNoStoneRecorded(t *testing.T) {
+func TestStepOverRefusesAnInstallOlderThanTheOldestRelease(t *testing.T) {
 	var out bytes.Buffer
 	m := stoneMachine{
 		Floor:     "0.6.0",
@@ -188,8 +188,8 @@ func TestStepOverRefusesBelowTheFloorWithNoStoneRecorded(t *testing.T) {
 	}
 	o := stoneFlags(t, "--values", "/tmp/example-values.yaml")
 	_, err := m.stepOver(context.Background(), &say.Plain{W: &out}, o, false, false)
-	if err == nil || !strings.Contains(err.Error(), "no stepping stone takes release") {
-		t.Fatalf("stepOver = %v, want the missing-stone refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "older than 0.6.0") || !strings.Contains(err.Error(), "oldest release box updates") {
+		t.Fatalf("stepOver = %v, want the explicit below-oldest refusal", err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("a refused step printed %q", out.String())

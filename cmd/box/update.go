@@ -681,7 +681,7 @@ func sayStone(out say.Reporter, step update.StoneStep, floor string) {
 
 // stoneArgs is the stone's own update command. It takes the held box, the
 // reach it may install, the run's non-default file and chart flags, and the
-// unattended answers; every flag existed at box-v0.6.0, the oldest stone.
+// unattended answers; every flag existed at box-v0.8.32, the oldest stone.
 func stoneArgs(o *updateFlags, yes, plain bool, step update.StoneStep) []string {
 	args := []string{updateCmd, "--hold-box", "--chart-version", step.Reach}
 	defaultValues := ""

@@ -11,7 +11,7 @@ import (
 
 // InstallFloor is the oldest installed chart release this box updates, applies
 // or rolls back from; it equals the chart's box.s5n/upgrade-from.
-const InstallFloor = "0.6.0"
+const InstallFloor = "0.8.32"
 
 // firstFloor is the install floor before any raise.
 const firstFloor = "0.6.0"
@@ -25,7 +25,7 @@ type FloorRaise struct {
 }
 
 // FloorHistory lists every raise of InstallFloor, oldest first.
-var FloorHistory = []FloorRaise{}
+var FloorHistory = []FloorRaise{{Floor: "0.8.32", Stone: "0.8.32"}}
 
 // StoneStep is one stepping-stone run: box Stone moves an install from Installed
 // to Reach, stepping over Floor.
@@ -104,9 +104,10 @@ func CheckInstallFloor(installed string) error {
 }
 
 // NextStone returns the one stepping stone that moves installed over floor, or
-// nil when installed is at or above floor. The stone is the row whose floor
-// range holds installed, and its reach is the newest published chart whose
-// min-box the stone meets.
+// nil when installed is at or above floor. An install older than firstFloor is
+// refused explicitly: no row reads it. The stone is the row whose floor range
+// holds installed, and its reach is the newest published chart whose min-box
+// the stone meets.
 func NextStone(installed, floor string, history []FloorRaise, releases []release.Published) (*StoneStep, error) {
 	if err := ValidateFloorHistory(history, floor); err != nil {
 		return nil, err
@@ -121,6 +122,9 @@ func NextStone(installed, floor string, history []FloorRaise, releases []release
 	iv, err := semver.NewVersion(strings.TrimSpace(installed))
 	if err != nil {
 		return nil, err
+	}
+	if iv.LessThan(semver.MustParse(firstFloor)) {
+		return nil, fmt.Errorf("installed release %s is older than %s, the oldest release box updates. Reinstall and run `sudo box bootstrap` again", installed, firstFloor)
 	}
 	matched := -1
 	var prev *semver.Version
