@@ -110,6 +110,23 @@ update_chart() {
   echo "  published s5n ${version}"
 }
 
+# update_chart_floor <dest> <version> <min-box>: this tree's chart at another version
+# and min-box, signed with the run's key.
+update_chart_floor() {
+  local dest=$1 version=$2 minbox=$3
+  rm -rf "$dest"
+  cp -R charts/s5n "$dest"
+  sed -i \
+    -e "s/^version: .*/version: ${version}/" \
+    -e "s/^appVersion: .*/appVersion: \"${version}\"/" \
+    -e "s/^  box\.s5n\/min-box: .*/  box.s5n\/min-box: \"${minbox}\"/" \
+    "$dest/Chart.yaml"
+  helm package "$dest" --destination "$WORK/charts" >/dev/null
+  helm push "$WORK/charts/s5n-${version}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
+  sign_chart "$version" || return 1
+  echo "  published s5n ${version} (min-box ${minbox})"
+}
+
 # vintage_chart <version>: this tree's chart as a release published before platform.yaml.
 vintage_chart() {
   local version=$1 dest="$WORK/chart-vintage"
@@ -379,6 +396,130 @@ PY
     { echo "the peers Service is on ${svc_port}, the grant said ${old_port}"; fail=1; return 0; }
   echo "  the box runs on the port its release renders (${old_port}), and its grant no longer names it"
 
+  # ---- rc charts: unasked selection, min-box refusal, named install ---------
+  # Versions derive from the tree chart so this works on the 0.8 tree and after the
+  # 0.9 cut: rc1 installs on the tree box, rc2 is above it, stable replaces rc1.
+  rc1=$(next_patch "$CHART_VERSION")-rc.1 || true
+  rc2=$(next_patch "$CHART_VERSION")-rc.2 || true
+  stable=$(next_patch "$CHART_VERSION") || true
+  if [ -z "$rc1" ] || [ -z "$rc2" ] || [ -z "$stable" ]; then
+    echo "could not derive rc charts from ${CHART_VERSION}"
+    fail=1; return 0
+  fi
+  log "rc charts: publish ${rc1}, ${rc2} and later stable ${stable}"
+  update_chart_floor "$WORK/chart-rc1" "$rc1" "$CHART_VERSION" || { fail=1; return 0; }
+  update_chart_floor "$WORK/chart-rc2" "$rc2" "$rc2" || { fail=1; return 0; }
+
+  # Unasked selection lists tags but must not resolve or pull either rc manifest.
+  revision_before=$(helm_revision "$NS") || true
+  values_before_rc=$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)
+  registry_lines=$(docker logs "$REGISTRY" 2>&1 | wc -l) || true
+  if "$WORK/box" update --check --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --paths-in-node --kubeconfig "$WORK/kubeconfig" >"$WORK/update-rc-check.txt" 2>&1; then
+    cat "$WORK/update-rc-check.txt"
+  else
+    cat "$WORK/update-rc-check.txt"; fail=1; return 0
+  fi
+  grep -qF "s5n ${CHART_VERSION} is current" "$WORK/update-rc-check.txt" ||
+    { echo "box update --check did not stay current on ${CHART_VERSION} with only rc charts published:"; head -5 "$WORK/update-rc-check.txt"; fail=1; }
+  if grep -qF -e "$rc1" -e "$rc2" -e "→" "$WORK/update-rc-check.txt"; then
+    echo "box update --check named an rc chart or planned a move:"; cat "$WORK/update-rc-check.txt"; fail=1
+  fi
+  if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --paths-in-node --kubeconfig "$WORK/kubeconfig" >"$WORK/update-rc-noop.txt" 2>&1; then
+    cat "$WORK/update-rc-noop.txt"
+  else
+    cat "$WORK/update-rc-noop.txt"; fail=1; return 0
+  fi
+  grep -qF "s5n ${CHART_VERSION} is current" "$WORK/update-rc-noop.txt" ||
+    { echo "box update --yes did not stay current on ${CHART_VERSION} with only rc charts published:"; head -5 "$WORK/update-rc-noop.txt"; fail=1; }
+  if grep -qF -e "$rc1" -e "$rc2" -e "→" "$WORK/update-rc-noop.txt"; then
+    echo "box update --yes named an rc chart or planned a move:"; cat "$WORK/update-rc-noop.txt"; fail=1
+  fi
+  revision_after=$(helm_revision "$NS") || true
+  [ "$revision_after" = "$revision_before" ] ||
+    { echo "an unasked rc update moved the release from revision ${revision_before} to ${revision_after}"; fail=1; }
+  release_chart=$(helm_chart_version) || true
+  [ "$release_chart" = "$CHART_VERSION" ] ||
+    { echo "an unasked rc update left the release on ${release_chart}, want ${CHART_VERSION}"; fail=1; }
+  [ "$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)" = "$values_before_rc" ] ||
+    { echo "an unasked rc update rewrote the values file"; fail=1; }
+  # The registry's request log is the proof: the tag listing was recorded but no rc
+  # manifest was resolved or pulled during either unasked update.
+  docker logs "$REGISTRY" >"$WORK/registry-unasked.txt" 2>&1 || true
+  tail -n +"$((registry_lines + 1))" "$WORK/registry-unasked.txt" >"$WORK/registry-unasked-delta.txt" || true
+  grep -qF "/v2/charts/s5n/tags/list" "$WORK/registry-unasked-delta.txt" ||
+    { echo "the registry request log did not record the unasked update's tag listing:"; head -5 "$WORK/registry-unasked-delta.txt"; fail=1; }
+  if grep -qF -e "/manifests/${rc1}" -e "/manifests/${rc2}" "$WORK/registry-unasked-delta.txt"; then
+    echo "an unasked update pulled an rc chart manifest:"
+    grep -F -e "$rc1" -e "$rc2" "$WORK/registry-unasked-delta.txt" | head -5
+    fail=1
+  fi
+
+  log "box update --check --chart-version ${rc2}: refused above the tree box's min-box"
+  if "$WORK/box" update --check --chart-version "$rc2" --chart-repo "$CHART_REPO" \
+    --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --paths-in-node --kubeconfig "$WORK/kubeconfig" \
+    >"$WORK/update-rc2-refused.txt" 2>&1; then
+    cat "$WORK/update-rc2-refused.txt"
+    echo "box accepted ${rc2} although its min-box is above box ${CHART_VERSION}"
+    fail=1; return 0
+  fi
+  cat "$WORK/update-rc2-refused.txt"
+  if ! grep -qF "needs box ${rc2} or newer" "$WORK/update-rc2-refused.txt" ||
+    ! grep -qF "this is box ${CHART_VERSION}" "$WORK/update-rc2-refused.txt"; then
+    echo "the refusal does not name min-box ${rc2} and box ${CHART_VERSION}:"; head -5 "$WORK/update-rc2-refused.txt"; fail=1
+  fi
+  revision_after=$(helm_revision "$NS") || true
+  [ "$revision_after" = "$revision_before" ] ||
+    { echo "the refused ${rc2} check moved the release from revision ${revision_before} to ${revision_after}"; fail=1; }
+  release_chart=$(helm_chart_version) || true
+  [ "$release_chart" = "$CHART_VERSION" ] ||
+    { echo "the refused ${rc2} check left the release on ${release_chart}, want ${CHART_VERSION}"; fail=1; }
+
+  log "box update --yes --chart-version ${rc1}: installs the signed rc chart"
+  if "$WORK/box" update --yes --chart-version "$rc1" --chart-repo "$CHART_REPO" \
+    --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" \
+    --values "$WORK/values.yaml" --paths-in-node --kubeconfig "$WORK/kubeconfig" \
+    >"$WORK/update-rc1.txt" 2>&1; then
+    cat "$WORK/update-rc1.txt"
+  else
+    cat "$WORK/update-rc1.txt"; fail=1; return 0
+  fi
+  grep -qF "s5n ${CHART_VERSION} → ${rc1} · 1 step" "$WORK/update-rc1.txt" ||
+    { echo "the named rc update did not plan from ${CHART_VERSION} to ${rc1}:"; head -3 "$WORK/update-rc1.txt"; fail=1; }
+  grep -qF "$rc1" "$WORK/update-rc1.txt" ||
+    { echo "the rc install output does not show ${rc1}"; head -5 "$WORK/update-rc1.txt"; fail=1; }
+  has_receipt "$WORK/update-rc1.txt" ||
+    { echo "the rc install output has no healthy wiring receipt:"; grep -i "wiring" "$WORK/update-rc1.txt" | head -5; fail=1; }
+  apps_ready rc1 "after installing ${rc1}" || return 0
+  release_chart=$(helm_chart_version) || true
+  [ "$release_chart" = "$rc1" ] ||
+    { echo "the release is on ${release_chart}, want ${rc1}"; fail=1; }
+
+  log "stable ${stable}: normal selection moves forward and rc is not an intermediate step"
+  update_chart_floor "$WORK/chart-stable" "$stable" "$CHART_VERSION" || { fail=1; return 0; }
+  if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --record "$WORK/cluster.yaml" --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" \
+    --paths-in-node --kubeconfig "$WORK/kubeconfig" >"$WORK/update-stable.txt" 2>&1; then
+    cat "$WORK/update-stable.txt"
+  else
+    cat "$WORK/update-stable.txt"; fail=1; return 0
+  fi
+  grep -qF "s5n ${rc1} → ${stable} · 1 step" "$WORK/update-stable.txt" ||
+    { echo "normal selection from ${rc1} did not move in one step to stable ${stable}:"; head -3 "$WORK/update-stable.txt"; fail=1; }
+  if grep -qF "$rc2" "$WORK/update-stable.txt"; then
+    echo "stable selection named rc ${rc2} as a step:"; grep -F "$rc2" "$WORK/update-stable.txt" | head -3; fail=1
+  fi
+  has_receipt "$WORK/update-stable.txt" ||
+    { echo "the move to stable ${stable} has no healthy wiring receipt:"; grep -i "wiring" "$WORK/update-stable.txt" | head -5; fail=1; }
+  apps_ready stable "after moving to ${stable}" || return 0
+  release_chart=$(helm_chart_version) || true
+  [ "$release_chart" = "$stable" ] ||
+    { echo "the release is on ${release_chart}, want ${stable}"; fail=1; }
+
   # ---- notices: the receiver box posts to -----------------------------------
   # box on this host posts to root's address and the pods never do. A stdlib
   # http.server appends each body as one line on a kernel-picked port, killed by pid.
@@ -441,7 +582,7 @@ PY
 
   # ---- release B ------------------------------------------------------------
   log "release B: sonarr moves to an image that cannot start, prowlarr to another tag"
-  release_b=$(next_patch "$CHART_VERSION") || true
+  release_b=$(next_patch "$stable") || true
   release_c=$(next_patch "$release_b") || true
   sonarr_pin=$(variant_pin sonarr) || true
   prowlarr_pin=$(variant_pin prowlarr) || true
@@ -508,8 +649,8 @@ EOF
     grep -E '(^|[^0-9.])0\.0\.1([^0-9.]|$)' "$WORK/update-b.txt" | head -3
     fail=1
   fi
-  grep -qF "s5n ${CHART_VERSION} → ${release_b} · 1 step" "$WORK/update-b.txt" ||
-    { echo "the update did not plan from the installed release ${CHART_VERSION} to ${release_b}:"; head -3 "$WORK/update-b.txt"; fail=1; }
+  grep -qF "s5n ${stable} → ${release_b} · 1 step" "$WORK/update-b.txt" ||
+    { echo "the update did not plan from the installed release ${stable} to ${release_b}:"; head -3 "$WORK/update-b.txt"; fail=1; }
 
   # ---- the peer port the box already had ------------------------------------
   # The grant named none, so this apply settled it: the number the release already
@@ -595,7 +736,7 @@ PY
   # A body per thing it did, with one sentence in both fields a webhook reads
   # (Slack's text, Discord's content) and the facts a script would use.
   log "notices: the step's updated and rolled-back bodies reached the receiver"
-  python3 - "$WORK/notices.log" "$CHART_VERSION" "$release_b" <<'PY' || fail=1
+  python3 - "$WORK/notices.log" "$stable" "$release_b" <<'PY' || fail=1
 import json, sys
 path, frm, to = sys.argv[1:4]
 bodies = [json.loads(line) for line in open(path) if line.strip()]
@@ -626,7 +767,7 @@ PY
     --values "$WORK/values.yaml" --kubeconfig "$WORK/kubeconfig" 2>&1) || true
   echo "  box status: ${status_line}"
   case "$status_line" in
-    *"last update ${CHART_VERSION} → ${release_b} "*) ;;
+    *"last update ${stable} → ${release_b} "*) ;;
     *) echo "box status does not name the step the update made"; fail=1 ;;
   esac
   case "$status_line" in
