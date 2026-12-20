@@ -206,8 +206,11 @@ PY
         api_keys_edge "/${app}/api/auth/login" -H 'Accept: text/html,application/xhtml+xml'
       fi
       echo "  api keys: ${method} /${app}/api/auth/login with no session: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
-      [ "$EDGE_CODE" = 302 ] ||
-        { echo "${method} /${app}/api/auth/login answered ${EDGE_CODE}, not the portal's redirect: the auth route is not behind the login"; fail=1; }
+      # Envoy answers a redirected GET with 302 and a redirected POST with 303.
+      case "${method}:${EDGE_CODE}" in
+        GET:302 | POST:302 | POST:303) ;;
+        *) echo "${method} /${app}/api/auth/login answered ${EDGE_CODE}, not the portal's redirect: the auth route is not behind the login"; fail=1 ;;
+      esac
       case "$EDGE_LOCATION" in
         "https://${DOMAIN}/auth/"*) ;;
         *) echo "${method} /${app}/api/auth/login answered a redirect to ${EDGE_LOCATION}, not the portal"; fail=1 ;;
@@ -298,8 +301,11 @@ PY
             api_keys_edge "$path" -H 'Accept: text/html,application/xhtml+xml'
           fi
           echo "  api keys: ${method} ${path} with no session: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
-          [ "$EDGE_CODE" = 302 ] ||
-            { echo "${method} ${path} answered ${EDGE_CODE}, not the portal's redirect: the auth route is not behind the login"; fail=1; }
+          # Envoy answers a redirected GET with 302 and a redirected POST with 303.
+          case "${method}:${EDGE_CODE}" in
+            GET:302 | POST:302 | POST:303) ;;
+            *) echo "${method} ${path} answered ${EDGE_CODE}, not the portal's redirect: the auth route is not behind the login"; fail=1 ;;
+          esac
           case "$EDGE_LOCATION" in
             "https://${DOMAIN}/auth/"*) ;;
             *) echo "${method} ${path} answered a redirect to ${EDGE_LOCATION}, not the portal"; fail=1 ;;
