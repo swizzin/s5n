@@ -282,6 +282,9 @@ func (s Summary) CheckedRows(agreed Summary) []say.TableRow {
 // dataRows is what the run renames; a rehearsal has no row.
 func (s Summary) dataRows() []say.TableRow {
 	var rows []say.TableRow
+	for _, root := range s.Roots {
+		rows = append(rows, say.TableRow{Glyph: "✓", Name: dataRootLabel(root), Facts: dataRootFacts(root)})
+	}
 	if facts := renameFacts(s.Renames, s.Rehearsal); facts != "" {
 		rows = append(rows, say.TableRow{Glyph: "✓", Name: "data", Facts: []string{facts}})
 	}

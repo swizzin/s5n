@@ -253,6 +253,26 @@ func (s Summary) Lines() []string {
 	return rows
 }
 
+// dataRootLabel names one root row the way the report and the confirm read it.
+func dataRootLabel(root DataRoot) string {
+	if root.Container == "/data" {
+		return "root"
+	}
+	return "mount " + strings.TrimPrefix(root.Container, "/data/")
+}
+
+// dataRootFacts are the facts one root row carries after the label.
+func dataRootFacts(root DataRoot) []string {
+	facts := []string{root.Host + " → " + root.Container}
+	if root.Copy {
+		facts = append(facts, "copy on import: hardlinks do not cross filesystems")
+	}
+	if root.Why != "" {
+		facts = append(facts, root.Why)
+	}
+	return facts
+}
+
 // dataRootLines lists each adopted root as host path -> container path, with
 // the copy note an extra mount carries and the widened-root line when set.
 func dataRootLines(roots []DataRoot) []string {
@@ -540,12 +560,55 @@ func preflightMounts(p *plan.Plan, env Env) []string {
 			continue
 		}
 		have, ok := env.Mounts[d.Mount]
-		if !ok || !sameRoot(have, d.Root) {
-			items = append(items, fmt.Sprintf("data mount %s is %s and this seedbox has no grant mount with that name and path: run `sudo box configure --mount %s=%s`",
-				d.Mount, d.Root, d.Mount, d.Root))
+		if ok && sameRoot(have, d.Root) {
+			continue
 		}
+		items = append(items, mountRefusal(d.Mount, d.Root, env.Mounts))
 	}
 	return items
+}
+
+// sortedMountMap is the grant's mount names in one order.
+func sortedMountMap(m map[string]string) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// mountRefusal names a configure command that the installed box accepts. A
+// volume's path never changes in place, so a grant already holding the name at
+// another path has to drop it in one run and add it in the next; a directory
+// already granted under another name is dropped and renamed in one run.
+func mountRefusal(name, root string, mounts map[string]string) string {
+	base := fmt.Sprintf("data mount %s is %s", name, root)
+	if old, ok := mounts[name]; ok {
+		first := "--mount " + name + "="
+		others := []string{}
+		for _, other := range sortedMountMap(mounts) {
+			if other != name && sameRoot(mounts[other], root) {
+				others = append(others, "--mount "+other+"=")
+			}
+		}
+		next := append(others, "--mount "+name+"="+root)
+		return fmt.Sprintf("%s and this seedbox already grants %s as %s: run `sudo box configure %s`, then `sudo box configure %s`",
+			base, old, name, first, strings.Join(next, " "))
+	}
+	var conflicts []string
+	for _, other := range sortedMountMap(mounts) {
+		if sameRoot(mounts[other], root) {
+			conflicts = append(conflicts, "--mount "+other+"=")
+		}
+	}
+	if len(conflicts) > 0 {
+		cmd := strings.Join(append(conflicts, "--mount "+name+"="+root), " ")
+		return fmt.Sprintf("%s and this seedbox already grants %s as another mount: run `sudo box configure %s`",
+			base, root, cmd)
+	}
+	return fmt.Sprintf("%s and this seedbox has no grant mount with that name and path: run `sudo box configure --mount %s=%s`",
+		base, name, root)
 }
 
 func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []string {
@@ -565,6 +628,11 @@ func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []stri
 			continue
 		}
 		if !rootIsDir(data.Root(), from) {
+			if from != to && rootExists(data.Root(), to) {
+				// A rename an earlier run made without recording it: renameData
+				// records it as done.
+				continue
+			}
 			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says the source downloaded into %s under %s", data.Path(from), from, env.DataRoot))
 			continue
 		}
@@ -1185,9 +1253,24 @@ func mediaKey(from string) string { return plan.MediaDir + "/" + from }
 // source kept it in, and the one box's release uses, both named inside the data
 // root a handler resolved.
 func mediaRename(root *os.Root, d *plan.Data, pair [2]string) (from, to string, ok bool) {
-	base := plan.MediaDir
-	if !rootIsDir(root, path.Join(base, pair[0])) {
-		base = d.Media
+	// The contract rename runs before the library's, so the library is under
+	// media by then; a run before that rename still sees it under d.Media.
+	base := ""
+	for _, candidate := range []string{plan.MediaDir, d.Media} {
+		if candidate == "" || candidate == base {
+			continue
+		}
+		from, to = path.Join(candidate, pair[0]), path.Join(candidate, pair[1])
+		if rootIsDir(root, from) || rootExists(root, to) {
+			base = candidate
+			break
+		}
+	}
+	if base == "" {
+		base = plan.MediaDir
+		if !rootIsDir(root, base) && d.Media != "" {
+			base = d.Media
+		}
 	}
 	from = path.Join(base, pair[0])
 	return from, path.Join(base, pair[1]), rootIsDir(root, from)

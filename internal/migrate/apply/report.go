@@ -80,9 +80,12 @@ func (s Summary) reportApps() []report.Row {
 	return rows
 }
 
-// reportLibrary is what the run renames under the data root.
+// reportLibrary is each adopted root and what the run renames under the data root.
 func (s Summary) reportLibrary() []report.Row {
 	var rows []report.Row
+	for _, root := range s.Roots {
+		rows = append(rows, report.Row{Name: dataRootLabel(root), Facts: dataRootFacts(root)})
+	}
 	if facts := renameFacts(s.Renames, s.Rehearsal); facts != "" {
 		rows = append(rows, report.Row{Name: "data", Facts: []string{facts}})
 	}
