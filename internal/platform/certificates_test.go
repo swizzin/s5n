@@ -809,6 +809,106 @@ func TestSelfSignedCertificateFollowsTheRoot(t *testing.T) {
 	}
 }
 
+// orderedCertCluster records the order of the re-issue request and the writes
+// that serve the new leaf, so a test can require the listener and redirect only
+// after the root-following re-issue has produced the new certificate.
+type orderedCertCluster struct {
+	*fakeCertCluster
+	t      *testing.T
+	events []string
+}
+
+func (c *orderedCertCluster) record(docs []map[string]any) {
+	label := "write"
+	if len(docs) > 0 {
+		kind, _, _ := objectMeta(docs[0])
+		switch kind {
+		case "Gateway":
+			for _, raw := range listenersOf(c.t, docs[0]) {
+				name, _ := raw["name"].(string)
+				if strings.HasPrefix(name, "https-") {
+					label = "write:https-listener"
+					break
+				}
+			}
+		case "HTTPRoute":
+			label = "write:redirect"
+		case "Certificate":
+			label = "write:certificate"
+		}
+	}
+	c.events = append(c.events, label)
+}
+
+func (c *orderedCertCluster) Apply(ctx context.Context, docs []map[string]any) error {
+	c.record(docs)
+	return c.fakeCertCluster.Apply(ctx, docs)
+}
+
+func (c *orderedCertCluster) ApplyWith(ctx context.Context, manager string, docs []map[string]any) error {
+	c.record(docs)
+	return c.fakeCertCluster.ApplyWith(ctx, manager, docs)
+}
+
+func (c *orderedCertCluster) UpdateStatus(ctx context.Context, group, version, kind, namespace string, obj map[string]any) error {
+	c.events = append(c.events, "issue")
+	return c.fakeCertCluster.UpdateStatus(ctx, group, version, kind, namespace, obj)
+}
+
+// The root-following re-issue has the new leaf before the HTTPS listener and
+// redirect serve it, all before CertificateDecision.Apply returns: the host's
+// anchor and the pods that mount it come only after that return.
+func TestReissuedLeafIsServedAfterFollowingTheRoot(t *testing.T) {
+	root, _ := testCA(t, "s5n box root")
+	old, _ := testCA(t, "a bare self-signed leaf")
+	name := CertificateName("box.example.test")
+	fake := &fakeCertCluster{ready: true, serves: true}
+	ordered := &orderedCertCluster{fakeCertCluster: fake, t: t}
+	fake.put("Secret", CertManagerNamespace, RootSecretName, secretDoc(t, RootSecretName, CertManagerNamespace, "tls.crt", root))
+	fake.put("Secret", GatewayNamespace, name, secretDoc(t, name, GatewayNamespace, "ca.crt", old, "tls.crt", []byte("old-leaf")))
+	fake.put("Certificate", GatewayNamespace, name, map[string]any{
+		"metadata": map[string]any{"name": name, "namespace": GatewayNamespace, "generation": int64(3)},
+	})
+	fake.onStatus = func(f *fakeCertCluster) {
+		f.put("Secret", GatewayNamespace, name, secretDoc(t, name, GatewayNamespace, "ca.crt", root, "tls.crt", []byte("new-leaf")))
+	}
+
+	d := &CertificateDecision{
+		Host:    "box.example.test",
+		Issuer:  SelfSignedIssuer,
+		Open:    func() (CertificateCluster, error) { return ordered, nil },
+		Timeout: time.Second,
+	}
+	res, err := d.Apply(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Reissued || !res.HTTPS || !res.Redirect {
+		t.Fatalf("result = %+v, want a re-issued and served host", res)
+	}
+	events := strings.Join(ordered.events, ",")
+	wantOrder := []string{"issue", "write:https-listener", "write:redirect"}
+	last := -1
+	for _, want := range wantOrder {
+		i := strings.Index(events, want)
+		if i < 0 {
+			t.Fatalf("events = %s, want %s", events, want)
+		}
+		if i <= last {
+			t.Fatalf("events = %s, want %s after %s", events, want, wantOrder[len(wantOrder)-1])
+		}
+		last = i
+	}
+	secret, ok, err := ordered.Get(context.Background(), "", "v1", "Secret", GatewayNamespace, name)
+	if err != nil || !ok {
+		t.Fatalf("host Secret = %v, %v", ok, err)
+	}
+	data, _, _ := unstructured.NestedStringMap(secret, "data")
+	if data["tls.crt"] != base64.StdEncoding.EncodeToString([]byte("new-leaf")) || data["ca.crt"] != base64.StdEncoding.EncodeToString(root) {
+		t.Fatalf("host Secret was not re-issued from the new root: %v", data)
+	}
+}
+
 // The check is for the self-signed issuer only: an ACME certificate has no
 // ca.crt and nothing in the box's namespace to chain to.
 func TestLetsEncryptCertificateIsNotReissued(t *testing.T) {

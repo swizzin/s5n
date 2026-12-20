@@ -252,6 +252,36 @@ func TestInitServesAHostWhoseCertificateIsStale(t *testing.T) {
 	}
 }
 
+// After a root re-key, the stale host step (which re-issues its self-signed
+// leaf and attaches the HTTPS listener before returning) completes before the
+// anchor is written and its pods roll: a replacement pod must not start
+// trusting an anchor whose root the host does not serve yet.
+func TestAReissuedHostIsServedBeforeTheAnchorRolls(t *testing.T) {
+	f := newFakes(t)
+	settled(t, f)
+	f.hostsAll = true
+	f.hosts = &fakeHosts{stale: []string{"box.example.com"}, events: &f.events}
+	f.anchor = &fakeAnchor{line: "write the host CA ConfigMap testbox/s5n-host-ca", events: &f.events}
+
+	res, err := f.apply(t)
+	if err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
+	}
+	if len(f.hosts.ensured) != 1 || len(f.anchor.ensured) != 1 {
+		t.Fatalf("host/anchor wrote %d/%d times, want once each", len(f.hosts.ensured), len(f.anchor.ensured))
+	}
+	plan := f.hosts.ensured[0]
+	if len(plan.Hosts) != 1 || plan.Hosts[0] != "box.example.com" {
+		t.Fatalf("the host step was shown %v, want the stale host", plan.Hosts)
+	}
+	if !res.AnchorWrote {
+		t.Fatal("the anchor was not written after the host step")
+	}
+	if h, a := eventIndex(f.events, "hosts"), eventIndex(f.events, "anchor"); h < 0 || a < 0 || h > a {
+		t.Fatalf("events = %v, want the host served before the anchor", f.events)
+	}
+}
+
 func TestInitReissuesAHostTheDNSDecisionMoved(t *testing.T) {
 	f := newFakes(t)
 	settled(t, f)

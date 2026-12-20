@@ -297,6 +297,9 @@ func TestOutsideOnlyRunsHostAndAnchorWithoutTheRelease(t *testing.T) {
 	if len(f.hosts.ensured) != 1 || len(f.anchor.ensured) != 1 {
 		t.Fatalf("host/anchor wrote %d/%d times, want once each", len(f.hosts.ensured), len(f.anchor.ensured))
 	}
+	if h, a := eventIndex(f.events, "hosts"), eventIndex(f.events, "anchor"); h < 0 || a < 0 || h > a {
+		t.Fatalf("events = %v, want the host served before the anchor", f.events)
+	}
 	if !res.AnchorWrote {
 		t.Fatal("result does not say the anchor was written")
 	}
