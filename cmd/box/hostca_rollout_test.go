@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -77,27 +78,64 @@ func TestRestartHostCAWorkloadsRollsOnlyPodsMountingTheAnchor(t *testing.T) {
 	}
 }
 
-func TestHostCAEnsureRollsPodsOnlyWhenTheAnchorChanged(t *testing.T) {
-	for _, wrote := range []bool{false, true} {
-		var rolled []string
-		a := hostCAStep{
-			out: &say.Plain{W: io.Discard},
-			applyAnchor: func(context.Context, release.AnchorPlan) (platform.HostCAResult, error) {
-				return platform.HostCAResult{Namespace: "seedbox", Wrote: wrote}, nil
-			},
-			rollout: func(_ context.Context, namespace string, _ say.Reporter) error {
-				rolled = append(rolled, namespace)
-				return nil
-			},
-		}
-		if err := a.Ensure(context.Background(), release.AnchorPlan{Namespace: "seedbox", Domain: "box.example.test"}); err != nil {
-			t.Fatalf("Ensure(wrote=%v): %v", wrote, err)
-		}
-		if wrote && (len(rolled) != 1 || rolled[0] != "seedbox") {
-			t.Fatalf("wrote=%v rolled = %v, want the seedbox pods", wrote, rolled)
-		}
-		if !wrote && len(rolled) != 0 {
-			t.Fatalf("no anchor write rolled pods: %v", rolled)
-		}
+func TestHostCAEnsureRollsPodsOnlyWhenTheAnchorChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  platform.HostCAResult
+		roll bool
+	}{
+		{"unchanged", platform.HostCAResult{Namespace: "seedbox"}, false},
+		{"written", platform.HostCAResult{Namespace: "seedbox", Wrote: true}, true},
+		{"replaced", platform.HostCAResult{Namespace: "seedbox", Wrote: true, Source: "root"}, true},
+		{"removed", platform.HostCAResult{Namespace: "seedbox", Wrote: true, Removed: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rolled []string
+			a := hostCAStep{
+				out: &say.Plain{W: io.Discard},
+				applyAnchor: func(context.Context, release.AnchorPlan) (platform.HostCAResult, error) {
+					return tc.res, nil
+				},
+				rollout: func(_ context.Context, namespace string, _ say.Reporter) error {
+					rolled = append(rolled, namespace)
+					return nil
+				},
+			}
+			if err := a.Ensure(context.Background(), release.AnchorPlan{Namespace: "seedbox", Domain: "box.example.test"}); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			if tc.roll && (len(rolled) != 1 || rolled[0] != "seedbox") {
+				t.Fatalf("rolled = %v, want the seedbox pods", rolled)
+			}
+			if !tc.roll && len(rolled) != 0 {
+				t.Fatalf("rolled = %v, want no rollout", rolled)
+			}
+		})
+	}
+}
+
+// Removing the anchor is not a rollout: a pod that waits for the login over a
+// private ACME root would never become Ready once that root is gone, and box
+// would poll restarts for the whole health budget before the caller returned.
+func TestHostCAEnsureDoesNotWaitOnARemovedAnchor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	var rolled bool
+	a := hostCAStep{
+		out: &say.Plain{W: io.Discard},
+		applyAnchor: func(context.Context, release.AnchorPlan) (platform.HostCAResult, error) {
+			return platform.HostCAResult{Namespace: "seedbox", Wrote: true, Removed: true}, nil
+		},
+		rollout: func(ctx context.Context, _ string, _ say.Reporter) error {
+			rolled = true
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	if err := a.Ensure(ctx, release.AnchorPlan{Namespace: "seedbox", Domain: "box.example.test"}); err != nil {
+		t.Fatalf("Ensure waited on a removed anchor: %v", err)
+	}
+	if rolled {
+		t.Fatal("removing the anchor rolled pods")
 	}
 }

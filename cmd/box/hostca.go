@@ -81,9 +81,11 @@ func (a hostCAStep) Plan(ctx context.Context, plan release.AnchorPlan) (string, 
 }
 
 // Ensure writes the anchor, then OIDC Secrets, after the confirm and before the
-// release: a missing client would otherwise crash-loop through Helm. When the
-// anchor changed, pods that mount it roll so their process trust pool picks up
-// the new root.
+// release: a missing client would otherwise crash-loop through Helm. A written or
+// replaced root rolls the pods that mount the anchor so their process trust pool
+// picks up the new root; a removal leaves running pods alone: there is no new root
+// to load, the next restart picks up the missing anchor, and a pod that waits for
+// the login over a private ACME root cannot become Ready once that root is gone.
 func (a hostCAStep) Ensure(ctx context.Context, plan release.AnchorPlan) error {
 	apply := a.applyAnchor
 	if apply == nil {
@@ -100,7 +102,7 @@ func (a hostCAStep) Ensure(ctx context.Context, plan release.AnchorPlan) error {
 			return err
 		}
 	}
-	if !res.Wrote {
+	if !res.Wrote || res.Removed {
 		return nil
 	}
 	rollout := a.rollout
