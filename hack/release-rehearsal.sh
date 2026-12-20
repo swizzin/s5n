@@ -31,6 +31,18 @@ fail=0
 digest="sha256:$(printf 'a%.0s' {1..64})"
 chart_version=$(awk '/^version:/ { print $2; exit }' charts/s5n/Chart.yaml)
 auto_version="${chart_version%.*}.$(( ${chart_version##*.} + 1 ))"
+# The tag fixtures name a stable release a couple of patches past the chart, and rc tags
+# for its next minor, so the same cases hold as Chart.yaml moves from 0.8.x to 0.9.x.
+fixture_minor="${chart_version%.*}"
+fixture_patch=$(( ${chart_version##*.} + 2 ))
+fixture_stable="${fixture_minor}.${fixture_patch}"
+fixture_auto="${fixture_minor}.$(( fixture_patch + 1 ))"
+next_minor="${fixture_minor%%.*}.$(( ${fixture_minor##*.} + 1 ))"
+rc_version="${next_minor}.0-rc.1"
+rc_version2="${next_minor}.0-rc.2"
+stable_after_rc="${next_minor}.0"
+fixture_stable_tag="s5n-v${fixture_stable}"
+fixture_box_tag="box-v${fixture_stable}"
 
 ok() { echo "== $*"; }
 bad() { echo "FAIL: $*" >&2; fail=1; }
@@ -152,14 +164,7 @@ expect_ok "an automatic patch (${auto_version}) packages with --version/--app-ve
 # of this checkout whose origin is itself, so a fetch cannot pull a released tag back in.
 echo "== b, c. tag states in a scratch clone"
 clone="$tmp/clone"
-git clone --no-local --quiet . "$clone"
-git -C "$clone" remote set-url origin "$clone"
-git -C "$clone" tag -l 's5n-v*' | xargs -r git -C "$clone" tag -d >/dev/null
-git -C "$clone" config user.name rehearsal
-git -C "$clone" config user.email rehearsal@example.com
-# The clone runs this checkout's script, not the committed one, so a maintainer rehearsing
-# an edit does not rehearse the commit before it. In CI the two are the same bytes.
-stage_release "$clone"
+scratch_clone "$clone"
 
 # b.1: no s5n-v* tag at all -- the --all branch, the first release's body. No workflow run
 # reaches this state (ci.yaml creates the tag before it calls), so the empty body here is
@@ -261,12 +266,9 @@ expect_fail "version check: a maintainer's tag equal to the version but not appV
 # then drives the next two steps, so the automatic path is not hand-set.
 echo "== d. route"
 rclone="$tmp/clone-route"
-git clone --no-local --quiet . "$rclone"
-git -C "$rclone" remote set-url origin "$rclone"
-git -C "$rclone" tag -l 's5n-v*' | xargs -r git -C "$rclone" tag -d >/dev/null
+scratch_clone "$rclone"
 # The previous release, so the automatic version route reports has a tag above it.
 git -C "$rclone" tag "s5n-v${chart_version}"
-stage_release "$rclone"
 route_dir="$tmp/route"
 mkdir -p "$route_dir"
 
@@ -336,8 +338,7 @@ expect_ok "route -> package-chart: the automatic chart is packaged at ${called_v
 # and internal/selfupdate, so an edit is what is rehearsed.
 echo "== e. the signed checksums"
 sclone="$tmp/clone-sign"
-git clone --no-local --quiet . "$sclone"
-stage_release "$sclone"
+scratch_clone "$sclone"
 cp -p hack/sign/main.go "$sclone/hack/sign/main.go"
 cp -p internal/selfupdate/*.go "$sclone/internal/selfupdate/"
 cp -p internal/release/signature.go "$sclone/internal/release/"
@@ -553,8 +554,7 @@ fi
 # tree this rehearsal runs in. Its hashes are compared with each other, so an edit this
 # checkout has not committed yet is still the baseline.
 iclone="$tmp/clone-image"
-git clone --no-local --quiet . "$iclone"
-stage_release "$iclone"
+scratch_clone "$iclone"
 base=$("$iclone/hack/release.sh" image-inputs)
 
 # The same bytes at another path hash the same: no absolute path is in the hash.
@@ -729,8 +729,6 @@ expect_ok "floors: the chart's upgrade-from (${upgrade_from}) is the e2e's UPGRA
 
 # ---- i. prerelease tags, routing and publishing -----------------------------
 echo "== i. prerelease tags"
-rc_version=0.9.0-rc.1
-rc_version2=0.9.0-rc.2
 
 # route: an rc is a tag push and a prerelease; a called workflow refuses it.
 rc_route_out="$route_dir/rc.out"
@@ -781,7 +779,7 @@ sed -i \
   "$rcclone/charts/s5n/Chart.yaml"
 sed -i 's/^UPGRADE_FROM=.*/UPGRADE_FROM=0.8.32/' "$rcclone/hack/e2e/scenarios/upgrade.sh"
 git -C "$rcclone" commit --quiet -am "rehearsal: the rc chart"
-git -C "$rcclone" tag "s5n-v0.8.35"
+git -C "$rcclone" tag "$fixture_stable_tag"
 
 expect_ok "version check: a maintainer's rc tag equal to Chart.yaml passes" \
   "releasing s5n ${rc_version}" \
@@ -802,28 +800,30 @@ expect_ok "a prerelease chart (${rc_version}) packages, lints and renders its im
 rcfloors() { ( cd "$rcclone" && go run ./hack/release floors ); }
 expect_ok "floors: the rc cut passes without a box-v${rc_version} stone tag" \
   "min-box ${rc_version} is this release's own box" rcfloors
-expect_ok "floors: the rc cut's previous release is stable s5n-v0.8.35" \
-  "within one minor of s5n-v0.8.35's" rcfloors
+expect_ok "floors: the rc cut's previous release is stable ${fixture_stable_tag}" \
+  "within one minor of ${fixture_stable_tag}'s" rcfloors
 
 stablefloor="$tmp/clone-floor-stable"
 scratch_clone "$stablefloor"
 sed -i \
-  -e 's/^version: .*/version: 0.9.0/' \
-  -e 's/^appVersion: .*/appVersion: "0.9.0"/' \
-  -e 's/^  box\.s5n\/min-box: .*/  box.s5n\/min-box: "0.9.0"/' \
+  -e "s/^version: .*/version: ${stable_after_rc}/" \
+  -e "s/^appVersion: .*/appVersion: \"${stable_after_rc}\"/" \
+  -e "s/^  box\.s5n\/min-box: .*/  box.s5n\/min-box: \"${stable_after_rc}\"/" \
   -e 's/^  box\.s5n\/upgrade-from: .*/  box.s5n\/upgrade-from: "0.8.32"/' \
   "$stablefloor/charts/s5n/Chart.yaml"
 sed -i 's/^UPGRADE_FROM=.*/UPGRADE_FROM=0.8.32/' "$stablefloor/hack/e2e/scenarios/upgrade.sh"
-git -C "$stablefloor" commit --quiet -am "rehearsal: the stable chart after rc tags"
-git -C "$stablefloor" tag "s5n-v0.8.35"
+if ! git -C "$stablefloor" diff --quiet; then
+  git -C "$stablefloor" commit --quiet -am "rehearsal: the stable chart after rc tags"
+fi
+git -C "$stablefloor" tag "$fixture_stable_tag"
 git -C "$stablefloor" tag "s5n-v${rc_version}"
 git -C "$stablefloor" tag "s5n-v${rc_version2}"
 git -C "$stablefloor" tag "box-v${rc_version}"
 stablefloors() { ( cd "$stablefloor" && go run ./hack/release floors ); }
-expect_ok "floors: the stable 0.9.0 cut passes with rc tags present" \
-  "min-box 0.9.0 is this release's own box" stablefloors
-expect_ok "floors: the stable cut's previous release is stable s5n-v0.8.35" \
-  "within one minor of s5n-v0.8.35's" stablefloors
+expect_ok "floors: the stable ${stable_after_rc} cut passes with rc tags present" \
+  "min-box ${stable_after_rc} is this release's own box" stablefloors
+expect_ok "floors: the stable cut's previous release is stable ${fixture_stable_tag}" \
+  "within one minor of ${fixture_stable_tag}'s" stablefloors
 
 # Signing an rc uses the same throwaway key, and signatures are bound to the version.
 expect_ok "sign-chart signs the rc chart's digest for its release" \
@@ -855,8 +855,8 @@ expect_fail "a stable box checksums' signature does not verify as the rc release
 # Previous stable tag lookups with stable and rc tags present.
 tagclone="$tmp/clone-tag"
 scratch_clone "$tagclone"
-git -C "$tagclone" tag "s5n-v0.8.35"
-git -C "$tagclone" tag "box-v0.8.35"
+git -C "$tagclone" tag "$fixture_stable_tag"
+git -C "$tagclone" tag "$fixture_box_tag"
 python3 - "$tagclone/charts/s5n/variants.yaml" <<'PY'
 import sys
 
@@ -886,21 +886,21 @@ git -C "$tagclone" tag "s5n-v-not-a-version"
 
 prevtag() { ( cd "$tagclone" && go run ./hack/release previous-tag "$@" ); }
 run prevtag --family s5n --exclude "s5n-v${rc_version2}"
-if [ "$rc" -eq 0 ] && [ "$out" = "s5n-v0.8.35" ]; then
-  ok "previous-tag: the sort -V trap picks stable s5n-v0.8.35 over rc tags"
+if [ "$rc" -eq 0 ] && [ "$out" = "$fixture_stable_tag" ]; then
+  ok "previous-tag: the sort -V trap picks stable ${fixture_stable_tag} over rc tags"
 else
-  bad "previous-tag: exit ${rc}, output '${out}', want s5n-v0.8.35"
+  bad "previous-tag: exit ${rc}, output '${out}', want ${fixture_stable_tag}"
 fi
 run prevtag --family box --exclude "box-v${rc_version}"
-if [ "$rc" -eq 0 ] && [ "$out" = "box-v0.8.35" ]; then
-  ok "previous-tag: the box family picks stable box-v0.8.35 over its rc tag"
+if [ "$rc" -eq 0 ] && [ "$out" = "$fixture_box_tag" ]; then
+  ok "previous-tag: the box family picks stable ${fixture_box_tag} over its rc tag"
 else
-  bad "previous-tag(box): exit ${rc}, output '${out}', want box-v0.8.35"
+  bad "previous-tag(box): exit ${rc}, output '${out}', want ${fixture_box_tag}"
 fi
 
 body="$tmp/rc-notes.md"
 expect_ok "notes: an rc release diffs from the last stable tag, never the previous rc" \
-  "### App images that moved since s5n-v0.8.35" \
+  "### App images that moved since ${fixture_stable_tag}" \
   env VERSION="$rc_version2" IMAGE_TAG="$rc_version2" IMAGE_BUILD=true \
   "$tagclone/hack/release.sh" notes "$body"
 hasnt "notes: the rc body does not use the previous rc as its base" "$body" "since s5n-v${rc_version}"
@@ -909,22 +909,22 @@ has "notes: the rc body names the signed binary path" "$body" "box-v${rc_version
 has "notes: the rc body gives the chart-version update command" "$body" "sudo box update --chart-version ${rc_version2}"
 
 expect_ok "version check: an automatic release computes its patch from the stable tag, not rc tags" \
-  "releasing s5n 0.8.36" \
-  env VERSION=0.8.36 AUTOMATED=true "$tagclone/hack/release.sh" verify-version
+  "releasing s5n ${fixture_auto}" \
+  env VERSION="$fixture_auto" AUTOMATED=true "$tagclone/hack/release.sh" verify-version
 buildtag="$tmp/clone-buildtag"
 scratch_clone "$buildtag"
-git -C "$buildtag" tag "s5n-v0.8.35+build.1"
+git -C "$buildtag" tag "${fixture_stable_tag}+build.1"
 expect_ok "version check: an automatic release ignores build metadata on the previous stable tag" \
-  "releasing s5n 0.8.36" \
-  env VERSION=0.8.36 AUTOMATED=true "$buildtag/hack/release.sh" verify-version
+  "releasing s5n ${fixture_auto}" \
+  env VERSION="$fixture_auto" AUTOMATED=true "$buildtag/hack/release.sh" verify-version
 expect_fail "version check: the automatic path refuses an rc version" \
   "the automatic version ${rc_version2} is a prerelease: an rc is a maintainer's tag push" \
   env VERSION="$rc_version2" AUTOMATED=true "$tagclone/hack/release.sh" verify-version
 
 decide_tag() { ( cd "$tagclone" && go run ./hack/release decide ) 2>/dev/null; }
 run decide_tag
-if [ "$rc" -eq 0 ] && [[ "$out" == *$'release=true\nversion=0.8.36\nsince=s5n-v0.8.35\n'* ]] && [[ "$out" != *"rc."* ]]; then
-  ok "decide: after rc tags it releases 0.8.36 since the stable s5n-v0.8.35"
+if [ "$rc" -eq 0 ] && [[ "$out" == *$'release=true\nversion='"${fixture_auto}"$'\nsince='"${fixture_stable_tag}"$'\n'* ]] && [[ "$out" != *"rc."* ]]; then
+  ok "decide: after rc tags it releases ${fixture_auto} since the stable ${fixture_stable_tag}"
 else
   bad "decide after rc tags: exit ${rc}, output '${out}'"
 fi
@@ -938,15 +938,15 @@ if [ "$rc" -ne 0 ]; then
   printf '%s\n' "$out" >&2
   bad "image-plan (rc with stable previous): exit ${rc}"
 fi
-has_line "image-plan: with rc tags present the previous image is stable 0.8.35" "$plan" "tag=0.8.35"
+has_line "image-plan: with rc tags present the previous image is stable ${fixture_stable}" "$plan" "tag=${fixture_stable}"
 has_line "image-plan: equal inputs reuse that stable image" "$plan" "build=false"
 hasnt "image-plan: the plan names no rc version" "$plan" "rc."
 
-git -C "$tagclone" tag "s5n-v0.9.0"
+git -C "$tagclone" tag "s5n-v${stable_after_rc}"
 body="$tmp/stable-notes.md"
 expect_ok "notes: a stable release after rc tags still diffs from the last stable tag" \
-  "### App images that moved since s5n-v0.8.35" \
-  env VERSION=0.9.0 IMAGE_TAG=0.9.0 IMAGE_BUILD=true \
+  "### App images that moved since ${fixture_stable_tag}" \
+  env VERSION="$stable_after_rc" IMAGE_TAG="$stable_after_rc" IMAGE_BUILD=true \
   "$tagclone/hack/release.sh" notes "$body"
 hasnt "notes: stable after rc tags does not use an rc as its base" "$body" "since s5n-v${rc_version2}"
 hasnt "notes: a stable body has no release-candidate warning" "$body" "this release candidate is prerelease software"
