@@ -118,8 +118,18 @@ func warnApplyAppArmor(recordPath string, pathsInNode bool, sb *seedbox.Seedbox,
 	return nil
 }
 
+// configureHostAppArmorRetired reports whether the k0s this host runs already
+// manages containerd's AppArmor profile, as update's converge and bootstrap do.
+var configureHostAppArmorRetired = func(ctx context.Context) bool {
+	if version, err := bootstrap.K0sRunningVersion(ctx); err == nil && bootstrap.K0sManagesAppArmor(version) {
+		return true
+	}
+	return bootstrap.K0sAdvertisesAppArmorManagement(ctx, bootstrap.K0sBinaryPath)
+}
+
 // ensureConfigureAppArmor installs the runtime profile and drop-in during
 // configure on a restricted k0s-managed host, as root and outside a test node.
+// A k0s that manages AppArmor itself keeps its own profile and daemon label.
 func ensureConfigureAppArmor(ctx context.Context, recordPath string, pathsInNode bool, out say.Reporter) error {
 	if pathsInNode || geteuid() != 0 {
 		return nil
@@ -129,6 +139,9 @@ func ensureConfigureAppArmor(ctx context.Context, recordPath string, pathsInNode
 		return fmt.Errorf("read cluster record: %w", err)
 	}
 	if rec == nil || rec.Source != bootstrap.SourceK0sManaged {
+		return nil
+	}
+	if configureHostAppArmorRetired(ctx) {
 		return nil
 	}
 	changed, err := hostAppArmorEnsure(ctx, hostapparmor.Options{Root: hostAppArmorRoot})

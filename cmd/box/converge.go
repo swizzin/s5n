@@ -98,6 +98,7 @@ type hostAppArmorSeam struct {
 	current    func() string
 	advertised func(ctx context.Context) bool
 	ready      func(ctx context.Context) error
+	runInput   func(ctx context.Context, input, name string, args ...string) error
 	// recreateWorkloads recreates the stacked workloads after a confinement and
 	// returns the app names; nil does the real Kubernetes scan and rollout.
 	recreateWorkloads func(ctx context.Context) ([]string, error)
@@ -655,7 +656,7 @@ func (c converge) prepareHostAppArmor(ctx context.Context) (bool, error) {
 	if !state.Enabled || !state.Restricted {
 		return false, nil
 	}
-	if _, err := hostapparmor.Ensure(ctx, hostapparmor.Options{Root: seam.root, Run: seam.run}); err != nil {
+	if _, err := hostapparmor.Ensure(ctx, hostapparmor.Options{Root: seam.root, Run: seam.run, RunInput: seam.runInput}); err != nil {
 		return false, fmt.Errorf("confine k0s with the AppArmor runtime profile: %w", err)
 	}
 	return true, nil

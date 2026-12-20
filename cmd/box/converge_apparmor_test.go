@@ -554,3 +554,82 @@ func TestAFailedRuntimeRestartOrWaitStopsTheHop(t *testing.T) {
 		})
 	}
 }
+
+// The converge seam carries stdin for the containerd-profile reload; a parser
+// refusal there stops the hop before k0s moves or the chart runs.
+func TestAHopReloadsLoadedContainerdProfileThroughItsSeam(t *testing.T) {
+	c := newConvergeCase(t)
+	root := appArmorHost(t, "Y\n", "1\n")
+	profile := filepath.Join(root, appArmorProfilePath)
+	profiles := filepath.Join(root, "sys/kernel/security/apparmor/profiles")
+	if err := os.MkdirAll(filepath.Dir(profile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profile, []byte("profile s5n-runtime flags=(unconfined) {\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profiles), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profiles, []byte("cri-containerd.apparmor.d (enforce)\ns5n-runtime (unconfined)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &appArmorHostRun{root: root}
+	reloaded := ""
+	refuse := false
+	seam := &hostAppArmorSeam{
+		root: root,
+		run:  r.run,
+		runInput: func(_ context.Context, input, name string, args ...string) error {
+			if refuse {
+				return errors.New("parser refused the containerd profile")
+			}
+			reloaded = input
+			return nil
+		},
+		isRoot:     func() bool { return true },
+		current:    func() string { return "s5n-runtime (unconfined)" },
+		advertised: func(context.Context) bool { return false },
+	}
+	pins := convergePins
+	pins.K0s = appArmorPins
+	conv := c.converge(pins)
+	conv.appArmor = seam
+	hopRan := false
+	conv.hop = func(context.Context, release.Versions) (bootstrap.K0sHopResult, error) {
+		hopRan = true
+		return bootstrap.K0sHopResult{}, nil
+	}
+	conv.trim = func(context.Context) (bootstrap.K0sTrimResult, error) { return bootstrap.K0sTrimResult{}, nil }
+	conv.cluster = func(context.Context) (bootstrap.Result, error) { return c.decision, nil }
+	if err := conv.run(context.Background()); err != nil {
+		t.Fatalf("converge: %v", err)
+	}
+	if !strings.Contains(reloaded, "signal (receive) peer=s5n-runtime,") {
+		t.Fatalf("containerd profile reload did not reach the seam with the runtime peer: %q", reloaded)
+	}
+	if !strings.Contains(string(mustRead(t, profile)), "# box reloads containerd's default pod profile under this label") {
+		t.Fatal("the revised runtime profile was not written")
+	}
+
+	refuse = true
+	hopRan = false
+	if err := os.WriteFile(profile, []byte("profile s5n-runtime flags=(unconfined) {\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.run(context.Background()); err == nil || !strings.Contains(err.Error(), "reload cri-containerd.apparmor.d") {
+		t.Fatalf("converge error = %v, want the containerd profile refusal", err)
+	}
+	if hopRan {
+		t.Fatal("k0s moved after the containerd profile reload failed")
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
