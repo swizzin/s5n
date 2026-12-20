@@ -895,6 +895,17 @@ old_box() {
     mkdir -p "$WORK/cni-aside"
     mv "$foreign_cni" "$WORK/cni-aside/" || fatal "could not move ${foreign_cni} aside"
   fi
+  # The long-lived box was installed before the AppArmor runtime bridge: withhold
+  # the unprivileged-unconfined restriction during its first k0s start (the same
+  # switch the k0s existing-box leg uses), then restore it before the tree box
+  # update installs the bridge and restarts k0s under the s5n-runtime profile.
+  [ -r "$RESTRICTION_FILE" ] ||
+    fatal "the runner has no ${RESTRICTION_FILE}: the old-box AppArmor check needs it"
+  RESTRICTION_SAVED=$(tr -d '[:space:]' < "$RESTRICTION_FILE")
+  [ "$RESTRICTION_SAVED" = 1 ] ||
+    fatal "the AppArmor unprivileged-unconfined restriction is '${RESTRICTION_SAVED}', want 1: the runner image changed"
+  printf '0\n' > "$RESTRICTION_FILE" ||
+    fatal "cannot withhold the AppArmor restriction for the old-box install"
   old_bootstrap_code=0
   timeout --kill-after=30 600 "$BOX" bootstrap --yes \
     --chart-repo "$BOX_CHART_REPO" --chart-version "$UPGRADE_FROM" \
@@ -984,6 +995,10 @@ old_box() {
   echo "  old s5n-selfsigned: ${issuer_shape}"
   old_box_login before "$old_root"
   [ "$fail" = 0 ] || return 0
+  printf '%s\n' "$RESTRICTION_SAVED" > "$RESTRICTION_FILE" ||
+    fatal "could not restore the AppArmor restriction before the update"
+  RESTRICTION_SAVED=""
+  echo "  restored the AppArmor unprivileged-unconfined restriction before the tree box update"
 
   # ---- the tree's box, --check, then the real update -----------------------
   log "installing tree box ${CHART_VERSION} at ${BOX}"
