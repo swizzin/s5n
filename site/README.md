@@ -8,9 +8,14 @@ reference from `charts/s5n` and the command reference from box's help goldens in
 ```sh
 npm ci
 npm run dev     # http://localhost:4321
-npm run build   # into dist/, then fails on a broken internal link or anchor
-npm test        # the link checker's own fixtures
+npm run build   # into dist/, then fails on a broken link or a preview/release check
+npm test        # the checkers' own fixtures
+
+# Preview mode at /next/ with a source banner and noindex:
+DOCS_BASE=/next DOCS_PREVIEW_SOURCE='develop @ abc1234' npm run build
 ```
 
 `.github/workflows/docs.yaml` tests and builds it on every pull request that touches it and
-deploys it to GitHub Pages from `main`.
+deploys one combined site from `main`, `develop` and rc tags: release pages at `/` from
+`main` and unreleased preview pages at `/next/` from the newest `s5n-v*-rc.*` tag, else
+`develop`.

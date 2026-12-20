@@ -18,8 +18,10 @@ function site(files) {
 	return dir;
 }
 
-function check(dir) {
-	const run = spawnSync(process.execPath, [script, dir], { encoding: 'utf8' });
+function check(dir, env = {}) {
+	const clean = { ...process.env };
+	delete clean.DOCS_BASE;
+	const run = spawnSync(process.execPath, [script, dir], { encoding: 'utf8', env: { ...clean, ...env } });
 	return { code: run.status, output: run.stdout + run.stderr };
 }
 
@@ -167,4 +169,22 @@ test("a page's canonical is not a link, and a data: srcset is not a path", (t) =
 	const body = '<link rel="canonical" href="https://s5n.swizzin.ltd/404/"><img srcset="data:image/png;base64,AAAA 1x, /a.png 2x"><a href="/">x</a>';
 	const { code, output } = check(cleanup(t, site({ 'index.html': page(body), 'a.png': '' })));
 	assert.equal(code, 0, output);
+});
+
+test('a preview base link resolves under dist and the release root link is allowed', (t) => {
+	const files = {
+		'index.html': page('<a href="/">Release</a><a href="/next/app/">App</a>'),
+		'app/index.html': page('<a href="/next/#top">Home</a>'),
+	};
+	const { code, output } = check(cleanup(t, site(files)), { DOCS_BASE: '/next' });
+	assert.equal(code, 0, output);
+	assert.match(output, /^links: 2 checked on 2 pages$/m);
+});
+
+test('a preview link outside the base fails', (t) => {
+	const { code, output } = check(cleanup(t, site({ 'index.html': page('<a href="/app/">App</a>') })), {
+		DOCS_BASE: '/next',
+	});
+	assert.equal(code, 1);
+	assert.match(output, /^\/: \/app\/: outside \/next\/$/m);
 });

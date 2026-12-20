@@ -10,6 +10,10 @@ const config = readFileSync(join(here, '..', 'astro.config.mjs'), 'utf8');
 const origin = /^\s*site:\s*'([^']+)'/m.exec(config)?.[1].replace(/\/$/, '');
 if (!origin) throw new Error('no site: in astro.config.mjs');
 const ORIGIN = new URL(origin).origin;
+// Preview builds set DOCS_BASE=/next and write pages at dist/ with /next/ URLs; map those
+// URLs back to dist/ and leave only the release-docs link at / outside the preview base.
+const rawBase = (process.env.DOCS_BASE ?? '/').replace(/^\/+|\/+$/g, '');
+const BASE = rawBase ? '/' + rawBase : '/';
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
 const decode = (s) => s.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/g,
@@ -62,11 +66,10 @@ const problems = new Set();
 let checked = 0;
 
 function resolveFile(pathname) {
-	const path = pct(pathname);
-	if (path.split('/').includes('..')) return null;
-	const full = join(dist, path);
+	if (pathname.split('/').includes('..')) return null;
+	const full = join(dist, pathname);
 	if (full !== dist && !full.startsWith(dist + sep)) return null;
-	const candidates = path.endsWith('/')
+	const candidates = pathname.endsWith('/')
 		? [join(full, 'index.html')]
 		: [full, full + '.html', join(full, 'index.html')];
 	for (const candidate of candidates) {
@@ -89,12 +92,22 @@ function main() {
 	const ids = pageIds(files);
 	for (const page of files) {
 		const label = route(page);
+		const pageUrl = ORIGIN + (BASE === '/' ? '/' : BASE + '/') + relative(dist, page).split(sep).join('/');
 		for (const link of links(readFileSync(page, 'utf8'))) {
 			let url;
-			try { url = new URL(link, ORIGIN + '/' + relative(dist, page).split(sep).join('/')); } catch { problems.add(`${label}: ${link}: not a URL`); continue; }
+			try { url = new URL(link, pageUrl); } catch { problems.add(`${label}: ${link}: not a URL`); continue; }
 			if (url.origin !== ORIGIN) continue;
+			let pathname = pct(url.pathname);
+			if (BASE !== '/') {
+				if (pathname === '/') continue;
+				if (pathname !== BASE && !pathname.startsWith(BASE + '/')) {
+					problems.add(`${label}: ${link}: outside ${BASE}/`);
+					continue;
+				}
+				pathname = pathname === BASE ? '/' : pathname.slice(BASE.length);
+			}
 			checked++;
-			const file = resolveFile(url.pathname);
+			const file = resolveFile(pathname);
 			if (!file) { problems.add(`${label}: ${link}: no such page`); continue; }
 			const fragment = pct(url.hash.slice(1));
 			if (!fragment || fragment === 'top' || !file.endsWith('.html')) continue;
