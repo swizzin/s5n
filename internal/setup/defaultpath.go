@@ -45,9 +45,7 @@ func (l DefaultLayout) Config() string {
 // puid yet it follows the configured HOME base, and names the account then.
 func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bool) (DefaultLayout, error) {
 	puid := opts.PUID
-	if opts.PUIDSet {
-		puid = opts.PUID
-	} else if reRun {
+	if !opts.PUIDSet && reRun {
 		if v, ok := intAt(grantNow, "global.puid"); ok {
 			puid = v
 		}
@@ -68,39 +66,49 @@ func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bo
 		base = HomeBase{Path: "/home"}
 	}
 	span := loginHomeSpan(d.Host, users, mounts)
-	var entry homeguard.User
-	hasEntry := false
-	if puid > 0 {
-		entry, hasEntry = userByUID(users, puid)
+	if entry, ok := entryForPUID(users, puid); ok {
+		return d.accountLayout(entry, puid, span, users, mounts)
 	}
-	if hasEntry {
-		if err := validSeedboxName(entry.Name); err != nil {
-			return DefaultLayout{}, fmt.Errorf("passwd account name %q for uid %d: %w", entry.Name, puid, err)
-		}
-		home := strings.TrimSpace(entry.Home)
-		if home == "" {
-			return d.rootFallback(entry.Name, span+entry.Name+" has no passwd home, so box uses /srv")
-		}
-		if !filepath.IsAbs(home) {
-			return d.rootFallback(entry.Name, span+entry.Name+"'s passwd home "+home+" is not absolute, so box uses /srv")
-		}
-		mount, ok := homeFilesystem(d.Host, mounts, home)
-		if !ok || mount == "/" {
-			return d.rootFallback(entry.Name, span+entry.Name+"'s home is on /")
-		}
-		if owner := passwdHomeOwner(d.Host, users, mount); owner != "" {
-			return d.rootFallback(entry.Name, span+mount+" is a passwd home, so box uses /srv")
-		}
-		root := seedboxRoot(mount, entry.Name)
-		if clause := d.Host.HomeProblem(root); clause != "" {
-			return d.rootFallback(entry.Name, span+root+" "+clause+", so box uses /srv")
-		}
-		reason := mount + " is its own filesystem and holds " + entry.Name + "'s home"
-		if span != "" {
-			reason = span + "using " + mount + " for " + entry.Name + "'s home"
-		}
-		return DefaultLayout{Root: root, Reason: reason}, nil
+	return d.newAccountLayout(opts, puid, base, span, users, mounts)
+}
+
+func entryForPUID(users []homeguard.User, puid int) (homeguard.User, bool) {
+	if puid <= 0 {
+		return homeguard.User{}, false
 	}
+	return userByUID(users, puid)
+}
+
+// accountLayout is the default for a uid that has a passwd entry.
+func (d *Decision) accountLayout(entry homeguard.User, puid int, span string, users []homeguard.User, mounts []Mount) (DefaultLayout, error) {
+	name := entry.Name
+	if err := validSeedboxName(name); err != nil {
+		return DefaultLayout{}, fmt.Errorf("passwd account name %q for uid %d: %w", name, puid, err)
+	}
+	home := strings.TrimSpace(entry.Home)
+	if home == "" {
+		return d.rootFallback(name, span+name+" has no passwd home, so box uses /srv")
+	}
+	if !filepath.IsAbs(home) {
+		return d.rootFallback(name, span+name+"'s passwd home "+home+" is not absolute, so box uses /srv")
+	}
+	mount, ok := homeFilesystem(d.Host, mounts, home)
+	if !ok || mount == "/" {
+		return d.rootFallback(name, span+name+"'s home is on /")
+	}
+	root, ok, why := d.defaultRootOnMount(mount, name, span, users)
+	if !ok {
+		return d.rootFallback(name, why)
+	}
+	reason := mount + " is its own filesystem and holds " + name + "'s home"
+	if span != "" {
+		reason = span + "using " + mount + " for " + name + "'s home"
+	}
+	return DefaultLayout{Root: root, Reason: reason}, nil
+}
+
+// newAccountLayout is the default for a uid with no passwd entry yet.
+func (d *Decision) newAccountLayout(opts Options, puid int, base HomeBase, span string, users []homeguard.User, mounts []Mount) (DefaultLayout, error) {
 	name := strings.TrimSpace(opts.DefaultLogin)
 	if name == "" {
 		return DefaultLayout{}, fmt.Errorf("no passwd entry for uid %d and no default login name: pass --data-path and --config-path, or --puid for an account", puid)
@@ -113,18 +121,28 @@ func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bo
 	if !ok || mount == "/" {
 		return d.rootFallback(name, head+span+"the HOME base "+base.Path+" is on /")
 	}
-	if owner := passwdHomeOwner(d.Host, users, mount); owner != "" {
-		return d.rootFallback(name, head+span+mount+" is a passwd home, so box uses /srv")
-	}
-	root := seedboxRoot(mount, name)
-	if clause := d.Host.HomeProblem(root); clause != "" {
-		return d.rootFallback(name, head+span+root+" "+clause+", so box uses /srv")
+	root, ok, why := d.defaultRootOnMount(mount, name, head+span, users)
+	if !ok {
+		return d.rootFallback(name, why)
 	}
 	reason := head + span + mount + " is its own filesystem and holds the HOME base " + base.Path
 	if span != "" {
 		reason = head + span + "using the HOME base " + base.Path + " on " + mount
 	}
 	return DefaultLayout{Root: root, Reason: reason}, nil
+}
+
+// defaultRootOnMount checks the mount and the per-user directory box would make
+// on it, returning ok=false with the fallback reason when either is unsafe.
+func (d *Decision) defaultRootOnMount(mount, name, span string, users []homeguard.User) (root string, ok bool, why string) {
+	if passwdHomeOwner(d.Host, users, mount) != "" {
+		return "", false, span + mount + " is a passwd home, so box uses /srv"
+	}
+	root = seedboxRoot(mount, name)
+	if clause := d.Host.HomeProblem(root); clause != "" {
+		return "", false, span + root + " " + clause + ", so box uses /srv"
+	}
+	return root, true, ""
 }
 
 // layoutPUID is the uid whose passwd entry names the default tree: the
