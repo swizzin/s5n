@@ -20,9 +20,9 @@ type configDirs struct {
 // planConfigDirs reads every enabled instance's settings directory on the host.
 // What the read names is a write the run shows before its question: a missing
 // directory -- a kubelet that creates it makes it root-owned -- and one whose owner
-// is not the box's ids is refused by name (docs/box.md, "apply and update"). The list
-// and the write are configure's rules, so both commands agree on which directories
-// there are and refuse one with another owner.
+// is not the box's ids, which is what an older install left behind (docs/box.md,
+// "apply and update"). The list and the write are configure's rules, so both
+// commands agree on which directories there are and who owns them.
 func planConfigDirs(opts Options, values map[string]any, vols []seedbox.Volume) (configDirs, error) {
 	var dirs configDirs
 	root := configRoot(vols)
@@ -52,9 +52,9 @@ func planConfigDirs(opts Options, values map[string]any, vols []seedbox.Volume) 
 // is called after the confirm and before any cluster write, so a refusal leaves the
 // cluster as it was; a directory left by a later failure is harmless, unlike a
 // volume.
-func (d configDirs) ensure() (created []string, err error) {
+func (d configDirs) ensure() (created, given []string, err error) {
 	if !d.plan.Work() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	return d.host.Own(d.root, d.plan, d.uid, d.gid)
 }

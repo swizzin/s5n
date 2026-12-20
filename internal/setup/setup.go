@@ -220,6 +220,9 @@ type Result struct {
 	ValuesChanged []string
 	// Created are the directories init made, owned by the box's uid:gid.
 	Created []string
+	// Given are the settings directories init found owned by someone else and gave to
+	// the box's ids.
+	Given []string
 	// NewPassword says this run supplied one; GeneratedPassword only when box made it,
 	// printed once and nowhere on disk.
 	Login             string
@@ -718,20 +721,25 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		if err != nil {
 			return res, err
 		}
-		made, err := d.ownSettings(configPath, SettingsDirs(configPath, apps, base), puid, pgid)
+		made, given, err := d.ownSettings(configPath, SettingsDirs(configPath, apps, base), puid, pgid)
 		if err != nil {
 			return res, err
 		}
 		res.Created = append(res.Created, made...)
+		res.Given = given
 		// The mount points under the data root: a nested mount hides whatever is at
 		// its target, so box makes them itself, owned by the box.
-		pointsMade, err := d.ensureMountpoints(dataPath, mounts, puid, pgid)
+		pointsMade, pointsGiven, err := d.ensureMountpoints(dataPath, mounts, puid, pgid)
 		if err != nil {
 			return res, err
 		}
 		res.Created = append(res.Created, pointsMade...)
+		res.Given = append(res.Given, pointsGiven...)
 		if len(res.Created) > 0 {
 			d.report().Created(res.Created)
+		}
+		if len(res.Given) > 0 {
+			d.report().Given(res.Given, puid, pgid)
 		}
 	}
 

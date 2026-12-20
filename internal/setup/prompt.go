@@ -157,9 +157,9 @@ type PathHost interface {
 	// link is answered once, so nothing below it works in a path the kernel would take
 	// somewhere else.
 	Resolve(path string) (string, error)
-	// Own does a settings-directory plan under root: a missing directory created,
-	// every name resolved from a handle on root.
-	Own(root string, plan settingsdirs.Plan, uid, gid int) (created []string, err error)
+	// Own does a settings-directory plan under root: a missing directory created, one
+	// with another owner given to uid:gid, every name resolved from a handle on root.
+	Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error)
 }
 
 // FileInfo is what init needs from a stat: directory, link, owner.

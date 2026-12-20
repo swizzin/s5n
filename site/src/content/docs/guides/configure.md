@@ -24,8 +24,8 @@ answers filled in. Refer to the [values reference](/reference/values/) for more 
 
 `box apply` also creates a config directory for each app instance, owned by the box's uid
 and gid. You don't need to create them yourself. The plan shows each directory before it is
-created. If a directory from an older install has the wrong owner, box refuses and names
-the directory and its owner.
+created. If a directory from an older install has the wrong owner, the plan shows that too,
+and box fixes the ownership when you answer yes.
 
 ## Network policy on your own cluster
 
@@ -33,7 +33,10 @@ If box didn't install your cluster, the first apply checks that the cluster enfo
 `NetworkPolicy` before any app starts. Without it, apps behind the login can be reached by
 any pod.
 
-The check runs from the chart's own image, so a chart that cannot run it stops the apply.
+The check runs from the chart's own image, so a chart older than box can't run it. In that
+case the apply stops and names `--trust-network-policy`. Pass it only if you know your
+cluster enforces network policy. box installs without checking, and the first chart that
+can run the check will run it.
 
 ## AppArmor
 

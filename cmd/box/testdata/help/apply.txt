@@ -6,6 +6,8 @@ Usage:
 Options:
   --yes
         apply without asking
+  --trust-network-policy
+        install even when the cluster cannot be proved to enforce NetworkPolicy
 
 Advanced:
   --values <file>
@@ -25,5 +27,8 @@ Advanced:
 Examples:
   # show the changes, ask, and apply them
   box apply
+
+  # install on a cluster box could not prove enforces NetworkPolicy
+  sudo box apply --trust-network-policy
 
 Docs: https://s5n.swizzin.ltd/guides/configure/

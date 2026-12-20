@@ -134,20 +134,24 @@ func TestAFirstInstallWithNoRecordedPortIsRefused(t *testing.T) {
 	}
 }
 
-// A running box whose deployed release names no port is refused like a first
-// install: box no longer assumes the chart's old 31111 default.
-func TestAReleaseWithNoRecordedPortIsNotGivenTheLegacyDefault(t *testing.T) {
+// A box at chart >=0.8.32 can still have qBittorrent off on a release that
+// recorded no port; turning it on keeps the 31111 its old release rendered.
+func TestAQbtBoxWithoutARecordedOrDeployedPortKeeps31111(t *testing.T) {
 	f, chart := peerFakes(t)
 	deployed := deployedFor(t, f, chart)
+	deployed["apps"].(map[string]any)["sonarr"].(map[string]any)["torrent"] = map[string]any{"port": 30047}
 	f.rel.values = deployed
 	f.rel.exists = true
 
 	_, err := f.apply(t)
-	if err == nil || !strings.Contains(err.Error(), peerPortKey) || !strings.Contains(err.Error(), "box configure") {
-		t.Fatalf("apply = %v, want a refusal naming %s and box configure\n%s", err, peerPortKey, f.out)
+	if err != nil {
+		t.Fatalf("apply: %v\n%s", err, f.out)
 	}
-	if len(f.rel.upgraded) != 0 {
-		t.Fatalf("an apply with no recorded or deployed peer port was installed on 31111: %v", f.rel.upgraded)
+	if got := portIn(t, f.rel.upgraded[0]); got != deployedPeerPort {
+		t.Fatalf("the peer port this apply installed = %d, want the old default %d", got, deployedPeerPort)
+	}
+	if got := f.out.String(); !strings.Contains(got, "torrent port: 31111 (the chart's old default, which this box's release runs; kept)") {
+		t.Fatalf("box did not say it kept the old default:\n%s", got)
 	}
 }
 

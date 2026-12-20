@@ -9,6 +9,7 @@ package netproof
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -30,6 +31,11 @@ const (
 	exitOpposite = 3
 	exitBroken   = 4
 )
+
+// ErrNoProbe means the release's image predates `s5n probe listen`: a newer box
+// running an older chart. Nothing about the cluster was learned, so a caller
+// refuses unless the operator says to trust it.
+var ErrNoProbe = errors.New("this chart's image predates the network policy proof")
 
 // probeArg is the subcommand every probe pod runs, and the name of the container
 // that runs it.
@@ -252,6 +258,12 @@ func startPod(ctx context.Context, client objects, timeout, poll time.Duration, 
 			return target{name: out.Name, ip: ip}, nil
 		}
 		if ended, done := finished(out); done {
+			// A binary with no `listen` prints its usage and exits 4, which is also
+			// what a target that could not bind exits with: only the message tells
+			// the chart's age from a failure.
+			if noProbe(ended) {
+				return target{name: out.Name}, fmt.Errorf("%w (`s5n probe listen` printed its usage and exited %d)", ErrNoProbe, ended.code)
+			}
 			return target{name: out.Name}, fmt.Errorf("the %s probe pod ended (%d, %s) before it listened", out.Name, ended.code, resultDetail(result{exit: ended.code, message: ended.message}))
 		}
 		select {
@@ -324,6 +336,12 @@ func permanent(reason string) bool {
 		return true
 	}
 	return false
+}
+
+// noProbe reports a probe pod whose image has no `s5n probe listen`: it printed
+// the probe's usage, or the binary's when it predates the probe itself.
+func noProbe(e exit) bool {
+	return strings.Contains(e.message, "usage: s5n probe") || strings.Contains(e.message, "usage: s5n <command>")
 }
 
 // instanceSelector is the label pair the chart selects a release's pods by.

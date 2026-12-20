@@ -107,7 +107,7 @@ func (LinuxPathHost) Readlink(path string) (string, error) { return os.Readlink(
 func (LinuxPathHost) Resolve(path string) (string, error) { return resolveLinks(LinuxPathHost{}, path) }
 
 // Own is the settings directories' write half on the real host.
-func (LinuxPathHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created []string, err error) {
+func (LinuxPathHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
 	return settingsdirs.Own(root, plan, uid, gid)
 }
 

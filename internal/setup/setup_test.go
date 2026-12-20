@@ -180,7 +180,7 @@ func (h *fakeHost) MakeRoot(path string, uid, gid int) (bool, error) {
 
 // Own is the settings directories' write half on the fake host: the plan is recorded
 // and its effect written into the fixture, so no test touches a real file.
-func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created []string, err error) {
+func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
 	h.owns = append(h.owns, ownCall{root: root, plan: plan, uid: uid, gid: gid})
 	for _, p := range plan.Missing {
 		h.dirs[p] = true
@@ -188,7 +188,12 @@ func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (creat
 		h.owners[p] = owner{uid, gid}
 		created = append(created, p)
 	}
-	return created, nil
+	for _, p := range plan.Wrong {
+		h.chowns = append(h.chowns, p)
+		h.owners[p] = owner{uid, gid}
+		given = append(given, p)
+	}
+	return created, given, nil
 }
 
 // ---- a prompter that records the conversation -------------------------------

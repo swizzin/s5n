@@ -360,10 +360,10 @@ app off (the plan's apps are switched on afterwards): each port the source annou
 and any forward the operator set already point at it, and one is picked otherwise. The
 line configure prints says which. The chart ships no default for qBittorrent's torrent
 port: a fixed number is the collision this decision exists for, so a helm install must
-set the key. A box whose release's stored values name a port keeps that number,
-writing it into the values Helm stores, and never picks a new one. A box with neither a
-recorded port nor one its release stores is refused and names `box configure`, which
-picks one.
+set the key. A box installed while the chart did default it has no port in either file;
+`box apply` and `box update` keep the number its release already renders (31111, the
+chart's old default) and never pick a new one. A first install with no port in its grant
+is refused and names `box configure`, which picks one.
 
 ## Logins (decided, mechanism proposed)
 
@@ -945,7 +945,12 @@ never needs it, and a passed proof is recorded in `/etc/s5n/cluster.yaml`, so no
 repeats it. A cluster with no record is proved by every apply, because apply doesn't
 choose a cluster and so writes no record that would let the next run skip the proof.
 A chart whose s5n image predates the proof's listener cannot be asked at all: its
-`probe listen` prints the usage and exits, and the proof fails, stopping the apply.
+`probe listen` prints the usage and exits, which box reads from the container's log and
+reports as the chart being older than box, not as the cluster ignoring policy. That
+apply stops with one ✗ row naming what was not proved and the apps it would leave
+reachable, and `--trust-network-policy` is the operator's word that the cluster
+enforces policy: the run goes on with a `!` row and records no proof, so the first
+chart whose image has the listener proves the cluster.
 This is the ingress half of the same check `migrate` makes for a rehearsal's egress
 lock; kind enforces policies, so the e2e exercises the passing path and the refusals are
 unit tests.
@@ -1063,8 +1068,8 @@ What `configure` does (decided):
   `/srv/data → /var/srv/data`, and the checks, the grant and the volume carry the
   directory it really names. A link to nothing, or one that resolves to a place box
   refuses anyway, stops the run there and names both. The directories s5n needs
-  beneath an existing path are created without asking; one that is already there with
-  another owner is refused with its owner named. Once the box is installed its two
+  beneath an existing path are created without asking, and one that is already there with
+  another owner is given to the seedbox's puid:pgid. Once the box is installed its two
   paths are fixed: `configure` shows them without asking, and a flag naming another one is
   refused, because a volume's path never changes in place (see "Storage").
 - **The apps must be able to write the data path.** A run, guided or not, refuses a data
@@ -1249,10 +1254,12 @@ config path, named as the chart names the pod, which is the `subPath` the app's 
 mounts. A missing one is in the plan and made after the confirm, owned by the grant's
 `global.puid`/`global.pgid`, before anything in the cluster is written: a kubelet
 creating it itself makes it root-owned, and the app can then read its settings and never
-write them. One that is already there with another owner is refused, naming the
-directory and its owner, rather than chowned. Both steps are resolved from a handle
-on the config path, so a symlink in the way is refused rather than followed.
-`--paths-in-node` skips this, as it skips the check on the two paths.
+write them. One that is already there with another owner — the kubelet's, on an install
+box made before it did this — is in the plan as `give <dir> to <uid>:<gid>` and given to
+those ids the same way, without the directory's mode changing and without going below it.
+Both steps are resolved from a handle on the config path, so a symlink in the way is
+refused rather than followed. `--paths-in-node` skips this, as it skips the check on the
+two paths.
 
 One credential neither file has to carry is the Plex server token: a claimed server keeps it
 in its own settings file, and apply reads it into the release Secret when the Secret has none

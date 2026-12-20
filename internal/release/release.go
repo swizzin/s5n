@@ -599,9 +599,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	// Read the settings directories with the diff: one that is missing is a write
-	// this run shows before its question, and a link or another owner where one
-	// belongs is refused before any cluster client opens.
+	// Read the settings directories with the diff: one that is missing, or owned by
+	// someone else, is a write this run shows before its question, and a link where
+	// one belongs is refused before any cluster client opens.
 	dirs, err := planConfigDirs(opts, values, vols)
 	if err != nil {
 		return res, err
@@ -816,9 +816,12 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		r.List("snapshots", lines)
 	}
 	if dirs.plan.Work() {
-		lines := make([]string, 0, len(dirs.plan.Missing))
+		lines := make([]string, 0, len(dirs.plan.Missing)+len(dirs.plan.Wrong))
 		for _, p := range dirs.plan.Missing {
 			lines = append(lines, fmt.Sprintf("create %s, owned %d:%d", p, dirs.uid, dirs.gid))
+		}
+		for _, p := range dirs.plan.Wrong {
+			lines = append(lines, fmt.Sprintf("give %s to %d:%d", p, dirs.uid, dirs.gid))
 		}
 		r.List("config directories", lines)
 	}
@@ -845,11 +848,12 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// The settings directories go here, after the question and before any cluster
 	// write: a host that refuses one has nothing installed on it yet.
-	made, err := dirs.ensure()
+	made, given, err := dirs.ensure()
 	if err != nil {
 		return res, err
 	}
 	r.Created(made)
+	r.Given(given, dirs.uid, dirs.gid)
 
 	// The cluster's policy enforcement is proved before this run writes anything,
 	// so a cluster that ignores policy is refused with the run unchanged. A fresh
