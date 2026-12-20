@@ -10,7 +10,9 @@
 # box's address, a clean `box status`, and `box update` against the same tree as a no-op.
 #
 # It refuses to run anywhere but CI, because the packet filter and the systemd units it
-# writes and asserts are the runner's own. Usage: sudo GITHUB_ACTIONS=true hack/e2e-k0s.sh
+# writes and asserts are the runner's own. `old-box` runs the published 0.6.0 install
+# through the 0.8.32 stone to this tree's chart; see hack/e2e/scenarios/old-box.sh.
+# Usage: sudo GITHUB_ACTIONS=true hack/e2e-k0s.sh [old-box]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,6 +23,17 @@ fi
 if [ "$(id -u)" != "0" ]; then
   echo "e2e-k0s: run it as root: box writes the host's packet filter" >&2
   exit 2
+fi
+
+MODE=""
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    old-box) MODE=old-box ;;
+    *)
+      echo "e2e-k0s: unknown argument: $1 (want old-box)" >&2
+      exit 2
+      ;;
+  esac
 fi
 
 NS=seedbox
@@ -119,6 +132,8 @@ cleanup() {
   code=$?
   if [ "$code" -ne 0 ]; then dump; fi
   if [ -n "$RELEASES_PID" ]; then kill "$RELEASES_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "${BOX_RELEASES_PID:-}" ]; then kill "$BOX_RELEASES_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "${OB_PF_PID:-}" ]; then kill "$OB_PF_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$FIXTURE_PID" ]; then kill "$FIXTURE_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$IMAGE_IMPORT_PID" ]; then kill "$IMAGE_IMPORT_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$RESTRICTION_SAVED" ]; then
@@ -129,12 +144,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
+TREE_RELEASE=$CHART_VERSION
+if [ "$MODE" = old-box ]; then
+  # shellcheck source=hack/e2e/scenarios/old-box.sh
+  . hack/e2e/scenarios/old-box.sh
+  TREE_RELEASE=$(old_box_tree_release "$CHART_VERSION") ||
+    fatal "could not choose the tree chart target against ghcr's published tags"
+fi
+
 # ---- the chart a user would get ---------------------------------------------
 # box installs only a chart whose manifest digest a signature covers, so this run
 # publishes the tree's chart to a registry on 127.0.0.1, signs it into a release page of
 # its own, and compiles a throwaway key into box. The runner's disk is thrown away with
 # the key, and nothing in the tree is written.
-log "the chart: helm package ${CHART_VERSION}, push to a registry on 127.0.0.1, sign it"
+log "the chart: helm package ${TREE_RELEASE}, push to a registry on 127.0.0.1, sign it"
 docker info >/dev/null 2>&1 || fatal "docker is not usable on this runner: the chart's registry runs on it"
 REGISTRY_IMAGE=registry:3@sha256:41d26afe8fcc6a4207477775043700b6a3af939268b9d5b44b8af9bd6aeef2c0  # renovate: datasource=docker
 docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
@@ -164,16 +187,23 @@ go build -o "$SIGN_DIR/sign" ./hack/sign
 PROFILE=cri-containerd.apparmor.d
 
 RELEASES="$WORK/releases"
-mkdir -p "$WORK/charts" "$RELEASES/releases/download/s5n-v${CHART_VERSION}"
-helm package charts/s5n --destination "$WORK/charts" >/dev/null
-helm push "$WORK/charts/s5n-${CHART_VERSION}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
+mkdir -p "$WORK/charts" "$RELEASES/releases/download/s5n-v${TREE_RELEASE}"
+tree_chart_dir=charts/s5n
+if [ "$TREE_RELEASE" != "$CHART_VERSION" ]; then
+  rm -rf "$WORK/chart-tree"
+  cp -a charts/s5n "$WORK/chart-tree"
+  sed -i "s/^version: .*/version: ${TREE_RELEASE}/" "$WORK/chart-tree/Chart.yaml"
+  tree_chart_dir="$WORK/chart-tree"
+fi
+helm package "$tree_chart_dir" --destination "$WORK/charts" >/dev/null
+helm push "$WORK/charts/s5n-${TREE_RELEASE}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
 chart_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${CHART_VERSION}" 2>/dev/null |
+  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${TREE_RELEASE}" 2>/dev/null |
   tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
-[ -n "$chart_digest" ] || fatal "the registry serves no manifest digest for s5n ${CHART_VERSION}"
+[ -n "$chart_digest" ] || fatal "the registry serves no manifest digest for s5n ${TREE_RELEASE}"
 (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-  "$SIGN_DIR/sign" sign-chart "$CHART_VERSION" "$chart_digest" "$RELEASES/releases/download/s5n-v${CHART_VERSION}" >/dev/null) ||
-  fatal "could not sign s5n ${CHART_VERSION} (${chart_digest})"
+  "$SIGN_DIR/sign" sign-chart "$TREE_RELEASE" "$chart_digest" "$RELEASES/releases/download/s5n-v${TREE_RELEASE}" >/dev/null) ||
+  fatal "could not sign s5n ${TREE_RELEASE} (${chart_digest})"
 
 # ---- the s5n images this run installs ---------------------------------------
 # The Dockerfile's VERSION is the binary's, the same build flag a release passes, so the
@@ -258,6 +288,7 @@ kubelet_version() {
   k get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true
 }
 
+if [ "$MODE" != old-box ]; then
 START_K0S=""
 LEG="patch hop"
 if published=$(published_k0s 2>/dev/null) && [ -n "$published" ]; then
@@ -320,6 +351,7 @@ PY
   INSTALL_CHART="$PREHOP_VERSION"
   HOP=1
 fi
+fi
 RELEASES_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 python3 -m http.server "$RELEASES_PORT" --bind 127.0.0.1 --directory "$RELEASES" >"$WORK/releases.log" 2>&1 &
@@ -374,6 +406,12 @@ chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
 log "importing ${WIRING_IMAGE} and ${PREP_IMAGE} into k0s's containerd as soon as k0s starts it"
 ( until /usr/local/bin/k0s ctr -n k8s.io images import "$WORK/s5n-image.tar" >/dev/null 2>&1; do sleep 5; done ) &
 IMAGE_IMPORT_PID=$!
+
+if [ "$MODE" = old-box ]; then
+  old_box
+  [ "$fail" = 0 ] || exit 1
+  exit 0
+fi
 
 # ---- the install -------------------------------------------------------------
 # A fresh host: box installs k0s, the platform (Envoy Gateway, MetalLB, cert-manager,

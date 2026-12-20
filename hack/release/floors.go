@@ -23,6 +23,9 @@ import (
 const (
 	chartFile = "charts/s5n/Chart.yaml"
 	e2eFile   = "hack/e2e/scenarios/upgrade.sh"
+	// oldBoxFile is the old-box scenario: it installs the floor's predecessor and the
+	// shipped floor table steps over it (hack/e2e-k0s.sh old-box).
+	oldBoxFile = "hack/e2e/scenarios/old-box.sh"
 
 	minBoxKey      = "box.s5n/min-box"
 	upgradeFromKey = "box.s5n/upgrade-from"
@@ -155,8 +158,7 @@ func cutInProgress(version string, tags []string) (bool, error) {
 // runs on every pull request, the second is a file against the tag before it, and the third
 // builds the box the floor names, so it runs only at a cut.
 func floorsCmd() error {
-	// Release's old-box e2e from 0.6.0 plugs in as an additional path here when it lands.
-	f, err := checkUpgradeFrom(chartFile, e2eFile)
+	f, err := checkUpgradeFrom(chartFile, e2eFile, oldBoxFile)
 	if err != nil {
 		return err
 	}

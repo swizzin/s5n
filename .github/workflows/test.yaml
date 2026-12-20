@@ -293,8 +293,9 @@ jobs:
   # that wire them, and skips the platform scenarios unless a path outside that
   # allowlist changed too. `apps` is the selection the two matrix jobs filter by,
   # `platform` is whether e2e-box and e2e-k0s run, `scenarios` is which of e2e-box's
-  # scenarios run and `cells` is whether the app cells and groups run at all; an
-  # empty `apps` is every app and an empty `scenarios` is every scenario.
+  # scenarios run, `cells` is whether the app cells and groups run at all, and `oldbox`
+  # is whether e2e-k0s's old-box leg runs: an empty `apps` is every app and an empty
+  # `scenarios` is every scenario.
   # hack/changes owns the allowlist and prints its reasoning, one line per changed
   # path, so a review reads why a run was scoped.
   #
@@ -382,6 +383,7 @@ jobs:
       platform: ${{ steps.changes.outputs.platform }}
       scenarios: ${{ steps.changes.outputs.scenarios }}
       cells: ${{ steps.changes.outputs.cells }}
+      oldbox: ${{ steps.changes.outputs.oldbox }}
       go: ${{ steps.changes.outputs.go }}
       lint: ${{ steps.changes.outputs.lint }}
       shellcheck: ${{ steps.changes.outputs.shellcheck }}
@@ -412,7 +414,7 @@ jobs:
           set -euo pipefail
           # Every way of not knowing answers "every app": one KEY=VALUE line per output.
           everything() {
-            printf 'e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n' >> "$GITHUB_OUTPUT"
+            printf 'e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=true\n' >> "$GITHUB_OUTPUT"
             printf 'go=true\nlint=true\nshellcheck=true\nchart=true\nrehearsal=true\n' >> "$GITHUB_OUTPUT"
           }
           # The base for develop: the nearest commit proven on develop (hack/proven).
@@ -429,7 +431,7 @@ jobs:
             sed 's/^/proven: /' "$err" >&2
             if [ "$base" = "$head" ]; then
               echo "the tree passed already: $(tail -n 1 "$err")" >&2
-              printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n' >> "$GITHUB_OUTPUT"
+              printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n' >> "$GITHUB_OUTPUT"
               printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n' >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -481,7 +483,7 @@ jobs:
               # Since the last tag main took only files that ship nothing and that no
               # e2e asserts: there is nothing to scope, and the release job refuses too.
               echo "only inert files changed since the last tag: nothing a test reads moved" >&2
-              printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n' >> "$GITHUB_OUTPUT"
+              printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n' >> "$GITHUB_OUTPUT"
               printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n' >> "$GITHUB_OUTPUT"
               exit 0
             elif [ "$released" = true ]; then
@@ -672,6 +674,51 @@ jobs:
       # box runs as root and builds itself first; the caches are the runner user's, so root
       # is given them instead of compiling client-go and the Helm SDK from zero.
       - run: sudo env GITHUB_ACTIONS=true PATH="$PATH" GOCACHE="$HOME/.cache/go-build" GOMODCACHE="$HOME/go/pkg/mod" hack/e2e-k0s.sh
+
+  # The release-safety leg: a fresh host installed by published box-v0.6.0 and chart
+  # 0.6.0, then moved by this tree's box through the published 0.8.32 stepping stone to
+  # this tree's chart. amd64 only and its own runner: e2e-k0s's runner already owns a
+  # tree-box host, and the old install is the point. The scenario and every assertion
+  # live in hack/e2e/scenarios/old-box.sh; hack/changes' `oldbox` output selects it for
+  # the update and stone code, the floor hook, the chart's annotations and the leg's own
+  # files, plus every push to main. The timeout starts at 25 minutes.
+  e2e-k0s-old-box:
+    needs: [changes]
+    if: needs.changes.outputs.oldbox == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false # the step below
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-amd64-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-amd64-${{ steps.go.outputs.go-version }}-
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      # Docker Hub refuses anonymous pulls from shared runner addresses often
+      # enough to fail a job before any test runs; the mirror and its fallback are
+      # the same as e2e-k0s's.
+      - name: Docker Hub through mirror.gcr.io
+        run: |
+          set -eu
+          conf=/etc/docker/daemon.json
+          if sudo test -s "$conf"; then cur=$(sudo cat "$conf"); else cur='{}'; fi
+          jq '.["registry-mirrors"] = ["https://mirror.gcr.io"]' <<<"$cur" | sudo tee "$conf" >/dev/null
+          sudo systemctl restart docker
+          for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+          docker info --format '{{.RegistryConfig.Mirrors}}'
+      - name: nft is on the runner
+        run: command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+      - run: sudo env GITHUB_ACTIONS=true PATH="$PATH" GOCACHE="$HOME/.cache/go-build" GOMODCACHE="$HOME/go/pkg/mod" hack/e2e-k0s.sh old-box
 
   # The other half of the acceptance test: the same install done through
   # `box bootstrap` instead of Helm, on four kind clusters -- fresh (box

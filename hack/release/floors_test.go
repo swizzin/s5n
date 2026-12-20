@@ -404,6 +404,27 @@ func TestTheShippedChartFloorIsTheE2EsUpgradeFrom(t *testing.T) {
 	}
 }
 
+// TestTheShippedOldBoxScenarioIsCoveredByTheFloorTable exercises the old-box hook over
+// the shipped files: hack/e2e-k0s.sh's old-box mode installs the release oldBoxFile names,
+// below the chart's upgrade-from, and box's install floor table has a stone for it.
+func TestTheShippedOldBoxScenarioIsCoveredByTheFloorTable(t *testing.T) {
+	root := filepath.Join("..", "..")
+	f, err := checkUpgradeFrom(filepath.Join(root, chartFile), filepath.Join(root, e2eFile), filepath.Join(root, oldBoxFile))
+	if err != nil {
+		t.Fatalf("the shipped old-box scenario is not covered by the floor table: %v", err)
+	}
+	from, err := e2eUpgradeFrom(filepath.Join(root, oldBoxFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from != "0.6.0" {
+		t.Fatalf("%s installs %s, want the released old install 0.6.0", oldBoxFile, from)
+	}
+	if from == f.UpgradeFrom {
+		t.Fatalf("%s installs %s, the same as the boundary scenario, not below the floor", oldBoxFile, from)
+	}
+}
+
 // TestMinBoxReadsThisCatalog is check 2 over this checkout. It is opt-in: it needs the
 // box-v<min-box> tag in this repository and the network the old tree's modules download
 // from, so CI runs check 2 where it belongs -- in hack/release-rehearsal.sh at a cut.
