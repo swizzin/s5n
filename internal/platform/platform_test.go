@@ -1849,6 +1849,28 @@ func TestALooseStepSaysItsPlanLine(t *testing.T) {
 	}
 }
 
+// A Gateway whose proxy rollout box verified while the controller still reports
+// NoResources names that source in the detail line rather than claiming the controller
+// said Programmed.
+func TestTheProxyFallbackIsNamedInTheGatewayDetail(t *testing.T) {
+	f := newFixture()
+	f.probe.answers = []GatewayAnswer{{
+		Address: "192.0.2.10", Status: "False", Reason: gatewayNoResources,
+		Message: "Envoy replicas unavailable", ProxyReady: true,
+	}}
+	answer, err := f.d.gatewayAddress(context.Background(), bootstrap.ModeAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Programmed() || !answer.Ready() {
+		t.Fatalf("answer = %+v, want controller still False and ready through the proxy", answer)
+	}
+	want := "the Gateway already has an address: 192.0.2.10; MetalLB and its address pool are not installed (Envoy proxy rollout complete; controller status still NoResources)"
+	if !strings.Contains(f.log.String(), want) {
+		t.Fatalf("detail does not name the proxy fallback:\n%s", f.log.String())
+	}
+}
+
 // A Gateway still without an address once MetalLB is installed says what box waited
 // for and that it has nothing left to install: the refusal is the fact and its
 // consequence, not a paragraph.

@@ -823,10 +823,10 @@ func (d *Decision) gatewayAddress(ctx context.Context, mode bootstrap.PlatformMo
 		timeout = quick
 	}
 	switch {
-	case answer.Address != "" && answer.Programmed() && mode == bootstrap.ModeExternal:
-		r.Detail("the Gateway has an address from the external LoadBalancer: " + answer.Address)
-	case answer.Address != "" && answer.Programmed():
-		r.Detail("the Gateway already has an address: " + answer.Address + "; MetalLB and its address pool are not installed")
+	case answer.Address != "" && answer.Ready() && mode == bootstrap.ModeExternal:
+		r.Detail("the Gateway has an address from the external LoadBalancer: " + answer.Address + readinessNote(answer))
+	case answer.Address != "" && answer.Ready():
+		r.Detail("the Gateway already has an address: " + answer.Address + "; MetalLB and its address pool are not installed" + readinessNote(answer))
 	case answer.Address != "" || !deferredReason(answer.Reason):
 		// An address the Gateway will not call Programmed, or no address for a reason
 		// an address layer cannot answer: installing MetalLB over either hides it.
@@ -863,7 +863,7 @@ func (d *Decision) reachable(ctx context.Context) (string, error) {
 	case answer.Address == "" && deferredReason(answer.Reason):
 		return "", fmt.Errorf("Gateway %s/%s still has no address after another %s (%s): its Service got no LoadBalancer address and box has nothing left to install",
 			GatewayNamespace, GatewayName, timeout, reasonOr(answer.Reason))
-	case answer.Address == "" || !answer.Programmed():
+	case answer.Address == "" || !answer.Ready():
 		return "", gatewayFailure(answer, timeout)
 	}
 	retry := d.ReachTimeout
@@ -916,7 +916,7 @@ func settling(a GatewayAnswer) bool {
 	if a.missing {
 		return false
 	}
-	if a.Address != "" && a.Programmed() {
+	if a.Address != "" && a.Ready() {
 		return false
 	}
 	return a.Address != "" || a.Reason != gatewayAddressNotAssigned
@@ -927,6 +927,15 @@ func settling(a GatewayAnswer) bool {
 // installing MetalLB over it.
 func deferredReason(reason string) bool {
 	return reason == "" || reason == gatewayAddressNotAssigned
+}
+
+// readinessNote names the proxy fallback in a detail line when the controller's
+// Programmed condition still says NoResources.
+func readinessNote(a GatewayAnswer) string {
+	if source := a.ReadySource(); source != "" {
+		return " (" + source + ")"
+	}
+	return ""
 }
 
 // reasonOr is the Gateway's own word, or "not reconciled yet" when it has none.

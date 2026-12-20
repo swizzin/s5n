@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -266,7 +268,7 @@ func TestReachableAcceptsAHostname(t *testing.T) {
 }
 
 // Envoy Gateway can leave Programmed=False/NoResources after its Deployment has
-// recovered; the proxy's available replicas are the same test the controller uses.
+// recovered; box verifies the rollout itself but keeps the controller's answer as read.
 func TestGatewayTrustsReadyProxyReplicasWhenStatusLags(t *testing.T) {
 	reader := &fakeReader{answers: []GatewayAnswer{{
 		Address: "172.18.255.239",
@@ -283,11 +285,85 @@ func TestGatewayTrustsReadyProxyReplicasWhenStatusLags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !answer.Programmed() || answer.Address != "172.18.255.239" {
-		t.Fatalf("answer = %+v, want Programmed with the Gateway's address", answer)
+	if answer.Programmed() {
+		t.Fatal("the controller's Status was rewritten to Programmed=True")
 	}
-	if answer.Reason != "Programmed" {
-		t.Fatalf("reason = %q, want Programmed", answer.Reason)
+	if !answer.Ready() {
+		t.Fatalf("answer = %+v, want Ready via the proxy rollout", answer)
+	}
+	if answer.Address != "172.18.255.239" || answer.Status != "False" || answer.Reason != gatewayNoResources || answer.Message != "Envoy replicas unavailable" {
+		t.Fatalf("the controller's condition was changed: %+v", answer)
+	}
+	if got, want := answer.ReadySource(), "Envoy proxy rollout complete; controller status still NoResources"; got != want {
+		t.Fatalf("ReadySource() = %q, want %q", got, want)
+	}
+}
+
+// A Deployment is rolled out only once the controller has observed the current spec and
+// every desired replica is updated, present and available; an old ReplicaSet's pods or a
+// surge during a rollout must not pass.
+func TestProxyRolloutRequiresTheWholeNewSpec(t *testing.T) {
+	one, zero := int32(1), int32(0)
+	for _, tc := range []struct {
+		name       string
+		deployment appsv1.Deployment
+		want       bool
+	}{
+		{
+			name: "complete rollout",
+			deployment: appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: 2},
+				Spec:       appsv1.DeploymentSpec{Replicas: &one},
+				Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1},
+			},
+			want: true,
+		},
+		{
+			name: "nil spec replicas defaults to one",
+			deployment: appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: 2},
+				Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1},
+			},
+			want: true,
+		},
+		{
+			name: "old ReplicaSet still available",
+			deployment: appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: 2},
+				Spec:       appsv1.DeploymentSpec{Replicas: &one},
+				Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, UpdatedReplicas: 0, Replicas: 1, AvailableReplicas: 1},
+			},
+		},
+		{
+			name: "surge during rollout",
+			deployment: appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: 2},
+				Spec:       appsv1.DeploymentSpec{Replicas: &one},
+				Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, UpdatedReplicas: 1, Replicas: 2, AvailableReplicas: 2},
+			},
+		},
+		{
+			name: "status has not observed the new spec",
+			deployment: appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: 2},
+				Spec:       appsv1.DeploymentSpec{Replicas: &one},
+				Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1},
+			},
+		},
+		{
+			name: "scaled to zero",
+			deployment: appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: 1},
+				Spec:       appsv1.DeploymentSpec{Replicas: &zero},
+				Status:     appsv1.DeploymentStatus{ObservedGeneration: 1},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proxyRolledOut(&tc.deployment); got != tc.want {
+				t.Fatalf("proxyRolledOut = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 

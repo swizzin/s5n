@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,12 +67,29 @@ type GatewayAnswer struct {
 	Message string
 	// ProxyState is the proxy pods' state and latest warning when the wait fails.
 	ProxyState string
+	// ProxyReady says box verified the Envoy proxy Deployment completed its rollout
+	// while the controller's own Programmed condition still reports NoResources. The
+	// controller's Status, Reason and Message stay exactly as read.
+	ProxyReady bool
 	// missing says there is no Gateway to ask, so the probe answers at once.
 	missing bool
 }
 
-// Programmed reports whether the Gateway says it is ready.
+// Programmed reports whether the controller's own Programmed condition is True.
 func (a GatewayAnswer) Programmed() bool { return a.Status == conditionTrue }
+
+// Ready reports whether box can proceed: the controller's Programmed condition, or a
+// completed Envoy proxy rollout when the controller's status lags behind it.
+func (a GatewayAnswer) Ready() bool { return a.Programmed() || a.ProxyReady }
+
+// ReadySource names the proxy-rollout fallback and the controller condition it saw,
+// or "" when the controller itself says Programmed.
+func (a GatewayAnswer) ReadySource() string {
+	if !a.ProxyReady || a.Programmed() {
+		return ""
+	}
+	return "Envoy proxy rollout complete; controller status still " + reasonOr(a.Reason)
+}
 
 // ReasonNoGateway is the answer's reason when there is no Gateway at all.
 const ReasonNoGateway = "the Gateway does not exist"
@@ -132,7 +150,7 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 			return false, err
 		}
 		answer = current
-		return (current.Address != "" && current.Programmed()) || current.missing, nil
+		return (current.Address != "" && current.Ready()) || current.missing, nil
 	})
 	if err != nil {
 		// The last answer goes back with the error too: the wait still saw something.
@@ -140,7 +158,7 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 	}
 	// A Gateway never Programmed is the last answer, not an error: the deadline
 	// decides. The proxy's own state says why it did not get there.
-	if !answer.Programmed() && !answer.missing && answer.Reason != gatewayAddressNotAssigned && answer.Reason != "" {
+	if !answer.Ready() && !answer.missing && answer.Reason != gatewayAddressNotAssigned && answer.Reason != "" {
 		answer.ProxyState = g.proxyDiagnosis(ctx)
 	}
 	return answer, nil
@@ -185,20 +203,34 @@ func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
 	if err != nil {
 		return answer, err
 	}
-	// Envoy Gateway's Programmed condition can lag a ready Deployment: trust the
-	// replicas themselves when its only complaint is that none are available.
+	// Envoy Gateway's Programmed condition can lag a ready Deployment: when its only
+	// complaint is that none are available, verify the proxy rollout itself. Keep the
+	// controller's Status, Reason and Message as read; ReadySource names the fallback.
 	if answer.Address != "" && !answer.Programmed() && answer.Reason == gatewayNoResources {
 		if ready, readyErr := g.proxyAvailable(ctx); readyErr == nil && ready {
-			answer.Status = conditionTrue
-			answer.Reason = "Programmed"
-			answer.Message = "Envoy proxy is available"
+			answer.ProxyReady = true
 		}
 	}
 	return answer, nil
 }
 
-// proxyAvailable reads the Envoy proxy Deployment's available replicas: the
-// controller's own Programmed test, read without its status cache.
+// proxyAvailable reports whether the Envoy proxy Deployment has completed its rollout.
+//
+// Envoy Gateway v1.10.1 marks a Gateway Programmed when its proxy Deployment has
+// AvailableReplicas > 0 (internal/gatewayapi/status/gateway.go:220-222). That test also
+// passes while an old ReplicaSet stays available during a rollout, so box requires the
+// rollout-complete shape kubectl rollout status waits for instead, via proxyRolledOut.
+//
+// A pod that passes readiness has already received its initial xDS for this Gateway's
+// listeners: the readiness probe is :19003/ready
+// (internal/infrastructure/kubernetes/proxy/resource.go:168-179,
+// internal/xds/bootstrap/bootstrap.go:51-52). Envoy Gateway v1.10.1 adds that ready
+// listener to xDS IR (internal/gatewayapi/listener.go:746-765), translates it with the
+// Gateway's HTTP listeners in the same pass (internal/xds/translator/translator.go:266,494-505)
+// and publishes the snapshot atomically (internal/xds/runner/runner.go:401). The pod
+// bootstrap uses dynamic LDS only (internal/xds/bootstrap/bootstrap.yaml.tpl:66-67) and
+// has no static 19003 listener, so readiness cannot pass before that snapshot arrives;
+// box still checks HTTP on :80 in reachable.
 func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 	if g.proxyCheck != nil {
 		return g.proxyCheck(ctx)
@@ -211,11 +243,28 @@ func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	for i := range deployments.Items {
-		if deployments.Items[i].Status.AvailableReplicas > 0 {
+		if proxyRolledOut(&deployments.Items[i]) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// proxyRolledOut is kubectl rollout status's test for a Deployment: the controller
+// has observed the current spec, and the desired replicas are all updated, present
+// and available. A nil spec.replicas defaults to one, as the API server does.
+func proxyRolledOut(d *appsv1.Deployment) bool {
+	if d.Status.ObservedGeneration < d.Generation {
+		return false
+	}
+	want := int32(1)
+	if d.Spec.Replicas != nil {
+		want = *d.Spec.Replicas
+	}
+	if want <= 0 {
+		return false
+	}
+	return d.Status.UpdatedReplicas == want && d.Status.Replicas == want && d.Status.AvailableReplicas == want
 }
 
 // proxyDiagnosis is the proxy pods' state, latest warning and last log lines, so a
