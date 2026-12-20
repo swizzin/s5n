@@ -134,6 +134,7 @@ cleanup() {
   if [ -n "$RELEASES_PID" ]; then kill "$RELEASES_PID" >/dev/null 2>&1 || true; fi
   if [ -n "${BOX_RELEASES_PID:-}" ]; then kill "$BOX_RELEASES_PID" >/dev/null 2>&1 || true; fi
   if [ -n "${OB_PF_PID:-}" ]; then kill "$OB_PF_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "${OB_CHART_PROXY_PID:-}" ]; then kill "$OB_CHART_PROXY_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$FIXTURE_PID" ]; then kill "$FIXTURE_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$IMAGE_IMPORT_PID" ]; then kill "$IMAGE_IMPORT_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$RESTRICTION_SAVED" ]; then

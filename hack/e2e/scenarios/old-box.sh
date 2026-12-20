@@ -30,6 +30,9 @@ BOX_RELEASES=$WORK/box-releases
 BOX_RELEASES_PID=""
 OB_PF_PID=""
 OB_PF_PORT=""
+OB_CHART_PROXY_PID=""
+OB_CHART_PROXY_PORT=""
+BOX_CHART_REPO=""
 
 old_box_tree_release() { # old_box_tree_release <chart version>
   local chart=$1 token tags
@@ -184,6 +187,83 @@ old_box_fetch_published_box() { # old_box_fetch_published_box <version> <dir>
   (cd "$dir" && grep " box-linux-amd64\$" sha256sums.txt | sha256sum -c -) ||
     { echo "box-v${version}'s box-linux-amd64 does not match its sha256sums.txt"; return 1; }
   echo "  box-v${version} box-linux-amd64: signature and sha256 verified"
+}
+
+# old_box_start_chart_proxy: the box chart-repo view for the install and update.
+# The tree chart is unpublished in this run's local registry but the published
+# box 0.8.32 stone lists every tag above its installed release and verifies each
+# signature against its committed key; an unpublished tree tag would fail that
+# verification before it could be skipped by its min-box. Hide only this tree's
+# target tag from tags/list, exactly as an unpublished release is absent there,
+# and name it explicitly for the tree box's final move. Manifests, blobs and all
+# published tags pass through unchanged.
+old_box_start_chart_proxy() {
+  local port
+  port=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+  OB_CHART_PROXY_PORT=$port
+  python3 - "$REGISTRY_PORT" "$port" "$TREE_RELEASE" >"$WORK/chart-proxy.log" 2>&1 <<'PY' &
+import http.client
+import http.server
+import json
+import sys
+
+upstream, listen, hidden = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def proxy(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        body = self.rfile.read(length) if length else None
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "connection", "proxy-connection", "accept-encoding")}
+        headers["Accept-Encoding"] = "identity"
+        conn = http.client.HTTPConnection("127.0.0.1", upstream, timeout=60)
+        try:
+            conn.request(self.command, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        finally:
+            conn.close()
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if self.command == "GET" and path == "/v2/charts/s5n/tags/list":
+            doc = json.loads(data.decode())
+            doc["tags"] = [t for t in doc.get("tags", []) if t != hidden]
+            data = json.dumps(doc).encode()
+        self.send_response(resp.status, resp.reason)
+        for k, v in resp.getheaders():
+            if k.lower() in ("transfer-encoding", "connection", "content-length", "content-encoding"):
+                continue
+            self.send_header(k, v)
+        if self.command == "HEAD":
+            length = resp.getheader("Content-Length")
+            if length is None:
+                length = "0"
+            self.send_header("Content-Length", length)
+        else:
+            self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    do_GET = proxy
+    do_HEAD = proxy
+
+    def log_message(self, fmt, *args):
+        pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", listen), Proxy).serve_forever()
+PY
+  # shellcheck disable=SC2034 # read by hack/e2e-k0s.sh's cleanup
+  OB_CHART_PROXY_PID=$!
+  BOX_CHART_REPO="oci://127.0.0.1:${OB_CHART_PROXY_PORT}/charts/s5n"
+  for i in $(seq 1 100); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:${OB_CHART_PROXY_PORT}/v2/" 2>/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  echo "the chart registry proxy never answered on 127.0.0.1:${OB_CHART_PROXY_PORT}"
+  return 1
 }
 
 old_box_start_box_releases() {
@@ -767,6 +847,8 @@ old_box() {
   log "the published box and charts: box ${UPGRADE_FROM}, stone box ${OLD_BOX_STONE}"
   go build -o "$OCIMIRROR" ./hack/e2e/ocimirror || fatal "could not build hack/e2e/ocimirror"
   old_box_mirror_published_charts || fatal "could not mirror every published chart into ${CHART_REPO}"
+  old_box_start_chart_proxy || fatal "could not start the box chart registry view"
+  echo "  box chart repo view ${BOX_CHART_REPO} (hides unpublished ${TREE_RELEASE} from tags/list)"
   if ! [ -f "$WORK/published-charts/s5n-${UPGRADE_FROM}.tgz" ]; then
     fatal "ghcr holds no chart ${UPGRADE_FROM}, the release this scenario installs"
   fi
@@ -815,7 +897,7 @@ old_box() {
   fi
   old_bootstrap_code=0
   timeout --kill-after=30 600 "$BOX" bootstrap --yes \
-    --chart-repo "$CHART_REPO" --chart-version "$UPGRADE_FROM" \
+    --chart-repo "$BOX_CHART_REPO" --chart-version "$UPGRADE_FROM" \
     --domain "$DOMAIN" --namespace "$NS" \
     --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" \
     --apps "$OLD_BOX_APPS" --puid 1000 --pgid 1000 \
@@ -925,7 +1007,8 @@ EOF
   grant_before=$(sha256sum "$GRANT_FILE" | awk '{print $1}')
   check_code=0
   timeout --kill-after=30 180 "$BOX" update --check \
-    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --chart-repo "$BOX_CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --chart-version "$TREE_RELEASE" \
     --box-releases "$BOX_RELEASES_URL_LOCAL" >"$WORK/old-box-check.txt" 2>&1 || check_code=$?
   cat "$WORK/old-box-check.txt"
   [ "$check_code" = 0 ] || { echo "box update --check exited ${check_code}"; fail=1; return 0; }
@@ -957,7 +1040,8 @@ EOF
   update_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   update_code=0
   timeout --kill-after=30 900 "$BOX" update --yes \
-    --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --chart-repo "$BOX_CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --chart-version "$TREE_RELEASE" \
     --box-releases "$BOX_RELEASES_URL_LOCAL" >"$WORK/old-box-update.txt" 2>&1 || update_code=$?
   cat "$WORK/old-box-update.txt"
   [ "$update_code" = 0 ] || { echo "tree box update --yes exited ${update_code}"; fail=1; return 0; }
