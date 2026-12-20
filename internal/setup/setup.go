@@ -428,7 +428,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		prompt: "data path", help: "downloads and media",
 		value: opts.DataPath, prefill: dataPrefill,
 		fallback: layout.Data(), fallbackWhy: layout.Reason,
-		unattended: opts.Unattended, decided: opts.Adopting, validate: validHostPath,
+		unattended: opts.Unattended, decided: opts.Adopting, validate: d.validPathBelowDefault(layout),
 	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
@@ -445,6 +445,11 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// holds them; the config default follows that account too.
 	if nextLayout, nextErr := d.defaultLayoutForPUID(d.layoutPUID(opts, grantNow, res.ReRun, dataPath), opts, grantNow, res.ReRun); nextErr == nil {
 		layout = nextLayout
+		if err := defaultUserDirProblem(dataPath, layout); err != nil {
+			if answered && !opts.PathsInNode {
+				return res, d.stop(fmt.Errorf("%s %q: %w", dataPathFlag, dataPath, err))
+			}
+		}
 	} else if !fixed && !opts.Adopting && !opts.Unattended && strings.TrimSpace(opts.ConfigPath) == "" && strings.TrimSpace(text(configPrefill)) == "" {
 		return res, d.stop(nextErr)
 	}
@@ -453,7 +458,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		prompt: "config path", help: "the apps' settings",
 		value: opts.ConfigPath, prefill: configPrefill,
 		fallback: layout.Config(), fallbackWhy: layout.Reason,
-		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: validHostPath,
+		unattended: opts.Unattended, decided: opts.Adopting && strings.TrimSpace(opts.ConfigPath) != "", validate: d.validPathBelowDefault(layout),
 	}, fixed)
 	if err != nil {
 		return res, d.stop(err)
@@ -461,6 +466,9 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	if answered && !opts.PathsInNode {
 		if configPath, configGiven, err = d.resolveAnswer(configPathFlag, configPath); err != nil {
 			return res, err
+		}
+		if err := defaultUserDirProblem(configPath, layout); err != nil {
+			return res, d.stop(fmt.Errorf("%s %q: %w", configPathFlag, configPath, err))
 		}
 	}
 	if err := checkPathPair(dataPath, configPath); err != nil {

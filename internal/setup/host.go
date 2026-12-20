@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -117,10 +118,10 @@ func configuredHomeBase() HomeBase {
 }
 
 func homeBaseFrom(useraddPath, adduserPath string) HomeBase {
-	if value := configValue(useraddPath, "HOME"); value != "" {
+	if value := configValue(useraddPath, "HOME"); filepath.IsAbs(value) {
 		return HomeBase{Path: value, Source: useraddPath}
 	}
-	if value := configValue(adduserPath, "DHOME"); value != "" {
+	if value := configValue(adduserPath, "DHOME"); filepath.IsAbs(value) {
 		return HomeBase{Path: value, Source: adduserPath}
 	}
 	return HomeBase{Path: "/home"}

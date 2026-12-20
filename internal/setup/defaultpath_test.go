@@ -537,3 +537,102 @@ func TestAnEmptyDataPathOwnerDoesNotSteerTheConfigDefault(t *testing.T) {
 		}
 	}
 }
+
+// A passwd entry with an empty home is still an entry: the default uses its
+// name and falls back to /srv rather than treating the account as absent.
+func TestDefaultPathNamesAnAccountWithNoPasswdHome(t *testing.T) {
+	h := newFakeHost()
+	h.users = []homeguard.User{{Name: "alice", UID: 1000, GID: 1000, Home: "", Shell: "/bin/bash"}}
+	h.homeBase = HomeBase{Path: "/home2", Source: "/etc/default/useradd"}
+	h.mounts = []Mount{
+		{Major: 8, Minor: 1, Point: "/", FSType: "ext4"},
+		{Major: 8, Minor: 2, Point: "/home2", FSType: "ext4"},
+	}
+	got := layoutFor(t, h, Options{PUID: 1000, DefaultLogin: "bob"})
+	if got.Root != "/srv/s5n/alice" {
+		t.Fatalf("root = %q, want /srv/s5n/alice", got.Root)
+	}
+	if !strings.Contains(got.Reason, "alice has no passwd home") || strings.Contains(got.Reason, "does not exist yet") {
+		t.Fatalf("reason = %q, want the empty-home fallback for alice, not an absent account", got.Reason)
+	}
+}
+
+// A relative HOME base or passwd home is not a host path: box ignores or refuses
+// it instead of resolving it from /.
+func TestDefaultPathIgnoresRelativeHomeValues(t *testing.T) {
+	dir := t.TempDir()
+	useradd := filepath.Join(dir, "useradd")
+	adduser := filepath.Join(dir, "adduser.conf")
+	if err := os.WriteFile(useradd, []byte("HOME=data/home\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(adduser, []byte("DHOME=/home2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := homeBaseFrom(useradd, adduser); got.Path != "/home2" {
+		t.Fatalf("homeBaseFrom = %+v, want the absolute adduser DHOME /home2", got)
+	}
+
+	h := newFakeHost()
+	h.users = []homeguard.User{{Name: "alice", UID: 1000, GID: 1000, Home: "home/alice", Shell: "/bin/bash"}}
+	h.homeBase = HomeBase{Path: "data/home", Source: useradd}
+	h.mounts = []Mount{
+		{Major: 8, Minor: 1, Point: "/", FSType: "ext4"},
+		{Major: 8, Minor: 2, Point: "/home", FSType: "ext4"},
+		{Major: 8, Minor: 3, Point: "/data", FSType: "ext4"},
+	}
+	got := layoutFor(t, h, Options{PUID: 1000, DefaultLogin: "alice"})
+	if got.Root != "/srv/s5n/alice" {
+		t.Fatalf("root = %q, want /srv/s5n/alice from a relative passwd home", got.Root)
+	}
+	if !strings.Contains(got.Reason, "not absolute") {
+		t.Fatalf("reason = %q, want the relative-home fallback", got.Reason)
+	}
+
+	h.users = nil
+	got = layoutFor(t, h, Options{PUID: 1500, DefaultLogin: "bob"})
+	if got.Root == "/data/s5n/bob" {
+		t.Fatalf("a relative HOME base chose %q; it must be ignored", got.Root)
+	}
+}
+
+// A passwd name that is not one directory name is refused like DefaultLogin.
+func TestDefaultPathRefusesAnInvalidPasswdName(t *testing.T) {
+	h := newFakeHost()
+	h.users = []homeguard.User{{Name: "../bob", UID: 1000, GID: 1000, Home: "/home/alice", Shell: "/bin/bash"}}
+	h.mounts = []Mount{
+		{Major: 8, Minor: 1, Point: "/", FSType: "ext4"},
+		{Major: 8, Minor: 2, Point: "/home", FSType: "ext4"},
+	}
+	d := &Decision{Host: h}
+	if got, err := d.defaultLayout(Options{PUID: 1000, DefaultLogin: "alice"}, map[string]any{}, false); err == nil {
+		t.Fatalf("defaultLayout accepted passwd name ../bob and chose %q", got.Root)
+	}
+}
+
+// The default per-user directory is root:<user> 0750 for the tree; it cannot be
+// chosen as the data or config root itself.
+func TestConfigureRefusesTheDefaultPerUserDirectoryAsAPath(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers []string
+	}{
+		{"data path", []string{"box.example.com", "/home/s5n/alice", "/srv/s5n/config"}},
+		{"config path", []string{"box.example.com", "/home/s5n/alice/data", "/home/s5n/alice"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.host.mounts = []Mount{
+				{Major: 8, Minor: 1, Point: "/", FSType: "ext4"},
+				{Major: 8, Minor: 2, Point: "/home", FSType: "ext4"},
+			}
+			h.host.users = []homeguard.User{{Name: "alice", UID: 1000, GID: 1000, Home: "/home/alice", Shell: "/bin/bash"}}
+			h.host.dirs["/home"] = true
+			h.prompt.inputs = tc.answers
+			h.prompt.multis = [][]string{{"alpha"}}
+			if _, err := h.run(h.options()); err == nil || !strings.Contains(err.Error(), "default per-user directory") {
+				t.Fatalf("configure accepted the per-user directory as %s: err=%v\n%s", tc.name, err, h.out)
+			}
+		})
+	}
+}

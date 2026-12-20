@@ -64,7 +64,7 @@ func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bo
 	if err != nil {
 		return DefaultLayout{}, fmt.Errorf("read the HOME base: %w", err)
 	}
-	if strings.TrimSpace(base.Path) == "" {
+	if !filepath.IsAbs(strings.TrimSpace(base.Path)) {
 		base = HomeBase{Path: "/home"}
 	}
 	span := loginHomeSpan(d.Host, users, mounts)
@@ -73,8 +73,18 @@ func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bo
 	if puid > 0 {
 		entry, hasEntry = userByUID(users, puid)
 	}
-	if hasEntry && strings.TrimSpace(entry.Home) != "" {
-		mount, ok := homeFilesystem(d.Host, mounts, entry.Home)
+	if hasEntry {
+		if err := validSeedboxName(entry.Name); err != nil {
+			return DefaultLayout{}, fmt.Errorf("passwd account name %q for uid %d: %w", entry.Name, puid, err)
+		}
+		home := strings.TrimSpace(entry.Home)
+		if home == "" {
+			return d.rootFallback(entry.Name, span+entry.Name+" has no passwd home, so box uses /srv")
+		}
+		if !filepath.IsAbs(home) {
+			return d.rootFallback(entry.Name, span+entry.Name+"'s passwd home "+home+" is not absolute, so box uses /srv")
+		}
+		mount, ok := homeFilesystem(d.Host, mounts, home)
 		if !ok || mount == "/" {
 			return d.rootFallback(entry.Name, span+entry.Name+"'s home is on /")
 		}
@@ -148,7 +158,7 @@ func (d *Decision) defaultLayoutForPUID(puid int, opts Options, grantNow map[str
 func loginHomeSpan(host PathHost, users []homeguard.User, mounts []Mount) string {
 	seen := map[string]bool{}
 	for _, u := range users {
-		if !u.IsLogin() || strings.TrimSpace(u.Home) == "" {
+		if !u.IsLogin() || !filepath.IsAbs(strings.TrimSpace(u.Home)) {
 			continue
 		}
 		if mount, ok := homeFilesystem(host, mounts, u.Home); ok {
@@ -172,6 +182,9 @@ func loginHomeSpan(host PathHost, users []homeguard.User, mounts []Mount) string
 // own superblock (openzfs zpl_super.c:311 at zfs-2.2.0 uses set_anon_super), so
 // different datasets in one pool count as their own filesystem.
 func homeFilesystem(host PathHost, mounts []Mount, path string) (string, bool) {
+	if !filepath.IsAbs(path) {
+		return "", false
+	}
 	if resolved, err := host.Resolve(path); err == nil && resolved != "" {
 		path = resolved
 	}
@@ -219,14 +232,15 @@ func validSeedboxName(name string) error {
 
 // ensureDefaultParent makes the per-user directory of the default tree root-owned
 // with group gid (the seedbox owner's group) and mode 0750, when a root being
-// created lands inside that default tree.
+// created lands strictly inside that default tree. A root at the per-user
+// directory itself is the chosen data or config root, owned by the seedbox.
 func (d *Decision) ensureDefaultParent(roots []string, layout DefaultLayout, gid int) error {
 	if layout.Root == "" {
 		return nil
 	}
 	needed := false
 	for _, p := range roots {
-		if p == layout.Root || under(p, layout.Root) {
+		if p != layout.Root && under(p, layout.Root) {
 			needed = true
 			break
 		}
@@ -238,4 +252,27 @@ func (d *Decision) ensureDefaultParent(roots []string, layout DefaultLayout, gid
 		return err
 	}
 	return nil
+}
+
+// validPathBelowDefault refuses a data or config root that is the default
+// per-user directory itself: that directory is root:<user> 0750 for the per-user
+// tree, not the seedbox-owned root above data and config.
+func (d *Decision) validPathBelowDefault(layout DefaultLayout) func(string) error {
+	return func(path string) error {
+		if err := validHostPath(path); err != nil {
+			return err
+		}
+		return defaultUserDirProblem(path, layout)
+	}
+}
+
+func defaultUserDirProblem(path string, layout DefaultLayout) error {
+	if layout.Root == "" {
+		return nil
+	}
+	root := filepath.Clean(layout.Root)
+	if filepath.Clean(strings.TrimSpace(path)) != root {
+		return nil
+	}
+	return fmt.Errorf("%s is the default per-user directory (root:<user> 0750), not a data or config root: use a directory inside it such as %s", root, filepath.Join(root, "data"))
 }

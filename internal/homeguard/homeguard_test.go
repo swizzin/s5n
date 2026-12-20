@@ -100,6 +100,24 @@ dave:x:abc:1000:Dave:/home/dave:/bin/bash
 	}
 }
 
+func TestReadPasswdKeepsAnEntryWithAnEmptyHome(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "passwd")
+	body := "alice:x:1000:1000:Alice::/bin/bash\n"
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	users, err := ReadPasswd(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 1 || users[0].Name != "alice" || users[0].UID != 1000 || users[0].Home != "" {
+		t.Fatalf("users = %#v, want the valid entry with an empty home kept", users)
+	}
+	if _, ok := HomeOf(users, "alice"); ok {
+		t.Error("HomeOf(alice) accepted an empty home")
+	}
+}
+
 func TestProblemRefusesACredentialDirectoryItself(t *testing.T) {
 	base := t.TempDir()
 	for _, marker := range []string{".ssh", ".kube", filepath.Join(".config", "box")} {

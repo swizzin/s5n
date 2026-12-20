@@ -170,15 +170,15 @@ func ReadPasswd(path string) ([]User, error) {
 		if err != nil {
 			continue
 		}
-		home := fields[5]
-		if strings.TrimSpace(home) == "" {
-			continue
+		home := strings.TrimSpace(fields[5])
+		if home != "" {
+			home = filepath.Clean(home)
 		}
 		out = append(out, User{
 			Name:  fields[0],
 			UID:   uid,
 			GID:   gid,
-			Home:  filepath.Clean(home),
+			Home:  home,
 			Shell: strings.TrimSpace(fields[6]),
 		})
 	}
