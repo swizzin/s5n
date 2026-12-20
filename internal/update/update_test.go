@@ -1382,6 +1382,9 @@ func TestTheGateLogsWhatItWaitsOnOnce(t *testing.T) {
 	h.cluster.pulling = []Waiting{{App: "sonarr", Reason: "ImagePullBackOff"}}
 	h.cluster.pullingUntil = 25
 	h.u.PullWait = time.Minute
+	// Only the fake registry's recovery ends the gate: a 50ms budget races the 25
+	// reads and their 1ms polls under load.
+	h.u.HealthWait = 10 * time.Second
 
 	if _, err := h.run(t, false); err != nil {
 		t.Fatalf("update: %v\n%s", err, h.out)
