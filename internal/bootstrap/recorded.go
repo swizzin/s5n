@@ -11,9 +11,12 @@ import (
 // what is there now. That is what lets a second bootstrap repair a first run whose
 // platform apply failed: the missing pieces are installs from the probe's outcomes.
 //
-// Nothing here writes the record: its decision has not changed, only its cached view,
-// and rewriting that would hide a drift the next run still checks.
-func (d *Decision) finishRecorded(ctx context.Context, obs clusterProbes, rec *Record, how string) Result {
+// A complete record is not rewritten: its decision has not changed, only its cached
+// view, and rewriting that would hide a drift the next run still checks. A record
+// missing server, caHash or gatewayClass (written before those fields existed, or
+// left by an early failed bootstrap) is completed once the probe succeeds, so the
+// rerun that fixes the cluster also fixes the record.
+func (d *Decision) finishRecorded(ctx context.Context, obs clusterProbes, rec *Record, id clusterIdentity, how string) Result {
 	plat, err := obs.probe.Platform(ctx)
 	if err != nil {
 		return stop(fmt.Sprintf("%s at %s: platform probe: %v", how, rec.Kubeconfig, describeRemote(err)))
@@ -44,6 +47,25 @@ func (d *Decision) finishRecorded(ctx context.Context, obs clusterProbes, rec *R
 		return res
 	}
 	res.Gateway = choice
+	if rec.Server == "" || rec.CAHash == "" || rec.GatewayClass == "" {
+		updated := *rec
+		if updated.Server == "" {
+			updated.Server = id.Server
+		}
+		if updated.CAHash == "" {
+			updated.CAHash = id.CAHash
+		}
+		if updated.GatewayClass == "" {
+			updated.GatewayClass = choice.Class
+		}
+		if updated.Server != "" && updated.CAHash != "" && updated.GatewayClass != "" {
+			if err := d.Records.Save(&updated); err != nil {
+				res.Action = ActionStop
+				res.Reason = fmt.Sprintf("record cluster: %v", err)
+				return res
+			}
+		}
+	}
 	res = d.withFirewall(ctx, res)
 	if rec.Source == SourceK0sManaged {
 		res.Reason = fmt.Sprintf("recorded k0s-managed cluster at %s (%s); k0s is started and upgraded by box update (a later phase), platform re-probed", rec.Kubeconfig, obs.dist)

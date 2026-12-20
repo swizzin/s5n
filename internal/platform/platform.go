@@ -184,9 +184,6 @@ type Step struct {
 	Mode bootstrap.PlatformMode
 	// InstalledVersion is what a deployed release has; at its pin, no Helm call.
 	InstalledVersion string
-	// Refresh says a release at its pin still needs the Helm call, because box writes a
-	// value it did not before: Envoy Gateway gains the Lua filter only that way.
-	Refresh bool
 	// Foreign marks a same-named release box did not install: never upgraded.
 	Foreign bool
 	// Already says the objects or the host state this step writes are there as box
@@ -476,7 +473,7 @@ func (d *Decision) ApplyPlan(ctx context.Context, plan Plan) (Result, error) {
 				return res, fmt.Errorf("a Helm release named %s already exists in %s, but box did not install it (no %s=%s label): box will not upgrade another operator's release. Remove it, or use the implementation it provides",
 					s.Release.Name, s.Release.Namespace, kube.ManagedByLabel, kube.ManagedBy)
 			}
-			if AtPin(s.InstalledVersion, s.Release.Version) && !s.Refresh {
+			if AtPin(s.InstalledVersion, s.Release.Version) {
 				r.Detail(fmt.Sprintf("%s in %s: already at %s", s.Release.Name, s.Release.Namespace, s.Release.Version))
 				res.Verified = append(res.Verified, s.Release.Name)
 			} else {
@@ -652,7 +649,7 @@ func componentOp(key string, s Step) say.Op {
 	case StepRelease:
 		row := "installing " + name
 		switch {
-		case AtPin(s.InstalledVersion, s.Release.Version) && !s.Refresh:
+		case AtPin(s.InstalledVersion, s.Release.Version):
 			row = "verifying " + name
 		case s.InstalledVersion != "":
 			row = "upgrading " + name
@@ -737,17 +734,6 @@ func (d *Decision) resolve(ctx context.Context, plan *Plan) error {
 		}
 		if ok && owned {
 			s.InstalledVersion = v
-			// A release at its pin can still be missing a value box writes today.
-			// Envoy Gateway's Lua flag is the one that matters: a policy that reaches a
-			// controller without it fails the login's route with a 500, so box upgrades
-			// the release once rather than claiming it is current.
-			if s.Release.Name == EnvoyGatewayRelease && AtPin(v, s.Release.Version) {
-				on, err := d.luaEnabled(ctx)
-				if err != nil {
-					return err
-				}
-				s.Refresh = !on
-			}
 			if s.Release.Name == MetalLBRelease {
 				boxMetalLB = true
 			}
@@ -1127,27 +1113,6 @@ func (d *Decision) awaitRoot(ctx context.Context, cl Cluster) error {
 	return nil
 }
 
-// luaReader is the read a plan needs and a stub without it does not: only the cluster
-// client answers it.
-type luaReader interface {
-	LuaEnabled(context.Context) (bool, error)
-}
-
-// luaEnabled reads the running Envoy Gateway controller's configuration. A client that
-// cannot answer says false, which leaves the login page stock rather than a route
-// Envoy Gateway would fail with a 500.
-func (d *Decision) luaEnabled(ctx context.Context) (bool, error) {
-	cl, err := d.Open()
-	if err != nil {
-		return false, err
-	}
-	r, ok := cl.(luaReader)
-	if !ok {
-		return false, nil
-	}
-	return r.LuaEnabled(ctx)
-}
-
 // envoyGatewayRelease is the one chart box installs for the Gateway, with its Lua
 // extension on: the login's filter needs it, and a box that installs the controller
 // owes the page the flag. Lua stays off for a class box did not install.
@@ -1181,33 +1146,6 @@ func envoyGatewayRelease(version string) Release {
 // LuaAnnotation marks the Envoy Gateway controller's pod as started with the Lua
 // extension on.
 const LuaAnnotation = "s5n.io/lua"
-
-// EnsureLua gives a box installed before the flag existed the Envoy Gateway it
-// should have. It reads the controller's configuration, and only when Lua is off and
-// the release is box's does it run Helm; a controller box did not install is left
-// alone, and the caller leaves the login page stock.
-func EnsureLua(ctx context.Context, kubeconfig string, version string) (bool, error) {
-	cl, err := NewCluster(kubeconfig)
-	if err != nil {
-		return false, err
-	}
-	on, err := cl.LuaEnabled(ctx)
-	if err != nil || on {
-		return on, err
-	}
-	helm := NewHelm(kubeconfig)
-	_, owned, exists, err := helm.Version(ctx, EnvoyGatewayRelease, EnvoyGatewayNamespace)
-	if err != nil {
-		return false, err
-	}
-	if !exists || !owned {
-		return false, nil
-	}
-	if err := helm.Install(ctx, envoyGatewayRelease(version)); err != nil {
-		return false, err
-	}
-	return cl.LuaEnabled(ctx)
-}
 
 // Preview is the plan for a cluster whose layer is not applied yet, shown before a
 // flow's one question: what Apply builds, plus the firewall line. It does not resolve

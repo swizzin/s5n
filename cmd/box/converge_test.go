@@ -84,10 +84,6 @@ func (f *fakeConvergeCluster) CertificateReady(context.Context, string, string) 
 	return true, "", nil
 }
 
-// LuaEnabled answers on, as box's own install leaves it: off would make a release at
-// its pin refresh, which is a different test.
-func (f *fakeConvergeCluster) LuaEnabled(context.Context) (bool, error) { return true, nil }
-
 // fakeConvergeProbe answers with an address: whether MetalLB is installed is then a
 // decision about ownership, not about the Gateway.
 type fakeConvergeProbe struct{ asked int }

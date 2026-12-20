@@ -129,11 +129,8 @@ platform:
 		{"missing platform key", func(s string) string { return strings.Replace(s, "  cert-manager: auto\n", "", 1) }, "missing"},
 		{"bad mode", func(s string) string { return strings.Replace(s, "  gateway: auto", "  gateway: cloud", 1) }, "unknown mode"},
 		{"unknown platform key", func(s string) string { return strings.Replace(s, "  gateway: auto", "  traefik: auto", 1) }, "unknown platform key"},
-		// The key was the override for a class publishing no feature list.
-		// box accepts only Envoy Gateway now, so the key is refused by name
-		// with the line to remove, not reported as an unknown key.
-		{"retired assumeGatewayFeatures", func(s string) string { return s + "assumeGatewayFeatures: true\n" }, "assumeGatewayFeatures is no longer supported"},
-		{"retired assumeGatewayFeatures false", func(s string) string { return s + "assumeGatewayFeatures: false\n" }, "assumeGatewayFeatures is no longer supported"},
+		{"retired assumeGatewayFeatures", func(s string) string { return s + "assumeGatewayFeatures: true\n" }, `unknown key "assumeGatewayFeatures"`},
+		{"retired assumeGatewayFeatures false", func(s string) string { return s + "assumeGatewayFeatures: false\n" }, `unknown key "assumeGatewayFeatures"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,6 +139,28 @@ platform:
 				t.Errorf("err = %v, want it to contain %q", err, tc.wantSub)
 			}
 		})
+	}
+}
+
+// A record written before the identity and class fields existed is readable: its
+// missing fields are empty, not malformed.
+func TestParseRecordAcceptsAMissingIdentityAndClass(t *testing.T) {
+	old := `source: external
+kubeconfig: "/etc/rancher/k3s/k3s.yaml"
+distribution: k3s
+nodes: 1
+platform:
+  gateway-api: auto
+  loadbalancer: auto
+  gateway: auto
+  cert-manager: auto
+`
+	rec, err := parseRecord([]byte(old))
+	if err != nil {
+		t.Fatalf("an older record must parse: %v", err)
+	}
+	if rec.Server != "" || rec.CAHash != "" || rec.GatewayClass != "" {
+		t.Fatalf("older record fields = %q/%q/%q, want all empty", rec.Server, rec.CAHash, rec.GatewayClass)
 	}
 }
 

@@ -248,23 +248,6 @@ func (k *Kubernetes) NamespaceExists(ctx context.Context, name string) (bool, er
 	return true, nil
 }
 
-// LuaEnabled reads the controller's own configuration: EnvoyGateway is not a CRD, so
-// the ConfigMap is the only object that says whether the Lua extension is on.
-func (k *Kubernetes) LuaEnabled(ctx context.Context) (bool, error) {
-	cm, err := k.cs.CoreV1().ConfigMaps(EnvoyGatewayNamespace).Get(ctx, EnvoyGatewayConfigMap, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read ConfigMap %s/%s: %w", EnvoyGatewayNamespace, EnvoyGatewayConfigMap, err)
-	}
-	configuration, ok := cm.Data[EnvoyGatewayConfigKey]
-	if !ok {
-		return false, nil
-	}
-	return LuaEnabled(configuration), nil
-}
-
 // LuaEnabled reports whether an EnvoyGateway configuration document turns the Lua
 // extension on. A document box cannot read says false: the login keeps its stock page
 // rather than a route Envoy Gateway would fail with a 500.

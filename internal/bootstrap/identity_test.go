@@ -261,7 +261,7 @@ func TestBootstrapRecordIdentityCAMismatch(t *testing.T) {
 
 // A record written before box kept the identity has neither field. It is
 // accepted -- box cannot tell, and must not refuse the cluster it has managed
-// all along -- and goes on to the probe.
+// all along -- goes on to the probe, and the rerun completes the record.
 func TestBootstrapRecordIdentityOldRecord(t *testing.T) {
 	run := runRecordedIdentity(t, clusterIdentity{})
 	if run.res.Action != ActionUseCluster {
@@ -270,8 +270,15 @@ func TestBootstrapRecordIdentityOldRecord(t *testing.T) {
 	if run.probe.calls["version"] != 1 {
 		t.Errorf("an old record did not reach the probe: %v", run.probe.calls)
 	}
-	if len(run.recs.saved) != 0 || len(run.inst.plans) != 0 {
-		t.Errorf("an old record's re-run wrote: %d records, %d installs", len(run.recs.saved), len(run.inst.plans))
+	if len(run.inst.plans) != 0 {
+		t.Errorf("an old record's re-run installed: %v", run.inst.plans)
+	}
+	if len(run.recs.saved) != 1 {
+		t.Fatalf("an old record's re-run saved %d records, want 1", len(run.recs.saved))
+	}
+	saved := run.recs.saved[0]
+	if saved.Server != identityServer || saved.CAHash != sha256Hex(testCA) || saved.GatewayClass != EnvoyGatewayClass {
+		t.Fatalf("completed record = %q/%q/%q, want %q/%q/%q", saved.Server, saved.CAHash, saved.GatewayClass, identityServer, sha256Hex(testCA), EnvoyGatewayClass)
 	}
 }
 

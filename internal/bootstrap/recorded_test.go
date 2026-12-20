@@ -26,6 +26,8 @@ func externalRecord(kubeconfig string) *Record {
 	return &Record{
 		Source:       SourceExternal,
 		Kubeconfig:   kubeconfig,
+		Server:       identityServer,
+		CAHash:       sha256Hex(testCA),
 		Distribution: DistK3s,
 		Nodes:        1,
 		Platform:     DefaultPlatform(),
@@ -39,6 +41,86 @@ func actions(res Result) map[PlatformComponent]string {
 		out[c.Component] = c.Action
 	}
 	return out
+}
+
+// A record with no gatewayClass still reads as box's own class, as it did on
+// 0.8.32 when an early bootstrap stopped before choosing one.
+func TestRecordedClassAcceptsAnEmptyClassAsBoxOwn(t *testing.T) {
+	rec := externalRecord("/etc/rancher/k3s/k3s.yaml")
+	rec.GatewayClass = ""
+	probe := PlatformProbe{
+		GatewayAPI:   OutcomePresent,
+		LoadBalancer: OutcomeNotProbed,
+		Gateway:      OutcomePresent,
+		CertManager:  OutcomePresent,
+		Classes:      []GatewayClass{{Name: EnvoyGatewayClass, ControllerName: EnvoyGatewayController, Accepted: true}},
+	}
+	choice, problem := (&Decision{}).recordedClass(rec, probe, ComponentResult{Component: ComponentGateway})
+	if problem != "" || choice.Class != EnvoyGatewayClass {
+		t.Fatalf("empty gatewayClass = %+v, problem %q, want %s", choice, problem, EnvoyGatewayClass)
+	}
+}
+
+// A long-lived box can carry a record missing identity or class fields from
+// 0.8.32 or earlier. A bootstrap rerun accepts it and writes the complete record
+// after the probe, once for each missing field.
+func TestBootstrapRerunCompletesAnIncompleteRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Record)
+	}{
+		{"missing server", func(r *Record) { r.Server = "" }},
+		{"missing caHash", func(r *Record) { r.CAHash = "" }},
+		{"missing gatewayClass", func(r *Record) { r.GatewayClass = "" }},
+		{"empty gatewayClass", func(r *Record) { r.GatewayClass = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := externalRecord(identityKubeconfig)
+			rec.Source = SourceK0sManaged
+			rec.Distribution = DistK0s
+			tc.change(rec)
+			prober := &fakeProber{
+				version: Version{GitVersion: "v1.37.2+k3s1"},
+				cluster: Cluster{Nodes: 1},
+				platform: PlatformProbe{
+					GatewayAPI:   OutcomePresent,
+					LoadBalancer: OutcomeNotProbed,
+					Gateway:      OutcomePresent,
+					CertManager:  OutcomePresent,
+					Classes:      []GatewayClass{{Name: EnvoyGatewayClass, ControllerName: EnvoyGatewayController, Accepted: true, ManagedByBox: true}},
+				},
+			}
+			d, src, recs, inst, _ := recordedCluster(rec, prober)
+			src.files[rec.Kubeconfig] = kubeconfigForServer(identityServer, testCA)
+			res, err := d.Bootstrap(context.Background(), Options{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.Action != ActionUseManaged {
+				t.Fatalf("action = %q, want use-managed; reason: %s", res.Action, res.Reason)
+			}
+			if prober.calls["version"] != 1 {
+				t.Errorf("probes = %v, want the record re-probed", prober.calls)
+			}
+			if len(inst.plans) != 0 {
+				t.Errorf("a recorded rerun installed: %v", inst.plans)
+			}
+			if len(recs.saved) != 1 {
+				t.Fatalf("saved %d records, want 1", len(recs.saved))
+			}
+			saved := recs.saved[0]
+			if saved.Server != identityServer || saved.CAHash != sha256Hex(testCA) || saved.GatewayClass != EnvoyGatewayClass {
+				t.Fatalf("completed record = %q/%q/%q, want %q/%q/%q", saved.Server, saved.CAHash, saved.GatewayClass, identityServer, sha256Hex(testCA), EnvoyGatewayClass)
+			}
+			back, err := parseRecord(encodeRecord(saved))
+			if err != nil {
+				t.Fatalf("parseRecord(saved): %v", err)
+			}
+			if back.Server != saved.Server || back.CAHash != saved.CAHash || back.GatewayClass != saved.GatewayClass {
+				t.Fatalf("round trip lost fields: %+v, want %+v", back, saved)
+			}
+		})
+	}
 }
 
 // A record from a run whose platform apply failed must not make the next run plan
@@ -336,6 +418,8 @@ func TestBootstrapExplicitMatchesRecordUsesRecord(t *testing.T) {
 	rec := &Record{
 		Source:       SourceK0sManaged,
 		Kubeconfig:   kubeconfig,
+		Server:       identityServer,
+		CAHash:       sha256Hex(testCA),
 		Distribution: DistK0s,
 		Nodes:        1,
 		Platform:     DefaultPlatform(),
@@ -471,6 +555,8 @@ func TestBootstrapManagedRecordReprobes(t *testing.T) {
 	rec := &Record{
 		Source:       SourceK0sManaged,
 		Kubeconfig:   kubeconfig,
+		Server:       identityServer,
+		CAHash:       sha256Hex(testCA),
 		Distribution: DistK0s,
 		Nodes:        1,
 		Platform:     DefaultPlatform(),

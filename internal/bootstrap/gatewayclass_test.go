@@ -379,3 +379,31 @@ func componentAction(components []ComponentResult, component PlatformComponent) 
 	}
 	return ""
 }
+
+// A Gateway that stops in external mode has no class to record: bootstrap
+// leaves no record for the next run to refuse.
+func TestBootstrapDoesNotSaveARecordWithoutAGatewayClass(t *testing.T) {
+	modes := PlatformConfig{
+		GatewayAPI:   ModeExternal,
+		LoadBalancer: ModeExternal,
+		Gateway:      ModeExternal,
+		CertManager:  ModeExternal,
+	}
+	probe := PlatformProbe{
+		GatewayAPI:   OutcomePresent,
+		LoadBalancer: OutcomePresent,
+		Gateway:      OutcomeAbsent,
+		CertManager:  OutcomePresent,
+	}
+	f := newClassFixture(probe)
+	f.d.Source = &fakeSource{files: map[string][]byte{
+		"/explicit.yaml": kubeconfigForServer("https://192.0.2.10:6443", testCA),
+	}}
+	res := f.run(t, Options{Platform: modes})
+	if res.Gateway.Class != "" {
+		t.Fatalf("gateway class = %q, want none when the Gateway stops", res.Gateway.Class)
+	}
+	if len(f.recs.saved) != 0 {
+		t.Fatalf("bootstrap saved %d record(s) for a cluster with no GatewayClass: %+v", len(f.recs.saved), f.recs.saved[0])
+	}
+}

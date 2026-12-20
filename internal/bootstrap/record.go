@@ -120,11 +120,6 @@ func parseRecord(data []byte) (*Record, error) {
 					return nil, fmt.Errorf("cluster.yaml: netpolProof %q: only %q is a proof", val, provedMark)
 				}
 				rec.NetworkPolicyProved = true
-			case "assumeGatewayFeatures":
-				// The key only existed for a class publishing no feature list, and box
-				// accepts only Envoy Gateway. Refused by name, so an operator upgrading
-				// knows which line to remove and why.
-				return nil, fmt.Errorf("cluster.yaml: assumeGatewayFeatures is no longer supported: box supports only Envoy Gateway, which publishes no feature list to override. Remove that line and run box bootstrap again")
 			default:
 				return nil, fmt.Errorf("cluster.yaml: unknown key %q", key)
 			}

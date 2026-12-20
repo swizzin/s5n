@@ -1127,13 +1127,10 @@ validated, self-signed otherwise. This is how box would do it.
   that signs nothing else. Bootstrap waits for the root to be Ready before it writes
   `s5n-selfsigned`. A browser still warns, as for any self-signed certificate, but the
   root doesn't change when a host's certificate renews, so something inside the cluster
-  can trust it once. A box from before the root (its host certificates their own CA) is
-  repaired by the next bootstrap, configure or update: each self-signed host certificate
-  not signed by the root is re-issued from it, because cert-manager re-issues nothing when
-  only an issuer's spec changes. A box whose root is on another key (an older box's is
-  P-256) gets a new root from the next bootstrap or update: every self-signed host is
-  re-issued from it, each anchor is rewritten, and a browser or OS that trusted the old
-  root needs the new one.
+  can trust it once. A box below the install floor is moved by the 0.8.32 stone, which
+  re-keys an older root. The 0.9 box re-issues each self-signed host from the new root and
+  moves `s5n-host-ca` to it, because cert-manager re-issues nothing when only an issuer's
+  spec changes. A browser or OS that trusted the old root needs the new one.
 - **Apps that call the login themselves trust the box's root.** An app that signs in
   through the login's OIDC provider fetches the provider's documents from its own pod,
   over HTTPS to the box's own host name. With a Let's Encrypt certificate the image's

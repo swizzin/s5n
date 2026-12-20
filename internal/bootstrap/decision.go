@@ -444,20 +444,24 @@ func (d *Decision) finishCluster(ctx context.Context, opts Options, obs clusterP
 		res.Reason = fmt.Sprintf("%s at %s (%s): box would install the platform layer here", how, path, obs.dist)
 		return res
 	}
-	rec := &Record{
-		Source:       source,
-		Kubeconfig:   path,
-		Server:       id.Server,
-		CAHash:       id.CAHash,
-		Distribution: obs.dist,
-		Nodes:        obs.cluster.Nodes,
-		Platform:     opts.Platform,
-		GatewayClass: choice.Class,
-	}
-	if err := d.Records.Save(rec); err != nil {
-		res.Action = ActionStop
-		res.Reason = fmt.Sprintf("record cluster: %v", err)
-		return res
+	// A cluster whose Gateway decision stopped has no class to record: the
+	// platform plan refuses it, and an empty class is not a record to leave.
+	if choice.Class != "" {
+		rec := &Record{
+			Source:       source,
+			Kubeconfig:   path,
+			Server:       id.Server,
+			CAHash:       id.CAHash,
+			Distribution: obs.dist,
+			Nodes:        obs.cluster.Nodes,
+			Platform:     opts.Platform,
+			GatewayClass: choice.Class,
+		}
+		if err := d.Records.Save(rec); err != nil {
+			res.Action = ActionStop
+			res.Reason = fmt.Sprintf("record cluster: %v", err)
+			return res
+		}
 	}
 	res = d.withFirewall(ctx, res)
 	res.Reason = fmt.Sprintf("using %s at %s (%s)", source, path, obs.dist)
@@ -484,14 +488,15 @@ func (d *Decision) useRecord(ctx context.Context, rec *Record) Result {
 		return stop(fmt.Sprintf("recorded %s cluster kubeconfig %s: %v", rec.Source, rec.Kubeconfig, err))
 	}
 	how := fmt.Sprintf("recorded %s cluster", rec.Source)
-	if conflict := identityConflict(rec, identityOf(kc), d.Records.RecordPath()); conflict != "" {
+	id := identityOf(kc)
+	if conflict := identityConflict(rec, id, d.Records.RecordPath()); conflict != "" {
 		return stop(conflict)
 	}
 	obs, res, ok := d.inspectCluster(ctx, kc, rec.Kubeconfig, how)
 	if !ok {
 		return res
 	}
-	return d.finishRecorded(ctx, obs, rec, how)
+	return d.finishRecorded(ctx, obs, rec, id, how)
 }
 
 // gatewayComponent is the Gateway's result, which the class decision needs to know
