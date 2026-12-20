@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
@@ -480,6 +481,9 @@ func openRoot(dir string, env Env) (*safefs.Anchor, error) {
 // refusal before the first read rather than a surprise after the question.
 func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 	id := PlanID(planBytes)
+	if items := preflightHomes(p, env); len(items) > 0 {
+		return items, nil
+	}
 	config, err := openRoot(env.ConfigRoot, env)
 	if err != nil {
 		if !isDir(env.ConfigRoot) {
@@ -547,6 +551,37 @@ func sameRoot(a, b string) bool {
 // preflightData checks the two directories a rename moves, and the library's own,
 // naming each inside the data root's handle: a path the plan's user could have
 // pointed elsewhere is never what is checked.
+// preflightHomes refuses a host path box must not mount into apps: a login
+// home or a directory holding credentials, in the plan or in this seedbox's
+// grant. Plan validation refuses the plan's roots too; this checks the grant's
+// paths before the run reaches staging.
+func preflightHomes(p *plan.Plan, env Env) []string {
+	var items []string
+	seen := map[string]bool{}
+	add := func(label, path string) {
+		if path == "" || seen[path] {
+			return
+		}
+		if problem := homeguard.Problem(path); problem != "" {
+			seen[path] = true
+			items = append(items, fmt.Sprintf("%s %s %s", label, path, problem))
+		}
+	}
+	add("storage.config.path", env.ConfigRoot)
+	add("storage.data.path", env.DataRoot)
+	for _, name := range sortedMountMap(env.Mounts) {
+		add("data mount "+name, env.Mounts[name])
+	}
+	for _, d := range p.Data {
+		if d.Mount == "" {
+			add("data.root", d.Root)
+		} else {
+			add("data mount "+d.Mount, d.Root)
+		}
+	}
+	return items
+}
+
 // preflightMounts checks every extra root against the grant's mounts: adopting
 // onto an installed box needs the mount already granted, with the same name and
 // path. A survey before an install has no box yet, so the install grants them.

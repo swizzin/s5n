@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/catalog"
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
@@ -1831,6 +1832,9 @@ func validHostPath(v string) error {
 	}
 	if v == string(filepath.Separator) {
 		return errors.New("that is the root of the filesystem; give the directory this box owns")
+	}
+	if problem := homeguard.Problem(v); problem != "" {
+		return fmt.Errorf("%s %s", v, problem)
 	}
 	return nil
 }

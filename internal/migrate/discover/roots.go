@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
@@ -98,6 +99,9 @@ func (d *discovery) expandData(ctx context.Context, primary *plan.Data, placed [
 	primary.Root = canonicalPath(primary.Root)
 	if problem := plan.RootProblem(primary.Root); problem != "" {
 		return nil, fmt.Errorf("data root: %s", problem)
+	}
+	if problem := homeguard.Problem(primary.Root); problem != "" {
+		return nil, fmt.Errorf("data root: %s %s", primary.Root, problem)
 	}
 	stored, err := d.storedPaths(ctx, placed)
 	if err != nil {
@@ -192,6 +196,9 @@ func widenPrimary(primary *plan.Data, paths []storedPath) error {
 	if problem := plan.RootProblem(wider); problem != "" {
 		return fmt.Errorf("data root: %s", problem)
 	}
+	if problem := homeguard.Problem(wider); problem != "" {
+		return fmt.Errorf("data root: %s %s", wider, problem)
+	}
 	oldRoot := primary.Root
 	oldDownloads := relativeUnder(oldRoot, primary.Downloads)
 	oldMedia := relativeUnder(oldRoot, primary.Media)
@@ -239,6 +246,9 @@ func (d *discovery) extraRoots(groups map[uint64][]storedPath) ([]rootGroup, err
 		}
 		if problem := plan.RootProblem(root); problem != "" {
 			return nil, fmt.Errorf("data root: %s", problem)
+		}
+		if problem := homeguard.Problem(root); problem != "" {
+			return nil, fmt.Errorf("data root: %s %s", root, problem)
 		}
 		g, ok := byRoot[root]
 		if !ok {

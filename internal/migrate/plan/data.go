@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
@@ -151,6 +152,8 @@ func (p *Plan) checkDataEntries() (problems []string, primary int, mounts map[st
 		d.Root = path.Clean(d.Root)
 		if problem := RootProblem(d.Root); problem != "" {
 			problems = append(problems, at+": "+problem)
+		} else if problem := homeguard.Problem(d.Root); problem != "" {
+			problems = append(problems, at+": root "+d.Root+" "+problem)
 		}
 	}
 	return problems, primary, mounts

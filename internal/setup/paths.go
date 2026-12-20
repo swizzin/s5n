@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/settingsdirs"
 )
 
@@ -193,6 +194,9 @@ func (r PathReport) notes() []string {
 // existing ancestor, which decides the filesystem a new directory lands on.
 func (d *Decision) inspect(kind, path string, uid, gid int) (PathReport, error) {
 	rep := PathReport{Kind: kind, Path: path}
+	if problem := homeguard.Problem(path); problem != "" {
+		return rep, fmt.Errorf("%s %s", path, problem)
+	}
 	anchor := path
 
 	info, err := d.Host.Stat(path)

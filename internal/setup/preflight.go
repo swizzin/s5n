@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/say"
 )
 
@@ -46,6 +47,9 @@ func Preflight(host PathHost, opts Options, out say.Reporter) error {
 // preflightPath refuses a data path that is missing or cannot be written, with the
 // text configure uses.
 func (d *Decision) preflightPath(path string, uid, gid int) error {
+	if problem := homeguard.Problem(path); problem != "" {
+		return fmt.Errorf("%s %s", path, problem)
+	}
 	info, err := d.Host.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
