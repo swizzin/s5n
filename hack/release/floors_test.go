@@ -49,6 +49,12 @@ func TestCheckUpgradeFrom(t *testing.T) {
 			wantErr: []string{"no UPGRADE_FROM= line"},
 		},
 		{
+			name:    "the e2e repeats UPGRADE_FROM",
+			chart:   chartYAML("0.8.32"),
+			e2e:     []byte("#!/usr/bin/env bash\nset -euo pipefail\n\nUPGRADE_FROM=0.6.0\nUPGRADE_FROM=0.9.0\n"),
+			wantErr: []string{"2 UPGRADE_FROM= lines", "must name one release", e2eFile},
+		},
+		{
 			name:    "the chart states no floor",
 			chart:   chartYAML(""),
 			e2e:     e2eSh("0.6.0"),
@@ -155,6 +161,14 @@ func TestCheckUpgradeFromOldBox(t *testing.T) {
 			e2e:          e2eSh("0.8.32"),
 			oldBox:       [][]byte{e2eSh("next")},
 			wantErr:      []string{"UPGRADE_FROM \"next\" is not a version"},
+			namesOldFile: 0,
+		},
+		{
+			name:         "an old-box scenario repeats UPGRADE_FROM",
+			chart:        chartYAML("0.8.32"),
+			e2e:          e2eSh("0.8.32"),
+			oldBox:       [][]byte{[]byte("#!/usr/bin/env bash\nset -euo pipefail\n\nUPGRADE_FROM=0.6.0\nUPGRADE_FROM=0.9.0\n")},
+			wantErr:      []string{"2 UPGRADE_FROM= lines", "must name one release"},
 			namesOldFile: 0,
 		},
 		{

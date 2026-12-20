@@ -2653,7 +2653,7 @@ into swizzin's upgrade scripts:
 - **Every migration is proven** by the upgrade e2e: previous release → current, data
   intact, wiring green. `hack/e2e-box.sh upgrade` is that path from what the registry
   actually publishes: every published chart mirrored into the run's own registry, the
-  published 0.6.0 box binary installed with chart 0.6.0, state put in (a setting in an
+  published 0.8.32 box binary installed with chart 0.8.32, state put in (a setting in an
   Arr, a torrent in qBittorrent, the login), this tree's chart published above every
   published version, and `box update` from this tree's box. It takes exactly the steps the
   releases' `upgrade-from` floors require, and after them the release is this tree's

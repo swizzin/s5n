@@ -64,11 +64,15 @@ func e2eUpgradeFrom(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	m := upgradeFromLine.FindSubmatch(b)
-	if m == nil {
+	matches := upgradeFromLine.FindAllSubmatch(b, -1)
+	switch len(matches) {
+	case 0:
 		return "", fmt.Errorf("%s has no UPGRADE_FROM= line: the upgrade scenario names the release it installs", path)
+	case 1:
+		return string(matches[0][1]), nil
+	default:
+		return "", fmt.Errorf("%s has %d UPGRADE_FROM= lines: a scenario must name one release", path, len(matches))
 	}
-	return string(m[1]), nil
 }
 
 // checkUpgradeFrom: the e2e's upgrade scenario installs the release the chart's floor names,
