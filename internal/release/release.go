@@ -90,10 +90,13 @@ var ErrNoReceipt = errors.New("no wiring receipt yet")
 type Receipt struct {
 	Status    string
 	StartedAt time.Time
-	// Duration is how long the wiring Job ran; the Job always writes it.
-	Duration time.Duration
-	Error    string
-	Steps    []Step
+	// Duration is how long the wiring Job ran, and HasDuration says the receipt
+	// carried durationSeconds: a present zero prints 0s, a missing value prints
+	// no duration.
+	Duration    time.Duration
+	HasDuration bool
+	Error       string
+	Steps       []Step
 }
 
 // Confirmer asks the one question; def is a bare enter's answer, and these

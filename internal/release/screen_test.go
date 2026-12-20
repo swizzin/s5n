@@ -89,6 +89,20 @@ func TestAReceiptWithoutADurationIsNotGivenOneSecond(t *testing.T) {
 	}
 }
 
+// A present zero duration is legitimate and prints as 0s.
+func TestAZeroDurationReceiptPrintsZeroSeconds(t *testing.T) {
+	screen, _ := receiptScreen(t, Receipt{
+		Status:      "ok",
+		StartedAt:   time.Now(),
+		HasDuration: true,
+		Duration:    0,
+		Steps:       []Step{{Name: "publish", Result: "ok"}},
+	}, nil)
+	if want := "✓ wiring         1 check · 0s\n"; screen != want {
+		t.Fatalf("screen:\n%s\nwant:\n%s", screen, want)
+	}
+}
+
 func TestAFastReceiptStillSaysHowLong(t *testing.T) {
 	screen, logf := receiptScreen(t, Receipt{
 		Status:    "ok",

@@ -70,14 +70,19 @@ func rehearsalRow() say.Row {
 	return say.Row{Mark: say.MarkNote, Facts: []string{"rehearsal", "pending rows clear on the real run"}}
 }
 
-// receiptFacts is the check count and duration; a sub-second Job says one
-// second. A receipt with no duration is not given one.
+// receiptFacts is the check count and duration: a missing duration prints no
+// suffix, a present zero prints 0s, and a positive sub-second run says one second.
 func receiptFacts(rec Receipt) []string {
 	facts := []string{fmt.Sprintf("%d %s", len(rec.Steps), plural(len(rec.Steps), "check", "checks"))}
-	if rec.Duration > 0 {
-		d := rec.Duration.Round(time.Second)
-		if d < time.Second {
-			d = time.Second
+	if rec.HasDuration || rec.Duration != 0 {
+		d := rec.Duration
+		if d > 0 {
+			d = d.Round(time.Second)
+			if d < time.Second {
+				d = time.Second
+			}
+		} else if d < 0 {
+			d = 0
 		}
 		facts = append(facts, say.Duration(d))
 	}

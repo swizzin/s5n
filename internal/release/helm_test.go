@@ -272,46 +272,49 @@ func TestAPendingRevisionWithNothingDeployedNamesTheUninstall(t *testing.T) {
 	}
 }
 
-// TestHelmReceiptRefusesOneWithoutDuration: a status.json from an older Job without
-// durationSeconds is not a current receipt and is refused by name.
-func TestHelmReceiptRefusesOneWithoutDuration(t *testing.T) {
-	for name, body := range map[string]string{
-		"missing": `{"status":"ok","startedAt":"2026-01-01T00:00:00Z","steps":[{"name":"publish","result":"ok"}]}`,
-		"zero":    `{"status":"ok","startedAt":"2026-01-01T00:00:00Z","durationSeconds":0,"steps":[]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
+// TestHelmReceiptReadsMissingZeroAndPositiveDuration: a missing duration is accepted
+// with HasDuration false, a present zero keeps HasDuration true and displays 0s, and
+// a positive current receipt reads its duration.
+func TestHelmReceiptReadsDurationShapes(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		hasDuration bool
+		duration    time.Duration
+	}{
+		{
+			"missing",
+			`{"status":"ok","startedAt":"2026-01-01T00:00:00Z","steps":[{"name":"publish","result":"ok"}]}`,
+			false, 0,
+		},
+		{
+			"zero",
+			`{"status":"ok","startedAt":"2026-01-01T00:00:00Z","durationSeconds":0,"steps":[{"name":"publish","result":"ok"}]}`,
+			true, 0,
+		},
+		{
+			"positive",
+			`{"status":"ok","startedAt":"2026-01-01T00:00:00Z","durationSeconds":12,"steps":[{"name":"publish","result":"ok"}]}`,
+			true, 12 * time.Second,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			h := helmWithReleases(t)
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Name: h.Release + "-wiring", Namespace: h.Namespace},
-				Data:       map[string]string{"status.json": body},
+				Data:       map[string]string{"status.json": tc.body},
 			}
 			if _, err := h.cs.CoreV1().ConfigMaps(h.Namespace).Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			rec, err := h.Receipt(context.Background())
-			if err == nil || !strings.Contains(err.Error(), "durationSeconds") {
-				t.Fatalf("Receipt = %+v, %v; want a refusal naming durationSeconds", rec, err)
+			if err != nil {
+				t.Fatalf("Receipt: %v", err)
+			}
+			if rec.HasDuration != tc.hasDuration || rec.Duration != tc.duration || rec.Status != "ok" || len(rec.Steps) != 1 {
+				t.Fatalf("Receipt = %+v, want HasDuration %v, Duration %s, ok and one step", rec, tc.hasDuration, tc.duration)
 			}
 		})
-	}
-}
-
-// TestHelmReceiptReadsACurrentReceipt: the current shape names a positive duration.
-func TestHelmReceiptReadsACurrentReceipt(t *testing.T) {
-	h := helmWithReleases(t)
-	body := `{"status":"ok","startedAt":"2026-01-01T00:00:00Z","durationSeconds":12,"steps":[{"name":"publish","result":"ok"}]}`
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: h.Release + "-wiring", Namespace: h.Namespace},
-		Data:       map[string]string{"status.json": body},
-	}
-	if _, err := h.cs.CoreV1().ConfigMaps(h.Namespace).Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	rec, err := h.Receipt(context.Background())
-	if err != nil {
-		t.Fatalf("Receipt: %v", err)
-	}
-	if rec.Duration != 12*time.Second || rec.Status != "ok" || len(rec.Steps) != 1 {
-		t.Fatalf("Receipt = %+v, want 12s, ok and one step", rec)
 	}
 }
