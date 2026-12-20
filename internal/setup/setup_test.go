@@ -219,20 +219,18 @@ func (h *fakeHost) Users() ([]homeguard.User, error) {
 func (h *fakeHost) HomeBase() (HomeBase, error) { return h.homeBase, nil }
 
 func (h *fakeHost) HomeProblem(dir string) string {
-	check := filepath.Clean(dir)
-	if resolved, err := h.Resolve(check); err == nil {
-		check = resolved
-	}
+	check := canonicalHomePath(h, dir)
 	for _, u := range h.users {
-		if strings.TrimSpace(u.Home) == "" {
+		home := strings.TrimSpace(u.Home)
+		if home == "" || !filepath.IsAbs(home) {
 			continue
 		}
-		home := filepath.Clean(u.Home)
-		if resolved, err := h.Resolve(home); err == nil {
-			home = resolved
-		}
+		home = canonicalHomePath(h, home)
 		if home == check {
 			return "is the login home of " + u.Name
+		}
+		if under(home, check) {
+			return "contains the login home of " + u.Name + " (" + home + ")"
 		}
 	}
 	return ""

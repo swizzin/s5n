@@ -88,14 +88,18 @@ func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bo
 		if !ok || mount == "/" {
 			return d.rootFallback(entry.Name, span+entry.Name+"'s home is on /")
 		}
-		if clause := d.Host.HomeProblem(mount); clause != "" {
+		if owner := passwdHomeOwner(d.Host, users, mount); owner != "" {
 			return d.rootFallback(entry.Name, span+mount+" is a passwd home, so box uses /srv")
+		}
+		root := seedboxRoot(mount, entry.Name)
+		if clause := d.Host.HomeProblem(root); clause != "" {
+			return d.rootFallback(entry.Name, span+root+" "+clause+", so box uses /srv")
 		}
 		reason := mount + " is its own filesystem and holds " + entry.Name + "'s home"
 		if span != "" {
 			reason = span + "using " + mount + " for " + entry.Name + "'s home"
 		}
-		return DefaultLayout{Root: seedboxRoot(mount, entry.Name), Reason: reason}, nil
+		return DefaultLayout{Root: root, Reason: reason}, nil
 	}
 	name := strings.TrimSpace(opts.DefaultLogin)
 	if name == "" {
@@ -109,14 +113,18 @@ func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bo
 	if !ok || mount == "/" {
 		return d.rootFallback(name, head+span+"the HOME base "+base.Path+" is on /")
 	}
-	if clause := d.Host.HomeProblem(mount); clause != "" {
+	if owner := passwdHomeOwner(d.Host, users, mount); owner != "" {
 		return d.rootFallback(name, head+span+mount+" is a passwd home, so box uses /srv")
+	}
+	root := seedboxRoot(mount, name)
+	if clause := d.Host.HomeProblem(root); clause != "" {
+		return d.rootFallback(name, head+span+root+" "+clause+", so box uses /srv")
 	}
 	reason := head + span + mount + " is its own filesystem and holds the HOME base " + base.Path
 	if span != "" {
 		reason = head + span + "using the HOME base " + base.Path + " on " + mount
 	}
-	return DefaultLayout{Root: seedboxRoot(mount, name), Reason: reason}, nil
+	return DefaultLayout{Root: root, Reason: reason}, nil
 }
 
 // layoutPUID is the uid whose passwd entry names the default tree: the
@@ -150,6 +158,30 @@ func (d *Decision) defaultLayoutForPUID(puid int, opts Options, grantNow map[str
 	o.PUID = puid
 	o.PUIDSet = true
 	return d.defaultLayout(o, grantNow, reRun)
+}
+
+// passwdHomeOwner names the passwd account whose home is dir itself; empty when
+// dir only contains other accounts' homes, which is what a mount like /home does.
+func passwdHomeOwner(host PathHost, users []homeguard.User, dir string) string {
+	want := canonicalHomePath(host, dir)
+	for _, u := range users {
+		home := strings.TrimSpace(u.Home)
+		if home == "" || !filepath.IsAbs(home) {
+			continue
+		}
+		if canonicalHomePath(host, home) == want {
+			return u.Name
+		}
+	}
+	return ""
+}
+
+func canonicalHomePath(host PathHost, path string) string {
+	path = filepath.Clean(path)
+	if resolved, err := host.Resolve(path); err == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return path
 }
 
 // loginHomeSpan names the filesystems real login users' homes are on when they

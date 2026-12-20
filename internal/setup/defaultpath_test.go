@@ -636,3 +636,21 @@ func TestConfigureRefusesTheDefaultPerUserDirectoryAsAPath(t *testing.T) {
 		})
 	}
 }
+
+// A mount like /home holds login homes as siblings of s5n/<user>; the default
+// checks the per-user directory against the guard, not the whole mount.
+func TestDefaultPathAcceptsAMountThatOnlyContainsLoginHomes(t *testing.T) {
+	h := newFakeHost()
+	h.users = []homeguard.User{{Name: "alice", UID: 1000, GID: 1000, Home: "/home/alice", Shell: "/bin/bash"}}
+	h.mounts = []Mount{
+		{Major: 8, Minor: 1, Point: "/", FSType: "ext4"},
+		{Major: 8, Minor: 2, Point: "/home", FSType: "ext4"},
+	}
+	if clause := h.HomeProblem("/home"); clause == "" {
+		t.Fatal("fixture HomeProblem(/home) = empty, want the login-home containment clause")
+	}
+	got := layoutFor(t, h, Options{PUID: 1000, DefaultLogin: "alice"})
+	if got.Root != "/home/s5n/alice" {
+		t.Fatalf("root = %q, want /home/s5n/alice", got.Root)
+	}
+}
