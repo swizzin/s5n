@@ -451,3 +451,43 @@ func TestLocalLeavesAnOldGrantAppSwitchOff(t *testing.T) {
 		t.Fatalf("Load read the old grant's enabled: %+v", sb)
 	}
 }
+
+// A preset refuses an old or no-allow grant before it reads its storage or rewrites
+// either file, naming the grant key or missing allow.
+func TestLocalRefusesOldAndNoAllowGrantsBeforeWriting(t *testing.T) {
+	oldGrant := "namespace: alice\ngateway:\n  host: box.example.com\napps:\n  qbittorrent:\n    enabled: true\nstorage:\n  data:\n    path: /srv/data\n  config:\n    path: /srv/config\n"
+	noAllow := "namespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: /srv/data\n  config:\n    path: /srv/config\n"
+	values := "apps:\n  qbittorrent:\n    enabled: true\n    preset: \"\"\n"
+	for _, tc := range []struct {
+		name  string
+		grant string
+		want  string
+	}{
+		{"an old grant", oldGrant, "apps.qbittorrent.enabled"},
+		{"no allow list", noAllow, "allow is missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t)
+			write(t, h.grant, tc.grant, 0o600)
+			write(t, h.values, values, 0o600)
+			_, err := h.local.Load(h.grant, h.values)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load = %v, want a refusal naming %q", err, tc.want)
+			}
+			gotGrant, _ := os.ReadFile(h.grant)
+			gotValues, _ := os.ReadFile(h.values)
+			if string(gotGrant) != tc.grant || string(gotValues) != values {
+				t.Fatalf("Load rewrote the files")
+			}
+			local := &Local{grantPath: h.grant, valuesPath: h.values}
+			if _, err := local.WritePreset("light"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("WritePreset = %v, want a refusal naming %q", err, tc.want)
+			}
+			gotGrant, _ = os.ReadFile(h.grant)
+			gotValues, _ = os.ReadFile(h.values)
+			if string(gotGrant) != tc.grant || string(gotValues) != values {
+				t.Fatalf("WritePreset rewrote the files")
+			}
+		})
+	}
+}

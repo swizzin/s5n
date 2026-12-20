@@ -286,9 +286,9 @@ func checkApplyAppArmorWarning(t *testing.T, source bootstrap.Source, enabled, r
 	writeAppArmorLoaded(t, root, loaded)
 	writeAppArmorDropIn(t, root, dropin)
 	useHostAppArmorRoot(t, root)
-	body := "namespace: testbox\n"
+	body := "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\n"
 	if grant {
-		body = "namespace: testbox\nglobal:\n  appArmor: true\n"
+		body = "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nglobal:\n  appArmor: true\n"
 	}
 	var out bytes.Buffer
 	if err := warnApplyAppArmor(appArmorRecordPath(t, source), pathsInNode, appArmorGrantBox(t, body), &say.Plain{W: &out}); err != nil {
@@ -344,7 +344,7 @@ func TestApplyAppArmorWarningWritesNoHostFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := warnApplyAppArmor(recordPath, false, appArmorGrantBox(t, "namespace: testbox\n"), &say.Plain{W: &out}); err != nil {
+	if err := warnApplyAppArmor(recordPath, false, appArmorGrantBox(t, "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), &say.Plain{W: &out}); err != nil {
 		t.Fatalf("warnApplyAppArmor: %v", err)
 	}
 	if out.Len() == 0 {
@@ -462,6 +462,9 @@ func checkUpdateSeedboxCase(t *testing.T, tc updateSeedboxCase) {
 func TestUpdateSeedboxSplicesAppArmorAnswer(t *testing.T) {
 	base := `# root's grant
 namespace: testbox
+gateway:
+  host: box.example.com
+allow: [all]
 
 global:
   # keep this comment
@@ -516,7 +519,7 @@ func TestUpdateSeedboxRejectsAWriteErrorBeforeAnyMove(t *testing.T) {
 	dir := t.TempDir()
 	grantPath := filepath.Join(dir, "grant.yaml")
 	// A flow mapping cannot be edited: the grant refuses a splice.
-	body := "namespace: testbox\nglobal: {puid: 1000, pgid: 1000}\n"
+	body := "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nglobal: {puid: 1000, pgid: 1000}\n"
 	if err := os.WriteFile(grantPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -533,5 +536,54 @@ func TestUpdateSeedboxRejectsAWriteErrorBeforeAnyMove(t *testing.T) {
 	}
 	if string(data) != body {
 		t.Fatalf("the failed splice rewrote the grant:\n%s", data)
+	}
+}
+
+// An old or no-allow grant is refused before update writes the host's AppArmor
+// answer into it: neither file changes.
+func TestUpdateSeedboxRefusesAnOldGrantBeforeSplicing(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "an old grant",
+			body: "namespace: testbox\n\nglobal:\n  puid: 1000\n  pgid: 1000\n\napps:\n  sonarr:\n    enabled: true\n",
+			want: "apps.sonarr.enabled",
+		},
+		{
+			name: "no allow list",
+			body: "namespace: testbox\ngateway:\n  host: box.example.com\n\nglobal:\n  puid: 1000\n  pgid: 1000\n",
+			want: "allow is missing",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := appArmorTestRoot(t, true, true)
+			useHostAppArmorRoot(t, root)
+			dir := t.TempDir()
+			grantPath := filepath.Join(dir, "grant.yaml")
+			valuesPath := filepath.Join(dir, "values.yaml")
+			valuesBody := "apps:\n  sonarr:\n    enabled: true\n"
+			if err := os.WriteFile(grantPath, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(valuesPath, []byte(valuesBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := updateSeedbox(grantPath, valuesPath, false, false)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("updateSeedbox = %v, want a refusal naming %q", err, tc.want)
+			}
+			gotGrant, _ := os.ReadFile(grantPath)
+			gotValues, _ := os.ReadFile(valuesPath)
+			if string(gotGrant) != tc.body {
+				t.Errorf("updateSeedbox rewrote the grant:\n%s", gotGrant)
+			}
+			if string(gotValues) != valuesBody {
+				t.Errorf("updateSeedbox rewrote the values:\n%s", gotValues)
+			}
+		})
 	}
 }

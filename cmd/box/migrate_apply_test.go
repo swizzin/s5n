@@ -29,16 +29,16 @@ func TestGrantEditorEnablesAnInstance(t *testing.T) {
 	grant := `# root's decision for this box
 namespace: seedbox
 login: someone
+gateway:
+  host: box.example.com
+allow: [all]
 apps:
   sonarr:
-    enabled: false
     instances:
       - suffix: ""
         category: tv
-        enabled: false
       - suffix: 4k
         category: tv-4k
-        enabled: false
 `
 	if err := os.WriteFile(grantPath, []byte(grant), 0o600); err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ apps:
 func TestGrantEditorWritesTheListWhenTheGrantHasNone(t *testing.T) {
 	dir := t.TempDir()
 	grantPath := filepath.Join(dir, "root.yaml")
-	if err := os.WriteFile(grantPath, []byte("apps:\n  sonarr:\n    enabled: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(grantPath, []byte("namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sb, err := seedbox.Load(grantPath, filepath.Join(dir, "values.yaml"))
@@ -290,14 +290,14 @@ func TestGrantLocked(t *testing.T) {
 		t.Fatalf("grantLocked(absent) = %v, %v; want false, nil", on, err)
 	}
 	locked := filepath.Join(dir, "locked.yaml")
-	if err := os.WriteFile(locked, []byte("namespace: seedbox\nrehearsal: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(locked, []byte("namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\nrehearsal: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if on, err := grantLocked(locked); err != nil || !on {
 		t.Errorf("grantLocked(locked) = %v, %v; want true, nil", on, err)
 	}
 	open := filepath.Join(dir, "open.yaml")
-	if err := os.WriteFile(open, []byte("namespace: seedbox\n"), 0o600); err != nil {
+	if err := os.WriteFile(open, []byte("namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if on, err := grantLocked(open); err != nil || on {
@@ -437,7 +437,7 @@ apps:
 func TestGrantEditorKeepsTheMigratedDownloadCategory(t *testing.T) {
 	dir := t.TempDir()
 	grantPath := filepath.Join(dir, "root.yaml")
-	if err := os.WriteFile(grantPath, []byte("apps:\n  sonarr:\n    enabled: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(grantPath, []byte("namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sb, err := seedbox.Load(grantPath, filepath.Join(dir, "values.yaml"))
@@ -523,7 +523,7 @@ func TestSwitchingOnASeerrWritesNoCategory(t *testing.T) {
 func TestGrantEditorGivesASeerrItsServer(t *testing.T) {
 	dir := t.TempDir()
 	grantPath := filepath.Join(dir, "root.yaml")
-	grant := "apps:\n  seerr:\n    enabled: true\n    instances:\n      - suffix: \"\"\n        enabled: false\n"
+	grant := "namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\napps:\n  seerr:\n    instances:\n      - suffix: \"\"\n"
 	if err := os.WriteFile(grantPath, []byte(grant), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +570,7 @@ func TestGrantEditorGivesASeerrItsServer(t *testing.T) {
 
 	// A grant with no list of its own takes the chart's, with the server on the
 	// entry the plan names.
-	if err := os.WriteFile(grantPath, []byte("apps:\n  seerr:\n    enabled: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(grantPath, []byte("namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if sb, err = seedbox.Load(grantPath, filepath.Join(dir, "values.yaml")); err != nil {

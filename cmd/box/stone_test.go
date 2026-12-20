@@ -565,12 +565,9 @@ futureKey: true
 	if got != "alice" {
 		t.Fatalf("floorNamespace = %q, want alice", got)
 	}
-	sb, err := seedbox.Load(grant, filepath.Join(dir, "values.yaml"))
-	if err != nil {
-		t.Fatalf("seedbox.Load: %v", err)
-	}
-	if _, err := sb.Merge(); err == nil || !strings.Contains(err.Error(), "futureKey") {
-		t.Fatalf("the strict grant check accepted the unknown key: %v", err)
+	if _, err := seedbox.Load(grant, filepath.Join(dir, "values.yaml")); err == nil ||
+		!strings.Contains(err.Error(), "apps.sonarr.enabled") || !strings.Contains(err.Error(), "futureKey") {
+		t.Fatalf("the strict grant check accepted the old shape or unknown key: %v", err)
 	}
 }
 
@@ -592,7 +589,7 @@ futureKey: true
 		t.Fatal(err)
 	}
 	grant := filepath.Join(dir, "root.yaml")
-	if err := os.WriteFile(grant, []byte("namespace: alice\ngateway:\n  host: box.example.com\nfutureKey: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(grant, []byte("namespace: alice\ngateway:\n  host: box.example.com\nallow: [all]\nfutureKey: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	host := hostconf.Path(record)
@@ -606,12 +603,8 @@ futureKey: true
 	if _, _, err := hostconf.Load(host); err == nil {
 		t.Fatal("hostconf.Load accepted the unknown key")
 	}
-	sb, err := seedbox.Load(grant, filepath.Join(dir, "values.yaml"))
-	if err != nil {
-		t.Fatalf("seedbox.Load: %v", err)
-	}
-	if _, err := sb.Merge(); err == nil {
-		t.Fatal("the strict grant check accepted the unknown key")
+	if _, err := seedbox.Load(grant, filepath.Join(dir, "values.yaml")); err == nil || !strings.Contains(err.Error(), "futureKey") {
+		t.Fatalf("the strict grant check accepted the unknown key: %v", err)
 	}
 
 	t.Setenv("KUBECONFIG", "")

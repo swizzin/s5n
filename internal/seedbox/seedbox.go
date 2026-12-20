@@ -83,18 +83,24 @@ func LoadValues(valuesPath string) (*Doc, error) {
 	return loadDoc(valuesPath, false)
 }
 
-// Load reads a seedbox's two files. The grant must exist; a missing values file
-// is an empty document.
+// Load reads a seedbox's two files. The grant must exist and have the current
+// shape: an old grant is refused before values are read or any flow uses it. A
+// missing values file is an empty document.
 func Load(grantPath, valuesPath string) (*Seedbox, error) {
 	grant, err := loadDoc(grantPath, true)
 	if err != nil {
+		return nil, err
+	}
+	s := &Seedbox{Grant: grant}
+	if err := s.validateGrant(); err != nil {
 		return nil, err
 	}
 	values, err := loadDoc(valuesPath, false)
 	if err != nil {
 		return nil, err
 	}
-	return &Seedbox{Grant: grant, Values: values}, nil
+	s.Values = values
+	return s, nil
 }
 
 func loadDoc(path string, required bool) (*Doc, error) {

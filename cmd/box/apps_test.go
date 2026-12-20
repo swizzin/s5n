@@ -1,10 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"flag"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/swizzin/s5n/internal/catalog"
+	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
 
@@ -108,5 +114,52 @@ func TestTargetNamesOneWorkload(t *testing.T) {
 func TestTheValuesRunKeyIsBoxs(t *testing.T) {
 	if seedbox.ValuesRunKey != "run" {
 		t.Fatalf("values run key = %q", seedbox.ValuesRunKey)
+	}
+}
+
+// allow loads through the same strict seedbox loader as every append: an old or
+// no-allow grant is refused before any kubeconfig read or grant edit.
+func TestAllowLoadRefusesOldAndNoAllowGrants(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "an old grant",
+			body: "namespace: testbox\ngateway:\n  host: box.example.com\napps:\n  sonarr:\n    enabled: false\n",
+			want: "apps.sonarr.enabled",
+		},
+		{
+			name: "no allow list",
+			body: "namespace: testbox\ngateway:\n  host: box.example.com\n",
+			want: "allow is missing",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			grant := filepath.Join(dir, "grant.yaml")
+			values := filepath.Join(dir, "values.yaml")
+			if err := os.WriteFile(grant, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(values, []byte("apps:\n  sonarr:\n    enabled: true\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fs := flag.NewFlagSet("allow", flag.ContinueOnError)
+			o := addAppFlags(fs, false, true)
+			*o.grantPath = grant
+			*o.valuesPath = values
+			*o.kubeconfig = filepath.Join(dir, "no-such-kubeconfig")
+			_, err := loadAppFiles(context.Background(), o, &say.Plain{W: &bytes.Buffer{}}, filepath.Join(dir, "cluster.yaml"))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("loadAppFiles = %v, want a refusal naming %q", err, tc.want)
+			}
+			got, _ := os.ReadFile(grant)
+			if string(got) != tc.body {
+				t.Fatalf("the refused allow rewrote the grant:\n%s", got)
+			}
+		})
 	}
 }

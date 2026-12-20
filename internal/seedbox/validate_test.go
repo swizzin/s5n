@@ -138,7 +138,7 @@ func TestEffectiveRefusesAuthInEitherFile(t *testing.T) {
 
 	t.Run("grant", func(t *testing.T) {
 		grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nauth:\n  edge: true\n")
-		s, err := loadForTest(t, grant, "")
+		s, err := loadUncheckedForTest(t, grant, "")
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}

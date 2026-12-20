@@ -61,13 +61,9 @@ func TestAllowRefusesWhatTheCatalogDoesNotName(t *testing.T) {
 		t.Fatalf("error = %v, want the file and line", err)
 	}
 
-	s, err = loadForTest(t, writeTemp(t, "grant.yaml", allowGrant("")), "")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	_, err = s.Allowed()
+	_, err = Load(writeTemp(t, "grant.yaml", allowGrant("")), "")
 	if err == nil || !strings.Contains(err.Error(), "allow is missing") {
-		t.Fatalf("Allowed = %v, want the missing key named", err)
+		t.Fatalf("Load = %v, want the missing key named", err)
 	}
 }
 

@@ -30,6 +30,8 @@ func TestPurgeTakesOnlyTheAppsOwnDirectories(t *testing.T) {
 	grant := filepath.Join(dir, "root.yaml")
 	values := filepath.Join(dir, "values.yaml")
 	body := fmt.Sprintf(`namespace: s5n-test
+gateway:
+  host: box.example.com
 allow: [all]
 global:
   puid: %d

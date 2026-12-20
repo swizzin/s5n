@@ -113,6 +113,7 @@ func TestSwitchedOnApps(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
 	doc := "namespace: testbox\n" +
+		"gateway:\n  host: box.example.com\n" +
 		"storage:\n  data:\n    path: " + filepath.Join(dir, "data") + "\n  config:\n    path: " + filepath.Join(dir, "config") + "\n" +
 		"allow: [all]\n"
 	if err := os.WriteFile(grant, []byte(doc), 0o600); err != nil {

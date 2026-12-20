@@ -57,7 +57,7 @@ func pinTestBox(t *testing.T) (*seedbox.Seedbox, string, release.Chart) {
 	}
 	grant := filepath.Join(dir, "grant.yaml")
 	values := filepath.Join(dir, "values.yaml")
-	grantYAML := "namespace: testbox\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+	grantYAML := "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
 		"\n  config:\n    path: " + config + "\n"
 	if err := os.WriteFile(grant, []byte(grantYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestBoxPinsAsksNothingForABoxWithNoTagPin(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
 	values := filepath.Join(dir, "values.yaml")
-	if err := os.WriteFile(grant, []byte("namespace: testbox\n"), 0o600); err != nil {
+	if err := os.WriteFile(grant, []byte("namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(values, []byte("{}\n"), 0o600); err != nil {

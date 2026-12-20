@@ -56,7 +56,7 @@ func newPinFixture(t *testing.T) *pinFixture {
 	if err := os.MkdirAll(f.config, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	grantYAML := "namespace: testbox\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+	grantYAML := "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
 		"\n  config:\n    path: " + f.config + "\n"
 	if err := os.WriteFile(f.grant, []byte(grantYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -295,5 +295,52 @@ func TestAnArgumentErrorNeverSaysBoxTwice(t *testing.T) {
 		if strings.HasPrefix(err.Error(), "box ") {
 			t.Fatalf("%s: %q names box itself, and the row already does", command, err)
 		}
+	}
+}
+
+// pin refuses an old or no-allow grant before editing the values or writing a pin
+// record, naming the old key or missing allow.
+func TestPinRefusesOldAndNoAllowGrantsBeforeWriting(t *testing.T) {
+	oldGrant := func(dir string) string {
+		return "namespace: testbox\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+			"\n  config:\n    path: " + filepath.Join(dir, "config") + "\napps:\n  qbittorrent:\n    enabled: true\n"
+	}
+	noAllow := func(dir string) string {
+		return "namespace: testbox\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+			"\n  config:\n    path: " + filepath.Join(dir, "config") + "\n"
+	}
+	for _, tc := range []struct {
+		name string
+		body func(string) string
+		want string
+	}{
+		{"an old grant", oldGrant, "apps.qbittorrent.enabled"},
+		{"no allow list", noAllow, "allow is missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPinFixture(t)
+			body := tc.body(f.dir)
+			if err := os.WriteFile(f.grant, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(f.values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.files(&bytes.Buffer{}).decide(context.Background(), f.request("qbittorrent", "5.4"), f.chart)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("decide = %v, want a refusal naming %q", err, tc.want)
+			}
+			after, err := os.ReadFile(f.values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatalf("a refused pin rewrote the values:\n%s", after)
+			}
+			if pins, err := snapshot.LoadPins(f.config); err != nil || len(pins) != 0 {
+				t.Fatalf("a refused pin wrote a record: %+v, %v", pins, err)
+			}
+		})
 	}
 }

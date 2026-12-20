@@ -23,7 +23,7 @@ func lockGrant(t *testing.T, configRoot string) string {
 		t.Fatal(err)
 	}
 	grant := filepath.Join(t.TempDir(), "root.yaml")
-	body := fmt.Sprintf("namespace: testbox\nlogin: person\nglobal:\n  puid: %d\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n", os.Geteuid(), data, configRoot)
+	body := fmt.Sprintf("namespace: testbox\nlogin: person\ngateway:\n  host: box.example.com\nallow: [all]\nglobal:\n  puid: %d\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n", os.Geteuid(), data, configRoot)
 	if err := os.WriteFile(grant, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestNoGrantAndABrokenGrantAreNoLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	noConfig := filepath.Join(t.TempDir(), "root.yaml")
-	if err := os.WriteFile(noConfig, []byte("namespace: testbox\nstorage:\n  data:\n    path: /srv/data\n"), 0o600); err != nil {
+	if err := os.WriteFile(noConfig, []byte("namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: /srv/data\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_ = root

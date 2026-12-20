@@ -228,7 +228,7 @@ gateway:
 		t.Run(c.name, func(t *testing.T) {
 			grant := writeTemp(t, "grant.yaml", c.grant)
 			values := writeTemp(t, "values.yaml", "wiring:\n  timeoutSeconds: 60\n")
-			s, err := loadForTest(t, grant, values)
+			s, err := loadUncheckedForTest(t, grant, values)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
@@ -299,7 +299,7 @@ func TestMergeRefusesAuthEdgeInValues(t *testing.T) {
 // refusal says so rather than claiming it is derived.
 func TestMergeRefusesAuthEdgeInGrant(t *testing.T) {
 	grant := writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nauth:\n  edge: true\n")
-	s, err := loadForTest(t, grant, "")
+	s, err := loadUncheckedForTest(t, grant, "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

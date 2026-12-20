@@ -12,7 +12,7 @@ import (
 func TestAListIsReplacedWhereItStands(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
-	start := "namespace: alice\napps:\n  jellyfin:\n    enabled: true\n    knownProxies:\n      - 10.244.0.0/24\n"
+	start := "namespace: alice\ngateway:\n  host: alice.example.com\nallow: [all]\napps:\n  jellyfin:\n    knownProxies:\n      - 10.244.0.0/24\n"
 	if err := os.WriteFile(grant, []byte(start), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestAListIsReplacedWhereItStands(t *testing.T) {
 func TestAOneEntryListIsWrittenUnderItsKey(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
-	if err := os.WriteFile(grant, []byte("namespace: alice\napps:\n  jellyfin:\n    enabled: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(grant, []byte("namespace: alice\ngateway:\n  host: alice.example.com\nallow: [all]\napps:\n  jellyfin:\n    knownProxies:\n      - 10.244.0.0/24\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s, err := loadForTest(t, grant, "")

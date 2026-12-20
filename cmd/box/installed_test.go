@@ -417,7 +417,7 @@ func TestAHostWithNoBoxHasNoReleaseToKeep(t *testing.T) {
 	}
 
 	grant := filepath.Join(dir, "root.yaml")
-	if err := os.WriteFile(grant, []byte("namespace: seedbox\n"), 0o600); err != nil {
+	if err := os.WriteFile(grant, []byte("namespace: seedbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	read, err = thisBoxRelease("", cluster, grant, values)

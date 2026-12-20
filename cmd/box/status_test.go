@@ -670,7 +670,7 @@ func loadStatusSeedbox(t *testing.T, values string) *seedbox.Seedbox {
 	t.Helper()
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
-	grantYAML := "namespace: testbox\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+	grantYAML := "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
 		"\n  config:\n    path: " + filepath.Join(dir, "config") + "\n"
 	if err := os.WriteFile(grant, []byte(grantYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -770,7 +770,7 @@ func TestStatusRunExitsTwoOnAFileItNeeds(t *testing.T) {
 func TestStatusRunIsOneScreen(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
-	grantYAML := "namespace: testbox\nstorage:\n  data:\n    path: /srv/s5n/data" +
+	grantYAML := "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: /srv/s5n/data" +
 		"\n  config:\n    path: /srv/s5n/config\n"
 	if err := os.WriteFile(grant, []byte(grantYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -802,8 +802,7 @@ func TestStatusRunIsOneScreen(t *testing.T) {
 	}
 	screen := out.String()
 	for _, want := range []string{
-		// No gateway.host in this grant: the header names the release alone.
-		"box dev · s5n 0.7.0\n  ● ok",
+		"box dev · box.example.com · s5n 0.7.0\n  ● ok",
 		"\napps\n· sonarr         ready 0s\n",
 		"\n· storage        data /srv/s5n/data 50.0 GiB of 100.0 GiB (50%) · config /srv/s5n/config 50.0 GiB of 100.0 GiB (50%)\n",
 	} {
@@ -857,7 +856,7 @@ func TestStatusClusterReadIsBounded(t *testing.T) {
 		}
 		dir := t.TempDir()
 		grant := filepath.Join(dir, "grant.yaml")
-		if err := os.WriteFile(grant, []byte("namespace: testbox\nstorage:\n  data:\n    path: /data"+
+		if err := os.WriteFile(grant, []byte("namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: /data"+
 			"\n  config:\n    path: /config\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -956,5 +955,70 @@ func TestStatusRootRowNamesAnOutdatedKey(t *testing.T) {
 	}
 	if n := statusProblemCount(statusFacts{RootKey: "P-256"}); n != 0 {
 		t.Fatalf("an outdated root counted as %d problems", n)
+	}
+}
+
+// status refuses an old or no-allow grant with a nonzero exit and the refusal,
+// before it prints a healthy screen.
+func TestStatusRunRefusesOldAndNoAllowGrants(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func(string) string
+		want  string
+	}{
+		{
+			name: "an old grant",
+			build: func(dir string) string {
+				return "namespace: testbox\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+					"\n  config:\n    path: " + filepath.Join(dir, "config") + "\napps:\n  sonarr:\n    enabled: true\n"
+			},
+			want: "apps.sonarr.enabled",
+		},
+		{
+			name: "no allow list",
+			build: func(dir string) string {
+				return "namespace: testbox\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: " + filepath.Join(dir, "data") +
+					"\n  config:\n    path: " + filepath.Join(dir, "config") + "\n"
+			},
+			want: "allow is missing",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			grant := filepath.Join(dir, "grant.yaml")
+			if err := os.WriteFile(grant, []byte(tc.build(dir)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			values := filepath.Join(dir, "values.yaml")
+			if err := os.WriteFile(values, []byte("apps:\n  sonarr:\n    enabled: true\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, errOut bytes.Buffer
+			code := statusRun(context.Background(), &statusFlags{
+				record:     statusPtr(filepath.Join(dir, "cluster.yaml")),
+				grantPath:  statusPtr(grant),
+				valuesPath: statusPtr(values),
+				kubeconfig: statusPtr(""),
+			}, dir, &say.Plain{W: &out, Err: &errOut}, statusSources{
+				Cluster: func(context.Context, string) (clusterFacts, error) {
+					return clusterFacts{
+						Release: release.ReleaseState{Exists: true, ChartVersion: "0.7.0"},
+						Apps:    []update.Instance{{App: "sonarr", Name: "sonarr", Ready: true, Since: time.Now()}},
+						Wiring:  wiring.Result{Status: "ok", FinishedAt: time.Now()},
+					}, nil
+				},
+				StatFS: func(string) (int64, int64, error) { return 100, 50, nil },
+			})
+			if code == 0 {
+				t.Fatalf("statusRun = 0, want nonzero with the refusal:\n%s", out.String())
+			}
+			if out.Len() != 0 {
+				t.Fatalf("a refused status printed a screen:\n%s", out.String())
+			}
+			if !strings.Contains(errOut.String(), tc.want) {
+				t.Fatalf("status refusal does not name %q:\n%s", tc.want, errOut.String())
+			}
+		})
 	}
 }

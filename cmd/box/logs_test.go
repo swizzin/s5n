@@ -98,7 +98,7 @@ func TestLogsBadUsageExitsTwo(t *testing.T) {
 func TestLogsAFailedReadExitsOne(t *testing.T) {
 	dir := t.TempDir()
 	grant := filepath.Join(dir, "grant.yaml")
-	if err := os.WriteFile(grant, []byte("namespace: testbox\nstorage:\n  data:\n    path: /data\n  config:\n    path: /config\n"), 0o600); err != nil {
+	if err := os.WriteFile(grant, []byte("namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: /data\n  config:\n    path: /config\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	values := filepath.Join(dir, "values.yaml")
@@ -136,7 +136,7 @@ func logsFiles(t *testing.T) (grant, values, kubeconfig string) {
 	t.Helper()
 	dir := t.TempDir()
 	grant = filepath.Join(dir, "grant.yaml")
-	if err := os.WriteFile(grant, []byte("namespace: testbox\nstorage:\n  data:\n    path: /data\n  config:\n    path: /config\n"), 0o600); err != nil {
+	if err := os.WriteFile(grant, []byte("namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\nstorage:\n  data:\n    path: /data\n  config:\n    path: /config\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	values = filepath.Join(dir, "values.yaml")
@@ -207,3 +207,57 @@ func TestPrintLogsReportsAReadFailure(t *testing.T) {
 func boolPtr(v bool) *bool    { return &v }
 func int64Ptr(v int64) *int64 { return &v }
 func strPtr(v string) *string { return &v }
+
+// logs refuses an old or no-allow grant before it opens a log stream and names the
+// old key or missing allow.
+func TestPrintLogsRefusesOldAndNoAllowGrants(t *testing.T) {
+	oldGrant := "namespace: testbox\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: /data\n  config:\n    path: /config\napps:\n  sonarr:\n    enabled: true\n"
+	noAllow := "namespace: testbox\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: /data\n  config:\n    path: /config\n"
+	for _, tc := range []struct {
+		name  string
+		grant string
+		want  string
+	}{
+		{"an old grant", oldGrant, "apps.sonarr.enabled"},
+		{"no allow list", noAllow, "allow is missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			grant := filepath.Join(dir, "grant.yaml")
+			values := filepath.Join(dir, "values.yaml")
+			kubeconfig := filepath.Join(dir, "kubeconfig")
+			for path, body := range map[string]string{grant: tc.grant, values: "{}\n", kubeconfig: "apiVersion: v1\n"} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			called := false
+			previous := logsWorkloads
+			logsWorkloads = func(string, string) (logsReader, error) {
+				called = true
+				return &logsCopy{text: "should not stream\n"}, nil
+			}
+			t.Cleanup(func() { logsWorkloads = previous })
+			o := &logsFlags{
+				follow:     boolPtr(false),
+				previous:   boolPtr(false),
+				lines:      int64Ptr(logsLines),
+				record:     strPtr(""),
+				grantPath:  strPtr(grant),
+				valuesPath: strPtr(values),
+				kubeconfig: strPtr(kubeconfig),
+			}
+			var out bytes.Buffer
+			err := printLogs(context.Background(), o, "sonarr", &out)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("printLogs = %v, want a refusal naming %q", err, tc.want)
+			}
+			if called {
+				t.Fatal("a refused logs read opened the cluster")
+			}
+			if out.Len() != 0 {
+				t.Fatalf("a refused logs read streamed:\n%s", out.String())
+			}
+		})
+	}
+}

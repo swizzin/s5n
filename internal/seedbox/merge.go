@@ -38,7 +38,7 @@ const ValuesRunKey = "run"
 // writes from its own decision belong to Effective, which knows the release being
 // installed.
 func (s *Seedbox) Merge() (map[string]any, error) {
-	if err := s.checkGrant(); err != nil {
+	if err := s.validateGrant(); err != nil {
 		return nil, err
 	}
 	allowed, err := s.Allowed()
@@ -171,6 +171,17 @@ func overlay(dst, src map[string]any, path []string) {
 	}
 }
 
+// validateGrant checks the current grant shape: no user-owned app switches, the
+// required keys present, and allow present as a list. Catalog-dependent word checks
+// stay in Merge, where the release's groups are known.
+func (s *Seedbox) validateGrant() error {
+	if err := s.checkGrant(); err != nil {
+		return err
+	}
+	_, err := s.Allowed()
+	return err
+}
+
 // checkGrant refuses a grant that says something the grant cannot say: a typo'd
 // key (otherwise tuned in two places), a missing domain, or an app entry that does
 // not say whether the app exists.
@@ -188,10 +199,7 @@ func (s *Seedbox) checkGrant() error {
 		add("%s: gateway.host is missing; a seedbox needs a domain", g.Path)
 	}
 
-	walkKeys(g.root, nil, func(keys []string, key, val *yaml.Node) {
-		if val.Kind == yaml.MappingNode {
-			return // a branch is not a decision; its leaves are
-		}
+	walkKeys(g.root, nil, func(keys []string, key, val *yaml.Node) bool {
 		if app, block, on := appSwitch(keys); on {
 			if block == "" {
 				add("%s:%d: apps.%s.enabled is the user's now; the grant allows apps with allow:, and the values file turns them on",
@@ -200,12 +208,14 @@ func (s *Seedbox) checkGrant() error {
 				add("%s:%d: apps.%s.%s.enabled is the user's; allowing the app reserves the port and the values file opens or closes it",
 					g.Path, key.Line, app, block)
 			}
-			return
+			return false
+		}
+		if val.Kind == yaml.MappingNode {
+			return true // a branch is not a decision; its leaves are
 		}
 		rule, ok := GrantRule(keys)
 		switch {
 		case ok && rule.BoxOnly:
-			return
 		case ok && rule.BoxSets:
 			how := "box derives it from what the grant already says"
 			if rule.Fixed {
@@ -217,6 +227,7 @@ func (s *Seedbox) checkGrant() error {
 			add("%s:%d: %s is not a grant key; a grant holds only what decides isolation and which apps exist, so this belongs in the user's values file",
 				g.Path, key.Line, strings.Join(keys, "."))
 		}
+		return true
 	})
 
 	if apps, ok := g.data["apps"].(map[string]any); ok {
@@ -271,13 +282,13 @@ func (s *Seedbox) checkValues(allowed AllowSet) error {
 	add := func(format string, args ...any) {
 		problems = append(problems, fmt.Sprintf(format, args...))
 	}
-	walkKeys(v.root, nil, func(keys []string, key, val *yaml.Node) {
+	walkKeys(v.root, nil, func(keys []string, key, val *yaml.Node) bool {
 		if val.Kind == yaml.MappingNode {
-			return
+			return true
 		}
 		rule, ok := GrantRule(keys)
 		if !ok {
-			return
+			return true
 		}
 		by := "the grant"
 		if rule.BoxSets {
@@ -285,6 +296,7 @@ func (s *Seedbox) checkValues(allowed AllowSet) error {
 		}
 		problems = append(problems, fmt.Sprintf("%s:%d: %s is set by %s (%s); remove it from this file",
 			v.Path, key.Line, strings.Join(keys, "."), by, rule.Why))
+		return true
 	})
 	// An app is on only if the grant allows it: the allowlist is root's, and a
 	// values file that names an app nobody allowed is turned away by name, with
@@ -450,8 +462,9 @@ func instanceName(app, suffix string) string {
 }
 
 // walkKeys visits every mapping key in the document, outermost first. A list is
-// not descended: lists are values, replaced whole.
-func walkKeys(n *yaml.Node, keys []string, fn func(keys []string, key, val *yaml.Node)) {
+// not descended: lists are values, replaced whole. The callback answers whether
+// to descend into a mapping value.
+func walkKeys(n *yaml.Node, keys []string, fn func(keys []string, key, val *yaml.Node) bool) {
 	if n == nil || n.Kind != yaml.MappingNode {
 		return
 	}
@@ -460,8 +473,7 @@ func walkKeys(n *yaml.Node, keys []string, fn func(keys []string, key, val *yaml
 		child := make([]string, len(keys)+1)
 		copy(child, keys)
 		child[len(keys)] = k.Value
-		fn(child, k, v)
-		if v.Kind == yaml.MappingNode {
+		if fn(child, k, v) && v.Kind == yaml.MappingNode {
 			walkKeys(v, child, fn)
 		}
 	}

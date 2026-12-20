@@ -67,6 +67,23 @@ func loadForTest(t *testing.T, grantPath, valuesPath string) (*Seedbox, error) {
 	return s, nil
 }
 
+// loadUncheckedForTest parses the two files without the current-shape check, so
+// tests of Merge, Allowed and Storage can still hand them a grant to refuse.
+func loadUncheckedForTest(t *testing.T, grantPath, valuesPath string) (*Seedbox, error) {
+	t.Helper()
+	grant, err := loadDoc(grantPath, true)
+	if err != nil {
+		return nil, err
+	}
+	values, err := loadDoc(valuesPath, false)
+	if err != nil {
+		return nil, err
+	}
+	s := &Seedbox{Grant: grant, Values: values}
+	s.Groups = testGroups()
+	return s, nil
+}
+
 func loadFixture(t *testing.T, values string) *Seedbox {
 	t.Helper()
 	s, err := Load(fixture(t, "grant.yaml"), fixture(t, values))

@@ -53,12 +53,12 @@ func TestStorageRefusesABadPath(t *testing.T) {
 	}{
 		{
 			name:  "missing",
-			grant: "namespace: alice\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: /srv/s5n/data\n  config: {}\n",
+			grant: "namespace: alice\ngateway:\n  host: alice.example.com\nallow: [all]\nstorage:\n  data:\n    path: /srv/s5n/data\n  config: {}\n",
 			want:  "storage.config.path is missing",
 		},
 		{
 			name:  "relative",
-			grant: "namespace: alice\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: data\n  config:\n    path: /srv/s5n/config\n",
+			grant: "namespace: alice\ngateway:\n  host: alice.example.com\nallow: [all]\nstorage:\n  data:\n    path: data\n  config:\n    path: /srv/s5n/config\n",
 			want:  "a host path must be absolute",
 		},
 	}
@@ -79,7 +79,7 @@ func TestStorageRefusesABadPath(t *testing.T) {
 // A grant's mounts become volumes after data and config, each with a claim of its own
 // name: box serves it at /data/<name>, so the claim is what the chart mounts there.
 func TestStorageCarriesGrantedMounts(t *testing.T) {
-	s, err := loadForTest(t, writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nstorage:\n  data:\n    path: /srv/s5n/data\n  config:\n    path: /srv/s5n/config\n  mounts:\n    ulysses:\n      path: /mnt/ulysses/media\n    brodie:\n      path: /mnt/brodie\n"), "")
+	s, err := loadForTest(t, writeTemp(t, "grant.yaml", "namespace: alice\ngateway:\n  host: alice.example.com\nallow: [all]\nstorage:\n  data:\n    path: /srv/s5n/data\n  config:\n    path: /srv/s5n/config\n  mounts:\n    ulysses:\n      path: /mnt/ulysses/media\n    brodie:\n      path: /mnt/brodie\n"), "")
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -113,6 +113,7 @@ func TestStorageRefusesAMountItCannotServe(t *testing.T) {
 	base := `namespace: alice
 gateway:
   host: alice.example.com
+allow: [all]
 storage:
   data:
     path: /srv/s5n/data

@@ -36,7 +36,7 @@ func loadEditValues(t *testing.T, body string) (*Seedbox, string) {
 	if err := os.WriteFile(values, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "grant.yaml"), []byte("namespace: testbox\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "grant.yaml"), []byte("namespace: testbox\ngateway:\n  host: box.example.com\nallow: [all]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := loadForTest(t, filepath.Join(dir, "grant.yaml"), values)
