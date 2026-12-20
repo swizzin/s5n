@@ -25,6 +25,9 @@ if [ "$(id -u)" != "0" ]; then
   exit 2
 fi
 
+# shellcheck source=hack/e2e/lib/charts.sh
+. hack/e2e/lib/charts.sh
+
 MODE=""
 if [ "$#" -gt 0 ]; then
   case "$1" in
@@ -198,13 +201,7 @@ if [ "$TREE_RELEASE" != "$CHART_VERSION" ]; then
 fi
 helm package "$tree_chart_dir" --destination "$WORK/charts" >/dev/null
 helm push "$WORK/charts/s5n-${TREE_RELEASE}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
-chart_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${TREE_RELEASE}" 2>/dev/null |
-  tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
-[ -n "$chart_digest" ] || fatal "the registry serves no manifest digest for s5n ${TREE_RELEASE}"
-(cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-  "$SIGN_DIR/sign" sign-chart "$TREE_RELEASE" "$chart_digest" "$RELEASES/releases/download/s5n-v${TREE_RELEASE}" >/dev/null) ||
-  fatal "could not sign s5n ${TREE_RELEASE} (${chart_digest})"
+sign_chart "$TREE_RELEASE" || fatal "could not sign s5n ${TREE_RELEASE}"
 
 # ---- the s5n images this run installs ---------------------------------------
 # The Dockerfile's VERSION is the binary's, the same build flag a release passes, so the
@@ -341,14 +338,7 @@ PY
   helm push "$WORK/charts/s5n-${PREHOP_VERSION}.tgz" \
     "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null ||
     fatal "could not push the pre-hop chart"
-  prehop_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${PREHOP_VERSION}" 2>/dev/null |
-    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
-  [ -n "$prehop_digest" ] || fatal "the registry serves no manifest digest for s5n ${PREHOP_VERSION}"
-  mkdir -p "$RELEASES/releases/download/s5n-v${PREHOP_VERSION}"
-  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-    "$SIGN_DIR/sign" sign-chart "$PREHOP_VERSION" "$prehop_digest" "$RELEASES/releases/download/s5n-v${PREHOP_VERSION}" >/dev/null) ||
-    fatal "could not sign s5n ${PREHOP_VERSION} (${prehop_digest})"
+  sign_chart "$PREHOP_VERSION" || fatal "could not sign s5n ${PREHOP_VERSION}"
   INSTALL_CHART="$PREHOP_VERSION"
   HOP=1
 fi
@@ -1252,14 +1242,7 @@ helm package "$WORK/broken" --destination "$WORK/charts" >/dev/null ||
 helm push "$WORK/charts/s5n-${BROKEN_CHART}.tgz" \
   "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null ||
   fatal "could not push the failure-hop chart"
-broken_digest=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-  "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/${BROKEN_CHART}" 2>/dev/null |
-  tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1) || true
-[ -n "$broken_digest" ] || fatal "the registry serves no manifest digest for s5n ${BROKEN_CHART}"
-mkdir -p "$RELEASES/releases/download/s5n-v${BROKEN_CHART}"
-(cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-  "$SIGN_DIR/sign" sign-chart "$BROKEN_CHART" "$broken_digest" "$RELEASES/releases/download/s5n-v${BROKEN_CHART}" >/dev/null) ||
-  fatal "could not sign s5n ${BROKEN_CHART} (${broken_digest})"
+sign_chart "$BROKEN_CHART" || fatal "could not sign s5n ${BROKEN_CHART}"
 
 broken_pods=$(app_pods) || fatal "could not read the app pods before the failure hop"
 broken_kubelet=$(kubelet_version)

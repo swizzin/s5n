@@ -565,27 +565,8 @@ for i in $(seq 1 100); do
 done
 log "the chart release page on ${CHART_RELEASES} (pid ${RELEASES_PID})"
 
-# chart_digest <version>: the manifest digest the run's registry serves for a tag now,
-# which is the digest a signature covers and box pulls by.
-chart_digest() { # chart_digest <version>
-  curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/$1" 2>/dev/null | tr -d '\r' |
-    sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1
-}
-
-# sign_chart <version>: publish the signature over the digest that version's tag points
-# at now, where box reads it. Every version this run pushes is signed, or box refuses it.
-sign_chart() { # sign_chart <version>
-  local version=$1 digest dir
-  digest=$(chart_digest "$version") || true
-  [ -n "$digest" ] || { echo "the registry serves no manifest digest for s5n ${version}"; return 1; }
-  dir="$RELEASES/releases/download/s5n-v${version}"
-  mkdir -p "$dir"
-  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-    "$SIGN_DIR/sign" sign-chart "$version" "$digest" "$dir" >/dev/null) ||
-    { echo "could not sign s5n ${version} (${digest})"; return 1; }
-  echo "  signed s5n ${version} (${digest})"
-}
+# shellcheck source=hack/e2e/lib/charts.sh
+. hack/e2e/lib/charts.sh
 
 # Kept for update_chart: a scenario may publish more than the tree's release.
 mkdir -p "$WORK/charts"

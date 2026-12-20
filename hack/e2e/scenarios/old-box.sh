@@ -12,6 +12,9 @@
 # run's release page carries signatures made with the run's throwaway key for
 # this tree's box, and the same verified 0.8.32 bytes on a run-local box page.
 
+# shellcheck source=hack/e2e/lib/charts.sh
+. hack/e2e/lib/charts.sh
+
 # The oldest release this scenario installs (Chart.yaml's upgrade-from, hack/release/floors.go).
 UPGRADE_FROM=0.6.0
 OLD_BOX_STONE=0.8.32
@@ -35,15 +38,9 @@ OB_CHART_PROXY_PORT=""
 BOX_CHART_REPO=""
 
 old_box_tree_release() { # old_box_tree_release <chart version>
-  local chart=$1 token tags
-  token=$(curl -fsS --max-time 30 "https://ghcr.io/token?scope=repository:swizzin/charts/s5n:pull" |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])') || return 1
-  tags=$(curl -fsS --max-time 30 -H "Authorization: Bearer ${token}" \
-    "https://ghcr.io/v2/swizzin/charts/s5n/tags/list" |
-    python3 -c 'import json, re, sys
-tags = [t for t in json.load(sys.stdin)["tags"] if re.fullmatch(r"[0-9]+(\.[0-9]+)*", t)]
-print("\n".join(tags))') || return 1
-  python3 - "$chart" "$tags" <<'PY'
+  local chart=$1 published
+  published=$(published_chart_versions) || return 1
+  python3 - "$chart" "$published" <<'PY'
 import sys
 chart = sys.argv[1]
 published = [v for v in sys.argv[2].split() if v]
@@ -56,70 +53,6 @@ else:
     parts[-1] += 1
     print(".".join(str(p) for p in parts))
 PY
-}
-
-# old_box_published_chart_versions: every chart version ghcr publishes, oldest first.
-old_box_published_chart_versions() {
-  local token
-  token=$(curl -fsS --max-time 30 "https://ghcr.io/token?scope=repository:swizzin/charts/s5n:pull" |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])') || return 1
-  curl -fsS --max-time 30 -H "Authorization: Bearer ${token}" \
-    "https://ghcr.io/v2/swizzin/charts/s5n/tags/list" |
-    python3 -c 'import json, re, sys
-tags = [t for t in json.load(sys.stdin)["tags"] if re.fullmatch(r"[0-9]+(\.[0-9]+)*", t)]
-tags.sort(key=lambda t: [int(p) for p in t.split(".")])
-print("\n".join(tags))'
-}
-
-old_box_chart_annotations() { # old_box_chart_annotations <chart .tgz>
-  python3 - "$1" <<'PY'
-import sys, tarfile
-import yaml
-
-with tarfile.open(sys.argv[1]) as tf:
-    name = next(n for n in tf.getnames() if n.endswith("/Chart.yaml"))
-    doc = yaml.safe_load(tf.extractfile(name)) or {}
-ann = doc.get("annotations") or {}
-for key in ("min-box", "upgrade-from"):
-    print("%s=%s" % (key, ann.get("box.s5n/" + key, "")))
-PY
-}
-
-old_box_chart_digest() { # old_box_chart_digest <version>
-  curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-    "http://127.0.0.1:${REGISTRY_PORT}/v2/charts/s5n/manifests/$1" 2>/dev/null |
-    tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest:[[:space:]]*//p' | head -1 || true
-}
-
-old_box_sign_chart() { # old_box_sign_chart <version>
-  local version=$1 digest dir
-  digest=$(old_box_chart_digest "$version")
-  [ -n "$digest" ] || { echo "the registry serves no manifest digest for s5n ${version}"; return 1; }
-  dir="$RELEASES/releases/download/s5n-v${version}"
-  mkdir -p "$dir"
-  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-    "$SIGN_DIR/sign" sign-chart "$version" "$digest" "$dir" >/dev/null) ||
-    { echo "could not sign s5n ${version} (${digest})"; return 1; }
-  echo "  signed s5n ${version} (${digest})"
-}
-
-old_box_mirror_published_charts() {
-  local versions v
-  local -a tags=()
-  versions=$(old_box_published_chart_versions) || return 1
-  while IFS= read -r v; do
-    [ -n "$v" ] && tags+=("$v")
-  done <<<"$versions"
-  mkdir -p "$WORK/published-charts"
-  for v in "${tags[@]}"; do
-    helm pull "$PUBLISHED_CHARTS_REPO" --version "$v" --destination "$WORK/published-charts" >/dev/null ||
-      { echo "could not pull published chart ${v}"; return 1; }
-  done
-  "$OCIMIRROR" "$PUBLISHED_CHARTS_REPO" "$CHART_REPO" "${tags[@]}" >"$WORK/mirrored.txt" || return 1
-  for v in "${tags[@]}"; do
-    old_box_sign_chart "$v" || return 1
-    echo "  mirrored s5n ${v} ($(old_box_chart_annotations "$WORK/published-charts/s5n-${v}.tgz" | tr '\n' ' '))"
-  done
 }
 
 old_box_expected_reach() { # old_box_expected_reach <tree chart version>
@@ -166,27 +99,6 @@ if key(best) >= key("0.9.0"):
     sys.exit("the stone reaches %s, not below 0.9.0" % best)
 print(best)
 PY
-}
-
-old_box_fetch_published_box() { # old_box_fetch_published_box <version> <dir>
-  local version=$1 dir=$2
-  mkdir -p "$dir"
-  curl -fsSL --retry 3 --max-time 300 -o "${dir}/box-linux-amd64" \
-    "${BOX_RELEASES_URL}/box-v${version}/box-linux-amd64" ||
-    { echo "could not fetch box-v${version} box-linux-amd64"; return 1; }
-  curl -fsSL --retry 3 --max-time 60 -o "${dir}/sha256sums.txt" \
-    "${BOX_RELEASES_URL}/box-v${version}/sha256sums.txt" ||
-    { echo "could not fetch box-v${version} sha256sums.txt"; return 1; }
-  curl -fsSL --retry 3 --max-time 60 -o "${dir}/sha256sums.txt.sig" \
-    "${BOX_RELEASES_URL}/box-v${version}/sha256sums.txt.sig" ||
-    { echo "could not fetch box-v${version} sha256sums.txt.sig"; return 1; }
-  go run ./hack/sign verify "$version" "${dir}/sha256sums.txt" internal/selfupdate/signing.pub ||
-    { echo "box-v${version} sha256sums.txt does not verify against the committed key"; return 1; }
-  grep -q " box-linux-amd64\$" "${dir}/sha256sums.txt" ||
-    { echo "box-v${version}'s sha256sums.txt does not name box-linux-amd64"; return 1; }
-  (cd "$dir" && grep " box-linux-amd64\$" sha256sums.txt | sha256sum -c -) ||
-    { echo "box-v${version}'s box-linux-amd64 does not match its sha256sums.txt"; return 1; }
-  echo "  box-v${version} box-linux-amd64: signature and sha256 verified"
 }
 
 # old_box_start_chart_proxy: the box chart-repo view for the install and update.
@@ -846,7 +758,7 @@ old_box() {
 
   log "the published box and charts: box ${UPGRADE_FROM}, stone box ${OLD_BOX_STONE}"
   go build -o "$OCIMIRROR" ./hack/e2e/ocimirror || fatal "could not build hack/e2e/ocimirror"
-  old_box_mirror_published_charts || fatal "could not mirror every published chart into ${CHART_REPO}"
+  mirror_published_charts || fatal "could not mirror every published chart into ${CHART_REPO}"
   old_box_start_chart_proxy || fatal "could not start the box chart registry view"
   echo "  box chart repo view ${BOX_CHART_REPO} (hides unpublished ${TREE_RELEASE} from tags/list)"
   if ! [ -f "$WORK/published-charts/s5n-${UPGRADE_FROM}.tgz" ]; then
@@ -857,7 +769,7 @@ old_box() {
   echo "  the stone ${OLD_BOX_STONE} reaches s5n ${REACH} (expected reach from the mirrored charts)"
 
   old_box_dir="$WORK/published-box-${UPGRADE_FROM}"
-  old_box_fetch_published_box "$UPGRADE_FROM" "$old_box_dir" ||
+  fetch_published_box "$UPGRADE_FROM" "$old_box_dir" --verify-signature ||
     fatal "could not fetch and verify box-v${UPGRADE_FROM}"
   install -m 0755 "$old_box_dir/box-linux-amd64" "$BOX" ||
     fatal "could not install box-v${UPGRADE_FROM} at ${BOX}"
@@ -866,7 +778,7 @@ old_box() {
     fatal "${BOX} reports '${installed}', want ${UPGRADE_FROM}"
 
   version_dir="$WORK/published-box-${OLD_BOX_STONE}"
-  old_box_fetch_published_box "$OLD_BOX_STONE" "$version_dir" ||
+  fetch_published_box "$OLD_BOX_STONE" "$version_dir" --verify-signature ||
     fatal "could not fetch and verify box-v${OLD_BOX_STONE}"
   box_dir="$BOX_RELEASES/releases/download/box-v${OLD_BOX_STONE}"
   mkdir -p "$box_dir"
