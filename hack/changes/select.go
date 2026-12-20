@@ -83,6 +83,56 @@ func isK0sPath(path string) bool {
 	return path == k0sScript || strings.HasPrefix(path, k0sSumsDir)
 }
 
+// The old-box leg's own paths: the update and stone code it moves, the floor hook
+// and chart annotations it checks, and the scenario, mirror helper and driver that
+// run it. Everything else -- an app's file, a platform pin move, a doc, another
+// chart or box path -- does not select it.
+const oldBoxScenario = "hack/e2e/scenarios/old-box.sh"
+
+func isOldBoxPath(path string) bool {
+	switch {
+	case strings.HasPrefix(path, "internal/update/"):
+		return true
+	case strings.HasPrefix(path, "cmd/box/"):
+		name := strings.TrimPrefix(path, "cmd/box/")
+		if strings.Contains(name, "/") || !strings.HasSuffix(name, ".go") {
+			return false
+		}
+		return strings.HasPrefix(name, "update") || strings.HasPrefix(name, "stone")
+	case path == "hack/release/floors.go" || path == "hack/release/floors_test.go":
+		return true
+	case path == "charts/s5n/Chart.yaml":
+		return true
+	case path == oldBoxScenario || path == k0sScript:
+		return true
+	case strings.HasPrefix(path, "hack/e2e/ocimirror/"):
+		return true
+	}
+	return false
+}
+
+// changePaths is both sides of a change: a rename changed the old path too.
+func changePaths(c change) []string {
+	paths := []string{c.path}
+	if c.old != "" {
+		paths = append(paths, c.old)
+	}
+	return paths
+}
+
+// changedOldBox reports whether any changed side of a path, not a doc, is the old-box
+// leg's.
+func changedOldBox(changed []change) bool {
+	for _, c := range changed {
+		for _, path := range changePaths(c) {
+			if isOldBoxPath(path) && !isDoc(path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // confPackages maps a pre-start config seeder to the app whose file it writes. These
 // directories are named for the file they write, not for the app that reads it.
 var confPackages = map[string][]string{
@@ -160,10 +210,18 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	var rows []string
 	var kept []change
 	selector := false
+	oldBox := changedOldBox(changed)
 	for _, c := range changed {
 		if isDoc(c.path) && (c.old == "" || isDoc(c.old)) {
 			rows = append(rows, c.path+" -> documentation")
 			continue
+		}
+		if oldBox {
+			for _, path := range changePaths(c) {
+				if isOldBoxPath(path) && !isDoc(path) {
+					rows = append(rows, path+" -> e2e-k0s old-box")
+				}
+			}
 		}
 		if row, ok := noE2E(c); ok {
 			rows = append(rows, row)
@@ -178,24 +236,28 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 		}
 		if selector {
 			rows = append(rows, "the e2e is skipped: no e2e runs what changed")
-			return Verdict{Reason: strings.Join(rows, "\n")}
+			return Verdict{Reason: strings.Join(rows, "\n"), OldBox: oldBox}
 		}
 		rows = append(rows, fmt.Sprintf("the e2e is skipped: every changed path (%d) is documentation", len(changed)))
 		return Verdict{Reason: strings.Join(rows, "\n")}
 	}
 	kinds, depLines, dependencies, pins := s.depPass(kept, base, head)
 	if dependencies {
-		return dependencyVerdict(rows, depLines, pins)
+		v := dependencyVerdict(rows, depLines, pins)
+		v.OldBox = oldBox
+		return v
 	}
 	rest, rows := besideDeps(kept, kinds, depLines, rows)
 	// Solved after depPass so Renovate's workflow-pin diff keeps its own line.
 	rest, rows, skipped := withoutOtherWorkflows(rest, rows)
 	if skipped {
 		if pins {
-			return platformOnly(rows)
+			v := platformOnly(rows)
+			v.OldBox = oldBox
+			return v
 		}
 		rows = append(rows, "the e2e is skipped: no e2e runs what changed")
-		return Verdict{Reason: strings.Join(rows, "\n")}
+		return Verdict{Reason: strings.Join(rows, "\n"), OldBox: oldBox}
 	}
 	// The apps the head chart declares: a selection may only name one of them, because a
 	// cell and a group are built from this manifest.
@@ -209,11 +271,7 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	for _, c := range rest {
 		// Both sides of a rename: a file that left a shared package changes it, so the
 		// path it came from is a change the head no longer shows.
-		paths := []string{c.path}
-		if c.old != "" {
-			paths = append(paths, c.old)
-		}
-		for _, path := range paths {
+		for _, path := range changePaths(c) {
 			if isK0sPath(path) {
 				rows = append(rows, path+" -> the platform scenarios")
 				pins = true
@@ -237,16 +295,20 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	if all {
 		rows = append(rows, "selection: every app")
 		rows = append(rows, "platform: runs")
-		return everything(strings.Join(rows, "\n"))
+		v := everything(strings.Join(rows, "\n"))
+		v.OldBox = oldBox
+		return v
 	}
 	if len(want) == 0 && !api {
 		if pins {
-			return platformOnly(rows)
+			v := platformOnly(rows)
+			v.OldBox = oldBox
+			return v
 		}
 		// Every changed path is outside the app entries a chart file keeps, which is a
 		// comment: a parsed diff sees nothing an e2e asserts.
 		rows = append(rows, "the e2e is skipped: no app entry changed")
-		return Verdict{Reason: strings.Join(rows, "\n")}
+		return Verdict{Reason: strings.Join(rows, "\n"), OldBox: oldBox}
 	}
 	apps := sortedKeys(want)
 	if len(apps) == 0 {
@@ -254,7 +316,7 @@ func (s selector) decideE2E(changed []change, base, head string) Verdict {
 	} else {
 		rows = append(rows, "selection: "+strings.Join(apps, " "))
 	}
-	v := Verdict{Run: true, Apps: apps, Cells: len(apps) > 0}
+	v := Verdict{Run: true, Apps: apps, Cells: len(apps) > 0, OldBox: oldBox}
 	if pins {
 		// A pin runs the platform scenarios in full, beside any app or API path.
 		rows = append(rows, "platform: runs")
@@ -340,13 +402,14 @@ func (s selector) bumpE2E(changed []change, base, head string) Verdict {
 		rows = append(rows, "the e2e is skipped: the only paths changed are inert")
 		return Verdict{Reason: strings.Join(rows, "\n")}
 	}
+	oldBox := changedOldBox(kept)
 	want := map[string]bool{}
 	platform := false
 	for _, c := range kept {
 		// A bump edits lines, and a file that moved is not a bump: it is not this rule's
 		// to scope.
 		if c.old != "" {
-			return everything(c.old + " -> " + c.path + " -> a file moved: every app")
+			return withOldBox(everything(c.old+" -> "+c.path+" -> a file moved: every app"), oldBox)
 		}
 		switch c.path {
 		case variantsFile:
@@ -356,12 +419,12 @@ func (s selector) bumpE2E(changed []change, base, head string) Verdict {
 			}
 			f, ok := chartFileAt(variantsFile)
 			if !ok {
-				return everything(variantsFile + " -> no chart file rule: every app")
+				return withOldBox(everything(variantsFile+" -> no chart file rule: every app"), oldBox)
 			}
 			apps, lines, all := s.chartApps(f, base, head, names)
 			rows = append(rows, lines...)
 			if all {
-				return everything(strings.Join(rows, "\n"))
+				return withOldBox(everything(strings.Join(rows, "\n")), oldBox)
 			}
 			for _, app := range apps {
 				want[app] = true
@@ -371,32 +434,32 @@ func (s selector) bumpE2E(changed []change, base, head string) Verdict {
 			// removed, an unparseable side, a delete -- is no bump this rule can scope.
 			if !s.platformPinMove(c, base, head) {
 				rows = append(rows, platformFile+" -> a structural edit: every app")
-				return everything(strings.Join(rows, "\n"))
+				return withOldBox(everything(strings.Join(rows, "\n")), oldBox)
 			}
 			platform = true
 			rows = append(rows, platformFile+" -> the platform scenarios")
 		default:
 			rows = append(rows, c.path+" -> not a bump file: every app")
-			return everything(strings.Join(rows, "\n"))
+			return withOldBox(everything(strings.Join(rows, "\n")), oldBox)
 		}
 	}
 	apps := sortedKeys(want)
 	if len(apps) == 0 && !platform {
 		rows = append(rows, "the e2e is skipped: no app entry or pin changed")
-		return Verdict{Reason: strings.Join(rows, "\n")}
+		return Verdict{Reason: strings.Join(rows, "\n"), OldBox: oldBox}
 	}
 	// No app's entry moved in a platform-only bump, so no cell can assert it: the pin is
 	// what the platform scenarios install.
 	if len(apps) == 0 {
 		rows = append(rows, "selection: no app cell", "platform: runs")
-		return Verdict{Run: true, Platform: true, Reason: strings.Join(rows, "\n")}
+		return Verdict{Run: true, Platform: true, OldBox: oldBox, Reason: strings.Join(rows, "\n")}
 	}
 	runs := "skipped"
 	if platform {
 		runs = "runs"
 	}
 	rows = append(rows, "selection: "+strings.Join(apps, " "), "platform: "+runs)
-	return Verdict{Run: true, Apps: apps, Platform: platform, Cells: true, Reason: strings.Join(rows, "\n")}
+	return Verdict{Run: true, Apps: apps, Platform: platform, Cells: true, OldBox: oldBox, Reason: strings.Join(rows, "\n")}
 }
 
 // chartFileAt is the per-app rule for one path, if the selection reads it.

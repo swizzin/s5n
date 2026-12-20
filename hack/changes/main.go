@@ -123,8 +123,8 @@ func verdictLine(v Verdict) string {
 	if v.Run && !v.All {
 		apps = strings.Join(v.Apps, " ")
 	}
-	return fmt.Sprintf("e2e=%t\napps=%s\nplatform=%t\nscenarios=%s\ncells=%t\n",
-		v.Run, apps, v.Platform, strings.Join(v.Scenarios, " "), v.Cells) + jobsLine(v.Jobs)
+	return fmt.Sprintf("e2e=%t\napps=%s\nplatform=%t\nscenarios=%s\ncells=%t\noldbox=%t\n",
+		v.Run, apps, v.Platform, strings.Join(v.Scenarios, " "), v.Cells, v.OldBox) + jobsLine(v.Jobs)
 }
 
 // jobsLine is the five cheap jobs' lines, which `changes jobs` prints alone for the two

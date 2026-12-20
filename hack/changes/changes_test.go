@@ -773,21 +773,21 @@ func TestE2ERenameOutOfDocs(t *testing.T) {
 // TestVerdictLine pins the contract with the workflow: KEY=VALUE for
 // $GITHUB_OUTPUT, one per line, and an empty apps is every app.
 func TestVerdictLine(t *testing.T) {
-	if got := verdictLine(everything("x")); got != "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n"+allJobsLine {
+	if got := verdictLine(everything("x")); got != "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=true\n"+allJobsLine {
 		t.Errorf("verdictLine(everything) = %q", got)
 	}
-	if got := verdictLine(Verdict{Run: true, Apps: []string{"radarr", "sonarr"}, Cells: true, Jobs: allJobs()}); got != "e2e=true\napps=radarr sonarr\nplatform=false\nscenarios=\ncells=true\n"+allJobsLine {
+	if got := verdictLine(Verdict{Run: true, Apps: []string{"radarr", "sonarr"}, Cells: true, Jobs: allJobs()}); got != "e2e=true\napps=radarr sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n"+allJobsLine {
 		t.Errorf("verdictLine(scoped) = %q", got)
 	}
 	// A platform-only bump: the platform scenarios and no cell, and the chart's own jobs.
-	if got := verdictLine(Verdict{Run: true, Platform: true, Jobs: Jobs{Chart: true, Rehearsal: true}}); got != "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n"+chartJobsLine {
+	if got := verdictLine(Verdict{Run: true, Platform: true, Jobs: Jobs{Chart: true, Rehearsal: true}}); got != "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n"+chartJobsLine {
 		t.Errorf("verdictLine(platform only) = %q", got)
 	}
 	// The API's own paths: e2e-box's fresh alone and no app cell, with every cheap job.
-	if got := verdictLine(Verdict{Run: true, Platform: true, Scenarios: []string{"fresh"}, Jobs: allJobs()}); got != "e2e=true\napps=\nplatform=true\nscenarios=fresh\ncells=false\n"+allJobsLine {
+	if got := verdictLine(Verdict{Run: true, Platform: true, Scenarios: []string{"fresh"}, Jobs: allJobs()}); got != "e2e=true\napps=\nplatform=true\nscenarios=fresh\ncells=false\noldbox=false\n"+allJobsLine {
 		t.Errorf("verdictLine(api only) = %q", got)
 	}
-	if got := verdictLine(Verdict{}); got != "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n"+noJobsLine {
+	if got := verdictLine(Verdict{}); got != "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n"+noJobsLine {
 		t.Errorf("verdictLine(skipped) = %q", got)
 	}
 }
@@ -823,22 +823,22 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 		name:    "one app's digest in variants.yaml",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
-		want:    "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:    "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:    "two apps' digests in variants.yaml",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:dd", "sha256:aa")},
-		want:    "e2e=true\napps=radarr sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:    "e2e=true\napps=radarr sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:    "the other qBittorrent build",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:aa", "sha256:bb", "sha256:cc")},
-		want:    "e2e=true\napps=qbittorrent\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:    "e2e=true\napps=qbittorrent\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:    "a platform pin alone",
 		changed: []change{{status: 'M', path: platformFile}},
 		head:    map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")},
-		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + chartJobsLine,
+		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:    "a pin and an app image",
 		changed: []change{{status: 'M', path: variantsFile}, {status: 'M', path: platformFile}},
@@ -846,52 +846,52 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 			variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"),
 			platformFile: platformFixture("v1.37.3+k0s.0"),
 		},
-		want: "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want: "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:    "a platform key added",
 		changed: []change{{status: 'M', path: platformFile}},
 		head:    map[string]string{platformFile: platformFixture("v1.37.3+k0s.0") + "envoyGateway: 1.5.0\n"},
-		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:    "a platform key removed",
 		changed: []change{{status: 'M', path: platformFile}},
 		head:    map[string]string{platformFile: "k0s: v1.37.3+k0s.0\n"},
-		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		// The e2e is everything -- go.mod is not a bump file -- and the cheap jobs are
 		// what the two paths can reach: no script moved, so shellcheck does not run.
 		name:    "an app image and another file",
 		changed: []change{{status: 'M', path: variantsFile}, {status: 'M', path: "go.mod"}},
 		head:    map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
-		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + goChartJobsLine,
+		want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + goChartJobsLine,
 	}, {
 		// A bump is scoped by the two files a release moves: an API path is not one of
 		// them, so a bump beside it is every app, whatever the allowlist says.
 		name:     "the API's own path",
 		changed:  []change{{status: 'M', path: "cmd/s5n/api.go"}},
 		head:     map[string]string{"cmd/s5n/api.go": "package main\n"},
-		want:     "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+		want:     "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 		reasonIn: []string{"cmd/s5n/api.go -> not a bump file: every app"},
 	}, {
 		name:    "a comment beside the entries",
 		changed: []change{{status: 'M', path: variantsFile}},
 		head: map[string]string{variantsFile: "# the images a box runs\n" +
 			imageFixture("sha256:aa", "sha256:bb", "sha256:aa")},
-		want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + chartJobsLine,
+		want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + chartJobsLine,
 	}, {
 		// Renovate's config ships nothing and asserts nothing, so a bump beside it is
 		// scoped by the bump, not by the config.
 		name:     "an app image beside Renovate's config",
 		changed:  []change{{status: 'M', path: variantsFile}, {status: 'M', path: renovateConfig}},
 		head:     map[string]string{variantsFile: imageFixture("sha256:cc", "sha256:bb", "sha256:aa"), renovateConfig: "{}\n"},
-		want:     "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:     "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 		reasonIn: []string{renovateConfig + " -> inert: ignored"},
 	}, {
 		// An inert-only diff is a known answer, where an empty diff is not.
 		name:     "Renovate's config alone",
 		changed:  []change{{status: 'M', path: renovateConfig}},
 		head:     map[string]string{renovateConfig: "{}\n"},
-		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 		reasonIn: []string{renovateConfig + " -> inert: ignored", "the only paths changed are inert"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -932,7 +932,7 @@ func TestABumpFromGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := verdictLine(v); got != "e2e=true\napps=qbittorrent\nplatform=false\nscenarios=\ncells=true\n"+chartJobsLine {
+	if got := verdictLine(v); got != "e2e=true\napps=qbittorrent\nplatform=false\nscenarios=\ncells=true\noldbox=false\n"+chartJobsLine {
 		t.Fatalf("a qBittorrent bump = %q, want qbittorrent's cell alone (reason: %s)", got, v.Reason)
 	}
 	if !strings.Contains(v.Reason, "charts/s5n/variants.yaml -> qbittorrent") {
@@ -963,12 +963,12 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 		{
 			name:    "one app image",
 			commits: []commit{{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")}},
-			want:    "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+			want:    "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 		},
 		{
 			name:    "a pin alone",
 			commits: []commit{{platformFile, platformFixture("v1.37.3+k0s.0")}},
-			want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + chartJobsLine,
+			want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + chartJobsLine,
 		},
 		{
 			name: "two bumps, one after the other",
@@ -976,7 +976,7 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
 				{platformFile, platformFixture("v1.37.3+k0s.0")},
 			},
-			want: "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+			want: "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 		},
 		{
 			name: "a bump and a hand fix",
@@ -984,7 +984,7 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
 				{"code.go", "package main\n\n// a hand fix\n"},
 			},
-			want: "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+			want: "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 		},
 		{
 			// A Go module bump is a dependency update on develop and a maintainer's
@@ -992,7 +992,7 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 			// this is the row that says so.
 			name:    "a Go module bump",
 			commits: []commit{{"go.mod", goModBumped}, {"go.sum", goSumBumped}},
-			want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + goJobsLine,
+			want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + goJobsLine,
 		},
 		{
 			// Renovate's config is in the range without being a bump: the app image
@@ -1002,14 +1002,14 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
 				{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"},
 			},
-			want: "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+			want: "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 		},
 		{
 			// Since the last tag main took nothing an e2e asserts: there is nothing
 			// to scope, and that is not the same as an empty diff.
 			name:    "Renovate's config alone",
 			commits: []commit{{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"}},
-			want:    "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+			want:    "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1297,89 +1297,89 @@ func TestADependencyUpdateRunsNoE2EOnDevelop(t *testing.T) {
 	}{{
 		name:   "a Go module bump",
 		writes: map[string]string{"go.mod": goModBumped, "go.sum": goSumBumped},
-		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + goJobsLine,
+		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + goJobsLine,
 		reasonIn: []string{
 			"go.mod -> a dependency update", "go.sum -> a dependency update",
 		},
 	}, {
 		name:   "the docs site's manifest",
 		writes: map[string]string{"site/package.json": "{\n  \"name\": \"docs\",\n  \"version\": \"2\"\n}\n"},
-		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 	}, {
 		name:     "Renovate's config",
 		writes:   map[string]string{renovateConfig: "{\n  \"extends\": [\"config:recommended\"],\n  \"rangeStrategy\": \"pin\"\n}\n"},
-		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 		reasonIn: []string{renovateConfig + " -> inert: ignored"},
 	}, {
 		name:     "a pinned action",
 		writes:   map[string]string{".github/workflows/docs.yaml": pinned},
-		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 		reasonIn: []string{".github/workflows/docs.yaml -> a workflow pin"},
 	}, {
 		name: "a toolchain version",
 		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(
 			workflowFixture, "node-version: 22", "node-version: 26", 1)},
-		want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+		want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 	}, {
 		name: "golangci-lint's version",
 		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(
 			workflowFixture, "version: v2.15.0", "version: v2.16.0", 1)},
-		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + lintJobsLine,
+		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + lintJobsLine,
 		reasonIn: []string{".github/workflows/docs.yaml -> a workflow pin"},
 	}, {
 		name:   "a pin and a new step in the same workflow",
 		writes: map[string]string{".github/workflows/docs.yaml": newStep},
-		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + lintJobsLine,
+		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + lintJobsLine,
 		reasonIn: []string{
 			".github/workflows/docs.yaml -> a workflow: the lint job",
 		},
 	}, {
 		name:     "a pin beside a Go module bump",
 		writes:   map[string]string{"go.mod": goModBumped, ".github/workflows/docs.yaml": pinned},
-		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + goJobsLine,
+		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + goJobsLine,
 		reasonIn: []string{"go.mod -> a dependency update", "a workflow pin"},
 	}, {
 		name:   "a platform pin beside a Go module bump",
 		writes: map[string]string{"go.mod": goModBumped, platformFile: platformFixture("v1.37.3+k0s.0")},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + goChartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + goChartJobsLine,
 		reasonIn: []string{
 			"charts/s5n/platform.yaml -> the platform scenarios",
 		},
 	}, {
 		name:     "a dependency update beside an app's file",
 		writes:   map[string]string{"go.mod": goModBumped, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
-		want:     "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + allJobsLine,
+		want:     "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 		reasonIn: []string{"hack/e2e/apps/sonarr.sh -> sonarr"},
 	}, {
 		name:   "a dependency update beside a file on no rule",
 		writes: map[string]string{"go.mod": goModBumped, "code.go": "package main\n\n// a line\n"},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 	}, {
 		name:   "a push of a Go module bump",
 		push:   true,
 		writes: map[string]string{"go.mod": goModBumped, "go.sum": goSumBumped},
-		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + goJobsLine,
+		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + goJobsLine,
 	}, {
 		name:   "a push of a toolchain version",
 		push:   true,
 		writes: map[string]string{".github/workflows/docs.yaml": strings.Replace(workflowFixture, "node-version: 22", "node-version: 26", 1)},
-		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
+		want:   "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
 	}, {
 		name:   "a push of a platform pin alone",
 		push:   true,
 		writes: map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + chartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:   "a push of a dependency update beside an app's file",
 		push:   true,
 		writes: map[string]string{"go.mod": goModBumped, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
-		want:   "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + allJobsLine,
+		want:   "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 	}, {
 		name: "a push of a dependency update beside a workflow step",
 		push: true,
 		writes: map[string]string{"go.mod": goModBumped,
 			".github/workflows/docs.yaml": newStep},
-		want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + goJobsLine,
+		want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + goJobsLine,
 		reasonIn: []string{
 			"go.mod -> a dependency update",
 			".github/workflows/docs.yaml -> a workflow: the lint job",
@@ -1444,56 +1444,56 @@ func TestAPlatformPinJoinsTheSelectionAndAStructuralEditRunsEveryApp(t *testing.
 		name:   "e2e: a pin beside an app's e2e file",
 		push:   true,
 		writes: map[string]string{platformFile: pinned, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
-		want:   "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+		want:   "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 	}, {
 		name:   "e2e: a pin beside an app's image digest",
 		push:   true,
 		writes: map[string]string{platformFile: pinned, variantsFile: variantsFixture("sha256:cc", "sha256:bb")},
-		want:   "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:   "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:   "e2e: a pin beside a non-pin workflow change",
 		push:   true,
 		writes: map[string]string{platformFile: pinned, ".github/workflows/ci.yaml": nonPinWorkflow},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + "go=false\nlint=true\nshellcheck=false\nchart=true\nrehearsal=true\n",
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + "go=false\nlint=true\nshellcheck=false\nchart=true\nrehearsal=true\n",
 	}, {
 		name:   "pr: a pin beside an app's e2e file",
 		writes: map[string]string{platformFile: pinned, "hack/e2e/apps/sonarr.sh": "values() { :; }\n"},
-		want:   "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+		want:   "e2e=true\napps=sonarr\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 	}, {
 		name:   "e2e: a pin beside a Go test",
 		push:   true,
 		writes: map[string]string{platformFile: pinned, "internal/platform/platform_test.go": "package platform\n"},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + goChartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + goChartJobsLine,
 	}, {
 		name:   "e2e: a new key alone",
 		push:   true,
 		writes: map[string]string{platformFile: pinned + "envoyGateway: 1.5.0\n"},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:   "e2e: a key removed alone",
 		push:   true,
 		writes: map[string]string{platformFile: withoutMetallb},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:   "e2e: an unparseable side",
 		push:   true,
 		writes: map[string]string{platformFile: "k0s: [\n"},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:   "e2e: a pin alone",
 		push:   true,
 		writes: map[string]string{platformFile: pinned},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\n" + chartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=false\noldbox=false\n" + chartJobsLine,
 	}, {
 		name:   "e2e: a pin beside a file on no rule",
 		push:   true,
 		writes: map[string]string{platformFile: pinned, "code.go": "package main\n\n// a line\n"},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 	}, {
 		name:   "e2e: platform.yaml deleted",
 		push:   true,
 		remove: []string{platformFile},
-		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + chartJobsLine,
+		want:   "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitIn(t, dir, "checkout", "-q", "-B", "a-platform-change", start)
@@ -1834,8 +1834,8 @@ func TestABoxHelpChangeRunsGoAndLintOnly(t *testing.T) {
 	start := headOf(t, dir)
 	r := repo{root: dir}
 
-	const helpOnly = "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + goJobsLine
-	const everyApp = "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine
+	const helpOnly = "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + goJobsLine
+	const everyApp = "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine
 
 	for _, tc := range []struct {
 		name     string
@@ -1934,4 +1934,177 @@ func TestABoxHelpChangeRunsGoAndLintOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func oldBoxFixture(t *testing.T) (string, string, map[string]string, repo) {
+	t.Helper()
+	dir, _ := newRepo(t)
+	baseFiles := map[string]string{
+		"internal/update/floor.go":            "package update\n// one\n",
+		"internal/update/floor_test.go":       "package update\n",
+		"cmd/box/update.go":                   "package main\n",
+		"cmd/box/update_test.go":              "package main\n",
+		"cmd/box/stone.go":                    "package main\n",
+		"cmd/box/stone_test.go":               "package main\n",
+		"cmd/box/main.go":                     "package main\n",
+		"cmd/box/settings.go":                 "package main\n",
+		"hack/release/floors.go":              "package main\n",
+		"hack/release/floors_test.go":         "package main\n",
+		"hack/release/plan.go":                "package main\n",
+		"hack/e2e/scenarios/old-box.sh":       "#!/usr/bin/env bash\n",
+		"hack/e2e/ocimirror/main.go":          "package main\n",
+		"hack/e2e-k0s.sh":                     "#!/usr/bin/env bash\n",
+		"hack/e2e/apps/sonarr.sh":             "# sonarr\n",
+		"hack/k0s-sums/main.go":               "package main\n",
+		"charts/s5n/templates/workloads.yaml": "kind: Deployment\n",
+		"charts/s5n/values.yaml":              valuesFixture(true),
+	}
+	for path, body := range baseFiles {
+		writeFile(t, dir, path, body)
+	}
+	commitAll(t, dir, "the old-box selection's paths")
+	return dir, headOf(t, dir), baseFiles, repo{root: dir}
+}
+
+// oldBoxChange writes one change on a branch of the fixture repo and returns its verdict.
+func oldBoxChange(t *testing.T, dir, start, branch string, writes map[string]string) Verdict {
+	t.Helper()
+	gitIn(t, dir, "checkout", "-q", "-B", branch, start)
+	for path, body := range writes {
+		writeFile(t, dir, path, body)
+	}
+	commitAll(t, dir, "ci: an old-box selection case")
+	v, err := (repo{root: dir}).e2e(start, headOf(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func assertOldBoxVerdict(t *testing.T, v Verdict, want bool) {
+	t.Helper()
+	if v.OldBox != want {
+		t.Fatalf("OldBox=%t, want %t (reason:\n%s)", v.OldBox, want, v.Reason)
+	}
+	if !strings.Contains(verdictLine(v), fmt.Sprintf("oldbox=%t\n", want)) {
+		t.Errorf("verdictLine = %q, want oldbox=%t", verdictLine(v), want)
+	}
+}
+
+// TestOldBoxSelectionPaths: the old-box leg runs for the update/stone code, the floor
+// hook, the chart's annotations and the leg's own files, and for no other path.
+func TestOldBoxSelectionPaths(t *testing.T) {
+	dir, start, baseFiles, _ := oldBoxFixture(t)
+	positives := []string{
+		"internal/update/floor.go", "internal/update/floor_test.go",
+		"cmd/box/update.go", "cmd/box/update_test.go",
+		"cmd/box/stone.go", "cmd/box/stone_test.go",
+		"hack/release/floors.go", "hack/release/floors_test.go",
+		"charts/s5n/Chart.yaml", "hack/e2e/scenarios/old-box.sh",
+		"hack/e2e/ocimirror/main.go", "hack/e2e-k0s.sh",
+	}
+	for i, path := range positives {
+		t.Run(path, func(t *testing.T) {
+			body := baseFiles[path] + "// changed\n"
+			if path == "charts/s5n/Chart.yaml" {
+				body = "apiVersion: v2\nname: s5n\nversion: 0.9.0\nannotations:\n  box.s5n/min-box: \"0.9.0\"\n  box.s5n/upgrade-from: \"0.8.32\"\n"
+			}
+			v := oldBoxChange(t, dir, start, fmt.Sprintf("old-box-positive-%d", i), map[string]string{path: body})
+			assertOldBoxVerdict(t, v, true)
+			if !strings.Contains(v.Reason, path+" -> e2e-k0s old-box") {
+				t.Errorf("the reason does not name the old-box path:\n%s", v.Reason)
+			}
+		})
+	}
+
+	negatives := []struct {
+		name  string
+		write map[string]string
+	}{
+		{"an app's e2e file", map[string]string{"hack/e2e/apps/sonarr.sh": "values() { :; }\n"}},
+		{"an app's migration", map[string]string{"internal/migrate/deluge/rewrite.go": "package deluge\n"}},
+		{"a platform pin move", map[string]string{platformFile: platformFixture("v1.37.3+k0s.0")}},
+		{"a doc", map[string]string{"docs/guide.md": "two\n"}},
+		{"the README", map[string]string{"README.md": "# s5n\n"}},
+		{"unrelated cmd/box code", map[string]string{"cmd/box/main.go": "package main\n// changed\n"}},
+		{"another cmd/box file", map[string]string{"cmd/box/settings.go": "package main\n// changed\n"}},
+		{"an app's chart values entry", map[string]string{"charts/s5n/values.yaml": valuesFixture(false)}},
+		{"a chart template", map[string]string{"charts/s5n/templates/workloads.yaml": "kind: StatefulSet\n"}},
+		{"another release file", map[string]string{"hack/release/plan.go": "package main\n// changed\n"}},
+		{"the selector itself", map[string]string{"hack/changes/select.go": "package main\n// changed\n"}},
+		{"a k0s sums package", map[string]string{"hack/k0s-sums/main.go": "package main\n// changed\n"}},
+	}
+	for i, tc := range negatives {
+		t.Run(tc.name, func(t *testing.T) {
+			v := oldBoxChange(t, dir, start, fmt.Sprintf("old-box-negative-%d", i), tc.write)
+			assertOldBoxVerdict(t, v, false)
+		})
+	}
+
+	t.Run("an old-box path beside an app and a platform pin", func(t *testing.T) {
+		v := oldBoxChange(t, dir, start, "old-box-union", map[string]string{
+			"hack/e2e-k0s.sh":         baseFiles["hack/e2e-k0s.sh"] + "# changed\n",
+			"hack/e2e/apps/sonarr.sh": "values() { :; }\n# changed\n",
+		})
+		if !v.OldBox || !v.Platform {
+			t.Fatalf("union: OldBox=%t Platform=%t, want both (%s)", v.OldBox, v.Platform, v.Reason)
+		}
+	})
+
+	t.Run("a rename out of an old-box path still selects it", func(t *testing.T) {
+		gitIn(t, dir, "checkout", "-q", "-B", "old-box-rename", start)
+		gitIn(t, dir, "mv", "cmd/box/update.go", "cmd/box/helper.go")
+		commitAll(t, dir, "ci: move an old-box file out")
+		v, err := (repo{root: dir}).e2e(start, headOf(t, dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.OldBox {
+			t.Fatalf("a rename out of cmd/box/update.go did not select old-box: %s", v.Reason)
+		}
+	})
+}
+
+// TestOldBoxSelectionUnknown: a call that cannot tell (no base, an empty diff, a force
+// push) still selects the old-box leg.
+func TestOldBoxSelectionUnknown(t *testing.T) {
+	_, start, _, r := oldBoxFixture(t)
+
+	t.Run("an empty diff selects it conservatively", func(t *testing.T) {
+		v, err := r.e2e(start, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertOldBoxVerdict(t, v, true)
+		if !v.All {
+			t.Fatalf("empty diff: %+v, want everything", v)
+		}
+	})
+
+	t.Run("no base selects it conservatively", func(t *testing.T) {
+		for _, base := range []string{"", strings.Repeat("0", 40)} {
+			v, err := r.e2e(base, start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertOldBoxVerdict(t, v, true)
+			if !v.All {
+				t.Fatalf("base %q: %+v, want everything", base, v)
+			}
+		}
+	})
+
+	t.Run("a force push selects it conservatively", func(t *testing.T) {
+		orphanDir, _ := newRepo(t)
+		gitIn(t, orphanDir, "checkout", "-q", "--orphan", "stranger")
+		commitAll(t, orphanDir, "an unrelated root")
+		v, err := (repo{root: orphanDir}).e2e(start, headOf(t, orphanDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertOldBoxVerdict(t, v, true)
+		if !v.All {
+			t.Fatalf("non-ancestor base: %+v, want everything", v)
+		}
+	})
 }

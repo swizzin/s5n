@@ -31,6 +31,10 @@ type Verdict struct {
 	// Jobs are the cheap jobs -- go, lint, shellcheck, chart and the release rehearsal --
 	// that this change can reach.
 	Jobs Jobs
+	// OldBox is whether e2e-k0s's old-box leg runs: the update and stone code, the
+	// floor hook and chart annotations it reads, and the leg's own files. Always
+	// selected on a release cut into main by the workflow's own push condition.
+	OldBox bool
 	// Reason is the log: what each path selected, and the selection.
 	Reason string
 }
@@ -50,9 +54,17 @@ func allJobs() Jobs {
 }
 
 // everything is the verdict for a change that may touch anything: every app's cell and
-// group, the platform scenarios, and every cheap job. Every way of not knowing answers this.
+// group, the platform scenarios, every cheap job and the old-box leg. Every way of not
+// knowing answers this.
 func everything(reason string) Verdict {
-	return Verdict{Run: true, All: true, Platform: true, Cells: true, Jobs: allJobs(), Reason: reason}
+	return Verdict{Run: true, All: true, Platform: true, Cells: true, OldBox: true, Jobs: allJobs(), Reason: reason}
+}
+
+// withOldBox is everything except the old-box selection, which is only the paths that
+// select it: a path on no allowlist rule is a known path, not an unknown one.
+func withOldBox(v Verdict, oldBox bool) Verdict {
+	v.OldBox = oldBox
+	return v
 }
 
 // A change is one path the push touched: the status letter (M, A, D, R, C), where it is now,
