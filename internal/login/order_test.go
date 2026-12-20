@@ -42,7 +42,7 @@ func (r *orderRelease) Upgrade(context.Context, release.Chart, map[string]any) (
 }
 
 func (r *orderRelease) Receipt(context.Context) (release.Receipt, error) {
-	return release.Receipt{Status: "ok", StartedAt: time.Now().Add(time.Minute)}, nil
+	return release.Receipt{Status: "ok", StartedAt: time.Now().Add(time.Minute), Duration: 12 * time.Second}, nil
 }
 
 // orderStorage is the claim writer: a fresh cluster, a namespace this identity

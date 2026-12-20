@@ -71,14 +71,16 @@ func rehearsalRow() say.Row {
 }
 
 // receiptFacts is the check count and duration; a sub-second Job says one
-// second.
+// second. A receipt with no duration is not given one.
 func receiptFacts(rec Receipt) []string {
 	facts := []string{fmt.Sprintf("%d %s", len(rec.Steps), plural(len(rec.Steps), "check", "checks"))}
-	d := rec.Duration.Round(time.Second)
-	if d < time.Second {
-		d = time.Second
+	if rec.Duration > 0 {
+		d := rec.Duration.Round(time.Second)
+		if d < time.Second {
+			d = time.Second
+		}
+		facts = append(facts, say.Duration(d))
 	}
-	facts = append(facts, say.Duration(d))
 	return facts
 }
 

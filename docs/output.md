@@ -60,7 +60,7 @@ What went to plan folds into a count. A person reading a successful run sees how
 happened, not each thing.
 
 ```
-✓ wiring         34 checks
+✓ wiring         34 checks · 1m2s
 ```
 
 Not thirty-four lines of `sonarr/downloadclient: ok`.
@@ -214,7 +214,7 @@ s5n 0.6.2 → 0.6.3 · 1 step · prowlarr and sonarr move
 ✓ 0.6.2 → 0.6.3  41s
 ✗ sonarr         crashed 3 times on the new image
 ✓ sonarr         rolled back to 5.0.0.3041 · its 15:33 snapshot
-✓ wiring         34 checks
+✓ wiring         34 checks · 41s
 
 ! sonarr is held on 5.0.0.3041 until a release ships a fixed image
   $ box status
@@ -320,7 +320,7 @@ install the platform and alice's seedbox? [Y/n] y
 ✓ Gateway address  172.18.0.4 · 38s
 ✓ admission policies  2s
 ✓ s5n 0.6.3      11 apps · torrent port 30013 · 2m40s
-✓ wiring         38 checks
+✓ wiring         38 checks · 41s
 ✓ box            installed at /usr/local/bin/box
 ✓ host guard     on · restricts pod network access from the host
 · turn it off    set guard.host to off in box.yaml, then
@@ -373,7 +373,7 @@ s5n in s5n-alice · 1 change
 apply s5n in s5n-alice? [y/N] y
 ✓ storage        4 objects · 1s
 ✓ s5n 0.6.3      from 0.6.2 · 11 apps · 41s
-✓ wiring         38 checks
+✓ wiring         38 checks · 41s
 ```
 
 An app that is off before and after is one row naming the app and how many changes are

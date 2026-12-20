@@ -36,9 +36,9 @@ func TestDerivedValuesWriteTheBypass(t *testing.T) {
 	}
 }
 
-// A cluster that names no pod network leaves the chart's default list alone,
-// and says so: the default admits every private range, the host's included.
-func TestDerivedValuesLeaveTheBypassOutWhenThereIsNone(t *testing.T) {
+// A cluster that names no pod network still writes an empty bypass and warns:
+// the key stays current shape so an older schema refuses it.
+func TestDerivedValuesWriteAnEmptyBypassWhenThereIsNone(t *testing.T) {
 	var warned []string
 	values, err := derivedValues(nil, func() ([]string, error) {
 		return nil, nil
@@ -46,8 +46,10 @@ func TestDerivedValuesLeaveTheBypassOutWhenThereIsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := values["apps"]; ok {
-		t.Fatalf("an empty login-skip list was written: %v", values)
+	apps, _ := values["apps"].(map[string]any)
+	qb, _ := apps["qbittorrent"].(map[string]any)
+	if got, ok := qb["authBypass"].([]any); !ok || len(got) != 0 {
+		t.Fatalf("apps.qbittorrent.authBypass = %v, want an empty list", qb["authBypass"])
 	}
 	if len(warned) != 1 || !strings.Contains(warned[0], "qBittorrent") || !strings.Contains(warned[0], "pod network") {
 		t.Fatalf("warnings = %q, want one naming qBittorrent and the missing pod network", warned)

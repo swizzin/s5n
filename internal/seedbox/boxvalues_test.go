@@ -1,9 +1,12 @@
 package seedbox
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Two values reach the release from the grant rather than a file: login (one
@@ -118,6 +121,123 @@ func olderChart(t *testing.T) Chart {
 				"required": ["puid", "pgid", "tz"],
 				"properties": {"puid": {"type": "integer"}, "pgid": {"type": "integer"}, "tz": {"type": "string"}}}
 		}}`),
+	}
+}
+
+// An older release's schema without the current keys refuses in every host
+// state, including a host that does not enforce AppArmor (answer false) and
+// empty login or pod-network answers.
+func TestEffectiveRefusesAnOlderChartMissingAnyCurrentKey(t *testing.T) {
+	cases := []struct {
+		key  string
+		path []string
+		// setup prepares the grant state that exercises the key, if any.
+		setup func(*testing.T, *Seedbox)
+	}{
+		{"global.appArmor", []string{"global", "appArmor"}, func(t *testing.T, s *Seedbox) {
+			if err := s.SetGrant("global.appArmor", false); err != nil {
+				t.Fatalf("set appArmor false: %v", err)
+			}
+		}},
+		{"login", []string{"login"}, func(t *testing.T, s *Seedbox) {
+			s.Grant.data["login"] = ""
+		}},
+		{"apps.jellyfin.knownProxies", []string{"apps", "jellyfin", "knownProxies"}, nil},
+		{"apps.navidrome.trustedProxies", []string{"apps", "navidrome", "trustedProxies"}, nil},
+		{"apps.nzbget.authorizedIP", []string{"apps", "nzbget", "authorizedIP"}, nil},
+		{"apps.qbittorrent.authBypass", []string{"apps", "qbittorrent", "authBypass"}, nil},
+		{"apps.qbittorrent.preset", []string{"apps", "qbittorrent", "preset"}, nil},
+		{"apps.qbittorrent.torrent.port", []string{"apps", "qbittorrent", "torrent", "port"}, func(t *testing.T, s *Seedbox) {
+			if err := s.SetGrant("apps.qbittorrent.torrent.port", 30042); err != nil {
+				t.Fatalf("set torrent port: %v", err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			s, err := Load(copyFixture(t, "grant.yaml"), fixture(t, "values.yaml"))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			s.Groups = testGroups()
+			if tc.setup != nil {
+				tc.setup(t, s)
+			}
+			chart := chartWithoutKey(t, tc.path)
+			if _, err := s.Effective(chart); err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("Effective with %s missing = %v, want a refusal naming %s", tc.key, err, tc.key)
+			}
+		})
+	}
+	t.Run("an older chart without appArmor and the host answer false", func(t *testing.T) {
+		s, err := Load(copyFixture(t, "grant.yaml"), fixture(t, "values.yaml"))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		s.Groups = testGroups()
+		if err := s.SetGrant("global.appArmor", false); err != nil {
+			t.Fatalf("set appArmor false: %v", err)
+		}
+		if _, err := s.Effective(olderChart(t)); err == nil || !strings.Contains(err.Error(), "global.appArmor") {
+			t.Fatalf("Effective = %v, want the older schema to refuse global.appArmor=false", err)
+		}
+	})
+}
+
+// chartWithoutKey is the real chart with one values/schema path removed, the
+// shape of a pre-0.8.32 release.
+func chartWithoutKey(t *testing.T, path []string) Chart {
+	t.Helper()
+	c := realChart(t)
+	var values map[string]any
+	if err := yaml.Unmarshal(c.Values, &values); err != nil {
+		t.Fatalf("chart values: %v", err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(c.Schema, &schema); err != nil {
+		t.Fatalf("chart schema: %v", err)
+	}
+	deleteKey(values, path)
+	deleteSchemaKey(schema, path)
+	valuesBytes, err := yaml.Marshal(values)
+	if err != nil {
+		t.Fatalf("encode chart values: %v", err)
+	}
+	schemaBytes, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatalf("encode chart schema: %v", err)
+	}
+	return Chart{Values: valuesBytes, Schema: schemaBytes}
+}
+
+func deleteKey(doc map[string]any, path []string) {
+	cur := doc
+	for _, key := range path[:len(path)-1] {
+		next, ok := cur[key].(map[string]any)
+		if !ok {
+			return
+		}
+		cur = next
+	}
+	delete(cur, path[len(path)-1])
+}
+
+func deleteSchemaKey(schema map[string]any, path []string) {
+	cur := schema
+	for i, key := range path {
+		props, ok := cur["properties"].(map[string]any)
+		if !ok {
+			return
+		}
+		if i == len(path)-1 {
+			delete(props, key)
+			return
+		}
+		next, ok := props[key].(map[string]any)
+		if !ok {
+			return
+		}
+		cur = next
 	}
 }
 

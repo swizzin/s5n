@@ -494,7 +494,7 @@ func (c *applyClient) Upgrade(context.Context, release.Chart, map[string]any) (i
 }
 
 func (c *applyClient) Receipt(context.Context) (release.Receipt, error) {
-	return release.Receipt{Status: "ok", StartedAt: time.Now().Add(time.Minute)}, nil
+	return release.Receipt{Status: "ok", StartedAt: time.Now().Add(time.Minute), Duration: 12 * time.Second}, nil
 }
 
 // applyStorage exists so the test is about the copy, not the claims.

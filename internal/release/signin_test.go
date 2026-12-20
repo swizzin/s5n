@@ -9,7 +9,7 @@ import (
 
 // receiptWith is the receipt a run reads: this run's, with the rows the test names.
 func receiptWith(steps ...Step) Receipt {
-	return Receipt{Status: "ok", StartedAt: time.Now().Add(time.Minute), Steps: steps}
+	return Receipt{Status: "ok", StartedAt: time.Now().Add(time.Minute), Duration: 12 * time.Second, Steps: steps}
 }
 
 // pendingJellyfinLogin is the row a migrated server gets: box holds no password for

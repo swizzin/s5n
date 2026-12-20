@@ -77,15 +77,14 @@ func TestEveryCheckPassedIsOneRow(t *testing.T) {
 	}
 }
 
-// A receipt with no duration still prints the current shape: the duration is
-// always part of the summary row, a sub-second run reading as one second.
-func TestAReceiptWithoutADurationPrintsTheCurrentShape(t *testing.T) {
+// A receipt with no duration is not rendered as a fabricated second.
+func TestAReceiptWithoutADurationIsNotGivenOneSecond(t *testing.T) {
 	screen, _ := receiptScreen(t, Receipt{
 		Status:    "ok",
 		StartedAt: time.Now(),
 		Steps:     []Step{{Name: "publish", Result: "ok"}},
 	}, nil)
-	if want := "✓ wiring         1 check · 1s\n"; screen != want {
+	if want := "✓ wiring         1 check\n"; screen != want {
 		t.Fatalf("screen:\n%s\nwant:\n%s", screen, want)
 	}
 }
@@ -140,6 +139,7 @@ func TestAFailedCheckIsOneCrossRow(t *testing.T) {
 	f.rel.receipt = Receipt{
 		Status:    "failed",
 		StartedAt: time.Now(),
+		Duration:  12 * time.Second,
 		Error:     "sonarr/downloadclient: the API refused the client",
 		Steps: []Step{
 			{Name: "sonarr/downloadclient", Result: "failed", Detail: "the API refused the client"},
@@ -169,7 +169,8 @@ func TestARehearsalSaysItsPendingRowsAreTheRealRuns(t *testing.T) {
 	var out bytes.Buffer
 	r := &say.Plain{W: &out}
 	ReportReceipt(r, Receipt{
-		Status: "ok",
+		Status:   "ok",
+		Duration: 12 * time.Second,
 		Steps: []Step{
 			{Name: "sonarr/downloadclient", Result: "ok"},
 			{Name: "tautulli/plex", Result: "pending", Detail: "claim it at https://plex.tv/claim"},
@@ -177,7 +178,7 @@ func TestARehearsalSaysItsPendingRowsAreTheRealRuns(t *testing.T) {
 	}, true)
 
 	want := strings.Join([]string{
-		"✓ wiring         2 checks · 1s",
+		"✓ wiring         2 checks · 12s",
 		"! tautulli/plex  pending",
 		"                 claim it at https://plex.tv/claim",
 		"· rehearsal · pending rows clear on the real run",

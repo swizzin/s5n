@@ -332,6 +332,7 @@ func newFakes(t *testing.T) *fakes {
 			receipt: Receipt{
 				Status:    "ok",
 				StartedAt: time.Now().Add(time.Minute),
+				Duration:  12 * time.Second,
 				Steps:     []Step{{Name: "sonarr/downloadclient", Result: "ok"}},
 			},
 		},
@@ -868,6 +869,7 @@ func TestWiringFailureFailsTheApply(t *testing.T) {
 	f.rel.receipt = Receipt{
 		Status:    "failed",
 		StartedAt: time.Now().Add(time.Minute),
+		Duration:  12 * time.Second,
 		Error:     "sonarr/downloadclient: refused",
 	}
 	res, err := f.apply(t)
@@ -888,6 +890,7 @@ func TestAFailedWiringHookShowsTheReceipt(t *testing.T) {
 	f.rel.receipt = Receipt{
 		Status:    "failed",
 		StartedAt: time.Now().Add(time.Minute),
+		Duration:  12 * time.Second,
 		Error:     "seerr/radarr: request/body/id is read-only",
 		Steps: []Step{
 			{Name: "seerr/ready", Result: "ok"},
@@ -920,7 +923,7 @@ func TestAFailedWiringHookShowsTheReceipt(t *testing.T) {
 func TestAFailedHookWithAnOldReceiptKeepsHelmsError(t *testing.T) {
 	f := newFakes(t)
 	f.rel.upgradeErr = errors.New("apply s5n in testbox: post-upgrade hooks failed: Job Failed")
-	f.rel.receipt = Receipt{Status: "failed", StartedAt: time.Now().Add(-time.Hour), Error: "sonarr/ready: an old failure"}
+	f.rel.receipt = Receipt{Status: "failed", StartedAt: time.Now().Add(-time.Hour), Duration: 12 * time.Second, Error: "sonarr/ready: an old failure"}
 	_, err := f.apply(t)
 	if err == nil || !strings.Contains(err.Error(), "Job Failed") || strings.Contains(err.Error(), "an old failure") {
 		t.Fatalf("error = %v, want Helm's own and not the old receipt", err)
@@ -932,6 +935,7 @@ func TestTheReceiptIsOneRowAndTheRestIsTheLog(t *testing.T) {
 	f.rel.receipt = Receipt{
 		Status:    "ok",
 		StartedAt: time.Now().Add(time.Minute),
+		Duration:  12 * time.Second,
 		Steps: []Step{
 			{Name: "sonarr/downloadclient", Result: "ok"},
 			{Name: "plex/claim", Result: "pending", Detail: "no Plex token"},
@@ -1019,6 +1023,7 @@ func TestACallerThatDrawsTheReceiptGetsNoRow(t *testing.T) {
 	f.rel.receipt = Receipt{
 		Status:    "ok",
 		StartedAt: time.Now().Add(time.Minute),
+		Duration:  12 * time.Second,
 		Steps:     []Step{{Name: "sonarr/downloadclient", Result: "ok"}},
 	}
 	f.app.ReceiptByCaller = true
@@ -1036,7 +1041,7 @@ func TestACallerThatDrawsTheReceiptGetsNoRow(t *testing.T) {
 
 func TestStaleReceiptIsNotThisRunsReceipt(t *testing.T) {
 	f := newFakes(t)
-	f.rel.receipt = Receipt{Status: "ok", StartedAt: time.Now().Add(-time.Hour)}
+	f.rel.receipt = Receipt{Status: "ok", StartedAt: time.Now().Add(-time.Hour), Duration: 12 * time.Second}
 	f.app.ReceiptWait = 20 * time.Millisecond
 	f.app.Poll = 5 * time.Millisecond
 

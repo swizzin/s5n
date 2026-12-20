@@ -106,37 +106,56 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 		base["rehearsalGate"] = gate
 	}
 	// The host's AppArmor answer, BoxOnly and injected like the Gateway's address:
-	// false or absent leaves the chart's default.
+	// written every run, including false for a host without it.
+	appArmor := false
 	if global, ok := s.Grant.data["global"].(map[string]any); ok {
-		if on, _ := global["appArmor"].(bool); on {
-			setPath(base, []string{"global", "appArmor"}, true)
-		}
+		appArmor, _ = global["appArmor"].(bool)
 	}
+	setPath(base, []string{"global", "appArmor"}, appArmor)
 	// The claim names are box's, from the volumes it creates, applied last so
 	// nothing can shadow them.
 	overlay(base, claims(vols), nil)
 	// login is the one chart value that comes from root's account record: an app
 	// that keeps its own accounts (Jellyfin) names the person's first account
-	// after it.
-	if name, _ := s.Grant.data["login"].(string); strings.TrimSpace(name) != "" {
-		setPath(base, []string{"login"}, name)
+	// after it. Written every run, empty when the grant has no account yet.
+	login, _ := s.Grant.data["login"].(string)
+	if strings.TrimSpace(login) == "" {
+		login = ""
 	}
+	setPath(base, []string{"login"}, login)
 	// The cluster's pod network, for each app that trusts the Gateway's forwarded
-	// address: BoxOnly, so it is injected here.
-	for _, proxy := range []struct{ app, key string }{
-		{"jellyfin", "knownProxies"},
-		{"navidrome", "trustedProxies"},
-		{"nzbget", "authorizedIP"},
-	} {
-		proxies := grantStringList(s.Grant.data, "apps", proxy.app, proxy.key)
-		if len(proxies) == 0 {
-			continue
+	// address: BoxOnly, so it is injected here. Written for every app the chart
+	// carries, empty when the cluster named no range.
+	if apps, ok := base["apps"].(map[string]any); ok {
+		for _, proxy := range []struct{ app, key string }{
+			{"jellyfin", "knownProxies"},
+			{"navidrome", "trustedProxies"},
+			{"nzbget", "authorizedIP"},
+		} {
+			if _, ok := apps[proxy.app].(map[string]any); !ok {
+				continue
+			}
+			proxies := grantStringList(s.Grant.data, "apps", proxy.app, proxy.key)
+			list := make([]any, len(proxies))
+			for i, p := range proxies {
+				list[i] = p
+			}
+			setPath(base, []string{"apps", proxy.app, proxy.key}, list)
 		}
-		list := make([]any, len(proxies))
-		for i, p := range proxies {
-			list[i] = p
+		if qbt, ok := apps["qbittorrent"].(map[string]any); ok {
+			if _, ok := qbt["authBypass"]; !ok {
+				qbt["authBypass"] = []any{}
+			}
 		}
-		setPath(base, []string{"apps", proxy.app, proxy.key}, list)
+	}
+	// qBittorrent's preset is a user choice; a chart without the default still
+	// carries the current key so an old schema refuses it.
+	if apps, ok := base["apps"].(map[string]any); ok {
+		if qbt, ok := apps["qbittorrent"].(map[string]any); ok {
+			if _, ok := qbt["preset"]; !ok {
+				qbt["preset"] = ""
+			}
+		}
 	}
 	if err := Validate(c.Schema, base); err != nil {
 		return nil, err

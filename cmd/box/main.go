@@ -828,8 +828,8 @@ func derivedValues(peers []any, authBypass func() ([]string, error), warn func(s
 	}
 	if len(list) == 0 {
 		warn("qBittorrent skips its login for every private address, this host's included: the Nodes name no pod network, so box cannot narrow it")
-		return values, nil
 	}
+	// The key is written even empty, so a release whose schema predates it refuses.
 	out := make([]any, len(list))
 	for i, subnet := range list {
 		out[i] = subnet

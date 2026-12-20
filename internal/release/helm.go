@@ -367,17 +367,20 @@ func (h *Helm) Receipt(ctx context.Context) (Receipt, error) {
 	var doc struct {
 		Status          string    `json:"status"`
 		StartedAt       time.Time `json:"startedAt"`
-		DurationSeconds float64   `json:"durationSeconds"`
+		DurationSeconds *float64  `json:"durationSeconds"`
 		Error           string    `json:"error"`
 		Steps           []Step    `json:"steps"`
 	}
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return Receipt{}, fmt.Errorf("wiring receipt: %w", err)
 	}
+	if doc.DurationSeconds == nil || *doc.DurationSeconds <= 0 {
+		return Receipt{}, errors.New("wiring receipt: durationSeconds is missing or not positive")
+	}
 	out := Receipt{
 		Status:    doc.Status,
 		StartedAt: doc.StartedAt,
-		Duration:  time.Duration(doc.DurationSeconds * float64(time.Second)),
+		Duration:  time.Duration(*doc.DurationSeconds * float64(time.Second)),
 		Error:     doc.Error,
 		Steps:     doc.Steps,
 	}

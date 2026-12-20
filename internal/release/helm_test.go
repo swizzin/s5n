@@ -17,6 +17,8 @@ import (
 	v1release "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/swizzin/s5n/internal/say"
@@ -267,5 +269,49 @@ func TestAPendingRevisionWithNothingDeployedNamesTheUninstall(t *testing.T) {
 	}
 	if want := "helm uninstall s5n -n testbox && box apply"; subject.Command != want {
 		t.Fatalf("the row names %q, want %q", subject.Command, want)
+	}
+}
+
+// TestHelmReceiptRefusesOneWithoutDuration: a status.json from an older Job without
+// durationSeconds is not a current receipt and is refused by name.
+func TestHelmReceiptRefusesOneWithoutDuration(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing": `{"status":"ok","startedAt":"2026-01-01T00:00:00Z","steps":[{"name":"publish","result":"ok"}]}`,
+		"zero":    `{"status":"ok","startedAt":"2026-01-01T00:00:00Z","durationSeconds":0,"steps":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := helmWithReleases(t)
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: h.Release + "-wiring", Namespace: h.Namespace},
+				Data:       map[string]string{"status.json": body},
+			}
+			if _, err := h.cs.CoreV1().ConfigMaps(h.Namespace).Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			rec, err := h.Receipt(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "durationSeconds") {
+				t.Fatalf("Receipt = %+v, %v; want a refusal naming durationSeconds", rec, err)
+			}
+		})
+	}
+}
+
+// TestHelmReceiptReadsACurrentReceipt: the current shape names a positive duration.
+func TestHelmReceiptReadsACurrentReceipt(t *testing.T) {
+	h := helmWithReleases(t)
+	body := `{"status":"ok","startedAt":"2026-01-01T00:00:00Z","durationSeconds":12,"steps":[{"name":"publish","result":"ok"}]}`
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: h.Release + "-wiring", Namespace: h.Namespace},
+		Data:       map[string]string{"status.json": body},
+	}
+	if _, err := h.cs.CoreV1().ConfigMaps(h.Namespace).Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := h.Receipt(context.Background())
+	if err != nil {
+		t.Fatalf("Receipt: %v", err)
+	}
+	if rec.Duration != 12*time.Second || rec.Status != "ok" || len(rec.Steps) != 1 {
+		t.Fatalf("Receipt = %+v, want 12s, ok and one step", rec)
 	}
 }

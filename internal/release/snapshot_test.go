@@ -315,7 +315,7 @@ func TestAFailedWiringSaysWhereTheSnapshotIs(t *testing.T) {
 	f := installed(t)
 	snaps := f.movingSnapshots()
 	f.writeValues(t, "wiring:\n  timeoutSeconds: 600\n")
-	f.rel.receipt = Receipt{Status: "failed", Error: "sonarr: not ready", StartedAt: time.Now().Add(time.Minute)}
+	f.rel.receipt = Receipt{Status: "failed", Error: "sonarr: not ready", StartedAt: time.Now().Add(time.Minute), Duration: 12 * time.Second}
 
 	_, err := f.apply(t)
 	if err == nil {
