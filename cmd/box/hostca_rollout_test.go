@@ -164,6 +164,30 @@ func TestRestartHostCAWorkloadsReportsTheStuckPodAndInitContainer(t *testing.T) 
 	}
 }
 
+// A terminating pod keeps its workload in the wait and its UID in the count,
+// as the host-CA rollout did before sharing the helper; it is not deleted
+// again, and a workload with only a terminating pod still waits for its
+// replacement.
+func TestRestartHostCAWorkloadsKeepsATerminatingPodInTheWait(t *testing.T) {
+	terminating := ownerPod("filebrowser-0", "old-filebrowser", "filebrowser")
+	now := metav1.Now()
+	terminating.DeletionTimestamp = &now
+	cs := k8sfake.NewClientset(hostCAStatefulSet("filebrowser", true), terminating)
+	var out strings.Builder
+	err := restartHostCAWorkloadsFor(context.Background(), cs, "seedbox", &say.Plain{W: &out, Err: &out}, 40*time.Millisecond, 5*time.Millisecond)
+	if err == nil {
+		t.Fatal("restartHostCAWorkloads returned with only a terminating pod and no replacement")
+	}
+	for _, want := range []string{"statefulset/filebrowser", "after 40ms"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if !strings.Contains(out.String(), "filebrowser") {
+		t.Errorf("wait output = %q, want the terminating pod's workload named", out.String())
+	}
+}
+
 // Removing the anchor is not a rollout: a pod that waits for the login over a
 // private ACME root would never become Ready once that root is gone, and box
 // would poll restarts for the whole health budget before the caller returned.

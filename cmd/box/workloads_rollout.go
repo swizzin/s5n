@@ -98,11 +98,10 @@ func deletePodsForTargets(ctx context.Context, cs kubernetes.Interface, namespac
 		if !ok || !targets[target] {
 			continue
 		}
-		if pod.DeletionTimestamp != nil {
-			continue
-		}
-		if err := deleteReplacementPod(ctx, cs, namespace, pod.Name, pod.UID); err != nil {
-			return nil, nil, fmt.Errorf("delete pod %s in %s: %w", pod.Name, namespace, err)
+		if pod.DeletionTimestamp == nil {
+			if err := deleteReplacementPod(ctx, cs, namespace, pod.Name, pod.UID); err != nil {
+				return nil, nil, fmt.Errorf("delete pod %s in %s: %w", pod.Name, namespace, err)
+			}
 		}
 		if old[target] == nil {
 			old[target] = map[types.UID]bool{}
@@ -129,6 +128,9 @@ func waitForReplacements(ctx context.Context, cs kubernetes.Interface, namespace
 	waited, err := wait.Until(ctx, timeout, poll, func(ctx context.Context) (bool, error) {
 		ready, not, err := replacementsReady(ctx, cs, namespace, old)
 		if err != nil {
+			if onWaiting != nil {
+				onWaiting(not)
+			}
 			return false, err
 		}
 		notReady = not
