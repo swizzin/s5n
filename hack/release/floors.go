@@ -96,16 +96,28 @@ func checkUpgradeFrom(chartPath, e2ePath string) (chartFloors, error) {
 // s5n-v<version> tag exists and the version is above every s5n-v* tag. Between releases the
 // version is already tagged, or lags an automatic patch release cut above it.
 func cutInProgress(version string, tags []string) (bool, error) {
-	v, err := semver.NewVersion(version)
+	v, err := semver.StrictNewVersion(version)
 	if err != nil {
 		return false, fmt.Errorf("%s version %q is not a version: %w", chartFile, version, err)
 	}
-	for _, tag := range tags {
-		sv, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(tag), tagPrefix))
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		rawVersion, ok := strings.CutPrefix(tag, tagPrefix)
+		if !ok {
+			continue
+		}
+		sv, err := semver.StrictNewVersion(rawVersion)
 		if err != nil {
 			continue
 		}
-		if !sv.LessThan(v) {
+		if rawVersion == version {
+			return false, nil
+		}
+		// A prerelease on another line does not put a stable patch cut behind it.
+		if sv.Prerelease() != "" && v.Prerelease() == "" {
+			continue
+		}
+		if sv.GreaterThan(v) {
 			return false, nil
 		}
 	}

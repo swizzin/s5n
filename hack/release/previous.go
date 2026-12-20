@@ -60,8 +60,9 @@ func (p planner) previousTag(prefix, exclude string) (string, error) {
 	return stableTag(strings.Fields(out), prefix, exclude), nil
 }
 
-// stableTag picks the highest stable semver tag of one family from tags: non-versions
-// and prereleases are skipped, semver precedence orders them, and exclude is left out.
+// stableTag picks the highest stable semver tag of one family from tags: strict
+// semver versions only (coerced tags such as v0.9 or 0.9 are not versions) and
+// prereleases are skipped, semver precedence orders them, and exclude is left out.
 func stableTag(tags []string, prefix, exclude string) string {
 	var best *semver.Version
 	bestTag := ""
@@ -74,7 +75,7 @@ func stableTag(tags []string, prefix, exclude string) string {
 		if !ok {
 			continue
 		}
-		v, err := semver.NewVersion(version)
+		v, err := semver.StrictNewVersion(version)
 		if err != nil || v.Prerelease() != "" {
 			continue
 		}

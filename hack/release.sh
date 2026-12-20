@@ -61,6 +61,12 @@ need_path() {
   esac
 }
 
+# version_is_prerelease reports whether a release version has a semver prerelease
+# part; build metadata (after +) is not a prerelease.
+version_is_prerelease() {
+  [[ "${1%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]
+}
+
 # step_route is release.yaml's first question: a tag push or a call from the push to main,
 # then which family, version and ref. It reads the version input, never github.event_name:
 # a called workflow's `github` context is the caller's, so event_name there is `push` and
@@ -90,13 +96,13 @@ step_route() {
     s5n|box) ;;
     *) echo "family '${family}': only s5n or box" >&2; exit 1 ;;
   esac
-  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
     echo "version '${version}': a release version is <major>.<minor>.<patch>" >&2
     exit 1
   fi
   local prerelease=false
   # Semver prerelease: a hyphen after the patch, before any build metadata.
-  if [[ "${version%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+  if version_is_prerelease "$version"; then
     prerelease=true
   fi
   if [[ "$automated" = true && "$prerelease" = true ]]; then
@@ -124,7 +130,7 @@ step_verify_version() {
   chart_version=$(awk '/^version:/ { print $2; exit }' charts/s5n/Chart.yaml)
   app_version=$(awk '/^appVersion:/ { print $2; exit }' charts/s5n/Chart.yaml | tr -d '"')
   if [[ "$automated" = true ]]; then
-    if [[ "${VERSION%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+    if version_is_prerelease "$VERSION"; then
       echo "the automatic version ${VERSION} is a prerelease: an rc is a maintainer's tag push, never an automatic release" >&2
       exit 1
     fi
@@ -142,7 +148,10 @@ step_verify_version() {
       exit 1
     fi
     prev="${prev_tag#s5n-v}"
-    want="${prev%.*}.$(( ${prev##*.} + 1 ))"
+    # Build metadata is not part of the patch component; 0.8.35+build.1 is
+    # one patch below 0.8.36.
+    prev_version="${prev%%+*}"
+    want="${prev_version%.*}.$(( ${prev_version##*.} + 1 ))"
     if [[ "$VERSION" != "$want" ]]; then
       echo "the automatic version ${VERSION} is not one patch above ${prev} (want ${want})" >&2
       exit 1
@@ -429,6 +438,16 @@ step_notes() {
   else
     image_line="s5n image: ${IMAGE_TAG} (rebuilt)"
   fi
+  local rc_warning=""
+  if version_is_prerelease "$VERSION"; then
+    rc_warning="> **Warning:** this release candidate is prerelease software for testing, not a stable release; stable boxes do not select it automatically.
+>
+> Install the signed \`box-linux-amd64\` from https://github.com/swizzin/s5n/releases/download/box-v${VERSION}/box-linux-amd64 as \`/usr/local/bin/box\` after verifying \`sha256sums.txt\` with \`sha256sums.txt.sig\` and \`signing.pub\`, then run:
+>
+>     sudo box update --chart-version ${VERSION}
+
+"
+  fi
   local notes
   notes=$(mktemp)
   # shellcheck disable=SC2064 # expanded now: $notes is local and gone by EXIT
@@ -439,7 +458,7 @@ step_notes() {
   else
     go run ./hack/release notes --all "$tag" > "$notes"
   fi
-  { printf '%s\n\n' "$image_line"; cat "$notes"; } > "$out"
+  { printf '%s' "$rc_warning"; printf '%s\n\n' "$image_line"; cat "$notes"; } > "$out"
   cat "$out"
 }
 

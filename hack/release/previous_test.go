@@ -47,7 +47,13 @@ func TestStableTag(t *testing.T) {
 		},
 		{
 			name:   "non-version tags are skipped",
-			tags:   []string{"s5n-v-next", "s5n-v0.8.35"},
+			tags:   []string{"s5n-v-next", "s5n-v0.9", "s5n-vv0.9.0", "s5n-v0.9.0.1", "s5n-v0.8.35"},
+			prefix: tagPrefix,
+			want:   "s5n-v0.8.35",
+		},
+		{
+			name:   "a prerelease with build metadata is skipped",
+			tags:   []string{"s5n-v0.8.35", "s5n-v0.9.0-rc.1+build"},
 			prefix: tagPrefix,
 			want:   "s5n-v0.8.35",
 		},

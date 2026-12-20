@@ -759,6 +759,17 @@ expect_fail "route: a called workflow refuses an rc version" \
   env IN_VERSION="$rc_version" IN_REF="refs/heads/main" REF_NAME=main REF=refs/heads/main \
   "$release" route "$route_dir/called-rc.out"
 
+rc_build="${rc_version}+build"
+rc_build_out="$route_dir/rc-build.out"
+expect_ok "route: an rc tag push with build metadata is a prerelease at the pushed tag" \
+  "family=s5n version=${rc_build} ref=refs/tags/s5n-v${rc_build}" \
+  env REF_NAME="s5n-v${rc_build}" REF="refs/tags/s5n-v${rc_build}" "$release" route "$rc_build_out"
+has_line "route: an rc tag with build metadata is a prerelease" "$rc_build_out" "prerelease=true"
+expect_fail "route: a called workflow refuses an rc with build metadata" \
+  "version '${rc_build}': a prerelease is a tag push, not a called workflow release" \
+  env IN_VERSION="$rc_build" IN_REF="refs/heads/main" REF_NAME=main REF=refs/heads/main \
+  "$release" route "$route_dir/called-rc-build.out"
+
 # The rc chart's own tree: Chart.yaml and the e2e floor agree at the cut.
 rcclone="$tmp/clone-rc"
 scratch_clone "$rcclone"
@@ -893,10 +904,19 @@ expect_ok "notes: an rc release diffs from the last stable tag, never the previo
   env VERSION="$rc_version2" IMAGE_TAG="$rc_version2" IMAGE_BUILD=true \
   "$tagclone/hack/release.sh" notes "$body"
 hasnt "notes: the rc body does not use the previous rc as its base" "$body" "since s5n-v${rc_version}"
+has "notes: the rc body warns this is a release candidate" "$body" "this release candidate is prerelease software"
+has "notes: the rc body names the signed binary path" "$body" "box-v${rc_version2}/box-linux-amd64"
+has "notes: the rc body gives the chart-version update command" "$body" "sudo box update --chart-version ${rc_version2}"
 
 expect_ok "version check: an automatic release computes its patch from the stable tag, not rc tags" \
   "releasing s5n 0.8.36" \
   env VERSION=0.8.36 AUTOMATED=true "$tagclone/hack/release.sh" verify-version
+buildtag="$tmp/clone-buildtag"
+scratch_clone "$buildtag"
+git -C "$buildtag" tag "s5n-v0.8.35+build.1"
+expect_ok "version check: an automatic release ignores build metadata on the previous stable tag" \
+  "releasing s5n 0.8.36" \
+  env VERSION=0.8.36 AUTOMATED=true "$buildtag/hack/release.sh" verify-version
 expect_fail "version check: the automatic path refuses an rc version" \
   "the automatic version ${rc_version2} is a prerelease: an rc is a maintainer's tag push" \
   env VERSION="$rc_version2" AUTOMATED=true "$tagclone/hack/release.sh" verify-version
@@ -929,6 +949,8 @@ expect_ok "notes: a stable release after rc tags still diffs from the last stabl
   env VERSION=0.9.0 IMAGE_TAG=0.9.0 IMAGE_BUILD=true \
   "$tagclone/hack/release.sh" notes "$body"
 hasnt "notes: stable after rc tags does not use an rc as its base" "$body" "since s5n-v${rc_version2}"
+hasnt "notes: a stable body has no release-candidate warning" "$body" "this release candidate is prerelease software"
+hasnt "notes: a stable body has no chart-version update command" "$body" "box update --chart-version"
 
 pickclone="$tmp/clone-pick"
 scratch_clone "$pickclone"
