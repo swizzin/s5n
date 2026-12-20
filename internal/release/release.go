@@ -90,9 +90,10 @@ var ErrNoReceipt = errors.New("no wiring receipt yet")
 type Receipt struct {
 	Status    string
 	StartedAt time.Time
-	Duration  time.Duration
-	Error     string
-	Steps     []Step
+	// Duration is how long the wiring Job ran; the Job always writes it.
+	Duration time.Duration
+	Error    string
+	Steps    []Step
 }
 
 // Confirmer asks the one question; def is a bare enter's answer, and these
@@ -598,9 +599,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	// Read the settings directories with the diff: one that is missing, or owned by
-	// someone else, is a write this run shows before its question, and a link where
-	// one belongs is refused before any cluster client opens.
+	// Read the settings directories with the diff: one that is missing is a write
+	// this run shows before its question, and a link or another owner where one
+	// belongs is refused before any cluster client opens.
 	dirs, err := planConfigDirs(opts, values, vols)
 	if err != nil {
 		return res, err
@@ -815,12 +816,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		r.List("snapshots", lines)
 	}
 	if dirs.plan.Work() {
-		lines := make([]string, 0, len(dirs.plan.Missing)+len(dirs.plan.Wrong))
+		lines := make([]string, 0, len(dirs.plan.Missing))
 		for _, p := range dirs.plan.Missing {
 			lines = append(lines, fmt.Sprintf("create %s, owned %d:%d", p, dirs.uid, dirs.gid))
-		}
-		for _, p := range dirs.plan.Wrong {
-			lines = append(lines, fmt.Sprintf("give %s to %d:%d", p, dirs.uid, dirs.gid))
 		}
 		r.List("config directories", lines)
 	}
@@ -847,12 +845,11 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// The settings directories go here, after the question and before any cluster
 	// write: a host that refuses one has nothing installed on it yet.
-	made, given, err := dirs.ensure()
+	made, err := dirs.ensure()
 	if err != nil {
 		return res, err
 	}
 	r.Created(made)
-	r.Given(given, dirs.uid, dirs.gid)
 
 	// The cluster's policy enforcement is proved before this run writes anything,
 	// so a cluster that ignores policy is refused with the run unchanged. A fresh
@@ -1041,7 +1038,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	// The key is new; a still-absent one is an older chart, so print nothing.
+	// The key is new; a failed Secret read or a blank value prints nothing.
 	if len(passwordNew) > 0 {
 		if store, err := a.OpenSecret(namespace); err == nil {
 			login, _ := values["login"].(string)

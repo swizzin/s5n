@@ -77,6 +77,19 @@ func TestEveryCheckPassedIsOneRow(t *testing.T) {
 	}
 }
 
+// A receipt with no duration still prints the current shape: the duration is
+// always part of the summary row, a sub-second run reading as one second.
+func TestAReceiptWithoutADurationPrintsTheCurrentShape(t *testing.T) {
+	screen, _ := receiptScreen(t, Receipt{
+		Status:    "ok",
+		StartedAt: time.Now(),
+		Steps:     []Step{{Name: "publish", Result: "ok"}},
+	}, nil)
+	if want := "✓ wiring         1 check · 1s\n"; screen != want {
+		t.Fatalf("screen:\n%s\nwant:\n%s", screen, want)
+	}
+}
+
 func TestAFastReceiptStillSaysHowLong(t *testing.T) {
 	screen, logf := receiptScreen(t, Receipt{
 		Status:    "ok",
@@ -164,7 +177,7 @@ func TestARehearsalSaysItsPendingRowsAreTheRealRuns(t *testing.T) {
 	}, true)
 
 	want := strings.Join([]string{
-		"✓ wiring         2 checks",
+		"✓ wiring         2 checks · 1s",
 		"! tautulli/plex  pending",
 		"                 claim it at https://plex.tv/claim",
 		"· rehearsal · pending rows clear on the real run",

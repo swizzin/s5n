@@ -197,7 +197,7 @@ func (s *NewestSnapshots) Newest(ctx context.Context, app string) (AppSnapshot, 
 
 // Restore puts each instance back one file at a time, so a crash leaves each
 // file either old or new.
-func (s *NewestSnapshots) Restore(ctx context.Context, snap AppSnapshot, globs []string) error {
+func (s *NewestSnapshots) Restore(ctx context.Context, snap AppSnapshot) error {
 	for _, inst := range snap.Instances {
 		if inst.Dir == "" {
 			continue
@@ -205,12 +205,7 @@ func (s *NewestSnapshots) Restore(ctx context.Context, snap AppSnapshot, globs [
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// Its own copy's globs decide which files a restore may remove.
-		instGlobs := inst.Manifest.Globs
-		if len(instGlobs) == 0 {
-			instGlobs = globs
-		}
-		if err := snapshot.Restore(filepath.Join(s.ConfigRoot, inst.Name), instGlobs, inst.Dir); err != nil {
+		if err := snapshot.Restore(filepath.Join(s.ConfigRoot, inst.Name), inst.Manifest.Globs, inst.Dir); err != nil {
 			return fmt.Errorf("%s: %w", inst.Name, err)
 		}
 	}

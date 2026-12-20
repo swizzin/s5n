@@ -34,11 +34,7 @@ func TestImageRefSpelling(t *testing.T) {
 			wantLabel:  "4.0.14",
 		},
 		{
-			// Nothing to label: what a snapshot taken before box recorded images reads as.
-			// Callers test IsZero instead of printing this.
-			name:       "zero",
-			wantString: "",
-			wantLabel:  "",
+			name: "zero",
 		},
 	}
 	for _, tc := range cases {
@@ -48,9 +44,6 @@ func TestImageRefSpelling(t *testing.T) {
 			}
 			if got := tc.ref.Label(); got != tc.wantLabel {
 				t.Errorf("Label() = %q, want %q", got, tc.wantLabel)
-			}
-			if zero := tc.ref.IsZero(); zero != (tc.ref == ImageRef{}) {
-				t.Errorf("IsZero() = %v for %+v", zero, tc.ref)
 			}
 		})
 	}

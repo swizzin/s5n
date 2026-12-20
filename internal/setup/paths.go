@@ -372,15 +372,15 @@ func (d *Decision) makeDirs(paths []string, uid, gid int) ([]string, error) {
 
 // ownSettings plans the settings directories under root with Read and does the plan
 // through the one implementation, so configure and apply agree on which directories
-// there are and who owns them.
-func (d *Decision) ownSettings(root string, paths []string, uid, gid int) (created, given []string, err error) {
+// there are and refuse one with another owner.
+func (d *Decision) ownSettings(root string, paths []string, uid, gid int) (created []string, err error) {
 	if len(paths) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	host := pathDirs{d.Host}
 	plan, err := settingsdirs.Read(host, paths, uid, gid)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return host.Own(root, plan, uid, gid)
 }
@@ -394,7 +394,7 @@ func (p pathDirs) Lstat(path string) (settingsdirs.Stat, error) {
 }
 
 // Own is the settings directories' write half on init's host.
-func (p pathDirs) Own(root string, plan settingsdirs.Plan, uid, gid int) ([]string, []string, error) {
+func (p pathDirs) Own(root string, plan settingsdirs.Plan, uid, gid int) ([]string, error) {
 	return p.h.Own(root, plan, uid, gid)
 }
 

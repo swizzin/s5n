@@ -3,6 +3,9 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "login": {
+      "type": "string"
+    },
     "global": {
       "type": "object",
       "additionalProperties": false,
@@ -15,6 +18,9 @@
         },
         "tz": {
           "type": "string"
+        },
+        "appArmor": {
+          "type": "boolean"
         }
       }
     },

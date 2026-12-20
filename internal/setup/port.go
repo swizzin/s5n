@@ -5,11 +5,9 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
-	"strings"
 
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/say"
-	"github.com/swizzin/s5n/internal/seedbox"
 )
 
 // A node port is a port on the node, shared by every seedbox: the grant owns it,
@@ -27,13 +25,6 @@ const (
 	// that refusal into the flag that widens it.
 	nodePortRangeStart = 30000
 	nodePortRangeEnd   = 32767
-)
-
-// A chart from before the catalog declared node ports has exactly one: qBittorrent's
-// peer port, which a box pinned to that release still gets.
-const (
-	legacyTorrentApp     = "qbittorrent"
-	legacyTorrentPortKey = "apps.qbittorrent.torrent.port"
 )
 
 // NodePort is one nodePort a Service holds. Service is that Service
@@ -120,20 +111,6 @@ func pickRandom(n int) int {
 	return int(v.Int64())
 }
 
-// declaredPorts is the catalog's node ports, or the one a chart from before the
-// catalog declared them has.
-func (d *Decision) declaredPorts() []catalog.NodePort {
-	if ports := d.Catalog.NodePorts(); len(ports) > 0 {
-		return ports
-	}
-	return []catalog.NodePort{{
-		App:   legacyTorrentApp,
-		Block: "torrent",
-		Key:   legacyTorrentPortKey,
-		Row:   "torrent port",
-	}}
-}
-
 // decidePorts settles a grant port for every app root allows that declares one, in
 // catalog order: a port is assigned when root allows the app, not when a user turns
 // it on. It keeps what the grant says and picks only for a box with none, since a
@@ -148,19 +125,11 @@ func (d *Decision) decidePorts(ctx context.Context, allowed, chosen []string, gr
 		running = append(append([]string{}, allowed...), opts.SwitchesOn...)
 	}
 	var ports []catalog.NodePort
-	for _, p := range d.declaredPorts() {
+	for _, p := range d.Catalog.NodePorts() {
 		if !contains(running, p.App) {
 			continue
 		}
-		// The release says whether the key exists: the chart ships no default for
-		// a port, and one from before it has no key in its schema to fill in.
-		declared, err := seedbox.Declares(d.Schema, strings.Split(p.Key, ".")...)
-		if err != nil {
-			return nil, err
-		}
-		if declared {
-			ports = append(ports, p)
-		}
+		ports = append(ports, p)
 	}
 	if len(ports) == 0 {
 		return nil, nil
@@ -275,9 +244,9 @@ func (r *portRun) readCluster(ctx context.Context, p catalog.NodePort) error {
 // AssignPorts is `box allow`'s picker: one port per allowed app that declares one,
 // keeping what the grant already says and reading the cluster only for a port it
 // lacks. The caller writes the answer into the grant.
-func AssignPorts(ctx context.Context, cat *catalog.Catalog, schema []byte, allowed []string, grantNow map[string]any,
+func AssignPorts(ctx context.Context, cat *catalog.Catalog, allowed []string, grantNow map[string]any,
 	nodePorts func(context.Context) ([]NodePort, error), rand func(int) int) (map[string]int, error) {
-	d := &Decision{Catalog: cat, Schema: schema, NodePorts: nodePorts, Rand: rand}
+	d := &Decision{Catalog: cat, NodePorts: nodePorts, Rand: rand}
 	return d.decidePorts(ctx, allowed, allowed, grantNow, Options{})
 }
 

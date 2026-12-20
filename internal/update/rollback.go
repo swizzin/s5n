@@ -95,10 +95,9 @@ type RollbackResult struct {
 	// hold.
 	Pinned bool
 
-	// The restore half: the store, the copy, and the installed catalog's globs.
+	// The restore half: the store and the copy.
 	snaps  Snapshots
 	snap   AppSnapshot
-	globs  []string
 	root   string
 	grant  string
 	values string
@@ -110,9 +109,9 @@ type Snapshots interface {
 	// Newest reads every enabled instance's newest snapshot; an uncopied one
 	// has an empty Dir.
 	Newest(ctx context.Context, app string) (AppSnapshot, error)
-	// Restore puts the instances back; globs are what the snapshot's files are
-	// matched against, and unmatched matches are removed.
-	Restore(ctx context.Context, snap AppSnapshot, globs []string) error
+	// Restore puts the instances back; each copy's own manifest globs decide
+	// which files a restore may remove.
+	Restore(ctx context.Context, snap AppSnapshot) error
 }
 
 // AppSnapshot is one app's newest copy: the step that took it, one copy per
@@ -210,7 +209,7 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 		handle.Failed(err)
 		return res, err
 	}
-	if err := res.snaps.Restore(ctx, res.snap, res.globs); err != nil {
+	if err := res.snaps.Restore(ctx, res.snap); err != nil {
 		err = fmt.Errorf("restoring its config: %w", err)
 		handle.Failed(err)
 		return res, r.fail(ctx, rel, res, true, err)
@@ -397,7 +396,7 @@ func (r *Rollback) plan(ctx context.Context, opts RollbackOptions) (RollbackResu
 	}
 	// Restore with the copy's own globs: a glob added since would delete files
 	// the copy never held.
-	res.snaps, res.snap, res.globs = snaps, found, latest.Manifest.Globs
+	res.snaps, res.snap = snaps, found
 	return res, nil
 }
 
@@ -426,12 +425,6 @@ func newestOf(app string, found AppSnapshot) (InstanceSnapshot, error) {
 			return InstanceSnapshot{}, fmt.Errorf("%s's instances were last copied by different steps, so there is no one copy to put back: %s",
 				app, stepsText(have))
 		}
-	}
-	if first.Manifest.Image.IsZero() {
-		return InstanceSnapshot{}, fmt.Errorf("%s's newest snapshot does not record which image wrote it, so box cannot say what to roll back to", app)
-	}
-	if len(first.Manifest.Globs) == 0 {
-		return InstanceSnapshot{}, fmt.Errorf("%s's newest snapshot does not record what it copied, so box cannot restore it without risking files it never held", app)
 	}
 	return first, nil
 }

@@ -43,13 +43,12 @@ radarr:
 `, rollbackRepo, digestB))
 }
 
-// fakeNewest is the newest-copy store, logging the restore and its globs.
+// fakeNewest is the newest-copy store, logging the restore.
 type fakeNewest struct {
 	found    AppSnapshot
 	err      error
 	restore  error
 	restores int
-	globs    []string
 	log      *callLog
 }
 
@@ -61,10 +60,9 @@ func (f *fakeNewest) Newest(_ context.Context, app string) (AppSnapshot, error) 
 	return f.found, nil
 }
 
-func (f *fakeNewest) Restore(_ context.Context, snap AppSnapshot, globs []string) error {
+func (f *fakeNewest) Restore(_ context.Context, snap AppSnapshot) error {
 	f.log.add("restore %s", snap.App)
 	f.restores++
-	f.globs = globs
 	return f.restore
 }
 
@@ -364,14 +362,6 @@ func TestRollbackRefusesBeforeAnythingStops(t *testing.T) {
 				"sonarr from " + rollbackStep + ", sonarr-4k from " + newerStep,
 		},
 		{
-			name: "a copy that names no image",
-			tweak: func(h *rollbackHarness) {
-				inst := &h.snaps.found.Instances[0]
-				inst.Manifest.Image = snapshot.ImageRef{}
-			},
-			want: "sonarr's newest snapshot does not record which image wrote it, so box cannot say what to roll back to",
-		},
-		{
 			name: "the release already renders that image",
 			tweak: func(h *rollbackHarness) {
 				inst := &h.snaps.found.Instances[0]
@@ -507,7 +497,7 @@ func TestRollbackNewestSnapshotsReadsAndRestoresEveryInstance(t *testing.T) {
 		}
 	}
 
-	if err := store.Restore(context.Background(), found, []string{"sonarr.db", "sonarr.db-wal"}); err != nil {
+	if err := store.Restore(context.Background(), found); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 	for _, instance := range []string{"sonarr", "sonarr-4k"} {
@@ -608,8 +598,9 @@ func TestRollbackRestoresWithTheGlobsTheCopyWasTakenWith(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Newest: %v", err)
 	}
-	// The installed catalog now also names config.xml.
-	if err := store.Restore(context.Background(), found, []string{"*.db", "*.xml"}); err != nil {
+	// The installed catalog now also names config.xml, but the copy's own globs
+	// decide what a restore removes.
+	if err := store.Restore(context.Background(), found); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 	got, err := os.ReadFile(filepath.Join(cfg, "config.xml"))

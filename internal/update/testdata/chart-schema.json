@@ -10,9 +10,11 @@
       "properties": {
         "puid": { "type": "integer" },
         "pgid": { "type": "integer" },
-        "tz": { "type": "string" }
+        "tz": { "type": "string" },
+        "appArmor": { "type": "boolean" }
       }
     },
+    "login": { "type": "string" },
     "theme": {
       "type": "string",
       "description": "The palette box draws its dialogs in, and the one the login page is drawn in: a pair name is the dark page, a variant name pins one."
@@ -80,6 +82,11 @@
         "properties": {
           "enabled": { "type": "boolean" },
           "port": { "type": "integer" },
+          "authBypass": { "type": "array" },
+          "preset": { "type": "string" },
+          "knownProxies": { "type": "array" },
+          "trustedProxies": { "type": "array" },
+          "authorizedIP": { "type": "array" },
           "image": {
             "type": "object",
             "additionalProperties": false,

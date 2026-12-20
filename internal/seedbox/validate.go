@@ -2,7 +2,6 @@ package seedbox
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -107,17 +106,10 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 		base["rehearsalGate"] = gate
 	}
 	// The host's AppArmor answer, BoxOnly and injected like the Gateway's address:
-	// written only where the release declares the key, because an older chart's schema
-	// would refuse it; false or absent leaves the chart's default.
+	// false or absent leaves the chart's default.
 	if global, ok := s.Grant.data["global"].(map[string]any); ok {
 		if on, _ := global["appArmor"].(bool); on {
-			declared, err := Declares(c.Schema, "global", "appArmor")
-			if err != nil {
-				return nil, err
-			}
-			if declared {
-				setPath(base, []string{"global", "appArmor"}, true)
-			}
+			setPath(base, []string{"global", "appArmor"}, true)
 		}
 	}
 	// The claim names are box's, from the volumes it creates, applied last so
@@ -125,31 +117,17 @@ func (s *Seedbox) Effective(c Chart) (map[string]any, error) {
 	overlay(base, claims(vols), nil)
 	// login is the one chart value that comes from root's account record: an app
 	// that keeps its own accounts (Jellyfin) names the person's first account
-	// after it. Written only where the release declares the key.
-	declaresLogin, err := Declares(c.Schema, "login")
-	if err != nil {
-		return nil, err
-	}
-	if declaresLogin {
-		if name, _ := s.Grant.data["login"].(string); strings.TrimSpace(name) != "" {
-			setPath(base, []string{"login"}, name)
-		}
+	// after it.
+	if name, _ := s.Grant.data["login"].(string); strings.TrimSpace(name) != "" {
+		setPath(base, []string{"login"}, name)
 	}
 	// The cluster's pod network, for each app that trusts the Gateway's forwarded
-	// address: BoxOnly, so it is injected here, and a chart before the app has no
-	// such key.
+	// address: BoxOnly, so it is injected here.
 	for _, proxy := range []struct{ app, key string }{
 		{"jellyfin", "knownProxies"},
 		{"navidrome", "trustedProxies"},
 		{"nzbget", "authorizedIP"},
 	} {
-		declared, err := Declares(c.Schema, "apps", proxy.app, proxy.key)
-		if err != nil {
-			return nil, err
-		}
-		if !declared {
-			continue
-		}
 		proxies := grantStringList(s.Grant.data, "apps", proxy.app, proxy.key)
 		if len(proxies) == 0 {
 			continue
@@ -190,35 +168,6 @@ func grantStringList(data map[string]any, keys ...string) []string {
 		out = append(out, s)
 	}
 	return out
-}
-
-// Declares reports whether a chart's schema describes one values path, key by key.
-// Presence is the whole question: a release from before a key has a chart that
-// would refuse it, and box writes a key only where the release can take it. An
-// empty schema declares nothing.
-func Declares(schema []byte, keys ...string) (bool, error) {
-	if len(schema) == 0 {
-		return false, nil
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(schema, &doc); err != nil {
-		return false, fmt.Errorf("chart schema: %w", err)
-	}
-	var node any = doc
-	for _, key := range keys {
-		obj, ok := node.(map[string]any)
-		if !ok {
-			return false, nil
-		}
-		props, ok := obj["properties"].(map[string]any)
-		if !ok {
-			return false, nil
-		}
-		if node, ok = props[key]; !ok {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 // setPath writes one value into the document at a key path, creating mappings as

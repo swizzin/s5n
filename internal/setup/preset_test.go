@@ -89,20 +89,21 @@ func TestPresetPlan(t *testing.T) {
 	}
 }
 
-// A chart from before the key is neither asked about nor written, and a flag says so.
-func TestPresetNeedsAChartThatHasIt(t *testing.T) {
+// The preset plan is decided from the chart release being configured; an older
+// chart schema without the key is no longer a reason to skip the question.
+func TestPresetIsPlannedWhateverTheChartsSchema(t *testing.T) {
 	h := newHarness(t)
 	sb, err := loadSeedbox(h.grantPath, h.valuesPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	opts := Options{Chart: chartAt(t, h.chartDir)}
-	if plan, err := h.decision.planPreset(opts, sb, []string{presetApp}, false); err != nil || plan.ask || plan.write {
-		t.Fatalf("plan = %+v, %v", plan, err)
+	plan, err := h.decision.planPreset(opts, sb, []string{presetApp}, false)
+	if err != nil {
+		t.Fatalf("planPreset: %v", err)
 	}
-	opts.QbittorrentPreset = "1g"
-	if _, err := h.decision.planPreset(opts, sb, []string{presetApp}, false); err == nil {
-		t.Fatal("a flag this chart cannot carry was accepted")
+	if !plan.ask || plan.def != presetDefault {
+		t.Fatalf("plan = %+v, want the preset question over a chart without the key", plan)
 	}
 }
 

@@ -163,7 +163,7 @@ func TestTheRollbackCommandNeedsASnapshotFromTheLastStep(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".box", "snapshots", step, "radarr"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".box", "snapshots", step, "radarr", snapshot.ManifestName), []byte(`{"app":"radarr","files":[]}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".box", "snapshots", step, "radarr", snapshot.ManifestName), []byte(`{"app":"radarr","image":{"repository":"registry.example.com/seedbox/radarr","tag":"6.0.0","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"movedTo":{"repository":"registry.example.com/seedbox/radarr","tag":"6.0.1","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"globs":["config.xml"],"files":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	state := update.State{LastStep: &update.StepRecord{From: "0.5.1", To: "0.5.2", Moved: []string{"radarr"}}}

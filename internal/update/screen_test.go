@@ -24,7 +24,7 @@ func TestTheUpdateScreenIsTheReference(t *testing.T) {
 		Dirs: map[string]string{"sonarr": "/srv/s5n/config/snapshots/sonarr"},
 	}
 	// The wiring receipt: every check passed, thirty-four of them.
-	rec := release.Receipt{Status: "ok", StartedAt: h.now}
+	rec := release.Receipt{Status: "ok", StartedAt: h.now, Duration: 12 * time.Second}
 	for i := 0; i < 34; i++ {
 		rec.Steps = append(rec.Steps, release.Step{Name: fmt.Sprintf("check%d", i), Result: "ok"})
 	}
@@ -54,7 +54,7 @@ func TestTheUpdateScreenIsTheReference(t *testing.T) {
 		"✓ 0.5.0 → 0.6.0  41s",
 		"✗ sonarr         crashed 3 times on the new image",
 		"✓ sonarr         rolled back to 5.0.0 · its " + snapshotAt + " snapshot",
-		"✓ wiring         34 checks",
+		"✓ wiring         34 checks · 12s",
 		"! sonarr is held on 5.0.0 until a release ships a fixed image",
 		"  $ box status",
 		"",

@@ -220,62 +220,41 @@ func TestTakeRefusesWithoutBothImages(t *testing.T) {
 	}
 }
 
-// An update step taken by an older box wrote app, taken and files only. It still
-// restores, and the images read back zero, which is the caller's to interpret.
-func TestRestoreAManifestFromBeforeImages(t *testing.T) {
-	dir := configDir(t)
-	dest := filepath.Join(t.TempDir(), "step", "app")
-	if _, err := Take(dir, globs(), dest, images()); err != nil {
-		t.Fatalf("take: %v", err)
-	}
-	// What the older manifest held: the same object with the two keys gone.
-	path := filepath.Join(dest, ManifestName)
-	old, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(old, &doc); err != nil {
-		t.Fatalf("manifest: %v", err)
-	}
-	delete(doc, "image")
-	delete(doc, "movedTo")
-	old, err = json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, append(old, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// The manifest is read the way Restore reads it: through a tree on the config root.
-	root, err := openTree(filepath.Dir(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	name, err := root.rel(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	man, err := readManifest(root, name, dest)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if !man.Image.IsZero() || !man.MovedTo.IsZero() {
-		t.Fatalf("a manifest without the keys read as %+v -> %+v, want zero images", man.Image, man.MovedTo)
-	}
-
-	write(t, filepath.Join(dir, "app.db"), "the migrated database", 0o600)
-	if err := Restore(dir, globs(), dest); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "app.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(body) != "the database" {
-		t.Fatalf("app.db = %q, want the snapshot's copy", body)
+// A manifest from before the current shape names no images or no globs; a restore
+// refuses it instead of reading it as a snapshot from the current box.
+func TestRestoreRefusesAManifestWithoutCurrentShape(t *testing.T) {
+	for _, tc := range []struct{ key, want string }{
+		{"image", "image"},
+		{"movedTo", "movedTo"},
+		{"globs", "globs"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			dir := configDir(t)
+			dest := filepath.Join(t.TempDir(), "step", "app")
+			if _, err := Take(dir, globs(), dest, images()); err != nil {
+				t.Fatalf("take: %v", err)
+			}
+			path := filepath.Join(dest, ManifestName)
+			old, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal(old, &doc); err != nil {
+				t.Fatalf("manifest: %v", err)
+			}
+			delete(doc, tc.key)
+			edited, err := json.MarshalIndent(doc, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(edited, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := Restore(dir, globs(), dest); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Restore = %v, want a refusal naming %s", err, tc.want)
+			}
+		})
 	}
 }
 

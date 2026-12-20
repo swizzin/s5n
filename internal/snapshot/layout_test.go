@@ -185,7 +185,7 @@ func TestNewestWithNoSnapshot(t *testing.T) {
 			if !errors.Is(err, ErrNoSnapshot) {
 				t.Fatalf("error = %v, want ErrNoSnapshot", err)
 			}
-			if dir != "" || !man.Image.IsZero() || len(man.Files) != 0 {
+			if dir != "" || man.Image != (ImageRef{}) || len(man.Files) != 0 {
 				t.Fatalf("a missing snapshot returned %q and %+v", dir, man)
 			}
 		})

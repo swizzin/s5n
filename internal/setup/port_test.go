@@ -169,8 +169,7 @@ func torrentHarness(t *testing.T, held []NodePort) *harness {
 	h := newHarness(t)
 	h.chartDir = "testdata/chart-torrent"
 	h.decision.Catalog = catalogAt(t, h.chartDir)
-	// The chart ships no peer port: the schema says the key exists, init decides it.
-	h.decision.Schema = chartAt(t, h.chartDir).Schema
+	// The chart ships no peer port: init decides it from the catalog's ports.
 	h.prompt.inputs = []string{"box.example.com", "/srv/s5n/data", "/srv/s5n/config"}
 	h.prompt.multis = [][]string{{"alpha", torrentApp}}
 	h.decision.NodePorts = func(context.Context) ([]NodePort, error) { return held, nil }
@@ -210,7 +209,6 @@ func TestTorrentPortIsKeptAndTheClusterIsNotRead(t *testing.T) {
 	h := newHarness(t)
 	h.chartDir = "testdata/chart-torrent"
 	h.decision.Catalog = catalogAt(t, h.chartDir)
-	h.decision.Schema = chartAt(t, h.chartDir).Schema
 	write(t, h.grantPath, torrentGrant)
 	reads := 0
 	h.decision.NodePorts = func(context.Context) ([]NodePort, error) {
@@ -233,10 +231,9 @@ func TestTorrentPortIsKeptAndTheClusterIsNotRead(t *testing.T) {
 	}
 }
 
-// A release from before the catalog declared `ports:` still has qBittorrent's
-// torrent port in its schema, so configure decides it: a box pinned to that chart
-// installs with a port.
-func TestTorrentPortIsDecidedForAChartThatDoesNotDeclarePorts(t *testing.T) {
+// A catalog without the node ports an older chart lacked gets no ports: box uses
+// the catalog's own list and no longer assumes qBittorrent's torrent port.
+func TestAnOlderCatalogWithoutNodePortsIsNotGivenTheLegacyTorrentPort(t *testing.T) {
 	h := torrentHarness(t, []NodePort{{Port: 30000, Service: "other/svc"}})
 	chart := chartAt(t, h.chartDir)
 	const legacyManifest = `apps:
@@ -260,7 +257,7 @@ func TestTorrentPortIsDecidedForAChartThatDoesNotDeclarePorts(t *testing.T) {
 `
 	cat, err := catalog.Parse("catalog.yaml", []byte(legacyManifest), chart.Values, chart.Schema)
 	if err != nil {
-		t.Fatalf("parse a chart from before the catalog declared ports: %v", err)
+		t.Fatalf("parse a catalog without node ports: %v", err)
 	}
 	h.decision.Catalog = cat
 
@@ -268,11 +265,14 @@ func TestTorrentPortIsDecidedForAChartThatDoesNotDeclarePorts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init: %v\n%s", err, h.out)
 	}
-	if !contains(res.GrantChanged, torrentPortKey) {
-		t.Fatalf("grant keys changed = %v, want %s", res.GrantChanged, torrentPortKey)
+	if contains(res.GrantChanged, torrentPortKey) {
+		t.Fatalf("grant keys changed = %v, want no port from a catalog that declares none", res.GrantChanged)
 	}
-	if grant := h.read(h.grantPath); !strings.Contains(grant, "torrent:\n      port: 30001") {
-		t.Fatalf("the grant does not record the port:\n%s", grant)
+	if strings.Contains(h.read(h.grantPath), "torrent:") {
+		t.Fatalf("the grant was given a torrent block the catalog never declared:\n%s", h.read(h.grantPath))
+	}
+	if strings.Contains(h.out.String(), "torrent port") {
+		t.Fatalf("init reported a port for a catalog that declares none:\n%s", h.out)
 	}
 }
 

@@ -346,8 +346,7 @@ same install. Nothing is rolled back for a run that can simply be repeated.
 
 `box configure` says where the two paths are as a table, one row per host's
 certificate, the port peers reach the box on, and one row per thing it changed: the
-files, the directories it made, and the settings directories an older install left
-with another owner, which it gave to the box's ids:
+files, and the directories it made:
 
 ```
 where things live
@@ -359,7 +358,6 @@ where things live
 ✓ grant          20 keys
 · values         already says this
 ✓ directories    12 made
-✓ ownership      2 given to 1000:1000
 ```
 
 `box apply` names the release it pulled, shows the diff as the review, and ends

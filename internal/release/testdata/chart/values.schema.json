@@ -10,7 +10,8 @@
       "properties": {
         "puid": { "type": "integer" },
         "pgid": { "type": "integer" },
-        "tz": { "type": "string" }
+        "tz": { "type": "string" },
+        "appArmor": { "type": "boolean" }
       }
     },
     "theme": {
@@ -91,6 +92,11 @@
           "enabled": { "type": "boolean" },
           "port": { "type": "integer" },
           "route": { "type": "boolean" },
+          "authBypass": { "type": "array" },
+          "preset": { "type": "string" },
+          "knownProxies": { "type": "array" },
+          "trustedProxies": { "type": "array" },
+          "authorizedIP": { "type": "array" },
           "image": {
             "type": "object",
             "additionalProperties": false,

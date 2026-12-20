@@ -242,6 +242,9 @@ func Newest(root, instance string) (string, Manifest, error) {
 	if err != nil {
 		return "", Manifest{}, fmt.Errorf("snapshot %s: %w", have[0].path, err)
 	}
+	if err := checkManifest(man); err != nil {
+		return "", Manifest{}, fmt.Errorf("snapshot %s: %w", have[0].path, err)
+	}
 	return have[0].path, man, nil
 }
 

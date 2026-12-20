@@ -1,9 +1,8 @@
 // Package settingsdirs is where box decides where an app keeps its settings on the
 // host, and makes the directory. `box configure` and `box apply` both plan with Read
 // and write with Own: configure creates them all, apply the one an instance enabled
-// by hand needs. An existing one an older install left root-owned is given to the
-// box's owner, because a kubelet creating a missing subPath makes it root-owned and
-// the app then cannot save (docs/box.md, "apply and update").
+// by hand needs. A directory already there with another owner is refused rather than
+// chowned, naming the path and its owner.
 package settingsdirs
 
 import (
@@ -30,7 +29,7 @@ type Reader interface {
 type Host interface {
 	Reader
 	// Own does a plan inside root, every name resolved from a handle on it.
-	Own(root string, plan Plan, uid, gid int) (created, given []string, err error)
+	Own(root string, plan Plan, uid, gid int) (created []string, err error)
 }
 
 // Stat is what Lstat reports: what a settings directory must be, and who owns it.
@@ -53,7 +52,7 @@ func (LinuxHost) Lstat(path string) (Stat, error) {
 }
 
 // Own is the settings directories' write half on a real host.
-func (LinuxHost) Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {
+func (LinuxHost) Own(root string, plan Plan, uid, gid int) (created []string, err error) {
 	return Own(root, plan, uid, gid)
 }
 
@@ -68,14 +67,13 @@ func statOf(info os.FileInfo) Stat {
 }
 
 // Plan is what a run does to the settings directories: create the ones that are not
-// there, and give the ones with another owner to the box's ids.
+// there.
 type Plan struct {
 	Missing []string
-	Wrong   []string
 }
 
 // Work reports whether the plan is anything a run does: an empty one is no write.
-func (p Plan) Work() bool { return len(p.Missing) > 0 || len(p.Wrong) > 0 }
+func (p Plan) Work() bool { return len(p.Missing) > 0 }
 
 // SettingsDirs is the per-instance list under the config path, named as the chart
 // names the workload. The instances come from the grant's values, so this agrees
@@ -108,10 +106,10 @@ func SettingsDirs(configPath string, apps []string, values map[string]any) []str
 	return out
 }
 
-// Read reads every path and reports, in that order, the ones that are not there and
-// the ones whose owner is not uid:gid: what a plan shows before a person answers. A
-// path that is a link or not a directory is refused by name, because neither is one
-// box could own for an app.
+// Read reads every path and reports, in that order, the ones that are not there: what
+// a plan shows before a person answers. A path that is a link, not a directory, or
+// owned by another uid:gid is refused by name, because box neither follows a link nor
+// chowns an existing directory it did not make.
 func Read(h Reader, paths []string, uid, gid int) (Plan, error) {
 	var plan Plan
 	for _, p := range paths {
@@ -122,63 +120,54 @@ func Read(h Reader, paths []string, uid, gid int) (Plan, error) {
 		case err != nil:
 			return plan, fmt.Errorf("read %s: %w", p, err)
 		default:
-			if err := check(p, st, uid, gid); err != nil {
+			if err := check(p, st); err != nil {
 				return plan, err
 			}
-			if st.UID != uid || st.GID != gid {
-				plan.Wrong = append(plan.Wrong, p)
+			if err := checkOwner(p, st, uid, gid); err != nil {
+				return plan, err
 			}
 		}
 	}
 	return plan, nil
 }
 
-// Own does a plan on a real host: it creates the missing directories and gives the
-// wrong-owned ones to uid:gid. Every name is resolved from an anchor on root, which
-// the box's owner can write, so a link planted at a name -- or above root -- cannot
-// move the change anywhere else, and only the directory itself is written, never what
-// it holds. It makes no decision of its own: what is missing and what is wrong-owned
-// is Read's.
-func Own(root string, plan Plan, uid, gid int) (created, given []string, err error) {
+// Own does a plan on a real host: it creates the missing directories. Every name is
+// resolved from an anchor on root, which the box's owner can write, so a link planted
+// at a name -- or above root -- cannot move the change anywhere else, and only the
+// directory itself is written, never what it holds. It makes no decision of its own:
+// what is missing is Read's, and an existing directory with another owner is refused.
+func Own(root string, plan Plan, uid, gid int) (created []string, err error) {
 	if !plan.Work() {
-		return nil, nil, nil
+		return nil, nil
 	}
 	anchor, err := safefs.OpenOwned(root, uid)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer anchor.Close()
 	for _, p := range plan.Missing {
-		made, err := place(anchor, root, p, uid, gid, true)
+		made, err := place(anchor, root, p, uid, gid)
 		if err != nil {
-			return created, given, err
+			return created, err
 		}
 		if made {
 			created = append(created, p)
-		} else {
-			given = append(given, p)
 		}
 	}
-	for _, p := range plan.Wrong {
-		if _, err := place(anchor, root, p, uid, gid, false); err != nil {
-			return created, given, err
-		}
-		given = append(given, p)
-	}
-	return created, given, nil
+	return created, nil
 }
 
 // place makes one settings directory exist with the box's owner, reporting whether it
-// made it. Missing, with create set, it creates the directory; there already, it gives
-// it to uid:gid and leaves its mode alone. A name read as a link, as anything but a
-// directory, or as a directory that is not the one opened afterwards, is refused.
-func place(anchor *safefs.Anchor, root, path string, uid, gid int, create bool) (made bool, err error) {
+// made it. Missing, it creates the directory; already there with the box's owner it
+// leaves it alone, and another owner is refused. A name read as a link, as anything
+// but a directory, or as a directory that is not the one opened afterwards, is refused.
+func place(anchor *safefs.Anchor, root, path string, uid, gid int) (made bool, err error) {
 	name, err := inside(root, path)
 	if err != nil {
 		return false, err
 	}
 	before, err := anchor.Root().Lstat(name)
-	if create && errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) {
 		tree, err := safefs.Make(anchor, name, 0o775)
 		if err != nil {
 			return false, fmt.Errorf("create %s: %w", path, err)
@@ -195,7 +184,11 @@ func place(anchor *safefs.Anchor, root, path string, uid, gid int, create bool) 
 	if err != nil {
 		return false, anchor.Err(name, err)
 	}
-	if err := check(path, statOf(before), uid, gid); err != nil {
+	st := statOf(before)
+	if err := check(path, st); err != nil {
+		return false, err
+	}
+	if err := checkOwner(path, st, uid, gid); err != nil {
 		return false, err
 	}
 	tree, err := safefs.Open(anchor, name)
@@ -208,9 +201,9 @@ func place(anchor *safefs.Anchor, root, path string, uid, gid int, create bool) 
 		return false, err
 	}
 	if !os.SameFile(before, at) {
-		return false, fmt.Errorf("%s was replaced while box read it, so box does not give it to %d:%d", path, uid, gid)
+		return false, fmt.Errorf("%s was replaced while box read it, so box leaves it alone", path)
 	}
-	return false, tree.Chown(uid, gid)
+	return false, nil
 }
 
 // inside is the name of path under root, refused when path is not one: a plan built
@@ -244,7 +237,7 @@ func MakeRoot(path string, uid, gid int) (made bool, err error) {
 		if err != nil {
 			return false, fmt.Errorf("read %s: %w", path, err)
 		}
-		return false, check(path, statOf(info), uid, gid)
+		return false, check(path, statOf(info))
 	}
 	anchor, err := safefs.OpenOwned(anchorAt, uid)
 	if err != nil {
@@ -319,12 +312,21 @@ func namesUnder(anchorAt, path string) ([]string, error) {
 
 // check refuses a path that is not a plain directory, naming what to do about it.
 // Both commands create these, so the sentence names no command.
-func check(p string, st Stat, uid, gid int) error {
+func check(p string, st Stat) error {
 	switch {
 	case st.Symlink:
-		return fmt.Errorf("%s is a symlink: box gives this directory to %d:%d and does not follow a link to do it; replace the link with a plain directory (move what it points to there), then run this again", p, uid, gid)
+		return fmt.Errorf("%s is a symlink: an app's settings directory must be a plain directory, and box never follows a link to one; replace the link with a plain directory (move what it points to there), then run this again", p)
 	case !st.IsDir:
 		return fmt.Errorf("%s is not a directory: an app keeps its settings there; move it aside, then run this again", p)
+	}
+	return nil
+}
+
+// checkOwner refuses a settings directory owned by anyone other than the box's ids.
+// Box creates a missing one for them and never changes an existing directory's owner.
+func checkOwner(p string, st Stat, uid, gid int) error {
+	if st.UID != uid || st.GID != gid {
+		return fmt.Errorf("%s is owned by %d:%d, want %d:%d: box creates missing settings directories and never chowns an existing one; chown it yourself, then run this again", p, st.UID, st.GID, uid, gid)
 	}
 	return nil
 }

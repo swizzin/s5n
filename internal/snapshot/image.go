@@ -33,12 +33,6 @@ func (r ImageRef) Label() string {
 	return r.Digest
 }
 
-// IsZero reports that it names no image at all: a snapshot taken before box
-// recorded images holds one, and the caller decides what that means.
-func (r ImageRef) IsZero() bool {
-	return r.Repository == "" && r.Tag == "" && r.Digest == ""
-}
-
 // Images are the two references one update step knows about an app: what it ran when
 // the copy was taken, and what the step moves it to. A snapshot naming only one
 // cannot be rolled back: the first is what the hold keeps, the second what it avoids.

@@ -13,61 +13,36 @@ import (
 // grant key (internal/seedbox/grant.go), never a values key.
 const peerPortKey = "apps.qbittorrent.torrent.port"
 
-// peerPortApp is the app that holds the port a chart from before the catalog
-// declared node ports exposes.
-const peerPortApp = "qbittorrent"
-
-// legacyPeerPort is the chart's old default; a box from then has no port in
-// either file and its release renders this one.
-const legacyPeerPort = 31111
-
-// keepPeerPort keeps a box's running node ports when neither file records them,
+// keepPeerPort keeps a box's running node ports when its grant records none,
 // and validates the result. Moving a port peers already announce would drop
-// connections until the next announce, so the stored value (or, for qBittorrent,
-// the chart's old 31111 default) is written instead. A first install with no port
-// is refused: configure picks it. A chart without the key is left alone.
+// connections until the next announce, so the stored value is written instead;
+// a box with neither a recorded nor a deployed port is refused.
 func keepPeerPort(values, deployed map[string]any, exists bool, cat *catalog.Catalog, schema []byte, r say.Reporter) error {
-	for _, p := range declaredPorts(cat) {
+	if cat == nil {
+		return nil
+	}
+	for _, p := range cat.NodePorts() {
 		if !appEnabled(values, p.App) {
 			continue
 		}
 		if _, recorded := portAt(values, p.Key); recorded {
 			continue
 		}
-		if _, declared := valueAt(values, "apps."+p.App+"."+p.Block); !declared {
-			// The chart does not carry the block: an older release has no port.
-			continue
-		}
 		if !exists {
 			// A first install has nothing to keep; picking needs configure.
 			return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", p.Key)
 		}
-		switch port, ok := portAt(deployed, p.Key); {
-		case ok:
-			setValue(values, p.Key, port)
-			r.Line(fmt.Sprintf("%s: %d (already this box's; kept)", p.Row, port))
-		case p.App == peerPortApp:
-			setValue(values, p.Key, legacyPeerPort)
-			r.Line(fmt.Sprintf("%s: %d (the chart's old default, which this box's release runs; kept)", p.Row, legacyPeerPort))
-		default:
+		port, ok := portAt(deployed, p.Key)
+		if !ok {
 			return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", p.Key)
 		}
+		setValue(values, p.Key, port)
+		r.Line(fmt.Sprintf("%s: %d (already this box's; kept)", p.Row, port))
 		if err := seedbox.Validate(schema, values); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// declaredPorts is the catalog's node ports. A chart from before the catalog
-// declared them had one, qBittorrent's torrent port.
-func declaredPorts(cat *catalog.Catalog) []catalog.NodePort {
-	if cat != nil {
-		if ports := cat.NodePorts(); len(ports) > 0 {
-			return ports
-		}
-	}
-	return []catalog.NodePort{{App: peerPortApp, Block: "torrent", Key: peerPortKey, Row: "torrent port"}}
 }
 
 // valueAt reads one dotted values path, if it is there.

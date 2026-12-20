@@ -8,7 +8,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -21,12 +20,10 @@ import (
 )
 
 // networkPolicyProof is apply's hook, built from the kubeconfig and the record.
-// trust is --trust-network-policy, and command is what the refusal tells a person
-// to run: the run's own command, which can pass that flag.
-func networkPolicyProof(kc, recordPath string, trust bool, command string, out say.Reporter) release.NetworkProof {
+func networkPolicyProof(kc, recordPath string, out say.Reporter) release.NetworkProof {
 	records := bootstrap.FilesystemRecords{Path: recordPath}
 	return func(ctx context.Context, namespace string, chart release.Chart, values map[string]any) error {
-		return proveOnceNetworkPolicy(records, out, trust, command, func() error {
+		return proveOnceNetworkPolicy(records, func() error {
 			return proveNetworkPolicy(ctx, kc, namespace, chart, values, out)
 		})
 	}
@@ -34,7 +31,7 @@ func networkPolicyProof(kc, recordPath string, trust bool, command string, out s
 
 // proveOnceNetworkPolicy decides from the record, proves, and keeps the answer.
 // proof is a parameter so every path is tested without a cluster.
-func proveOnceNetworkPolicy(records bootstrap.RecordStore, out say.Reporter, trust bool, command string, proof func() error) error {
+func proveOnceNetworkPolicy(records bootstrap.RecordStore, proof func() error) error {
 	rec, err := records.Load()
 	if err != nil {
 		return err
@@ -44,24 +41,7 @@ func proveOnceNetworkPolicy(records bootstrap.RecordStore, out say.Reporter, tru
 		// proved is not proved again by every apply.
 		return nil
 	}
-	switch err := proof(); {
-	case errors.Is(err, netproof.ErrNoProbe):
-		// Nothing was asked of the cluster, so nothing is ever recorded here: a later
-		// chart's image proves it, and a record saying otherwise would be a proof box
-		// never made.
-		if trust {
-			out.Warn("network policy: not proved: " + err.Error() +
-				"; installing anyway because --trust-network-policy was given")
-			return nil
-		}
-		return say.Subject{
-			Name:    "network policy: not proved",
-			Facts:   []string{err.Error()},
-			Why:     "the apps behind the login are reachable from any pod if this cluster's CNI ignores NetworkPolicy, and only the chart's policies stand in the way",
-			Command: command + " --trust-network-policy",
-			Err:     err,
-		}
-	case err != nil:
+	if err := proof(); err != nil {
 		return err
 	}
 	if rec == nil {
@@ -104,11 +84,6 @@ func proveNetworkPolicy(ctx context.Context, kc, namespace string, chart release
 		Timeout: 90 * time.Second,
 		Poll:    time.Second,
 	})
-	if errors.Is(err, netproof.ErrNoProbe) {
-		// The decision warns; the step ended without a finding either way.
-		h.Done("")
-		return err
-	}
 	if err != nil {
 		h.Failed(err)
 		return err

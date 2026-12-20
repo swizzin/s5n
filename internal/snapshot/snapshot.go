@@ -66,14 +66,13 @@ type Manifest struct {
 	Taken time.Time `json:"taken"`
 	// Image is what the app ran when the copy was taken, and MovedTo is what the step
 	// moved it to: a rollback needs both, and nothing else says which image wrote these
-	// files once the release has moved. A snapshot that predates both has them zero, and
-	// a caller decides what that means.
+	// files once the release has moved.
 	Image   ImageRef `json:"image"`
 	MovedTo ImageRef `json:"movedTo"`
 	// Globs are the globs the copy was taken with, and a restore uses exactly
 	// these: the catalog naming more files since would have it delete files the
 	// snapshot never held.
-	Globs []string `json:"globs,omitempty"`
+	Globs []string `json:"globs"`
 	// Files are in path order, so two manifests of the same state compare equal.
 	Files []File `json:"files"`
 }
@@ -389,7 +388,28 @@ func readManifest(t *tree, snap, src string) (Manifest, error) {
 	if len(man.Files) == 0 {
 		return Manifest{}, fmt.Errorf("restore %s: %s lists no files; refusing to restore nothing over the app's state", src, ManifestName)
 	}
+	if err := checkManifest(man); err != nil {
+		return Manifest{}, fmt.Errorf("restore %s: %w", src, err)
+	}
 	return man, nil
+}
+
+// checkManifest refuses a manifest that does not record the images the copy ran
+// and moves to, or the globs the copy was taken with.
+func checkManifest(man Manifest) error {
+	if err := checkImage(man.Image); err != nil {
+		return fmt.Errorf("%s: image: %w", ManifestName, err)
+	}
+	if err := checkImage(man.MovedTo); err != nil {
+		return fmt.Errorf("%s: movedTo: %w", ManifestName, err)
+	}
+	if len(man.Globs) == 0 {
+		return fmt.Errorf("%s: lists no globs; a restore needs the globs the copy was taken with", ManifestName)
+	}
+	if err := CheckGlobs(man.Globs); err != nil {
+		return fmt.Errorf("%s: %w", ManifestName, err)
+	}
+	return nil
 }
 
 // verify checks every file the manifest names: present, a regular file, the recorded

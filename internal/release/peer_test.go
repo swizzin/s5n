@@ -65,12 +65,17 @@ func portIn(t *testing.T, values map[string]any) int {
 	return 0
 }
 
+// deployedPeerPort is the port a deployed release can hold; box keeps a number
+// already running rather than picking a new one.
+const deployedPeerPort = 31111
+
 func TestABoxWithNoRecordedPortKeepsThePortItsReleaseHas(t *testing.T) {
 	f, chart := peerFakes(t)
 	deployed := deployedFor(t, f, chart)
 	// Installed while the chart defaulted it: what Helm stored and peers use.
 	qbt := deployed["apps"].(map[string]any)["qbittorrent"].(map[string]any)
-	qbt["torrent"].(map[string]any)["port"] = legacyPeerPort
+	qbt["torrent"].(map[string]any)["port"] = deployedPeerPort
+	deployed["apps"].(map[string]any)["sonarr"].(map[string]any)["torrent"] = map[string]any{"port": 30047}
 	f.rel.values = deployed
 	f.rel.exists = true
 
@@ -81,8 +86,8 @@ func TestABoxWithNoRecordedPortKeepsThePortItsReleaseHas(t *testing.T) {
 	if len(f.rel.upgraded) != 1 {
 		t.Fatalf("the release was applied %d times, want once", len(f.rel.upgraded))
 	}
-	if got := portIn(t, f.rel.upgraded[0]); got != legacyPeerPort {
-		t.Fatalf("the peer port this apply installed = %d, want the release's %d", got, legacyPeerPort)
+	if got := portIn(t, f.rel.upgraded[0]); got != deployedPeerPort {
+		t.Fatalf("the peer port this apply installed = %d, want the release's %d", got, deployedPeerPort)
 	}
 	// The box is on that port already, so the diff is empty.
 	for _, ch := range res.Changes {
@@ -100,7 +105,8 @@ func TestARecordedPortIsNotMovedByTheAdoption(t *testing.T) {
 	appendFile(t, f.grantPath)
 	deployed := deployedFor(t, f, chart)
 	qbt := deployed["apps"].(map[string]any)["qbittorrent"].(map[string]any)
-	qbt["torrent"].(map[string]any)["port"] = legacyPeerPort
+	qbt["torrent"].(map[string]any)["port"] = deployedPeerPort
+	deployed["apps"].(map[string]any)["sonarr"].(map[string]any)["torrent"] = map[string]any{"port": 30047}
 	f.rel.values = deployed
 	f.rel.exists = true
 
@@ -125,6 +131,23 @@ func TestAFirstInstallWithNoRecordedPortIsRefused(t *testing.T) {
 	}
 	if len(f.rel.upgraded) != 0 {
 		t.Fatalf("a first install with no peer port was installed: %v", f.rel.upgraded)
+	}
+}
+
+// A running box whose deployed release names no port is refused like a first
+// install: box no longer assumes the chart's old 31111 default.
+func TestAReleaseWithNoRecordedPortIsNotGivenTheLegacyDefault(t *testing.T) {
+	f, chart := peerFakes(t)
+	deployed := deployedFor(t, f, chart)
+	f.rel.values = deployed
+	f.rel.exists = true
+
+	_, err := f.apply(t)
+	if err == nil || !strings.Contains(err.Error(), peerPortKey) || !strings.Contains(err.Error(), "box configure") {
+		t.Fatalf("apply = %v, want a refusal naming %s and box configure\n%s", err, peerPortKey, f.out)
+	}
+	if len(f.rel.upgraded) != 0 {
+		t.Fatalf("an apply with no recorded or deployed peer port was installed on 31111: %v", f.rel.upgraded)
 	}
 }
 

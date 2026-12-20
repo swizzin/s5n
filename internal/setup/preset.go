@@ -51,16 +51,6 @@ func (d *Decision) planPreset(opts Options, sb *seedbox.Seedbox, apps []string, 
 			return presetPlan{}, fmt.Errorf("%s: %w", presetFlag, err)
 		}
 	}
-	declared, err := seedbox.Declares(opts.Chart.Schema, "apps", presetApp, "preset")
-	if err != nil {
-		return presetPlan{}, err
-	}
-	if !declared {
-		if given != "" {
-			return presetPlan{}, fmt.Errorf("%s: this chart has no qBittorrent presets", presetFlag)
-		}
-		return presetPlan{}, nil
-	}
 	value, settled := lookupPath(sb.Values.Map(), presetKey)
 	chosen := strings.TrimSpace(text(value))
 	if opts.Adopting {

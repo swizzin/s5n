@@ -803,32 +803,25 @@ func dropBoxConf(path string, wrote bool) {
 // boxValues reads cluster-derived values. gatewayFrom follows the Gateway's own
 // address to the Service holding it, so the namespace is a fact, never a guess
 // at envoy-gateway-system. authBypass is the pod network minus this host's own
-// source, read only for a release that declares the key.
+// source.
 func boxValues(kubeconfig string) func(context.Context, release.Chart, func(string)) (map[string]any, error) {
-	return func(ctx context.Context, chart release.Chart, warn func(string)) (map[string]any, error) {
+	return func(ctx context.Context, _ release.Chart, warn func(string)) (map[string]any, error) {
 		peers, err := platform.GatewayFrom(ctx, kubeconfig)
 		if err != nil {
 			return nil, fmt.Errorf("networkPolicy.gatewayFrom: %w", err)
 		}
-		return derivedValues(chart.Schema, peers, func() ([]string, error) {
+		return derivedValues(peers, func() ([]string, error) {
 			return platform.QbtBypass(ctx, kubeconfig)
 		}, warn)
 	}
 }
 
 // derivedValues builds the overlay box adds after both files: the peers are the
-// Gateway's, and the login-skip list is read only where the release declares it,
-// because box applies releases from before that key. A cluster whose Nodes name no
-// pod network keeps the chart's default, every private range, and warn says so.
-func derivedValues(schema []byte, peers []any, authBypass func() ([]string, error), warn func(string)) (map[string]any, error) {
+// Gateway's, and the login-skip list is the pod network minus the host's own
+// address. A cluster whose Nodes name no pod network keeps the chart's default,
+// every private range, and warn says so.
+func derivedValues(peers []any, authBypass func() ([]string, error), warn func(string)) (map[string]any, error) {
 	values := map[string]any{"networkPolicy": map[string]any{"gatewayFrom": peers}}
-	declared, err := seedbox.Declares(schema, "apps", "qbittorrent", "authBypass")
-	if err != nil {
-		return nil, err
-	}
-	if !declared {
-		return values, nil
-	}
 	list, err := authBypass()
 	if err != nil {
 		return nil, fmt.Errorf("apps.qbittorrent.authBypass: %w", err)
@@ -910,9 +903,6 @@ type applyFlags struct {
 	// pathsInNode is the dev switch, taken out before parsing.
 	pathsInNode bool
 	yes         *bool
-	// trustNetworkPolicy is --trust-network-policy: registered on apply and migrate
-	// apply, and false on every other flow that reaches the same apply.
-	trustNetworkPolicy bool
 }
 
 func addApplyFlags(fs *flag.FlagSet) *applyFlags {
@@ -961,8 +951,6 @@ func runApply(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
 	usageFor(fs, applyHelp)
 	o := addApplyFlags(fs)
-	fs.BoolVar(&o.trustNetworkPolicy, "trust-network-policy", false,
-		"install even when the cluster cannot be proved to enforce NetworkPolicy")
 	// bootstrap's record, so an apply reads the cluster decision it wrote and keeps
 	// what it learns about the cluster there. The non-root e2e is why it is a flag.
 	recordPath := fs.String("record", bootstrap.RecordPath, "the cluster record (default: "+bootstrap.RecordPath+")")
@@ -1045,7 +1033,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	opts.BoxValues = boxValues(kc)
 	// A cluster box did not install is proved to enforce NetworkPolicy once, here:
 	// no app is installed behind a policy the CNI ignores.
-	opts.NetworkProof = networkPolicyProof(kc, recordPath, o.trustNetworkPolicy, "box apply", out)
+	opts.NetworkProof = networkPolicyProof(kc, recordPath, out)
 	// Per-host TLS writes a listener before the release moves, so no apply
 	// leaves an app host unreachable (docs/box.md).
 	opts.Hosts = applyHosts{kubeconfig: kc, out: out, resolver: resolver}
@@ -1326,7 +1314,6 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		AppArmor:  func() bool { return !o.pathsInNode && setup.AppArmorEnabled("/") },
 		NodePorts: nodePorts(kubeconfig),
 		Installed: boxIsInstalled(kubeconfig),
-		Schema:    chart.Schema,
 		Apply: func(ctx context.Context, req setup.ApplyOptions) error {
 			// Resolve bootstrap's cluster here, after the files are written, so a
 			// host without one still gets them.
@@ -1365,7 +1352,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				BoxValues:     boxValues(kc),
 				// init's apply proves the cluster too: `box bootstrap` on a cluster
 				// box did not install reaches no other apply.
-				NetworkProof: networkPolicyProof(kc, o.recordPath, false, "box apply", out),
+				NetworkProof: networkPolicyProof(kc, o.recordPath, out),
 				// Without the hold, a re-run would move a rolled-back app onto
 				// the image it avoided.
 				Holds:  holds.values,

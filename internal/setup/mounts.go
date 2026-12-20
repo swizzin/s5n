@@ -290,8 +290,8 @@ func mountAnswers(targets []mountTarget) []answer {
 
 // ensureMountpoints makes the directory under the data root each mount lands on: the
 // runtime would create it as root, and the nested mount then hides a directory the apps
-// cannot own. It creates missing ones and gives wrong-owned ones to the box's ids.
-func (d *Decision) ensureMountpoints(dataPath string, targets []mountTarget, uid, gid int) (created, given []string, err error) {
+// cannot own. It creates missing ones and refuses one with another owner.
+func (d *Decision) ensureMountpoints(dataPath string, targets []mountTarget, uid, gid int) (created []string, err error) {
 	var paths []string
 	for _, t := range targets {
 		if t.remove {
@@ -300,7 +300,7 @@ func (d *Decision) ensureMountpoints(dataPath string, targets []mountTarget, uid
 		paths = append(paths, filepath.Join(dataPath, t.name))
 	}
 	if len(paths) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	return d.ownSettings(dataPath, paths, uid, gid)
 }

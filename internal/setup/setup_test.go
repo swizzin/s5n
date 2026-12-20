@@ -180,7 +180,7 @@ func (h *fakeHost) MakeRoot(path string, uid, gid int) (bool, error) {
 
 // Own is the settings directories' write half on the fake host: the plan is recorded
 // and its effect written into the fixture, so no test touches a real file.
-func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created, given []string, err error) {
+func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (created []string, err error) {
 	h.owns = append(h.owns, ownCall{root: root, plan: plan, uid: uid, gid: gid})
 	for _, p := range plan.Missing {
 		h.dirs[p] = true
@@ -188,12 +188,7 @@ func (h *fakeHost) Own(root string, plan settingsdirs.Plan, uid, gid int) (creat
 		h.owners[p] = owner{uid, gid}
 		created = append(created, p)
 	}
-	for _, p := range plan.Wrong {
-		h.chowns = append(h.chowns, p)
-		h.owners[p] = owner{uid, gid}
-		given = append(given, p)
-	}
-	return created, given, nil
+	return created, nil
 }
 
 // ---- a prompter that records the conversation -------------------------------
@@ -1184,7 +1179,6 @@ func TestAppsFlagNamesTheCatalog(t *testing.T) {
 func TestTheGatewayAddressIsWrittenWithEveryAppOff(t *testing.T) {
 	h := newHarness(t)
 	h.decision.GatewayIP = func(context.Context) (string, error) { return "10.96.0.10", nil }
-	h.decision.Schema = chartAt(t, h.chartDir).Schema
 	opts := h.unattended()
 	opts.Apps = []string{"none"}
 	if _, err := h.run(opts); err != nil {
@@ -1197,7 +1191,6 @@ func TestTheGatewayAddressIsWrittenWithEveryAppOff(t *testing.T) {
 	// With an OIDC app on the write is the same, and a re-run changes nothing.
 	h2 := newHarness(t)
 	h2.decision.GatewayIP = h.decision.GatewayIP
-	h2.decision.Schema = h.decision.Schema
 	on := h2.unattended()
 	on.SetTransient = map[string]string{"apps.beta.token": "tok"}
 	if _, err := h2.run(on); err != nil {
@@ -1467,7 +1460,6 @@ func TestAnUnattendedMissingPathIsOneRefusal(t *testing.T) {
 func TestAGatewayWithNoProxyAddressSaysWhatToRun(t *testing.T) {
 	h := newHarness(t)
 	h.decision.GatewayIP = func(context.Context) (string, error) { return "", nil }
-	h.decision.Schema = chartAt(t, h.chartDir).Schema
 	opts := h.unattended()
 	opts.SetTransient = map[string]string{"apps.beta.token": "tok"}
 	if _, err := h.run(opts); err != nil {
@@ -1484,7 +1476,6 @@ func TestAGatewayWithNoProxyAddressSaysWhatToRun(t *testing.T) {
 // app switched on later still has to believe the login's header.
 func TestThePodNetworkIsWrittenForAnAppThisRunSwitchesOff(t *testing.T) {
 	h := newHarness(t)
-	h.decision.Schema = chartAt(t, "../../charts/s5n").Schema
 	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
 		return []string{"10.244.0.0/16"}, nil
 	}
@@ -1509,6 +1500,39 @@ func TestThePodNetworkIsWrittenForAnAppThisRunSwitchesOff(t *testing.T) {
 	for key, found := range want {
 		if !found {
 			t.Fatalf("the grant has no %s, so an app a later apply switches on cannot trust the login's header", key)
+		}
+	}
+}
+
+// The pod network is written for every proxy key the current chart declares,
+// without asking an older schema first: the old guard is refused in validation.
+func TestThePodNetworkIsWrittenWhateverTheChartsSchema(t *testing.T) {
+	h := newHarness(t)
+	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
+		return []string{"10.244.0.0/16"}, nil
+	}
+	got, err := h.decision.podNetworkAnswers(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("pod network answers: %v", err)
+	}
+	want := map[string]bool{
+		"apps.jellyfin.knownProxies":    false,
+		"apps.navidrome.trustedProxies": false,
+		"apps.nzbget.authorizedIP":      false,
+	}
+	for _, a := range got {
+		if _, ok := want[a.key]; !ok {
+			continue
+		}
+		list, _ := a.value.([]any)
+		if len(list) != 1 || list[0] != "10.244.0.0/16" {
+			t.Fatalf("%s = %v, want the cluster's pod network", a.key, a.value)
+		}
+		want[a.key] = true
+	}
+	for key, found := range want {
+		if !found {
+			t.Fatalf("the grant has no %s", key)
 		}
 	}
 }
@@ -1590,7 +1614,6 @@ func TestASecondRunOverTheSamePodNetworkWritesNothing(t *testing.T) {
 	}
 	h.decision.Catalog = cat
 	h.chartDir = "../../charts/s5n"
-	h.decision.Schema = chartAt(t, h.chartDir).Schema
 	h.decision.GatewayIP = func(context.Context) (string, error) { return "192.0.2.10", nil }
 	h.decision.PodCIDRs = func(context.Context) ([]string, error) {
 		return []string{"10.42.0.0/16", "10.43.0.0/16"}, nil

@@ -1,7 +1,7 @@
 package settingsdirs
 
 // settingsdirs_test.go pins the plan a run shows and the write it makes: a missing
-// directory is created, one with the wrong owner is given back, and neither can be
+// directory is created, one with another owner is refused, and neither can be
 // steered out of the config root by a link. The write runs on a real tree, because
 // the anchor is the thing under test and a fixture cannot stand in for it.
 
@@ -25,31 +25,53 @@ func (h planHost) Lstat(path string) (Stat, error) {
 	return st, nil
 }
 
-// A directory whose owner is not the box's ids is a write the run has to show, beside
-// the ones it has to create, and one that is already right is neither.
-func TestReadNamesTheMissingDirectoriesAndTheWrongOwner(t *testing.T) {
+// A directory whose owner is not the box's ids is refused by name; box never gives
+// an existing settings directory to another owner.
+func TestReadRefusesADirectoryWithAnotherOwner(t *testing.T) {
 	right := Stat{IsDir: true, UID: 1000, GID: 1000}
 	h := planHost{
-		"/srv/s5n/config/sonarr":      right,
-		"/srv/s5n/config/qbittorrent": {IsDir: true, UID: 1000, GID: 1000},
-		"/srv/s5n/config/radarr-4k":   {IsDir: true, UID: 0, GID: 0},
-		"/srv/s5n/config/prowlarr":    {IsDir: true, UID: 1000, GID: 0},
+		"/srv/s5n/config/sonarr":    right,
+		"/srv/s5n/config/radarr-4k": {IsDir: true, UID: 0, GID: 0},
+		"/srv/s5n/config/prowlarr":  {IsDir: true, UID: 1000, GID: 0},
 	}
-	plan, err := Read(h, []string{
-		"/srv/s5n/config/sonarr",
-		"/srv/s5n/config/qbittorrent",
-		"/srv/s5n/config/plex",
-		"/srv/s5n/config/radarr-4k",
-		"/srv/s5n/config/prowlarr",
-	}, 1000, 1000)
+	for _, path := range []string{"/srv/s5n/config/sonarr", "/srv/s5n/config/radarr-4k", "/srv/s5n/config/prowlarr"} {
+		_, err := Read(h, []string{path}, 1000, 1000)
+		if path == "/srv/s5n/config/sonarr" {
+			if err != nil {
+				t.Fatalf("Read(%s): %v", path, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "owned by") {
+			t.Fatalf("Read(%s) = %v, want a refusal naming the path and owner", path, err)
+		}
+	}
+}
+
+// An existing directory with another owner is refused rather than chowned, even
+// when it appeared after the plan read it as missing.
+func TestOwnRefusesAnExistingDirectoryWithAnotherOwner(t *testing.T) {
+	gid := secondGroup(t)
+	root := configRoot(t)
+	sonarr := filepath.Join(root, "sonarr")
+	if err := os.Mkdir(sonarr, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(sonarr)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatal(err)
 	}
-	if got := strings.Join(plan.Missing, " "); got != "/srv/s5n/config/plex" {
-		t.Errorf("missing = %q, want the one that is not there", got)
+
+	_, err = Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), gid)
+	if err == nil || !strings.Contains(err.Error(), sonarr) || !strings.Contains(err.Error(), "owned by") {
+		t.Fatalf("Own = %v, want a refusal naming the path and owner", err)
 	}
-	if got := strings.Join(plan.Wrong, " "); got != "/srv/s5n/config/radarr-4k /srv/s5n/config/prowlarr" {
-		t.Errorf("wrong = %q, want the root-owned one and the one with the wrong group", got)
+	after, statErr := os.Lstat(sonarr)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	if ownerOf(after) != ownerOf(before) {
+		t.Fatalf("%s was given to another owner: %v, want %v", sonarr, ownerOf(after), ownerOf(before))
 	}
 }
 
@@ -60,12 +82,12 @@ func TestOwnCreatesAMissingDirectoryForTheBoxOwner(t *testing.T) {
 	root := configRoot(t)
 	alpha := filepath.Join(root, "alpha")
 
-	created, given, err := Own(root, Plan{Missing: []string{alpha}}, os.Geteuid(), gid)
+	created, err := Own(root, Plan{Missing: []string{alpha}}, os.Geteuid(), gid)
 	if err != nil {
 		t.Fatalf("Own: %v", err)
 	}
-	if len(created) != 1 || created[0] != alpha || len(given) != 0 {
-		t.Fatalf("created %v, given %v, want the one directory made", created, given)
+	if len(created) != 1 || created[0] != alpha {
+		t.Fatalf("created %v, want the one directory made", created)
 	}
 	assertOwner(t, alpha, os.Geteuid(), gid)
 	if info, err := os.Lstat(alpha); err != nil || info.Mode().Perm() != 0o775 {
@@ -73,34 +95,30 @@ func TestOwnCreatesAMissingDirectoryForTheBoxOwner(t *testing.T) {
 	}
 }
 
-// An existing directory with the wrong owner is given to the box's ids and keeps the
-// mode it was made with: box changes one thing, not two.
-func TestOwnGivesAnExistingDirectoryAndKeepsItsMode(t *testing.T) {
-	gid := secondGroup(t)
+// An existing directory with the right owner is left alone: box makes only what
+// is missing and leaves the mode it was made with.
+func TestOwnLeavesAnExistingDirectoryAlone(t *testing.T) {
 	root := configRoot(t)
 	sonarr := filepath.Join(root, "sonarr")
-	if err := os.Mkdir(sonarr, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(sonarr, 0o711); err != nil {
+	if err := os.Mkdir(sonarr, 0o711); err != nil {
 		t.Fatal(err)
 	}
 
-	created, given, err := Own(root, Plan{Wrong: []string{sonarr}}, os.Geteuid(), gid)
+	created, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), os.Getegid())
 	if err != nil {
 		t.Fatalf("Own: %v", err)
 	}
-	if len(created) != 0 || len(given) != 1 || given[0] != sonarr {
-		t.Fatalf("created %v, given %v, want the one directory given", created, given)
+	if len(created) != 0 {
+		t.Fatalf("created %v, want an existing directory left alone", created)
 	}
-	assertOwner(t, sonarr, os.Geteuid(), gid)
+	assertOwner(t, sonarr, os.Geteuid(), os.Getegid())
 	if info, err := os.Lstat(sonarr); err != nil || info.Mode().Perm() != 0o711 {
-		t.Fatalf("%s is %04o after a give, want the 0711 it had: %v", sonarr, info.Mode().Perm(), err)
+		t.Fatalf("%s is %04o, want the 0711 it had: %v", sonarr, info.Mode().Perm(), err)
 	}
 }
 
 // The plan is read before the question and the write comes after it, so the
-// directory read as a plain one can be a link by the time box gives it: the link is
+// directory read as missing can be a link by the time box creates it: the link is
 // refused, and what it points at keeps everything it had.
 func TestOwnRefusesALinkSwappedInAtTheSettingsDirectory(t *testing.T) {
 	root := configRoot(t)
@@ -119,9 +137,9 @@ func TestOwnRefusesALinkSwappedInAtTheSettingsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := Own(root, Plan{Wrong: []string{sonarr}}, os.Geteuid(), os.Getegid())
+	_, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), os.Getegid())
 	if err == nil {
-		t.Fatalf("%s, a link to %s, was given away", sonarr, outside)
+		t.Fatalf("%s, a link to %s, was created through", sonarr, outside)
 	}
 	if !strings.Contains(err.Error(), sonarr) || !strings.Contains(err.Error(), "symlink") {
 		t.Errorf("the refusal does not name the link: %v", err)
@@ -131,25 +149,23 @@ func TestOwnRefusesALinkSwappedInAtTheSettingsDirectory(t *testing.T) {
 	}
 }
 
-// The plan is read before the question, and the kubelet makes a missing subPath too:
-// a directory that appeared in between is given to the box's owner, not refused, so
-// a pod starting during the question cannot stop the run.
-func TestOwnGivesADirectoryThatAppearedSinceTheRead(t *testing.T) {
-	gid := secondGroup(t)
+// A directory that appeared between the read and the write with the box's own
+// owner is left alone, so a pod starting during the question cannot stop the run.
+func TestOwnLeavesADirectoryThatAppearedWithTheBoxOwner(t *testing.T) {
 	root := configRoot(t)
 	sonarr := filepath.Join(root, "sonarr")
 	if err := os.Mkdir(sonarr, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	created, given, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), gid)
+	created, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), os.Getegid())
 	if err != nil {
 		t.Fatalf("Own: %v", err)
 	}
-	if len(created) != 0 || len(given) != 1 || given[0] != sonarr {
-		t.Fatalf("created %v, given %v, want the one directory given", created, given)
+	if len(created) != 0 {
+		t.Fatalf("created %v, want the directory that appeared left alone", created)
 	}
-	assertOwner(t, sonarr, os.Geteuid(), gid)
+	assertOwner(t, sonarr, os.Geteuid(), os.Getegid())
 	if info, err := os.Lstat(sonarr); err != nil || info.Mode().Perm() != 0o755 {
 		t.Fatalf("%s is %04o, want the 0755 the kubelet made: %v", sonarr, info.Mode().Perm(), err)
 	}
@@ -178,7 +194,7 @@ func TestOwnRefusesALinkedConfigRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = Own(root, Plan{Wrong: []string{filepath.Join(root, "sonarr")}}, os.Geteuid(), os.Getegid())
+	_, err = Own(root, Plan{Missing: []string{filepath.Join(root, "sonarr")}}, os.Geteuid(), os.Getegid())
 	if err == nil {
 		t.Fatalf("%s, a link to %s, was taken as the config root", root, other)
 	}
@@ -199,20 +215,17 @@ func TestOwnRefusesAFileInPlaceOfADirectory(t *testing.T) {
 	if err := os.WriteFile(sonarr, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := Own(root, Plan{Wrong: []string{sonarr}}, os.Geteuid(), os.Getegid())
+	_, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), os.Getegid())
 	if err == nil || !strings.Contains(err.Error(), sonarr) {
 		t.Fatalf("a file at a settings path was not refused by name: %v", err)
-	}
-	if _, _, err := Own(root, Plan{Missing: []string{sonarr}}, os.Geteuid(), os.Getegid()); err == nil || !strings.Contains(err.Error(), sonarr) {
-		t.Fatalf("a file at a missing settings path was not refused by name: %v", err)
 	}
 }
 
 // A plan with nothing in it leaves the host alone: a re-run writes nothing.
 func TestOwnWithNothingToDoTouchesNothing(t *testing.T) {
-	created, given, err := Own("/nonexistent/config", Plan{}, os.Geteuid(), os.Getegid())
-	if err != nil || len(created) != 0 || len(given) != 0 {
-		t.Fatalf("an empty plan = %v, %v, %v, want no work and no error", created, given, err)
+	created, err := Own("/nonexistent/config", Plan{}, os.Geteuid(), os.Getegid())
+	if err != nil || len(created) != 0 {
+		t.Fatalf("an empty plan = %v, %v, want no work and no error", created, err)
 	}
 }
 

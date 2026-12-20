@@ -55,8 +55,6 @@ type Decision struct {
 	// in the cluster. A host path backs a static volume from then on, so it does not
 	// move again; moving one is the manual recipe in docs/box.md.
 	Installed func(ctx context.Context, namespace string, vols []seedbox.Volume) (bool, error)
-	// Schema stops init writing a grant key an older release would refuse.
-	Schema []byte
 	// Say is every line init writes; nil writes nothing.
 	Say say.Reporter
 	// Resolver decides Let's Encrypt against self-signed; nil answers "nothing", and
@@ -222,9 +220,6 @@ type Result struct {
 	ValuesChanged []string
 	// Created are the directories init made, owned by the box's uid:gid.
 	Created []string
-	// Given are the settings directories init found owned by someone else and gave to
-	// the box's ids.
-	Given []string
 	// NewPassword says this run supplied one; GeneratedPassword only when box made it,
 	// printed once and nowhere on disk.
 	Login             string
@@ -268,12 +263,12 @@ type Login struct {
 	OIDC []string
 }
 
-// podNetworkAnswers writes the cluster's pod network for every app whose chart
-// declares a proxy key. It does not read the granted app list: a migrate install
-// answers with every app off and switches the plan's on afterwards, and an app
-// switched on then must still believe the login's header. A missing network warns
-// only for an app this run switched on; nothing is on in that case on a migrate
-// install, and the next configure fills it in.
+// podNetworkAnswers writes the cluster's pod network for every app with a proxy
+// key. It does not read the granted app list: a migrate install answers with every
+// app off and switches the plan's on afterwards, and an app switched on then must
+// still believe the login's header. A missing network warns only for an app this run
+// switched on; nothing is on in that case on a migrate install, and the next
+// configure fills it in.
 func (d *Decision) podNetworkAnswers(ctx context.Context, apps []string) ([]answer, error) {
 	if d.PodCIDRs == nil {
 		return nil, nil
@@ -284,13 +279,6 @@ func (d *Decision) podNetworkAnswers(ctx context.Context, apps []string) ([]answ
 		{"navidrome", "trustedProxies", "Navidrome", "Navidrome ignores the login's Remote-User header: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
 		{"nzbget", "authorizedIP", "NZBGet", "NZBGet is left with no authorized addresses: no Node names its pod network yet, so run box configure again once one has its pod CIDR"},
 	} {
-		declared, err := seedbox.Declares(d.Schema, "apps", proxy.app, proxy.key)
-		if err != nil {
-			return nil, err
-		}
-		if !declared {
-			continue
-		}
 		cidrs, err := d.PodCIDRs(ctx)
 		if err != nil {
 			return nil, err
@@ -669,7 +657,7 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	grantAnswers = append(grantAnswers, answer{key: "allow", value: []string{seedbox.All}})
 	grantAnswers = append(grantAnswers, mountAnswers(mountEdits)...)
 	// The node ports last, so the grant reads app by app.
-	for _, p := range d.declaredPorts() {
+	for _, p := range d.Catalog.NodePorts() {
 		if port, ok := ports[p.Key]; ok {
 			grantAnswers = append(grantAnswers, answer{key: p.Key, value: port})
 		}
@@ -730,25 +718,20 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 		if err != nil {
 			return res, err
 		}
-		made, given, err := d.ownSettings(configPath, SettingsDirs(configPath, apps, base), puid, pgid)
+		made, err := d.ownSettings(configPath, SettingsDirs(configPath, apps, base), puid, pgid)
 		if err != nil {
 			return res, err
 		}
 		res.Created = append(res.Created, made...)
-		res.Given = given
 		// The mount points under the data root: a nested mount hides whatever is at
 		// its target, so box makes them itself, owned by the box.
-		pointsMade, pointsGiven, err := d.ensureMountpoints(dataPath, mounts, puid, pgid)
+		pointsMade, err := d.ensureMountpoints(dataPath, mounts, puid, pgid)
 		if err != nil {
 			return res, err
 		}
 		res.Created = append(res.Created, pointsMade...)
-		res.Given = append(res.Given, pointsGiven...)
 		if len(res.Created) > 0 {
 			d.report().Created(res.Created)
-		}
-		if len(res.Given) > 0 {
-			d.report().Given(res.Given, puid, pgid)
 		}
 	}
 

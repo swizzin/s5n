@@ -8,8 +8,8 @@ import (
 
 // Two values reach the release from the grant rather than a file: login (one
 // app's own account is named after it) and knownProxies (the pod network the app
-// trusts a forwarded address from). Both are written only for a chart that
-// declares them, because box reads releases back to its oldest upgrade-from.
+// trusts a forwarded address from). Both are injected unconditionally on every
+// apply, and a chart that does not declare them refuses in validation.
 func TestEffectiveCarriesTheGrantsLoginAndPodNetwork(t *testing.T) {
 	s := loadFixture(t, "values.yaml")
 	// The fixture grant has no login; the one this box was made for does.
@@ -72,8 +72,8 @@ func TestAValuesFileMayNotNameTheGrantsLoginOrPodNetwork(t *testing.T) {
 }
 
 // The chart may only name an AppArmor profile where kubelet accepts one, so the
-// answer reaches Helm from the grant: true where the host enforces AppArmor, false
-// where it does not, and absent for a release whose schema has no such key.
+// answer reaches Helm from the grant: true where the host enforces AppArmor and
+// false where it does not.
 func TestEffectiveCarriesTheHostsAppArmorAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -83,7 +83,6 @@ func TestEffectiveCarriesTheHostsAppArmorAnswer(t *testing.T) {
 	}{
 		{name: "a host that enforces AppArmor", grant: true, chart: realChart, want: true},
 		{name: "a host without AppArmor keeps the chart's false", chart: realChart, want: false},
-		{name: "a release from before the key", grant: true, chart: olderChart, want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, err := Load(copyFixture(t, "grant.yaml"), fixture(t, "values.yaml"))
@@ -119,5 +118,21 @@ func olderChart(t *testing.T) Chart {
 				"required": ["puid", "pgid", "tz"],
 				"properties": {"puid": {"type": "integer"}, "pgid": {"type": "integer"}, "tz": {"type": "string"}}}
 		}}`),
+	}
+}
+
+// An older release's schema without the current keys is refused: box injects
+// them unconditionally rather than checking the schema first.
+func TestEffectiveRefusesAnOlderChartWithoutTheCurrentKeys(t *testing.T) {
+	s, err := Load(copyFixture(t, "grant.yaml"), fixture(t, "values.yaml"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	s.Groups = testGroups()
+	if err := s.SetGrant("global.appArmor", true); err != nil {
+		t.Fatalf("the grant refused the host's AppArmor answer: %v", err)
+	}
+	if _, err := s.Effective(olderChart(t)); err == nil || !strings.Contains(err.Error(), "global.appArmor") {
+		t.Fatalf("Effective = %v, want the injected key refused by the older schema", err)
 	}
 }

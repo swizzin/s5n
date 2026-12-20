@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// A settings directory an older install left owned by another user is given to the
-// box's ids, in the row apply prints for it, and is not counted as one this run made.
-func TestConfigureGivesASettingsDirectoryWithTheWrongOwner(t *testing.T) {
+// A settings directory an older install left owned by another user is refused by
+// name before configure writes any directory or chowns anything.
+func TestConfigureRefusesASettingsDirectoryWithTheWrongOwner(t *testing.T) {
 	h := newHarness(t)
 	h.host.dirs["/srv/s5n/config/alpha"] = true
 	h.host.owners["/srv/s5n/config/alpha"] = owner{0, 0}
@@ -16,41 +16,18 @@ func TestConfigureGivesASettingsDirectoryWithTheWrongOwner(t *testing.T) {
 	h.prompt.multis = [][]string{{"alpha", "beta"}}
 
 	res, err := h.run(h.options())
-	if err != nil {
-		t.Fatalf("init: %v\n%s", err, h.out)
+	if err == nil || !strings.Contains(err.Error(), "/srv/s5n/config/alpha") || !strings.Contains(err.Error(), "owned by") {
+		t.Fatalf("init = %v, want the wrong-owned directory refused by name\n%s", err, h.out)
 	}
-	if contains(res.Created, "/srv/s5n/config/alpha") {
-		t.Fatalf("created = %v, want the directory that was already there left out", res.Created)
+	if len(res.Created) != 0 || len(h.host.owns) != 0 {
+		t.Fatalf("created %v and ran the host's own step %d times, want nothing", res.Created, len(h.host.owns))
 	}
-	if len(res.Given) != 1 || res.Given[0] != "/srv/s5n/config/alpha" {
-		t.Fatalf("given = %v, want only the directory with another owner", res.Given)
-	}
-	if len(h.host.owns) != 1 {
-		t.Fatalf("the host's own step ran %d times, want once", len(h.host.owns))
-	}
-	own := h.host.owns[0]
-	if own.root != "/srv/s5n/config" || own.uid != 1000 || own.gid != 1000 {
-		t.Fatalf("the plan was given root %q and %d:%d, want /srv/s5n/config and 1000:1000", own.root, own.uid, own.gid)
-	}
-	if got := strings.Join(own.plan.Wrong, " "); got != "/srv/s5n/config/alpha" {
-		t.Fatalf("the plan's wrong-owned directories = %q, want alpha", got)
-	}
-	if len(own.plan.Missing) != 0 {
-		t.Fatalf("the plan's missing directories = %v, want none", own.plan.Missing)
-	}
-	out := h.out.String()
-	if !strings.Contains(out, "✓ ownership") || !strings.Contains(out, "1 given to 1000:1000") {
-		t.Fatalf("the receipt does not say the directory was given to the box's owner:\n%s", out)
-	}
-	if strings.Contains(out, "✓ directories") {
-		t.Fatalf("the receipt says a directory was made that was not:\n%s", out)
-	}
-	if got := h.host.owners["/srv/s5n/config/alpha"]; got != (owner{1000, 1000}) {
-		t.Fatalf("alpha is owned by %+v, want 1000:1000", got)
+	if got := h.host.owners["/srv/s5n/config/alpha"]; got != (owner{0, 0}) {
+		t.Fatalf("alpha is owned by %+v, want the 0:0 it had left alone", got)
 	}
 	for _, p := range h.host.chowns {
-		if p == "/srv/s5n/config/beta" {
-			t.Fatalf("beta was already the box's and was chowned again")
+		if p == "/srv/s5n/config/alpha" || p == "/srv/s5n/config/beta" {
+			t.Fatalf("%s was chowned: %v", p, h.host.chowns)
 		}
 	}
 }
@@ -129,10 +106,10 @@ func TestAReRunMakesNoSettingsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-run: %v\n%s", err, h.out)
 	}
-	if len(res.Created) != 0 || len(res.Given) != 0 {
-		t.Fatalf("the re-run made %v and gave %v, want nothing", res.Created, res.Given)
+	if len(res.Created) != 0 {
+		t.Fatalf("the re-run made %v, want nothing", res.Created)
 	}
-	if out := h.out.String(); strings.Contains(out, "✓ directories") || strings.Contains(out, "✓ ownership") {
+	if out := h.out.String(); strings.Contains(out, "✓ directories") {
 		t.Fatalf("the re-run printed a directory row:\n%s", out)
 	}
 }

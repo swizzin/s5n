@@ -180,7 +180,21 @@ var switchFlags = map[string]bool{
 	"undo":         true,
 	"plex-minimal": true,
 	"details":      true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
-	"export": true, "trust-network-policy": true,
+	"export": true,
+}
+
+// Help offers no --trust-network-policy switch: an unprovable cluster or image
+// stops the apply rather than taking the operator's word.
+func TestHelpOffersNoTrustNetworkPolicyFlag(t *testing.T) {
+	for _, args := range []string{"apply -h", "migrate apply -h"} {
+		out, errOut, code := runHelp(t, args)
+		if code != 0 || errOut != "" {
+			t.Fatalf("box %s exited %d; stderr:\n%s", args, code, errOut)
+		}
+		if strings.Contains(out, "--trust-network-policy") {
+			t.Fatalf("box %s still offers --trust-network-policy:\n%s", args, out)
+		}
+	}
 }
 
 func TestHelpEntryPoints(t *testing.T) {

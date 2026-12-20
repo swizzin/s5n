@@ -442,7 +442,7 @@ func runAllowOnce(ctx context.Context, o *appFlags, command, word string, allow 
 			out.Error(err)
 			os.Exit(1)
 		}
-		ports, err := setup.AssignPorts(ctx, files.cat, files.chart.Schema, granted, files.sb.Grant.Map(), nodePorts(*o.kubeconfig), nil)
+		ports, err := setup.AssignPorts(ctx, files.cat, granted, files.sb.Grant.Map(), nodePorts(*o.kubeconfig), nil)
 		if err != nil {
 			out.Error(err)
 			os.Exit(1)
