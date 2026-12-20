@@ -156,3 +156,21 @@ func TestNewerPlanNamesTheWritingBox(t *testing.T) {
 		}
 	}
 }
+
+// A version 2 plan could leave data empty or null for no data root; both still
+// read as a plan with no data.
+func TestV2PlanWithEmptyDataReads(t *testing.T) {
+	for _, src := range []string{
+		"version: 2\ndata:\napps: {}\n",
+		"version: 2\ndata: null\napps: {}\n",
+	} {
+		p, err := Parse([]byte(src))
+		if err != nil {
+			t.Errorf("Parse(%q) = %v, want no data root", src, err)
+			continue
+		}
+		if len(p.Data) != 0 {
+			t.Errorf("Parse(%q).Data = %#v, want empty", src, p.Data)
+		}
+	}
+}

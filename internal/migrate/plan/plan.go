@@ -180,6 +180,10 @@ func ParseWithBox(data []byte, box string) (*Plan, error) {
 	if raw.Data.Kind != 0 {
 		switch raw.Version {
 		case 2:
+			if raw.Data.Kind == yaml.ScalarNode && raw.Data.Tag == "!!null" {
+				// A version 2 plan could leave `data:` empty or null for no data root.
+				break
+			}
 			if raw.Data.Kind != yaml.MappingNode {
 				return nil, &Error{Problems: []string{"data: version 2 writes one data root, and this is not a mapping"}}
 			}
