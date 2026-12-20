@@ -40,9 +40,9 @@ func (l DefaultLayout) Config() string {
 	return filepath.Join(l.Root, "config")
 }
 
-// defaultLayout chooses where a seedbox's data and config live by default. It
-// follows the filesystem holding the puid's passwd home; with no account for the
-// puid yet it follows the configured HOME base, and names the account then.
+// defaultLayout chooses where a seedbox's data and config live by default: on
+// the filesystem holding the puid's own passwd home, or with no entry yet the
+// configured HOME base under DefaultLogin, naming that absence in the reason.
 func (d *Decision) defaultLayout(opts Options, grantNow map[string]any, reRun bool) (DefaultLayout, error) {
 	puid := opts.PUID
 	if !opts.PUIDSet && reRun {
@@ -79,7 +79,9 @@ func entryForPUID(users []homeguard.User, puid int) (homeguard.User, bool) {
 	return userByUID(users, puid)
 }
 
-// accountLayout is the default for a uid that has a passwd entry.
+// accountLayout is the default for a uid with a passwd entry: the entry's name
+// and home are the account's, and a home on /, with no usable home, or on an
+// unsafe mount falls back to /srv.
 func (d *Decision) accountLayout(entry homeguard.User, puid int, span string, users []homeguard.User, mounts []Mount) (DefaultLayout, error) {
 	name := entry.Name
 	if err := validSeedboxName(name); err != nil {
@@ -107,7 +109,9 @@ func (d *Decision) accountLayout(entry homeguard.User, puid int, span string, us
 	return DefaultLayout{Root: root, Reason: reason}, nil
 }
 
-// newAccountLayout is the default for a uid with no passwd entry yet.
+// newAccountLayout is the default for a uid with no passwd entry yet: the name
+// is DefaultLogin, never the web login or invoking user, and the path follows
+// the configured HOME base; the reason says the account does not exist yet.
 func (d *Decision) newAccountLayout(opts Options, puid int, base HomeBase, span string, users []homeguard.User, mounts []Mount) (DefaultLayout, error) {
 	name := strings.TrimSpace(opts.DefaultLogin)
 	if name == "" {
@@ -202,9 +206,9 @@ func canonicalHomePath(host PathHost, path string) string {
 	return path
 }
 
-// loginHomeSpan names the filesystems real login users' homes are on when they
-// span more than one, giving the trailing "; " that joins a reason; empty when
-// homes share one filesystem.
+// loginHomeSpan names the mount points real login users' homes span when that is
+// more than one, giving the trailing "; " the reason uses so the report says the
+// chooser followed the puid user's own home; empty when homes share a filesystem.
 func loginHomeSpan(host PathHost, users []homeguard.User, mounts []Mount) string {
 	seen := map[string]bool{}
 	for _, u := range users {

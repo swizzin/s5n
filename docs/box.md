@@ -283,19 +283,14 @@ for a link to someone else's, and their next pod start mounts it.
   seedbox's puid:pgid.
   Root's own seedbox is exempt, since its user can already become root, which keeps
   existing installs with data under `/home/<user>` adoptable.
-- **The default follows the home filesystem.** box reads the passwd entry for the
-  account that owns the files (the puid) and puts the seedbox at
-  `<that home's filesystem mount point>/s5n/<user>/{data,config}`; when the home
-  filesystem is `/`, it uses `/srv/s5n/<user>/{data,config}`. A user with no passwd
-  entry yet uses the configured `HOME` base from `/etc/default/useradd` or
-  `/etc/adduser.conf`, and the report says the account does not exist yet. When
-  login homes span several filesystems, box uses the one holding that user's own
-  home and names it in the report. The per-user directory is owned by `root:<user>`
-  with mode 0750, so other users can't list it. It is only the default: root can
-  give any paths at `configure` or `adduser` (planned): a pool, a union filesystem,
-  a dataset per user, config on a separate disk, as long as the rule above holds.
-  Hardlinks only matter inside `data`, so data and config may sit on different
-  filesystems.
+- **The default follows the homes.** box puts a seedbox at
+  `<mount>/s5n/<user>/{data,config}` on the filesystem that holds the user's home,
+  or at `/srv/s5n/<user>/{data,config}` when that is `/`. `<mount>/s5n/<user>` is
+  owned by `root:<user>` with mode 0750, so other users can't list it. It is only
+  the default: root can give any paths at `configure` or `adduser` (planned): a
+  pool, a union filesystem, a dataset per user, config on a separate disk, as long
+  as the rule above holds. Hardlinks only matter inside `data`, so data and config
+  may sit on different filesystems.
 - **A user's puid is their OS uid.** What they see over SSH is what the apps wrote, owned
   by them.
 - **The home directory is an ordinary home:** dotfiles, `~/.ssh`, the values file and the
