@@ -941,13 +941,19 @@ func validatePortalPaths(app *App) []string {
 			problems = append(problems, fmt.Sprintf("%s: apps.%s signs its users in itself, so its whole path already bypasses the login; drop the entry", where, app.Name))
 			continue
 		}
-		under := false
+		equal := false
 		for _, cp := range app.ClientPaths {
 			if p == cp {
 				problems = append(problems, fmt.Sprintf("%s: %q is one of apps.%s's clientPaths, not under it; a portal path carves a prefix out of the bypass", where, p, app.Name))
-				under = true
+				equal = true
 				break
 			}
+		}
+		if equal {
+			continue
+		}
+		under := false
+		for _, cp := range app.ClientPaths {
 			if strings.HasPrefix(p, cp+"/") {
 				under = true
 				break

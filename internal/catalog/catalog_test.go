@@ -755,6 +755,11 @@ func TestHostileManifestIsNamed(t *testing.T) {
 			wants:    []string{"apps.alpha.portalPaths[0]", "not under", "clientPaths"},
 		},
 		{
+			name:     "portal path equal to a later client path",
+			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    clientPaths: [/rest, /rest/auth]\n    portalPaths: [/rest/auth]", 1),
+			wants:    []string{"apps.alpha.portalPaths[0]", "not under", "clientPaths"},
+		},
+		{
 			name:     "portal path on an app with its own sign-in",
 			manifest: strings.Replace(miniManifest, "default: true", "default: true\n    login: own\n    clientPaths: [/rest]\n    portalPaths: [/rest/auth]", 1),
 			wants:    []string{"apps.alpha.portalPaths[0]", "signs its users in itself"},

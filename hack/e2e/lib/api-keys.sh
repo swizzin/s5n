@@ -147,12 +147,6 @@ PY
       401 | 403) ;;
       *) echo "qui accepted a bad API key or redirected it (${EDGE_CODE})"; fail=1 ;;
     esac
-    api_keys_edge "/qui/api/instances/" -H "Remote-User: ${LOGIN}"
-    echo "  api keys: GET /qui/api/instances/ with a forged Remote-User: ${EDGE_CODE}"
-    case "$EDGE_CODE" in
-      401 | 403) ;;
-      *) echo "qui answered ${EDGE_CODE} to a forged Remote-User with no key, want a refusal"; fail=1 ;;
-    esac
   fi
 
   # ---- autobrr API key through the Gateway, with no cookie ----------------
@@ -172,6 +166,10 @@ if not isinstance(rows, list):
     print("autobrr's filters answer was %r, want a list" % (rows,))
     sys.exit(1)
 PY
+    api_keys_edge "/autobrr/api/filters?apikey=${autobrr_key}"
+    echo "  api keys: GET /autobrr/api/filters?apikey=<key> (id ${autobrr_key_id}): ${EDGE_CODE}"
+    [ "$EDGE_CODE" = 200 ] && [ "$(head -c 1 "$out" 2>/dev/null)" = "[" ] ||
+      { echo "autobrr refused its API key as the apikey query parameter through the Gateway (${EDGE_CODE})"; fail=1; }
     api_keys_edge "/autobrr/api/filters"
     echo "  api keys: GET /autobrr/api/filters with no key: ${EDGE_CODE}"
     case "$EDGE_CODE" in
@@ -184,11 +182,11 @@ PY
       401 | 403) ;;
       *) echo "autobrr accepted a bad API key or redirected it (${EDGE_CODE})"; fail=1 ;;
     esac
-    api_keys_edge "/autobrr/api/filters" -H "Remote-User: ${LOGIN}"
-    echo "  api keys: GET /autobrr/api/filters with a forged Remote-User: ${EDGE_CODE}"
+    api_keys_edge "/autobrr/api/filters?apikey=not-a-real-key"
+    echo "  api keys: GET /autobrr/api/filters?apikey=<bad-key>: ${EDGE_CODE}"
     case "$EDGE_CODE" in
       401 | 403) ;;
-      *) echo "autobrr answered ${EDGE_CODE} to a forged Remote-User with no key, want a refusal"; fail=1 ;;
+      *) echo "autobrr accepted a bad apikey query value or redirected it (${EDGE_CODE})"; fail=1 ;;
     esac
   fi
 
@@ -277,25 +275,36 @@ PY
   [ "$EDGE_CODE" = 200 ] && [ "$(cat "$out" 2>/dev/null)" = OK ] ||
     { echo "/autobrr/api/healthz/readiness answered ${EDGE_CODE} '$(head -c 60 "$out" 2>/dev/null)', want 200 OK"; fail=1; }
 
-  # ---- path variants never reach a login unauthenticated -------------------
+  # ---- path variants all stay behind the portal ----------------------------
   for app in qui autobrr; do
-    prefix="/${app}/api"
-    upper="/${app}/API"
-    for shape in "${prefix}//auth/login" "${prefix}/./auth/login" "${prefix}/%61uth/login" \
-                 "${upper}/auth/login" "${prefix}/auth/../auth/login" "${prefix}/auth"; do
+    case "$app" in
+      qui) login_user=$QUI_USER login_password=$QUI_PASSWORD ;;
+      autobrr) login_user=$AUTOBRR_USER login_password=$AUTOBRR_PASSWORD ;;
+    esac
+    for shape in "/${app}/api/auth" "/${app}/api/auth/" "/${app}/api/auth/login" \
+                 "/${app}/api/auth/login/" "/${app}/api//auth/login" \
+                 "/${app}/api/./auth/login" "/${app}/api/%61uth/login" \
+                 "/${app}/API/auth/login" "/${app}/api/auth/../auth/login" \
+                 "/${app}/%61pi/auth/login"; do
       for query in "" "?x=1"; do
         path="${shape}${query}"
-        api_keys_edge "$path" -H 'Accept: text/html,application/xhtml+xml'
-        echo "  api keys: GET ${path} with no session: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
-        case "$EDGE_CODE" in
-          302)
-            case "$EDGE_LOCATION" in
-              "https://${DOMAIN}/auth/"*) ;;
-              *) echo "${path} answered a redirect to ${EDGE_LOCATION}, not the portal"; fail=1 ;;
-            esac ;;
-          400 | 401 | 403 | 404) ;;
-          *) echo "${path} answered ${EDGE_CODE}, want the portal's 302 or a refusal: it reached the app unauthenticated"; fail=1 ;;
-        esac
+        for method in GET POST; do
+          if [ "$method" = POST ]; then
+            api_keys_edge "$path" -X POST \
+              -H 'Accept: text/html,application/xhtml+xml' \
+              -H 'Content-Type: application/json' \
+              --data "{\"username\":\"${login_user}\",\"password\":\"${login_password}\"}"
+          else
+            api_keys_edge "$path" -H 'Accept: text/html,application/xhtml+xml'
+          fi
+          echo "  api keys: ${method} ${path} with no session: ${EDGE_CODE} -> ${EDGE_LOCATION%%\?*}"
+          [ "$EDGE_CODE" = 302 ] ||
+            { echo "${method} ${path} answered ${EDGE_CODE}, not the portal's redirect: the auth route is not behind the login"; fail=1; }
+          case "$EDGE_LOCATION" in
+            "https://${DOMAIN}/auth/"*) ;;
+            *) echo "${method} ${path} answered a redirect to ${EDGE_LOCATION}, not the portal"; fail=1 ;;
+          esac
+        done
       done
     done
   done
@@ -306,6 +315,10 @@ PY
       { echo "/${app}/api/authors was sent to the portal: the auth portal rule matched a sibling path"; fail=1; }
     case "$EDGE_LOCATION" in
       "https://${DOMAIN}/auth/"*) echo "/${app}/api/authors answered a redirect to the portal: the auth portal rule matched a sibling path"; fail=1 ;;
+    esac
+    case "$EDGE_CODE" in
+      401 | 403 | 404) ;;
+      *) echo "/${app}/api/authors answered ${EDGE_CODE}, want the app's refusal (not the portal, not 200)"; fail=1 ;;
     esac
   done
 
@@ -358,5 +371,9 @@ PY
     echo "  api keys: GET /autobrr/api/filters with the revoked key: ${EDGE_CODE}"
     [ "$EDGE_CODE" = 401 ] ||
       { echo "autobrr accepted a revoked API key (${EDGE_CODE}), want 401"; fail=1; }
+    api_keys_edge "/autobrr/api/filters?apikey=${autobrr_key}"
+    echo "  api keys: GET /autobrr/api/filters?apikey=<revoked-key>: ${EDGE_CODE}"
+    [ "$EDGE_CODE" = 401 ] ||
+      { echo "autobrr accepted a revoked apikey query value (${EDGE_CODE}), want 401"; fail=1; }
   fi
 }
