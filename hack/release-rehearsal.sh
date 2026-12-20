@@ -159,7 +159,7 @@ git -C "$clone" config user.name rehearsal
 git -C "$clone" config user.email rehearsal@example.com
 # The clone runs this checkout's script, not the committed one, so a maintainer rehearsing
 # an edit does not rehearse the commit before it. In CI the two are the same bytes.
-cp -p "$release" "$clone/hack/release.sh"
+stage_release "$clone"
 
 # b.1: no s5n-v* tag at all -- the --all branch, the first release's body. No workflow run
 # reaches this state (ci.yaml creates the tag before it calls), so the empty body here is
@@ -266,7 +266,7 @@ git -C "$rclone" remote set-url origin "$rclone"
 git -C "$rclone" tag -l 's5n-v*' | xargs -r git -C "$rclone" tag -d >/dev/null
 # The previous release, so the automatic version route reports has a tag above it.
 git -C "$rclone" tag "s5n-v${chart_version}"
-cp -p "$release" "$rclone/hack/release.sh"
+stage_release "$rclone"
 route_dir="$tmp/route"
 mkdir -p "$route_dir"
 
@@ -337,7 +337,7 @@ expect_ok "route -> package-chart: the automatic chart is packaged at ${called_v
 echo "== e. the signed checksums"
 sclone="$tmp/clone-sign"
 git clone --no-local --quiet . "$sclone"
-cp -p "$release" "$sclone/hack/release.sh"
+stage_release "$sclone"
 cp -p hack/sign/main.go "$sclone/hack/sign/main.go"
 cp -p internal/selfupdate/*.go "$sclone/internal/selfupdate/"
 cp -p internal/release/signature.go "$sclone/internal/release/"
@@ -554,7 +554,7 @@ fi
 # checkout has not committed yet is still the baseline.
 iclone="$tmp/clone-image"
 git clone --no-local --quiet . "$iclone"
-cp -p "$release" "$iclone/hack/release.sh"
+stage_release "$iclone"
 base=$("$iclone/hack/release.sh" image-inputs)
 
 # The same bytes at another path hash the same: no absolute path is in the hash.
@@ -958,6 +958,7 @@ else
   bad "previous-tag(no stable tag): exit ${rc}, output '${out}'"
 fi
 
+# shellcheck disable=SC2016 # the Python checks literal GitHub expressions
 run python3 -c 'import re, sys
 text = open(sys.argv[1]).read()
 def job(name):
