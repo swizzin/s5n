@@ -41,6 +41,9 @@ type fixture struct {
 	// device says which paths share a filesystem; nil puts every fixture path on
 	// one filesystem.
 	device func(path string) (uint64, error)
+	// rootDir resolves computed roots against the host's filesystem; nil keeps
+	// fixture paths as written, since the fixture's hosts do not exist.
+	rootDir func(path string) string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -312,6 +315,10 @@ func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 	if device == nil {
 		device = func(string) (uint64, error) { return 0, nil }
 	}
+	rootDir := f.rootDir
+	if rootDir == nil {
+		rootDir = func(p string) string { return p }
+	}
 	return Discover(context.Background(), NewDirectory(f.manifests), Options{
 		Variants:    f.variants,
 		Categories:  f.categories,
@@ -320,6 +327,7 @@ func (f *fixture) tryDiscover(t *testing.T) (*plan.Plan, Report, error) {
 		DataPath:    f.dataPath,
 		AskDataRoot: f.askDataRoot,
 		Device:      device,
+		RootDir:     rootDir,
 		// The plan records when the source was read; a whole-plan comparison
 		// needs the clock to be the test's, not the wall's.
 		Now: func() time.Time { return readAt },

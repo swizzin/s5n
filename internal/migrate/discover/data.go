@@ -105,11 +105,12 @@ func (d *discovery) findData(ctx context.Context) ([]plan.Data, error) {
 		d.note("%s", mediaNote)
 	}
 	downloads := path.Base(downloadsHost)
-	var media string
-	if len(mediaHosts) > 0 {
-		if media, err = mediaName(root, mediaHosts); err != nil {
-			return nil, err
-		}
+	media, mediaErr, deferred := d.mediaUnderRoot(root, mediaHosts)
+	if mediaErr != nil {
+		return nil, mediaErr
+	}
+	if deferred {
+		media = ""
 	}
 	data := &plan.Data{Root: root, Downloads: downloads, Media: media}
 	if media != "" {
@@ -119,9 +120,16 @@ func (d *discovery) findData(ctx context.Context) ([]plan.Data, error) {
 	if err != nil {
 		return nil, err
 	}
-	if media != "" && data.Downloads == data.Media {
-		return nil, movedByHand(data.Root, downloadsHost, mediaHosts,
-			fmt.Sprintf("the downloads and the library are both under %s", path.Join(data.Root, data.Media)))
+	primary := &entries[0]
+	if deferred {
+		if primary.Media, primary.Folders, err = d.mediaOnRoot(primary, mediaHosts, placed); err != nil {
+			return nil, err
+		}
+		media = primary.Media
+	}
+	if media != "" && primary.Downloads == primary.Media {
+		return nil, movedByHand(primary.Root, downloadsHost, mediaHosts,
+			fmt.Sprintf("the downloads and the library are both under %s", path.Join(primary.Root, primary.Media)))
 	}
 	return entries, nil
 }
@@ -221,11 +229,12 @@ func (d *discovery) findDataWithoutClient(ctx context.Context) ([]plan.Data, err
 	if note != "" {
 		d.note("%s", note)
 	}
-	var media string
-	if len(mediaHosts) > 0 {
-		if media, err = mediaName(root, mediaHosts); err != nil {
-			return nil, err
-		}
+	media, mediaErr, deferred := d.mediaUnderRoot(root, mediaHosts)
+	if mediaErr != nil {
+		return nil, mediaErr
+	}
+	if deferred {
+		media = ""
 	}
 	downloads, downloadsHost := d.downloadsUnder(root, media)
 	data := &plan.Data{Root: root, Downloads: downloads, Media: media}
@@ -236,11 +245,49 @@ func (d *discovery) findDataWithoutClient(ctx context.Context) ([]plan.Data, err
 	if err != nil {
 		return nil, err
 	}
-	if downloads != "" && data.Downloads == data.Media {
-		return nil, movedByHand(data.Root, downloadsHost, mediaHosts,
-			fmt.Sprintf("the downloads and the library are both under %s", path.Join(data.Root, data.Media)))
+	primary := &entries[0]
+	if deferred {
+		if primary.Media, primary.Folders, err = d.mediaOnRoot(primary, mediaHosts, placed); err != nil {
+			return nil, err
+		}
+		media = primary.Media
+	}
+	if downloads != "" && primary.Downloads == primary.Media {
+		return nil, movedByHand(primary.Root, downloadsHost, mediaHosts,
+			fmt.Sprintf("the downloads and the library are both under %s", path.Join(primary.Root, primary.Media)))
 	}
 	return entries, nil
+}
+
+// mediaUnderRoot names the library directory under root when every root folder
+// is under it. A folder outside root waits for the widened root or an extra
+// mount, so the caller names it after expandData instead.
+func (d *discovery) mediaUnderRoot(root string, hosts []string) (media string, err error, deferred bool) {
+	if len(hosts) == 0 {
+		return "", nil, false
+	}
+	for _, h := range hosts {
+		if _, ok := trimDir(h, root); !ok {
+			return "", nil, true
+		}
+	}
+	media, err = mediaName(root, hosts)
+	return media, err, false
+}
+
+// mediaOnRoot names the library directory under the settled primary root, or
+// leaves the primary with no media when the library is on an extra mount.
+func (d *discovery) mediaOnRoot(primary *plan.Data, hosts []string, placed []placed) (string, []plan.MediaFolder, error) {
+	for _, h := range hosts {
+		if _, ok := trimDir(h, primary.Root); !ok {
+			return "", nil, nil
+		}
+	}
+	media, err := mediaName(primary.Root, hosts)
+	if err != nil {
+		return "", nil, err
+	}
+	return media, d.mediaFolders(primary.Root, media, placed), nil
 }
 
 // dataRoot is the root a source with no download client is adopted at: the one
@@ -834,6 +881,12 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	if len(out) > 0 {
 		return out, "", nil
 	}
+	if len(placed) > 0 {
+		// No root folder is under the anchored root: the root may widen to hold
+		// it, or the library may be on an extra mount, so name it after
+		// expandData instead.
+		return placedHosts(placed), "", nil
+	}
 	hosts, note, err := d.siblingLibrary(root, downloadsHost)
 	if err != nil {
 		return nil, "", err
@@ -843,10 +896,6 @@ func (d *discovery) mediaDirs(root, downloadsHost string, placed []placed) ([]st
 	}
 	if hosts, note := d.rootLibrary(root); hosts != nil {
 		return hosts, note, nil
-	}
-	if len(placed) > 0 {
-		return nil, "", fmt.Errorf("every Arr root folder is outside %s (%s), so discovery cannot tell which directory under it is the library",
-			root, strings.Join(placedHosts(placed), ", "))
 	}
 	return nil, fmt.Sprintf("no Arr root folder names the library and no mount holds one under %s, so the plan adopts no library", root), nil
 }

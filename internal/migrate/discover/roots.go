@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -13,6 +15,56 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/seedbox"
 )
+
+// canonicalPath resolves the links in the part of p that exists, leaving a
+// missing tail as written: two mounts that spell one directory through a link
+// are one directory when their roots are compared.
+func canonicalPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := p
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// existingDirRoot walks root up to the nearest existing directory. A data root
+// is a directory box mounts; a stored path that names a file, or one the app
+// would have created, therefore resolves to the directory that holds it.
+func existingDirRoot(root string) string {
+	for {
+		info, err := os.Stat(root)
+		if err == nil {
+			if info.IsDir() {
+				return root
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return root
+		}
+		parent := path.Dir(root)
+		if parent == root {
+			return root
+		}
+		root = parent
+	}
+}
 
 // device returns the filesystem id of a host path. The real one is st_dev; a
 // test hands its own through Options.Device. A stored path may not exist yet (a
@@ -43,6 +95,7 @@ func (d *discovery) device(p string) (uint64, error) {
 // primary root's filesystem widens to hold every stored path on it, and every
 // other filesystem gets its own root as an extra mount.
 func (d *discovery) expandData(ctx context.Context, primary *plan.Data, placed []placed) ([]plan.Data, error) {
+	primary.Root = canonicalPath(primary.Root)
 	if problem := plan.RootProblem(primary.Root); problem != "" {
 		return nil, fmt.Errorf("data root: %s", problem)
 	}
@@ -70,7 +123,7 @@ func (d *discovery) expandData(ctx context.Context, primary *plan.Data, placed [
 		d.note("%s", primary.Why)
 	}
 	entries := []plan.Data{*primary}
-	extra, err := extraRoots(groups)
+	extra, err := d.extraRoots(groups)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +136,30 @@ func (d *discovery) expandData(ctx context.Context, primary *plan.Data, placed [
 		d.note("%s is another filesystem, served at /data/%s (%s stored paths there); hardlinks do not cross filesystems, so the Arrs copy on import there",
 			g.root, name, strings.Join(apps, ", "))
 	}
+	if err := checkRootsApart(entries); err != nil {
+		return nil, err
+	}
 	return entries, nil
+}
+
+// checkRootsApart refuses roots that overlap: one filesystem mounted inside
+// another data root cannot be a second root side by side at /data.
+func checkRootsApart(entries []plan.Data) error {
+	for i := range entries {
+		for j := range entries {
+			if i == j {
+				continue
+			}
+			a, b := entries[i].Root, entries[j].Root
+			if a == b {
+				return fmt.Errorf("data root: %s is both %s and %s; move one tree beside the other with mv (a rename on one filesystem is instant and keeps hardlinks), then run discover again", a, entries[i].Mount, entries[j].Mount)
+			}
+			if strings.HasPrefix(a, b+"/") {
+				return fmt.Errorf("data root: %s is inside %s on another filesystem; move one tree beside the other with mv (a rename on one filesystem is instant and keeps hardlinks), then run discover again", a, b)
+			}
+		}
+	}
+	return nil
 }
 
 // groupStoredPaths groups every stored host path by filesystem.
@@ -147,7 +223,7 @@ type rootGroup struct {
 }
 
 // extraRoots settles each non-primary filesystem's deepest common directory.
-func extraRoots(groups map[uint64][]storedPath) ([]rootGroup, error) {
+func (d *discovery) extraRoots(groups map[uint64][]storedPath) ([]rootGroup, error) {
 	byRoot := map[string]*rootGroup{}
 	var order []string
 	for _, list := range groups {
@@ -156,6 +232,11 @@ func extraRoots(groups map[uint64][]storedPath) ([]rootGroup, error) {
 			paths[i] = s.host
 		}
 		root := commonDir(paths)
+		if d.opt.RootDir != nil {
+			root = d.opt.RootDir(root)
+		} else {
+			root = existingDirRoot(root)
+		}
 		if problem := plan.RootProblem(root); problem != "" {
 			return nil, fmt.Errorf("data root: %s", problem)
 		}

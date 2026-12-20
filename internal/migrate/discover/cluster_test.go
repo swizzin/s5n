@@ -109,6 +109,7 @@ func TestClusterReadsALiveSource(t *testing.T) {
 				{From: "/config", To: "/config"},
 				{From: "/library/Downloads", To: "/data/downloads"},
 				{From: "/library/media", To: "/data/media"},
+				{From: "/library", To: "/data"},
 			},
 		},
 		"qbittorrent": {

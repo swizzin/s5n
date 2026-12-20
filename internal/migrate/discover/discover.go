@@ -262,6 +262,11 @@ type Options struct {
 	// Device returns the filesystem id of a host path, so discovery can group
 	// stored paths by filesystem. Nil means st_dev on this host.
 	Device func(path string) (uint64, error)
+	// RootDir turns a data root into the directory box can serve: the path
+	// itself when it is a directory, else the nearest existing directory
+	// ancestor (a file's parent counts). Nil means this host's filesystem; a
+	// test with paths that do not exist keeps them as written.
+	RootDir func(path string) string
 }
 
 // Report is everything the operator should see that the plan does not hold.
@@ -660,5 +665,8 @@ func (wl Workload) hostDirOf(c Container, containerPath string) (string, bool) {
 		best = len(path.Clean(m.Path))
 		host = path.Join(vol.HostPath, rest)
 	}
-	return host, best >= 0
+	if best < 0 {
+		return "", false
+	}
+	return canonicalPath(host), true
 }

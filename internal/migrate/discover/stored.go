@@ -106,6 +106,10 @@ func (d *discovery) appStoredPaths(ctx context.Context, in *instance) ([]string,
 		return d.plexStoredPaths(ctx, in)
 	case appSyncthing:
 		return d.syncthingStoredPaths(in)
+	case appJellyfin:
+		return d.jellyfinStoredPaths(ctx, in)
+	case appEmby:
+		return d.embyStoredPaths(ctx, in)
 	case navidromeApp:
 		if in.musicFolder != "" {
 			return []string{in.musicFolder}, nil
@@ -660,9 +664,14 @@ func plexPrefsPaths(raw []byte) []string {
 				continue
 			}
 			switch a.Name.Local {
-			case "TranscoderTempDirectory", "ButlerDatabaseBackupPath", "customCertificatePath", "iTunesLibraryXmlPath":
+			case "TranscoderTempDirectory", "ButlerDatabaseBackupPath":
 				if strings.TrimSpace(a.Value) != "" {
 					out = append(out, strings.TrimSpace(a.Value))
+				}
+			case "customCertificatePath", "iTunesLibraryXmlPath":
+				// A file path names its directory as the data root.
+				if v := strings.TrimSpace(a.Value); path.IsAbs(v) {
+					out = append(out, path.Dir(v))
 				}
 			}
 		}

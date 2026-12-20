@@ -180,7 +180,7 @@ func (d *discovery) pathRules(in *instance, data []plan.Data) []plan.PathRule {
 	// Navidrome's library root is one row, and the chart's music folder is a
 	// category under the media tree: the rule comes before the mount's so the
 	// same From keeps it, and a mount root is not taken for the library.
-	if in.app == navidromeApp {
+	if in.app == navidromeApp && !d.navidromeOnExtraRoot(in, data) {
 		for _, r := range d.navidromeRules(in) {
 			if !seen[r.From] {
 				seen[r.From] = true
@@ -210,7 +210,8 @@ func (d *discovery) pathRules(in *instance, data []plan.Data) []plan.PathRule {
 			}
 			continue
 		}
-		out, covered := dataMountRules(path.Clean(m.Path), vol.HostPath, data)
+		hostMount := canonicalPath(vol.HostPath)
+		out, covered := dataMountRules(path.Clean(m.Path), hostMount, data)
 		if !covered {
 			d.rep.Ignored = append(d.rep.Ignored, Ignored{
 				App: in.name, Mount: path.Clean(m.Path), Volume: vol.String(), Host: vol.HostPath,
@@ -246,6 +247,17 @@ func dataMountRules(mountPath, hostMount string, data []plan.Data) ([]plan.PathR
 	for i := range data {
 		root := &data[i]
 		if root.Mount == "" {
+			if relRoot, ok := trimDir(root.Root, hostMount); ok {
+				// The mount is the root or an ancestor of it: the root sits
+				// inside the mount at mountPath/<relRoot>.
+				covered = true
+				atRoot := mountPath
+				if relRoot != "" {
+					atRoot = path.Join(mountPath, relRoot)
+				}
+				out = append(out, mountRules(atRoot, "", root)...)
+				continue
+			}
 			if rel, ok := trimDir(hostMount, root.Root); ok {
 				covered = true
 				out = append(out, mountRules(mountPath, rel, root)...)
@@ -258,6 +270,29 @@ func dataMountRules(mountPath, hostMount string, data []plan.Data) ([]plan.PathR
 		}
 	}
 	return out, covered
+}
+
+// navidromeOnExtraRoot reports whether Navidrome's music folder is adopted on an
+// extra mount; the mount's own rule then takes it to /data/<name>, and the
+// chart's music folder under the primary media tree is not where it is.
+func (d *discovery) navidromeOnExtraRoot(in *instance, data []plan.Data) bool {
+	if in.musicFolder == "" {
+		return false
+	}
+	host, ok := in.wl.hostDirOf(in.container, in.musicFolder)
+	if !ok {
+		return false
+	}
+	host = canonicalPath(host)
+	for i := range data {
+		if data[i].Mount == "" {
+			continue
+		}
+		if _, ok := trimDir(host, data[i].Root); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ignoredMountWhy says why a host mount is not under any data root.
@@ -288,7 +323,9 @@ func covers(dir, target string) bool {
 
 // mountRules turns one mount into its rules. A mount of the data root names each of
 // its directories the source had; a mount of the library maps onto /data/media and
-// carries the folder rules with it.
+// carries the folder rules with it. A mount above a contract directory (an old
+// root after the root widened, or a parent holding both) names each contract
+// directory below it and keeps the rest under the path it has.
 func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 	if rel == "" {
 		var out []plan.PathRule
@@ -299,14 +336,39 @@ func mountRules(mountPath, rel string, data *plan.Data) []plan.PathRule {
 			out = append(out, plan.PathRule{From: path.Join(mountPath, data.Media), To: "/data/" + plan.MediaDir})
 			out = append(out, folderRules(path.Join(mountPath, data.Media), data)...)
 		}
+		if mountPath != "/data" {
+			out = append(out, plan.PathRule{From: mountPath, To: "/data"})
+		}
 		return out
 	}
-	if data.Media != "" && rel == data.Media {
-		return append([]plan.PathRule{
-			{From: mountPath, To: "/data/" + plan.MediaDir},
-		}, folderRules(mountPath, data)...)
+	var out []plan.PathRule
+	exact := false
+	for _, c := range []struct{ from, to string }{
+		{data.Downloads, plan.DownloadsDir},
+		{data.Media, plan.MediaDir},
+	} {
+		if c.from == "" {
+			continue
+		}
+		switch {
+		case rel == c.from:
+			exact = true
+			out = append(out, plan.PathRule{From: mountPath, To: "/data/" + c.to})
+			if c.to == plan.MediaDir {
+				out = append(out, folderRules(mountPath, data)...)
+			}
+		case strings.HasPrefix(c.from, rel+"/"):
+			at := path.Join(mountPath, strings.TrimPrefix(c.from, rel+"/"))
+			out = append(out, plan.PathRule{From: at, To: "/data/" + c.to})
+			if c.to == plan.MediaDir {
+				out = append(out, folderRules(at, data)...)
+			}
+		}
 	}
-	return []plan.PathRule{{From: mountPath, To: contractPath(rel, data)}}
+	if !exact {
+		out = append(out, plan.PathRule{From: mountPath, To: contractPath(rel, data)})
+	}
+	return out
 }
 
 // extraMountRules maps one app mount that intersects an extra root onto
