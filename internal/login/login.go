@@ -618,19 +618,19 @@ func manifestsFor(host, image, configHash string, oidc bool, lua string, luaOn b
 		Gateway:          platform.GatewayName,
 		// Envoy Gateway installs its proxy fleet in the controller's namespace in
 		// standard mode, the only mode box installs.
-		ProxyNamespace:       platform.EnvoyGatewayNamespace,
-		Host:                 host,
-		Claim:                authelia.ClaimName,
-		ConfigMap:            authelia.ConfigMapName,
-		Secret:               authelia.SecretName,
-		Image:                image,
-		OIDC:                 oidc,
-		OIDCFile:             authelia.OIDCFile,
-		OIDCMount:            authelia.OIDCMountPath,
-		UID:                  authelia.UID,
-		GID:                  authelia.GID,
-		ConfigHash:           configHash,
-		ReservedEscapesRegex: authelia.ReservedEscapesRegexp(seedbox.Instances(values), clientPaths),
+		ProxyNamespace:         platform.EnvoyGatewayNamespace,
+		Host:                   host,
+		Claim:                  authelia.ClaimName,
+		ConfigMap:              authelia.ConfigMapName,
+		Secret:                 authelia.SecretName,
+		Image:                  image,
+		OIDC:                   oidc,
+		OIDCFile:               authelia.OIDCFile,
+		OIDCMount:              authelia.OIDCMountPath,
+		UID:                    authelia.UID,
+		GID:                    authelia.GID,
+		ConfigHash:             configHash,
+		ReservedEscapesRegexes: authelia.ReservedEscapesRegexps(seedbox.Instances(values), clientPaths),
 	}
 	if luaOn {
 		m.Lua = lua

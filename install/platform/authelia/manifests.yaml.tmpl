@@ -281,15 +281,17 @@ spec:
     # Fail closed: an unreachable login refuses the request rather than serving
     # the app.
     failOpen: false
-  # Authelia decodes reserved escapes before its path rules (internal/authorization/types.go:127,149
-  # at 4.39.28); Envoy's PathPrefix lacks that decoding (internal/xds/translator/route.go:289 at v1.10.1).
-  # Refuse an escape directly after a client path; queries and escapes later in a path pass.
+  # Authelia decodes reserved escapes before its path rules (internal/authorization/types.go:127,149 at 4.39.28);
+  # Envoy's PathPrefix lacks that decoding (internal/xds/translator/route.go:289 at v1.10.1).
+  # One rule per client path keeps each CEL regex small; queries and escapes later in a path pass.
   authorization:
     defaultAction: Allow
     rules:
-      - name: deny-reserved-escapes
+      {{- range $i, $pattern := .ReservedEscapesRegexes }}
+      - name: deny-reserved-escapes-{{ $i }}
         action: Deny
-        cel: "request.headers[':path'].matches('{{ .ReservedEscapesRegex }}')"
+        cel: "request.headers[':path'].matches('{{ $pattern }}')"
+      {{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

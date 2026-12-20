@@ -6,6 +6,7 @@ import (
 	"github.com/swizzin/s5n/internal/seedbox"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -131,18 +132,18 @@ func TestRenderConfigurationHasNoTemplateLeftovers(t *testing.T) {
 func TestRenderedDeploymentCarriesThePinnedImage(t *testing.T) {
 	pin := releasetest.Pins(t).Authelia
 	manifests, err := RenderManifests(Manifests{
-		Namespace:            "s5n-system",
-		GatewayNamespace:     "s5n-gateway",
-		Gateway:              "s5n",
-		ProxyNamespace:       "envoy-gateway-system",
-		Host:                 "box.example.com",
-		Claim:                ClaimName,
-		ConfigMap:            ConfigMapName,
-		Image:                pin,
-		UID:                  UID,
-		GID:                  GID,
-		ConfigHash:           ConfigHash([]byte("configuration")),
-		ReservedEscapesRegex: ReservedEscapesRegexp(nil, nil),
+		Namespace:              "s5n-system",
+		GatewayNamespace:       "s5n-gateway",
+		Gateway:                "s5n",
+		ProxyNamespace:         "envoy-gateway-system",
+		Host:                   "box.example.com",
+		Claim:                  ClaimName,
+		ConfigMap:              ConfigMapName,
+		Image:                  pin,
+		UID:                    UID,
+		GID:                    GID,
+		ConfigHash:             ConfigHash([]byte("configuration")),
+		ReservedEscapesRegexes: ReservedEscapesRegexps(nil, nil),
 	})
 	if err != nil {
 		t.Fatalf("RenderManifests: %v", err)
@@ -187,18 +188,18 @@ func TestRenderedDeploymentCarriesThePinnedImage(t *testing.T) {
 // testManifests is one host's login, as init renders it.
 func testManifests() Manifests {
 	return Manifests{
-		Namespace:            "s5n-system",
-		GatewayNamespace:     "s5n-gateway",
-		Gateway:              "s5n",
-		ProxyNamespace:       "envoy-gateway-system",
-		Host:                 "box.example.com",
-		Claim:                ClaimName,
-		ConfigMap:            ConfigMapName,
-		Image:                "docker.io/authelia/authelia:test",
-		UID:                  UID,
-		GID:                  GID,
-		ConfigHash:           ConfigHash([]byte("configuration")),
-		ReservedEscapesRegex: ReservedEscapesRegexp(nil, nil),
+		Namespace:              "s5n-system",
+		GatewayNamespace:       "s5n-gateway",
+		Gateway:                "s5n",
+		ProxyNamespace:         "envoy-gateway-system",
+		Host:                   "box.example.com",
+		Claim:                  ClaimName,
+		ConfigMap:              ConfigMapName,
+		Image:                  "docker.io/authelia/authelia:test",
+		UID:                    UID,
+		GID:                    GID,
+		ConfigHash:             ConfigHash([]byte("configuration")),
+		ReservedEscapesRegexes: ReservedEscapesRegexps(nil, nil),
 	}
 }
 
@@ -288,9 +289,9 @@ func TestRenderedSecurityPolicyRefusesReservedPathEscapes(t *testing.T) {
 		"navidrome":   {"/rest"},
 		"jfa-go":      {"/invite", "/user/invite", "/lang/form", "/css", "/fonts"},
 	}
-	pattern := ReservedEscapesRegexp(instances, clientPaths)
+	patterns := ReservedEscapesRegexps(instances, clientPaths)
 	m := testManifests()
-	m.ReservedEscapesRegex = pattern
+	m.ReservedEscapesRegexes = patterns
 	manifests, err := RenderManifests(m)
 	if err != nil {
 		t.Fatalf("RenderManifests: %v", err)
@@ -299,21 +300,37 @@ func TestRenderedSecurityPolicyRefusesReservedPathEscapes(t *testing.T) {
 	spec, _ := policy["spec"].(map[string]any)
 	authorization, _ := spec["authorization"].(map[string]any)
 	if authorization["defaultAction"] != "Allow" {
-		t.Fatalf("authorization.defaultAction = %v, want Allow with one deny rule", authorization["defaultAction"])
+		t.Fatalf("authorization.defaultAction = %v, want Allow with one deny rule per client path", authorization["defaultAction"])
 	}
 	rules, _ := authorization["rules"].([]any)
-	if len(rules) != 1 {
-		t.Fatalf("authorization.rules = %v, want one deny rule", authorization["rules"])
+	if len(rules) != len(patterns) {
+		t.Fatalf("authorization.rules = %v, want %d deny rules", authorization["rules"], len(patterns))
 	}
-	rule, _ := rules[0].(map[string]any)
-	if rule["name"] != "deny-reserved-escapes" || rule["action"] != "Deny" {
-		t.Fatalf("authorization.rules[0] = %v, want deny-reserved-escapes Deny", rule)
+	regexps := make([]*regexp.Regexp, 0, len(rules))
+	for i, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		wantName := "deny-reserved-escapes-" + strconv.Itoa(i)
+		if rule["name"] != wantName || rule["action"] != "Deny" {
+			t.Fatalf("authorization.rules[%d] = %v, want %s Deny", i, rule, wantName)
+		}
+		wantCEL := "request.headers[':path'].matches('" + patterns[i] + "')"
+		if got, _ := rule["cel"].(string); got != wantCEL {
+			t.Fatalf("authorization.rules[%d].cel = %q, want %q", i, got, wantCEL)
+		}
+		re, err := regexp.Compile(patterns[i])
+		if err != nil {
+			t.Fatalf("pattern %q: %v", patterns[i], err)
+		}
+		regexps = append(regexps, re)
 	}
-	wantCEL := "request.headers[':path'].matches('" + pattern + "')"
-	if got, _ := rule["cel"].(string); got != wantCEL {
-		t.Fatalf("authorization.rules[0].cel = %q, want %q", got, wantCEL)
+	matches := func(path string) bool {
+		for _, re := range regexps {
+			if re.MatchString(path) {
+				return true
+			}
+		}
+		return false
 	}
-	re := regexp.MustCompile(pattern)
 	for _, path := range []string{
 		"/calibre-web/opds%3F/x",
 		"/calibre-web/opds%3f/x",
@@ -322,7 +339,7 @@ func TestRenderedSecurityPolicyRefusesReservedPathEscapes(t *testing.T) {
 		"/jfa-go/user/invite%3Fx",
 		"/calibre-web/opds%3F%3F",
 	} {
-		if !re.MatchString(path) {
+		if !matches(path) {
 			t.Errorf("deny-reserved-escapes does not match dangerous path %q", path)
 		}
 	}
@@ -337,7 +354,7 @@ func TestRenderedSecurityPolicyRefusesReservedPathEscapes(t *testing.T) {
 		"/calibre-web/opds/%253F/x",
 		"/calibre-web/opds%3Ax",
 	} {
-		if re.MatchString(path) {
+		if matches(path) {
 			t.Errorf("deny-reserved-escapes matches safe path %q", path)
 		}
 	}
