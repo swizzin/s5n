@@ -22,6 +22,7 @@ import (
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/update"
 	"github.com/swizzin/s5n/internal/wait"
 )
 
@@ -324,6 +325,9 @@ func (p *Preset) plan(ctx context.Context, opts Options) (Result, error) {
 	}
 	if !state.Exists {
 		return res, fmt.Errorf("no %s release is deployed in %s: a preset rewrites the config of a box that runs", release.ReleaseName, sb.Namespace)
+	}
+	if err := update.CheckInstallFloor(state.ChartVersion); err != nil {
+		return res, err
 	}
 	chart, err := p.Charts.Load(ctx, release.ChartRef{Repo: opts.ChartRepo, Version: state.ChartVersion})
 	if err != nil {

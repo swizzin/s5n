@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+
 	"github.com/swizzin/s5n/internal/qbtconf"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
+	"github.com/swizzin/s5n/internal/update"
 )
 
 // baseConf is a conf as qBittorrent writes one: three of the table's keys, its own save
@@ -264,9 +267,9 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.preset = &Preset{
 		Files:  h.files,
-		Charts: fakeCharts{chart: release.Chart{Version: "0.7.0", Values: []byte(chartValues)}},
+		Charts: fakeCharts{chart: release.Chart{Version: update.InstallFloor, Values: []byte(chartValues)}},
 		Open: func(string) (Release, error) {
-			return fakeRelease{state: release.ReleaseState{Exists: true, ChartVersion: "0.7.0"}}, nil
+			return fakeRelease{state: release.ReleaseState{Exists: true, ChartVersion: update.InstallFloor}}, nil
 		},
 		OpenCluster: func(string) (Cluster, error) { return h.cluster, nil },
 		Confirm:     h.ask,
@@ -324,13 +327,78 @@ func TestRunRefusesAnAppThatIsOff(t *testing.T) {
 
 func TestRunRefusesAChartWithoutThePresetKey(t *testing.T) {
 	h := newHarness(t)
-	h.preset.Charts = fakeCharts{chart: release.Chart{Version: "0.5.0", Values: []byte("apps:\n  qbittorrent:\n    enabled: true\n")}}
+	h.preset.Charts = fakeCharts{chart: release.Chart{Version: update.InstallFloor, Values: []byte("apps:\n  qbittorrent:\n    enabled: true\n")}}
 	_, err := h.preset.Run(context.Background(), options("light"))
 	if err == nil || !strings.Contains(err.Error(), "box update") {
 		t.Fatalf("err = %v, want the old chart refused with the way out", err)
 	}
 	if len(h.cluster.calls) != 0 || len(h.files.calls) != 1 {
 		t.Fatalf("a refused chart read %v and %v", h.files.calls, h.cluster.calls)
+	}
+}
+
+// belowFloor is a release one step below this box's install floor.
+func belowFloor(t *testing.T) string {
+	t.Helper()
+	v := semver.MustParse(update.InstallFloor)
+	major, minor, patch := v.Major(), v.Minor(), v.Patch()
+	switch {
+	case patch > 0:
+		patch--
+	case minor > 0:
+		minor--
+	case major > 0:
+		major--
+	default:
+		t.Fatalf("install floor %s has no version below it", update.InstallFloor)
+	}
+	return fmt.Sprintf("%d.%d.%d", major, minor, patch)
+}
+
+// A release below the install floor is refused before the chart is pulled, the app is asked
+// about or stopped, or anything is written.
+func TestRunRefusesAnInstallBelowTheInstallFloor(t *testing.T) {
+	h := newHarness(t)
+	below := belowFloor(t)
+	h.preset.Charts = fakeCharts{chart: release.Chart{Version: below, Values: []byte(chartValues)}}
+	h.preset.Open = func(string) (Release, error) {
+		return fakeRelease{state: release.ReleaseState{Exists: true, ChartVersion: below}}, nil
+	}
+	_, err := h.preset.Run(context.Background(), options("light"))
+	if err == nil {
+		t.Fatal("the run tuned an install below the install floor")
+	}
+	want := update.CheckInstallFloor(below)
+	if want == nil || err.Error() != want.Error() {
+		t.Fatalf("err = %v, want the floor refusal %v", err, want)
+	}
+	for _, text := range []string{"below the install floor " + update.InstallFloor, "box update"} {
+		if !strings.Contains(err.Error(), text) {
+			t.Errorf("err = %v, want %q", err, text)
+		}
+	}
+	if got := strings.Join(h.files.calls, ","); got != "Load" {
+		t.Errorf("files calls = %s, want only Load", got)
+	}
+	if len(h.ask.asked) != 0 {
+		t.Errorf("asked %d questions: %v", len(h.ask.asked), h.ask.asked)
+	}
+	if len(h.cluster.calls) != 0 {
+		t.Errorf("a refused install touched the cluster: %v", h.cluster.calls)
+	}
+	if len(h.files.written) != 0 || len(h.files.presets) != 0 {
+		t.Errorf("a refused install wrote: conf %q, preset %v", h.files.written, h.files.presets)
+	}
+}
+
+// A release exactly at the install floor still runs.
+func TestRunAtTheInstallFloorProceeds(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.preset.Run(context.Background(), options("light")); err != nil {
+		t.Fatalf("a release at the install floor was refused: %v", err)
+	}
+	if len(h.files.presets) != 1 || len(h.files.written) == 0 {
+		t.Fatalf("the run did not write: presets %v, conf %q", h.files.presets, h.files.written)
 	}
 }
 
