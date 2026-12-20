@@ -154,7 +154,7 @@ func deleteHostCAPods(ctx context.Context, cs kubernetes.Interface, namespace st
 }
 
 // restartHostCAWorkloads rolls the pods that keep the host-CA certificate in
-// their process trust pool, after the anchor ConfigMap changed.
+// their process trust pool, after the anchor ConfigMap was written or replaced.
 func restartHostCAWorkloads(ctx context.Context, cs kubernetes.Interface, namespace string, out say.Reporter) error {
 	old, names, err := deleteHostCAPods(ctx, cs, namespace)
 	if err != nil {
