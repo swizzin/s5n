@@ -216,11 +216,8 @@ storage:
 gateway:
   host: box.example.com
 
-apps:
-  alpha:
-    enabled: true
-  gamma:
-    enabled: true
+allow:
+  - all
 `
 
 // A name is claimed only by an app the box publishes: apps.<app>.route=false leaves the
@@ -229,7 +226,7 @@ apps:
 func TestAnUnpublishedAppClaimsNoHost(t *testing.T) {
 	h := newHarness(t)
 	write(t, h.grantPath, unpublishedGrant)
-	write(t, h.valuesPath, "apps:\n  gamma:\n    route: false\n")
+	write(t, h.valuesPath, "apps:\n  alpha:\n    enabled: true\n  gamma:\n    enabled: true\n    route: false\n")
 	// Only the domain answers: resolving gamma's name would be work nobody asked for, and
 	// its absence must not stop the run.
 	h.decision.Resolver = stubResolver{addrs: map[string][]string{
@@ -258,7 +255,7 @@ func TestAnUnpublishedAppClaimsNoHost(t *testing.T) {
 func TestAnUnpublishedAppsHostOverrideIsNotRefused(t *testing.T) {
 	h := newHarness(t)
 	write(t, h.grantPath, unpublishedGrant)
-	write(t, h.valuesPath, "apps:\n  gamma:\n    route: false\n    host: a.b.box.example.com\n")
+	write(t, h.valuesPath, "apps:\n  alpha:\n    enabled: true\n  gamma:\n    enabled: true\n    route: false\n    host: a.b.box.example.com\n")
 	h.decision.Resolver = stubResolver{addrs: map[string][]string{
 		"box.example.com": {"203.0.113.7"},
 	}}

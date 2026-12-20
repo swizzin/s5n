@@ -195,13 +195,13 @@ back on by hand. Config is deleted only by a typed `--purge` (decided). The conf
 user's, under their uid, so `remove --purge` is theirs too; turning an app off in values never
 deletes.
 
-**Migration (decided).** One grant migration on the first
-`box apply` or `box update` that carries it: each grant `apps.<app>.enabled` and each instance's
-`enabled` move to the user's values file, spliced with comments kept. A user's grant gets
-`allow:` listing exactly the apps that were on, by name, never a group, so nothing widens.
-Root's own grant gets `all`. It raises `upgrade-from` per the version floor policy, and the
-upgrade e2e proves it: a grant from the floor release in, the same apps and instances running
-out.
+**Migration (decided).** A grant written before the allowlist is refused by a box that reads
+only the current shape, naming the key: `apps.<app>.enabled` is the user's values key, and the
+grant has `allow:`. An install below the floor is moved by its stepping stone, whose box still
+carries the grant migration: each grant `apps.<app>.enabled` and each instance's `enabled`
+move to the user's values file, spliced with comments kept. A user's grant gets `allow:`
+listing exactly the apps that were on, by name, never a group, so nothing widens. Root's own
+grant gets `all`.
 
 ### Storage: host paths and claims box creates (decided)
 

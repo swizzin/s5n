@@ -38,9 +38,6 @@ func deployedFor(t *testing.T, f *fakes, chart Chart) map[string]any {
 		t.Fatalf("load the fixture files: %v", err)
 	}
 	sb.Groups = chartGroups(t, chart)
-	if _, err := sb.MigrateGrant(); err != nil {
-		t.Fatal(err)
-	}
 	effective, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		t.Fatalf("effective values: %v", err)

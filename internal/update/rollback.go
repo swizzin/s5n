@@ -328,9 +328,6 @@ func (r *Rollback) plan(ctx context.Context, opts RollbackOptions) (RollbackResu
 		}
 		sb.Groups = cat.AppGroups()
 	}
-	if _, err := sb.MigrateGrant(); err != nil {
-		return res, err
-	}
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		return res, err

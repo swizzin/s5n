@@ -43,14 +43,9 @@ func newHost(t *testing.T) *host {
 		}
 	}
 	write(t, h.conf, baseConf, 0o640)
-	write(t, h.grant, grantApps(true)+"namespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: "+filepath.Join(dir, "data")+"\n  config:\n    path: "+h.root+"\n", 0o600)
-	write(t, h.values, "apps:\n  qbittorrent:\n    preset: \"\"\n", 0o600)
+	write(t, h.grant, "allow: [all]\nnamespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: "+filepath.Join(dir, "data")+"\n  config:\n    path: "+h.root+"\n", 0o600)
+	write(t, h.values, "apps:\n  qbittorrent:\n    enabled: true\n    preset: \"\"\n", 0o600)
 	return h
-}
-
-// grantApps is the part of a grant that says whether qBittorrent is on.
-func grantApps(on bool) string {
-	return fmt.Sprintf("apps:\n  qbittorrent:\n    enabled: %v\n", on)
 }
 
 func write(t *testing.T, path, content string, mode fs.FileMode) {
@@ -235,9 +230,10 @@ func TestLocalWorksUnderALinkedParent(t *testing.T) {
 	values := filepath.Join(dir, "values.yaml")
 	conf := filepath.Join(root, "qbittorrent", "qBittorrent", "qBittorrent.conf")
 	write(t, conf, baseConf, 0o640)
-	body := fmt.Sprintf("apps:\n  qbittorrent:\n    enabled: true\nglobal:\n  puid: %d\nnamespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n",
+	body := fmt.Sprintf("allow: [all]\nglobal:\n  puid: %d\nnamespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n",
 		os.Geteuid(), filepath.Join(dir, "data"), root)
 	write(t, grant, body, 0o600)
+	write(t, values, "apps:\n  qbittorrent:\n    enabled: true\n", 0o600)
 
 	local := &Local{}
 	if _, err := local.Load(grant, values); err != nil {
@@ -362,8 +358,8 @@ func TestLocalRestoresAValuesFileItCreated(t *testing.T) {
 	}
 }
 
-// The grant says which apps a box has; the values file never does.
-func TestLocalReadsWhetherTheAppIsOnFromTheGrant(t *testing.T) {
+// The values file says whether the app is on; the grant never does.
+func TestLocalReadsWhetherTheAppIsOnFromTheValues(t *testing.T) {
 	h := newHost(t)
 	if sb, err := h.local.Load(h.grant, h.values); err != nil || !sb.Enabled {
 		t.Fatalf("Load = %+v, %v; want the app on", sb, err)
@@ -372,9 +368,14 @@ func TestLocalReadsWhetherTheAppIsOnFromTheGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, h.grant, strings.Replace(string(grant), grantApps(true), grantApps(false), 1), 0o600)
-	if sb, err := h.local.Load(h.grant, h.values); err == nil && sb.Enabled {
-		t.Fatal("an app the grant has off was read as on")
+	oldGrant := string(grant)
+	write(t, h.grant, strings.Replace(oldGrant, "allow: [all]", "allow: [sonarr]", 1), 0o600)
+	if sb, err := h.local.Load(h.grant, h.values); err != nil || !sb.Enabled {
+		t.Fatalf("Load = %+v, %v; want the values switch to decide the app", sb, err)
+	}
+	write(t, h.values, "apps:\n  qbittorrent:\n    enabled: false\n    preset: \"\"\n", 0o600)
+	if sb, err := h.local.Load(h.grant, h.values); err != nil || sb.Enabled {
+		t.Fatalf("Load = %+v, %v; want the app off from the values", sb, err)
 	}
 }
 
@@ -436,5 +437,17 @@ func TestLocalLeavesAValuesFileThatAlreadySaysSo(t *testing.T) {
 	}
 	if _, err := os.Stat(h.values); !os.IsNotExist(err) {
 		t.Fatalf("an unset preset wrote a values file: %v", err)
+	}
+}
+
+// An old grant's apps.qbittorrent.enabled is not the app switch: values alone say
+// whether the app is on, so a values file without it leaves the app off.
+func TestLocalLeavesAnOldGrantAppSwitchOff(t *testing.T) {
+	h := newHost(t)
+	write(t, h.grant, fmt.Sprintf("apps:\n  qbittorrent:\n    enabled: true\nnamespace: alice\ngateway:\n  host: box.example.com\nstorage:\n  data:\n    path: %s\n  config:\n    path: %s\n", filepath.Join(h.dir, "data"), h.root), 0o600)
+	write(t, h.values, "apps:\n  qbittorrent:\n    preset: \"\"\n", 0o600)
+	sb, err := h.local.Load(h.grant, h.values)
+	if err == nil && sb.Enabled {
+		t.Fatalf("Load read the old grant's enabled: %+v", sb)
 	}
 }

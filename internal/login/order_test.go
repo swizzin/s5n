@@ -110,11 +110,9 @@ storage:
     path: `+config+`
 gateway:
   host: box.example.com
-apps:
-  sonarr:
-    enabled: true
+allow: [all]
 `)
-	write(values, "tls: {}\n")
+	write(values, "tls: {}\napps:\n  sonarr:\n    enabled: true\n")
 
 	f := &orderFixture{grant: grant, values: values}
 	f.cluster = newFakeCluster()

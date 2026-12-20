@@ -526,8 +526,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		r.Chart(chart.Name, chart.Version, chart.Ref)
 	}
 	// The catalog is read before the files are checked: the grant's allow list names
-	// groups, and a grant from before the allowlist is moved to it here, on the run
-	// that first reads it.
+	// groups, so box needs the catalog's app->group map first.
 	var cat *catalog.Catalog
 	if len(chart.Catalog) > 0 {
 		cat, err = catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
@@ -535,9 +534,6 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			return res, err
 		}
 		sb.Groups = cat.AppGroups()
-	}
-	if _, err := sb.MigrateGrant(); err != nil {
-		return res, err
 	}
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {

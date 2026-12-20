@@ -507,9 +507,6 @@ func deployedValues(t *testing.T, f *fakes) map[string]any {
 		chart = *f.chart
 	}
 	sb.Groups = chartGroups(t, chart)
-	if _, err := sb.MigrateGrant(); err != nil {
-		t.Fatal(err)
-	}
 	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
 	if err != nil {
 		t.Fatal(err)

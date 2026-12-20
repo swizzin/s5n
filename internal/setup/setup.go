@@ -350,11 +350,6 @@ func (d *Decision) Run(ctx context.Context, opts Options) (Result, error) {
 	// The grant's allow list names groups, so box needs the catalog's app->group
 	// map before either file is read.
 	sb.Groups = d.Catalog.AppGroups()
-	// A box from before the allowlist is moved on its first root command, so the
-	// questions below edit the shape this box reads.
-	if _, err := sb.MigrateGrant(); err != nil {
-		return res, err
-	}
 
 	// The baseline every question is prefilled from: today's files or the chart's
 	// defaults.
