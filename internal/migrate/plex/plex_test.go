@@ -329,7 +329,7 @@ func TestFollowsTheLibrarysCategory(t *testing.T) {
 	}
 	p, err := plan.Parse([]byte(`version: 2
 data:
-  root: /srv
+  root: /tank
   downloads: Downloads
   media: media
   folders:

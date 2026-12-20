@@ -27,10 +27,10 @@ apps:
 
 const v3DataPlan = `version: 3
 data:
-  - root: /srv
+  - root: /tank
     downloads: library/Downloads
     media: library/library
-    why: the data root is /srv, not /srv/library, because qbittorrent stored /downloads
+    why: the data root is /tank, not /tank/library, because qbittorrent stored /downloads
     folders:
       - from: TV
         to: tv
@@ -80,7 +80,7 @@ func TestV3DataRoundTrips(t *testing.T) {
 	if p.Data[0].Downloads != "library/Downloads" || p.Data[0].Media != "library/library" {
 		t.Fatalf("primary = %#v, want nested paths", p.Data[0])
 	}
-	if !strings.Contains(p.Data[0].Why, "not /srv/library") {
+	if !strings.Contains(p.Data[0].Why, "not /tank/library") {
 		t.Errorf("why = %q", p.Data[0].Why)
 	}
 	raw, err := yaml.Marshal(p)
@@ -135,7 +135,7 @@ func TestV3ChecksEveryDataRule(t *testing.T) {
 }
 
 func TestV3AllowsNestedDownloadsAndMedia(t *testing.T) {
-	src := "version: 3\ndata:\n  - {root: /srv, downloads: library/Downloads, media: library/media}\n" + "apps: {}\n"
+	src := "version: 3\ndata:\n  - {root: /tank, downloads: library/Downloads, media: library/media}\n" + "apps: {}\n"
 	p, err := Parse([]byte(src))
 	if err != nil {
 		t.Fatalf("nested downloads and media: %v", err)

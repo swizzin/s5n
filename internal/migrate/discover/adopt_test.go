@@ -16,30 +16,30 @@ func TestDiscoverWidenedRootMountAtOldRootMapsContractDirs(t *testing.T) {
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
-			{volume: "data", path: "/data", host: "/srv/library"},
-			{volume: "second", path: "/second", host: "/srv/other"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "data", path: "/data", host: "/tank/library"},
+			{volume: "second", path: "/second", host: "/tank/other"},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/data/Downloads\n\n[WebUI]\nPort=8080\n")
-	f.bytes(t, "/srv/apps/qbittorrent/qBittorrent/BT_backup/abc.fastresume", fastresume(t, "/second/Movies"))
+	f.bytes(t, "/tank/apps/qbittorrent/qBittorrent/BT_backup/abc.fastresume", fastresume(t, "/second/Movies"))
 	f.app(t, appSpec{
 		name: "sonarr", image: "ghcr.io/home-operations/sonarr:5.0.0", port: 8989,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/sonarr"},
-			{volume: "data", path: "/data", host: "/srv/library"},
+			{volume: "config", path: "/config", host: "/tank/apps/sonarr"},
+			{volume: "data", path: "/data", host: "/tank/library"},
 		},
 	})
-	f.file(t, "/srv/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
-	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/data/media/TV"}, []clientRow{
+	f.file(t, "/tank/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/tank/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/data/media/TV"}, []clientRow{
 		{implementation: "QBittorrent", enabled: true, category: "TV"},
 	}))
 
 	p, _ := f.discover(t)
 	d := p.PrimaryData()
-	if d == nil || d.Root != "/srv" || d.Downloads != "library/Downloads" || d.Media != "library/media" {
-		t.Fatalf("primary = %#v, want widened /srv with nested downloads/media", d)
+	if d == nil || d.Root != "/tank" || d.Downloads != "library/Downloads" || d.Media != "library/media" {
+		t.Fatalf("primary = %#v, want widened /tank with nested downloads/media", d)
 	}
 	if got, ok := p.Rewrite("qbittorrent", "/data/Downloads/Movies/Film.mkv"); !ok || got != "/data/downloads/Movies/Film.mkv" {
 		t.Errorf("qbittorrent /data/Downloads/Movies/Film.mkv rewrites to %q (%v), want /data/downloads/Movies/Film.mkv", got, ok)
@@ -56,15 +56,15 @@ func TestDiscoverAncestorMountAboveRootIsMapped(t *testing.T) {
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
-			{volume: "pool", path: "/pool", host: "/srv"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "pool", path: "/pool", host: "/tank"},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/pool/library/Downloads\n\n[WebUI]\nPort=8080\n")
 	p, rep := f.discover(t)
-	if d := p.PrimaryData(); d.Root != "/srv/library" || d.Downloads != "Downloads" {
-		t.Fatalf("primary = %#v, want /srv/library with Downloads", d)
+	if d := p.PrimaryData(); d.Root != "/tank/library" || d.Downloads != "Downloads" {
+		t.Fatalf("primary = %#v, want /tank/library with Downloads", d)
 	}
 	if len(rep.Ignored) != 0 {
 		t.Errorf("a mount holding stored paths was ignored: %#v", rep.Ignored)
@@ -80,20 +80,20 @@ func libraryOutsideAnchoredRoot(t *testing.T, libraryHost string, device func(st
 	f.app(t, appSpec{
 		name: "sonarr", image: "ghcr.io/home-operations/sonarr:5.0.0", port: 8989,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/sonarr"},
+			{volume: "config", path: "/config", host: "/tank/apps/sonarr"},
 			{volume: "library", path: "/library", host: libraryHost},
 		},
 	})
-	f.file(t, "/srv/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
-	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDB(t, "/library/TV"))
+	f.file(t, "/tank/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/tank/apps/sonarr/sonarr.db", arrDB(t, "/library/TV"))
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
-			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/tank/library/Downloads"},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n\n[WebUI]\nPort=8080\n")
 	f.categories = map[string]string{"sonarr": "tv"}
 	f.device = device
@@ -103,14 +103,14 @@ func libraryOutsideAnchoredRoot(t *testing.T, libraryHost string, device func(st
 // The only library root folder is outside the anchored root on its filesystem:
 // the root widens to hold it instead of refusing before widening.
 func TestDiscoverLibraryOutsideRootOnSameFilesystemWidens(t *testing.T) {
-	f := libraryOutsideAnchoredRoot(t, "/srv/movies", func(string) (uint64, error) { return 1, nil })
+	f := libraryOutsideAnchoredRoot(t, "/tank/movies", func(string) (uint64, error) { return 1, nil })
 	p, _, err := f.tryDiscover(t)
 	if err != nil {
 		t.Fatalf("Discover refused a library the root can widen to hold: %v", err)
 	}
 	d := p.PrimaryData()
-	if d.Root != "/srv" || d.Downloads != "library/Downloads" || d.Media != "movies" {
-		t.Fatalf("primary = %#v, want /srv with library/Downloads and movies", d)
+	if d.Root != "/tank" || d.Downloads != "library/Downloads" || d.Media != "movies" {
+		t.Fatalf("primary = %#v, want /tank with library/Downloads and movies", d)
 	}
 	if got, ok := p.Rewrite("sonarr", "/library/TV"); !ok || got != "/data/media/tv" {
 		t.Errorf("sonarr /library/TV rewrites to %q (%v), want /data/media/tv", got, ok)
@@ -134,8 +134,8 @@ func TestDiscoverLibraryOnAnotherFilesystemBecomesExtraRoot(t *testing.T) {
 		t.Fatalf("data = %#v, want primary and extra root", p.Data)
 	}
 	primary := p.PrimaryData()
-	if primary.Root != "/srv/library" || primary.Media != "" {
-		t.Errorf("primary = %#v, want /srv/library with no media", primary)
+	if primary.Root != "/tank/library" || primary.Media != "" {
+		t.Errorf("primary = %#v, want /tank/library with no media", primary)
 	}
 	extra := p.Data[1]
 	if extra.Root != "/mnt/disk2/media/TV" || extra.Mount != "tv" {
@@ -153,20 +153,20 @@ func TestDiscoverNavidromeMusicOnAnotherFilesystemUsesExtraMount(t *testing.T) {
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
-			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/tank/library/Downloads"},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n\n[WebUI]\nPort=8080\n")
 	f.app(t, appSpec{
 		name: "navidrome", image: "ghcr.io/navidrome/navidrome:0.65.0", port: 4533,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/navidrome"},
+			{volume: "config", path: "/config", host: "/tank/apps/navidrome"},
 			{volume: "music", path: "/music", host: "/mnt/music"},
 		},
 	})
-	f.bytes(t, "/srv/apps/navidrome/navidrome.db", navidromeFixtureDB(t,
+	f.bytes(t, "/tank/apps/navidrome/navidrome.db", navidromeFixtureDB(t,
 		`CREATE TABLE library (id integer primary key autoincrement, name text not null unique, path text not null unique, remote_path text null default '')`,
 		`INSERT INTO library (id, name, path) VALUES (1, 'Music Library', '/music')`,
 	))
@@ -192,19 +192,19 @@ func TestDiscoverRefusesNestedExtraRootInsideWidenedRoot(t *testing.T) {
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
-			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
-			{volume: "other", path: "/other", host: "/srv/other"},
-			{volume: "second", path: "/second", host: "/srv/disk2"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/tank/library/Downloads"},
+			{volume: "other", path: "/other", host: "/tank/other"},
+			{volume: "second", path: "/second", host: "/tank/disk2"},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n\n[WebUI]\nPort=8080\n")
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/categories.json",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/categories.json",
 		`{"Movies":{"save_path":"/other/Movies"}}`)
-	f.bytes(t, "/srv/apps/qbittorrent/qBittorrent/BT_backup/abc.fastresume", fastresume(t, "/second"))
+	f.bytes(t, "/tank/apps/qbittorrent/qBittorrent/BT_backup/abc.fastresume", fastresume(t, "/second"))
 	f.device = func(p string) (uint64, error) {
-		if strings.HasPrefix(p, "/srv/disk2") {
+		if strings.HasPrefix(p, "/tank/disk2") {
 			return 2, nil
 		}
 		return 1, nil
@@ -213,7 +213,7 @@ func TestDiscoverRefusesNestedExtraRootInsideWidenedRoot(t *testing.T) {
 	if err == nil {
 		t.Fatal("Discover accepted a nested extra root that a plan cannot hold")
 	}
-	for _, want := range []string{"/srv/disk2", "inside", "mv"} {
+	for _, want := range []string{"/tank/disk2", "inside", "mv"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal = %v, want %q", err, want)
 		}
@@ -297,20 +297,20 @@ func TestDiscoverSingleStoredFileUsesItsParentRoot(t *testing.T) {
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
-			{volume: "downloads", path: "/downloads", host: "/srv/library/Downloads"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/tank/library/Downloads"},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n\n[WebUI]\nPort=8080\n")
 	f.app(t, appSpec{
 		name: "plex", image: "linuxserver/plex:1.41.5", port: 32400,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/plex"},
+			{volume: "config", path: "/config", host: "/tank/apps/plex"},
 			{volume: "certs", path: "/certs", host: "/mnt/disk2/certs"},
 		},
 	})
-	f.file(t, "/srv/apps/plex/Library/Application Support/Plex Media Server/Preferences.xml",
+	f.file(t, "/tank/apps/plex/Library/Application Support/Plex Media Server/Preferences.xml",
 		`<Preferences customCertificatePath="/certs/plex.p12"/>`)
 	f.device = func(p string) (uint64, error) {
 		if strings.HasPrefix(p, "/mnt/disk2") {

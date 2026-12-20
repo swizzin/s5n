@@ -479,16 +479,40 @@ func TestDiscoverChoosesBetweenTwoRootFoldersWithAReason(t *testing.T) {
 }
 
 func TestDiscoverLeavesARootFolderOutsideTheLibrary(t *testing.T) {
-	f := arrInstall(t).withCategories()
+	f := newFixture(t)
+	f.categories = categories()
 	f.app(t, appSpec{
-		name: "prowlarr", image: "lscr.io/linuxserver/prowlarr:2.7.0", port: 9696,
+		name: "sonarr", image: "lscr.io/linuxserver/sonarr:4.0.14", port: 8989,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/prowlarr"},
+			{volume: "config", path: "/config", host: "/tank/apps/sonarr"},
+			{volume: "library", path: "/library", host: "/tank/library/library"},
 		},
 	})
-	f.bytes(t, "/srv/apps/radarr/radarr.db", arrDBWith(t, []string{"/other/Movies"}, []clientRow{
+	f.file(t, "/tank/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/tank/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, []clientRow{
+		{implementation: "QBittorrent", enabled: true, category: "TV"},
+	}))
+	f.app(t, appSpec{
+		name: "radarr", image: "lscr.io/linuxserver/radarr:5.20.1", port: 7878,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/tank/apps/radarr"},
+			{volume: "library", path: "/library", host: "/tank/library/library"},
+			{volume: "other", path: "/other", host: "/tank/other"},
+		},
+	})
+	f.file(t, "/tank/apps/radarr/config.xml", "<Config><Port>7878</Port></Config>\n")
+	f.bytes(t, "/tank/apps/radarr/radarr.db", arrDBWith(t, []string{"/other/Movies"}, []clientRow{
 		{implementation: "QBittorrent", enabled: true, category: "Movies"},
 	}))
+	f.app(t, appSpec{
+		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
+		mounts: []mount{
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
+			{volume: "downloads", path: "/downloads", host: "/tank/library/Downloads"},
+		},
+	})
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n\n[WebUI]\nPort=8080\n")
 	p, rep := f.discover(t)
 	for _, folder := range p.PrimaryData().Folders {
 		if folder.To == "movies" {

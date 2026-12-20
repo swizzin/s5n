@@ -48,21 +48,21 @@ func qbitWithTorrent(t *testing.T, root, secondMount string, secondHost string, 
 	f.app(t, appSpec{
 		name: "qbittorrent", image: "ghcr.io/home-operations/qbittorrent:5.3.0", port: 8080,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/qbittorrent"},
+			{volume: "config", path: "/config", host: "/tank/apps/qbittorrent"},
 			{volume: "downloads", path: "/downloads", host: root + "/Downloads"},
 			{volume: "second", path: secondMount, host: secondHost},
 		},
 	})
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/qBittorrent.conf",
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/qBittorrent.conf",
 		"[BitTorrent]\nSession\\DefaultSavePath=/downloads\n\n[WebUI]\nPort=8080\n")
-	f.bytes(t, "/srv/apps/qbittorrent/qBittorrent/BT_backup/abc.fastresume", fastresume(t, savePath))
+	f.bytes(t, "/tank/apps/qbittorrent/qBittorrent/BT_backup/abc.fastresume", fastresume(t, savePath))
 	return f
 }
 
 // A torrent saved on a second host-backed mount outside the anchored root is
 // adopted as an extra root, and its path maps under /data/<mount>.
 func TestDiscoverAdoptsATorrentSavedOutsideTheDataRoot(t *testing.T) {
-	f := qbitWithTorrent(t, "/srv/library", "/second", "/mnt/disk2", "/second")
+	f := qbitWithTorrent(t, "/tank/library", "/second", "/mnt/disk2", "/second")
 	f.device = func(p string) (uint64, error) {
 		if strings.HasPrefix(p, "/mnt/disk2") {
 			return 2, nil
@@ -74,7 +74,7 @@ func TestDiscoverAdoptsATorrentSavedOutsideTheDataRoot(t *testing.T) {
 		t.Fatalf("data = %#v, want the primary root and the second mount", p.Data)
 	}
 	primary := p.PrimaryData()
-	if primary.Root != "/srv/library" || primary.Downloads != "Downloads" {
+	if primary.Root != "/tank/library" || primary.Downloads != "Downloads" {
 		t.Fatalf("primary = %#v, want the anchored root unchanged", primary)
 	}
 	extra := p.Data[1]
@@ -89,17 +89,17 @@ func TestDiscoverAdoptsATorrentSavedOutsideTheDataRoot(t *testing.T) {
 // On one filesystem the anchored root widens to the deepest common directory,
 // and downloads and media stay siblings under it as nested relative paths.
 func TestDiscoverWidensTheDataRootOnOneFilesystem(t *testing.T) {
-	f := qbitWithTorrent(t, "/srv/library", "/other", "/srv/other/torrents", "/other")
+	f := qbitWithTorrent(t, "/tank/library", "/other", "/tank/other/torrents", "/other")
 	f.app(t, appSpec{
 		name: "sonarr", image: "ghcr.io/home-operations/sonarr:5.0.0", port: 8989,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/sonarr"},
-			{volume: "library", path: "/library", host: "/srv/library/library"},
+			{volume: "config", path: "/config", host: "/tank/apps/sonarr"},
+			{volume: "library", path: "/library", host: "/tank/library/library"},
 		},
 	})
 	f.categories = categories()
-	f.file(t, "/srv/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
-	f.bytes(t, "/srv/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, []clientRow{
+	f.file(t, "/tank/apps/sonarr/config.xml", "<Config><Port>8989</Port></Config>\n")
+	f.bytes(t, "/tank/apps/sonarr/sonarr.db", arrDBWith(t, []string{"/library/TV"}, []clientRow{
 		{implementation: "QBittorrent", enabled: true, category: "TV"},
 	}))
 	p, _ := f.discover(t)
@@ -107,13 +107,13 @@ func TestDiscoverWidensTheDataRootOnOneFilesystem(t *testing.T) {
 		t.Fatalf("data = %#v, want one widened root", p.Data)
 	}
 	d := p.PrimaryData()
-	if d.Root != "/srv" {
-		t.Fatalf("root = %q, want /srv", d.Root)
+	if d.Root != "/tank" {
+		t.Fatalf("root = %q, want /tank", d.Root)
 	}
 	if d.Downloads != "library/Downloads" || d.Media != "library/library" {
-		t.Fatalf("downloads = %q, media = %q, want nested paths under /srv", d.Downloads, d.Media)
+		t.Fatalf("downloads = %q, media = %q, want nested paths under /tank", d.Downloads, d.Media)
 	}
-	for _, want := range []string{"the data root is /srv, not /srv/library", "qbittorrent stored /other"} {
+	for _, want := range []string{"the data root is /tank, not /tank/library", "qbittorrent stored /other"} {
 		if !strings.Contains(d.Why, want) {
 			t.Errorf("why = %q, want %q", d.Why, want)
 		}
@@ -136,7 +136,7 @@ func TestDiscoverRefusesASystemDirectoryRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name, root, host, want string
 	}{
-		{"root is /", "/srv/library", "/etc/example", "root is /"},
+		{"root is /", "/tank/library", "/etc/example", "root is /"},
 		{"root is /home", "/home/alice/data", "/home/bob/stuff", "/home is a system directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,7 +155,7 @@ func TestDiscoverRefusesASystemDirectoryRoot(t *testing.T) {
 // The mount name derives from the root's base name, lowercased and reduced to
 // the grant's characters, with a suffix when two roots clash.
 func TestDiscoverDerivesMountNames(t *testing.T) {
-	f := qbitWithTorrent(t, "/srv/library", "/second", "/mnt/Movies!", "/second")
+	f := qbitWithTorrent(t, "/tank/library", "/second", "/mnt/Movies!", "/second")
 	f.device = func(p string) (uint64, error) {
 		if strings.HasPrefix(p, "/mnt/") {
 			return 2, nil
@@ -173,9 +173,9 @@ func TestCommonDir(t *testing.T) {
 		paths []string
 		want  string
 	}{
-		{[]string{"/srv/library", "/srv/other"}, "/srv"},
-		{[]string{"/srv/library", "/srv/library/Downloads"}, "/srv/library"},
-		{[]string{"/srv/a", "/mnt/b"}, "/"},
+		{[]string{"/tank/library", "/tank/other"}, "/tank"},
+		{[]string{"/tank/library", "/tank/library/Downloads"}, "/tank/library"},
+		{[]string{"/tank/a", "/mnt/b"}, "/"},
 		{[]string{"/a"}, "/a"},
 	}
 	for _, tt := range tests {
@@ -187,8 +187,8 @@ func TestCommonDir(t *testing.T) {
 
 // A qBittorrent category's own save path is a stored path too.
 func TestDiscoverReadsACategorySavePath(t *testing.T) {
-	f := qbitWithTorrent(t, "/srv/library", "/second", "/mnt/disk2", "/second")
-	f.file(t, "/srv/apps/qbittorrent/qBittorrent/categories.json",
+	f := qbitWithTorrent(t, "/tank/library", "/second", "/mnt/disk2", "/second")
+	f.file(t, "/tank/apps/qbittorrent/qBittorrent/categories.json",
 		`{"Movies": {"save_path": "/second/Movies"}}`)
 	f.device = func(p string) (uint64, error) {
 		if strings.HasPrefix(p, "/mnt/disk2") {
@@ -207,16 +207,16 @@ func TestDiscoverReadsACategorySavePath(t *testing.T) {
 
 // Plex's library sections are stored paths that move a root onto /data/<mount>.
 func TestDiscoverReadsPlexSections(t *testing.T) {
-	f := qbitWithTorrent(t, "/srv/library", "/second", "/mnt/disk2", "/second")
+	f := qbitWithTorrent(t, "/tank/library", "/second", "/mnt/disk2", "/second")
 	f.app(t, appSpec{
 		name: "plex", image: "linuxserver/plex:1.41.5", port: 32400,
 		mounts: []mount{
-			{volume: "config", path: "/config", host: "/srv/apps/plex"},
+			{volume: "config", path: "/config", host: "/tank/apps/plex"},
 			{volume: "second", path: "/second", host: "/mnt/disk2"},
 		},
 	})
 	home := "Library/Application Support/Plex Media Server"
-	f.file(t, "/srv/apps/plex/"+home+"/Preferences.xml", "<Preferences/>")
+	f.file(t, "/tank/apps/plex/"+home+"/Preferences.xml", "<Preferences/>")
 	tmp := filepath.Join(t.TempDir(), "plex.db")
 	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -236,7 +236,7 @@ func TestDiscoverReadsPlexSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.bytes(t, "/srv/apps/plex/"+home+"/Plug-in Support/Databases/com.plexapp.plugins.library.db", raw)
+	f.bytes(t, "/tank/apps/plex/"+home+"/Plug-in Support/Databases/com.plexapp.plugins.library.db", raw)
 	f.device = func(p string) (uint64, error) {
 		if strings.HasPrefix(p, "/mnt/disk2") {
 			return 2, nil

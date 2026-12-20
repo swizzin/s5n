@@ -1,7 +1,9 @@
 // Package homeguard refuses a host directory box must not mount into app pods:
-// a login home named in the passwd file, or a directory holding .ssh, .kube or
-// .config/box. The same host-aware check is used by migration discovery, plan
-// validation and configure/apply's path checks.
+// a login home named in the passwd file, a directory containing one, or a
+// directory holding .ssh, .kube or .config/box. The same host-aware check is
+// used by migration discovery, plan validation and configure/apply's path
+// checks. It reads /etc/passwd directly, not NSS (LDAP, sssd): a login home
+// known only to NSS is not matched unless a credential marker names it.
 package homeguard
 
 import (
@@ -37,7 +39,27 @@ func Problem(dir string) string {
 	if inside := markerInPath(check); inside != "" {
 		return fmt.Sprintf("is the %s directory%s", inside, why)
 	}
-	user := passwdHome(check)
+	users, err := Users()
+	if err != nil {
+		return fmt.Sprintf("cannot be checked against the passwd database: %v%s", err, why)
+	}
+	user := ""
+	var above []User
+	for _, u := range users {
+		home := strings.TrimSpace(u.Home)
+		if home == "" {
+			continue
+		}
+		home = canonicalPath(filepath.Clean(home))
+		switch {
+		case home == check:
+			if user == "" {
+				user = u.Name
+			}
+		case under(check, home):
+			above = append(above, User{Name: u.Name, Home: u.Home})
+		}
+	}
 	var held []string
 	for _, marker := range markers {
 		probe := filepath.Join(check, marker)
@@ -50,20 +72,52 @@ func Problem(dir string) string {
 			return fmt.Sprintf("cannot be checked for %s (%s): %v%s", marker, probe, err, why)
 		}
 	}
-	if user == "" && len(held) == 0 {
+	var parts []string
+	if user != "" {
+		parts = append(parts, fmt.Sprintf("is the login home of %s", user))
+	}
+	if len(above) > 0 {
+		sort.Slice(above, func(i, j int) bool {
+			if above[i].Home != above[j].Home {
+				return above[i].Home < above[j].Home
+			}
+			return above[i].Name < above[j].Name
+		})
+		if len(above) == 1 {
+			parts = append(parts, fmt.Sprintf("contains the login home of %s (%s)", above[0].Name, above[0].Home))
+		} else {
+			names := make([]string, 0, len(above))
+			for _, u := range above {
+				names = append(names, fmt.Sprintf("%s (%s)", u.Name, u.Home))
+			}
+			parts = append(parts, "contains the login homes of "+strings.Join(names, ", "))
+		}
+	}
+	if len(held) > 0 {
+		sort.Strings(held)
+		parts = append(parts, "holds "+strings.Join(held, ", "))
+	}
+	if len(parts) == 0 {
 		return ""
 	}
-	sort.Strings(held)
-	var what string
-	switch {
-	case user != "" && len(held) > 0:
-		what = fmt.Sprintf("is the login home of %s and holds %s", user, strings.Join(held, ", "))
-	case user != "":
-		what = fmt.Sprintf("is the login home of %s", user)
-	default:
-		what = fmt.Sprintf("holds %s", strings.Join(held, ", "))
+	return strings.Join(parts, " and ") + why
+}
+
+// canonicalPath resolves the links in the part of p that exists; a missing
+// home keeps its clean path.
+func canonicalPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
 	}
-	return what + why
+	return p
+}
+
+// under reports whether home is strictly below root, at a path boundary.
+func under(root, home string) bool {
+	if root == "/" {
+		return strings.HasPrefix(home, "/") && home != "/"
+	}
+	return strings.HasPrefix(home, root+string(filepath.Separator))
 }
 
 // why is the sentence every home-guard refusal ends with.
@@ -133,11 +187,7 @@ func ReadPasswd(path string) ([]User, error) {
 
 // Users reads this host's passwd database.
 func Users() ([]User, error) {
-	users, err := ReadPasswd(passwdFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	return users, err
+	return ReadPasswd(passwdFile)
 }
 
 // LoginUsers is this host's real login accounts: uid 1000 or above with a shell
@@ -178,26 +228,4 @@ func HomeOf(users []User, name string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// passwdHome is the user whose login home is dir, empty when none names it.
-func passwdHome(dir string) string {
-	users, err := Users()
-	if err != nil {
-		return ""
-	}
-	for _, u := range users {
-		home := strings.TrimSpace(u.Home)
-		if home == "" {
-			continue
-		}
-		clean := filepath.Clean(home)
-		if clean == dir {
-			return u.Name
-		}
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved == dir {
-			return u.Name
-		}
-	}
-	return ""
 }

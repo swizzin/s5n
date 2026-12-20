@@ -160,3 +160,59 @@ func TestProblemKeepsSignificantTrailingSpace(t *testing.T) {
 		t.Errorf("Problem(%q) = %q, want empty: it is a distinct directory", valid, got)
 	}
 }
+
+func TestProblemRefusesAnAncestorOfLoginHomes(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "data", "home", "alice")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(file, []byte("alice:x:1000:1000::"+home+":/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := passwdFile
+	passwdFile = file
+	t.Cleanup(func() { passwdFile = old })
+
+	root := filepath.Join(base, "data")
+	got := Problem(root)
+	for _, want := range []string{"contains the login home of alice", home, "repointing each app's paths to them", "swizzin reader does the move itself"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Problem(%q) = %q, want %q", root, got, want)
+		}
+	}
+	if got := Problem(filepath.Join(base, "srv", "s5n", "alice", "data")); got != "" {
+		t.Errorf("Problem(sibling data root) = %q, want empty", got)
+	}
+}
+
+func TestProblemAcceptsSrvS5nDataWithTheHomeElsewhere(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(file, []byte("alice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := passwdFile
+	passwdFile = file
+	t.Cleanup(func() { passwdFile = old })
+
+	if got := Problem("/srv/s5n/alice/data"); got != "" {
+		t.Errorf("Problem(/srv/s5n/alice/data) = %q, want empty when the home is /home/alice", got)
+	}
+}
+
+func TestProblemFailsClosedWhenPasswdCannotBeRead(t *testing.T) {
+	old := passwdFile
+	passwdFile = filepath.Join(t.TempDir(), "missing-passwd")
+	t.Cleanup(func() { passwdFile = old })
+
+	got := Problem("/srv/s5n/alice/data")
+	if got == "" {
+		t.Fatal("Problem accepted a root when the passwd database could not be read")
+	}
+	for _, want := range []string{"passwd", "missing-passwd", "box cannot mount it into apps"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Problem with unreadable passwd = %q, want %q", got, want)
+		}
+	}
+}
