@@ -307,6 +307,8 @@ type fakes struct {
 	chart *Chart
 	// runHooks makes the apply install even with nothing changed.
 	runHooks bool
+	// outsideOnly runs only the host, anchor and login steps.
+	outsideOnly bool
 	// snaps is the snapshot step, for tests about when it runs.
 	snaps *fakeSnapshots
 	// secret is the release Secret; nil for tests about something else.
@@ -402,6 +404,7 @@ func (f *fakes) apply(t *testing.T) (Result, error) {
 	opts.HostsAll = f.hostsAll
 	opts.HostIssuers = f.hostIssuers
 	opts.RunHooks = f.runHooks
+	opts.OutsideOnly = f.outsideOnly
 	if f.snaps != nil {
 		opts.Snapshots = f.snaps
 	}

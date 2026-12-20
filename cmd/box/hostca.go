@@ -6,6 +6,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/authelia"
 	"github.com/swizzin/s5n/internal/bootstrap"
+	"github.com/swizzin/s5n/internal/kube"
 	"github.com/swizzin/s5n/internal/login"
 	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
@@ -20,6 +21,11 @@ type hostCAStep struct {
 	kubeconfig string
 	out        say.Reporter
 	caFile     string
+	// rollout restarts the workloads that mount the host-CA ConfigMap; nil makes
+	// the real client from kubeconfig.
+	rollout func(ctx context.Context, namespace string, out say.Reporter) error
+	// applyAnchor is the decision's write for tests; nil uses decision(plan).Apply.
+	applyAnchor func(ctx context.Context, plan release.AnchorPlan) (platform.HostCAResult, error)
 }
 
 // decision is platform's decision; plan.Issuer is init's answer, the only input
@@ -75,16 +81,42 @@ func (a hostCAStep) Plan(ctx context.Context, plan release.AnchorPlan) (string, 
 }
 
 // Ensure writes the anchor, then OIDC Secrets, after the confirm and before the
-// release: a missing client would otherwise crash-loop through Helm.
+// release: a missing client would otherwise crash-loop through Helm. When the
+// anchor changed, pods that mount it roll so their process trust pool picks up
+// the new root.
 func (a hostCAStep) Ensure(ctx context.Context, plan release.AnchorPlan) error {
-	if _, err := a.decision(plan).Apply(ctx); err != nil {
+	apply := a.applyAnchor
+	if apply == nil {
+		apply = func(ctx context.Context, plan release.AnchorPlan) (platform.HostCAResult, error) {
+			return a.decision(plan).Apply(ctx)
+		}
+	}
+	res, err := apply(ctx, plan)
+	if err != nil {
 		return err
 	}
-	if len(plan.OIDC) == 0 {
+	if len(plan.OIDC) > 0 {
+		if _, err := a.login().EnsureClients(ctx, plan.Namespace, plan.OIDC); err != nil {
+			return err
+		}
+	}
+	if !res.Wrote {
 		return nil
 	}
-	_, err := a.login().EnsureClients(ctx, plan.Namespace, plan.OIDC)
-	return err
+	rollout := a.rollout
+	if rollout == nil {
+		cs, err := kube.Clientset(a.kubeconfig)
+		if err != nil {
+			return fmt.Errorf("workload client for %s: %w", res.Namespace, err)
+		}
+		rollout = func(ctx context.Context, namespace string, out say.Reporter) error {
+			return restartHostCAWorkloads(ctx, cs, namespace, out)
+		}
+	}
+	if err := rollout(ctx, res.Namespace, a.out); err != nil {
+		return fmt.Errorf("restarting pods that trust %s: %w", platform.HostCAName, err)
+	}
+	return nil
 }
 
 // hostCA is the step init sets on its apply.

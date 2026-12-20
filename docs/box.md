@@ -1126,11 +1126,12 @@ validated, self-signed otherwise. This is how box would do it.
   `s5n-selfsigned`. A browser still warns, as for any self-signed certificate, but the
   root doesn't change when a host's certificate renews, so something inside the cluster
   can trust it once. A box from before the root (its host certificates their own CA) is
-  repaired by the next bootstrap or configure: each self-signed host certificate not signed
-  by the root is re-issued from it, because cert-manager re-issues nothing when only an
-  issuer's spec changes. A box whose root is on another key (an older box's is P-256) gets
-  a new root from the next bootstrap: every self-signed host is re-issued from it, each
-  anchor is rewritten, and a browser or OS that trusted the old root needs the new one.
+  repaired by the next bootstrap, configure or update: each self-signed host certificate
+  not signed by the root is re-issued from it, because cert-manager re-issues nothing when
+  only an issuer's spec changes. A box whose root is on another key (an older box's is
+  P-256) gets a new root from the next bootstrap or update: every self-signed host is
+  re-issued from it, each anchor is rewritten, and a browser or OS that trusted the old
+  root needs the new one.
 - **Apps that call the login themselves trust the box's root.** An app that signs in
   through the login's OIDC provider fetches the provider's documents from its own pod,
   over HTTPS to the box's own host name. With a Let's Encrypt certificate the image's
@@ -1139,7 +1140,8 @@ validated, self-signed otherwise. This is how box would do it.
   store (`SSL_CERT_DIR`, which adds a directory and keeps the image's bundle). The copy
   follows the issuer the host's certificate is actually issued by, never the name's DNS
   answer, so a record added before the next `configure` leaves both where they are. When the
-  host moves to Let's Encrypt the copy is removed. `apply` never touches it.
+  host moves to Let's Encrypt the copy is removed. `apply` never touches it; `update`
+  rewrites it when a root re-key moves the root.
 - **Certificates live beside the Gateway.** A listener can only reference a Secret in
   its own namespace without a ReferenceGrant, so each host name gets a `Certificate` in
   `s5n-gateway`, plus an HTTPS listener on 443 and its own host-matched port-80 listener

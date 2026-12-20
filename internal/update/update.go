@@ -335,7 +335,29 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	u.reportPlan(res, opts.Check)
-	if opts.Check || res.Current || res.NothingHeld {
+	if opts.Check || res.NothingHeld {
+		return res, nil
+	}
+	if res.Current {
+		// A release already at the target can still have unfinished host work from
+		// an earlier check: converge the pins, then repair serving certificates and
+		// the host-CA anchor without moving the Helm release.
+		if u.Converge != nil {
+			if err := u.Converge(ctx, Step{From: res.Installed, To: res.Target}); err != nil {
+				return res, err
+			}
+		}
+		if opts.Apply.Hosts != nil || opts.Apply.Anchor != nil {
+			if u.Apply == nil {
+				return res, errors.New("update needs an apply: a step repairs the host outside the release")
+			}
+			repair := opts.Apply
+			repair.OutsideOnly = true
+			repair.ChartVersion = res.Target
+			if _, err := u.Apply(ctx, repair); err != nil {
+				return res, err
+			}
+		}
 		return res, nil
 	}
 	// A box that cannot copy gives the operator no way back, so say so first.

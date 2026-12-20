@@ -70,11 +70,27 @@ func (o *updateFlags) statePath() string { return update.FilePath(*o.record) }
 func (o *updateFlags) stepOptions(kc string, out say.Reporter, resolver setup.Resolver, holds *boxHolds) release.Options {
 	opts := o.applyFlags.options()
 	opts.BoxValues = boxValues(kc)
-	// Per-host TLS writes a listener before the pods move.
-	opts.Hosts = applyHosts{kubeconfig: kc, out: out, resolver: resolver}
+	// Per-host TLS writes a listener before the pods move. Only a box that owns the
+	// cluster's platform can have re-keyed the root, so only its update re-issues a
+	// self-signed host whose chain no longer matches the root and rewrites the host
+	// CA anchor; a user's namespaced update keeps its old reads.
+	hosts := applyHosts{kubeconfig: kc, out: out, resolver: resolver}
+	if updateOwnsPlatform(*o.record) {
+		opts.Hosts = updateHosts{applyHosts: hosts}
+		opts.Anchor = hostCA(kc, out, "")
+	} else {
+		opts.Hosts = hosts
+	}
 	// Apply the same holds `box apply` does, so a step does not undo a rollback.
 	opts.Holds = holds.values
 	return opts
+}
+
+// updateOwnsPlatform reports whether the cluster record names a cluster box
+// installed and its platform manages. A missing or unreadable record is not one.
+func updateOwnsPlatform(recordPath string) bool {
+	rec, err := bootstrap.FilesystemRecords{Path: recordPath}.Load()
+	return err == nil && rec != nil && rec.Source == bootstrap.SourceK0sManaged
 }
 
 // runOptions keeps stepOptions: plain options would install default claims, no
@@ -484,21 +500,6 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 			return err
 		}
 		return nil
-	}
-	// The release already moved: a box whose chart was current still converges at the
-	// pins of the release it runs, which is how the first update after this one catches
-	// up a platform the run before it froze.
-	if res.Current {
-		target, err := charts.Load(ctx, release.ChartRef{Repo: stepOpts.ChartRepo, Version: res.Target})
-		if err != nil {
-			return err
-		}
-		current := conv
-		current.pins = target.Pins
-		if err := current.run(ctx); err != nil {
-			out.Note(err.Error())
-			return say.Reported{Err: err}
-		}
 	}
 	return nil
 }
