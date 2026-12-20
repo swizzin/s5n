@@ -1450,9 +1450,10 @@ func metalLBSteps(pins release.Versions, unless Condition) []Step {
 // preflightAccess is the RBAC the plan needs, a fixed list rather than every chart
 // object: any identity with these is cluster-admin enough for the platform.
 //
-// Every entry is an apply, not a create: the API server authorizes an apply as create
-// for a new object and patch for an existing one, and asking only for create passed an
-// identity that could not patch and failed after the confirm.
+// Writes are an apply, not a create: the API server authorizes an apply as create for
+// a new object and patch for an existing one, and asking only for create passed an
+// identity that could not patch and failed after the confirm. The Gateway probe also
+// lists the Envoy Gateway release Secrets, on every plan that waits on the Gateway.
 func preflightAccess(plan Plan) []Access {
 	access := []Access{
 		{Verb: kube.VerbApply, Resource: "namespaces", What: "namespaces"},
@@ -1474,7 +1475,11 @@ func preflightAccess(plan Plan) []Access {
 	}
 	seen := map[string]bool{}
 	namespaces := []string{}
+	waitsGateway := false
 	for _, s := range plan.Steps {
+		if s.Kind == StepGatewayAddress || s.Kind == StepReachable {
+			waitsGateway = true
+		}
 		if s.Kind != StepRelease {
 			continue
 		}
@@ -1482,6 +1487,9 @@ func preflightAccess(plan Plan) []Access {
 			seen[s.Release.Namespace] = true
 			namespaces = append(namespaces, s.Release.Namespace)
 		}
+	}
+	if waitsGateway {
+		access = append(access, Access{Verb: kube.VerbList, Resource: "secrets", Namespace: EnvoyGatewayNamespace, What: "Envoy Gateway release Secrets in " + EnvoyGatewayNamespace})
 	}
 	for _, ns := range namespaces {
 		for _, r := range []string{"deployments", "daemonsets", "services", "secrets", "configmaps", "serviceaccounts"} {

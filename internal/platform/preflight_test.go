@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/kube"
 )
 
@@ -86,9 +87,9 @@ func TestApplyRefusesAnIdentityThatCannotPatch(t *testing.T) {
 }
 
 // TestPreflightAccessAsksWhatApplyNeeds keeps the list itself honest: every
-// entry is an apply, because every object in the plan is written with
-// server-side apply. A new entry written as "create" would be the same bug
-// again, one object at a time.
+// write is an apply, because every object in the plan is written with server-side
+// apply, and the only other check is the Gateway probe's Secret list. A write asked
+// as "create" would be the same bug again, one object at a time.
 func TestPreflightAccessAsksWhatApplyNeeds(t *testing.T) {
 	plan, err := BuildPlan(pins, allInstall, "eg", "")
 	if err != nil {
@@ -99,13 +100,88 @@ func TestPreflightAccessAsksWhatApplyNeeds(t *testing.T) {
 		t.Fatal("the platform plans writes but asks for no permissions")
 	}
 	for _, a := range access {
-		if a.Verb != kube.VerbApply {
-			t.Errorf("%s asks for %q; box applies it, so the review must ask for create and patch", a.What, a.Verb)
+		if a.Verb != kube.VerbApply && a.Verb != kube.VerbList {
+			t.Errorf("%s asks for %q; box applies it or lists it, so the review must ask create and patch or list", a.What, a.Verb)
 		}
 		if a.What == "" {
 			t.Errorf("%s has no operator-facing name", a.Resource)
 		}
 	}
+}
+
+// The Gateway probe lists the Envoy Gateway release Secrets even when box uses a
+// class-installed Envoy Gateway and plans no release in envoy-gateway-system.
+func TestPreflightChecksTheGatewaySecretRead(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		comps []bootstrap.ComponentResult
+	}{
+		{"managed", allInstall},
+		{"class-installed", components(map[bootstrap.PlatformComponent]string{
+			bootstrap.ComponentGatewayAPI:   "use",
+			bootstrap.ComponentLoadBalancer: "use",
+			bootstrap.ComponentGateway:      "use",
+			bootstrap.ComponentCertManager:  "verify",
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := BuildPlan(pins, tc.comps, "nginx", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, a := range preflightAccess(plan) {
+				if a.Verb == kube.VerbList && a.Resource == "secrets" && a.Namespace == EnvoyGatewayNamespace {
+					found = true
+					if a.What == "" {
+						t.Fatal("the Secret list has no operator-facing name")
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("preflight does not check list secrets in %s: %+v", EnvoyGatewayNamespace, preflightAccess(plan))
+			}
+		})
+	}
+}
+
+// A class-installed Gateway's plan reaches the probe's Secret list, so an identity
+// that cannot list it is refused before the confirm and before any write.
+func TestApplyRefusesAnIdentityThatCannotListGatewaySecrets(t *testing.T) {
+	f := newFixture()
+	comps := components(map[bootstrap.PlatformComponent]string{
+		bootstrap.ComponentGatewayAPI:   "use",
+		bootstrap.ComponentLoadBalancer: "use",
+		bootstrap.ComponentGateway:      "use",
+		bootstrap.ComponentCertManager:  "verify",
+	})
+	cl := &denySecretListCluster{fakeCluster: f.cl}
+	f.d.Open = func() (Cluster, error) {
+		f.opened++
+		return cl, nil
+	}
+	_, err := f.d.Apply(context.Background(), comps)
+	if err == nil || !strings.Contains(err.Error(), "cannot list Envoy Gateway release Secrets in "+EnvoyGatewayNamespace) {
+		t.Fatalf("want a refusal naming list secrets in %s, got %v", EnvoyGatewayNamespace, err)
+	}
+	if f.confirm.asked != 0 {
+		t.Fatal("box asked before it knew it could list the Gateway's release Secrets")
+	}
+	if len(f.rel.installed) != 0 || len(f.cl.writes) != 0 {
+		t.Fatalf("a refused preflight wrote: %d releases, %d applies", len(f.rel.installed), len(f.cl.writes))
+	}
+}
+
+// denySecretListCluster refuses list on Secrets in envoy-gateway-system only.
+type denySecretListCluster struct {
+	*fakeCluster
+}
+
+func (c *denySecretListCluster) Allowed(ctx context.Context, a Access) (bool, error) {
+	if a.Verb == kube.VerbList && a.Resource == "secrets" && a.Namespace == EnvoyGatewayNamespace {
+		return false, nil
+	}
+	return c.fakeCluster.Allowed(ctx, a)
 }
 
 // TestCertificateAccessAsksWhatApplyNeeds is the per-host TLS write: on every

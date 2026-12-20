@@ -20,10 +20,11 @@ const (
 	// and as patch when it exists -- so asking only for create admits an identity
 	// that cannot patch, and the first re-run fails after the plan was confirmed.
 	VerbApply = "apply"
-	// VerbGet and VerbDelete are reads and removals, asked about before a step
-	// that needs one so a run names root's command instead of failing on its
-	// first forbidden call.
+	// VerbGet, VerbList and VerbDelete are reads and removals, asked about before
+	// a step that needs one so a run names root's command instead of failing on
+	// its first forbidden call.
 	VerbGet    = "get"
+	VerbList   = "list"
 	VerbDelete = "delete"
 )
 
