@@ -96,7 +96,7 @@ func checkUpgradeFrom(chartPath, e2ePath string) (chartFloors, error) {
 // s5n-v<version> tag exists and the version is above every s5n-v* tag. Between releases the
 // version is already tagged, or lags an automatic patch release cut above it.
 func cutInProgress(version string, tags []string) (bool, error) {
-	v, err := semver.StrictNewVersion(version)
+	v, err := release.ParseStrictVersion(version)
 	if err != nil {
 		return false, fmt.Errorf("%s version %q is not a version: %w", chartFile, version, err)
 	}
@@ -106,7 +106,7 @@ func cutInProgress(version string, tags []string) (bool, error) {
 		if !ok {
 			continue
 		}
-		sv, err := semver.StrictNewVersion(rawVersion)
+		sv, err := release.ParseStrictVersion(rawVersion)
 		if err != nil {
 			continue
 		}
@@ -294,7 +294,7 @@ func readPlatformK0s(path string) (string, error) {
 // read from. A tag with no platform.yaml is a release from before the platform layer,
 // and no previous pin to compare with.
 func previousK0s(p planner, tags []string) (string, string, error) {
-	tag := stableTag(tags, tagPrefix, "")
+	tag := release.NewestStableTag(tags, tagPrefix, "")
 	if tag == "" {
 		return "", "", nil
 	}

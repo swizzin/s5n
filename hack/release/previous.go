@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Masterminds/semver/v3"
+	"github.com/swizzin/s5n/internal/release"
 )
 
 // previousTagCmd prints the newest stable tag of one release family, or nothing
@@ -57,34 +57,5 @@ func (p planner) previousTag(prefix, exclude string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return stableTag(strings.Fields(out), prefix, exclude), nil
-}
-
-// stableTag picks the highest stable semver tag of one family from tags: strict
-// semver versions only (coerced tags such as v0.9 or 0.9 are not versions) and
-// prereleases are skipped, semver precedence orders them, and exclude is left out.
-func stableTag(tags []string, prefix, exclude string) string {
-	var best *semver.Version
-	bestTag := ""
-	for _, raw := range tags {
-		tag := strings.TrimSpace(raw)
-		if tag == "" || tag == exclude {
-			continue
-		}
-		version, ok := strings.CutPrefix(tag, prefix)
-		if !ok {
-			continue
-		}
-		v, err := semver.StrictNewVersion(version)
-		if err != nil || v.Prerelease() != "" {
-			continue
-		}
-		if best == nil || v.GreaterThan(best) {
-			best, bestTag = v, tag
-		} else if v.Equal(best) && tag > bestTag {
-			// Equal precedence (build metadata): pick deterministically by tag.
-			bestTag = tag
-		}
-	}
-	return bestTag
+	return release.NewestStableTag(strings.Fields(out), prefix, exclude), nil
 }

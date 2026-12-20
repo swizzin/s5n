@@ -3,6 +3,7 @@ package release
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/Masterminds/semver/v3"
 )
@@ -29,6 +30,42 @@ type Published struct {
 // accepted, because a tag may carry one.
 func parseVersion(v string) (*semver.Version, error) {
 	return semver.NewVersion(v)
+}
+
+// ParseStrictVersion reads one release version with strict semver rules: a
+// leading "v" or missing components are not accepted. Release tag and cut
+// checks use this; SelectVersion keeps its looser parser for published tags.
+func ParseStrictVersion(v string) (*semver.Version, error) {
+	return semver.StrictNewVersion(v)
+}
+
+// NewestStableTag returns the highest stable semver tag in tags carrying prefix,
+// or "" when none exists. Only strict versions count (coerced tags such as v0.9
+// or 0.9 are skipped), prereleases are skipped, semver precedence orders them,
+// equal-precedence tags break by tag name, and exclude is left out.
+func NewestStableTag(tags []string, prefix, exclude string) string {
+	var best *semver.Version
+	bestTag := ""
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		if tag == "" || tag == exclude {
+			continue
+		}
+		version, ok := strings.CutPrefix(tag, prefix)
+		if !ok {
+			continue
+		}
+		v, err := ParseStrictVersion(version)
+		if err != nil || v.Prerelease() != "" {
+			continue
+		}
+		if best == nil || v.GreaterThan(best) {
+			best, bestTag = v, tag
+		} else if v.Equal(best) && tag > bestTag {
+			bestTag = tag
+		}
+	}
+	return bestTag
 }
 
 // SelectVersion picks the newest release this box can use. Ordering is semver,

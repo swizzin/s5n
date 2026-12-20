@@ -2,6 +2,8 @@ package main
 
 import (
 	"testing"
+
+	"github.com/swizzin/s5n/internal/release"
 )
 
 // TestStableTag is the previous stable tag selection: semver precedence, not
@@ -75,8 +77,8 @@ func TestStableTag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := stableTag(tt.tags, tt.prefix, tt.exclude); got != tt.want {
-				t.Fatalf("stableTag = %q, want %q", got, tt.want)
+			if got := release.NewestStableTag(tt.tags, tt.prefix, tt.exclude); got != tt.want {
+				t.Fatalf("NewestStableTag = %q, want %q", got, tt.want)
 			}
 		})
 	}
