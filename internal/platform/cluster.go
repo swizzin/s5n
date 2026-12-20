@@ -495,27 +495,40 @@ func (k *Kubernetes) ready(ctx context.Context, w Wait) (bool, error) {
 	}
 }
 
-// dnsReady reports whether the cluster DNS Service has a ready endpoint. A cluster
-// without that Service uses another resolver, so there is nothing to wait on.
+// dnsReady reports whether the cluster DNS Service has a ready endpoint. The DNS
+// Service has two names in the field, kube-dns and coredns, and is labelled
+// k8s-app=kube-dns like netproof's lookup; a cluster with none of those uses another
+// resolver, so there is nothing to wait on.
 func (k *Kubernetes) dnsReady(ctx context.Context, namespace, name string) (bool, error) {
-	if _, err := k.cs.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		return true, nil
-	} else if err != nil {
-		return false, err
-	}
-	slices, err := k.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: discoveryv1.LabelServiceName + "=" + name,
-	})
+	services, err := k.cs.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, err
 	}
-	for i := range slices.Items {
-		for _, endpoint := range slices.Items[i].Endpoints {
-			if len(endpoint.Addresses) == 0 {
-				continue
-			}
-			if endpoint.Conditions.Ready == nil || *endpoint.Conditions.Ready {
-				return true, nil
+	var dnsServices []string
+	for i := range services.Items {
+		svc := &services.Items[i]
+		if svc.Name == name || svc.Name == "coredns" || svc.Labels["k8s-app"] == "kube-dns" {
+			dnsServices = append(dnsServices, svc.Name)
+		}
+	}
+	if len(dnsServices) == 0 {
+		return true, nil
+	}
+	for _, svc := range dnsServices {
+		slices, err := k.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: discoveryv1.LabelServiceName + "=" + svc,
+		})
+		if err != nil {
+			return false, err
+		}
+		for i := range slices.Items {
+			for _, endpoint := range slices.Items[i].Endpoints {
+				if len(endpoint.Addresses) == 0 {
+					continue
+				}
+				if endpoint.Conditions.Ready == nil || *endpoint.Conditions.Ready {
+					return true, nil
+				}
 			}
 		}
 	}

@@ -10,8 +10,10 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // gatewayObject builds the part of a Gateway object the probe reads: status
@@ -396,5 +398,168 @@ func TestGatewayReportsProxyStateWhenTheProxyIsNotReady(t *testing.T) {
 	}
 	if err := gatewayFailure(answer, time.Minute); !strings.Contains(err.Error(), answer.ProxyState) {
 		t.Fatalf("refusal = %v, want the proxy state in it", err)
+	}
+}
+
+// proxyLabels are the labels Envoy Gateway puts on this Gateway's proxy workloads.
+func proxyLabels() map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":                         "envoy",
+		"gateway.envoyproxy.io/owning-gateway-name":      GatewayName,
+		"gateway.envoyproxy.io/owning-gateway-namespace": GatewayNamespace,
+	}
+}
+
+// Diagnostics run after the wait deadline; a stalled API or log stream must not hold
+// Address, and so box bootstrap, open after its timeout.
+func TestGatewayDiagnosisIsBoundedByTheWaitTimeout(t *testing.T) {
+	reader := &fakeReader{answers: []GatewayAnswer{{
+		Address: "10.0.0.50",
+		Status:  "False",
+		Reason:  gatewayNoResources,
+		Message: "Envoy replicas unavailable",
+	}}}
+	g := &Gateway{
+		reader:     reader,
+		Poll:       time.Millisecond,
+		proxyCheck: func(context.Context) (bool, error) { return false, nil },
+		diagnose: func(ctx context.Context) string {
+			<-ctx.Done()
+			return "diagnosis cut short"
+		},
+	}
+	type result struct {
+		answer GatewayAnswer
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		answer, err := g.Address(context.Background(), 20*time.Millisecond)
+		done <- result{answer, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.answer.ProxyState != "diagnosis cut short" {
+			t.Fatalf("proxy state = %q, want the bounded diagnosis", got.answer.ProxyState)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("Address did not return: diagnosis ignored the wait deadline")
+	}
+}
+
+// A terminating Deployment from a previous rollout must not satisfy the proxy
+// fallback while the current proxy has no available replica.
+func TestProxyFallbackIgnoresATerminatingDeployment(t *testing.T) {
+	labels := proxyLabels()
+	one := int32(1)
+	now := metav1.Now()
+	old := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "envoy-old", Namespace: EnvoyGatewayNamespace, Labels: labels,
+			Generation: 1, DeletionTimestamp: &now,
+		},
+		Spec: appsv1.DeploymentSpec{Replicas: &one},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration: 1, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1,
+		},
+	}
+	current := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "envoy-current", Namespace: EnvoyGatewayNamespace, Labels: labels,
+			Generation: 2,
+		},
+		Spec: appsv1.DeploymentSpec{Replicas: &one},
+		Status: appsv1.DeploymentStatus{
+			ObservedGeneration: 2, UpdatedReplicas: 0, Replicas: 1, AvailableReplicas: 0,
+		},
+	}
+	g := &Gateway{
+		reader: &fakeReader{answers: []GatewayAnswer{{
+			Address: "10.0.0.50", Status: "False", Reason: gatewayNoResources, Message: "Envoy replicas unavailable",
+		}}},
+		Poll: 5 * time.Millisecond,
+		k:    &Kubernetes{cs: fake.NewSimpleClientset(old, current)},
+	}
+	answer, err := g.Address(context.Background(), 25*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Ready() || answer.ProxyReady || answer.Programmed() {
+		t.Fatalf("Gateway accepted a terminating Deployment as ready: %+v", answer)
+	}
+	if answer.Reason != gatewayNoResources || answer.Status != "False" {
+		t.Fatalf("controller condition changed: %+v", answer)
+	}
+}
+
+// Envoy Gateway supports a DaemonSet proxy provider as well as a Deployment; a
+// complete DaemonSet rollout satisfies the fallback.
+func TestProxyAvailableAcceptsARolledOutDaemonSet(t *testing.T) {
+	ds := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "envoy-ds", Namespace: EnvoyGatewayNamespace, Labels: proxyLabels(), Generation: 1,
+		},
+		Status: appsv1.DaemonSetStatus{
+			ObservedGeneration: 1, DesiredNumberScheduled: 2, UpdatedNumberScheduled: 2,
+			NumberAvailable: 2, NumberUnavailable: 0,
+		},
+	}
+	g := &Gateway{k: &Kubernetes{cs: fake.NewSimpleClientset(ds)}}
+	ready, err := g.proxyAvailable(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ready {
+		t.Fatal("proxyAvailable = false for a fully rolled out DaemonSet")
+	}
+	ds.Status.NumberAvailable = 1
+	ds.Status.NumberUnavailable = 1
+	g.k.cs = fake.NewSimpleClientset(ds)
+	if ready, err := g.proxyAvailable(context.Background()); err != nil || ready {
+		t.Fatalf("proxyAvailable = %t, %v for a partial DaemonSet rollout, want false", ready, err)
+	}
+}
+
+// When no proxy pod exists, the diagnosis still finds the proxy ReplicaSet's warning
+// and ignores unrelated workloads' warnings in the same namespace.
+func TestProxyDiagnosisFindsTheProxyWorkloadWarning(t *testing.T) {
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "s5n-gateway-s5n", Namespace: EnvoyGatewayNamespace, Labels: proxyLabels(), Generation: 1,
+		},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "s5n-gateway-s5n-abc", Namespace: EnvoyGatewayNamespace, Labels: proxyLabels(),
+		},
+	}
+	proxyEvent := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "rs-fail", Namespace: EnvoyGatewayNamespace},
+		Type:       corev1.EventTypeWarning,
+		Message:    `Error creating: pods "envoy-" is forbidden: exceeded quota`,
+		InvolvedObject: corev1.ObjectReference{
+			Kind: "ReplicaSet", Name: "s5n-gateway-s5n-abc", Namespace: EnvoyGatewayNamespace,
+		},
+		LastTimestamp: metav1.NewTime(time.Now().Add(-time.Minute)),
+	}
+	unrelated := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-fail", Namespace: EnvoyGatewayNamespace},
+		Type:       corev1.EventTypeWarning,
+		Message:    "controller deployment warning",
+		InvolvedObject: corev1.ObjectReference{
+			Kind: "Deployment", Name: "envoy-gateway", Namespace: EnvoyGatewayNamespace,
+		},
+		LastTimestamp: metav1.NewTime(time.Now()),
+	}
+	g := &Gateway{k: &Kubernetes{cs: fake.NewSimpleClientset(deployment, rs, proxyEvent, unrelated)}}
+	got := g.proxyDiagnosis(context.Background())
+	if !strings.Contains(got, "exceeded quota") {
+		t.Fatalf("diagnosis = %q, want the proxy ReplicaSet's warning", got)
+	}
+	if strings.Contains(got, "controller deployment warning") {
+		t.Fatalf("diagnosis = %q, includes an unrelated deployment warning", got)
 	}
 }

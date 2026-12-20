@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/swizzin/s5n/internal/wait"
 )
@@ -49,9 +50,12 @@ const (
 	gatewayAddressNotAssigned = "AddressNotAssigned"
 	// gatewayNoResources is the Programmed reason while Envoy's replicas roll out.
 	gatewayNoResources = "NoResources"
-	// envoyProxyLabels selects the Gateway's Envoy proxy Deployment and pods.
+	// envoyProxyLabels selects the Gateway's Envoy proxy Deployment, DaemonSet and pods.
 	envoyProxyLabels = "app.kubernetes.io/name=envoy,gateway.envoyproxy.io/owning-gateway-name=" + GatewayName +
 		",gateway.envoyproxy.io/owning-gateway-namespace=" + GatewayNamespace
+	// diagnosticTimeout bounds the post-deadline proxy diagnosis when the wait timeout
+	// itself is longer, so a stalled API or log stream cannot hold the failure open.
+	diagnosticTimeout = 2 * time.Second
 )
 
 // GatewayAnswer is what the Gateway says about its address at the last read. Every
@@ -159,7 +163,13 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 	// A Gateway never Programmed is the last answer, not an error: the deadline
 	// decides. The proxy's own state says why it did not get there.
 	if !answer.Ready() && !answer.missing && answer.Reason != gatewayAddressNotAssigned && answer.Reason != "" {
-		answer.ProxyState = g.proxyDiagnosis(ctx)
+		budget := diagnosticTimeout
+		if timeout < budget {
+			budget = timeout
+		}
+		diagCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+		answer.ProxyState = g.proxyDiagnosis(diagCtx)
+		cancel()
 	}
 	return answer, nil
 }
@@ -214,12 +224,14 @@ func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
 	return answer, nil
 }
 
-// proxyAvailable reports whether the Envoy proxy Deployment has completed its rollout.
+// proxyAvailable reports whether the Envoy proxy workload has completed its rollout.
 //
 // Envoy Gateway v1.10.1 marks a Gateway Programmed when its proxy Deployment has
-// AvailableReplicas > 0 (internal/gatewayapi/status/gateway.go:220-222). That test also
-// passes while an old ReplicaSet stays available during a rollout, so box requires the
-// rollout-complete shape kubectl rollout status waits for instead, via proxyRolledOut.
+// AvailableReplicas > 0, or its proxy DaemonSet has NumberAvailable > 0
+// (internal/gatewayapi/status/gateway.go:220-233). Those tests also pass while an old
+// ReplicaSet stays available during a rollout, so box requires the rollout-complete
+// shape kubectl rollout status waits for instead, via proxyRolledOut and
+// proxyDaemonSetRolledOut; a terminating workload does not count.
 //
 // A pod that passes readiness has already received its initial xDS for this Gateway's
 // listeners: the readiness probe is :19003/ready
@@ -247,6 +259,15 @@ func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 	}
+	daemonSets, err := g.k.cs.AppsV1().DaemonSets(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{LabelSelector: envoyProxyLabels})
+	if err != nil {
+		return false, err
+	}
+	for i := range daemonSets.Items {
+		if proxyDaemonSetRolledOut(&daemonSets.Items[i]) {
+			return true, nil
+		}
+	}
 	return false, nil
 }
 
@@ -254,7 +275,7 @@ func (g *Gateway) proxyAvailable(ctx context.Context) (bool, error) {
 // has observed the current spec, and the desired replicas are all updated, present
 // and available. A nil spec.replicas defaults to one, as the API server does.
 func proxyRolledOut(d *appsv1.Deployment) bool {
-	if d.Status.ObservedGeneration < d.Generation {
+	if d.DeletionTimestamp != nil || d.Status.ObservedGeneration < d.Generation {
 		return false
 	}
 	want := int32(1)
@@ -267,6 +288,20 @@ func proxyRolledOut(d *appsv1.Deployment) bool {
 	return d.Status.UpdatedReplicas == want && d.Status.Replicas == want && d.Status.AvailableReplicas == want
 }
 
+// proxyDaemonSetRolledOut is kubectl rollout status's test for a DaemonSet: the
+// controller has observed the current spec, and every desired node has an updated,
+// available pod.
+func proxyDaemonSetRolledOut(d *appsv1.DaemonSet) bool {
+	if d.DeletionTimestamp != nil || d.Status.ObservedGeneration < d.Generation {
+		return false
+	}
+	want := d.Status.DesiredNumberScheduled
+	if want <= 0 {
+		return false
+	}
+	return d.Status.UpdatedNumberScheduled == want && d.Status.NumberAvailable == want && d.Status.NumberUnavailable == 0
+}
+
 // proxyDiagnosis is the proxy pods' state, latest warning and last log lines, so a
 // failed wait says what held the data plane back.
 func (g *Gateway) proxyDiagnosis(ctx context.Context) string {
@@ -276,12 +311,18 @@ func (g *Gateway) proxyDiagnosis(ctx context.Context) string {
 	if g.k == nil || g.k.cs == nil {
 		return ""
 	}
+	ctx, cancel := context.WithTimeout(ctx, diagnosticTimeout)
+	defer cancel()
 	pods, err := g.k.cs.CoreV1().Pods(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{LabelSelector: envoyProxyLabels})
 	if err != nil {
 		return "envoy proxy pods unreadable: " + err.Error()
 	}
 	if len(pods.Items) == 0 {
-		return "envoy proxy: no pods in " + EnvoyGatewayNamespace + " for Gateway " + GatewayNamespace + "/" + GatewayName
+		base := "envoy proxy: no pods in " + EnvoyGatewayNamespace + " for Gateway " + GatewayNamespace + "/" + GatewayName
+		if warning := g.proxyInfraWarning(ctx); warning != "" {
+			return base + ": " + warning
+		}
+		return base
 	}
 	parts := make([]string, 0, len(pods.Items))
 	for i := range pods.Items {
@@ -313,6 +354,96 @@ func (g *Gateway) proxyDiagnosis(ctx context.Context) string {
 		parts = append(parts, state)
 	}
 	return "envoy proxy " + strings.Join(parts, "; ")
+}
+
+// proxyInfraWarning is the newest warning carried by the proxy's Deployment,
+// ReplicaSet or DaemonSet, for a failure that never got a pod to read events from.
+// When the proxy workloads exist, events for other workloads (the controller, a
+// previous Gateway) are ignored.
+func (g *Gateway) proxyInfraWarning(ctx context.Context) string {
+	names, uids := g.proxyWorkloads(ctx)
+	events, err := g.k.cs.CoreV1().Events(EnvoyGatewayNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return ""
+	}
+	best := -1
+	var newest time.Time
+	for i := range events.Items {
+		e := &events.Items[i]
+		if e.Type != corev1.EventTypeWarning || e.Message == "" {
+			continue
+		}
+		switch e.InvolvedObject.Kind {
+		case "Deployment", "ReplicaSet", "DaemonSet":
+		default:
+			continue
+		}
+		if len(names) > 0 || len(uids) > 0 {
+			if _, ok := uids[string(e.InvolvedObject.UID)]; !ok && !relatedName(names, e.InvolvedObject.Name) {
+				continue
+			}
+		}
+		if at := eventTime(e); best < 0 || at.After(newest) {
+			best, newest = i, at
+		}
+	}
+	if best < 0 {
+		return ""
+	}
+	return events.Items[best].Message
+}
+
+// proxyWorkloads collects the names and UIDs of this Gateway's proxy Deployments,
+// DaemonSets and ReplicaSets.
+func (g *Gateway) proxyWorkloads(ctx context.Context) (map[string]struct{}, map[string]struct{}) {
+	names := map[string]struct{}{}
+	uids := map[string]struct{}{}
+	selector := metav1.ListOptions{LabelSelector: envoyProxyLabels}
+	note := func(name string, uid types.UID) {
+		if name != "" {
+			names[name] = struct{}{}
+		}
+		if uid != "" {
+			uids[string(uid)] = struct{}{}
+		}
+	}
+	if deployments, err := g.k.cs.AppsV1().Deployments(EnvoyGatewayNamespace).List(ctx, selector); err == nil {
+		for i := range deployments.Items {
+			note(deployments.Items[i].Name, deployments.Items[i].UID)
+		}
+	}
+	if daemonSets, err := g.k.cs.AppsV1().DaemonSets(EnvoyGatewayNamespace).List(ctx, selector); err == nil {
+		for i := range daemonSets.Items {
+			note(daemonSets.Items[i].Name, daemonSets.Items[i].UID)
+		}
+	}
+	if replicaSets, err := g.k.cs.AppsV1().ReplicaSets(EnvoyGatewayNamespace).List(ctx, selector); err == nil {
+		for i := range replicaSets.Items {
+			note(replicaSets.Items[i].Name, replicaSets.Items[i].UID)
+		}
+	}
+	return names, uids
+}
+
+// relatedName reports whether a workload event names one of the proxy objects or a
+// ReplicaSet generated from a proxy Deployment ("<deployment>-<hash>").
+func relatedName(names map[string]struct{}, name string) bool {
+	if _, ok := names[name]; ok {
+		return true
+	}
+	for workload := range names {
+		if strings.HasPrefix(name, workload+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+func eventTime(e *corev1.Event) time.Time {
+	if !e.LastTimestamp.Time.IsZero() {
+		return e.LastTimestamp.Time
+	}
+	return e.CreationTimestamp.Time
 }
 
 func (g *Gateway) lastProxyWarning(ctx context.Context, pod string) string {
