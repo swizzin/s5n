@@ -118,8 +118,9 @@ box_root() { # box_root <node> <box arguments...>
   shift
   # The image is empty: /tmp is a tmpfs for Helm's private home and chart tarballs;
   # HOME and DOCKER_CONFIG because Helm reads $DOCKER_CONFIG/config.json when its
-  # registry client is built; and the host's CA bundle (as the file the path
-  # resolves to, since some hosts symlink it into a directory the container lacks).
+  # registry client is built; the host's CA bundle (as the file the path resolves
+  # to, since some hosts symlink it into a directory the container lacks); and the
+  # host's passwd database, which the home guard reads and the scratch image lacks.
   local bundle="" candidate
   for candidate in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
     if [ -e "$candidate" ]; then bundle=$(readlink -f "$candidate"); break; fi
@@ -146,6 +147,7 @@ box_root() { # box_root <node> <box arguments...>
     -v "${WORK}:${WORK}" ${extra_mount[@]+"${extra_mount[@]}"} --tmpfs /tmp:rw,size=1g \
     --tmpfs /tmp/box-tmp:rw,size="${BOX_ROOT_TMPFS:-1g}" \
     -v "${bundle}:/etc/ssl/certs/ca-certificates.crt:ro" \
+    -v /etc/passwd:/etc/passwd:ro \
     ${id_args[@]+"${id_args[@]}"} \
     ${log_args[@]+"${log_args[@]}"} \
     -e HOME=/tmp -e DOCKER_CONFIG=/tmp/.docker -e TMPDIR=/tmp/box-tmp \
