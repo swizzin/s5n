@@ -27,10 +27,11 @@ own rather than ask you for two passwords.
 
 ## API access
 
-Create an API key in Settings → API keys. Send it in the `X-API-Token` header, or as the
-`apikey` query parameter, to `https://<domain>/autobrr/api/...`. You do not need a portal
-session for those requests. The normal page sign-in is unchanged, and autobrr's auth
-routes stay behind the box login.
+Create an API key in Settings → API keys. Send it in the `X-API-Token` header to
+`https://<domain>/autobrr/api/...`. The `apikey` query parameter is a fallback for clients
+that cannot set the header, but a key in a URL ends up in access logs, browser history and
+Referer headers. You do not need a portal session for those requests. The normal page
+sign-in is unchanged, and autobrr's auth routes stay behind the box login.
 
 An API key works from the internet, so treat it like a password. A key carries only the
 permissions you pick when you create it; give a client the least it needs.

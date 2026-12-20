@@ -33,14 +33,13 @@ Create an API key in Settings → API keys. Send it in the `X-API-Key` header to
 normal page sign-in is unchanged, and qui's auth routes stay behind the box login.
 
 An API key works from the internet, so treat it like a password. Each key carries
-permissions and an optional limit to some instances; give a client only the least it needs.
+permissions and an optional limit to some instances; give a client the least it needs.
 
 For a client that talks to qBittorrent, create a client proxy key in Settings → Client
 proxy with Create key. Pick the instance the key may reach. The key reaches only that
 instance, at `https://<domain>/qui/proxy/<client-key>/api/v2/...`. qui shows the proxy URL
-once. To revoke it, delete the key under Settings → Client proxy: the confirmation is
-Delete key? and its button is Delete key. Never expose qBittorrent's own API; use this
-proxy.
+once. To revoke it, delete the key under Settings → Client proxy. Never expose qBittorrent's
+own API; use this proxy.
 
 There is no separate switch to turn API access off. A key works while the app is on and
 the key is valid. Delete the keys to revoke them, or turn the app off or set

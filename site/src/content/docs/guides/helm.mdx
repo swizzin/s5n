@@ -57,6 +57,8 @@ others bypass it:
 | `navidrome` | `/navidrome/rest` | |
 | `qui` | `/qui/api`, `/qui/proxy` | `/qui/api/auth` |
 
+An extra instance uses its own name in place of the app's (`/qui-2/api`).
+
 When your login matches rules first to last, as Authelia does, put the keep-behind rule for
 `/qui/api/auth` and `/autobrr/api/auth` before the bypass rule for their `/api` prefix. A
 bypass rule that comes first catches the auth routes too.
