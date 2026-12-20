@@ -104,7 +104,14 @@ dump() {
   fi
   echo "==> failure: k0scontroller journal"
   journalctl -u k0scontroller --no-pager -n 200 2>&1 || true
+  echo "==> failure: node /etc/resolv.conf"
+  ls -l /etc/resolv.conf 2>&1 || true
+  cat /etc/resolv.conf 2>&1 || true
   if command -v k0s >/dev/null 2>&1 && [ -r "$K0S_KUBECONFIG" ]; then
+    echo "==> failure: CoreDNS logs (previous)"
+    k -n kube-system logs -l k8s-app=kube-dns --previous --tail=200 2>&1 || true
+    echo "==> failure: CoreDNS logs (current)"
+    k -n kube-system logs -l k8s-app=kube-dns --tail=200 2>&1 || true
     echo "==> failure: pods"
     k get pods -A -o wide 2>&1 || true
     echo "==> failure: recent ${NS} events"
