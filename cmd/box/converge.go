@@ -209,6 +209,9 @@ func (c converge) decisionFor(res bootstrap.Result) *platform.Decision {
 // written by every plan that has work, so they are not a reason to run one.
 func movesReleases(plan platform.Plan) bool {
 	for _, s := range plan.Steps {
+		if s.Kind == platform.StepIssuers && s.Rekey {
+			return true
+		}
 		if s.Kind != platform.StepRelease || s.Foreign {
 			continue
 		}

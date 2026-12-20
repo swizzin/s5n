@@ -402,6 +402,10 @@ type Options struct {
 	// RunHooks makes the release install even when nothing changed, so `box
 	// update` can run the wiring on an already-deployed version.
 	RunHooks bool
+	// OutsideOnly runs only the steps outside the Helm release (host certificates,
+	// host CA and login) and returns before storage, snapshots or the chart. Update
+	// uses it to repair a half-finished root re-key when the release is already current.
+	OutsideOnly bool
 }
 
 // ChartRef is what the chart source is asked for.
@@ -598,6 +602,10 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
+	if opts.OutsideOnly {
+		return a.applyOutsideOnly(ctx, opts, chart, sb, values, namespace)
+	}
+
 	// Read the settings directories with the diff: one that is missing, or owned by
 	// someone else, is a write this run shows before its question, and a link where
 	// one belongs is refused before any cluster client opens.
@@ -733,7 +741,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// Read the host CA with the diff: a missing anchor is a real write.
 	var anchorLine string
-	anchorPlan := AnchorPlan{Domain: hostOf(values), Issuer: opts.AnchorIssuer, Namespace: namespace}
+	anchorPlan := AnchorPlan{Domain: hostOf(values), Issuer: anchorIssuer(opts.AnchorIssuer, values), Namespace: namespace}
 	if opts.Anchor != nil && anchorPlan.Domain != "" {
 		// The catalog's clients, not the login rule's: their Secrets cannot wait
 		// for a host, and the rule inputs may never be built.
@@ -877,6 +885,13 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	// release: a pod that starts without it crash-loops through Helm's wait. The
 	// same step writes OIDC client Secrets, so the login follows it.
 	writeAnchor := func() error {
+		// The host step may have just written a missing Certificate or moved
+		// its issuer: plan again with the Certificate it left in the cluster.
+		line, err := replanAnchorAfterHosts(ctx, opts.Anchor, anchorPlan, anchorLine, hostPlan)
+		if err != nil {
+			return err
+		}
+		anchorLine = line
 		if anchorLine == "" {
 			return nil
 		}
@@ -1163,6 +1178,122 @@ func (a *Applier) loadChart(ctx context.Context, opts Options) (Chart, error) {
 	return a.Charts.Load(ctx, opts.ChartRef())
 }
 
+// replanAnchorAfterHosts reads the anchor again after the host step when the
+// first plan was empty: the step may have just written a missing Certificate or
+// moved its issuer.
+func replanAnchorAfterHosts(ctx context.Context, anchor Anchor, plan AnchorPlan, line string, hostPlan HostPlan) (string, error) {
+	if line != "" || anchor == nil || plan.Domain == "" || len(hostPlan.Hosts) == 0 {
+		return line, nil
+	}
+	return anchor.Plan(ctx, plan)
+}
+
+// outsidePlan is the read half of applyOutsideOnly: per-host work, login state
+// and the anchor.
+type outsidePlan struct {
+	hosts   HostPlan
+	login   Login
+	pending bool
+	anchor  AnchorPlan
+	line    string
+}
+
+func (a *Applier) planOutside(ctx context.Context, opts Options, chart Chart, sb *seedbox.Seedbox, values map[string]any, namespace string) (outsidePlan, error) {
+	var out outsidePlan
+	var err error
+	login, _ := opts.Hosts.(Login)
+	out.login = login
+	if opts.Hosts != nil || login != nil {
+		out.hosts, err = a.hostPlan(ctx, opts, chart, sb, values)
+		if err != nil {
+			return out, err
+		}
+	}
+	if login != nil {
+		out.pending, err = login.Pending(ctx, out.hosts)
+		if err != nil {
+			return out, err
+		}
+	}
+	out.anchor = AnchorPlan{Domain: hostOf(values), Issuer: anchorIssuer(opts.AnchorIssuer, values), Namespace: namespace}
+	if opts.Anchor == nil || out.anchor.Domain == "" {
+		return out, nil
+	}
+	if out.anchor.OIDC, err = oidcClients(chart, values); err != nil {
+		return out, err
+	}
+	out.line, err = opts.Anchor.Plan(ctx, out.anchor)
+	return out, err
+}
+
+// applyOutsideOnly runs the host TLS, host-CA and login steps on an already
+// deployed release, without planning or touching storage or the Helm release.
+func (a *Applier) applyOutsideOnly(ctx context.Context, opts Options, chart Chart, sb *seedbox.Seedbox, values map[string]any, namespace string) (Result, error) {
+	res := Result{Host: hostOf(values)}
+	r := a.report()
+	out, err := a.planOutside(ctx, opts, chart, sb, values, namespace)
+	if err != nil {
+		return res, err
+	}
+	res.Hosts, res.Login = out.hosts.Hosts, out.pending
+	if len(res.Hosts) == 0 && !res.Login && out.line == "" {
+		return res, nil
+	}
+	if len(res.Hosts) > 0 {
+		lines := make([]string, 0, len(res.Hosts))
+		for _, host := range res.Hosts {
+			lines = append(lines, "Certificate, listener and login rule for "+host)
+		}
+		r.List("app hosts", lines)
+	}
+	if res.Login {
+		r.List("login", []string{"the sign-in page's configuration, mark and favicon"})
+	}
+	if out.line != "" {
+		r.List("host CA", []string{out.line})
+	}
+	if err := a.confirmOutside(namespace); err != nil {
+		return res, err
+	}
+	if len(out.hosts.Hosts) > 0 || len(out.hosts.All) > 0 {
+		if err := opts.Hosts.Ensure(ctx, out.hosts); err != nil {
+			return res, err
+		}
+	}
+	line, err := replanAnchorAfterHosts(ctx, opts.Anchor, out.anchor, out.line, out.hosts)
+	if err != nil {
+		return res, err
+	}
+	out.line = line
+	if out.line != "" {
+		if err := opts.Anchor.Ensure(ctx, out.anchor); err != nil {
+			return res, err
+		}
+		res.AnchorWrote = true
+	}
+	if out.login != nil && (res.Login || out.line != "") {
+		if err := out.login.Reconcile(ctx, out.hosts); err != nil {
+			return res, err
+		}
+	}
+	return res, nil
+}
+
+// confirmOutside asks before an outside-only apply writes anything.
+func (a *Applier) confirmOutside(namespace string) error {
+	if a.Confirm == nil {
+		return nil
+	}
+	ok, err := a.Confirm.Ask(fmt.Sprintf("apply %s in %s?", ReleaseName, namespace), false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrCancelled
+	}
+	return nil
+}
+
 // hostPlan is the work outside the release: per-host TLS and the login's rule
 // inputs. Which apps get a host is the catalog's (`exposure: host`); a chart
 // with no catalog or no domain names none.
@@ -1331,6 +1462,16 @@ func hostedHosts(chart Chart, values map[string]any, domain string) ([]string, e
 		hosts = append(hosts, name)
 	}
 	return hosts, nil
+}
+
+// anchorIssuer is the issuer this run writes the anchor for: init's answer
+// when it gave one, else the issuer the values force; empty follows the
+// Certificate the host step leaves in the cluster.
+func anchorIssuer(answered string, values map[string]any) string {
+	if strings.TrimSpace(answered) != "" {
+		return answered
+	}
+	return forcedIssuer(values)
 }
 
 // forcedIssuer is tls.issuer; "" means each name's DNS answer decides.

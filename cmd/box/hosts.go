@@ -44,6 +44,54 @@ type applyHosts struct {
 	installs bool
 }
 
+// updateHosts is update's per-host step: missing hosts are served, and a
+// serving host whose Certificate no longer chains to box's root is re-issued.
+// update rekeys a root on another key in its platform step, while cert-manager
+// re-issues nothing when only the issuer's CA changes.
+type updateHosts struct {
+	applyHosts
+	missingFn func(context.Context, release.HostPlan) ([]string, error)
+	staleFn   func(context.Context, release.HostPlan) ([]string, error)
+}
+
+// Missing returns every host this update has to write: the missing ones and
+// the stale ones.
+func (a updateHosts) Missing(ctx context.Context, plan release.HostPlan) ([]string, error) {
+	missing := a.missingFn
+	if missing == nil {
+		missing = a.applyHosts.Missing
+	}
+	hosts, err := missing(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	stale := a.staleFn
+	if stale == nil {
+		stale = a.Stale
+	}
+	outdated, err := stale(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	return unionHosts(hosts, outdated), nil
+}
+
+// unionHosts is a's names then b's, deduplicated in first-named order.
+func unionHosts(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, name := range list {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // cluster is lazy: a run refused earlier never contacts the cluster.
 func (a applyHosts) cluster() (*platform.Kubernetes, error) {
 	return platform.NewCluster(a.kubeconfig)

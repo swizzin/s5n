@@ -157,10 +157,12 @@ func TestAStepsApplyIsTheOptionsUpdateRuns(t *testing.T) {
 }
 
 func TestUpdatePassesItsFlagsToTheOptions(t *testing.T) {
+	record := appArmorRecordPath(t, bootstrap.SourceK0sManaged)
 	var flags *updateFlags
 	parse(t, "update", func(fs *flag.FlagSet) { flags = addUpdateFlags(fs) },
 		"--chart-repo", testChartRepo, "--chart-version", testChartVersion,
-		"--grant", "/tmp/grant.yaml", "--values", "/tmp/values.yaml", "--check")
+		"--grant", "/tmp/grant.yaml", "--values", "/tmp/values.yaml", "--check",
+		"--record", record)
 
 	step := flags.stepOptions("", &say.Plain{W: io.Discard}, setup.NetResolver{}, &boxHolds{})
 	opts := flags.runOptions(step, false)
@@ -172,6 +174,39 @@ func TestUpdatePassesItsFlagsToTheOptions(t *testing.T) {
 	}
 	if !opts.Check {
 		t.Fatal("--check did not reach the options")
+	}
+	if _, ok := opts.Apply.Hosts.(updateHosts); !ok {
+		t.Fatalf("update's Hosts = %T, want updateHosts", opts.Apply.Hosts)
+	}
+	if opts.Apply.Anchor == nil {
+		t.Fatal("update has no host-CA step: a re-keyed root's anchor would stay on the old root")
+	}
+}
+
+// A user's update has no record and namespaced credentials: it must not start
+// reading the platform's root or serving Certificates just because a root re-key
+// exists for a box-owned cluster.
+func TestAUserUpdateReadsNoPlatformAnchorOrStaleHosts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source bootstrap.Source
+	}{
+		{"no record", ""},
+		{"external cluster", bootstrap.SourceExternal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := appArmorRecordPath(t, tc.source)
+			var flags *updateFlags
+			parse(t, "update", func(fs *flag.FlagSet) { flags = addUpdateFlags(fs) },
+				"--record", record)
+			step := flags.stepOptions("", &say.Plain{W: io.Discard}, setup.NetResolver{}, &boxHolds{})
+			if _, ok := step.Hosts.(updateHosts); ok {
+				t.Fatalf("update's Hosts = %T, want the plain applyHosts for a cluster box does not own", step.Hosts)
+			}
+			if step.Anchor != nil {
+				t.Fatalf("update has a host-CA anchor for a cluster box does not own: %T", step.Anchor)
+			}
+		})
 	}
 }
 

@@ -326,3 +326,19 @@ func TestAHopStopsWhereItsDecisionFails(t *testing.T) {
 		t.Fatalf("err = %v, want the decision's error", err)
 	}
 }
+
+// A platform plan that only re-keys box's root is work for an otherwise idle
+// update; skipping ApplyPlan would leave a P-256 root in place forever.
+func TestAPlannedRootRekeyIsPlatformWork(t *testing.T) {
+	plan := platform.Plan{Steps: []platform.Step{{
+		Kind:  platform.StepIssuers,
+		Rekey: true,
+		What:  "cert-manager ClusterIssuers and box's root",
+	}}}
+	if !movesReleases(plan) {
+		t.Fatal("movesReleases ignored a planned root re-key")
+	}
+	if movesReleases(platform.Plan{Steps: []platform.Step{{Kind: platform.StepIssuers}}}) {
+		t.Fatal("movesReleases treated a plain issuer step as work")
+	}
+}
