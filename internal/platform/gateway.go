@@ -74,6 +74,10 @@ type GatewayAnswer struct {
 	// ProxyReady says box verified the Envoy proxy Deployment or DaemonSet completed
 	// its rollout. The controller's Status, Reason and Message stay exactly as read.
 	ProxyReady bool
+	// ClassInstalled says box did not install Envoy Gateway, so its proxy workload
+	// layout is the operator's: readiness is the controller's Programmed condition and
+	// the HTTP reachability check, without the box-installed proxy rollout gate.
+	ClassInstalled bool
 	// missing says there is no Gateway to ask, so the probe answers at once.
 	missing bool
 }
@@ -81,18 +85,22 @@ type GatewayAnswer struct {
 // Programmed reports whether the controller's own Programmed condition is True.
 func (a GatewayAnswer) Programmed() bool { return a.Status == conditionTrue }
 
-// Ready reports whether box can proceed: the controller reports Programmed (or still
-// NoResources while its status lags) and box verified the Envoy proxy rollout
-// completed. The controller's Programmed test alone passes while an old ReplicaSet is
-// still available or a DaemonSet rollout is partial, so it is not enough.
+// Ready reports whether box can proceed. For a class-installed Gateway it is the
+// controller's Programmed condition. For a Gateway on box's Envoy Gateway the
+// controller must report Programmed (or still NoResources while its status lags) and
+// box must verify the proxy rollout completed: the controller's Programmed test alone
+// passes while an old ReplicaSet is still available or a DaemonSet rollout is partial.
 func (a GatewayAnswer) Ready() bool {
+	if a.ClassInstalled {
+		return a.Programmed()
+	}
 	return a.ProxyReady && (a.Programmed() || a.Reason == gatewayNoResources)
 }
 
 // ReadySource names the proxy-rollout fallback and the controller condition it saw,
-// or "" when the controller itself says Programmed.
+// or "" when the controller itself says Programmed or the Gateway is class-installed.
 func (a GatewayAnswer) ReadySource() string {
-	if !a.ProxyReady || a.Programmed() {
+	if a.ClassInstalled || !a.ProxyReady || a.Programmed() {
 		return ""
 	}
 	return "Envoy proxy rollout complete; controller status still " + reasonOr(a.Reason)
@@ -124,6 +132,10 @@ type Gateway struct {
 
 	// reader replaces the cluster read in tests.
 	reader gatewayReader
+	// envoyOwned reports whether box owns the Envoy Gateway release it installed;
+	// nil in tests means box's own layout. A class-installed Gateway is not gated on
+	// the box-installed proxy layout.
+	envoyOwned func(context.Context) (bool, error)
 	// proxyCheck and diagnose replace the cluster reads in tests.
 	proxyCheck func(context.Context) (bool, error)
 	diagnose   func(context.Context) string
@@ -140,7 +152,14 @@ func NewGatewayProbe(kubeconfig string) (*Gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Gateway{k: k}, nil
+	helm := NewHelm(kubeconfig)
+	return &Gateway{
+		k: k,
+		envoyOwned: func(ctx context.Context) (bool, error) {
+			_, owned, exists, err := helm.Version(ctx, EnvoyGatewayRelease, EnvoyGatewayNamespace)
+			return owned && exists, err
+		},
+	}, nil
 }
 
 // Address waits up to timeout for an address *and* Programmed: Envoy has the address
@@ -151,13 +170,19 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 		timeout = ProbeTimeout
 	}
 	var answer GatewayAnswer
+	var readErr error
+	readOK := false
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	classInstalled := !g.boxInstalledEnvoy(waitCtx)
 	_, err := wait.Until(waitCtx, timeout, g.poll(), func(attemptCtx context.Context) (bool, error) {
-		current, err := g.current(attemptCtx)
+		current, err := g.current(attemptCtx, classInstalled)
 		if err != nil {
+			readErr = err
 			return false, err
 		}
+		readOK = true
+		readErr = nil
 		answer = current
 		return (current.Address != "" && current.Ready()) || current.missing, nil
 	})
@@ -166,11 +191,20 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 			// The caller's context or a real read error, with the last answer.
 			return answer, err
 		}
-		// The wait's own deadline cancelled a stalled API read: the wait is over.
+		if !readOK {
+			// The wait's own deadline cancelled the first read: keep that read error
+			// instead of turning an unread Gateway into "not reconciled yet".
+			if readErr != nil {
+				return answer, readErr
+			}
+			return answer, err
+		}
+		// An earlier read succeeded; the deadline cancelled only a later read.
 	}
 	// A Gateway never Programmed is the last answer, not an error: the deadline
-	// decides. The proxy's own state says why it did not get there.
-	if !answer.Ready() && !answer.missing && answer.Reason != gatewayAddressNotAssigned && answer.Reason != "" {
+	// decides. The proxy's own state says why it did not get there, on box's own
+	// Envoy Gateway where the proxy layout is known.
+	if !answer.ClassInstalled && !answer.Ready() && !answer.missing && answer.Reason != gatewayAddressNotAssigned && answer.Reason != "" {
 		budget := diagnosticTimeout
 		if timeout < budget {
 			budget = timeout
@@ -180,6 +214,18 @@ func (g *Gateway) Address(ctx context.Context, timeout time.Duration) (GatewayAn
 		cancel()
 	}
 	return answer, nil
+}
+
+// boxInstalledEnvoy reports whether box owns the Envoy Gateway release it installed.
+// Only that known Kubernetes-provider layout is gated on the proxy rollout; a nil
+// callback is box's own layout in tests. Any read failure or unowned release is
+// treated as class-installed, never a reason to refuse a healthy Gateway.
+func (g *Gateway) boxInstalledEnvoy(ctx context.Context) bool {
+	if g.envoyOwned == nil {
+		return true
+	}
+	owned, err := g.envoyOwned(ctx)
+	return err == nil && owned
 }
 
 // Reachable asks address for HTTP on port 80, retrying until retry expires.
@@ -210,7 +256,7 @@ func (g *Gateway) Reachable(ctx context.Context, address string, retry time.Dura
 	return code, nil
 }
 
-func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
+func (g *Gateway) current(ctx context.Context, classInstalled bool) (GatewayAnswer, error) {
 	var answer GatewayAnswer
 	var err error
 	if g.reader != nil {
@@ -220,6 +266,13 @@ func (g *Gateway) current(ctx context.Context) (GatewayAnswer, error) {
 	}
 	if err != nil {
 		return answer, err
+	}
+	answer.ClassInstalled = classInstalled
+	if classInstalled {
+		// The operator installed Envoy Gateway: its proxy workload layout is not
+		// box's to assume, so readiness is the controller's Programmed condition and
+		// the HTTP reachability check, as before the box-installed proxy gate.
+		return answer, nil
 	}
 	// Envoy Gateway's Programmed condition passes as soon as one old replica is
 	// available, and can also lag a ready Deployment with NoResources: verify the

@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -202,6 +203,58 @@ func TestAddressStopsOnACancelledContext(t *testing.T) {
 	}
 }
 
+type stalledGatewayReader struct{}
+
+func (stalledGatewayReader) read(ctx context.Context) (GatewayAnswer, error) {
+	<-ctx.Done()
+	return GatewayAnswer{}, ctx.Err()
+}
+
+type oneReadThenStalledReader struct{ calls int }
+
+func (r *oneReadThenStalledReader) read(ctx context.Context) (GatewayAnswer, error) {
+	r.calls++
+	if r.calls == 1 {
+		return GatewayAnswer{
+			Address: "10.0.0.50", Status: "False", Reason: gatewayNoResources, Message: "Envoy replicas unavailable",
+		}, nil
+	}
+	<-ctx.Done()
+	return GatewayAnswer{}, ctx.Err()
+}
+
+// A stalled first status read must keep its deadline error: swallowing it leaves an
+// unread Gateway looking like "not reconciled yet".
+func TestAddressKeepsTheReadErrorWhenTheFirstReadStalls(t *testing.T) {
+	g := &Gateway{reader: stalledGatewayReader{}, Poll: time.Millisecond}
+	_, err := g.Address(context.Background(), 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Address with a stalled first read = %v, want the read's deadline error", err)
+	}
+}
+
+// Once a read has succeeded, a later stalled read only ends the wait with the last
+// answer.
+func TestAddressKeepsTheLastAnswerWhenOnlyALaterReadStalls(t *testing.T) {
+	g := &Gateway{
+		reader: &oneReadThenStalledReader{},
+		Poll:   time.Millisecond,
+		diagnose: func(context.Context) string {
+			return "proxy diagnosis"
+		},
+	}
+	answer, err := g.Address(context.Background(), 25*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Address = %v, want the last read answer after the deadline", err)
+	}
+	if answer.Address != "10.0.0.50" || answer.Reason != gatewayNoResources {
+		t.Fatalf("answer = %+v, want the first read's answer", answer)
+	}
+	if answer.ProxyState != "proxy diagnosis" {
+		t.Fatalf("proxy state = %q, want the timeout diagnosis", answer.ProxyState)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -336,6 +389,9 @@ func TestProgrammedGatewayIsNotReadyDuringAProxyRollout(t *testing.T) {
 		}}},
 		Poll: 5 * time.Millisecond,
 		k:    &Kubernetes{cs: fake.NewSimpleClientset(mid)},
+		envoyOwned: func(context.Context) (bool, error) {
+			return true, nil
+		},
 		diagnose: func(context.Context) string {
 			return "proxy rollout incomplete"
 		},
@@ -461,6 +517,104 @@ func proxyLabels() map[string]string {
 		"app.kubernetes.io/name":                         "envoy",
 		"gateway.envoyproxy.io/owning-gateway-name":      GatewayName,
 		"gateway.envoyproxy.io/owning-gateway-namespace": GatewayNamespace,
+	}
+}
+
+// A class-installed Envoy Gateway has an operator-chosen proxy layout: mergeGateways
+// labels only the class, GatewayNamespace deploy type keeps the proxy in the Gateway's
+// namespace, and remote infrastructure has no local workload. Box must use the
+// controller's Programmed condition there, not its box-installed proxy rollout gate.
+func TestClassInstalledGatewayReadinessDoesNotGateOnBoxProxyLayout(t *testing.T) {
+	one := int32(1)
+	complete := func(name, namespace string, labels map[string]string) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: name, Namespace: namespace, Labels: labels, Generation: 1,
+			},
+			Spec: appsv1.DeploymentSpec{Replicas: &one},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: 1, UpdatedReplicas: 1, Replicas: 1, AvailableReplicas: 1,
+			},
+		}
+	}
+	mergeLabels := map[string]string{
+		"app.kubernetes.io/name":                    "envoy",
+		"gateway.envoyproxy.io/owning-gatewayclass": "eg",
+	}
+	for _, tc := range []struct {
+		name    string
+		objects []runtime.Object
+	}{
+		{"mergeGateways owning-gatewayclass only", []runtime.Object{complete("envoy-eg", EnvoyGatewayNamespace, mergeLabels)}},
+		{"GatewayNamespace deploy type", []runtime.Object{complete("envoy-s5n", GatewayNamespace, proxyLabels())}},
+		{"remote infrastructure has no local workload", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxyChecked, diagnosed := false, false
+			g := &Gateway{
+				reader: &fakeReader{answers: []GatewayAnswer{{
+					Address: "10.0.0.50", Status: "True", Reason: "Programmed", Message: "Address assigned",
+				}}},
+				Poll: time.Millisecond,
+				k:    &Kubernetes{cs: fake.NewSimpleClientset(tc.objects...)},
+				envoyOwned: func(context.Context) (bool, error) {
+					return false, nil
+				},
+				proxyCheck: func(context.Context) (bool, error) {
+					proxyChecked = true
+					return false, nil
+				},
+				diagnose: func(context.Context) string {
+					diagnosed = true
+					return "false proxy diagnosis"
+				},
+			}
+			answer, err := g.Address(context.Background(), 100*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !answer.Programmed() || !answer.ClassInstalled || !answer.Ready() {
+				t.Fatalf("answer = %+v, want the controller's Programmed readiness", answer)
+			}
+			if answer.ProxyReady || answer.ProxyState != "" {
+				t.Fatalf("answer = %+v, want no proxy rollout gate or diagnosis", answer)
+			}
+			if got := answer.ReadySource(); got != "" {
+				t.Fatalf("ReadySource() = %q, want none for a class-installed Gateway", got)
+			}
+			if proxyChecked || diagnosed {
+				t.Fatalf("proxy check/diagnosis ran for a class-installed Gateway (proxyCheck=%t diagnose=%t)", proxyChecked, diagnosed)
+			}
+		})
+	}
+}
+
+// A class-installed Gateway that times out keeps the controller's reason and does not
+// run the box-installed proxy diagnosis against a layout box does not own.
+func TestClassInstalledGatewayTimeoutSkipsTheBoxProxyDiagnosis(t *testing.T) {
+	diagnosed := false
+	g := &Gateway{
+		reader: &fakeReader{answers: []GatewayAnswer{{
+			Address: "10.0.0.50", Status: "False", Reason: gatewayNoResources, Message: "Envoy replicas unavailable",
+		}}},
+		Poll: time.Millisecond,
+		envoyOwned: func(context.Context) (bool, error) {
+			return false, nil
+		},
+		diagnose: func(context.Context) string {
+			diagnosed = true
+			return "false proxy diagnosis"
+		},
+	}
+	answer, err := g.Address(context.Background(), 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Ready() || !answer.ClassInstalled || answer.Programmed() {
+		t.Fatalf("answer = %+v, want the controller's NoResources refusal", answer)
+	}
+	if answer.ProxyState != "" || diagnosed {
+		t.Fatalf("proxy diagnosis ran for a class-installed Gateway: state=%q diagnosed=%t", answer.ProxyState, diagnosed)
 	}
 }
 
