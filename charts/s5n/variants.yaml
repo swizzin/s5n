@@ -117,8 +117,8 @@ deluge:
 sonarr:
   default:
     repository: ghcr.io/home-operations/sonarr
-    tag: "5.0.0.3119"
-    digest: sha256:921745682cc184349373b740a146596adb6289e3a17377cdacccebaa49f8eab0
+    tag: "5.0.0.3190"
+    digest: sha256:fe7ae20ae8230a13bf1cc6998cc322fbbc7c58b1fb898bf73e8beda7c98f8843
 
 radarr:
   default:
@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.221"
-    digest: sha256:0d1c05bd39efb8ef73fb19e4a3032ed6ae6eaf00b65cb229b286aafa60b33c35
+    tag: "0.25.225"
+    digest: sha256:d47ef7e3b5a92e2efe1f98f4a7fd8f22a4063eae1b8731c56f3da5e2d39a9d0e
 
 nzbhydra2:
   default:
@@ -341,7 +341,7 @@ toolbox:
   default:
     repository: ghcr.io/swizzin/toolbox
     tag: "1.0.0"
-    digest: sha256:d29edfa0663fb4cdc3d7f547f783bf2538d9416b03cc1d6d4e0e52eea0bfe8a7
+    digest: sha256:a2768f5254acf8bd5398d56db2c1c83eabe77abc75788922b4d96f5a50391768
 
 # The s5n image itself: the wiring Job and the dashboard API. An empty tag means the
 # chart's appVersion, the tag this repo publishes the image under.
