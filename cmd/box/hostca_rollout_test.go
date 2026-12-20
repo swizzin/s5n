@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,11 +33,11 @@ func hostCAStatefulSet(name string, mountsHostCA bool) *appsv1.StatefulSet {
 	}
 }
 
-func ownerPod(name string, uid types.UID, kind, owner string) *corev1.Pod {
+func ownerPod(name string, uid types.UID, owner string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: "seedbox", UID: uid,
-			OwnerReferences: []metav1.OwnerReference{{Kind: kind, Name: owner}},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", Name: owner}},
 		},
 		Status: corev1.PodStatus{
 			Phase:      corev1.PodRunning,
@@ -49,8 +50,8 @@ func TestRestartHostCAWorkloadsRollsOnlyPodsMountingTheAnchor(t *testing.T) {
 	cs := k8sfake.NewClientset(
 		hostCAStatefulSet("qui", true),
 		hostCAStatefulSet("sonarr", false),
-		ownerPod("qui-0", "old-qui", "StatefulSet", "qui"),
-		ownerPod("sonarr-0", "old-sonarr", "StatefulSet", "sonarr"),
+		ownerPod("qui-0", "old-qui", "qui"),
+		ownerPod("sonarr-0", "old-sonarr", "sonarr"),
 	)
 	var deleted []string
 	cs.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -61,7 +62,7 @@ func TestRestartHostCAWorkloadsRollsOnlyPodsMountingTheAnchor(t *testing.T) {
 			if err := cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "seedbox", "qui-0"); err != nil {
 				return true, nil, err
 			}
-			if err := cs.Tracker().Add(ownerPod("qui-0", "new-qui", "StatefulSet", "qui")); err != nil {
+			if err := cs.Tracker().Add(ownerPod("qui-0", "new-qui", "qui")); err != nil {
 				return true, nil, err
 			}
 		}
@@ -90,27 +91,76 @@ func TestHostCAEnsureRollsPodsOnlyWhenTheAnchorChanges(t *testing.T) {
 		{"removed", platform.HostCAResult{Namespace: "seedbox", Wrote: true, Removed: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var rolled []string
+			var events []string
 			a := hostCAStep{
 				out: &say.Plain{W: io.Discard},
 				applyAnchor: func(context.Context, release.AnchorPlan) (platform.HostCAResult, error) {
+					events = append(events, "anchor")
 					return tc.res, nil
 				},
 				rollout: func(_ context.Context, namespace string, _ say.Reporter) error {
-					rolled = append(rolled, namespace)
+					events = append(events, "rollout:"+namespace)
 					return nil
 				},
 			}
 			if err := a.Ensure(context.Background(), release.AnchorPlan{Namespace: "seedbox", Domain: "box.example.test"}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if tc.roll && (len(rolled) != 1 || rolled[0] != "seedbox") {
-				t.Fatalf("rolled = %v, want the seedbox pods", rolled)
+			if tc.roll {
+				if got := strings.Join(events, ","); got != "anchor,rollout:seedbox" {
+					t.Fatalf("events = %s, want the anchor written before the pod rollout", got)
+				}
+				return
 			}
-			if !tc.roll && len(rolled) != 0 {
-				t.Fatalf("rolled = %v, want no rollout", rolled)
+			if got := strings.Join(events, ","); got != "anchor" {
+				t.Fatalf("events = %s, want no rollout", got)
 			}
 		})
+	}
+}
+
+// A stuck replacement names its pod and the init container holding it, and the
+// wait is bounded and announced instead of silently polling the health budget.
+func TestRestartHostCAWorkloadsReportsTheStuckPodAndInitContainer(t *testing.T) {
+	cs := k8sfake.NewClientset(
+		hostCAStatefulSet("filebrowser", true),
+		ownerPod("filebrowser-0", "old-filebrowser", "filebrowser"),
+	)
+	cs.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		del := action.(k8stesting.DeleteAction)
+		if del.GetName() != "filebrowser-0" {
+			return true, nil, nil
+		}
+		if err := cs.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), "seedbox", "filebrowser-0"); err != nil {
+			return true, nil, err
+		}
+		stuck := ownerPod("filebrowser-0", "new-filebrowser", "filebrowser")
+		stuck.Status = corev1.PodStatus{
+			Phase: corev1.PodPending,
+			InitContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "wait-for-login",
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		}
+		if err := cs.Tracker().Add(stuck); err != nil {
+			return true, nil, err
+		}
+		return true, nil, nil
+	})
+	var out strings.Builder
+	err := restartHostCAWorkloadsFor(context.Background(), cs, "seedbox", &say.Plain{W: &out, Err: &out}, 40*time.Millisecond, 5*time.Millisecond)
+	if err == nil {
+		t.Fatal("restartHostCAWorkloads succeeded with a replacement stuck in wait-for-login")
+	}
+	for _, want := range []string{"statefulset/filebrowser", "filebrowser-0", "init container wait-for-login is running", "after 40ms"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	for _, want := range []string{"waiting up to 40ms", "filebrowser"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("wait output = %q, want it to contain %q", out.String(), want)
+		}
 	}
 }
 
