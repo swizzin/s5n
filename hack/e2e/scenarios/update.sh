@@ -263,7 +263,7 @@ EOF
     { echo "box did not pull ${CHART_REPO}:${CHART_VERSION}"; fail=1; }
   has_receipt "$WORK/bootstrap1.txt" ||
     { echo "box did not report a healthy receipt"; fail=1; }
-  [ "$fail" = 0 ] || return 0
+  [ "$fail" = 0 ] || { echo "box bootstrap failed; stopping the update scenario"; return 0; }
   dashboard_off_assert "after the install"
 
   # ---- a granted mount: a second host directory under /data -----------------
@@ -447,14 +447,32 @@ PY
   [ "$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)" = "$values_before_rc" ] ||
     { echo "an unasked rc update rewrote the values file"; fail=1; }
   # The registry's request log is the proof: the tag listing was recorded but no rc
-  # manifest was resolved or pulled during either unasked update.
-  docker logs "$REGISTRY" >"$WORK/registry-unasked.txt" 2>&1 || true
+  # manifest was resolved or pulled during either unasked update. The registry writes
+  # a request's log after its response, so wait for the log to go quiet before judging
+  # the delta. Box reads manifests as the default Go client; the Helm and curl publish
+  # calls can land late in the delta and do not count as box resolving them.
+  registry_stable=0
+  registry_count=""
+  for _ in $(seq 1 100); do
+    docker logs "$REGISTRY" >"$WORK/registry-unasked.txt" 2>&1 || true
+    count=$(wc -l <"$WORK/registry-unasked.txt") || true
+    if [ "$count" = "$registry_count" ]; then
+      registry_stable=$((registry_stable + 1))
+    else
+      registry_stable=0
+      registry_count=$count
+    fi
+    [ "$registry_stable" -ge 10 ] && break
+    sleep 0.1
+  done
   tail -n +"$((registry_lines + 1))" "$WORK/registry-unasked.txt" >"$WORK/registry-unasked-delta.txt" || true
   grep -qF "/v2/charts/s5n/tags/list" "$WORK/registry-unasked-delta.txt" ||
     { echo "the registry request log did not record the unasked update's tag listing:"; head -5 "$WORK/registry-unasked-delta.txt"; fail=1; }
-  if grep -qF -e "/manifests/${rc1}" -e "/manifests/${rc2}" "$WORK/registry-unasked-delta.txt"; then
-    echo "an unasked update pulled an rc chart manifest:"
-    grep -F -e "$rc1" -e "$rc2" "$WORK/registry-unasked-delta.txt" | head -5
+  rc_pulls=$(grep -F -e "/manifests/${rc1}" -e "/manifests/${rc2}" "$WORK/registry-unasked-delta.txt" |
+    grep -v -e 'Helm/' -e 'curl/' || true)
+  if [ -n "$rc_pulls" ]; then
+    echo "an unasked update resolved an rc chart manifest (${rc1} or ${rc2}), not the Helm/curl publish calls:"
+    printf '%s\n' "$rc_pulls" | head -5
     fail=1
   fi
 
@@ -887,7 +905,7 @@ PY
   # An ordinary pin in the operator's file: the tag and digest the copy recorded.
   values_pin_assert "$WORK/values.yaml" "$sonarr_tag" "$sonarr_digest" || fail=1
   holds_assert "$CONFIG_PATH" sonarr gone "" "" || fail=1
-  [ "$fail" = 0 ] || return 0
+  [ "$fail" = 0 ] || { echo "update checks failed before release D; stopping after box rollback"; return 0; }
 
   # ---- box apply keeps the installed release -------------------------------
   # apply is not the command that moves a release: naming D is refused before the
@@ -982,7 +1000,7 @@ PY
   release_chart=$(helm_chart_version) || true
   [ "$release_chart" = "$release_c" ] ||
     { echo "the release is on ${release_chart} after a bare apply, want ${release_c}: apply moved it"; fail=1; }
-  [ "$fail" = 0 ] || return 0
+  [ "$fail" = 0 ] || { echo "apply or rollback checks failed; stopping before the Plex token step"; return 0; }
 
   # ---- box rollback sonarr --pin: the copy the apply took ------------------
   # The marker goes through the pod, as the new image would have; the rollback then
@@ -1093,7 +1111,7 @@ PY
   plex_secret=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.plex-token}' 2>/dev/null | base64 -d || true)
   [ "$plex_secret" = "a-token-a-person-set" ] ||
     { echo "box wrote over the plex-token the Secret already held: got '${plex_secret:+$fake}'"; fail=1; }
-  [ "$fail" = 0 ] || return 0
+  [ "$fail" = 0 ] || { echo "Plex token checks failed; stopping before the preset step"; return 0; }
 
   # ---- box preset qbittorrent ----------------------------------------------
   # The command asks on a terminal, so script(1) gives it one. What qBittorrent holds is
