@@ -16,8 +16,8 @@ import (
 func TestEnsureDataDirsCreatesBothTrees(t *testing.T) {
 	root := t.TempDir()
 	insts := []Instance{
-		{Name: "sonarr", Category: "tv", SavePath: filepath.Join(root, "downloads/tv"), RootFolder: filepath.Join(root, "media/tv")},
-		{Name: "radarr", Category: "movies", SavePath: filepath.Join(root, "downloads/movies"), RootFolder: filepath.Join(root, "media/movies")},
+		{Name: "sonarr", Category: "tv", DownloadCategory: "tv", SavePath: filepath.Join(root, "downloads/tv"), RootFolder: filepath.Join(root, "media/tv")},
+		{Name: "radarr", Category: "movies", DownloadCategory: "movies", SavePath: filepath.Join(root, "downloads/movies"), RootFolder: filepath.Join(root, "media/movies")},
 	}
 	dirs, err := EnsureDataDirs(insts)
 	if err != nil {
@@ -92,7 +92,7 @@ func TestEnsureDataDirsReportsExistingAndCreatesMissing(t *testing.T) {
 	if err := os.MkdirAll(save, 0o775); err != nil {
 		t.Fatal(err)
 	}
-	dirs, err := EnsureDataDirs([]Instance{{Name: "sonarr", Category: "tv", SavePath: save, RootFolder: filepath.Join(root, "media/tv")}})
+	dirs, err := EnsureDataDirs([]Instance{{Name: "sonarr", Category: "tv", DownloadCategory: "tv", SavePath: save, RootFolder: filepath.Join(root, "media/tv")}})
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestEnsureDataDirsReportsExistingAndCreatesMissing(t *testing.T) {
 // Two instances sharing a category must not produce two receipt lines.
 func TestEnsureDataDirsDeduplicatesSharedPaths(t *testing.T) {
 	root := t.TempDir()
-	shared := Instance{Name: "sonarr", Category: "tv", SavePath: filepath.Join(root, "downloads/tv"), RootFolder: filepath.Join(root, "media/tv")}
+	shared := Instance{Name: "sonarr", Category: "tv", DownloadCategory: "tv", SavePath: filepath.Join(root, "downloads/tv"), RootFolder: filepath.Join(root, "media/tv")}
 	other := shared
 	other.Name = "sonarr-hd"
 	other.Category = "tv-hd"
@@ -129,7 +129,7 @@ func TestEnsureDataDirsFailsWithPathAndError(t *testing.T) {
 		"a parent is a file": filepath.Join(blocker, "media/tv"),
 	} {
 		_, err := EnsureDataDirs([]Instance{{
-			Name: "sonarr", Category: "tv",
+			Name: "sonarr", Category: "tv", DownloadCategory: "tv",
 			SavePath: filepath.Join(root, "downloads/tv"), RootFolder: rootFolder,
 		}})
 		if err == nil {
@@ -201,7 +201,7 @@ func TestEnsureDataDirsNestedCategory(t *testing.T) {
 	save := filepath.Join(root, "downloads/4K/Movies")
 	lib := filepath.Join(root, "media/4K/Movies")
 	dirs, err := EnsureDataDirs([]Instance{{
-		Name: "radarr-4k", Category: "4K/Movies", SavePath: save, RootFolder: lib,
+		Name: "radarr-4k", Category: "4K/Movies", DownloadCategory: "4K/Movies", SavePath: save, RootFolder: lib,
 	}})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -258,8 +258,8 @@ func TestEnsureDataDirsNestedCategory(t *testing.T) {
 func TestEnsureDataDirsNestedParentShared(t *testing.T) {
 	root := t.TempDir()
 	insts := []Instance{
-		{Name: "sonarr-4k", Category: "4K/TV", SavePath: filepath.Join(root, "downloads/4K/TV"), RootFolder: filepath.Join(root, "media/4K/TV")},
-		{Name: "radarr-4k", Category: "4K/Movies", SavePath: filepath.Join(root, "downloads/4K/Movies"), RootFolder: filepath.Join(root, "media/4K/Movies")},
+		{Name: "sonarr-4k", Category: "4K/TV", DownloadCategory: "4K/TV", SavePath: filepath.Join(root, "downloads/4K/TV"), RootFolder: filepath.Join(root, "media/4K/TV")},
+		{Name: "radarr-4k", Category: "4K/Movies", DownloadCategory: "4K/Movies", SavePath: filepath.Join(root, "downloads/4K/Movies"), RootFolder: filepath.Join(root, "media/4K/Movies")},
 	}
 	if _, err := EnsureDataDirs(insts); err != nil {
 		t.Fatalf("create: %v", err)

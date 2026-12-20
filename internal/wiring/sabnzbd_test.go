@@ -23,6 +23,7 @@ func TestWiringSaysWhenSabnzbdHasNoNewsServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.config.Domain = "box.example.test"
+	h.config.Routes = map[string]bool{appSabnzbd: true}
 	h.config.Sabnzbd = &SabnzbdConfig{
 		URL: srv.URL, URLBase: "/sabnzbd", APIKeyFile: keyFile,
 		SavePath: "/data/downloads", DownloadDir: "/data/downloads/incomplete",
@@ -113,6 +114,7 @@ func TestWiringWiresSabnzbd(t *testing.T) {
 	// keeps the directory, and the Arr's own validator refuses a category the
 	// app does not list, so the client carries the folded name.
 	h.config.Instances[1].DownloadCategory = "4K/Movies"
+	h.config.Routes = map[string]bool{appSabnzbd: true}
 	h.config.Sabnzbd = &SabnzbdConfig{
 		URL: srv.URL, URLBase: "/sabnzbd", APIKeyFile: keyFile,
 		SavePath: "/data/downloads", DownloadDir: "/data/downloads/incomplete",
@@ -191,6 +193,7 @@ func TestWiringAdoptsAMigratedSabnzbdClient(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte("sab-key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	h.config.Routes = map[string]bool{appSabnzbd: true}
 	h.config.Sabnzbd = &SabnzbdConfig{
 		URL: srv.URL, URLBase: "/sabnzbd", APIKeyFile: keyFile,
 		SavePath: "/data/downloads", DownloadDir: "/data/downloads/incomplete",

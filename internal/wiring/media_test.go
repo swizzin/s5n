@@ -303,7 +303,8 @@ func newMediaHarness(t *testing.T, claimed bool) (*Runner, *fakeMediaStack) {
 		TimeoutSeconds: 10,
 		Plex:           &PlexConfig{URL: plex.URL},
 		Tautulli:       &TautulliConfig{URL: tautulli.URL, APIKeyFile: apiKeyFile, PlexTokenFile: plexTokenFile},
-		Seerrs:         []SeerrConfig{{Name: "seerr", URL: seerr.URL, PublicURL: mediaSeerrPublicURL}},
+		Seerrs:         []SeerrConfig{{Name: "seerr", URL: seerr.URL, PublicURL: mediaSeerrPublicURL, MediaServer: mediaServerPlex}},
+		Routes:         map[string]bool{appSeerr: true},
 		Maintainerr: &MaintainerrConfig{
 			URL: maintainerr.URL, URLBase: "/maintainerr",
 			PlexTokenFile: plexTokenFile,

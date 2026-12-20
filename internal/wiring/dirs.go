@@ -74,7 +74,7 @@ func EnsureDataDirs(instances []Instance) ([]DirResult, error) {
 		// The library's category and the download category, which a migrated box
 		// keeps from its source.
 		for _, d := range []struct{ tree, name, path string }{
-			{"downloads", downloadCategory(inst), inst.SavePath},
+			{"downloads", inst.DownloadCategory, inst.SavePath},
 			{"media", inst.Category, inst.RootFolder},
 		} {
 			if seen[d.path] {

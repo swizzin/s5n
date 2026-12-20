@@ -31,7 +31,7 @@ func (r *Runner) wireNzbget(ctx context.Context, res *Result, st *wiringState) e
 	st.clients = append(st.clients, downloadClient{
 		step: prowlarrClientNzbget, key: prowlarrClientNzbget,
 		arrID: (*OwnedRecord).ArrNzbgetClientID, setArrID: (*OwnedRecord).SetArrNzbgetClientID,
-		forArr:      func(inst Instance) apps.DownloadClientSpec { return spec(downloadCategory(inst)) },
+		forArr:      func(inst Instance) apps.DownloadClientSpec { return spec(inst.DownloadCategory) },
 		forProwlarr: func() apps.DownloadClientSpec { return spec(prowlarrCategory) },
 	})
 	return nil

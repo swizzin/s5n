@@ -34,7 +34,7 @@ func (r *Runner) wireRtorrent(ctx context.Context, res *Result, st *wiringState)
 	st.clients = append(st.clients, downloadClient{
 		step: prowlarrClientRtorrent, key: prowlarrClientRtorrent,
 		arrID: (*OwnedRecord).ArrRtorrentClientID, setArrID: (*OwnedRecord).SetArrRtorrentClientID,
-		forArr:      func(inst Instance) apps.DownloadClientSpec { return spec(downloadCategory(inst), inst.SavePath) },
+		forArr:      func(inst Instance) apps.DownloadClientSpec { return spec(inst.DownloadCategory, inst.SavePath) },
 		forProwlarr: func() apps.DownloadClientSpec { return spec(prowlarrCategory, r.prowlarrDownloads()) },
 	})
 	return nil

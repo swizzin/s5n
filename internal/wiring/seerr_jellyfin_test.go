@@ -320,14 +320,15 @@ func newSeerrHarness(t *testing.T) (*Runner, *fakeSeerr) {
 			MediaServerURL: seerrJellyfinURL,
 			SettingsFile:   dir + "/settings.json",
 		}},
+		Routes: map[string]bool{appSeerr: true, appJellyfin: true},
 		Jellyfin: &JellyfinConfig{
 			URL:              jellyfin.URL,
 			Username:         "alice",
 			UserPasswordFile: userPassword,
 			BoxPasswordFile:  boxPassword,
 			Libraries: []JellyfinLibrary{
-				{Name: "movies", CollectionType: "movies", Path: "/data/media/movies"},
-				{Name: "tv", CollectionType: "tvshows", Path: "/data/media/tv"},
+				{Instance: "radarr", Name: "movies", CollectionType: "movies", Path: "/data/media/movies"},
+				{Instance: "sonarr", Name: "tv", CollectionType: "tvshows", Path: "/data/media/tv"},
 			},
 		},
 	}
@@ -633,23 +634,22 @@ func TestSeerrJellyfinConfigNeedsTheServerAndItsAddress(t *testing.T) {
 	}
 }
 
-// An entry written before the media server was named is a Plex one: that is the only
-// setup an older release could have had.
-func TestAnOlderSeerrConfigLoadsAsPlex(t *testing.T) {
+// A Seerr entry without mediaServer is not the chart's shape: the Job never guesses
+// Plex for it.
+func TestSeerrConfigRequiresMediaServer(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/wiring.json"
 	body := `{"namespace":"s5n","configMap":"s5n-wiring","instances":[],` +
 		`"seerrs":[{"name":"seerr","url":"http://seerr:5055","publicUrl":"seerr.example.test",` +
-		`"settingsFile":"/config/seerr/settings.json"}]}`
+		`"settingsFile":"/config/seerr/settings.json"}],` +
+		`"routes":{"seerr":true}}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if len(c.Seerrs) != 1 || c.Seerrs[0].MediaServer != mediaServerPlex {
-		t.Fatalf("seerrs = %+v, want one Plex entry", c.Seerrs)
+	if _, err := Load(path); err == nil {
+		t.Fatal("a Seerr entry with no mediaServer loaded as Plex")
+	} else if !strings.Contains(err.Error(), "mediaServer") {
+		t.Fatalf("error = %v, want it to name mediaServer", err)
 	}
 }
 
@@ -752,14 +752,15 @@ func TestWiringSeerrsRunOnePerServer(t *testing.T) {
 				{Name: "seerr-jellyfin", URL: jellySrv.URL, PublicURL: "seerr-jellyfin.example.test",
 					MediaServer: mediaServerJellyfin, MediaServerURL: seerrJellyfinURL},
 			},
+			Routes: map[string]bool{appSeerr: true, appJellyfin: true},
 			Jellyfin: &JellyfinConfig{
 				URL:              jellyfinSrv.URL,
 				Username:         "alice",
 				UserPasswordFile: userPassword,
 				BoxPasswordFile:  boxPassword,
 				Libraries: []JellyfinLibrary{
-					{Name: "movies", CollectionType: "movies", Path: "/data/media/movies"},
-					{Name: "tv", CollectionType: "tvshows", Path: "/data/media/tv"},
+					{Instance: "radarr", Name: "movies", CollectionType: "movies", Path: "/data/media/movies"},
+					{Instance: "sonarr", Name: "tv", CollectionType: "tvshows", Path: "/data/media/tv"},
 				},
 			},
 		},

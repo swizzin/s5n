@@ -692,9 +692,9 @@ func newHarness(t *testing.T) *harness {
 		Prowlarr:    &ProwlarrConfig{URL: prowlarr.URL, URLBase: "/prowlarr", SelfURL: prowlarr.URL + "/prowlarr", APIKeyFile: write("prowlarr.key", "prowlarr-key"), SavePath: filepath.Join(data, "downloads")},
 		Instances: []Instance{
 			{Name: "sonarr", Kind: "sonarr", URL: sonarr.URL, URLBase: "/sonarr", APIKeyFile: write("sonarr.key", "sonarr-key"),
-				Category: "tv", SavePath: filepath.Join(data, "downloads/tv"), RootFolder: filepath.Join(data, "media/tv")},
+				Category: "tv", DownloadCategory: "tv", SavePath: filepath.Join(data, "downloads/tv"), RootFolder: filepath.Join(data, "media/tv")},
 			{Name: "radarr", Kind: "radarr", URL: radarr.URL, URLBase: "/radarr", APIKeyFile: write("radarr.key", "radarr-key"),
-				Category: "movies", SavePath: filepath.Join(data, "downloads/movies"), RootFolder: filepath.Join(data, "media/movies")},
+				Category: "movies", DownloadCategory: "movies", SavePath: filepath.Join(data, "downloads/movies"), RootFolder: filepath.Join(data, "media/movies")},
 		},
 	}
 	h.runner = &Runner{
@@ -1396,14 +1396,14 @@ func TestConfigValidation(t *testing.T) {
 	base := Config{
 		Qbittorrent: &QbitConfig{URL: "http://qbittorrent:8080"},
 		Instances: []Instance{{Name: "sonarr", Kind: "sonarr", URL: "http://sonarr:8989", APIKeyFile: "/k2",
-			Category: "tv", SavePath: "/data/downloads/tv", RootFolder: "/data/media/tv"}},
+			Category: "tv", DownloadCategory: "tv", SavePath: "/data/downloads/tv", RootFolder: "/data/media/tv"}},
 	}
 	if err := base.validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
 	bad := base
 	bad.Instances = append(bad.Instances, Instance{Name: "sonarr-4k", Kind: "sonarr", URL: "http://sonarr-4k:8989",
-		APIKeyFile: "/k3", Category: "tv", SavePath: "/data/downloads/tv-4k", RootFolder: "/data/media/tv-4k"})
+		APIKeyFile: "/k3", Category: "tv", DownloadCategory: "tv", SavePath: "/data/downloads/tv-4k", RootFolder: "/data/media/tv-4k"})
 	if err := bad.validate(); err == nil {
 		t.Fatal("two save paths for one category accepted")
 	}

@@ -61,8 +61,9 @@ type Config struct {
 	Bazarrs        []BazarrConfig      `json:"bazarrs,omitempty"`
 	// Routes is the web route state of the apps whose public address this Job can
 	// print, by catalog name: false is an app the Gateway does not publish
-	// (apps.<app>.route), so no address is given out for it. An app missing here is
-	// either published or one this Job names no address for.
+	// (apps.<app>.route), so no address is given out for it. The chart renders an
+	// entry for each running app among this package's routed apps; an app missing
+	// here is not published.
 	Routes map[string]bool `json:"routes,omitempty"`
 	// Rehearsal is a box rehearsing a migration, which has no internet: a Plex claim
 	// cannot happen there, so its rows wait for the real run.
@@ -73,8 +74,7 @@ type Config struct {
 // Job would hand out for an app whose route is off is a 404: Seerr's own links and
 // the receipt name it only when the app is published.
 func (c *Config) published(app string) bool {
-	published, ok := c.Routes[app]
-	return !ok || published
+	return c.Routes[app]
 }
 
 // JellyfinConfig carries what the Job needs to make the server usable: the
@@ -344,29 +344,6 @@ func Load(path string) (*Config, error) {
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = 300
 	}
-	// A config from before the download category existed downloads into its library
-	// directory: the one value is both.
-	for i := range c.Instances {
-		if c.Instances[i].DownloadCategory == "" {
-			c.Instances[i].DownloadCategory = c.Instances[i].Category
-		}
-	}
-	// A Jellyfin library from before the display name had an instance key is keyed
-	// by the name box wrote then, which is the instance's own.
-	if c.Jellyfin != nil {
-		for i := range c.Jellyfin.Libraries {
-			if c.Jellyfin.Libraries[i].Instance == "" {
-				c.Jellyfin.Libraries[i].Instance = c.Jellyfin.Libraries[i].Name
-			}
-		}
-	}
-	// A Seerr entry from before the media server was named is a Plex one: that is the
-	// only setup it could have had.
-	for i := range c.Seerrs {
-		if c.Seerrs[i].MediaServer == "" {
-			c.Seerrs[i].MediaServer = mediaServerPlex
-		}
-	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -511,17 +488,34 @@ func (c *Config) validate() error {
 	}
 	// Categories drive qBittorrent save paths; two instances sharing a name but
 	// not a path would fight over the same downloads.
-	return validateCategories(c.Instances)
+	if err := validateCategories(c.Instances); err != nil {
+		return err
+	}
+	return c.validateRoutes()
 }
 
-// downloadCategory is the qBittorrent category an instance downloads into: its
-// own, or the directory its library is in for a release from before the two
-// were told apart.
-func downloadCategory(inst Instance) string {
-	if inst.DownloadCategory != "" {
-		return inst.DownloadCategory
+// validateRoutes requires the chart's route state for each running app whose
+// public address the Job prints, and no entry for an app the config does not run.
+func (c *Config) validateRoutes() error {
+	running := map[string]bool{
+		appSeerr:    len(c.Seerrs) > 0,
+		appJellyfin: c.Jellyfin != nil,
+		appSabnzbd:  c.Sabnzbd != nil,
 	}
-	return inst.Category
+	for app, on := range running {
+		if !on {
+			continue
+		}
+		if _, ok := c.Routes[app]; !ok {
+			return fmt.Errorf("routes: %s is missing", app)
+		}
+	}
+	for app := range c.Routes {
+		if !running[app] {
+			return fmt.Errorf("routes: %s is set but the config does not run it", app)
+		}
+	}
+	return nil
 }
 
 // hasDownloadClient reports whether the release runs a client the Job connects to
@@ -537,6 +531,7 @@ func validateSeerr(index int, s SeerrConfig, jellyfin *JellyfinConfig) error {
 	where := fmt.Sprintf("seerrs[%d] (%s)", index, s.Name)
 	if err := requireFields(where, map[string]string{
 		fieldName: s.Name, fieldURL: s.URL, "publicUrl": s.PublicURL, "settingsFile": s.SettingsFile,
+		"mediaServer": s.MediaServer,
 	}); err != nil {
 		return err
 	}
@@ -563,7 +558,8 @@ func validateInstance(index int, inst Instance) error {
 	}
 	return requireFields(fmt.Sprintf("instance %q", inst.Name), map[string]string{
 		"name": inst.Name, "url": inst.URL, fieldAPIKeyFile: inst.APIKeyFile,
-		"category": inst.Category, "savePath": inst.SavePath, "rootFolder": inst.RootFolder,
+		"category": inst.Category, "downloadCategory": inst.DownloadCategory,
+		"savePath": inst.SavePath, "rootFolder": inst.RootFolder,
 	})
 }
 

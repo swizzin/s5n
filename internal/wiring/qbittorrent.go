@@ -43,7 +43,7 @@ func (r *Runner) wireQbittorrent(ctx context.Context, res *Result, st *wiringSta
 	// are; a migrated box keeps the source's name.
 	seen := map[string]bool{}
 	for _, inst := range c.Instances {
-		category := downloadCategory(inst)
+		category := inst.DownloadCategory
 		if seen[category] {
 			continue
 		}
@@ -70,7 +70,7 @@ func (r *Runner) wireQbittorrent(ctx context.Context, res *Result, st *wiringSta
 				Name: qbitClientName,
 				// The directory the instance's torrents are in, which a migrated box
 				// keeps.
-				Category: downloadCategory(inst),
+				Category: inst.DownloadCategory,
 				Host:     host,
 				Port:     port,
 				// Owned as empty: qBittorrent skips its login for the release's

@@ -141,6 +141,7 @@ func TestConfigAcceptsMaintainerrOnAJellyfinBox(t *testing.T) {
 		`"jellyfin":{"url":"http://jellyfin:8096","username":"alice",` +
 		`"userPasswordFile":"/etc/s5n/keys/jellyfin-user-password",` +
 		`"boxPasswordFile":"/etc/s5n/keys/jellyfin-box-password","libraries":[]},` +
+		`"routes":{"jellyfin":true},` +
 		`"maintainerr":{"url":"http://maintainerr:6246","urlBase":"/maintainerr"}}`
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -197,36 +198,87 @@ func TestConfigReadsTheRehearsalFlag(t *testing.T) {
 	}
 }
 
-// The chart renders each app's route state, and the Job reads it strictly: an app
-// whose route is off gives the Job no public address to hand out (#226). A config
-// from a chart before the key carries none, and every app it names was published.
+// The chart renders each running routed app's route state, and the Job reads it
+// strictly: an app whose route is off gives the Job no public address to hand out
+// (#226), and a config missing the state is refused, never treated as published.
 func TestConfigReadsTheChartsRouteState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wiring.json")
-	write := func(extra string) *Config {
+	write := func(extra string) (*Config, error) {
 		t.Helper()
 		cfg := `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,"instances":[]` + extra + `}`
 		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		c, err := Load(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
+		return Load(path)
 	}
+	seerr := `, "seerrs": [{"name":"seerr","url":"http://seerr:5055","publicUrl":"https://seerr.example.test",` +
+		`"settingsFile":"/config/seerr/settings.json","mediaServer":"plex"}]`
 
-	c := write(`, "routes": {"sabnzbd": false, "seerr": true}`)
-	if c.published(appSabnzbd) {
-		t.Fatal("apps.sabnzbd.route is off in the render and the Job read it as published")
+	c, err := write(seerr + `, "routes": {"seerr": false}`)
+	if err != nil {
+		t.Fatalf("a current render was refused: %v", err)
+	}
+	if c.published(appSeerr) {
+		t.Fatal("apps.seerr.route is off in the render and the Job read it as published")
+	}
+	c, err = write(seerr + `, "routes": {"seerr": true}`)
+	if err != nil {
+		t.Fatalf("a current render was refused: %v", err)
 	}
 	if !c.published(appSeerr) {
 		t.Fatal("apps.seerr.route is on in the render and the Job read it as unpublished")
 	}
 
-	c = write("")
-	for _, app := range []string{appSabnzbd, appSeerr, appJellyfin} {
-		if !c.published(app) {
-			t.Fatalf("a render with no routes key read %s as unpublished: a chart before the key published it", app)
-		}
+	if _, err := write(seerr); err == nil {
+		t.Fatal("a config with no routes key loaded: the Job would treat the app as published")
+	} else if !strings.Contains(err.Error(), "routes") {
+		t.Fatalf("error = %v, want it to name routes", err)
 	}
+	if _, err := write(seerr + `, "routes": {}`); err == nil {
+		t.Fatal("a routes map missing the running app's entry loaded")
+	} else if !strings.Contains(err.Error(), "seerr") {
+		t.Fatalf("error = %v, want it to name seerr", err)
+	}
+	if _, err := write(`, "routes": {"seerr": true}`); err == nil {
+		t.Fatal("a routes map naming an app the config does not run loaded")
+	}
+}
+
+// The current chart renders downloadCategory on every instance, the library's own
+// instance key and a Seerr's mediaServer. A config missing one is not that shape.
+func TestConfigRequiresTheCurrentWiringFields(t *testing.T) {
+	write := func(body string) (*Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "wiring.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	base := `{"namespace":"seedbox","configMap":"s5n-wiring","timeoutSeconds":300,"instances":[],`
+
+	t.Run("instance without downloadCategory", func(t *testing.T) {
+		_, err := write(base + `"instances":[{"name":"sonarr","kind":"sonarr","url":"http://sonarr:8989",` +
+			`"urlBase":"/sonarr","apiKeyFile":"/k","category":"tv","savePath":"/data/downloads/tv",` +
+			`"rootFolder":"/data/media/tv"}]}`)
+		if err == nil {
+			t.Fatal("an instance with no downloadCategory loaded and was backfilled from category")
+		}
+		if !strings.Contains(err.Error(), "downloadCategory") {
+			t.Fatalf("error = %v, want it to name downloadCategory", err)
+		}
+	})
+
+	t.Run("jellyfin library without instance", func(t *testing.T) {
+		_, err := write(base + `"jellyfin":{"url":"http://jellyfin:8096","username":"alice",` +
+			`"userPasswordFile":"/u","boxPasswordFile":"/b","libraries":[{"name":"TV",` +
+			`"collectionType":"tvshows","path":"/data/media/tv"}]},` +
+			`"routes":{"jellyfin":true}}`)
+		if err == nil {
+			t.Fatal("a Jellyfin library with no instance key loaded and was keyed by its name")
+		}
+		if !strings.Contains(err.Error(), "instance") {
+			t.Fatalf("error = %v, want it to name instance", err)
+		}
+	})
 }

@@ -62,7 +62,7 @@ func (r *Runner) wireSabnzbd(ctx context.Context, res *Result, st *wiringState) 
 	// category is created before any Arr can grab into it.
 	seen := map[string]bool{}
 	for _, inst := range c.Instances {
-		category := downloadCategory(inst)
+		category := inst.DownloadCategory
 		if seen[category] {
 			continue
 		}
@@ -100,7 +100,7 @@ func (r *Runner) wireSabnzbd(ctx context.Context, res *Result, st *wiringState) 
 	st.clients = append(st.clients, downloadClient{
 		step: prowlarrClientSabnzbd, key: prowlarrClientSabnzbd,
 		arrID: (*OwnedRecord).ArrSabnzbdClientID, setArrID: (*OwnedRecord).SetArrSabnzbdClientID,
-		forArr:      func(inst Instance) apps.DownloadClientSpec { return spec(downloadCategory(inst)) },
+		forArr:      func(inst Instance) apps.DownloadClientSpec { return spec(inst.DownloadCategory) },
 		forProwlarr: func() apps.DownloadClientSpec { return spec(prowlarrCategory) },
 	})
 	return nil

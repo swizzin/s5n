@@ -37,7 +37,7 @@ func (r *Runner) wireDeluge(ctx context.Context, res *Result, st *wiringState) e
 	// creates one only while it tests, so each is made here once.
 	seen := map[string]bool{}
 	for _, inst := range c.Instances {
-		label := labelValue(downloadCategory(inst))
+		label := labelValue(inst.DownloadCategory)
 		if seen[label] {
 			continue
 		}
@@ -72,13 +72,13 @@ func (r *Runner) wireDeluge(ctx context.Context, res *Result, st *wiringState) e
 		step: prowlarrClientDeluge, key: prowlarrClientDeluge,
 		arrID: (*OwnedRecord).ArrDelugeClientID, setArrID: (*OwnedRecord).SetArrDelugeClientID,
 		forArr: func(inst Instance) apps.DownloadClientSpec {
-			return spec(labelValue(downloadCategory(inst)), inst.SavePath)
+			return spec(labelValue(inst.DownloadCategory), inst.SavePath)
 		},
 		forProwlarr: func() apps.DownloadClientSpec { return spec(prowlarrCategory, "") },
 		// Existing torrents from before the label was set would drop out of the
 		// Arr's queue, which asks the plugin for the label alone.
 		prepareArr: func(ctx context.Context, res *Result, inst Instance) error {
-			count, err := dl.LabelTorrents(ctx, inst.SavePath, labelValue(downloadCategory(inst)))
+			count, err := dl.LabelTorrents(ctx, inst.SavePath, labelValue(inst.DownloadCategory))
 			if err != nil {
 				return r.ensure(res, inst.Name+"/deluge/labels", apps.Unchanged, err)
 			}
