@@ -8,13 +8,12 @@ import (
 	"github.com/swizzin/s5n/internal/apps"
 )
 
-// wirePbh waits for PeerBanHelper, removes a recorded Transmission downloader and
-// writes its qBittorrent one.
+// wirePbh waits for PeerBanHelper and writes its qBittorrent downloader.
 //
 // PeerBanHelper reads qBittorrent's Web API for peers to ban, so that is the one
-// downloader it gets: the chart wires it to no other client, and the Transmission
-// one an earlier run recorded is removed below. Its id is a key in its own config,
-// and PBH answers HEALTHY only once the downloader's own login works.
+// downloader it gets: the chart wires it to no other client. Its id is a key in
+// its own config, and PBH answers HEALTHY only once the downloader's own login
+// works.
 func (r *Runner) wirePbh(ctx context.Context, res *Result, st *wiringState) error {
 	c, timeout := r.Config, st.timeout
 	owned := st.owned
@@ -33,14 +32,6 @@ func (r *Runner) wirePbh(ctx context.Context, res *Result, st *wiringState) erro
 	}
 	r.okStep(res, "pbh/ready", detail)
 
-	// PBH v9.7 dropped its Transmission module, so a downloader this Job recorded
-	// there is the Job's to take away; one it never created is the person's and is
-	// left alone (AGENTS.md invariant 11).
-	if id := owned.PbhTransmissionID(); id != "" {
-		if err := r.removePbhTransmission(ctx, res, p, id, owned); err != nil {
-			return err
-		}
-	}
 	if c.Qbittorrent == nil {
 		// Nothing to point it at: saying so beats a step that never runs.
 		if err := r.ensure(res, "pbh/downloader", apps.Skipped, nil); err != nil {

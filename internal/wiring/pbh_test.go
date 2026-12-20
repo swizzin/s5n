@@ -279,7 +279,7 @@ func TestWiringGivesPbhOnlyQbittorrent(t *testing.T) {
 	if got := len(f.cfg); got != 1 {
 		t.Fatalf("PBH holds %d downloaders, want qBittorrent alone: %v", got, f.cfg)
 	}
-	if rec := ownedOf(t, h); rec.PbhDownloaderID() != "qbittorrent" || rec.PbhTransmissionID() != "" {
+	if rec := ownedOf(t, h); rec.PbhDownloaderID() != "qbittorrent" {
 		t.Fatalf("pbh not recorded: %+v", rec.Pbh)
 	}
 
@@ -295,9 +295,9 @@ func TestWiringGivesPbhOnlyQbittorrent(t *testing.T) {
 	}
 }
 
-// A Transmission downloader the Job recorded before PBH dropped its module is removed
-// on the next run, whatever PBH says about its health, and the record is cleared.
-func TestWiringRemovesThePbhTransmissionItOwns(t *testing.T) {
+// An old owned.json carrying pbh.transmission is not honored: the Job leaves that
+// downloader alone and writes none of its own for Transmission.
+func TestWiringDoesNotHonorTheOldPbhTransmissionRecord(t *testing.T) {
 	h := newHarness(t)
 	f := h.withPbh(t)
 	h.withTransmission(t)
@@ -316,35 +316,44 @@ func TestWiringRemovesThePbhTransmissionItOwns(t *testing.T) {
 	f.order = append(f.order, "transmission")
 	f.healthByID = map[string]string{"transmission": "ERROR"}
 	f.mu.Unlock()
-	h.cmData["owned.json"] = `{"version":1,"pbh":{"downloader":"qbittorrent","transmission":"transmission"}}`
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(h.cmData["owned.json"]), &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec["pbh"].(map[string]any)["transmission"] = "transmission"
+	old, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.cmData["owned.json"] = string(old)
 
 	second, err := h.runner.Run(ctx)
 	if err != nil {
 		t.Fatalf("second run: %v\n%s", err, Summary(second))
 	}
-	step := stepByName(t, second, "pbh/downloader/transmission")
-	if step.Result != "ok" || !strings.Contains(step.Detail, "removed") {
-		t.Fatalf("pbh/downloader/transmission = %+v, want an ok row saying it was removed", step)
+	if _, ok := f.cfg["transmission"]; !ok {
+		t.Fatal("PBH lost a Transmission downloader the old owned.json named")
 	}
-	if _, ok := f.cfg["transmission"]; ok {
-		t.Fatal("PBH still holds the Transmission downloader")
+	if f.deletes != 0 {
+		t.Fatalf("PBH saw %d DELETEs for the old transmission record, want 0", f.deletes)
 	}
-	if f.deletes != 1 {
-		t.Fatalf("PBH saw %d DELETEs, want 1", f.deletes)
+	if step, ok := findStep(second, "pbh/downloader/transmission"); ok {
+		t.Fatalf("the old transmission record produced a row: %+v", step)
 	}
-	if got := ownedOf(t, h).PbhTransmissionID(); got != "" {
-		t.Fatalf("the Transmission record survived the removal: %q", got)
+	if second.Writes.Created != 0 || second.Writes.Updated != 0 {
+		t.Fatalf("the run was not a no-op with the old record present: %+v\n%s", second.Writes, Summary(second))
+	}
+	var published struct {
+		Pbh map[string]any `json:"pbh"`
+	}
+	if err := json.Unmarshal([]byte(h.cmData["owned.json"]), &published); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := published.Pbh["transmission"]; ok {
+		t.Fatalf("published owned.json kept the old pbh transmission field:\n%s", h.cmData["owned.json"])
 	}
 	if got := ownedOf(t, h).PbhDownloaderID(); got != "qbittorrent" {
-		t.Fatalf("qBittorrent's record was lost with it: %q", got)
-	}
-
-	third, err := h.runner.Run(ctx)
-	if err != nil {
-		t.Fatalf("third run: %v\n%s", err, Summary(third))
-	}
-	if third.Writes.Created != 0 || third.Writes.Updated != 0 {
-		t.Fatalf("the run after the removal was not a no-op: %+v\n%s", third.Writes, Summary(third))
+		t.Fatalf("qBittorrent's record = %q, want qbittorrent", got)
 	}
 }
 
