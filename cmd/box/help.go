@@ -243,7 +243,8 @@ var (
 		},
 		examples: []helpRow{
 			{"sudo box configure", "answer the questions again"},
-			{"sudo box configure --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr", "change the apps"},
+			{`sudo box configure --apps \
+    qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr`, "change the apps"},
 		},
 		docs: "/guides/configure/",
 	}
@@ -528,7 +529,7 @@ Day to day:
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
   preset      set qBittorrent to a preset, replacing the values it has
-  shell       run a command on the box in a throwaway toolbox pod, or open a shell
+  shell       run a command in a throwaway toolbox pod, or open a shell
   install     turn an allowed app or instance on, then apply
   remove      turn an app or instance off, then apply
 
@@ -553,7 +554,7 @@ Usage:
 
 Commands:
   discover   read the source and write a plan; changes nothing
-  cutover    take the final snapshot once the apps are stopped, then set up the box
+  cutover    take the final snapshot once apps are stopped, then set up the box
   apply      set up a box from a snapshot
 
 A move:

@@ -16,7 +16,7 @@ Day to day:
   pin         pin an app to a version, tag or digest
   unpin       let a pinned app follow the release again
   preset      set qBittorrent to a preset, replacing the values it has
-  shell       run a command on the box in a throwaway toolbox pod, or open a shell
+  shell       run a command in a throwaway toolbox pod, or open a shell
   install     turn an allowed app or instance on, then apply
   remove      turn an app or instance off, then apply
 

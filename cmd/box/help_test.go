@@ -86,7 +86,7 @@ func TestHelp(t *testing.T) {
 				t.Errorf("box %s -h does not open with its summary and end with its docs link:\n%s", command, out)
 			}
 			for _, line := range strings.Split(out, "\n") {
-				if len(line) > helpWidth && !strings.HasPrefix(line, "  sudo box") && !strings.HasPrefix(line, "  box") {
+				if len(line) > helpWidth {
 					t.Errorf("box %s -h: a line is wider than %d: %q", command, helpWidth, line)
 				}
 			}
@@ -152,6 +152,31 @@ func TestHelpScreens(t *testing.T) {
 	for _, e := range entries {
 		if !named[e.Name()] {
 			t.Errorf("%s is no screen in helpScreens: remove it", filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// TestHelpGoldenWidth checks every golden screen fits box's 80-column rule, including
+// the root screen and migrate's command list that TestHelp does not run.
+func TestHelpGoldenWidth(t *testing.T) {
+	dir := filepath.Join("testdata", "help")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if len(line) > helpWidth {
+				t.Errorf("%s:%d: %d columns, want at most %d: %q", path, i+1, len(line), helpWidth, line)
+			}
 		}
 	}
 }

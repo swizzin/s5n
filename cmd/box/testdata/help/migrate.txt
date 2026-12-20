@@ -5,7 +5,7 @@ Usage:
 
 Commands:
   discover   read the source and write a plan; changes nothing
-  cutover    take the final snapshot once the apps are stopped, then set up the box
+  cutover    take the final snapshot once apps are stopped, then set up the box
   apply      set up a box from a snapshot
 
 A move:

@@ -60,6 +60,7 @@ Examples:
   sudo box configure
 
   # change the apps
-  sudo box configure --apps qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr
+  sudo box configure --apps \
+    qbittorrent,sonarr,radarr,prowlarr,plex,tautulli,seerr,bazarr
 
 Docs: https://s5n.swizzin.ltd/guides/configure/
