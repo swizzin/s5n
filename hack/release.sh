@@ -6,9 +6,10 @@
 #
 # Usage: hack/release.sh <step> [argument]
 #   route <output>            (IN_VERSION, IN_REF, REF_NAME, REF) family, version, ref,
-#                             and whether this is the automatic release
+#                             whether this is the automatic release and whether the
+#                             version is a prerelease
 #   verify-version            (VERSION, AUTOMATED) the chart's version, or one patch
-#                             above the last s5n-v* tag
+#                             above the last stable s5n-v* tag
 #   image-inputs              the hash of everything the s5n image is built from
 #   image-plan <output>       (VERSION, PREV_TAG, PREV_DIGEST, PREV_INPUTS) build or reuse
 #                             the previous image, and which tag and digest it names
@@ -93,12 +94,23 @@ step_route() {
     echo "version '${version}': a release version is <major>.<minor>.<patch>" >&2
     exit 1
   fi
+  local prerelease=false
+  # Semver prerelease: a hyphen after the patch, before any build metadata.
+  if [[ "${version%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+    prerelease=true
+  fi
+  if [[ "$automated" = true && "$prerelease" = true ]]; then
+    echo "version '${version}': a prerelease is a tag push, not a called workflow release" >&2
+    exit 1
+  fi
   echo "family=${family} version=${version} ref=${ref}"
+  echo "prerelease=${prerelease}"
   {
     echo "family=${family}"
     echo "version=${version}"
     echo "ref=${ref}"
     echo "automated=${automated}"
+    echo "prerelease=${prerelease}"
   } >> "$out"
 }
 
@@ -112,20 +124,24 @@ step_verify_version() {
   chart_version=$(awk '/^version:/ { print $2; exit }' charts/s5n/Chart.yaml)
   app_version=$(awk '/^appVersion:/ { print $2; exit }' charts/s5n/Chart.yaml | tr -d '"')
   if [[ "$automated" = true ]]; then
+    if [[ "${VERSION%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+      echo "the automatic version ${VERSION} is a prerelease: an rc is a maintainer's tag push, never an automatic release" >&2
+      exit 1
+    fi
     # The workflow never commits the bump, so Chart.yaml carries the previous patch.
-    local want_major_minor prev want
+    local want_major_minor prev prev_tag want
     want_major_minor="${chart_version%.*}"
     if [[ "${VERSION%.*}" != "$want_major_minor" ]]; then
       echo "the automatic version ${VERSION} is not ${want_major_minor}.x, charts/s5n/Chart.yaml's major.minor" >&2
       exit 1
     fi
     git fetch --tags --force --quiet
-    # grep exits 1 when the new tag is the only one; under pipefail that ends the step.
-    prev=$(git tag --list 's5n-v*' | sed 's/^s5n-v//' | { grep -vx "$VERSION" || true; } | sort -V | tail -1)
-    if [[ -z "$prev" ]]; then
+    prev_tag=$(go run ./hack/release previous-tag --family s5n --exclude "s5n-v${VERSION}")
+    if [[ -z "$prev_tag" ]]; then
       echo "no previous s5n-v* tag for ${VERSION} to be one patch above" >&2
       exit 1
     fi
+    prev="${prev_tag#s5n-v}"
     want="${prev%.*}.$(( ${prev##*.} + 1 ))"
     if [[ "$VERSION" != "$want" ]]; then
       echo "the automatic version ${VERSION} is not one patch above ${prev} (want ${want})" >&2
@@ -403,9 +419,9 @@ step_notes() {
   git fetch --tags --force --quiet
   local tag prev
   tag="s5n-v${VERSION}"
-  # The first s5n-v* tag leaves grep nothing to print, and its exit 1 under pipefail would
-  # end the step before the --all branch.
-  prev=$(git tag --list 's5n-v*' | { grep -vx "$tag" || true; } | sort -V | tail -1)
+  # The helper prints nothing when no earlier stable tag exists, so a first release
+  # takes the --all branch.
+  prev=$(go run ./hack/release previous-tag --family s5n --exclude "$tag")
   local image_line
   if [[ "${IMAGE_BUILD:-true}" = false ]]; then
     : "${IMAGE_PREVIOUS:?IMAGE_PREVIOUS is unset}"

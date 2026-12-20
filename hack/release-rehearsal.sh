@@ -102,6 +102,25 @@ has_line() { # has_line <name> <file> <the whole line>
   fi
 }
 
+# stage_release <clone>: copy the release script and Go helper from this checkout,
+# so a rehearsed edit is what runs in the scratch clone.
+stage_release() {
+  cp -p "$release" "$1/hack/release.sh"
+  cp -p hack/release/*.go "$1/hack/release/"
+}
+
+# scratch_clone <dir>: a clone of this checkout with released tags cleared, ready
+# for scratch tags, and this checkout's release code staged into it.
+scratch_clone() {
+  git clone --no-local --quiet . "$1"
+  git -C "$1" remote set-url origin "$1"
+  git -C "$1" tag -l 's5n-v*' | xargs -r git -C "$1" tag -d >/dev/null
+  git -C "$1" tag -l 'box-v*' | xargs -r git -C "$1" tag -d >/dev/null
+  git -C "$1" config user.name rehearsal
+  git -C "$1" config user.email rehearsal@example.com
+  stage_release "$1"
+}
+
 # ---- a. the packaged chart ---------------------------------------------------
 # Bug 1: the render check passed no values and the chart refuses to render without
 # auth.edge=true, so the step died after a successful package. Stamping before packaging is
@@ -257,6 +276,7 @@ expect_ok "route: the call from ci.yaml is the s5n tag it was told to build" \
   env IN_VERSION="$auto_version" IN_REF="s5n-v${auto_version}" REF_NAME=main REF=refs/heads/main \
   "$release" route "$called_out"
 has "route: the call is automated" "$called_out" "automated=true"
+has_line "route: a called stable release is not a prerelease" "$called_out" "prerelease=false"
 hasnt "route: the call builds the input's ref, not the caller's refs/heads/main" "$called_out" "refs/heads/main"
 
 # The reverse: no version input, so a tag push, even with EVENT saying workflow_call. A
@@ -267,12 +287,14 @@ expect_ok "route: a maintainer's tag push is s5n at the pushed tag" \
   env EVENT=workflow_call REF_NAME="s5n-v${chart_version}" REF="refs/tags/s5n-v${chart_version}" \
   "$release" route "$tag_out"
 has "route: a tag push is not automated" "$tag_out" "automated=false"
+has_line "route: a stable tag push is not a prerelease" "$tag_out" "prerelease=false"
 
 box_out="$route_dir/box.out"
 expect_ok "route: a box tag is the box family at the pushed tag" \
   "family=box version=${chart_version} ref=refs/tags/box-v${chart_version}" \
   env REF_NAME="box-v${chart_version}" REF="refs/tags/box-v${chart_version}" "$release" route "$box_out"
 has "route: a box tag is not automated" "$box_out" "automated=false"
+has_line "route: a stable box tag is not a prerelease" "$box_out" "prerelease=false"
 
 expect_fail "route: a tag that is neither family is refused" \
   "tag v0.2.0 is neither s5n-v* nor box-v*" \
@@ -704,6 +726,272 @@ echo "== h. the chart's version floors"
 upgrade_from=$(sed -n 's/^  box\.s5n\/upgrade-from: "\(.*\)"$/\1/p' charts/s5n/Chart.yaml)
 expect_ok "floors: the chart's upgrade-from (${upgrade_from}) is the e2e's UPGRADE_FROM" \
   "upgrade-from ${upgrade_from} is the e2e's UPGRADE_FROM" go run ./hack/release floors
+
+# ---- i. prerelease tags, routing and publishing -----------------------------
+echo "== i. prerelease tags"
+rc_version=0.9.0-rc.1
+rc_version2=0.9.0-rc.2
+
+# route: an rc is a tag push and a prerelease; a called workflow refuses it.
+rc_route_out="$route_dir/rc.out"
+expect_ok "route: an s5n rc tag push is a prerelease at the pushed tag" \
+  "family=s5n version=${rc_version} ref=refs/tags/s5n-v${rc_version}" \
+  env REF_NAME="s5n-v${rc_version}" REF="refs/tags/s5n-v${rc_version}" "$release" route "$rc_route_out"
+has_line "route: an s5n rc tag push is not automated" "$rc_route_out" "automated=false"
+has_line "route: an s5n rc tag push is a prerelease" "$rc_route_out" "prerelease=true"
+
+box_rc_out="$route_dir/box-rc.out"
+expect_ok "route: a box rc tag push is a prerelease at the pushed tag" \
+  "family=box version=${rc_version} ref=refs/tags/box-v${rc_version}" \
+  env REF_NAME="box-v${rc_version}" REF="refs/tags/box-v${rc_version}" "$release" route "$box_rc_out"
+has_line "route: a box rc tag push is not automated" "$box_rc_out" "automated=false"
+has_line "route: a box rc tag push is a prerelease" "$box_rc_out" "prerelease=true"
+
+build_out="$route_dir/build.out"
+expect_ok "route: build metadata is not a prerelease" \
+  "family=s5n version=0.9.0+build ref=refs/tags/s5n-v0.9.0+build" \
+  env REF_NAME="s5n-v0.9.0+build" REF="refs/tags/s5n-v0.9.0+build" "$release" route "$build_out"
+has_line "route: build metadata is automated=false" "$build_out" "automated=false"
+has_line "route: build metadata is not a prerelease output" "$build_out" "prerelease=false"
+
+expect_fail "route: a called workflow refuses an rc version" \
+  "version '${rc_version}': a prerelease is a tag push, not a called workflow release" \
+  env IN_VERSION="$rc_version" IN_REF="refs/heads/main" REF_NAME=main REF=refs/heads/main \
+  "$release" route "$route_dir/called-rc.out"
+
+# The rc chart's own tree: Chart.yaml and the e2e floor agree at the cut.
+rcclone="$tmp/clone-rc"
+scratch_clone "$rcclone"
+sed -i \
+  -e "s/^version: .*/version: ${rc_version}/" \
+  -e "s/^appVersion: .*/appVersion: \"${rc_version}\"/" \
+  -e "s/^  box\.s5n\/min-box: .*/  box.s5n\/min-box: \"${rc_version}\"/" \
+  -e "s/^  box\.s5n\/upgrade-from: .*/  box.s5n\/upgrade-from: \"0.8.32\"/" \
+  "$rcclone/charts/s5n/Chart.yaml"
+sed -i 's/^UPGRADE_FROM=.*/UPGRADE_FROM=0.8.32/' "$rcclone/hack/e2e/scenarios/upgrade.sh"
+git -C "$rcclone" commit --quiet -am "rehearsal: the rc chart"
+git -C "$rcclone" tag "s5n-v0.8.35"
+
+expect_ok "version check: a maintainer's rc tag equal to Chart.yaml passes" \
+  "releasing s5n ${rc_version}" \
+  env VERSION="$rc_version" AUTOMATED=false "$rcclone/hack/release.sh" verify-version
+
+work="$tmp/rc-chart"
+run env VERSION="$rc_version" TAG="$rc_version" DIGEST="$digest" AUTOMATED=false \
+  "$rcclone/hack/release.sh" stamp-digest "$work"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "stamp-digest (rc): exit ${rc}"
+fi
+expect_ok "a prerelease chart (${rc_version}) packages, lints and renders its image by digest" \
+  "packaged s5n-${rc_version}.tgz naming ghcr.io/swizzin/s5n:${rc_version}@${digest}" \
+  env VERSION="$rc_version" TAG="$rc_version" DIGEST="$digest" AUTOMATED=false \
+  "$rcclone/hack/release.sh" package-chart "$work"
+
+rcfloors() { ( cd "$rcclone" && go run ./hack/release floors ); }
+expect_ok "floors: the rc cut passes without a box-v${rc_version} stone tag" \
+  "min-box ${rc_version} is this release's own box" rcfloors
+expect_ok "floors: the rc cut's previous release is stable s5n-v0.8.35" \
+  "within one minor of s5n-v0.8.35's" rcfloors
+
+stablefloor="$tmp/clone-floor-stable"
+scratch_clone "$stablefloor"
+sed -i \
+  -e 's/^version: .*/version: 0.9.0/' \
+  -e 's/^appVersion: .*/appVersion: "0.9.0"/' \
+  -e 's/^  box\.s5n\/min-box: .*/  box.s5n\/min-box: "0.9.0"/' \
+  -e 's/^  box\.s5n\/upgrade-from: .*/  box.s5n\/upgrade-from: "0.8.32"/' \
+  "$stablefloor/charts/s5n/Chart.yaml"
+sed -i 's/^UPGRADE_FROM=.*/UPGRADE_FROM=0.8.32/' "$stablefloor/hack/e2e/scenarios/upgrade.sh"
+git -C "$stablefloor" commit --quiet -am "rehearsal: the stable chart after rc tags"
+git -C "$stablefloor" tag "s5n-v0.8.35"
+git -C "$stablefloor" tag "s5n-v${rc_version}"
+git -C "$stablefloor" tag "s5n-v${rc_version2}"
+git -C "$stablefloor" tag "box-v${rc_version}"
+stablefloors() { ( cd "$stablefloor" && go run ./hack/release floors ); }
+expect_ok "floors: the stable 0.9.0 cut passes with rc tags present" \
+  "min-box 0.9.0 is this release's own box" stablefloors
+expect_ok "floors: the stable cut's previous release is stable s5n-v0.8.35" \
+  "within one minor of s5n-v0.8.35's" stablefloors
+
+# Signing an rc uses the same throwaway key, and signatures are bound to the version.
+expect_ok "sign-chart signs the rc chart's digest for its release" \
+  "signed chart.sig for s5n-v${rc_version}" \
+  env BOX_SIGNING_KEY="$seed" VERSION="$rc_version" CHART_DIGEST="$chart_digest" \
+  "$sclone/hack/release.sh" sign-chart "$tmp/signed-rc"
+expect_ok "the rc chart's signature is one box accepts" \
+  "chart.sig: signature ok for s5n-v${rc_version}" \
+  signcmd verify-chart "$rc_version" "$chart_digest" "$tmp/signed-rc/chart.sig" "$published"
+expect_fail "a stable chart's signature does not verify as the rc release" "does not verify" \
+  signcmd verify-chart "$rc_version" "$chart_digest" "$signed/chart.sig" "$published"
+expect_fail "the rc chart's signature does not verify as a stable release" "does not verify" \
+  signcmd verify-chart "$chart_version" "$chart_digest" "$tmp/signed-rc/chart.sig" "$published"
+
+rc_dist="$tmp/dist-rc"
+mkdir -p "$rc_dist"
+printf '%s  box-linux-amd64\n' "$sums_digest" > "$rc_dist/sha256sums.txt"
+expect_ok "sign-sums signs the rc checksums under the rc tag" \
+  "signed sha256sums.txt for box-v${rc_version}" \
+  env BOX_SIGNING_KEY="$seed" VERSION="$rc_version" "$sclone/hack/release.sh" sign-sums "$rc_dist"
+expect_ok "the rc checksums' signature is one box accepts" \
+  "sha256sums.txt: signature ok for box-v${rc_version}" \
+  signcmd verify "$rc_version" "$rc_dist/sha256sums.txt" "$published"
+expect_fail "an rc box checksums' signature does not verify as a stable release" "does not verify" \
+  signcmd verify "$box_version" "$rc_dist/sha256sums.txt" "$published"
+expect_fail "a stable box checksums' signature does not verify as the rc release" "does not verify" \
+  signcmd verify "$rc_version" "$dist/sha256sums.txt" "$published"
+
+# Previous stable tag lookups with stable and rc tags present.
+tagclone="$tmp/clone-tag"
+scratch_clone "$tagclone"
+git -C "$tagclone" tag "s5n-v0.8.35"
+git -C "$tagclone" tag "box-v0.8.35"
+python3 - "$tagclone/charts/s5n/variants.yaml" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+start = text.index("qbittorrent:")
+digest_at = text.index("digest: ", start)
+line_end = text.index("\n", digest_at)
+open(path, "w").write(text[:digest_at] + 'digest: sha256:' + "b" * 64 + text[line_end:])
+PY
+git -C "$tagclone" commit --quiet -am "rehearsal: rc.1 moves qbittorrent"
+git -C "$tagclone" tag "s5n-v${rc_version}"
+git -C "$tagclone" tag "box-v${rc_version}"
+python3 - "$tagclone/charts/s5n/variants.yaml" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+start = text.index("sonarr:")
+digest_at = text.index("digest: ", start)
+line_end = text.index("\n", digest_at)
+open(path, "w").write(text[:digest_at] + 'digest: sha256:' + "e" * 64 + text[line_end:])
+PY
+git -C "$tagclone" commit --quiet -am "rehearsal: rc.2 moves sonarr"
+git -C "$tagclone" tag "s5n-v${rc_version2}"
+git -C "$tagclone" tag "s5n-v-not-a-version"
+
+prevtag() { ( cd "$tagclone" && go run ./hack/release previous-tag "$@" ); }
+run prevtag --family s5n --exclude "s5n-v${rc_version2}"
+if [ "$rc" -eq 0 ] && [ "$out" = "s5n-v0.8.35" ]; then
+  ok "previous-tag: the sort -V trap picks stable s5n-v0.8.35 over rc tags"
+else
+  bad "previous-tag: exit ${rc}, output '${out}', want s5n-v0.8.35"
+fi
+run prevtag --family box --exclude "box-v${rc_version}"
+if [ "$rc" -eq 0 ] && [ "$out" = "box-v0.8.35" ]; then
+  ok "previous-tag: the box family picks stable box-v0.8.35 over its rc tag"
+else
+  bad "previous-tag(box): exit ${rc}, output '${out}', want box-v0.8.35"
+fi
+
+body="$tmp/rc-notes.md"
+expect_ok "notes: an rc release diffs from the last stable tag, never the previous rc" \
+  "### App images that moved since s5n-v0.8.35" \
+  env VERSION="$rc_version2" IMAGE_TAG="$rc_version2" IMAGE_BUILD=true \
+  "$tagclone/hack/release.sh" notes "$body"
+hasnt "notes: the rc body does not use the previous rc as its base" "$body" "since s5n-v${rc_version}"
+
+expect_ok "version check: an automatic release computes its patch from the stable tag, not rc tags" \
+  "releasing s5n 0.8.36" \
+  env VERSION=0.8.36 AUTOMATED=true "$tagclone/hack/release.sh" verify-version
+expect_fail "version check: the automatic path refuses an rc version" \
+  "the automatic version ${rc_version2} is a prerelease: an rc is a maintainer's tag push" \
+  env VERSION="$rc_version2" AUTOMATED=true "$tagclone/hack/release.sh" verify-version
+
+decide_tag() { ( cd "$tagclone" && go run ./hack/release decide ) 2>/dev/null; }
+run decide_tag
+if [ "$rc" -eq 0 ] && [[ "$out" == *$'release=true\nversion=0.8.36\nsince=s5n-v0.8.35\n'* ]] && [[ "$out" != *"rc."* ]]; then
+  ok "decide: after rc tags it releases 0.8.36 since the stable s5n-v0.8.35"
+else
+  bad "decide after rc tags: exit ${rc}, output '${out}'"
+fi
+
+inputs=$("$tagclone/hack/release.sh" image-inputs)
+prev_stable=$(prevtag --family s5n --exclude "s5n-v${rc_version2}")
+plan="$tmp/rc-image-plan.txt"
+run env VERSION="$rc_version2" PREV_TAG="${prev_stable#s5n-v}" PREV_DIGEST="$digest" PREV_INPUTS="$inputs" \
+  "$tagclone/hack/release.sh" image-plan "$plan"
+if [ "$rc" -ne 0 ]; then
+  printf '%s\n' "$out" >&2
+  bad "image-plan (rc with stable previous): exit ${rc}"
+fi
+has_line "image-plan: with rc tags present the previous image is stable 0.8.35" "$plan" "tag=0.8.35"
+has_line "image-plan: equal inputs reuse that stable image" "$plan" "build=false"
+hasnt "image-plan: the plan names no rc version" "$plan" "rc."
+
+git -C "$tagclone" tag "s5n-v0.9.0"
+body="$tmp/stable-notes.md"
+expect_ok "notes: a stable release after rc tags still diffs from the last stable tag" \
+  "### App images that moved since s5n-v0.8.35" \
+  env VERSION=0.9.0 IMAGE_TAG=0.9.0 IMAGE_BUILD=true \
+  "$tagclone/hack/release.sh" notes "$body"
+hasnt "notes: stable after rc tags does not use an rc as its base" "$body" "since s5n-v${rc_version2}"
+
+pickclone="$tmp/clone-pick"
+scratch_clone "$pickclone"
+git -C "$pickclone" tag s5n-v0.9.0
+git -C "$pickclone" tag s5n-v0.10.0
+git -C "$pickclone" tag s5n-v0.9.1-rc.1
+pick_prev() { ( cd "$pickclone" && go run ./hack/release previous-tag "$@" ) 2>/dev/null; }
+run pick_prev --family s5n
+if [ "$rc" -eq 0 ] && [ "$out" = "s5n-v0.10.0" ]; then
+  ok "previous-tag: semver orders 0.10.0 above 0.9.0"
+else
+  bad "previous-tag ordering: exit ${rc}, output '${out}', want s5n-v0.10.0"
+fi
+git -C "$pickclone" tag -l 's5n-v*' | xargs -r git -C "$pickclone" tag -d >/dev/null
+git -C "$pickclone" tag s5n-v0.9.0-rc.1
+run pick_prev --family s5n
+if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
+  ok "previous-tag: only prereleases prints nothing and succeeds"
+else
+  bad "previous-tag(prereleases only): exit ${rc}, output '${out}', want empty"
+fi
+no_prev_note() { ( cd "$pickclone" && go run ./hack/release previous-tag --family s5n ); }
+run no_prev_note
+if [ "$rc" -eq 0 ] && [[ "$out" == *"no previous stable s5n-v* tag"* ]]; then
+  ok "previous-tag: no stable tag prints nothing with a clear note"
+else
+  bad "previous-tag(no stable tag): exit ${rc}, output '${out}'"
+fi
+
+run python3 -c 'import re, sys
+text = open(sys.argv[1]).read()
+def job(name):
+    m = re.search(r"(?ms)^  " + re.escape(name) + r":\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
+    if not m:
+        sys.exit("release.yaml has no " + name + " job")
+    return m.group(1)
+route = job("route")
+if "prerelease: ${{ steps.route.outputs.prerelease }}" not in route:
+    sys.exit("route job does not export prerelease")
+s5n = job("s5n-release")
+box = job("box-release")
+for name, section in (("s5n-release", s5n), ("box-release", box)):
+    if "PRERELEASE: ${{ needs.route.outputs.prerelease }}" not in section:
+        sys.exit(name + " does not receive route prerelease")
+    if "--prerelease" not in section:
+        sys.exit(name + " has no --prerelease flag")
+if "--latest=false" not in s5n or "args+=(--prerelease)" not in s5n:
+    sys.exit("s5n-release rc publish flags are missing")
+if "--latest=false" not in box or "--latest=true" not in box or "args=(--prerelease --latest=false)" not in box:
+    sys.exit("box-release stable/rc latest flags are missing")
+if text.count("environment: release-signing") != 3:
+    sys.exit("release-signing environment changed")
+if "environment: release-signing" not in s5n or "environment: release-signing" not in box:
+    sys.exit("a release job lost the release-signing environment")
+image = job("s5n-image")
+if "go run ./hack/release previous-tag --family s5n --exclude \"s5n-v${VERSION}\"" not in image:
+    sys.exit("s5n-image does not use the previous-tag helper")' .github/workflows/release.yaml
+if [ "$rc" -eq 0 ]; then
+  ok "release.yaml route prerelease reaches both release jobs with the rc flags and unchanged signing environment"
+else
+  printf '%s\n' "$out" >&2
+  bad "release.yaml prerelease workflow checks"
+fi
 
 if [ "$fail" -ne 0 ]; then
   echo "release-rehearsal: FAILED" >&2
