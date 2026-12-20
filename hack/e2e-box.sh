@@ -216,22 +216,26 @@ ALL_SCENARIOS=(fresh jellyfin preinstalled foreign-gateway update upgrade migrat
 # once and run from this directory, where that file is the run's own key.
 SIGN_DIR=${S5N_E2E_SIGNING_DIR:-}
 SIGN_OVERLAY=""
+OCIMIRROR=""
 
 # signing_setup <dir>: the throwaway seed and a signer that reads it, or nothing when
 # `all` built them and exported the directory every scenario signs from.
 signing_setup() { # signing_setup <dir>
   [ -n "$SIGN_DIR" ] || SIGN_DIR=$1
   SIGN_OVERLAY="$SIGN_DIR/overlay.json"
-  if [ -x "$SIGN_DIR/sign" ]; then return 0; fi
-  mkdir -p "$SIGN_DIR/internal/selfupdate"
-  go run ./hack/sign keygen "$SIGN_DIR/box-signing.key" >/dev/null
-  go run ./hack/sign public "$SIGN_DIR/box-signing.key" >"$SIGN_DIR/internal/selfupdate/signing.pub"
-  python3 - "$PWD/internal/selfupdate/signing.pub" "$SIGN_DIR/internal/selfupdate/signing.pub" \
-    "$SIGN_OVERLAY" <<'PY'
+  OCIMIRROR="$SIGN_DIR/ocimirror"
+  if [ ! -x "$SIGN_DIR/sign" ]; then
+    mkdir -p "$SIGN_DIR/internal/selfupdate"
+    go run ./hack/sign keygen "$SIGN_DIR/box-signing.key" >/dev/null
+    go run ./hack/sign public "$SIGN_DIR/box-signing.key" >"$SIGN_DIR/internal/selfupdate/signing.pub"
+    python3 - "$PWD/internal/selfupdate/signing.pub" "$SIGN_DIR/internal/selfupdate/signing.pub" \
+      "$SIGN_OVERLAY" <<'PY'
 import json, sys
 json.dump({"Replace": {sys.argv[1]: sys.argv[2]}}, open(sys.argv[3], "w"))
 PY
-  go build -o "$SIGN_DIR/sign" ./hack/sign
+    go build -o "$SIGN_DIR/sign" ./hack/sign
+  fi
+  [ -x "$OCIMIRROR" ] || go build -o "$OCIMIRROR" ./hack/e2e/ocimirror
 }
 
 # ---- all: build once, then the scenarios at once ------------------------------
@@ -741,11 +745,13 @@ APPS="qbittorrent,sonarr,radarr,lidarr,bazarr,sabnzbd,filebrowser,prowlarr,plex,
 # Jellyfin-mode Seerr, which is what it exists to prove.
 [ "$SCENARIO" = jellyfin ] && APPS="qbittorrent,sonarr,radarr,bazarr,prowlarr,jellyfin,seerr"
 
-# page_args: the chart's signature page, for this tree's box. The published box the
-# upgrade scenario installs with predates the flag and verifies nothing, so it gets none.
+# page_args: the chart's release page for this tree's box. The tree's box is built
+# with the run's throwaway key and reads this run's page. A published box has the
+# committed key and verifies the original GitHub chart.sig over the mirrored chart's
+# preserved manifest digest, so it must get no --chart-releases.
 page_args() {
-  PAGE_ARGS=(--chart-releases "$CHART_RELEASES")
-  [ "${PUBLISHED_BOX:-}" != "$BOX_BIN" ] || PAGE_ARGS=()
+  PAGE_ARGS=()
+  [ "${PUBLISHED_BOX:-}" = "$BOX_BIN" ] || PAGE_ARGS=(--chart-releases "$CHART_RELEASES")
 }
 
 # box_bootstrap_args <extra...>: what every bootstrap here passes, without the flag

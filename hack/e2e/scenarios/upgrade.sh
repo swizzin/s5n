@@ -49,19 +49,24 @@ for key in ("min-box", "upgrade-from"):
 PY
 }
 
-# mirror_published_charts: every published chart, pulled anonymously and pushed to
-# this run's registry. The old ones matter twice: a release from before platform.yaml
-# cannot be read at all, and box's listing starts at the installed release. Each mirror
-# is signed into this run's page as it lands, because box reads every release above the
-# installed one and verifies each.
+# mirror_published_charts: every published chart, pulled locally for annotations and
+# copied to this run's registry without rewriting its manifest. The manifest digest is
+# what GitHub's chart.sig covers: a published box verifies that original signature over
+# the mirror, while the run's page is signed for this tree's box only.
 mirror_published_charts() {
-  local v
+  local v versions
+  local -a tags=()
+  versions=$(published_chart_versions) || return 1
+  while IFS= read -r v; do
+    tags+=("$v")
+  done <<<"$versions"
   mkdir -p "$WORK/published-charts"
-  for v in $(published_chart_versions); do
+  for v in "${tags[@]}"; do
     helm pull "$PUBLISHED_CHARTS_REPO" --version "$v" --destination "$WORK/published-charts" >/dev/null ||
       return 1
-    helm push "$WORK/published-charts/s5n-${v}.tgz" \
-      "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null || return 1
+  done
+  "$OCIMIRROR" "$PUBLISHED_CHARTS_REPO" "$CHART_REPO" "${tags[@]}" >/dev/null || return 1
+  for v in "${tags[@]}"; do
     sign_chart "$v" || return 1
     echo "  mirrored s5n ${v} ($(chart_annotations "$WORK/published-charts/s5n-${v}.tgz" | tr '\n' ' '))"
   done
