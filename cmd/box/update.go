@@ -272,7 +272,7 @@ func runUpdate(ctx context.Context, args []string) {
 			Out:   out,
 			Stones: func(ctx context.Context) (bool, error) {
 				return floorStones(ctx, o, out, yes, plain, func(kc, namespace string) stoneMachine {
-					return newStoneMachine(o, out, kc, namespace)
+					return stoneMachineFor(o, out, kc, namespace)
 				})
 			},
 			Update: timerUpdate(o, func(ctx context.Context) error {
@@ -295,7 +295,7 @@ func runUpdate(ctx context.Context, args []string) {
 	// Below the install floor, older published boxes step the release over it
 	// before this binary reads the old install's files or replaces box.
 	handled, floorErr, valuesErr := updateBeforeStrict(ctx, o, out, yes, plain, func(kc, namespace string) stoneMachine {
-		return newStoneMachine(o, out, kc, namespace)
+		return stoneMachineFor(o, out, kc, namespace)
 	})
 	if floorErr != nil {
 		out.Error(floorErr)
@@ -336,6 +336,12 @@ func runUpdate(ctx context.Context, args []string) {
 		out.Error(err)
 		os.Exit(exitStatus(err))
 	}
+}
+
+// stoneMachineFor builds the stone pass a run steps over the floor with. Tests
+// replace it to drive update --check below the floor without a cluster.
+var stoneMachineFor = func(o *updateFlags, out say.Reporter, kc, namespace string) stoneMachine {
+	return newStoneMachine(o, out, kc, namespace)
 }
 
 // updateBeforeStrict runs the stone pass, then resolves the theme from

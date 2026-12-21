@@ -819,7 +819,11 @@ old_box() {
   printf '0\n' > "$RESTRICTION_FILE" ||
     fatal "cannot withhold the AppArmor restriction for the old-box install"
   old_bootstrap_code=0
-  timeout --kill-after=30 600 "$BOX" bootstrap --yes \
+  # The old box's timer would run a published box's update on this host, which
+  # self-updates to the newest published box and migrates the old grant and
+  # values while this scenario asserts they are untouched. Keep its units in a
+  # scratch directory so no timer wake races the checks and the stone.
+  timeout --kill-after=30 600 "$BOX" bootstrap --yes --unit-dir "$WORK/old-box-units" \
     --chart-repo "$BOX_CHART_REPO" --chart-version "$UPGRADE_FROM" \
     --domain "$DOMAIN" --namespace "$NS" \
     --data-path "$DATA_PATH" --config-path "$CONFIG_PATH" \
