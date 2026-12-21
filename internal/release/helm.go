@@ -178,8 +178,8 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 }
 
 // recordedChart is the part of a stored chart update compares against. Helm
-// keeps Files in its record but not Raw, so variants.yaml is read from Files;
-// one over MaxChartFile is left out rather than trusted.
+// keeps Files in its record but not Raw, so variants.yaml, values.yaml and its
+// schema are read from the record's files when they are not fields.
 func recordedChart(ch *chartv2.Chart, manifest string) Chart {
 	c := Chart{
 		Ref:         "deployed release",
@@ -190,10 +190,29 @@ func recordedChart(ch *chartv2.Chart, manifest string) Chart {
 		loaded:      ch,
 		manifest:    manifest,
 	}
+	if len(ch.Values) > 0 {
+		if values, err := json.Marshal(ch.Values); err == nil {
+			c.Values = values
+		}
+	}
+	if len(ch.Schema) > 0 {
+		c.Schema = ch.Schema
+	}
 	for _, f := range ch.Files {
-		if f != nil && f.Name == "variants.yaml" && len(f.Data) <= MaxChartFile {
+		if f == nil || len(f.Data) > MaxChartFile {
+			continue
+		}
+		switch f.Name {
+		case "variants.yaml":
 			c.Variants = f.Data
-			break
+		case "values.yaml":
+			if len(c.Values) == 0 {
+				c.Values = f.Data
+			}
+		case "values.schema.json":
+			if len(c.Schema) == 0 {
+				c.Schema = f.Data
+			}
 		}
 	}
 	return c

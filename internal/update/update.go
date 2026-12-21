@@ -22,8 +22,10 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/swizzin/s5n/internal/admission"
+	"github.com/swizzin/s5n/internal/apps"
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/pin"
+	"github.com/swizzin/s5n/internal/playback"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -108,6 +110,8 @@ type Options struct {
 	// GrantAnswerChanged says box rewrote the grant's AppArmor answer before the
 	// plan: a box already on the target release re-applies it so the apps roll.
 	GrantAnswerChanged bool
+	// Timer is the unattended timer path: a playing app holds and never prompts.
+	Timer bool
 }
 
 // The gates a step passes, as the record names them. The first is the host and
@@ -177,6 +181,9 @@ type StepPlan struct {
 	HeldBack []string
 	// Digest is the target release's manifest digest, which its signature covers.
 	Digest string
+	// PlaybackOverlay is the one-run values overlay keeping playing apps on
+	// their image; the apply merges it with rollback holds.
+	PlaybackOverlay map[string]any
 }
 
 // Copied is the moving apps whose catalog names files to copy; one without them
@@ -240,6 +247,9 @@ type Result struct {
 	// every step has succeeded.
 	pinDigests map[string]string
 	pinAnswers []pin.Answer
+	// playback is this run's playback decision and its rows, kept off the
+	// public result until a Wait or Update now has answered it.
+	playback *playbackOutcome
 }
 
 // Updater is `box update`'s whole decision.
@@ -304,6 +314,13 @@ type Updater struct {
 	Poll time.Duration
 	// Now is time.Now, so a test can pin the record's timestamps.
 	Now func() time.Time
+	// PlaybackHold is update.playback-hold: zero disables playback holds.
+	PlaybackHold time.Duration
+	// OpenSecret reads the release Secret for playback probes; nil fails a
+	// probe open with a warning.
+	OpenSecret func(namespace string) (playback.SecretReader, error)
+	// PlaybackHTTP sends playback probes; nil uses playback's default client.
+	PlaybackHTTP apps.Doer
 }
 
 func (u *Updater) report() say.Reporter { return say.Or(u.Say, nil) }
@@ -337,9 +354,37 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	u.reportPlan(res, opts.Check)
+	u.reportPlan(res, opts)
 	if opts.Check || res.NothingHeld {
 		return res, nil
+	}
+	askedPlayback := false
+	if pb := res.playback; pb != nil {
+		switch {
+		case opts.Timer:
+			if pb.blocked || (res.Current && len(res.Steps) == 0) {
+				return res, nil
+			}
+		case len(pb.prompts()) > 0:
+			if u.Confirm == nil {
+				return res, errors.New("update needs a confirm: it writes to a cluster")
+			}
+			ok, err := u.Confirm.Ask(playbackAsk(res, pb.prompts()), false)
+			if err != nil {
+				return res, err
+			}
+			if !ok {
+				u.report().Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{playbackWaitLine(pb)}}})
+				return res, nil
+			}
+			if err := u.playbackUpdateNow(&res); err != nil {
+				return res, err
+			}
+			if err := u.State.Save(res.state); err != nil {
+				return res, err
+			}
+			askedPlayback = true
+		}
 	}
 	if res.Current {
 		// A release already at the target can still have unfinished host work from
@@ -368,7 +413,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("%s needs to snapshot %s to go to %s and this box cannot: update with a box that has snapshot support",
 			res.Name, copyingText(res.Steps), res.Target)
 	}
-	if u.Confirm == nil {
+	if u.Confirm == nil && !opts.Timer {
 		return res, errors.New("update needs a confirm: it writes to a cluster")
 	}
 	if u.Apply == nil {
@@ -381,13 +426,15 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 	if res.Installed == res.Target {
 		question = fmt.Sprintf("move %s's pinned images?", res.Name)
 	}
-	ok, err := u.Confirm.Ask(question, false)
-	if err != nil {
-		return res, err
-	}
-	if !ok {
-		u.report().Line("oh heck, nvm")
-		return res, release.ErrCancelled
+	if !askedPlayback && !opts.Timer {
+		ok, err := u.Confirm.Ask(question, false)
+		if err != nil {
+			return res, err
+		}
+		if !ok {
+			u.report().Line("oh heck, nvm")
+			return res, release.ErrCancelled
+		}
 	}
 	rel, err := u.Open(res.Namespace)
 	if err != nil {
@@ -631,8 +678,9 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	}
 	// The catalog is read before the files are checked: the grant's allow list names
 	// groups, so box needs the catalog's app->group map first.
+	var cat *catalog.Catalog
 	if len(toChart.Catalog) > 0 {
-		cat, err := catalog.Parse(toChart.Ref+"/"+catalog.FileName, toChart.Catalog, toChart.Values, toChart.Schema)
+		cat, err = catalog.Parse(toChart.Ref+"/"+catalog.FileName, toChart.Catalog, toChart.Values, toChart.Schema)
 		if err != nil {
 			return res, err
 		}
@@ -664,25 +712,44 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	res.pinDigests = pin.Digests(answers)
 	res.pinWarnings = pin.Warnings(answers)
 	res.pinNotes = chartMovedPastPins(answers, toChart, values)
+	playbackOnly := false
 	if cmp >= 0 {
 		// The release has nowhere to go; a rebuilt tag still moves its app, and a
 		// step that installs the same release is how apply moves a values pin.
 		if !anyPinMoves(answers) && !opts.GrantAnswerChanged {
-			res.Current = true
-			res.state.Checked(u.now())
-			if err := u.State.Save(res.state); err != nil {
-				return res, err
+			// A leftover playback image hold can still clear on this release.
+			if len(res.state.Playback) == 0 {
+				res.Current = true
+				res.state.Checked(u.now())
+				if err := u.State.Save(res.state); err != nil {
+					return res, err
+				}
+				return res, nil
 			}
-			return res, nil
+			playbackOnly = true
 		}
 		steps = []Step{{From: installed.ChartVersion, To: installed.ChartVersion}}
 	}
-	res.Steps, res.pins, res.holds, err = u.stepsPlan(ctx, repo, fromChart, steps, values, holds, answersByApp(answers))
+	var stepCharts map[string]release.Chart
+	res.Steps, res.pins, res.holds, stepCharts, err = u.stepsPlan(ctx, repo, fromChart, steps, values, holds, answersByApp(answers))
 	if err != nil {
 		return res, err
 	}
-
-	res.state.Checked(u.now())
+	now := u.now()
+	pb, err := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, holds, res.pinDigests, records, cat, res.state.Playback, installed.ChartVersion, target, now)
+	if err != nil {
+		return res, err
+	}
+	res.playback = pb
+	if !opts.Check {
+		res.state.Playback = playbackHolds(pb)
+	}
+	if pb != nil {
+		if err := u.adjustPlaybackHold(&res, playbackOnly); err != nil {
+			return res, err
+		}
+	}
+	res.state.Checked(now)
 	if err := u.State.Save(res.state); err != nil {
 		return res, err
 	}
@@ -691,22 +758,23 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 
 // stepsPlan compares each step's images with the release before it, and
 // carries held pins and the catalog's copy globs for the report.
-func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart, steps []Step, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer) ([]StepPlan, map[string]string, map[string]snapshot.Hold, error) {
+func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart, steps []Step, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer) ([]StepPlan, map[string]string, map[string]snapshot.Hold, map[string]release.Chart, error) {
 	var plans []StepPlan
 	pins := make(map[string]string)
 	heldByRollback := make(map[string]snapshot.Hold)
+	stepCharts := make(map[string]release.Chart, len(steps))
 	for _, s := range steps {
 		to, err := u.Charts.Load(ctx, release.ChartRef{Repo: repo, Version: s.To})
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		moving, held, heldBack, images, err := movingApps(from, to, values, holds, answers)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		globs, err := ChartGlobs(to)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for _, app := range moving {
 			change := images[app]
@@ -722,9 +790,10 @@ func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart
 			}
 		}
 		plans = append(plans, StepPlan{Step: s, Moving: moving, Images: images, Held: held, HeldBack: heldBack, Digest: to.Digest})
+		stepCharts[s.To] = to
 		from = to
 	}
-	return plans, pins, heldByRollback, nil
+	return plans, pins, heldByRollback, stepCharts, nil
 }
 
 // target picks the named version, or the newest this box can use. Releases a
@@ -798,8 +867,9 @@ func (u *Updater) notReadyOnRetry(ctx context.Context, res Result) []string {
 }
 
 // reportPlan says what this run is, then only the rows a person acts on: a pin,
-// a skipped release, and what --check did not write.
-func (u *Updater) reportPlan(res Result, check bool) {
+// a skipped release, what playback holds or would hold, and what --check did not write.
+func (u *Updater) reportPlan(res Result, opts Options) {
+	check := opts.Check
 	r := u.report()
 	if res.NothingHeld {
 		line := "nothing is held"
@@ -897,6 +967,11 @@ func (u *Updater) reportPlan(res Result, check bool) {
 	for _, warning := range res.pinWarnings {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{warning}})
 	}
+	playbackWarnings, playbackRows := u.playbackRows(res, opts)
+	for _, warning := range playbackWarnings {
+		r.Warn(warning)
+	}
+	rows = append(rows, playbackRows...)
 	if check {
 		rows = append(rows, say.Row{Mark: say.MarkNote, Facts: []string{"--check: nothing was written but the check time"}})
 	}
@@ -1113,6 +1188,9 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 	applyOpts.SkipHooks = true
 	// The plan already resolved every tag pin; the apply renders that answer.
 	applyOpts.PinDigests = res.pinDigests
+	if len(step.PlaybackOverlay) > 0 {
+		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, step.PlaybackOverlay)
+	}
 	gate, outcome, err := u.applyAndGate(ctx, rel, cluster, step, applyOpts)
 	if err != nil {
 		handle.Failed(err)

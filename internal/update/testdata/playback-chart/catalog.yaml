@@ -1,0 +1,49 @@
+apps:
+  plex:
+    description: media
+    group: media
+    snapshot: [plex.db]
+    playback:
+      path: /status/sessions
+      auth:
+        secretKey: plex-token
+        header: X-Plex-Token
+      read:
+        items: MediaContainer.Metadata
+        playing:
+          field: Player.state
+          in: [playing, paused, buffering]
+        user: User.title
+  jellyfin:
+    description: media
+    group: media
+    snapshot: [jellyfin.db, config.xml]
+    playback:
+      path: /Sessions
+      auth:
+        secretKey: jellyfin-box-password
+        header: X-Emby-Token
+      read:
+        items: ""
+        playing:
+          field: NowPlayingItem
+          present: true
+        user: UserName
+  emby:
+    description: media
+    group: media
+    playback:
+      path: /emby/Sessions
+      auth:
+        secretKey: emby-user-password
+        header: X-Emby-Token
+      read:
+        items: ""
+        playing:
+          field: NowPlayingItem
+          present: true
+        user: UserName
+  sonarr:
+    description: TV
+    group: library
+    snapshot: [sonarr.db]
