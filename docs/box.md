@@ -2398,14 +2398,13 @@ changes. A paused stream counts as playing, like any other.
 - **When box cannot ask (decided).** Plex needs `secrets.plexToken`, stored as the release
   Secret's `plex-token`; without it Plex cannot be asked, so Plex fails open and is never
   held. Emby signs in with `values.login` and the release Secret's `emby-user-password`;
-  Jellyfin signs in with its automation account and `jellyfin-box-password`. Jellyfin's
-  probe uses `Authorization`, so a kubeconfig that itself authenticates with a bearer
-  token cannot carry it through the API server: Jellyfin then fails open with a warning,
-  and a client-certificate kubeconfig (the default k0s admin one) lets it be held. A
-  missing Secret key, a probe error, a timeout, a non-2xx answer or a wrong JSON type
-  fails open with one warning naming the reason and no credential, and the update
-  proceeds without a hold. A chart render error stops the update and reports the render
-  error. Probe errors never consume the deadline.
+  Jellyfin signs in with its automation account and `jellyfin-box-password`, and its
+  probe runs through a Kubernetes port-forward to the pod so its own `Authorization`
+  header reaches Jellyfin intact. A missing Secret key, a probe error, a timeout, a
+  non-2xx answer or a wrong JSON type fails open with one warning naming the reason and
+  no credential, and the update proceeds without a hold. If the pod templates cannot be
+  compared, the update also fails open with one warning and still runs. Probe errors
+  never consume the deadline.
 - **Manual and `--check` (decided).** A manual `box update` that finds someone playing
   among the candidate apps prints who (app, stream count and user names where returned)
   and any beyond-image reason, then asks Wait or Update now once. Wait applies nothing,

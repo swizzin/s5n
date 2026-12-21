@@ -1207,7 +1207,7 @@ func TestPlaybackHoldMultipleAppsCoexist(t *testing.T) {
 	}
 }
 
-func TestPlaybackHoldRenderErrorStopsBeforeProbingOrWriting(t *testing.T) {
+func TestPlaybackHoldRenderErrorFailsOpenWithWarning(t *testing.T) {
 	p := newPlaybackHarness(t, []string{"plex"}, "")
 	p.publish(t, "0.4.0", playbackChartOpts{})
 	p.install(t, "0.4.0")
@@ -1224,12 +1224,23 @@ func TestPlaybackHoldRenderErrorStopsBeforeProbingOrWriting(t *testing.T) {
 		return nil, nil
 	}
 
-	_, err := p.timer(t)
-	if err == nil || !strings.Contains(err.Error(), "render broke") {
-		t.Fatalf("error = %v, want the render refusal", err)
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("a render error blocked the update: %v\n%s", err, p.out)
 	}
-	if len(p.app.calls) != 0 || len(p.scales()) != 0 || len(p.snaps.takes) != 0 {
-		t.Fatalf("a render error wrote: applies=%d scales=%v", len(p.app.calls), p.scales())
+	out := p.out.String()
+	if strings.Count(out, "can't compare") != 1 {
+		t.Fatalf("output has %d compare warnings, want one:\n%s", strings.Count(out, "can't compare"), out)
+	}
+	if !strings.Contains(out, "plex: can't compare plex's pod; updating without a hold") ||
+		!strings.Contains(out, "render broke") {
+		t.Fatalf("output lacks the fail-open compare warning:\n%s", out)
+	}
+	if len(p.app.calls) == 0 || !res.Current && len(res.Steps) == 0 {
+		t.Fatalf("a render error did not let the update proceed: applies=%d res=%+v", len(p.app.calls), res)
+	}
+	if len(p.state.state.Playback) != 0 {
+		t.Fatalf("Playback = %+v, want no hold after a failed comparison", p.state.state.Playback)
 	}
 	if len(p.doer.requests) != 0 {
 		t.Fatalf("probes = %v, want none on a render error", p.doer.requests)

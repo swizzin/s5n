@@ -26,9 +26,22 @@ const legacyPeerPort = 31111
 // connections until the next announce, so the stored value (or, for qBittorrent,
 // the chart's old 31111 default) is written instead. A first install with no port
 // is refused: configure picks it.
-func keepPeerPort(values, deployed map[string]any, exists bool, cat *catalog.Catalog, schema []byte, r say.Reporter) error {
+func keepPeerPort(values map[string]any, cat *catalog.Catalog, schema []byte, r say.Reporter, deployed DeployedValues) error {
 	if cat == nil {
 		return nil
+	}
+	var loaded bool
+	var depValues map[string]any
+	var depExists bool
+	var depErr error
+	read := func() (map[string]any, bool, error) {
+		if !loaded {
+			loaded = true
+			if deployed != nil {
+				depValues, depExists, depErr = deployed()
+			}
+		}
+		return depValues, depExists, depErr
 	}
 	for _, p := range cat.NodePorts() {
 		if !appEnabled(values, p.App) {
@@ -37,11 +50,15 @@ func keepPeerPort(values, deployed map[string]any, exists bool, cat *catalog.Cat
 		if _, recorded := portAt(values, p.Key); recorded {
 			continue
 		}
+		dep, exists, err := read()
+		if err != nil {
+			return err
+		}
 		if !exists {
 			// A first install has nothing to keep; picking needs configure.
 			return fmt.Errorf("%s is not recorded in the grant: run `box configure` to pick one", p.Key)
 		}
-		switch port, ok := portAt(deployed, p.Key); {
+		switch port, ok := portAt(dep, p.Key); {
 		case ok:
 			setValue(values, p.Key, port)
 			r.Line(fmt.Sprintf("%s: %d (already this box's; kept)", p.Row, port))

@@ -748,10 +748,9 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	now := u.now()
-	pb, err := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, installed.Values, holds, res.pinDigests, records, cat, res.state.Playback, installed.ChartVersion, target, now)
-	if err != nil {
-		return res, err
-	}
+	applyOpts := opts.Apply
+	applyOpts.PinDigests = res.pinDigests
+	pb := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, installed.Values, holds, records, cat, res.state.Playback, installed.ChartVersion, target, now, applyOpts)
 	res.playback = pb
 	if !opts.Check {
 		res.state.Playback = playbackHolds(pb)

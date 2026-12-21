@@ -108,16 +108,16 @@ func (u *Updater) planPlayback(
 	targetValues map[string]any,
 	deployedValues map[string]any,
 	holds []snapshot.Hold,
-	pinDigests map[string]string,
 	records []snapshot.Pin,
 	cat *catalog.Catalog,
 	existing []PlaybackHold,
 	installed, target string,
 	now time.Time,
-) (*playbackOutcome, error) {
+	applyOpts release.Options,
+) *playbackOutcome {
 	decls := playbackDecls(targetValues, cat)
 	if (len(decls) == 0 && len(existing) == 0) || (len(stepPlans) == 0 && len(existing) == 0) {
-		return nil, nil
+		return nil
 	}
 	out := &playbackOutcome{
 		overlays:      map[string]map[string]any{},
@@ -129,19 +129,25 @@ func (u *Updater) planPlayback(
 		toChart:       toChart,
 		stepCharts:    stepCharts,
 		targetValues:  targetValues,
-		compareTarget: playbackCompareTarget(targetValues, pinDigests),
+		compareTarget: targetValues,
 		rollbackHolds: holds,
 	}
 	if u.PlaybackHold <= 0 || len(decls) == 0 {
-		return out, nil
+		return out
 	}
-	compareCurrent, err := playbackCurrentComparison(sb, fromChart, deployedValues, targetValues, records, existing, holds)
-	if err != nil {
-		return nil, err
+	compareCurrent, currentErr := playbackCurrentComparison(sb, fromChart, deployedValues, targetValues, records, existing, holds)
+	targets := &playbackTargets{
+		ctx:      ctx,
+		sb:       sb,
+		opts:     applyOpts,
+		deployed: deployedValues,
+		reporter: &say.Plain{},
+		values:   map[string]map[string]any{},
+		errs:     map[string]error{},
 	}
-	stepTargets, err := playbackStepTargets(sb, stepPlans, stepCharts, toChart, targetValues, pinDigests)
-	if err != nil {
-		return nil, err
+	if full, err := targets.get(toChart); err == nil {
+		out.compareTarget = full
+		out.targetValues = full
 	}
 	oldByApp := playbackOldByApp(existing)
 	probe := &probeState{}
@@ -150,13 +156,18 @@ func (u *Updater) planPlayback(
 		if !ok {
 			continue
 		}
+		if currentErr != nil {
+			out.warnings = append(out.warnings, compareWarning(app, currentErr))
+			continue
+		}
 		old, hadOld := oldByApp[app]
 		hold, overlay, playing, idle, warning, err := u.judgePlaybackApp(
-			ctx, namespace, app, decl, fromChart, compareCurrent, compareCurrent, stepTargets,
+			ctx, namespace, app, decl, fromChart, compareCurrent, compareCurrent, targets,
 			holds, stepPlans, stepCharts, toChart, old, hadOld, target, now, probe,
 		)
 		if err != nil {
-			return nil, err
+			out.warnings = append(out.warnings, compareWarning(app, err))
+			continue
 		}
 		if idle {
 			out.nobodyPlaying[app] = true
@@ -177,7 +188,58 @@ func (u *Updater) planPlayback(
 		}
 		out.holds = append(out.holds, *hold)
 	}
-	return out, nil
+	return out
+}
+
+// compareWarning is the fail-open row when a pod template cannot be rendered:
+// the update proceeds without a hold instead of being blocked by a comparison
+// those values might not even need.
+func compareWarning(app string, err error) string {
+	return fmt.Sprintf("%s: can't compare %s's pod; updating without a hold (%v)", app, app, err)
+}
+
+// playbackTargets computes each step chart's effective values through
+// release.EffectiveValues, the same function Apply uses, caching the result
+// (or error) per chart version.
+type playbackTargets struct {
+	ctx      context.Context
+	sb       *seedbox.Seedbox
+	opts     release.Options
+	deployed map[string]any
+	reporter say.Reporter
+	values   map[string]map[string]any
+	errs     map[string]error
+}
+
+func (t *playbackTargets) get(ch release.Chart) (map[string]any, error) {
+	if v, ok := t.values[ch.Version]; ok {
+		return v, nil
+	}
+	if err, ok := t.errs[ch.Version]; ok {
+		return nil, err
+	}
+	var cat *catalog.Catalog
+	var err error
+	if len(ch.Catalog) > 0 {
+		cat, err = catalog.Parse(ch.Ref+"/"+catalog.FileName, ch.Catalog, ch.Values, ch.Schema)
+		if err != nil {
+			err = fmt.Errorf("chart %s: %w", ch.Version, err)
+			t.errs[ch.Version] = err
+			return nil, err
+		}
+	}
+	deployed := t.deployed
+	readDeployed := func() (map[string]any, bool, error) {
+		return deployed, true, nil
+	}
+	vals, err := release.EffectiveValues(t.ctx, t.sb, ch, t.opts, cat, readDeployed, t.reporter)
+	if err != nil {
+		err = fmt.Errorf("chart %s: %w", ch.Version, err)
+		t.errs[ch.Version] = err
+		return nil, err
+	}
+	t.values[ch.Version] = vals
+	return vals, nil
 }
 
 // playbackDecls maps each enabled app whose catalog entry declares playback to
@@ -195,19 +257,6 @@ func playbackDecls(values map[string]any, cat *catalog.Catalog) map[string]catal
 		decls[app] = *entry.Playback
 	}
 	return decls
-}
-
-// playbackCompareTarget is this run's target values with resolved tag-pin
-// digests overlaid, as apply renders them.
-func playbackCompareTarget(targetValues map[string]any, pinDigests map[string]string) map[string]any {
-	if len(pinDigests) == 0 {
-		return targetValues
-	}
-	out := cloneValues(targetValues)
-	for app, digest := range pinDigests {
-		overlayImageDigest(out, app, digest)
-	}
-	return out
 }
 
 // playbackCurrentComparison builds the current side of the comparison: the
@@ -284,7 +333,7 @@ func (u *Updater) judgePlaybackApp(
 	decl catalog.Playback,
 	fromChart release.Chart,
 	compareCurrent, probeValues map[string]any,
-	stepTargets map[string]map[string]any,
+	targets *playbackTargets,
 	holds []snapshot.Hold,
 	stepPlans []StepPlan,
 	stepCharts map[string]release.Chart,
@@ -295,7 +344,7 @@ func (u *Updater) judgePlaybackApp(
 	now time.Time,
 	probe *probeState,
 ) (*PlaybackHold, map[string]any, *playbackPlaying, bool, string, error) {
-	roll, err := comparePlaybackRoll(fromChart, app, compareCurrent, stepTargets, holds, stepPlans, stepCharts, toChart)
+	roll, err := comparePlaybackRoll(fromChart, app, compareCurrent, targets, holds, stepPlans, stepCharts, toChart)
 	if err != nil {
 		return nil, nil, nil, false, "", err
 	}
@@ -353,7 +402,7 @@ func (u *Updater) judgePlaybackApp(
 // comparePlaybackRoll classifies one app across every target step, taking the
 // most serious difference: beyond-image beats image-only, and any render error
 // stops the update rather than guessing.
-func comparePlaybackRoll(from release.Chart, app string, currentValues map[string]any, stepTargets map[string]map[string]any, holds []snapshot.Hold, stepPlans []StepPlan, stepCharts map[string]release.Chart, toChart release.Chart) (PodRoll, error) {
+func comparePlaybackRoll(from release.Chart, app string, currentValues map[string]any, targets *playbackTargets, holds []snapshot.Hold, stepPlans []StepPlan, stepCharts map[string]release.Chart, toChart release.Chart) (PodRoll, error) {
 	charts := make([]release.Chart, 0, len(stepPlans))
 	if len(stepPlans) == 0 {
 		charts = append(charts, toChart)
@@ -373,9 +422,9 @@ func comparePlaybackRoll(from release.Chart, app string, currentValues map[strin
 	}
 	out := PodRoll{App: app, Kind: PodRollNone}
 	for _, ch := range charts {
-		targetValues, ok := stepTargets[ch.Version]
-		if !ok {
-			return PodRoll{}, fmt.Errorf("%s: no target values for chart %s", app, ch.Version)
+		targetValues, err := targets.get(ch)
+		if err != nil {
+			return PodRoll{}, fmt.Errorf("%s: target release: %w", app, err)
 		}
 		roll, err := ComparePodRoll(from, ch, currentValues, targetValues, holds, app)
 		if err != nil {
@@ -389,28 +438,6 @@ func comparePlaybackRoll(from release.Chart, app string, currentValues map[strin
 				out = roll
 			}
 		}
-	}
-	return out, nil
-}
-
-// playbackStepTargets builds each step chart's own effective values, with this
-// run's resolved pin digests, so an intermediate release is rendered with the
-// values it ships rather than the final release's defaults.
-func playbackStepTargets(sb *seedbox.Seedbox, stepPlans []StepPlan, stepCharts map[string]release.Chart, toChart release.Chart, targetValues map[string]any, pinDigests map[string]string) (map[string]map[string]any, error) {
-	out := map[string]map[string]any{toChart.Version: playbackCompareTarget(targetValues, pinDigests)}
-	for _, sp := range stepPlans {
-		ch, ok := stepCharts[sp.To]
-		if !ok {
-			return nil, fmt.Errorf("playback: no chart was loaded for step %s", sp.To)
-		}
-		if _, done := out[ch.Version]; done {
-			continue
-		}
-		vals, err := sb.Effective(seedbox.Chart{Values: ch.Values, Schema: ch.Schema})
-		if err != nil {
-			return nil, fmt.Errorf("playback: chart %s effective values: %w", ch.Version, err)
-		}
-		out[ch.Version] = playbackCompareTarget(vals, pinDigests)
 	}
 	return out, nil
 }

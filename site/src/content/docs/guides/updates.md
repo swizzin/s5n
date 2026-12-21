@@ -48,11 +48,8 @@ an update.
   release instead.
 - At the deadline box updates anyway, says so in a row, and clears the hold.
 - If box cannot ask an app (a missing Secret key, a timeout or any probe error), it
-  prints one warning and updates without a hold. Jellyfin's probe needs the
-  `Authorization` header; a kubeconfig that authenticates with a bearer token cannot
-  carry both it and the cluster's own header, so Jellyfin fails open there and a
-  client-certificate kubeconfig (the default k0s admin one) is needed for Jellyfin
-  playback holds.
+  prints one warning and updates without a hold. If box cannot compare an app's pod
+  template, it also prints one warning and updates without a hold.
 
 A manual `box update` asks **Wait** or **Update now** when someone is playing among the
 apps it would move. Wait applies nothing, records when the hold started if there was

@@ -546,63 +546,39 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 		sb.Groups = cat.AppGroups()
 	}
-	values, err := sb.Effective(seedbox.Chart{Values: chart.Values, Schema: chart.Schema})
+	var (
+		releaseClient ReleaseClient
+		clientOpened  bool
+		clientErr     error
+	)
+	openClient := func() (ReleaseClient, error) {
+		if !clientOpened {
+			releaseClient, clientErr = a.Open(namespace)
+			clientOpened = true
+		}
+		return releaseClient, clientErr
+	}
+	var (
+		deployedRead   bool
+		deployedValues map[string]any
+		deployedExists bool
+		deployedErr    error
+	)
+	readDeployed := func() (map[string]any, bool, error) {
+		if !deployedRead {
+			c, err := openClient()
+			if err != nil {
+				deployedErr = err
+			} else {
+				deployedValues, deployedExists, deployedErr = c.Deployed(ctx)
+			}
+			deployedRead = true
+		}
+		return deployedValues, deployedExists, deployedErr
+	}
+	values, err := EffectiveValues(ctx, sb, chart, opts, cat, readDeployed, r)
 	if err != nil {
 		return res, err
-	}
-	// The catalog's `requires`, before any cluster client: a release the wiring Job would
-	// refuse is never installed, and configure already refused the same selection.
-	if cat != nil {
-		if unmet := cat.Unmet(EnabledApps(values)); len(unmet) > 0 {
-			return res, errors.New(strings.Join(unmet, "\n"))
-		}
-	}
-	// Cluster-derived values go last, like claim names: no file may set or
-	// shadow them, and recomputing them keeps a re-run empty.
-	if opts.BoxValues != nil {
-		box, err := opts.BoxValues(ctx, chart, r.Warn)
-		if err != nil {
-			return res, err
-		}
-		overlayTree(values, box)
-		if err := seedbox.Validate(chart.Schema, values); err != nil {
-			return res, err
-		}
-	}
-	// A tag pin renders repo:tag@digest; box never installs a tag alone. A step
-	// carries the digests its plan resolved, so this apply asks no registry.
-	if opts.PinDigests == nil {
-		if opts.Pins != nil {
-			pinned, err := opts.Pins(ctx, sb, chart, values)
-			if err != nil {
-				return res, err
-			}
-			if len(pinned) > 0 {
-				overlayTree(values, pinned)
-				if err := seedbox.Validate(chart.Schema, values); err != nil {
-					return res, err
-				}
-			}
-		}
-	} else if len(opts.PinDigests) > 0 {
-		overlayTree(values, pinDigests(opts.PinDigests))
-		if err := seedbox.Validate(chart.Schema, values); err != nil {
-			return res, err
-		}
-	}
-	// Holds keep a rolled-back app on its image; a hold the schema would not
-	// render is refused here, not in a failed upgrade later.
-	if opts.Holds != nil {
-		held, err := opts.Holds(ctx, sb, chart, values)
-		if err != nil {
-			return res, err
-		}
-		if len(held) > 0 {
-			overlayTree(values, held)
-			if err := seedbox.Validate(chart.Schema, values); err != nil {
-				return res, err
-			}
-		}
 	}
 
 	if opts.OutsideOnly {
@@ -652,7 +628,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 
-	client, err := a.Open(namespace)
+	client, err := openClient()
 	if err != nil {
 		return res, err
 	}
@@ -661,7 +637,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	var installed ReleaseState
 	exists := false
 	if nsp.Exists {
-		deployed, exists, err = client.Deployed(ctx)
+		deployed, exists, err = readDeployed()
 		if err != nil {
 			return res, err
 		}
@@ -695,11 +671,6 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	}
 	if len(heldOff) > 0 {
 		hooksWait = true
-	}
-	// Write the running node ports before the diff: a box from when the chart
-	// defaulted one has none in either file, and it must not read as a change.
-	if err := keepPeerPort(values, deployed, exists, cat, chart.Schema, r); err != nil {
-		return res, err
 	}
 	if exists {
 		res.Changes = seedbox.Diff(deployed, values)

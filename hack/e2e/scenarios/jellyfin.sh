@@ -920,7 +920,8 @@ if len(lines) != 1:
 warn = lines[0]
 if "updating without a hold" not in warn:
     sys.exit(f"the probe warning does not say it fails open: {warn!r}")
-if not any(reason in warn for reason in ("503", "no endpoints", "Service Unavailable")):
+if not any(reason in warn for reason in ("503", "no endpoints", "Service Unavailable",
+                                        "port-forward target not found", "not found")):
     sys.exit(f"the probe warning does not name the reason: {warn!r}")
 if "update held at" in out or "playback hold cleared" in out:
     sys.exit(f"the probe failure did not simply fail open:\n{out[:4000]}")

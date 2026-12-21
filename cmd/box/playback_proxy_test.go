@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"k8s.io/client-go/rest"
 
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/playback"
@@ -74,13 +78,13 @@ users:
 // method, body, query and the app's own Authorization header.
 func TestPlaybackProxyRoutesThroughTheAPIServer(t *testing.T) {
 	var got struct {
-		method, path, query, auth, contentType, body string
+		method, path, query, token, contentType, body string
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.method = r.Method
 		got.path = r.URL.Path
 		got.query = r.URL.RawQuery
-		got.auth = r.Header.Get("Authorization")
+		got.token = r.Header.Get("X-Emby-Token")
 		got.contentType = r.Header.Get("Content-Type")
 		data, _ := io.ReadAll(r.Body)
 		got.body = string(data)
@@ -90,12 +94,12 @@ func TestPlaybackProxyRoutesThroughTheAPIServer(t *testing.T) {
 	defer api.Close()
 
 	doer := playbackProxyDoer(kubeconfigForServer(t, api.URL), "s5n-alice")
-	req, err := http.NewRequest(http.MethodPost, "http://jellyfin:8096/Users/AuthenticateByName?x=1",
-		strings.NewReader(`{"Username":"s5n","Pw":"secret"}`))
+	req, err := http.NewRequest(http.MethodPost, "http://emby:8096/emby/Users/AuthenticateByName?x=1",
+		strings.NewReader(`{"Username":"alice","Pw":"secret"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", `MediaBrowser Client="s5n", Token="app-token"`)
+	req.Header.Set("X-Emby-Token", "app-token")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := doer.Do(req)
 	if err != nil {
@@ -105,20 +109,20 @@ func TestPlaybackProxyRoutesThroughTheAPIServer(t *testing.T) {
 	if got.method != http.MethodPost {
 		t.Errorf("method = %q, want POST", got.method)
 	}
-	wantPath := "/api/v1/namespaces/s5n-alice/services/http:jellyfin:8096/proxy/Users/AuthenticateByName"
+	wantPath := "/api/v1/namespaces/s5n-alice/services/http:emby:8096/proxy/emby/Users/AuthenticateByName"
 	if got.path != wantPath {
 		t.Errorf("path = %q, want %q", got.path, wantPath)
 	}
 	if got.query != "x=1" {
 		t.Errorf("query = %q, want x=1", got.query)
 	}
-	if got.auth != `MediaBrowser Client="s5n", Token="app-token"` {
-		t.Errorf("Authorization = %q, want the app's own header", got.auth)
+	if got.token != "app-token" {
+		t.Errorf("X-Emby-Token = %q, want app-token", got.token)
 	}
 	if got.contentType != "application/json" {
 		t.Errorf("Content-Type = %q", got.contentType)
 	}
-	if got.body != `{"Username":"s5n","Pw":"secret"}` {
+	if got.body != `{"Username":"alice","Pw":"secret"}` {
 		t.Errorf("body = %q", got.body)
 	}
 	body, _ := io.ReadAll(resp.Body)
@@ -127,33 +131,56 @@ func TestPlaybackProxyRoutesThroughTheAPIServer(t *testing.T) {
 	}
 }
 
-// TestPlaybackProxyCarriesProbeThroughTheAPIServer runs playback.Probe with the
-// host transport: sign-in and the sessions GET both reach the fake API server
-// under the proxy path and the playing session is read back.
-func TestPlaybackProxyCarriesProbeThroughTheAPIServer(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// TestPlaybackProxyTunnelsAuthorizationProbe: a bearer-token kubeconfig must
+// not collide with Jellyfin's Authorization probe. The probe is forwarded over a
+// port-forward to the app pod, its own Authorization header arrives intact, and
+// the API server's service proxy is never used.
+func TestPlaybackProxyTunnelsAuthorizationProbe(t *testing.T) {
+	var seen []string
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		seen = append(seen, r.URL.Path+" "+auth)
+		if strings.Contains(auth, "cluster-token") {
+			t.Errorf("app request carried the cluster bearer token: %q", auth)
+		}
 		switch r.URL.Path {
-		case "/api/v1/namespaces/s5n-alice/services/http:jellyfin:8096/proxy/Users/AuthenticateByName":
+		case "/Users/AuthenticateByName":
 			if r.Method != http.MethodPost {
 				t.Errorf("sign-in method = %s", r.Method)
 			}
-			if r.Header.Get("Authorization") != `MediaBrowser Client="s5n", Device="box-update", DeviceId="s5n-update", Version="1.0"` {
-				t.Errorf("sign-in Authorization = %q", r.Header.Get("Authorization"))
+			if auth != `MediaBrowser Client="s5n", Device="box-update", DeviceId="s5n-update", Version="1.0"` {
+				t.Errorf("sign-in Authorization = %q", auth)
 			}
 			_, _ = w.Write([]byte(`{"AccessToken":"tok"}`))
-		case "/api/v1/namespaces/s5n-alice/services/http:jellyfin:8096/proxy/Sessions":
-			if r.Header.Get("Authorization") != `MediaBrowser Client="s5n", Device="box-update", DeviceId="s5n-update", Version="1.0", Token="tok"` {
-				t.Errorf("sessions Authorization = %q", r.Header.Get("Authorization"))
+		case "/Sessions":
+			if auth != `MediaBrowser Client="s5n", Device="box-update", DeviceId="s5n-update", Version="1.0", Token="tok"` {
+				t.Errorf("sessions Authorization = %q", auth)
 			}
-			_, _ = w.Write([]byte(`[{"UserName":"alice","NowPlayingItem":{"Name":"e2e"}}]`))
+			_, _ = w.Write([]byte(`[{"UserName":"alice","NowPlayingItem":{"Name":"e2e"},"PlayState":{"IsPaused":true}}]`))
 		default:
-			t.Errorf("unexpected proxy path %s", r.URL.Path)
+			t.Errorf("unexpected app path %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))
+	defer app.Close()
+
+	apiHits := 0
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiHits++
+		http.Error(w, "service proxy must not be used", http.StatusInternalServerError)
+	}))
 	defer api.Close()
 
-	secrets := staticSecret{"jellyfin-box-password": "password"}
+	doer := playbackProxyDoer(kubeconfigForServerWithToken(t, api.URL, "cluster-token"), "s5n-alice")
+	appPort := app.Listener.Addr().(*net.TCPAddr).Port
+	tunnelCalls := 0
+	doer.tunnel = func(ctx context.Context, cfg *rest.Config, base *url.URL, namespace, pod string, port int) (int, func(), error) {
+		tunnelCalls++
+		if namespace != "s5n-alice" || pod != "jellyfin-0" || port != 8096 {
+			t.Errorf("tunnel target = %s/%s:%d, want s5n-alice/jellyfin-0:8096", namespace, pod, port)
+		}
+		return appPort, func() {}, nil
+	}
 	decl := catalog.Playback{
 		Path: "/Sessions",
 		Auth: catalog.PlaybackAuth{
@@ -176,14 +203,23 @@ func TestPlaybackProxyCarriesProbeThroughTheAPIServer(t *testing.T) {
 		App:     "jellyfin",
 		Decl:    decl,
 		Values:  map[string]any{"apps": map[string]any{"jellyfin": map[string]any{"port": 8096}}},
-		Secrets: secrets,
-		HTTP:    playbackProxyDoer(kubeconfigForServer(t, api.URL), "s5n-alice"),
+		Secrets: staticSecret{"jellyfin-box-password": "password"},
+		HTTP:    doer,
 	})
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
 	if !res.Playing || res.Streams != 1 || len(res.Users) != 1 || res.Users[0] != "alice" {
-		t.Fatalf("Probe = %+v, want playing by alice", res)
+		t.Fatalf("Probe = %+v, want the paused playing session", res)
+	}
+	if tunnelCalls != 1 {
+		t.Fatalf("tunnel calls = %d, want one reused across login and sessions", tunnelCalls)
+	}
+	if apiHits != 0 {
+		t.Fatalf("API service proxy received %d requests, want none", apiHits)
+	}
+	if len(seen) != 2 || !strings.HasPrefix(seen[0], "/Users/AuthenticateByName ") || !strings.HasPrefix(seen[1], "/Sessions ") {
+		t.Fatalf("app requests = %v", seen)
 	}
 }
 
@@ -271,15 +307,16 @@ func TestPlaybackProxyKeepsBearerClusterAuthAndEmbyOwnHeader(t *testing.T) {
 	}
 }
 
-// TestPlaybackProxyJellyfinAuthorizationBearerRefused: Jellyfin v12.4 needs
-// Authorization for its own probe (legacy X-Emby headers are disabled), so a
-// bearer-token kubeconfig cannot carry both; the proxy refuses before sending
-// the app's credential to the API server and the probe fails open cleanly.
-func TestPlaybackProxyJellyfinAuthorizationBearerRefused(t *testing.T) {
-	hits := 0
-	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		http.Error(w, "must not be called", http.StatusInternalServerError)
+// TestPlaybackProxyPortForwardForbiddenIsSanitized: a namespaced user without
+// pods/portforward gets a short sanitized reason, and the API Status body that
+// echoes the path, namespace and user never reaches the error.
+func TestPlaybackProxyPortForwardForbiddenIsSanitized(t *testing.T) {
+	pathSeen := ""
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pathSeen = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"pods \"jellyfin-0\" is forbidden at /api/v1/namespaces/s5n-alice/pods/jellyfin-0/portforward for user alice (api-body-marker)","reason":"Forbidden","code":403}`))
 	}))
 	defer api.Close()
 
@@ -306,15 +343,15 @@ func TestPlaybackProxyJellyfinAuthorizationBearerRefused(t *testing.T) {
 		Decl:    decl,
 		Values:  map[string]any{"apps": map[string]any{"jellyfin": map[string]any{"port": 8096}}},
 		Secrets: staticSecret{"jellyfin-box-password": "jellyfin-app-password"},
-		HTTP:    playbackProxyDoer(kubeconfigForServerWithToken(t, api.URL, "cluster-token"), "s5n-alice"),
+		HTTP:    playbackProxyDoer(kubeconfigForServer(t, api.URL), "s5n-alice"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "Authorization header") {
-		t.Fatalf("Probe error = %v, want the Authorization-header refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "kubernetes API refused port-forward (403 Forbidden)") {
+		t.Fatalf("Probe error = %v, want a clear 403 Forbidden port-forward reason", err)
 	}
-	if hits != 0 {
-		t.Fatalf("API server received %d requests, want none: the app credential must not replace the cluster auth header", hits)
+	if pathSeen != "/api/v1/namespaces/s5n-alice/pods/jellyfin-0/portforward" {
+		t.Fatalf("port-forward path = %q", pathSeen)
 	}
-	for _, leak := range []string{"jellyfin-app-password", "cluster-token", "s5n-alice", "/api/v1/"} {
+	for _, leak := range []string{"api-body-marker", "/api/v1/", "s5n-alice", "jellyfin-0", "alice", "jellyfin-app-password"} {
 		if strings.Contains(err.Error(), leak) {
 			t.Fatalf("probe error leaked %q: %v", leak, err)
 		}
@@ -344,7 +381,7 @@ func TestPlaybackProxyAPIServerStatusIsSanitized(t *testing.T) {
 		Secrets: staticSecret{"plex-token": "plex-secret-token"},
 		HTTP:    playbackProxyDoer(kubeconfigForServer(t, api.URL), "s5n-alice"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "Kubernetes API service proxy refused the request: 403 Forbidden") {
+	if err == nil || !strings.Contains(err.Error(), "kubernetes API service proxy refused the request: 403 Forbidden") {
 		t.Fatalf("Probe error = %v, want a clear 403 Forbidden service-proxy reason", err)
 	}
 	for _, leak := range []string{"api-body-marker", "/api/v1/", "s5n-alice", "services/proxy", "plex-secret-token"} {
