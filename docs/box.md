@@ -2328,6 +2328,7 @@ token is needed to learn that something moved.
     timer: on        # off: no update checks and no health notices
     interval: 1h     # how often the timer checks for a newer release; 15m at least
     hold-box: false  # true: take no new box, the same as --hold-box on every run
+    playback-hold: 24h  # hold an update while someone is playing; off or 0s disables
   notices:
     url: ""          # box POSTs a JSON notice here after updates and on health changes
   ```
@@ -2369,12 +2370,49 @@ token is needed to learn that something moved.
   job. A seedbox that never updates on its own is the failure this exists to prevent,
   so it is said out loud rather than left to be noticed.
 
-**When an app takes it (decided).** Each catalog app declares an apply policy, and the
-default is to apply as soon as the release is taken. Plex defers while it has active
-streams, and Jellyfin will do the same; the update applies at the first check with
-none, so it can wait up to one interval after the last stream ends. Torrent activity
-is never a reason to wait: a client is always busy, and there's no clean line between
-busy and idle.
+**When an app takes it (decided).** Each catalog app that can stream declares how box
+asks whether anyone is playing. An update normally runs while apps are playing; the
+hold is bounded by `update.playback-hold` in `/etc/s5n/box.yaml`, 24h by default, and
+`off` or `0s` disables holding. box compares the rendered pod template of each enabled
+app that declares playback before an update, and probes only the apps whose pod template
+changes. A paused stream counts as playing, like any other.
+
+- **Image-only hold (decided).** When only the playing app's image changes, box advances
+  the chart and updates the other apps while keeping that app on its current image with
+  a one-run image overlay. The overlay is not written to the values file. A pin in the
+  app's values wins: box never overlays a pinned app, and holds the whole release
+  instead. box records the hold in `update.json` with its first-held time, held image,
+  target release, last stream count and deadline.
+- **Whole-release hold (decided).** A change beyond the image — environment, probes,
+  mounts, resources, pod labels or annotations, an init or prep image, or an image change
+  with anything else — holds the whole chart move for that release until nobody is
+  playing or the deadline passes. No step applies, and the row names the app and the reason
+  (`pod changes beyond its image`).
+- **Retries and deadline (decided).** A due timer check re-probes the held app and
+  re-compares the target. While someone is playing and the deadline has not passed, the
+  hold stays and keeps its first-held time; the check time is still recorded, so there
+  is no hot retry loop. When nobody is playing, or at the deadline, box moves
+  anyway: an image-only hold applies the normal image, a whole-release hold applies the
+  target step, the hold clears, and a row says so. A stream that stays paused to the
+  deadline therefore cannot block updates forever.
+- **When box cannot ask (decided).** Plex needs `secrets.plexToken`, stored as the release
+  Secret's `plex-token`; without it Plex cannot be asked, so Plex fails open and is never
+  held. Emby signs in with `values.login` and the release Secret's `emby-user-password`;
+  Jellyfin signs in with its automation account and `jellyfin-box-password`. A missing
+  Secret key, a probe error, a timeout, a non-2xx answer or a wrong JSON type fails open
+  with one warning naming the reason and no credential, and the update proceeds without
+  a hold. A chart render error stops the update and reports the render error. Probe
+  errors never consume the deadline.
+- **Manual and `--check` (decided).** A manual `box update` that finds someone playing
+  among the candidate apps prints who (app, stream count and user names where returned)
+  and any beyond-image reason, then asks Wait or Update now once. Wait applies nothing,
+  records the first-held time if none exists, says the timer retries until the streams
+  end or the deadline, and exits 0. Update now applies the whole update including the
+  playing app and clears its playback holds. `--yes` proceeds like Update now,
+  `--timer` never asks and uses the hold and retry rules, and `--check` reports playing
+  apps, reasons, hold and deadline without asking or writing anything but the check time.
+Torrent activity is never a reason to wait: a client is always busy, and there's no
+clean line between busy and idle.
 
 **Snapshot and rollback (decided for 0.5, mechanism proposed).** An unattended update
 runs over forward-only database migrations, so 0.5 carries a narrow rollback ahead of
@@ -2535,7 +2573,8 @@ all from cheap reads -- no registry, no app API, no chart pull. Two header lines
    Nov 30 03:12: box preset was running`, left out when no check was skipped; `timer
    off` (root's config), `timer not installed` (no unit on this host), `next check
    within 15m` (due or overdue), or `next check ~04:12`; and `held: box, release 0.7.1
-   (failed), radarr (rolled back from 6.3)`, left out when nothing is held.
+   (failed), radarr (rolled back from 6.3), plex, jellyfin`, left out when nothing is
+   held. Playback-held apps add their names to the held segment.
 
 The blocks are lowercase headings and rows: a mark, a name, and its facts.
 
@@ -2544,7 +2583,11 @@ The blocks are lowercase headings and rows: a mark, a name, and its facts.
   `@sha256:abcd1234`, and an age measured from when the pod's Ready condition became
   true. A pinned app says so at the end of its row, `pinned (follows 5.3-lt2.1)` for a
   tag or `pinned` for a digest, and a held one says `held: rolled back from 6.3`
-  instead; the values and the holds status already reads are the only sources.
+  instead; the values and the holds status already reads are the only sources. A
+  playback-held app adds `held: update waiting for 1 stream` for an image-only hold or
+  `held: update waiting; pod changes beyond its image` for a whole-release hold, with
+  its deadline when it has one. `box status` reads `update.json` and never probes an
+  app for playback.
   Restarts on a ready pod are information, not a problem: `ready 12d, 2 restarts`. A
   pod that is not ready says why on the row (`not ready: restarting (3×, last 4m
   ago)`, `not ready: no pod`, `not ready: ImagePullBackOff`) and names `box logs
