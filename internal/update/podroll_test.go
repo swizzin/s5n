@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
@@ -92,6 +93,24 @@ func TestComparePodRollIdenticalTemplateDoesNotRoll(t *testing.T) {
 	}
 	if got.Kind != PodRollNone || got.Overlay != nil || got.Image != (snapshot.ImageRef{}) {
 		t.Fatalf("PodRoll = %+v, want none with no overlay", got)
+	}
+}
+
+func TestComparePodRollIgnoresNotesTemplate(t *testing.T) {
+	withNotes := func(ch *chartv2.Chart) {
+		ch.Templates = append(ch.Templates, &chartcommon.File{
+			Name: "templates/NOTES.txt",
+			Data: []byte("Welcome to {{ .Chart.Name }}!\nVisit the dashboard when it is ready.\n"),
+		})
+	}
+	current := podrollChart(t, withNotes)
+	target := podrollChart(t, withNotes)
+	got, err := ComparePodRoll(current, target, podrollValues(nil), podrollValues(nil), nil, "jellyfin")
+	if err != nil {
+		t.Fatalf("ComparePodRoll with NOTES.txt: %v", err)
+	}
+	if got.Kind != PodRollNone {
+		t.Fatalf("Kind = %q, want %q", got.Kind, PodRollNone)
 	}
 }
 

@@ -44,6 +44,10 @@ type Chart struct {
 	// loaded is the chart as Helm loaded it: from the pulled archive or from
 	// the release record Helm stores. Render uses it without re-pulling.
 	loaded *chartv2.Chart
+	// manifest is the Helm release record's rendered manifest. Helm's JSON
+	// record does not keep subchart dependency objects, so this is the recorded
+	// current side when a chart has subcharts.
+	manifest string
 }
 
 // ChartRef says which release to load; empty Version is the newest this box

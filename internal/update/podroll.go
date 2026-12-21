@@ -127,6 +127,11 @@ func renderAppSets(chart release.Chart, values map[string]any, app string) (map[
 	}
 	sets := map[string]*appsv1.StatefulSet{}
 	for _, name := range sortedRenderedNames(rendered) {
+		// Helm renders NOTES.txt with the templates and removes it before the
+		// release manifest; it is text, not a Kubernetes resource.
+		if strings.HasSuffix(name, "NOTES.txt") {
+			continue
+		}
 		docs, err := appStatefulSets(name, rendered[name], app)
 		if err != nil {
 			return nil, err

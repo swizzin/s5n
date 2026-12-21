@@ -167,7 +167,7 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 	}
 	if ch != nil && ch.Metadata != nil {
 		state.ChartVersion = ch.Metadata.Version
-		state.Chart = recordedChart(ch)
+		state.Chart = recordedChart(ch, acc.Manifest())
 	}
 	if state.ChartVersion == "" {
 		// Without it an update cannot say what it moves from, and guessing would
@@ -180,7 +180,7 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 // recordedChart is the part of a stored chart update compares against. Helm
 // keeps Files in its record but not Raw, so variants.yaml is read from Files;
 // one over MaxChartFile is left out rather than trusted.
-func recordedChart(ch *chartv2.Chart) Chart {
+func recordedChart(ch *chartv2.Chart, manifest string) Chart {
 	c := Chart{
 		Ref:         "deployed release",
 		Name:        ch.Metadata.Name,
@@ -188,6 +188,7 @@ func recordedChart(ch *chartv2.Chart) Chart {
 		AppVersion:  ch.Metadata.AppVersion,
 		Annotations: ch.Metadata.Annotations,
 		loaded:      ch,
+		manifest:    manifest,
 	}
 	for _, f := range ch.Files {
 		if f != nil && f.Name == "variants.yaml" && len(f.Data) <= MaxChartFile {
