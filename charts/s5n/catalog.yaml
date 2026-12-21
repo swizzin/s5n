@@ -373,8 +373,12 @@ apps:
       - data/jellyfin.db-shm
     questions: []
     # GET /Sessions at v12.4 (Jellyfin.Api/Controllers/SessionController.cs) lists sessions
-    # with NowPlayingItem; sign in as s5n with jellyfin-box-password and send the token in
-    # Authorization (internal/apps/jellyfin.go:422-429).
+    # with NowPlayingItem; sign in as s5n with jellyfin-box-password and send the client
+    # schema and token in Authorization. v12.4 disables legacy authorization by migration
+    # (Jellyfin.Server/Migrations/Routines/20260531160000_DisableLegacyAuthorization.cs:27),
+    # so AuthorizationContext.cs:93-110,233-235 only reads Authorization and ApiKey; the
+    # X-Emby-Token/X-Emby-Authorization/X-MediaBrowser-Token headers are ignored
+    # (internal/apps/jellyfin.go:422-429 records the same 401/200 check).
     playback:
       path: /Sessions
       auth:
@@ -419,7 +423,9 @@ apps:
       - data/library.db-shm
     questions: []
     # GET /emby/Sessions with NowPlayingItem (dev.emby.media SessionsService at 4.10.3.0);
-    # sign in as values.login with emby-user-password, then send X-Emby-Token. The API
+    # sign in as values.login with emby-user-password carrying the client schema in
+    # X-Emby-Authorization, then send the session token in X-Emby-Token (Emby REST API
+    # authentication at 4.10.3.0), leaving Authorization for the cluster transport. The API
     # sits under /emby (charts/s5n/templates/_helpers.tpl:564-568).
     playback:
       path: /emby/Sessions
