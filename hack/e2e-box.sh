@@ -23,7 +23,10 @@
 #                 `helm uninstall`.
 #   jellyfin      a box with no Plex: the request page is set up against Jellyfin by
 #                 the wiring Job, and the person's own Jellyfin account signs in to it
-#                 and sees the libraries the release made.
+#                 and sees the libraries the release made. A real Jellyfin playback
+#                 session holds its image-only chart move while prowlarr updates, a
+#                 retry keeps the hold, the session stopping moves it, and the
+#                 deadline, manual --yes and a failed probe fail open.
 #   preinstalled  MetalLB and its pool installed as a user would: box installs
 #                 neither, and the Gateway is Programmed on the existing pool.
 #   foreign-gateway  NGINX Gateway Fabric, the one implementation box refuses:
@@ -397,7 +400,7 @@ REGISTRY=""
 DATA_PATH=/srv/s5n/data
 CONFIG_PATH=/srv/s5n/config
 KIND_CONFIG=hack/kind.yaml
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; then
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = jellyfin ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = migrate-keep ] || [ "$SCENARIO" = migrate-home ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; then
   DATA_PATH="$WORK/hostfs/data"
   CONFIG_PATH="$WORK/hostfs/config"
   KIND_CONFIG="$WORK/kind.yaml"
@@ -641,7 +644,7 @@ chmod 600 "$WORK/second-password"
 # or nothing about ownership is tested.
 SEEDBOX_PUID=1000
 SEEDBOX_PGID=1000
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ]; } && [ "$(id -u)" != 0 ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = jellyfin ]; } && [ "$(id -u)" != 0 ]; then
   SEEDBOX_PUID=$(id -u)
   SEEDBOX_PGID=$(id -g)
 fi
@@ -655,8 +658,8 @@ docker exec "${CLUSTER}-control-plane" bash -c "
            '$CONFIG_PATH'/{qbittorrent,prowlarr,sonarr,sonarr-4k,radarr,radarr-4k,lidarr,bazarr,bazarr-4k,sabnzbd,filebrowser,plex,tautulli,seerr,jellyfin,emby,qui,autobrr,flood,maintainerr,pbh,navidrome,nzbget,calibre-web,syncthing,netronome,jackett,nzbhydra2,transmission,rtorrent,deluge,jfa-go}
   chown -R $SEEDBOX_PUID:$SEEDBOX_PGID '$DATA_PATH' '$CONFIG_PATH'"
 
-# The update and upgrade scenarios' extra step: group and other get the owner's rights.
-if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ]; then
+# The update, upgrade and jellyfin scenarios' extra step: group and other get the owner's rights.
+if [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = jellyfin ]; then
   docker exec "${CLUSTER}-control-plane" chmod -R a+rwX "$CONFIG_PATH"
 fi
 
@@ -1063,7 +1066,7 @@ echo "wall time (${LABEL}): ${elapsed}s"
 # The update and migrate scenarios' volume roots are host directories the
 # seedbox's user writes into, and migrate's config root is 0600 in places, so
 # the tree goes as the node's root, before the node does.
-if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
+if { [ "$SCENARIO" = update ] || [ "$SCENARIO" = upgrade ] || [ "$SCENARIO" = jellyfin ] || [ "$SCENARIO" = migrate ] || [ "$SCENARIO" = cell ] || [ "$SCENARIO" = shard ] || [ "$SCENARIO" = group ]; } && [ "$KEEP" != --keep ]; then
   docker exec "${CLUSTER}-control-plane" rm -rf "$WORK/hostfs" >/dev/null 2>&1 || true
 fi
 [ "$KEEP" = --keep ] || $KIND delete cluster --name "$CLUSTER"

@@ -752,8 +752,14 @@ jobs:
   #
   # Each timeout is twice the scenario's observed time rounded up, and covers
   # the checkout, the tool installs and the cluster it builds before asserting:
-  # fresh 10.3 min -> 25, jellyfin 3.2 -> 20 (six apps: the platform layer, the
-  # install and the Job), preinstalled 11.1 -> 25, foreign-gateway 1.0 -> 15,
+  # fresh 10.3 min -> 25, jellyfin 3.2 min before the playback-hold leg -> 35
+  # (seven apps: the platform layer, the install and the Job, then the
+  # playback-hold leg: four published releases (B/E/F/G) and eight box update
+  # invocations, including retry, not-due, same-version clear and deadline moves,
+  # and a 120s hold deadline waited out while a paused session stays active;
+  # 3.2 predates that leg and the leg is not yet timed on CI, so 35 is a chosen
+  # generous cap rather than a doubled measured time), preinstalled 11.1 -> 25,
+  # foreign-gateway 1.0 -> 15,
   # update 12.5 -> 25 (three install-and-update rounds of the same stack --
   # bootstrap, then two releases -- one of them spent waiting for a crashloop
   # box has to see three exits of -- then pin, rollback, preset and shell on
@@ -789,7 +795,7 @@ jobs:
           import json, os, sys
           rows = [
               ("fresh", 25),
-              ("jellyfin", 20),
+              ("jellyfin", 35),
               ("preinstalled", 25),
               ("foreign-gateway", 15),
               ("update", 25),
