@@ -587,9 +587,8 @@ func TestApplyWritesWhatSettleCalledOut(t *testing.T) {
 	}
 	var shown Summary
 	env := Env{
-		ConfigRoot:  r.configRoot,
-		DataRoot:    r.dataRoot,
-		JournalPath: filepath.Join(r.dir, "journal.json"),
+		ConfigRoot: r.configRoot,
+		DataRoot:   r.dataRoot,
 		// The configs come out of the snapshot apply runs, never off the
 		// source host: the settled plan is applied over a copy of the tree the
 		// source keeps, which is what a snapshot carries.
@@ -791,13 +790,12 @@ func TestSummaryNamesEveryDefaultAndLeft(t *testing.T) {
 	}
 	var shown Summary
 	env := Env{
-		ConfigRoot:  r.configRoot,
-		DataRoot:    r.dataRoot,
-		JournalPath: filepath.Join(r.dir, "journal.json"),
-		Configs:     r.snapshotConfigs(),
-		PUID:        os.Geteuid(),
-		PGID:        os.Getegid(),
-		Targets:     rehearsalTargets(),
+		ConfigRoot: r.configRoot,
+		DataRoot:   r.dataRoot,
+		Configs:    r.snapshotConfigs(),
+		PUID:       os.Geteuid(),
+		PGID:       os.Getegid(),
+		Targets:    rehearsalTargets(),
 		Run: func(context.Context, string, []string, []byte) ([]byte, error) {
 			return []byte("@end|1\n"), nil
 		},

@@ -11,17 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/safefs"
 )
-
-// journalRoot is where box keeps one journal per plan, beside the snapshots.
-// A custom snapshot path still journals here: the journal is a host record,
-// not part of the archive.
-const journalRoot = "/var/lib/s5n/migrate"
 
 // journalFileName is the one file in a plan's journal directory.
 const journalFileName = "journal.json"
@@ -64,8 +59,9 @@ type JournalLink struct {
 	Phase   string `json:"phase"`
 }
 
-// Journal is `<root>/<plan-id>/journal.json`: the plan digest and every move
-// planned before the first rename, plus any directories the run created.
+// Journal is `<config>/.box/migrate/<plan-id>/journal.json`: the plan digest and
+// every move planned before the first rename, plus any directories the run
+// created.
 type Journal struct {
 	Plan        string         `json:"plan"`
 	Entries     []JournalEntry `json:"entries,omitempty"`
@@ -76,53 +72,60 @@ type Journal struct {
 	RemovedDirs []string `json:"removedDirs,omitempty"`
 }
 
-// JournalPath is where a plan's journal lives, keyed by the plan's digest so a
-// rollback given the snapshot finds the same file.
-func JournalPath(planBytes []byte) string {
-	return filepath.Join(journalRoot, PlanID(planBytes), journalFileName)
+// journalPath names a plan's journal beside its state record: the same config
+// root resolver State and snapshots use, so tests and hosts find one file.
+func journalPath(configRoot, id string) string {
+	return filepath.Join(stateDir(configRoot, id), journalFileName)
 }
 
-// journalPathFor is the journal path this run uses: the fixed host path unless
-// a test injected its own.
-func journalPathFor(env Env, id string) string {
-	if env.JournalPath != "" {
-		return env.JournalPath
-	}
-	return filepath.Join(journalRoot, id, journalFileName)
+// journalName is that journal named inside the config root's handle.
+func journalName(id string) string {
+	return path.Join(stateName(id), journalFileName)
 }
 
-// loadJournal reads a plan's journal. A missing journal is nil, not an error:
-// plans without renames never write one, and older runs have State alone.
-func loadJournal(path string) (*Journal, error) {
-	dir, base := filepath.Dir(path), filepath.Base(path)
-	if _, err := os.Lstat(dir); err != nil {
+// journalRef is one plan's journal through the config root's handle: every read
+// and write goes through that handle, so a .box swapped for a link cannot steer
+// the journal out of the config root, and messages name the host path.
+type journalRef struct {
+	config *safefs.Anchor
+	name   string
+	path   string
+}
+
+// journalFor resolves a plan's journal under the config root it belongs to.
+func journalFor(config *safefs.Anchor, configRoot, id string) journalRef {
+	return journalRef{config: config, name: journalName(id), path: journalPath(configRoot, id)}
+}
+
+// load reads a plan's journal. A missing journal is nil, not an error: plans
+// without homeMoves never write one, and older runs have State alone.
+func (r journalRef) load() (*Journal, error) { return loadJournal(r.config, r.name) }
+
+// save replaces a plan's journal atomically through the config root's handle.
+func (r journalRef) save(j *Journal) error { return saveJournal(r.config, r.name, j) }
+
+// loadJournal reads a plan's journal named inside the config root. A missing
+// journal is nil, not an error: plans without renames never write one, and
+// older runs have State alone.
+func loadJournal(config *safefs.Anchor, name string) (*Journal, error) {
+	jpath := config.Path(name)
+	info, err := config.Root().Lstat(name)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("read the migration journal %s: %w", path, err)
-	}
-	anchor, err := safefs.OpenAnchor(dir)
-	if err != nil {
-		return nil, fmt.Errorf("read the migration journal %s: %w", path, err)
-	}
-	defer anchor.Close()
-	info, err := anchor.Root().Lstat(base)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read the migration journal %s: %w", path, anchor.Err(base, err))
+		return nil, fmt.Errorf("read the migration journal %s: %w", jpath, config.Err(name, err))
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%s is a symbolic link: a migration journal must be root's own file", path)
+		return nil, fmt.Errorf("%s is a symbolic link: a migration journal must be root's own file", jpath)
 	}
-	raw, err := anchor.Root().ReadFile(base)
+	raw, err := config.Root().ReadFile(name)
 	if err != nil {
-		return nil, fmt.Errorf("read the migration journal %s: %w", path, anchor.Err(base, err))
+		return nil, fmt.Errorf("read the migration journal %s: %w", jpath, config.Err(name, err))
 	}
 	var j Journal
 	if err := json.Unmarshal(raw, &j); err != nil {
-		return nil, fmt.Errorf("%s: %w; a half-written migration journal cannot be trusted, so inspect it before this plan runs again", path, err)
+		return nil, fmt.Errorf("%s: %w; a half-written migration journal cannot be trusted, so inspect it before this plan runs again", jpath, err)
 	}
 	return &j, nil
 }
@@ -131,22 +134,17 @@ func loadJournal(path string) (*Journal, error) {
 // renamed into place, then the directory fsynced. Box runs as root, so the
 // file and the directory it makes are root's; atomicfile's WriteInAs keeps the
 // owner explicit.
-func saveJournal(path string, j *Journal) error {
+func saveJournal(config *safefs.Anchor, name string, j *Journal) error {
 	raw, err := json.MarshalIndent(j, "", "  ")
 	if err != nil {
-		return fmt.Errorf("record the migration journal %s: %w", path, err)
+		return fmt.Errorf("record the migration journal %s: %w", config.Path(name), err)
 	}
-	dir, base := filepath.Dir(path), filepath.Base(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:forbidigo // the migration journal is root's own path under /var/lib/s5n/migrate, never the seedbox user's tree
-		return fmt.Errorf("create the migration journal directory %s: %w", dir, err)
+	dir := path.Dir(name)
+	if err := config.Root().MkdirAll(dir, 0o700); err != nil { //nolint:forbidigo // the migration journal lives under the config root's state tree, beside the plan's record
+		return fmt.Errorf("create the migration journal directory %s: %w", config.Path(dir), config.Err(dir, err))
 	}
-	anchor, err := safefs.OpenAnchor(dir)
-	if err != nil {
-		return fmt.Errorf("open the migration journal directory %s: %w", dir, err)
-	}
-	defer anchor.Close()
-	if err := atomicfile.WriteInAs(anchor.Root(), base, append(raw, '\n'), 0o600, 0, 0); err != nil {
-		return fmt.Errorf("write the migration journal %s: %w", path, err)
+	if err := atomicfile.WriteInAs(config.Root(), name, append(raw, '\n'), 0o600, 0, 0); err != nil {
+		return fmt.Errorf("write the migration journal %s: %w", config.Path(name), err)
 	}
 	return nil
 }

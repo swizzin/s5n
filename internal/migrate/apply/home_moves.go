@@ -281,14 +281,15 @@ func movePathsOverlap(a, b string) bool {
 
 // preflightMoves is the read-only half of the move step: journal compatibility
 // and half-finished recovery for every journaled rename, then the strict
-// home-move checks that have no journal entry behind them yet.
-func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor) ([]string, error) {
-	if env.Rehearsal {
+// home-move checks that have no journal entry behind them yet. A plan without
+// homeMoves keeps the older rename path and touches no journal.
+func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor, config *safefs.Anchor) ([]string, error) {
+	if env.Rehearsal || p == nil || len(p.HomeMoves) == 0 {
 		return nil, nil
 	}
 	digest := PlanDigest(planBytes)
-	jpath := journalPathFor(env, PlanID(planBytes))
-	j, err := loadJournal(jpath)
+	ref := journalFor(config, env.ConfigRoot, PlanID(planBytes))
+	j, err := ref.load()
 	if err != nil {
 		return nil, err
 	}
@@ -305,12 +306,10 @@ func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor
 	expected.Plan = digest
 	var items []string
 	if j != nil {
-		journalItems := preflightJournal(j, jpath, expected, env, data)
+		journalItems := preflightJournal(j, ref.path, expected, env, data)
 		items = append(items, journalItems...)
 	}
-	if len(p.HomeMoves) > 0 {
-		items = append(items, preflightHomeMoves(p, env, data, j)...)
-	}
+	items = append(items, preflightHomeMoves(p, env, data, j)...)
 	return items, nil
 }
 
@@ -801,13 +800,14 @@ func targetParentInfo(env Env, data *safefs.Anchor, target string) (fs.FileInfo,
 
 // initJournal loads or writes the run's planned journal before the first
 // rename. An existing journal is the one preflight validated and is kept so its
-// phases resume.
+// phases resume. A plan without homeMoves keeps the older rename path and needs
+// no journal.
 func (m *migration) initJournal() error {
-	if m.env.Rehearsal || m.p == nil {
+	if m.env.Rehearsal || m.p == nil || len(m.p.HomeMoves) == 0 {
 		return nil
 	}
-	path := journalPathFor(m.env, m.id)
-	m.journalPath = path
+	ref := journalFor(m.root, m.env.ConfigRoot, m.id)
+	m.journalPath = ref.path
 	expected, err := movesForPlan(m.p, m.env)
 	if err != nil {
 		return err
@@ -816,7 +816,7 @@ func (m *migration) initJournal() error {
 	if len(expected.Entries) == 0 && expected.Link == nil {
 		return nil
 	}
-	j, err := loadJournal(path)
+	j, err := ref.load()
 	if err != nil {
 		return err
 	}
@@ -824,7 +824,7 @@ func (m *migration) initJournal() error {
 		m.journal = j
 		return nil
 	}
-	if err := saveJournal(path, expected); err != nil {
+	if err := ref.save(expected); err != nil {
 		return err
 	}
 	m.journal = expected
@@ -833,10 +833,17 @@ func (m *migration) initJournal() error {
 
 // executeMoves runs every journaled rename in order and then creates the ~/data
 // link. A half-finished journal is resumed entry by entry; a target that is not
-// in the journal is never touched.
+// in the journal is never touched. A plan without homeMoves runs the older
+// contract, library and home-folder renames and touches no journal.
 func (m *migration) executeMoves() error {
 	if m.env.Rehearsal || m.p == nil {
 		return nil
+	}
+	if len(m.p.HomeMoves) == 0 {
+		if err := m.renameData(); err != nil {
+			return err
+		}
+		return m.renameHome()
 	}
 	expected, err := movesForPlan(m.p, m.env)
 	if err != nil {
@@ -918,6 +925,11 @@ func absentChain(path string) []string {
 	return out
 }
 
+// saveMoveJournal writes the run's journal through the config root's handle.
+func (m *migration) saveMoveJournal() error {
+	return journalFor(m.root, m.env.ConfigRoot, m.id).save(m.journal)
+}
+
 // addCreatedDirs records directories the migration made in the journal, with
 // an fsync, before the rename that needs them.
 func (m *migration) addCreatedDirs(dirs []string) error {
@@ -941,7 +953,7 @@ func (m *migration) addCreatedDirs(dirs []string) error {
 	if !changed {
 		return nil
 	}
-	return saveJournal(m.journalPath, m.journal)
+	return m.saveMoveJournal()
 }
 
 // runJournalEntries executes each entry in journal order, resuming what is
@@ -998,7 +1010,7 @@ func (m *migration) runJournalEntries() error {
 		case !fromExists && toExists:
 			if e.Phase != journalDone {
 				e.Phase = journalDone
-				if err := saveJournal(m.journalPath, m.journal); err != nil {
+				if err := m.saveMoveJournal(); err != nil {
 					return err
 				}
 			}
@@ -1079,7 +1091,7 @@ func (m *migration) runJournalEntries() error {
 			return err
 		}
 		e.Phase = journalDone
-		if err := saveJournal(m.journalPath, m.journal); err != nil {
+		if err := m.saveMoveJournal(); err != nil {
 			return err
 		}
 		if err := moveHook("done", i, *e); err != nil {
@@ -1101,7 +1113,7 @@ func (m *migration) runJournalEntries() error {
 					if empty, eerr := rootEmptyDir(da.Root(), parent); eerr == nil && empty {
 						if rerr := da.Root().Remove(parent); rerr == nil {
 							m.journal.RemovedDirs = append(m.journal.RemovedDirs, da.Path(parent))
-							if err := saveJournal(m.journalPath, m.journal); err != nil {
+							if err := m.saveMoveJournal(); err != nil {
 								return err
 							}
 						}
@@ -1267,7 +1279,7 @@ func (m *migration) createDataLink() error {
 		if link.Phase != linkCreated {
 			link.Phase = linkCreated
 			link.Created = true
-			if err := saveJournal(m.journalPath, m.journal); err != nil {
+			if err := m.saveMoveJournal(); err != nil {
 				return err
 			}
 		}
@@ -1295,7 +1307,7 @@ func (m *migration) createDataLink() error {
 	}
 	link.Phase = linkCreated
 	link.Created = true
-	if err := saveJournal(m.journalPath, m.journal); err != nil {
+	if err := m.saveMoveJournal(); err != nil {
 		return err
 	}
 	return moveHook("link", -1, JournalEntry{Kind: "link", From: link.Path, To: link.Target})

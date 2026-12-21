@@ -48,21 +48,17 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	digest := PlanDigest(planBytes)
 
 	// Refuse before touching anything when the new box may hold new data.
-	var st *State
-	var configRoot *safefs.Anchor
-	if env.ConfigRoot != "" {
-		root, err := openRoot(env.ConfigRoot, env)
-		if err != nil {
-			return res, fmt.Errorf("read the seedbox's migration record: %w", err)
-		}
-		configRoot = root
-		defer configRoot.Close()
-		st, err = loadState(configRoot, stateName(id))
-		if err != nil {
-			return res, err
-		}
-	} else {
-		st = &State{}
+	if env.ConfigRoot == "" {
+		return res, errors.New("rollback needs the seedbox's config root to find the migration journal")
+	}
+	configRoot, err := openRoot(env.ConfigRoot, env)
+	if err != nil {
+		return res, fmt.Errorf("read the seedbox's migration record: %w", err)
+	}
+	defer configRoot.Close()
+	st, err := loadState(configRoot, stateName(id))
+	if err != nil {
+		return res, err
 	}
 	var switchedOn []string
 	for _, name := range planApps(p) {
@@ -77,8 +73,9 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 		}
 		return res, fmt.Errorf("new-box data exists: %s, so automatic rename-back stops here: new apps may have written into the moved data. Stop the new apps and decide what to do with that data, then move it back by hand", who)
 	}
-	jpath := journalPathFor(env, id)
-	j, err := loadJournal(jpath)
+	ref := journalFor(configRoot, env.ConfigRoot, id)
+	jpath := ref.path
+	j, err := ref.load()
 	if err != nil {
 		return res, err
 	}
@@ -105,7 +102,7 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 		}
 	}
 	if j.Link != nil {
-		if err := rollbackLink(j, jpath, &res); err != nil {
+		if err := rollbackLink(j, ref, &res); err != nil {
 			return res, err
 		}
 	}
@@ -156,14 +153,14 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	removedKeys := map[string]bool{}
 	for i := len(j.Entries) - 1; i >= 0; i-- {
 		e := &j.Entries[i]
-		if err := rollbackEntry(env, data, j, jpath, e, &res, removedKeys); err != nil {
+		if err := rollbackEntry(env, data, j, ref, e, &res, removedKeys); err != nil {
 			return res, err
 		}
 	}
 	// Remove only directories the journal recorded this migration made, deepest
 	// first, and only while empty.
 	removeCreatedDirs(j, &res)
-	if st != nil && env.ConfigRoot != "" {
+	if st != nil {
 		var kept []string
 		for _, k := range st.Renamed {
 			if !removedKeys[k] {
@@ -269,7 +266,7 @@ func validateRollbackEntries(env Env, data *safefs.Anchor, j *Journal, jpath str
 
 // rollbackLink removes the ~/data link only when it still points at the data
 // root the journal recorded; a changed target refuses.
-func rollbackLink(j *Journal, jpath string, res *RollbackResult) error {
+func rollbackLink(j *Journal, ref journalRef, res *RollbackResult) error {
 	link := j.Link
 	parent := filepath.Dir(link.Path)
 	anchor, err := safefs.OpenAnchor(parent)
@@ -277,7 +274,7 @@ func rollbackLink(j *Journal, jpath string, res *RollbackResult) error {
 		if errors.Is(err, fs.ErrNotExist) && link.Phase == linkPlanned {
 			if link.Phase != linkRemoved {
 				link.Phase = linkRemoved
-				return saveJournal(jpath, j)
+				return ref.save(j)
 			}
 			return nil
 		}
@@ -290,7 +287,7 @@ func rollbackLink(j *Journal, jpath string, res *RollbackResult) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			if link.Phase != linkRemoved {
 				link.Phase = linkRemoved
-				if err := saveJournal(jpath, j); err != nil {
+				if err := ref.save(j); err != nil {
 					return err
 				}
 			}
@@ -299,24 +296,24 @@ func rollbackLink(j *Journal, jpath string, res *RollbackResult) error {
 		return fmt.Errorf("inspect %s for rollback: %w", link.Path, anchor.Err(base, err))
 	}
 	if info.Mode()&fs.ModeSymlink == 0 {
-		return fmt.Errorf("%s is not a symbolic link, and the migration journal %s recorded it as the ~/data link: box will not remove it", link.Path, jpath)
+		return fmt.Errorf("%s is not a symbolic link, and the migration journal %s recorded it as the ~/data link: box will not remove it", link.Path, ref.path)
 	}
 	target, err := anchor.Root().Readlink(base)
 	if err != nil {
 		return fmt.Errorf("read %s for rollback: %w", link.Path, anchor.Err(base, err))
 	}
 	if filepath.Clean(target) != filepath.Clean(link.Target) {
-		return fmt.Errorf("%s now points at %s, not %s as the migration journal %s recorded: rollback will not remove a link someone changed", link.Path, target, link.Target, jpath)
+		return fmt.Errorf("%s now points at %s, not %s as the migration journal %s recorded: rollback will not remove a link someone changed", link.Path, target, link.Target, ref.path)
 	}
 	link.Phase = linkRollback
-	if err := saveJournal(jpath, j); err != nil {
+	if err := ref.save(j); err != nil {
 		return err
 	}
 	if err := anchor.Root().Remove(base); err != nil {
 		return fmt.Errorf("remove the ~/data link %s: %w", link.Path, anchor.Err(base, err))
 	}
 	link.Phase = linkRemoved
-	if err := saveJournal(jpath, j); err != nil {
+	if err := ref.save(j); err != nil {
 		return err
 	}
 	res.RemovedLink = link.Path
@@ -327,7 +324,7 @@ func rollbackLink(j *Journal, jpath string, res *RollbackResult) error {
 // host state without overwriting anything.
 //
 //nolint:gocognit // one entry's phase and host state, with each refusal explicit.
-func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, jpath string, e *JournalEntry, res *RollbackResult, removedKeys map[string]bool) error {
+func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, ref journalRef, e *JournalEntry, res *RollbackResult, removedKeys map[string]bool) error {
 	_, fromExists, err := lstatAt(env, data, e.From)
 	if err != nil {
 		return fmt.Errorf("inspect %s for rollback: %w", e.From, err)
@@ -339,7 +336,7 @@ func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, jpath string, e *Jo
 	switch e.Phase {
 	case journalPlanned, journalDone, journalRollback, journalRolledBack:
 	default:
-		return fmt.Errorf("the migration journal %s records %s for %s, which rollback cannot read", jpath, e.Phase, journalEntryLabel(*e))
+		return fmt.Errorf("the migration journal %s records %s for %s, which rollback cannot read", ref.path, e.Phase, journalEntryLabel(*e))
 	}
 	if e.Phase == journalRolledBack {
 		if fromExists && !toExists {
@@ -348,26 +345,26 @@ func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, jpath string, e *Jo
 			}
 			return nil
 		}
-		return fmt.Errorf("the migration journal %s marks %s rolled back, but the host state disagrees: %s exists=%v, %s exists=%v", jpath, journalEntryLabel(*e), e.From, fromExists, e.To, toExists)
+		return fmt.Errorf("the migration journal %s marks %s rolled back, but the host state disagrees: %s exists=%v, %s exists=%v", ref.path, journalEntryLabel(*e), e.From, fromExists, e.To, toExists)
 	}
 	if fromExists && toExists {
-		return fmt.Errorf("the migration journal %s has a conflicting entry %s: both %s and %s exist, so rollback will not guess", jpath, journalEntryLabel(*e), e.From, e.To)
+		return fmt.Errorf("the migration journal %s has a conflicting entry %s: both %s and %s exist, so rollback will not guess", ref.path, journalEntryLabel(*e), e.From, e.To)
 	}
 	if !fromExists && !toExists {
-		return fmt.Errorf("the migration journal %s has a conflicting entry %s: neither %s nor %s exists, so rollback cannot infer what happened", jpath, journalEntryLabel(*e), e.From, e.To)
+		return fmt.Errorf("the migration journal %s has a conflicting entry %s: neither %s nor %s exists, so rollback cannot infer what happened", ref.path, journalEntryLabel(*e), e.From, e.To)
 	}
 	if fromExists && !toExists {
 		switch e.Phase {
 		case journalDone:
-			return fmt.Errorf("the migration journal %s marks %s done, but %s is already back at %s: inspect the host before rolling back again", jpath, journalEntryLabel(*e), e.From, e.To)
+			return fmt.Errorf("the migration journal %s marks %s done, but %s is already back at %s: inspect the host before rolling back again", ref.path, journalEntryLabel(*e), e.From, e.To)
 		case journalPlanned:
 			e.Phase = journalRolledBack
-			if err := saveJournal(jpath, j); err != nil {
+			if err := ref.save(j); err != nil {
 				return err
 			}
 		case journalRollback:
 			e.Phase = journalRolledBack
-			if err := saveJournal(jpath, j); err != nil {
+			if err := ref.save(j); err != nil {
 				return err
 			}
 		}
@@ -387,14 +384,14 @@ func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, jpath string, e *Jo
 			e.To, e.From, mkdirLine(filepath.Dir(e.From)), mvLine(e.To, e.From))
 	}
 	e.Phase = journalRollback
-	if err := saveJournal(jpath, j); err != nil {
+	if err := ref.save(j); err != nil {
 		return err
 	}
 	if err := renameAbsPublic(env, data, e.To, e.From); err != nil {
 		return fmt.Errorf("rollback: rename %s to %s: %w", e.To, e.From, err)
 	}
 	e.Phase = journalRolledBack
-	if err := saveJournal(jpath, j); err != nil {
+	if err := ref.save(j); err != nil {
 		return err
 	}
 	if e.Key != "" {

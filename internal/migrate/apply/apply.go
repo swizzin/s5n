@@ -52,9 +52,6 @@ type Env struct {
 	// only used against: a directory at the same path on another host is another
 	// tree. Empty when box could not read one, and no reference is used.
 	HostID string
-	// JournalPath is where the move journal lives; empty uses the fixed
-	// /var/lib/s5n/migrate/<plan-id>/journal.json. Tests point it at a temp path.
-	JournalPath string
 	// RunningNewApps reports planned apps the new box still runs, for rollback.
 	// Nil means rollback cannot check the cluster and does not claim it did.
 	RunningNewApps func(context.Context) ([]string, error)
@@ -380,7 +377,7 @@ type migration struct {
 	keys     []keptKey
 	keyNames []string
 	// journal is the load of this run's move journal; journalPath is where it
-	// lives, fixed for the whole run.
+	// lives, fixed for the whole run. Plans without homeMoves have neither.
 	journal     *Journal
 	journalPath string
 }
@@ -540,7 +537,7 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 	items = append(items, preflightMounts(p, env)...)
 	items = append(items, preflightData(p, env, st, data)...)
 	items = append(items, preflightHome(p, env, st, data)...)
-	moveItems, merr := preflightMoves(p, planBytes, env, data)
+	moveItems, merr := preflightMoves(p, planBytes, env, data, config)
 	if merr != nil {
 		return nil, merr
 	}
@@ -1494,7 +1491,7 @@ func (m *migration) cleanStaging() {
 		return
 	}
 	for _, e := range entries {
-		if e.Name() == stateFileName {
+		if e.Name() == stateFileName || e.Name() == journalFileName {
 			continue
 		}
 		_ = m.root.Root().RemoveAll(path.Join(m.name, e.Name()))

@@ -711,7 +711,6 @@ func migrateEnv(p *plan.Plan, opened *bundle.Opened, o *migrateApplyFlags, sb *s
 	}
 	env.Rehearsal = rehearsal
 	env.Confirm = migrateAnswer(out, o, namespace, rehearsal, agreed, screen)
-	env.JournalPath = apply.JournalPath(opened.Plan)
 	return env, cs, nil
 }
 
@@ -1528,7 +1527,7 @@ func migrateRollback(ctx context.Context, file string, o *migrateApplyFlags, out
 	if err != nil {
 		return err
 	}
-	env := apply.Env{JournalPath: apply.JournalPath(opened.Plan)}
+	env := apply.Env{}
 	for _, v := range vols {
 		switch v.Kind {
 		case volumeConfig:

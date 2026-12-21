@@ -83,13 +83,12 @@ func (m *moveFixture) env(values *fakeValues, ask confirmFunc) Env {
 		ask = func(Summary) (bool, error) { return true, nil }
 	}
 	e := m.fixture.env(values, &fakeOwned{}, ask)
-	e.JournalPath = filepath.Join(m.root, "journal.json")
 	return e
 }
 
 func (m *moveFixture) journal(t *testing.T) *Journal {
 	t.Helper()
-	j, err := loadJournal(filepath.Join(m.root, "journal.json"))
+	j, err := readJournal(t, m.configRoot, m.raw)
 	if err != nil {
 		t.Fatalf("load journal: %v", err)
 	}
@@ -216,7 +215,7 @@ func TestJournalIsWrittenPlannedBeforeTheFirstRename(t *testing.T) {
 		if step != "planned" {
 			return nil
 		}
-		j, err := loadJournal(filepath.Join(f.root, "journal.json"))
+		j, err := readJournal(t, f.configRoot, f.raw)
 		if err != nil {
 			t.Fatalf("load planned journal: %v", err)
 		}
@@ -243,7 +242,7 @@ func TestJournalIsWrittenPlannedBeforeTheFirstRename(t *testing.T) {
 	if !exists(filepath.Join(f.home, "Media")) || exists(f.target1) {
 		t.Error("a rename happened before the planned journal was settled")
 	}
-	info, err := os.Stat(filepath.Join(f.root, "journal.json"))
+	info, err := os.Stat(journalAt(f.configRoot, f.raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,12 +559,10 @@ func TestJournalRecoveryConflictRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected.Plan = PlanDigest(f.raw)
-		if err := saveJournal(env.JournalPath, expected); err != nil {
-			t.Fatal(err)
-		}
+		seedJournal(t, env.ConfigRoot, f.raw, expected)
 		f.p.HomeMoves[0].To = filepath.Join(f.dataRoot, "different")
 		err = Preflight(f.p, f.raw, env)
-		if err == nil || !strings.Contains(err.Error(), "does not match") || !strings.Contains(err.Error(), env.JournalPath) {
+		if err == nil || !strings.Contains(err.Error(), "does not match") || !strings.Contains(err.Error(), journalAt(env.ConfigRoot, f.raw)) {
 			t.Fatalf("Preflight = %v, want a journal mismatch naming the journal", err)
 		}
 	})
@@ -578,9 +575,7 @@ func TestJournalRecoveryConflictRefusals(t *testing.T) {
 		}
 		expected.Plan = PlanDigest(f.raw)
 		expected.Entries[0].Phase = journalRollback
-		if err := saveJournal(env.JournalPath, expected); err != nil {
-			t.Fatal(err)
-		}
+		seedJournal(t, env.ConfigRoot, f.raw, expected)
 		err = Preflight(f.p, f.raw, env)
 		if err == nil || !strings.Contains(err.Error(), "rollback") || !strings.Contains(err.Error(), "--rollback") {
 			t.Fatalf("Preflight = %v, want a rollback conflict naming --rollback", err)
@@ -777,7 +772,7 @@ func TestRollbackRefusesAChangedDataLink(t *testing.T) {
 	}
 }
 
-func TestRollbackOfContractRenamesWithoutHomeMoves(t *testing.T) {
+func TestPlanWithoutHomeMovesWritesNoJournalAndRollbackRefuses(t *testing.T) {
 	f := newFixture(t)
 	p, raw := f.plan()
 	values := &fakeValues{fail: os.ErrPermission}
@@ -787,18 +782,15 @@ func TestRollbackOfContractRenamesWithoutHomeMoves(t *testing.T) {
 	if !exists(filepath.Join(f.dataRoot, "downloads")) {
 		t.Fatal("the contract rename did not happen before the crash")
 	}
-	res, err := Rollback(t.Context(), p, raw, f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{})))
-	if err != nil {
-		t.Fatalf("Rollback: %v", err)
+	if _, err := os.Lstat(journalAt(f.configRoot, raw)); !os.IsNotExist(err) {
+		t.Errorf("a plan with no homeMoves wrote a journal at %s: %v", journalAt(f.configRoot, raw), err)
 	}
-	if !exists(filepath.Join(f.dataRoot, "Downloads")) || exists(filepath.Join(f.dataRoot, "downloads")) {
-		t.Error("rollback did not reverse the contract rename")
+	_, err := Rollback(t.Context(), p, raw, f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{})))
+	if err == nil || !strings.Contains(err.Error(), "no journal") || !strings.Contains(err.Error(), "nothing to roll back") {
+		t.Fatalf("Rollback = %v, want the no-journal refusal", err)
 	}
-	if len(res.Restart) != 0 {
-		t.Errorf("a kubernetes source restart suggestion = %v, want none", res.Restart)
-	}
-	if len(res.Renamed) != 1 || res.Renamed[0] != "downloads to Downloads" {
-		t.Errorf("Rollback Renamed = %v, want downloads to Downloads", res.Renamed)
+	if exists(filepath.Join(f.dataRoot, "Downloads")) || !exists(filepath.Join(f.dataRoot, "downloads")) {
+		t.Error("rollback moved data without a journal")
 	}
 }
 
@@ -836,7 +828,7 @@ func TestJournalFileIsStrictJSONAndRecordsPlan(t *testing.T) {
 	if _, err := Run(t.Context(), f.p, f.raw, f.env(nil, yes(t, &Summary{}))); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(f.root, "journal.json"))
+	raw, err := os.ReadFile(journalAt(f.configRoot, f.raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,9 +859,25 @@ func inodeOf(t *testing.T, path string) uint64 {
 
 func TestRollbackOfLibraryRenamesRestoresRemovedEmptyParent(t *testing.T) {
 	f := mediaFixture(t)
+	// A home move journals the run; the contract and library renames share that
+	// journal and roll back with it.
+	if err := os.Chmod(f.root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(f.root, "home", "alice")
+	extra := filepath.Join(home, "extra")
+	if err := os.MkdirAll(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(extra, "keep.txt"), "a home folder\n", 0o644)
 	p, err := plan.Parse([]byte(f.doc))
 	if err != nil {
 		t.Fatalf("parse media plan: %v", err)
+	}
+	p.HomeMoves = []plan.HomeMove{{From: extra, To: filepath.Join(f.dataRoot, "extra")}}
+	for name, app := range p.Apps {
+		app.Home, app.HomeHost = home, home
+		p.Apps[name] = app
 	}
 	raw := []byte(f.doc)
 	values := &fakeValues{fail: os.ErrPermission}
@@ -895,8 +903,11 @@ func TestRollbackOfLibraryRenamesRestoresRemovedEmptyParent(t *testing.T) {
 	if !exists(filepath.Join(f.dataRoot, "Downloads")) || exists(filepath.Join(f.dataRoot, "downloads")) {
 		t.Error("rollback did not restore the contract Downloads directory")
 	}
-	if len(res.Renamed) != 3 {
-		t.Errorf("Rollback Renamed = %v, want the contract and two library renames", res.Renamed)
+	if !exists(filepath.Join(extra, "keep.txt")) || exists(filepath.Join(f.dataRoot, "extra")) {
+		t.Error("rollback did not reverse the home move")
+	}
+	if len(res.Renamed) != 4 {
+		t.Errorf("Rollback Renamed = %v, want the home move, contract and two library renames", res.Renamed)
 	}
 }
 
@@ -938,9 +949,7 @@ func TestPreflightRefusesACreatedLinkJournalEntryWithNoLink(t *testing.T) {
 	expected.Plan = PlanDigest(f.raw)
 	expected.Link.Phase = linkCreated
 	expected.Link.Created = true
-	if err := saveJournal(env.JournalPath, expected); err != nil {
-		t.Fatal(err)
-	}
+	seedJournal(t, env.ConfigRoot, f.raw, expected)
 	err = Preflight(f.p, f.raw, env)
 	if err == nil || !strings.Contains(err.Error(), "~/data link") || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("Preflight = %v, want a missing-link refusal", err)

@@ -104,17 +104,16 @@ func (f *homeFixture) plan() (*plan.Plan, []byte) {
 
 func (f *homeFixture) env(values *fakeValues, ask confirmFunc) Env {
 	return Env{
-		ConfigRoot:  f.configRoot,
-		DataRoot:    f.dataRoot,
-		Configs:     f.configs,
-		JournalPath: filepath.Join(f.root, "journal.json"),
-		PUID:        os.Geteuid(),
-		PGID:        os.Getegid(),
-		Targets:     map[string]rewrite.Endpoint{"syncthing": {Host: "syncthing", Port: 8384}},
-		Enabled:     func(string) bool { return false },
-		Values:      values,
-		Confirm:     ask,
-		Catalog:     []string{"syncthing"},
+		ConfigRoot: f.configRoot,
+		DataRoot:   f.dataRoot,
+		Configs:    f.configs,
+		PUID:       os.Geteuid(),
+		PGID:       os.Getegid(),
+		Targets:    map[string]rewrite.Endpoint{"syncthing": {Host: "syncthing", Port: 8384}},
+		Enabled:    func(string) bool { return false },
+		Values:     values,
+		Confirm:    ask,
+		Catalog:    []string{"syncthing"},
 	}
 }
 

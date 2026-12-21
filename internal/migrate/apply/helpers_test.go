@@ -200,20 +200,48 @@ func (f *fixture) targets() map[string]rewrite.Endpoint {
 // env is the full environment one run gets, with the fakes in place.
 func (f *fixture) env(v *fakeValues, o *fakeOwned, ask confirmFunc) Env {
 	return Env{
-		ConfigRoot:  f.configRoot,
-		DataRoot:    f.dataRoot,
-		Configs:     f.configs,
-		JournalPath: filepath.Join(f.root, "journal.json"),
-		PUID:        os.Geteuid(),
-		PGID:        os.Getegid(),
-		Targets:     f.targets(),
-		Enabled:     func(string) bool { return false },
-		Owned:       o,
-		Secret:      f.keys,
-		Values:      v,
-		Confirm:     ask,
-		Catalog:     []string{"sonarr", "qbittorrent", "radarr", "prowlarr", "plex"},
+		ConfigRoot: f.configRoot,
+		DataRoot:   f.dataRoot,
+		Configs:    f.configs,
+		PUID:       os.Geteuid(),
+		PGID:       os.Getegid(),
+		Targets:    f.targets(),
+		Enabled:    func(string) bool { return false },
+		Owned:      o,
+		Secret:     f.keys,
+		Values:     v,
+		Confirm:    ask,
+		Catalog:    []string{"sonarr", "qbittorrent", "radarr", "prowlarr", "plex"},
 	}
+}
+
+// journalAt is where a fixture plan's journal lives under its config root.
+func journalAt(configRoot string, raw []byte) string {
+	return journalPath(configRoot, PlanID(raw))
+}
+
+// seedJournal writes a plan's journal through the config root handle, as a run does.
+func seedJournal(t *testing.T, configRoot string, raw []byte, j *Journal) {
+	t.Helper()
+	anchor, err := safefs.OpenAnchor(configRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer anchor.Close()
+	if err := saveJournal(anchor, journalName(PlanID(raw)), j); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readJournal reads a plan's journal through the config root handle.
+func readJournal(t *testing.T, configRoot string, raw []byte) (*Journal, error) {
+	t.Helper()
+	anchor, err := safefs.OpenAnchor(configRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer anchor.Close()
+	return loadJournal(anchor, journalName(PlanID(raw)))
 }
 
 // confirmFunc records the summary it was shown and answers.

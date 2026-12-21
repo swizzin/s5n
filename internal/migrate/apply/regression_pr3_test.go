@@ -135,7 +135,7 @@ func TestPreflightRefusesTargetParentFileBeforeWrites(t *testing.T) {
 	if !StoppedBeforeWrite(err) {
 		t.Fatalf("refusal is not StoppedBeforeWrite: %v", err)
 	}
-	if exists(env.JournalPath) {
+	if exists(journalAt(env.ConfigRoot, f.raw)) {
 		t.Error("preflight wrote a journal")
 	}
 	if _, runErr := Run(t.Context(), f.p, f.raw, env); runErr == nil {
@@ -144,6 +144,51 @@ func TestPreflightRefusesTargetParentFileBeforeWrites(t *testing.T) {
 	if len(shown.HomeMoves) != 0 {
 		t.Error("the confirm was shown before the parent-file refusal")
 	}
+}
+
+func TestApplyWithoutHomeMovesNeverTouchesAJournalPath(t *testing.T) {
+	// A directory at the journal path makes a read or write there fail, so a
+	// successful run proves the journal path was never touched.
+	plant := func(t *testing.T, configRoot string, raw []byte) string {
+		t.Helper()
+		at := journalAt(configRoot, raw)
+		if err := os.MkdirAll(at, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(at, "sentinel"), "untouched\n", 0o600)
+		return at
+	}
+	check := func(t *testing.T, at string) {
+		t.Helper()
+		if raw, err := os.ReadFile(filepath.Join(at, "sentinel")); err != nil || string(raw) != "untouched\n" {
+			t.Errorf("journal path changed: %q, %v", raw, err)
+		}
+		if info, err := os.Lstat(at); err != nil || !info.IsDir() {
+			t.Errorf("journal path was replaced: %v, %v", info, err)
+		}
+	}
+	t.Run("kubernetes renames", func(t *testing.T) {
+		f := newFixture(t)
+		p, raw := f.plan()
+		at := plant(t, f.configRoot, raw)
+		if _, err := Run(t.Context(), p, raw, f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		check(t, at)
+	})
+	t.Run("no moves", func(t *testing.T) {
+		f := newFixture(t)
+		if err := os.Rename(filepath.Join(f.dataRoot, "Downloads"), filepath.Join(f.dataRoot, "downloads")); err != nil {
+			t.Fatal(err)
+		}
+		f.doc = strings.Replace(f.doc, "downloads: Downloads", "downloads: downloads", 1)
+		p, raw := f.plan()
+		at := plant(t, f.configRoot, raw)
+		if _, err := Run(t.Context(), p, raw, f.env(&fakeValues{}, &fakeOwned{}, yes(t, &Summary{}))); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		check(t, at)
+	})
 }
 
 func TestJournalLaterNeitherBehindPendingRefuses(t *testing.T) {
@@ -155,9 +200,7 @@ func TestJournalLaterNeitherBehindPendingRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected.Plan = PlanDigest(f.raw)
-		if err := saveJournal(env.JournalPath, expected); err != nil {
-			t.Fatal(err)
-		}
+		seedJournal(t, env.ConfigRoot, f.raw, expected)
 		if err := os.RemoveAll(filepath.Join(f.home, "torrents")); err != nil {
 			t.Fatal(err)
 		}
@@ -177,9 +220,7 @@ func TestJournalLaterNeitherBehindPendingRefuses(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected.Plan = PlanDigest(f.raw)
-		if err := saveJournal(env.JournalPath, expected); err != nil {
-			t.Fatal(err)
-		}
+		seedJournal(t, env.ConfigRoot, f.raw, expected)
 		if err := Preflight(f.p, f.raw, env); err != nil {
 			t.Fatalf("Preflight refused a pending home move with its library rename waiting: %v", err)
 		}
@@ -203,9 +244,7 @@ func TestRollbackValidatesBeforeStoppingNewApps(t *testing.T) {
 	t.Run("foreign journal", func(t *testing.T) {
 		f := newMoveFixture(t)
 		env := f.env(&fakeValues{}, yes(t, &Summary{}))
-		if err := saveJournal(env.JournalPath, &Journal{Plan: strings.Repeat("a", 64)}); err != nil {
-			t.Fatal(err)
-		}
+		seedJournal(t, env.ConfigRoot, f.raw, &Journal{Plan: strings.Repeat("a", 64)})
 		stopped := false
 		env.RunningNewApps = func(context.Context) ([]string, error) { return []string{"sonarr"}, nil }
 		env.StopNewApps = func(context.Context, []string) error { stopped = true; return nil }
@@ -264,7 +303,6 @@ func TestRollbackUnwedgesRetry(t *testing.T) {
 	}
 	raw2 := append(append([]byte(nil), f.raw...), '\n')
 	env2 := f.env(&fakeValues{}, yes(t, &Summary{}))
-	env2.JournalPath = filepath.Join(f.root, "journal-new.json")
 	if err := Preflight(f.p, raw2, env2); err != nil {
 		t.Fatalf("fresh plan after rollback refused: %v", err)
 	}
@@ -281,7 +319,6 @@ func TestSurveyHomeMovesMissingDataRoot(t *testing.T) {
 	f.p.Source = &plan.Source{Owner: &plan.Owner{UID: os.Geteuid(), GID: os.Getegid()}}
 	env := f.env(&fakeValues{}, yes(t, &Summary{}))
 	env.ConfigRoot = t.TempDir()
-	env.JournalPath = filepath.Join(f.root, "survey-journal.json")
 	env.Secret, env.Owned, env.Values = nil, nil, nil
 	if _, err := Survey(t.Context(), f.p, f.raw, env); err != nil {
 		t.Fatalf("Survey refused fresh homeMoves plan with missing data root: %v", err)

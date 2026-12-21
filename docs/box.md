@@ -1804,8 +1804,10 @@ data. Everything it will change is written down before it changes anything.
   done entry in reverse journal order, removes only the `~/data` link and empty
   directories the migration created, and prints the source restart suggestion with nginx
   last for swizzin. It refuses once any new-box app is switched on or values have been
-  written, because new data may exist. The journal is root-owned at
-  `/var/lib/s5n/migrate/<plan-id>/journal.json`. Source configs were never modified.
+  written, because new data may exist. The journal lives beside the plan's state
+  record under the config root at `<config>/.box/migrate/<plan-id>/journal.json`,
+  root-owned and 0600; a plan without `homeMoves` writes none. Source configs
+  were never modified.
 - **apply is the installer on a host with no box (decided).** It runs bootstrap and then
   configure's steps from the plan: the data root and the owner are the plan's, and the apps
   go in off -- the migration switches on what it moved, because an app started before
