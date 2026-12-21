@@ -40,6 +40,10 @@ type Chart struct {
 	// Digest is that archive's manifest digest in the registry: the digest its
 	// release's signature covers, and the one box pulled. A directory chart has none.
 	Digest string
+
+	// loaded is the chart as Helm loaded it: from the pulled archive or from
+	// the release record Helm stores. Render uses it without re-pulling.
+	loaded *chartv2.Chart
 }
 
 // ChartRef says which release to load; empty Version is the newest this box
@@ -108,6 +112,7 @@ func chartFrom(ref string, ch *chartv2.Chart) (Chart, error) {
 		Catalog:     catalogFile,
 		Variants:    variants,
 		Pins:        pins,
+		loaded:      ch,
 	}, nil
 }
 

@@ -187,6 +187,7 @@ func recordedChart(ch *chartv2.Chart) Chart {
 		Version:     ch.Metadata.Version,
 		AppVersion:  ch.Metadata.AppVersion,
 		Annotations: ch.Metadata.Annotations,
+		loaded:      ch,
 	}
 	for _, f := range ch.Files {
 		if f != nil && f.Name == "variants.yaml" && len(f.Data) <= MaxChartFile {

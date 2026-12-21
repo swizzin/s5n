@@ -1,0 +1,5 @@
+jellyfin:
+  default:
+    repository: registry.example.com/seedbox/jellyfin
+    tag: 1.0.0
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

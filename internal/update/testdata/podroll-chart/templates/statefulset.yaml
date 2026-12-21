@@ -1,0 +1,70 @@
+{{- $root := . -}}
+{{- $cfg := index $root.Values.apps $root.Values.app -}}
+{{- $variants := $root.Files.Get "variants.yaml" | fromYaml -}}
+{{- $appVariants := index $variants $root.Values.app -}}
+{{- $imageCfg := default dict $cfg.image -}}
+{{- $variant := default "default" $imageCfg.variant -}}
+{{- $v := index $appVariants $variant -}}
+{{- $tag := default $v.tag $imageCfg.tag -}}
+{{- $digest := $v.digest -}}
+{{- if $imageCfg.digest -}}
+{{- $digest = $imageCfg.digest -}}
+{{- else if $imageCfg.tag -}}
+{{- $digest = "" -}}
+{{- end -}}
+{{- $image := printf "%s:%s" $v.repository $tag -}}
+{{- if $digest -}}{{- $image = printf "%s:%s@%s" $v.repository $tag $digest -}}{{- end -}}
+{{- range $instance := $root.Values.instances }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $instance }}
+spec:
+  serviceName: {{ $instance }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $instance }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $instance }}
+        s5n.io/app: {{ $root.Values.app }}
+        {{- range $k := keys $root.Values.podLabels | sortAlpha }}
+        {{ $k }}: {{ index $root.Values.podLabels $k | quote }}
+        {{- end }}
+      {{- if $root.Values.podAnnotations }}
+      annotations:
+        {{- range $k := keys $root.Values.podAnnotations | sortAlpha }}
+        {{ $k }}: {{ index $root.Values.podAnnotations $k | quote }}
+        {{- end }}
+      {{- end }}
+    spec:
+      {{- if $root.Values.initImage }}
+      initContainers:
+        - name: prep
+          image: {{ $root.Values.initImage }}
+      {{- end }}
+      containers:
+        - name: {{ $root.Values.app }}
+          image: {{ $image }}
+          {{- if $root.Values.env }}
+          env:
+            {{- range $k := keys $root.Values.env | sortAlpha }}
+            - name: {{ $k }}
+              value: {{ index $root.Values.env $k | quote }}
+            {{- end }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ $root.Values.probePath }}
+              port: 8096
+          resources:
+            {{- toYaml $root.Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: {{ $root.Values.mountPath }}
+      volumes:
+        - name: config
+          emptyDir: {}
+{{- end }}

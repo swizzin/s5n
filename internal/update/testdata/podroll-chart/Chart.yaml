@@ -1,0 +1,6 @@
+apiVersion: v2
+name: podroll
+description: fixture chart for rendered pod-template comparison tests
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

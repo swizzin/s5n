@@ -1,0 +1,14 @@
+app: jellyfin
+instances:
+  - jellyfin
+apps:
+  jellyfin:
+    enabled: true
+    image: {}
+env: {}
+probePath: /health
+mountPath: /config
+initImage: ""
+resources: {}
+podLabels: {}
+podAnnotations: {}
