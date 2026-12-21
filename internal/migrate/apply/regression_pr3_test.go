@@ -314,6 +314,272 @@ func TestRollbackUnwedgesRetry(t *testing.T) {
 	}
 }
 
+// crashedMoveFixture leaves a home-move plan after its journal and moves are
+// written, with the values editor refusing so rollback and recovery have a
+// half-finished migration to work from.
+func crashedMoveFixture(t *testing.T) *moveFixture {
+	t.Helper()
+	f := newMoveFixture(t)
+	values := &fakeValues{fail: os.ErrPermission}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(values, yes(t, &Summary{}))); err == nil {
+		t.Fatal("Run succeeded although the values editor refused")
+	}
+	return f
+}
+
+// editJournal changes a plan's journal the way a seedbox user who can write the
+// config root's tree could before a root run reads it.
+func editJournal(t *testing.T, f *moveFixture, edit func(*Journal)) {
+	t.Helper()
+	j, err := readJournal(t, f.configRoot, f.raw)
+	if err != nil || j == nil {
+		t.Fatalf("read journal: %v, %v", j, err)
+	}
+	edit(j)
+	seedJournal(t, f.configRoot, f.raw, j)
+}
+
+//nolint:gocognit // one test drives the edited, added and symlinked journal cases.
+func TestTamperedJournalCannotSteerRollback(t *testing.T) {
+	t.Run("edited path into another home", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		otherHome := filepath.Join(t.TempDir(), "other", "home")
+		if err := os.MkdirAll(otherHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		steal := filepath.Join(otherHome, "steal")
+		editJournal(t, f, func(j *Journal) { j.Entries[0].From = steal })
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Rollback = %v, want the plan-mismatch refusal", err)
+		}
+		if !exists(f.target1) || exists(steal) || exists(filepath.Join(f.home, "Media")) {
+			t.Error("tampered journal moved data into another home")
+		}
+	})
+	t.Run("edited path to etc", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		editJournal(t, f, func(j *Journal) { j.Entries[0].To = "/etc" })
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Rollback = %v, want the plan-mismatch refusal", err)
+		}
+		if !exists("/etc") || exists(filepath.Join(f.home, "Media")) || !exists(f.target1) {
+			t.Error("tampered journal touched /etc or the home tree")
+		}
+	})
+	t.Run("edited path with dotdot", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		dotdot := filepath.Join(f.dataRoot, "custom", "..", "..", "etc")
+		editJournal(t, f, func(j *Journal) { j.Entries[0].To = dotdot })
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Rollback = %v, want the plan-mismatch refusal", err)
+		}
+		if !exists(f.target1) || exists(filepath.Join(f.home, "Media")) {
+			t.Error("tampered dotdot path moved data")
+		}
+	})
+	t.Run("edited path to a symlink", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "secret"), "another tree\n", 0o600)
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatal(err)
+		}
+		editJournal(t, f, func(j *Journal) { j.Entries[0].To = link })
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Rollback = %v, want the plan-mismatch refusal", err)
+		}
+		if got, rerr := os.ReadFile(filepath.Join(outside, "secret")); rerr != nil || string(got) != "another tree\n" {
+			t.Errorf("symlink target changed: %q, %v", got, rerr)
+		}
+		if !exists(f.target1) || exists(filepath.Join(f.home, "Media")) {
+			t.Error("tampered symlink path moved data")
+		}
+	})
+	t.Run("added entry", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "secret"), "another tree\n", 0o600)
+		editJournal(t, f, func(j *Journal) {
+			j.Entries = append(j.Entries, JournalEntry{
+				Kind: moveKindHome, From: filepath.Join(f.home, "steal"), To: outside,
+				Device: 1, Phase: journalDone,
+			})
+		})
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Rollback = %v, want the plan-mismatch refusal", err)
+		}
+		if !exists(filepath.Join(outside, "secret")) || exists(filepath.Join(f.home, "steal")) {
+			t.Error("an added journal entry moved an outside directory")
+		}
+	})
+	t.Run("added created directory outside the roots", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		outside := t.TempDir()
+		editJournal(t, f, func(j *Journal) { j.CreatedDirs = append(j.CreatedDirs, outside) })
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "directory it created") {
+			t.Fatalf("Rollback = %v, want the created-directory refusal", err)
+		}
+		if !exists(outside) {
+			t.Error("rollback removed a created directory outside the data root")
+		}
+	})
+	t.Run("journal file swapped for a symlink", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		raw, err := os.ReadFile(journalAt(f.configRoot, f.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := filepath.Join(t.TempDir(), "journal.json")
+		if err := os.WriteFile(other, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := journalAt(f.configRoot, f.raw)
+		if err := os.Remove(at); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(other, at); err != nil {
+			t.Fatal(err)
+		}
+		_, err = Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Rollback = %v, want the symbolic-link refusal", err)
+		}
+		if exists(filepath.Join(f.home, "Media")) || !exists(f.target1) {
+			t.Error("rollback moved data through a symlinked journal")
+		}
+	})
+	t.Run("journal file made writable", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		at := journalAt(f.configRoot, f.raw)
+		if err := os.Chmod(at, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+		if err == nil || !strings.Contains(err.Error(), "0600") {
+			t.Fatalf("Rollback = %v, want the mode refusal", err)
+		}
+		if exists(filepath.Join(f.home, "Media")) || !exists(f.target1) {
+			t.Error("rollback used a journal with a loosened mode")
+		}
+	})
+	t.Run("host target swapped for a symlink", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "secret"), "another tree\n", 0o600)
+		if err := os.RemoveAll(f.target1); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, f.target1); err != nil {
+			t.Fatal(err)
+		}
+		env := f.env(&fakeValues{}, yes(t, &Summary{}))
+		if err := Preflight(f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Preflight = %v, want the symbolic-link refusal", err)
+		}
+		_, err := Rollback(t.Context(), f.p, f.raw, env)
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Rollback = %v, want the symbolic-link refusal", err)
+		}
+		if got, rerr := os.ReadFile(filepath.Join(outside, "secret")); rerr != nil || string(got) != "another tree\n" {
+			t.Errorf("symlink target changed: %q, %v", got, rerr)
+		}
+		if exists(filepath.Join(f.home, "Media")) {
+			t.Error("rollback moved a symlink's target into the home")
+		}
+	})
+	t.Run("host source swapped for a symlink", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "secret"), "another tree\n", 0o600)
+		from := filepath.Join(f.home, "Media")
+		if err := os.Symlink(outside, from); err != nil {
+			t.Fatal(err)
+		}
+		env := f.env(&fakeValues{}, yes(t, &Summary{}))
+		if err := Preflight(f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Preflight = %v, want the symbolic-link refusal", err)
+		}
+		_, err := Rollback(t.Context(), f.p, f.raw, env)
+		if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Rollback = %v, want the symbolic-link refusal", err)
+		}
+		if got, rerr := os.ReadFile(filepath.Join(outside, "secret")); rerr != nil || string(got) != "another tree\n" {
+			t.Errorf("symlink target changed: %q, %v", got, rerr)
+		}
+		if !exists(f.target1) {
+			t.Error("rollback moved data although the source path was a symlink")
+		}
+	})
+}
+
+//nolint:gocognit // one test drives the edited, added and symlinked recovery cases.
+func TestTamperedJournalCannotSteerForwardRecovery(t *testing.T) {
+	t.Run("edited path", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		editJournal(t, f, func(j *Journal) { j.Entries[0].To = "/etc" })
+		env := f.env(&fakeValues{}, yes(t, &Summary{}))
+		if err := Preflight(f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Preflight = %v, want the plan-mismatch refusal", err)
+		}
+		if _, err := Run(t.Context(), f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Run = %v, want the plan-mismatch refusal", err)
+		}
+		if exists(filepath.Join(f.home, "Media")) || !exists(f.target1) {
+			t.Error("forward recovery used a tampered journal")
+		}
+	})
+	t.Run("added entry", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		editJournal(t, f, func(j *Journal) {
+			j.Entries = append(j.Entries, JournalEntry{
+				Kind: moveKindHome, From: filepath.Join(f.home, "steal"), To: f.target1,
+				Device: 1, Phase: journalDone,
+			})
+		})
+		env := f.env(&fakeValues{}, yes(t, &Summary{}))
+		if err := Preflight(f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Preflight = %v, want the plan-mismatch refusal", err)
+		}
+		if _, err := Run(t.Context(), f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "does not match this plan's moves") {
+			t.Fatalf("Run = %v, want the plan-mismatch refusal", err)
+		}
+		if exists(filepath.Join(f.home, "steal")) || !exists(f.target1) {
+			t.Error("forward recovery used an added journal entry")
+		}
+	})
+	t.Run("swapped symlink", func(t *testing.T) {
+		f := crashedMoveFixture(t)
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "secret"), "another tree\n", 0o600)
+		if err := os.RemoveAll(f.target1); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, f.target1); err != nil {
+			t.Fatal(err)
+		}
+		env := f.env(&fakeValues{}, yes(t, &Summary{}))
+		if err := Preflight(f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Preflight = %v, want the symbolic-link refusal", err)
+		}
+		if _, err := Run(t.Context(), f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Run = %v, want the symbolic-link refusal", err)
+		}
+		if got, rerr := os.ReadFile(filepath.Join(outside, "secret")); rerr != nil || string(got) != "another tree\n" {
+			t.Errorf("symlink target changed: %q, %v", got, rerr)
+		}
+		if exists(filepath.Join(f.home, "Media")) {
+			t.Error("forward recovery moved a symlink's target into the home")
+		}
+	})
+}
+
 func TestSurveyHomeMovesMissingDataRoot(t *testing.T) {
 	f := newSwizzinShapeFixture(t, true)
 	f.p.Source = &plan.Source{Owner: &plan.Owner{UID: os.Geteuid(), GID: os.Getegid()}}

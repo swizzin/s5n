@@ -82,8 +82,19 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	if j == nil {
 		return res, fmt.Errorf("no journal for this plan at %s: nothing to roll back", jpath)
 	}
-	if j.Plan != "" && j.Plan != digest {
-		return res, fmt.Errorf("the migration journal %s belongs to another plan (%s, this plan is %s): rollback will not touch it", jpath, shortDigest(j.Plan), shortDigest(digest))
+	// Never trust a path from the journal: it lives in a tree the seedbox's
+	// user owns, so check it is exactly the moves this plan makes on this host
+	// before touching the link, the data or any app.
+	expected, err := movesForPlan(p, env)
+	if err != nil {
+		return res, err
+	}
+	expected.Plan = digest
+	if why := journalPlanProblem(j, expected, jpath); why != "" {
+		return res, errors.New(why)
+	}
+	if err := validateJournalAuxPaths(env, j, jpath); err != nil {
+		return res, err
 	}
 
 	// Open the data root through a handle when it exists; every entry under it
@@ -99,11 +110,6 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 			defer data.Close()
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return res, fmt.Errorf("read the data root %s: %w", env.DataRoot, err)
-		}
-	}
-	if j.Link != nil {
-		if err := rollbackLink(j, ref, &res); err != nil {
-			return res, err
 		}
 	}
 	if len(j.RemovedDirs) > 0 && data == nil {
@@ -139,6 +145,11 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 			}
 		}
 	}
+	if j.Link != nil {
+		if err := rollbackLink(j, ref, &res); err != nil {
+			return res, err
+		}
+	}
 	if len(j.RemovedDirs) > 0 {
 		for _, dir := range j.RemovedDirs {
 			rel, ok := relUnder(env.DataRoot, dir)
@@ -159,7 +170,7 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	}
 	// Remove only directories the journal recorded this migration made, deepest
 	// first, and only while empty.
-	removeCreatedDirs(j, &res)
+	removeCreatedDirs(env, data, j, &res)
 	if st != nil {
 		var kept []string
 		for _, k := range st.Renamed {
@@ -218,16 +229,24 @@ func validateRollbackLink(j *Journal, jpath string) error {
 
 // validateRollbackEntries checks every journal entry can be reversed, without
 // changing a phase or renaming anything.
+//
+//nolint:gocognit // one pass over each entry's phase, symlinks and host state.
 func validateRollbackEntries(env Env, data *safefs.Anchor, j *Journal, jpath string) error {
 	for i := len(j.Entries) - 1; i >= 0; i-- {
 		e := j.Entries[i]
-		_, fromExists, err := lstatAt(env, data, e.From)
+		fromInfo, fromExists, err := lstatAt(env, data, e.From)
 		if err != nil {
 			return fmt.Errorf("inspect %s for rollback: %w", e.From, err)
 		}
-		_, toExists, err := lstatAt(env, data, e.To)
+		toInfo, toExists, err := lstatAt(env, data, e.To)
 		if err != nil {
 			return fmt.Errorf("inspect %s for rollback: %w", e.To, err)
+		}
+		if fromExists && fromInfo.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("the migration journal %s names %s, which is a symbolic link: rollback moves the directory itself", jpath, e.From)
+		}
+		if toExists && toInfo.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("the migration journal %s names %s, which is a symbolic link: rollback moves the directory itself", jpath, e.To)
 		}
 		switch e.Phase {
 		case journalPlanned, journalDone, journalRollback, journalRolledBack:
@@ -251,10 +270,6 @@ func validateRollbackEntries(env Env, data *safefs.Anchor, j *Journal, jpath str
 				return fmt.Errorf("the migration journal %s marks %s done, but %s is already back at %s: inspect the host before rolling back again", jpath, journalEntryLabel(e), e.From, e.To)
 			}
 			continue
-		}
-		toInfo, _, err := lstatAt(env, data, e.To)
-		if err != nil {
-			return fmt.Errorf("inspect %s for rollback: %w", e.To, err)
 		}
 		if parent, perr := targetParentInfo(env, data, e.From); perr == nil && parent != nil && differentFilesystem(toInfo, parent) {
 			return fmt.Errorf("rollback: %s and %s are on different filesystems, and a folder moves only by a rename: move it back by hand first\n  $ %s\n  $ %s",
@@ -325,13 +340,19 @@ func rollbackLink(j *Journal, ref journalRef, res *RollbackResult) error {
 //
 //nolint:gocognit // one entry's phase and host state, with each refusal explicit.
 func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, ref journalRef, e *JournalEntry, res *RollbackResult, removedKeys map[string]bool) error {
-	_, fromExists, err := lstatAt(env, data, e.From)
+	fromInfo, fromExists, err := lstatAt(env, data, e.From)
 	if err != nil {
 		return fmt.Errorf("inspect %s for rollback: %w", e.From, err)
 	}
-	_, toExists, err := lstatAt(env, data, e.To)
+	toInfo, toExists, err := lstatAt(env, data, e.To)
 	if err != nil {
 		return fmt.Errorf("inspect %s for rollback: %w", e.To, err)
+	}
+	if fromExists && fromInfo.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("the migration journal %s names %s, which is a symbolic link: rollback moves the directory itself", ref.path, e.From)
+	}
+	if toExists && toInfo.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("the migration journal %s names %s, which is a symbolic link: rollback moves the directory itself", ref.path, e.To)
 	}
 	switch e.Phase {
 	case journalPlanned, journalDone, journalRollback, journalRolledBack:
@@ -375,10 +396,6 @@ func rollbackEntry(env Env, data *safefs.Anchor, j *Journal, ref journalRef, e *
 	}
 	// To exists and From is absent: reverse the rename, after the same
 	// no-overwrite and same-filesystem checks forward used.
-	toInfo, _, err := lstatAt(env, data, e.To)
-	if err != nil {
-		return fmt.Errorf("inspect %s for rollback: %w", e.To, err)
-	}
 	if parent, perr := targetParentInfo(env, data, e.From); perr == nil && parent != nil && differentFilesystem(toInfo, parent) {
 		return fmt.Errorf("rollback: %s and %s are on different filesystems, and a folder moves only by a rename: move it back by hand first\n  $ %s\n  $ %s",
 			e.To, e.From, mkdirLine(filepath.Dir(e.From)), mvLine(e.To, e.From))
@@ -426,10 +443,15 @@ func renameAbsPublic(env Env, data *safefs.Anchor, from, to string) error {
 
 // removeCreatedDirs deletes the empty directories the journal recorded as made
 // by this migration, deepest first. A directory that holds anything is kept.
-func removeCreatedDirs(j *Journal, res *RollbackResult) {
-	if len(j.CreatedDirs) == 0 {
+// Paths under the data root are removed through its anchor; the chosen parent
+// is removed through an anchor on its own parent. Nothing outside those roots
+// is touched.
+func removeCreatedDirs(env Env, data *safefs.Anchor, j *Journal, res *RollbackResult) {
+	if len(j.CreatedDirs) == 0 || env.DataRoot == "" {
 		return
 	}
+	dataRoot := filepath.Clean(env.DataRoot)
+	chosen := filepath.Dir(dataRoot)
 	dirs := append([]string(nil), j.CreatedDirs...)
 	sort.Slice(dirs, func(i, j int) bool {
 		di := strings.Count(filepath.Clean(dirs[i]), string(filepath.Separator))
@@ -440,25 +462,46 @@ func removeCreatedDirs(j *Journal, res *RollbackResult) {
 		return dirs[i] > dirs[j]
 	})
 	for _, dir := range dirs {
-		dir = filepath.Clean(dir)
-		anchor, err := safefs.OpenAnchor(filepath.Dir(dir))
+		clean := filepath.Clean(dir)
+		if data != nil {
+			if rel, ok := relUnder(dataRoot, clean); ok && rel != "." {
+				if removeEmptyDirIn(data.Root(), rel, clean, res) {
+					continue
+				}
+				continue
+			}
+		}
+		if clean != dataRoot && clean != chosen {
+			continue
+		}
+		anchor, err := safefs.OpenAnchor(filepath.Dir(clean))
 		if err != nil {
 			continue
 		}
-		base := filepath.Base(dir)
-		info, lerr := anchor.Root().Lstat(base)
-		if lerr != nil || info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		if removeEmptyDirIn(anchor.Root(), filepath.Base(clean), clean, res) {
 			anchor.Close()
 			continue
 		}
-		empty, eerr := rootEmptyDir(anchor.Root(), base)
-		if eerr == nil && empty {
-			if rerr := anchor.Root().Remove(base); rerr == nil {
-				res.RemovedDirs = append(res.RemovedDirs, dir)
-			}
-		}
 		anchor.Close()
 	}
+}
+
+// removeEmptyDirIn removes name inside root when it is a plain empty directory,
+// and records the host path it removed.
+func removeEmptyDirIn(root *os.Root, name, host string, res *RollbackResult) bool {
+	info, err := root.Lstat(name)
+	if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	empty, err := rootEmptyDir(root, name)
+	if err != nil || !empty {
+		return false
+	}
+	if err := root.Remove(name); err != nil {
+		return false
+	}
+	res.RemovedDirs = append(res.RemovedDirs, host)
+	return true
 }
 
 // rollbackRestart is the operator's source restart suggestion: app units first,

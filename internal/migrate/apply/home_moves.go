@@ -304,6 +304,14 @@ func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor
 		return []string{why}, nil
 	}
 	expected.Plan = digest
+	if j != nil {
+		if why := journalPlanProblem(j, expected, ref.path); why != "" {
+			return []string{why}, nil
+		}
+		if err := validateJournalAuxPaths(env, j, ref.path); err != nil {
+			return []string{err.Error()}, nil
+		}
+	}
 	var items []string
 	if j != nil {
 		journalItems := preflightJournal(j, ref.path, expected, env, data)
@@ -337,13 +345,13 @@ func journalFullyRolledBack(j *Journal) bool {
 //
 //nolint:gocognit // one pass over journal phases, host state and pending targets.
 func preflightJournal(j *Journal, jpath string, expected *Journal, env Env, data *safefs.Anchor) []string {
+	if why := journalPlanProblem(j, expected, jpath); why != "" {
+		return []string{why}
+	}
+	if err := validateJournalAuxPaths(env, j, jpath); err != nil {
+		return []string{err.Error()}
+	}
 	var items []string
-	if j.Plan != expected.Plan {
-		return []string{fmt.Sprintf("the migration journal %s belongs to another plan (%s, this plan is %s): remove it only if the source is untouched", jpath, shortDigest(j.Plan), shortDigest(expected.Plan))}
-	}
-	if why := journalMismatch(j, expected); why != "" {
-		return []string{fmt.Sprintf("the migration journal %s does not match this plan's moves: %s", jpath, why)}
-	}
 	for _, e := range j.Entries {
 		switch e.Phase {
 		case journalPlanned, journalDone:
@@ -368,14 +376,22 @@ func preflightJournal(j *Journal, jpath string, expected *Journal, env Env, data
 		return false
 	}
 	for _, e := range j.Entries {
-		_, fromExists, ferr := lstatAt(env, data, e.From)
+		fromInfo, fromExists, ferr := lstatAt(env, data, e.From)
 		if ferr != nil {
 			items = append(items, fmt.Sprintf("the migration journal %s cannot inspect %s: %v", jpath, e.From, ferr))
 			continue
 		}
-		_, toExists, terr := lstatAt(env, data, e.To)
+		toInfo, toExists, terr := lstatAt(env, data, e.To)
 		if terr != nil {
 			items = append(items, fmt.Sprintf("the migration journal %s cannot inspect %s: %v", jpath, e.To, terr))
+			continue
+		}
+		if fromExists && fromInfo.Mode()&fs.ModeSymlink != 0 {
+			items = append(items, fmt.Sprintf("the migration journal %s names %s, which is a symbolic link: a journaled rename moves the directory itself", jpath, e.From))
+			continue
+		}
+		if toExists && toInfo.Mode()&fs.ModeSymlink != 0 {
+			items = append(items, fmt.Sprintf("the migration journal %s names %s, which is a symbolic link: a journaled rename moves the directory itself", jpath, e.To))
 			continue
 		}
 		switch {
@@ -405,6 +421,54 @@ func preflightJournal(j *Journal, jpath string, expected *Journal, env Env, data
 	return items
 }
 
+// journalPlanProblem names why a journal is not this plan's journal: another
+// digest or a different move list, or "" when they are the same. Every path a
+// journal carries is checked here before a run uses any of it.
+func journalPlanProblem(j, expected *Journal, jpath string) string {
+	if j.Plan != expected.Plan {
+		return fmt.Sprintf("the migration journal %s belongs to another plan (%s, this plan is %s): remove it only if the source is untouched", jpath, shortDigest(j.Plan), shortDigest(expected.Plan))
+	}
+	if why := journalMismatch(j, expected); why != "" {
+		return fmt.Sprintf("the migration journal %s does not match this plan's moves: %s", jpath, why)
+	}
+	return ""
+}
+
+// validateJournalAuxPaths checks the directories a journal records as created
+// or removed are inside the roots this migration may touch: the data root, its
+// chosen parent, or under the data root. A tampered journal cannot make
+// rollback remove an arbitrary host directory.
+func validateJournalAuxPaths(env Env, j *Journal, jpath string) error {
+	if env.DataRoot == "" {
+		if len(j.CreatedDirs) > 0 || len(j.RemovedDirs) > 0 {
+			return fmt.Errorf("the migration journal %s records directories to remove or restore, and this run has no data root", jpath)
+		}
+		return nil
+	}
+	dataRoot := filepath.Clean(env.DataRoot)
+	chosen := filepath.Dir(dataRoot)
+	for _, dir := range j.RemovedDirs {
+		clean := filepath.Clean(dir)
+		if rel, ok := relUnder(dataRoot, clean); !ok || rel == "." {
+			return fmt.Errorf("the migration journal %s records %s as a library directory it removed, which is not inside the data root %s", jpath, dir, env.DataRoot)
+		}
+	}
+	for _, dir := range j.CreatedDirs {
+		clean := filepath.Clean(dir)
+		if !filepath.IsAbs(clean) || clean == string(filepath.Separator) {
+			return fmt.Errorf("the migration journal %s records %s as a directory it created, which this migration may not remove", jpath, dir)
+		}
+		if _, ok := relUnder(dataRoot, clean); ok {
+			continue
+		}
+		if clean == chosen {
+			continue
+		}
+		return fmt.Errorf("the migration journal %s records %s as a directory it created, which is not inside the data root %s or its chosen parent %s", jpath, dir, env.DataRoot, chosen)
+	}
+	return nil
+}
+
 // journalMismatch names the first difference between a journal and the plan's
 // moves, or "" when they are the same.
 func journalMismatch(j, expected *Journal) string {
@@ -413,7 +477,7 @@ func journalMismatch(j, expected *Journal) string {
 	}
 	for i := range j.Entries {
 		a, b := j.Entries[i], expected.Entries[i]
-		if a.Kind != b.Kind || path.Clean(a.From) != path.Clean(b.From) || path.Clean(a.To) != path.Clean(b.To) {
+		if a.Kind != b.Kind || path.Clean(a.From) != path.Clean(b.From) || path.Clean(a.To) != path.Clean(b.To) || a.Key != b.Key {
 			return fmt.Sprintf("entry %d is %s %s -> %s and the plan says %s %s -> %s", i, a.Kind, a.From, a.To, b.Kind, b.From, b.To)
 		}
 	}
@@ -821,6 +885,12 @@ func (m *migration) initJournal() error {
 		return err
 	}
 	if j != nil && !journalFullyRolledBack(j) {
+		if why := journalPlanProblem(j, expected, ref.path); why != "" {
+			return errors.New(why)
+		}
+		if err := validateJournalAuxPaths(m.env, j, ref.path); err != nil {
+			return err
+		}
 		m.journal = j
 		return nil
 	}
@@ -885,44 +955,26 @@ func (m *migration) ensureMoveRoots() error {
 	}
 	chosen := filepath.Dir(filepath.Clean(m.env.DataRoot))
 	if _, err := os.Lstat(chosen); errors.Is(err, fs.ErrNotExist) {
-		created := absentChain(chosen)
 		if _, err := settingsdirs.MakeUserRoot(chosen, gid); err != nil {
 			return fmt.Errorf("create the chosen root %s: %w", chosen, err)
 		}
-		if err := m.addCreatedDirs(created); err != nil {
+		if err := m.addCreatedDirs([]string{chosen}); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return fmt.Errorf("read %s: %w", chosen, err)
 	}
 	if _, err := os.Lstat(m.env.DataRoot); errors.Is(err, fs.ErrNotExist) {
-		created := absentChain(m.env.DataRoot)
 		if _, err := settingsdirs.MakeRoot(m.env.DataRoot, m.env.PUID, m.env.PGID); err != nil {
 			return fmt.Errorf("create the data root %s: %w", m.env.DataRoot, err)
 		}
-		if err := m.addCreatedDirs(created); err != nil {
+		if err := m.addCreatedDirs([]string{filepath.Clean(m.env.DataRoot)}); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return fmt.Errorf("read %s: %w", m.env.DataRoot, err)
 	}
 	return nil
-}
-
-// absentChain lists the missing directories from the nearest existing parent
-// down to path, in creation order.
-func absentChain(path string) []string {
-	var out []string
-	for at := filepath.Clean(path); ; at = filepath.Dir(at) {
-		if _, err := os.Lstat(at); err == nil {
-			break
-		}
-		out = append([]string{at}, out...)
-		if at == filepath.Dir(at) {
-			break
-		}
-	}
-	return out
 }
 
 // saveMoveJournal writes the run's journal through the config root's handle.
@@ -988,13 +1040,19 @@ func (m *migration) runJournalEntries() error {
 	entries := m.journal.Entries
 	for i := range entries {
 		e := &entries[i]
-		_, fromExists, err := lstatAt(m.env, data, e.From)
+		fromInfo, fromExists, err := lstatAt(m.env, data, e.From)
 		if err != nil {
 			return fmt.Errorf("inspect %s: %w", e.From, err)
 		}
-		_, toExists, err := lstatAt(m.env, data, e.To)
+		toInfo, toExists, err := lstatAt(m.env, data, e.To)
 		if err != nil {
 			return fmt.Errorf("inspect %s: %w", e.To, err)
+		}
+		if fromExists && fromInfo.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("moves: journal entry %s names %s, which is a symbolic link: a journaled rename moves the directory itself", journalEntryLabel(*e), e.From)
+		}
+		if toExists && toInfo.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("moves: journal entry %s names %s, which is a symbolic link: a journaled rename moves the directory itself", journalEntryLabel(*e), e.To)
 		}
 		emptyTarget := false
 		if fromExists && toExists && e.Kind != moveKindHome {

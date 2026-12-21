@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
+	"syscall"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/safefs"
@@ -118,6 +120,15 @@ func loadJournal(config *safefs.Anchor, name string) (*Journal, error) {
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
 		return nil, fmt.Errorf("%s is a symbolic link: a migration journal must be root's own file", jpath)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file: a migration journal must be root's own file", jpath)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+		return nil, fmt.Errorf("%s is not owned by the user running box: a migration journal must be root's own file", jpath)
+	}
+	if info.Mode().Perm() != 0o600 {
+		return nil, fmt.Errorf("%s is mode %04o: a migration journal must be 0600", jpath, info.Mode().Perm())
 	}
 	raw, err := config.Root().ReadFile(name)
 	if err != nil {
