@@ -17,4 +17,15 @@ set to true in a plain Helm install (the chart refuses to render without it), an
 writes `auth.oidc.gatewayIP` from the cluster so OIDC apps reach the login at the box's own
 name.
 
+With box, the update timer and playback hold are set in `/etc/s5n/box.yaml`:
+`update.playback-hold` defaults to 24h and `off` or `0s` disables it. See
+[Keeping it current](/guides/updates/#playback-holds) for how an image-only hold keeps a
+playing app on its image and a change beyond the image holds the whole release.
+
+The playback probe for Plex uses the release Secret's `plex-token`, which box fills from
+`secrets.plexToken` or from a claimed Plex server's `Preferences.xml`. Without a token
+Plex fails open and is never held. Emby probes with `values.login` and
+`emby-user-password`; Jellyfin probes with its automation account and
+`jellyfin-box-password`.
+
 <Code code={values} lang="yaml" title="charts/s5n/values.yaml" />
