@@ -296,6 +296,14 @@ func statusHeld(f statusFacts) string {
 	for _, h := range f.Holds {
 		parts = append(parts, fmt.Sprintf("%s (rolled back from %s)", h.App, h.Avoiding.Label()))
 	}
+	seenHeld := map[string]bool{}
+	for _, h := range f.State.Playback {
+		if h.App == "" || seenHeld[h.App] {
+			continue
+		}
+		seenHeld[h.App] = true
+		parts = append(parts, h.App)
+	}
 	if len(parts) == 0 {
 		return ""
 	}
@@ -328,12 +336,25 @@ func statusAppRows(f statusFacts) []say.Row {
 			row.Mark, row.Facts = say.MarkFailed, []string{statusNotReadyFact(app, f.Now, f.Booted)}
 			row.Command = logsCommand(app.Name)
 		}
-		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App)} {
+		for _, fact := range []string{statusHold(f, app.App), statusPin(f, app.App), statusPlaybackFact(f, app.App)} {
 			if fact != "" {
 				row.Facts = append(row.Facts, fact)
 			}
 		}
 		rows = append(rows, row)
+	}
+	// A playback hold outliving its app's row (an app that is not running) is
+	// still a row here so status names every held app from update.json.
+	shown := make(map[string]bool, len(f.Apps))
+	for _, app := range f.Apps {
+		shown[app.App] = true
+	}
+	for _, h := range f.State.Playback {
+		if h.App == "" || shown[h.App] {
+			continue
+		}
+		shown[h.App] = true
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: h.App, Facts: []string{statusPlaybackFact(f, h.App)}})
 	}
 	// An app the values switch on that the release does not run is one box holds off,
 	// and the receipt says why: the files keep what the person asked for.
@@ -445,6 +466,38 @@ func statusHold(f statusFacts, app string) string {
 		if h.App == app {
 			return "held: rolled back from " + h.Avoiding.Label()
 		}
+	}
+	return ""
+}
+
+// statusPlaybackFact is a playback-held app's row ending, worded as the summary's
+// held segment is: "held: update waiting for 1 stream until ..." or "held: update
+// waiting; pod changes beyond its image until ...".
+func statusPlaybackFact(f statusFacts, app string) string {
+	for _, h := range f.State.Playback {
+		if h.App != app {
+			continue
+		}
+		var line string
+		if h.Whole {
+			reason := h.Reason
+			if reason == "" {
+				reason = "pod changes beyond its image"
+			}
+			line = "held: update waiting; " + reason
+		} else if h.Streams > 0 {
+			word := "streams"
+			if h.Streams == 1 {
+				word = "stream"
+			}
+			line = fmt.Sprintf("held: update waiting for %d %s", h.Streams, word)
+		} else {
+			line = "held: update waiting"
+		}
+		if !h.Deadline.IsZero() {
+			line += " until " + h.Deadline.Local().Format("Jan 2 15:04")
+		}
+		return line
 	}
 	return ""
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/notice"
+	"github.com/swizzin/s5n/internal/playback"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -102,6 +103,7 @@ func (o *updateFlags) runOptions(step release.Options, grantAnswerChanged bool) 
 		Check:              *o.check,
 		Retry:              *o.retry,
 		GrantAnswerChanged: grantAnswerChanged,
+		Timer:              *o.timer,
 	}
 }
 
@@ -520,12 +522,16 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 			}
 			return ch.Pins.K0s, nil
 		},
-		Confirm:    confirmer(out, yes),
-		State:      update.FileState{Path: o.statePath()},
-		Notify:     func(_ context.Context, n update.Notice) { tell(n) },
-		BoxVersion: version,
-		Floor:      update.InstallFloor,
-		Say:        out,
+		Confirm:      confirmer(out, yes),
+		State:        update.FileState{Path: o.statePath()},
+		Notify:       func(_ context.Context, n update.Notice) { tell(n) },
+		BoxVersion:   version,
+		Floor:        update.InstallFloor,
+		Say:          out,
+		PlaybackHold: conf.PlaybackHold,
+		OpenSecret: func(namespace string) (playback.SecretReader, error) {
+			return release.NewSecret(kc, namespace)
+		},
 	}
 	res, err := up.Run(ctx, o.runOptions(stepOpts, answerChanged))
 	if err != nil {
