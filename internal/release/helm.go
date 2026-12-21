@@ -141,6 +141,9 @@ type ReleaseState struct {
 	// Chart is the deployed chart from Helm's own record: name, version,
 	// annotations and variants.yaml. Variants is nil when the record has none.
 	Chart Chart
+	// Values is the deployed release's configuration: the effective document the
+	// chart was rendered with, so a comparison renders what actually runs.
+	Values map[string]any
 }
 
 // State reads the chart version, revision and status: what is running, which an
@@ -158,6 +161,9 @@ func (h *Helm) State(_ context.Context) (ReleaseState, error) {
 		return ReleaseState{}, fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
 	}
 	state := ReleaseState{Exists: true, Revision: acc.Version(), Status: acc.Status()}
+	if config, err := configOf(rel); err == nil {
+		state.Values = config
+	}
 	var ch *chartv2.Chart
 	switch c := acc.Chart().(type) {
 	case *chartv2.Chart:
