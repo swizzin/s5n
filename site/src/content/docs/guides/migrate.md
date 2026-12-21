@@ -1,6 +1,6 @@
 ---
 title: Coming from another install
-description: Move a seedbox you already run on Kubernetes onto s5n, keeping its apps' settings, torrents and media servers.
+description: Move a seedbox you already run on Kubernetes or a single-user classic swizzin host onto s5n, keeping its apps' settings, torrents and media servers.
 ---
 
 `box migrate` takes a seedbox you already run on Kubernetes (your own manifests or another
@@ -27,7 +27,7 @@ are never moved beyond a top-level directory rename.
 sudo box migrate discover
 ```
 
-`--source swizzin` reads a classic swizzin host instead of a cluster. Without `--source`, box detects swizzin and Kubernetes and refuses if both are present; pass `--source swizzin` or `--source kubernetes` to pick one. Only single-user boxes are supported. A box with more than one swizzin user is refused. Cutover and apply for a swizzin source are not available yet.
+`--source swizzin` reads a classic swizzin host instead of a cluster. Without `--source`, box detects swizzin and Kubernetes and refuses if both are present; pass `--source swizzin` or `--source kubernetes` to pick one. Only single-user boxes are supported. A box with more than one swizzin user is refused. Cutover proves nginx and the swizzin units are stopped before it writes the final snapshot, and apply moves the data trees into box's layout.
 
 This reads the cluster, or manifests you saved from it (`--from-dir`), and writes a
 migration snapshot: every supported app it found, the paths and addresses they use, and
@@ -116,6 +116,14 @@ Keel watching box's namespaces).
 
 If everything passes, the migration is applied.
 
+If a migration fails before the new apps are switched on, move the data back with `--rollback`:
+
+```bash
+sudo box migrate apply --rollback ./migrate-final.tar.gz
+```
+
+This renames the migrated data back in reverse order, removes the `~/data` link and empty directories the migration made, and prints how to restart the source. It refuses once a new-box app is switched on or new data exists.
+
 ## Try it first
 
 ```bash
@@ -177,6 +185,5 @@ account, its results, and its schedules and saved servers.
 Anything else the source runs is left alone and listed in the report.
 
 :::note
-Migrating from a Docker install (such as Saltbox) or a bare-metal swizzin install is on the
-[roadmap](/project/roadmap/).
+Migrating from a Docker install (such as Saltbox) is on the [roadmap](/project/roadmap/).
 :::
