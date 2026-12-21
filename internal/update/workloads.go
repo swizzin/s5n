@@ -9,8 +9,10 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/swizzin/s5n/internal/kube"
@@ -200,6 +202,60 @@ func (w *Workloads) Health(ctx context.Context, moving []string) (Health, error)
 	}
 	health.Restarts = restarts
 	return health, nil
+}
+
+// ReplaceStuck deletes each StatefulSet pod that is still on an old revision and
+// whose container the runtime refused to create. Kubernetes leaves such a pod in
+// place for good ("Forced rollback" in its StatefulSet docs). Nothing is running in
+// it, so nothing is interrupted.
+func (w *Workloads) ReplaceStuck(ctx context.Context) error {
+	sets, err := w.statefulSets(ctx)
+	if err != nil {
+		return err
+	}
+	want := make(map[types.UID]string, len(sets))
+	for i := range sets {
+		if sets[i].Status.ObservedGeneration >= sets[i].Generation {
+			want[sets[i].UID] = sets[i].Status.UpdateRevision
+		}
+	}
+	pods, err := w.pods(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range pods {
+		pod := &pods[i]
+		owner := metav1.GetControllerOf(pod)
+		if owner == nil || want[owner.UID] == "" || pod.DeletionTimestamp != nil ||
+			pod.Labels[appsv1.ControllerRevisionHashLabelKey] == want[owner.UID] || !refusedByRuntime(pod) {
+			continue
+		}
+		uid := pod.UID
+		err := w.cs.CoreV1().Pods(w.namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &uid},
+		})
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("delete the stuck pod %s in %s: %w", pod.Name, w.namespace, err)
+		}
+	}
+	return nil
+}
+
+// refusedByRuntime reports whether the runtime refused to create one of the pod's
+// containers and none of them is running.
+func refusedByRuntime(pod *corev1.Pod) bool {
+	refused := false
+	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, s := range statuses {
+			if s.State.Running != nil {
+				return false
+			}
+			if s.State.Waiting != nil && (s.State.Waiting.Reason == "CreateContainerError" || s.State.Waiting.Reason == "CreateContainerConfigError") {
+				refused = true
+			}
+		}
+	}
+	return refused
 }
 
 // rolledOut: every StatefulSet has rolled out its generation with all replicas

@@ -253,19 +253,20 @@ func releaseHistory(hist []helmrelease.Releaser) notDeployed {
 const noEarlierRevisionWhy = "there is no earlier revision to roll back to"
 
 // NoEarlierRevision reports whether err is the refusal for a release with no
-// deployed revision or earlier revision to roll back to; uninstalling it clears it.
+// deployed revision or earlier revision to roll back to; ClearFailedInstall clears it.
 func NoEarlierRevision(err error) bool {
 	subject, ok := say.SubjectOf(err)
 	return ok && subject.Why == noEarlierRevisionWhy
 }
 
 // refusal is the row a person reads: the revision Helm left, and the one command
-// that clears it. box does not roll back or uninstall a release itself (docs/box.md).
+// that clears it. box never rolls back a release itself, and only bootstrap removes
+// one, when no install ever succeeded (docs/box.md).
 func (d notDeployed) refusal(release, namespace string) error {
 	if d.Status == "" {
 		d.Status = "unknown"
 	}
-	command := fmt.Sprintf("helm uninstall %s -n %s && box apply", release, namespace)
+	command := "sudo box bootstrap"
 	why := noEarlierRevisionWhy
 	if d.Back > 0 {
 		// Server-side, Helm's rollback applies as its own field manager and
@@ -283,6 +284,63 @@ func (d notDeployed) refusal(release, namespace string) error {
 			release, namespace, d.Status, why),
 	}
 }
+
+// ClearFailedInstall uninstalls a release no revision of which ever succeeded, and waits
+// for its objects to go. The history is read again here, so a release that once
+// succeeded is refused. The claims and volumes are box's and the chart keeps its Secret, so
+// data, settings and generated passwords stay.
+func (h *Helm) ClearFailedInstall(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := h.deployedRelease()
+	if err == nil {
+		return fmt.Errorf("release %s in %s is not a failed first install", h.Release, h.Namespace)
+	}
+	if !NoEarlierRevision(err) {
+		return err
+	}
+	if err := h.refuseRunningInstall(); err != nil {
+		return err
+	}
+	un := action.NewUninstall(h.cfg)
+	un.DisableHooks = true
+	un.IgnoreNotFound = true
+	un.WaitStrategy = helmkube.StatusWatcherStrategy
+	un.DeletionPropagation = "foreground"
+	un.Timeout = clearTimeout
+	if _, err := un.Run(h.Release); err != nil {
+		return fmt.Errorf("remove the failed first install of %s in %s: %w", h.Release, h.Namespace, err)
+	}
+	return nil
+}
+
+// refuseRunningInstall refuses a pending revision young enough for another run to be
+// installing it: commands share their lock, so a second bootstrap can get here.
+func (h *Helm) refuseRunningInstall() error {
+	hist, err := h.cfg.Releases.History(h.Release)
+	if err != nil {
+		return fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
+	}
+	for _, r := range hist {
+		acc, err := helmrelease.NewAccessor(r)
+		if err != nil {
+			return fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
+		}
+		until := acc.DeployedAt().Add(pendingInstallAge)
+		if strings.HasPrefix(acc.Status(), "pending-") && time.Now().Before(until) {
+			return fmt.Errorf("another run may still be installing %s. If none is, run `sudo box bootstrap` again after %s",
+				h.Release, until.Local().Format("15:04"))
+		}
+	}
+	return nil
+}
+
+// pendingInstallAge is past any install box still waits on (timeout).
+const pendingInstallAge = time.Hour
+
+// clearTimeout is how long the failed install's pods have to stop.
+const clearTimeout = 5 * time.Minute
 
 // Upgrade installs or upgrades and waits. The install path is Helm's Install
 // action, so an existing release cannot be adopted by accident. SkipHooks

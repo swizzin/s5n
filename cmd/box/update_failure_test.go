@@ -39,14 +39,14 @@ func TestAnUpdatePlanFailureKeepsTheRefusalCommand(t *testing.T) {
 		Name:    release.ReleaseName,
 		Facts:   []string{"revision 1", "failed"},
 		Why:     "there is no earlier revision to roll back to",
-		Command: "helm uninstall s5n -n testbox && box apply",
+		Command: "sudo box bootstrap",
 		Err:     errors.New("a release named s5n exists in testbox but is not deployed (status \"failed\"); there is no earlier revision to roll back to"),
 	}
 	err := reportUpdateFailure(out, update.Result{}, refusal)
 	if !say.ReportedBy(err) {
 		t.Fatalf("the refusal is not marked as drawn")
 	}
-	for _, want := range []string{"✗ s5n", "revision 1 · failed", "helm uninstall s5n -n testbox && box apply"} {
+	for _, want := range []string{"✗ s5n", "revision 1 · failed", "sudo box bootstrap"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("the refusal row is missing %q:\n%s", want, buf.String())
 		}

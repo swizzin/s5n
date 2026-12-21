@@ -148,6 +148,8 @@ func (f *fakeRelease) State(context.Context) (release.ReleaseState, error) {
 // fakeCluster's scale-to-zero empties pods for the settle wait; its failures
 // are per count so a stop can fail while the restart works.
 type fakeCluster struct {
+	// replaced counts the gate's passes over pods no rollout can replace.
+	replaced int
 	replicas map[string]int32
 	pods     map[string]int
 	healthy  bool
@@ -196,6 +198,11 @@ func (f *fakeCluster) Gone(_ context.Context, app string) (bool, error) {
 		return false, nil
 	}
 	return f.pods[app] == 0, nil
+}
+
+func (f *fakeCluster) ReplaceStuck(context.Context) error {
+	f.replaced++
+	return nil
 }
 
 func (f *fakeCluster) Health(_ context.Context, moving []string) (Health, error) {

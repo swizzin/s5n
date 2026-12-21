@@ -57,6 +57,9 @@ type Cluster interface {
 	// Health reads whether every StatefulSet is ready and which moved apps keep
 	// exiting; an app that kept its image cannot be this step's fault.
 	Health(ctx context.Context, moving []string) (Health, error)
+	// ReplaceStuck deletes pods a rollout cannot replace: a StatefulSet waits for
+	// its old pod to be ready, and one the runtime refused never is.
+	ReplaceStuck(ctx context.Context) error
 	// Running reads each app's asked-for reference and reported digest: what
 	// runs, which an apply compares with what it will render.
 	Running(ctx context.Context) (map[string]Running, error)
@@ -377,6 +380,9 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 	question := fmt.Sprintf("update %s from %s to %s?", res.Name, res.Installed, res.Target)
 	if res.Installed == res.Target {
 		question = fmt.Sprintf("move %s's pinned images?", res.Name)
+		if opts.GrantAnswerChanged {
+			question = fmt.Sprintf("apply the AppArmor change to %s?", res.Name)
+		}
 	}
 	ok, err := u.Confirm.Ask(question, false)
 	if err != nil {
@@ -1618,6 +1624,9 @@ func waitHealthy(ctx context.Context, rel Release, cluster Cluster, moving []str
 
 	since := make(map[string]time.Time, len(moving))
 	waited, err := wait.Until(ctx, g.Budget, g.Poll, func(ctx context.Context) (bool, error) {
+		if err := cluster.ReplaceStuck(ctx); err != nil {
+			return false, err
+		}
 		health, err := cluster.Health(ctx, moving)
 		if err != nil {
 			return false, err

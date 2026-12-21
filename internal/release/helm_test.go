@@ -3,6 +3,7 @@ package release
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
 	v1release "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage"
@@ -219,7 +221,7 @@ func TestAFailedReleaseSaysHowToRecover(t *testing.T) {
 	want := strings.Join([]string{
 		"✗ s5n            revision 1 · failed",
 		"                 there is no earlier revision to roll back to",
-		"                 $ helm uninstall s5n -n testbox && box apply",
+		"                 $ sudo box bootstrap",
 		"",
 	}, "\n")
 	if got := screen.String(); got != want {
@@ -267,8 +269,8 @@ func TestTheRefusalNamesTheRevisionToRollBackTo(t *testing.T) {
 }
 
 // A revision Helm left pending (an apply killed mid-write) has no deployed
-// revision to go back to either, so the uninstall is the way out.
-func TestAPendingRevisionWithNothingDeployedNamesTheUninstall(t *testing.T) {
+// revision to go back to either, so bootstrap is the way out.
+func TestAPendingRevisionWithNothingDeployedNamesBootstrap(t *testing.T) {
 	h := helmWithReleases(t)
 	storedRelease(t, h, 1, common.StatusPendingUpgrade, "0.4.0")
 
@@ -280,7 +282,48 @@ func TestAPendingRevisionWithNothingDeployedNamesTheUninstall(t *testing.T) {
 	if !ok {
 		t.Fatalf("Deployed = %v, want a refusal row", err)
 	}
-	if want := "helm uninstall s5n -n testbox && box apply"; subject.Command != want {
+	if want := "sudo box bootstrap"; subject.Command != want {
 		t.Fatalf("the row names %q, want %q", subject.Command, want)
+	}
+}
+
+func TestClearFailedInstallRemovesOnlyWhatNeverRan(t *testing.T) {
+	for name, tc := range map[string]struct {
+		statuses []common.Status
+		age      time.Duration
+		want     string
+	}{
+		"failed first install":    {statuses: []common.Status{common.StatusFailed}},
+		"interrupted long ago":    {statuses: []common.Status{common.StatusPendingInstall}, age: 2 * time.Hour},
+		"may still be running":    {statuses: []common.Status{common.StatusPendingInstall}, want: "may still be installing"},
+		"a revision ran":          {statuses: []common.Status{common.StatusSuperseded, common.StatusFailed}, want: "roll back to revision 1"},
+		"deployed":                {statuses: []common.Status{common.StatusDeployed}, want: "not a failed first install"},
+		"nothing to clear at all": {want: "not a failed first install"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := helmWithReleases(t)
+			h.cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+			for i, status := range tc.statuses {
+				rel := &v1release.Release{
+					Name: h.Release, Namespace: h.Namespace, Version: i + 1,
+					Info:  &v1release.Info{Status: status, LastDeployed: time.Now().Add(-tc.age)},
+					Chart: &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "s5n", Version: "0.4.0", APIVersion: "v2"}},
+				}
+				if err := h.cfg.Releases.Create(rel); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := h.ClearFailedInstall(context.Background())
+			hist, _ := h.cfg.Releases.History(h.Release)
+			if tc.want == "" {
+				if err != nil || len(hist) != 0 {
+					t.Fatalf("err = %v, %d revisions left, want it gone", err, len(hist))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || len(hist) != len(tc.statuses) {
+				t.Fatalf("err = %v, %d revisions left, want %q and nothing removed", err, len(hist), tc.want)
+			}
+		})
 	}
 }

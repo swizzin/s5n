@@ -112,6 +112,8 @@ type appArmorAnswerChange struct {
 	Rewritten bool
 	Before    bool
 	After     bool
+	// NeedsRestart says the parser is there, but containerd started without it.
+	NeedsRestart bool
 }
 
 // updateSeedbox loads the grant and values and splices the host's AppArmor answer
@@ -123,7 +125,8 @@ func updateSeedbox(grantPath, valuesPath string, pathsInNode, check bool) (*seed
 		return nil, change, err
 	}
 	change.Before = grantAppArmor(sb)
-	answer := hostAppArmorAnswer(pathsInNode)
+	answer, needsRestart := appArmorAnswerFrom(change.Before, pathsInNode)
+	change.NeedsRestart = needsRestart
 	change.Changed = change.Before != answer
 	change.After = answer
 	if !change.Changed || check {
@@ -136,10 +139,14 @@ func updateSeedbox(grantPath, valuesPath string, pathsInNode, check bool) (*seed
 	return sb, change, nil
 }
 
-// reportAppArmorChange prints the one plain row when the answer flips true to false.
+// reportAppArmorChange prints one row when the answer flips true to false, or
+// stays off until the server restarts.
 func reportAppArmorChange(out say.Reporter, change appArmorAnswerChange) {
 	if change.Changed && change.Before && !change.After {
 		out.Rows([]say.Row{appArmorOffRow()})
+	}
+	if change.NeedsRestart {
+		out.Rows([]say.Row{appArmorRestartRow()})
 	}
 }
 

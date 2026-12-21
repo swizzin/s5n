@@ -33,6 +33,9 @@ type fakeRelease struct {
 	// chartVersion is what State reports and Upgrade keeps.
 	chartVersion string
 
+	// cleared counts failed first installs removed.
+	cleared int
+
 	upgrades int
 	upgraded []map[string]any
 	revision int
@@ -56,6 +59,12 @@ func (f *fakeRelease) Deployed(context.Context) (map[string]any, bool, error) {
 		return nil, false, f.deployedErr
 	}
 	return f.values, f.exists, nil
+}
+
+func (f *fakeRelease) ClearFailedInstall(context.Context) error {
+	f.cleared++
+	f.deployedErr = nil
+	return nil
 }
 
 // Exists is the record in any state, which Deployed refuses: a first install
@@ -319,6 +328,8 @@ type fakes struct {
 	// the step the caller ran.
 	pins       func(context.Context, *seedbox.Seedbox, Chart, map[string]any) (map[string]any, error)
 	pinDigests map[string]string
+	// clearFailedInstall is what only bootstrap asks for.
+	clearFailedInstall bool
 	// host is the machine the settings directories live on; the fakes start with
 	// one where configure already made them all.
 	host *fakeDirHost
@@ -412,6 +423,7 @@ func (f *fakes) apply(t *testing.T) (Result, error) {
 		f.app.OpenSecret = func(string) (SecretKeys, error) { return f.secret, nil }
 	}
 	opts.NetworkProof = f.netProof
+	opts.ClearFailedInstall = f.clearFailedInstall
 	opts.Pins = f.pins
 	opts.PinDigests = f.pinDigests
 	return f.app.Apply(context.Background(), opts)
@@ -1553,5 +1565,37 @@ func TestABareApplySaysItIsReadingTheRelease(t *testing.T) {
 	}
 	if !strings.Contains(f.out.String(), "s5n "+testChart(t).Version) {
 		t.Fatalf("the chart row is not after the read:\n%s", f.out)
+	}
+}
+
+// A first install that failed is removed only when bootstrap asks for it, and only
+// after the confirm.
+func TestAFailedFirstInstallIsClearedOnlyWhenAsked(t *testing.T) {
+	failed := notDeployed{Revision: 1, Status: "failed"}.refusal(ReleaseName, "testbox")
+	for name, tc := range map[string]struct {
+		asked, declined bool
+		err             error
+		cleared         int
+	}{
+		"apply refuses":              {err: failed},
+		"bootstrap clears it":        {asked: true, err: failed, cleared: 1},
+		"a no clears nothing":        {asked: true, declined: true, err: failed},
+		"a revision that ran stays":  {asked: true, err: notDeployed{Revision: 2, Status: "failed", Back: 1}.refusal(ReleaseName, "testbox")},
+		"a healthy release is alone": {asked: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakes(t)
+			f.store.nsExists = true
+			f.rel.deployedErr = tc.err
+			f.clearFailedInstall = tc.asked
+			f.app.Confirm = &say.Plain{W: f.out, In: strings.NewReader(""), Yes: !tc.declined}
+			_, err := f.apply(t)
+			if f.rel.cleared != tc.cleared {
+				t.Fatalf("cleared = %d, want %d (err %v)", f.rel.cleared, tc.cleared, err)
+			}
+			if installs := tc.err == nil || tc.cleared == 1; installs != (f.rel.upgrades == 1) {
+				t.Fatalf("upgrades = %d, err %v\n%s", f.rel.upgrades, err, f.out)
+			}
+		})
 	}
 }

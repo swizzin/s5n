@@ -50,17 +50,24 @@ const (
 // appArmorOffRow is update's one plain row when the host's AppArmor answer flips
 // from true to false.
 func appArmorOffRow() say.Row {
-	return say.Row{
-		Mark:  say.MarkNote,
-		Name:  "AppArmor",
-		State: "off",
-		Facts: []string{"pods will run without the runtime's default profile", "install apparmor and run `sudo box update` to turn it back on"},
-	}
+	return appArmorRow("pods will run without the runtime's default profile", "to turn it back on, install apparmor, restart the server and run `sudo box update`")
+}
+
+// appArmorRestartRow says why the answer stays off after apparmor is installed.
+func appArmorRestartRow() say.Row {
+	return appArmorRow("apparmor is installed, but the cluster started without it", "restart the server, then run `sudo box update` to turn it on")
+}
+
+func appArmorRow(facts ...string) say.Row {
+	return say.Row{Mark: say.MarkNote, Name: "AppArmor", State: "off", Facts: facts}
 }
 
 // hostAppArmorRoot is the filesystem root AppArmor host reads use; a test points
 // it at a temporary root instead of the host.
 var hostAppArmorRoot = ""
+
+// hostAppArmorBooted is when the host at that root booted.
+var hostAppArmorBooted = hostBooted
 
 // hostAppArmorEnsure installs the runtime profile and k0s drop-in; a test
 // replaces it to watch configure's call.
@@ -70,6 +77,28 @@ var hostAppArmorEnsure = hostapparmor.Ensure
 // is enforced and these are not a test node's paths.
 func hostAppArmorAnswer(pathsInNode bool) bool {
 	return !pathsInNode && hostapparmor.Enabled(hostAppArmorRoot)
+}
+
+// appArmorAnswerFrom is the answer to write over the grant's current one. An off
+// answer turns on only once containerd supports it: a parser installed after
+// containerd started would leave every pod refused.
+func appArmorAnswerFrom(before, pathsInNode bool) (answer, needsRestart bool) {
+	answer = hostAppArmorAnswer(pathsInNode)
+	if answer && !before && hostapparmor.RuntimeMissedParser(hostAppArmorRoot, hostAppArmorBooted()) {
+		return false, true
+	}
+	return answer, false
+}
+
+// setupAppArmorAnswer is appArmorAnswerFrom over the grant on disk; a grant that
+// is missing or cannot be read has no answer to keep.
+func setupAppArmorAnswer(grantPath, valuesPath string, pathsInNode bool) bool {
+	before := false
+	if sb, err := seedbox.Load(grantPath, valuesPath); err == nil {
+		before = grantAppArmor(sb)
+	}
+	answer, _ := appArmorAnswerFrom(before, pathsInNode)
+	return answer
 }
 
 // grantAppArmor reads the grant's global.appArmor answer; a missing or non-bool
@@ -1351,7 +1380,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		// --paths-in-node is the kind e2e's switch and a kind node cannot enforce
 		// AppArmor: record false there so kind pods stay unconfined, and the host's
 		// answer on a real k0s host.
-		AppArmor:  func() bool { return !o.pathsInNode && setup.AppArmorEnabled("/") },
+		AppArmor:  func() bool { return setupAppArmorAnswer(*o.grantPath, *o.valuesPath, o.pathsInNode) },
 		NodePorts: nodePorts(kubeconfig),
 		Installed: boxIsInstalled(kubeconfig),
 		Schema:    chart.Schema,
@@ -1407,6 +1436,8 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				// Every name init decided: a serving self-signed host still has
 				// work to re-issue.
 				HostsAll: true,
+				// Only bootstrap starts a failed first install over.
+				ClearFailedInstall: o.command == "bootstrap",
 				// The anchor follows this run's issuer; a first init has no
 				// Certificate to read.
 				AnchorIssuer: req.Issuer,

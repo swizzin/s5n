@@ -12,7 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
 )
@@ -140,6 +143,62 @@ func profileLoaded(root, name string) bool {
 	}
 	return false
 }
+
+// RuntimeMissedParser reports whether containerd started before the parser was
+// installed, and so decided AppArmor is unsupported until it restarts. Its default
+// profile in the kernel proves the opposite. booted is the host's boot time. What
+// cannot be read answers false, because it proves nothing.
+func RuntimeMissedParser(root string, booted time.Time) bool {
+	if booted.IsZero() || profileLoaded(root, containerdProfileName) {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(rootOr(root), parserFile))
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	// The change time is when the package landed; the modified time is the build's.
+	installed := time.Unix(st.Ctim.Unix())
+	started, ok := containerdStarted(root, booted)
+	return ok && started.Before(installed)
+}
+
+// containerdStarted is when the oldest running containerd started. Docker's own can
+// be newer than the cluster's, so the oldest is the careful answer.
+func containerdStarted(root string, booted time.Time) (time.Time, bool) {
+	stats, err := filepath.Glob(filepath.Join(rootOr(root), "proc/[0-9]*/stat"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var oldest time.Time
+	for _, path := range stats {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid ...: the start is field 22, in ticks since boot.
+		_, rest, ok := strings.Cut(string(raw), " (containerd) ")
+		fields := strings.Fields(rest)
+		if !ok || len(fields) < 20 {
+			continue
+		}
+		ticks, err := strconv.ParseInt(fields[19], 10, 64)
+		if err != nil {
+			continue
+		}
+		started := booted.Add(time.Duration(ticks) * time.Second / userHZ)
+		if oldest.IsZero() || started.Before(oldest) {
+			oldest = started
+		}
+	}
+	return oldest, !oldest.IsZero()
+}
+
+// userHZ is the tick /proc counts in, fixed by the kernel's ABI on amd64 and arm64.
+const userHZ = 100
 
 // DropInPresent reports whether the k0scontroller systemd drop-in is on disk.
 func DropInPresent(root string) bool {

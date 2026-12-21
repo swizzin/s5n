@@ -407,7 +407,7 @@ func TestAnUndeployedReleaseLeavesNoReleaseToKeep(t *testing.T) {
 			Name:    release.ReleaseName,
 			Facts:   []string{"revision 1", "failed"},
 			Why:     "there is no earlier revision to roll back to",
-			Command: "helm uninstall s5n -n testbox && box apply",
+			Command: "sudo box bootstrap",
 			Err:     context.DeadlineExceeded,
 		}
 	}

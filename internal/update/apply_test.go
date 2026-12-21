@@ -474,6 +474,8 @@ type applyClient struct {
 	log        *callLog
 }
 
+func (c *applyClient) ClearFailedInstall(context.Context) error { return nil }
+
 func (c *applyClient) Deployed(context.Context) (map[string]any, bool, error) {
 	return c.deployed, true, nil
 }

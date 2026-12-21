@@ -933,13 +933,13 @@ func TestStatusNeverSaysOkWithoutAnAnswer(t *testing.T) {
 	f.Unreachable, f.Installed = false, ""
 	f.Failed = &say.Subject{Name: "s5n", Facts: []string{"revision 1", "failed"},
 		Why:     "there is no earlier revision to roll back to",
-		Command: "helm uninstall s5n -n s5n && box apply"}
+		Command: "sudo box bootstrap"}
 	if got := statusProblems(f); got != "● 1 problem" {
 		t.Fatalf("a failed release's summary = %q, want ● 1 problem", got)
 	}
 	var buf bytes.Buffer
 	statusScreen(f, &say.Plain{W: &buf})
-	for _, want := range []string{"revision 1", "failed", "$ helm uninstall s5n -n s5n && box apply"} {
+	for _, want := range []string{"revision 1", "failed", "$ sudo box bootstrap"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Fatalf("the screen does not have %q:\n%s", want, buf.String())
 		}

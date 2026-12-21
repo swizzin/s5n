@@ -77,6 +77,9 @@ type ReleaseClient interface {
 	// Upgrade installs or upgrades, waits, and returns the new revision.
 	Upgrade(ctx context.Context, chart Chart, values map[string]any) (revision int, err error)
 
+	// ClearFailedInstall uninstalls a release no revision of which ever succeeded.
+	ClearFailedInstall(ctx context.Context) error
+
 	// Receipt reads the wiring receipt; ErrNoReceipt means not yet, not a fault.
 	Receipt(ctx context.Context) (Receipt, error)
 }
@@ -402,6 +405,9 @@ type Options struct {
 	// RunHooks makes the release install even when nothing changed, so `box
 	// update` can run the wiring on an already-deployed version.
 	RunHooks bool
+	// ClearFailedInstall removes a first install that never succeeded, after the confirm,
+	// and installs again; only `box bootstrap` sets it. Without it, apply refuses.
+	ClearFailedInstall bool
 	// OutsideOnly runs only the steps outside the Helm release (host certificates,
 	// host CA and login) and returns before storage, snapshots or the chart. Update
 	// uses it to repair a half-finished root re-key when the release is already current.
@@ -656,9 +662,12 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	// A missing namespace is a missing release; do not ask Helm.
 	var deployed map[string]any
 	var installed ReleaseState
-	exists := false
+	exists, clearFailed := false, false
 	if nsp.Exists {
 		deployed, exists, err = client.Deployed(ctx)
+		if opts.ClearFailedInstall && NoEarlierRevision(err) {
+			clearFailed, err = true, nil
+		}
 		if err != nil {
 			return res, err
 		}
@@ -800,6 +809,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 			r.List("", details)
 		}
 	}
+	if clearFailed {
+		r.List("failed install", []string{"remove what the failed first install left; downloads, media and app settings stay"})
+	}
 	a.printPlan(r, nsp, plan, removals)
 	if len(hostPlan.Hosts) > 0 {
 		lines := make([]string, 0, len(hostPlan.Hosts))
@@ -851,6 +863,15 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		if err := mergeTransient(values, extra); err != nil {
 			return res, err
 		}
+	}
+
+	if clearFailed {
+		handle := r.Start(say.Op{Name: "failed install", Label: "removing the failed first install", Budget: clearTimeout})
+		if err := client.ClearFailedInstall(ctx); err != nil {
+			handle.Failed(err)
+			return res, err
+		}
+		handle.Done("removed")
 	}
 
 	// The settings directories go here, after the question and before any cluster

@@ -1274,9 +1274,13 @@ so the fix is the values file or the grant. The one state box refuses is a relea
 deployed revision at all — a first install that failed, or a `helm rollback` that failed
 itself — and the row it prints names the command that clears it:
 
-- **No revision ever ran.** `helm uninstall s5n -n <namespace> && box apply` removes the
-  empty release and installs it again. The claims, the volumes and the data are box's, not
-  the release's, so the uninstall keeps them and the install reuses them.
+- **No revision ever succeeded.** `sudo box bootstrap` removes the failed release and
+  installs it again. It is the one command that uninstalls a release, and only when Helm's
+  history has no revision that succeeded. A first install whose apps run but whose wiring
+  failed counts, so those apps stop while it installs again. The claims, the volumes and the
+  data are box's, and the chart keeps its Secret, so the uninstall leaves them and the
+  install reuses them. A pending revision under an hour old is refused, because another run
+  may still be installing it.
 - **A revision ran.** `helm rollback s5n <revision> -n <namespace> --server-side=false` returns the
   release to it, and `box apply` lands the files on top. The flag is not optional: box applies
   every chart object as field manager `box`, so Helm's server-side rollback applies as `helm`
