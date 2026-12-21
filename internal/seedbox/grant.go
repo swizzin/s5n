@@ -72,10 +72,10 @@ var GrantKeys = []Rule{
 
 	{Path: "global.puid", Why: "the uid every file on the data volume is owned by"},
 	{Path: "global.pgid", Why: "the gid every file on the data volume is owned by"},
-	// The host's answer, not a chart tuning: kubelet refuses any AppArmor profile on a
-	// host without it, so the chart may name the runtime's only where this host has one,
-	// and a host's path profile can take an unconfined pod and deny its config path.
-	{Path: "global.appArmor", BoxOnly: true, Why: "whether this host enforces AppArmor: the chart names the runtime's default profile only where kubelet will accept it"},
+	// The host's answer, not a chart tuning: kubelet and containerd refuse any AppArmor
+	// profile on a host without support and the parser, so the chart may name the
+	// runtime's only where both accept it, and a host's path profile can deny its config.
+	{Path: "global.appArmor", BoxOnly: true, Why: "whether this host enforces AppArmor for kubelet and containerd: the chart names the runtime's default profile only where both will accept it"},
 
 	{Path: "storage.data.path", BoxOnly: true, Why: "where this box's downloads and media live on the host"},
 	{Path: "storage.config.path", BoxOnly: true, Why: "where this box's app configs live on the host"},

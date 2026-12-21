@@ -85,7 +85,21 @@ func Enabled(root string) bool {
 	if !parserInstalled(r) {
 		return false
 	}
-	data, err := os.ReadFile(filepath.Join(r, enabledFile))
+	return enabledParameter(r)
+}
+
+// KernelEnabled reports whether the kernel exposes AppArmor enabled, by kubelet's
+// test alone: securityfs exists and the enabled parameter starts with "Y" and more.
+func KernelEnabled(root string) bool {
+	r := rootOr(root)
+	if _, err := os.Stat(filepath.Join(r, securityFS)); err != nil {
+		return false
+	}
+	return enabledParameter(r)
+}
+
+func enabledParameter(root string) bool {
+	data, err := os.ReadFile(filepath.Join(root, enabledFile))
 	return err == nil && len(data) > 1 && data[0] == 'Y'
 }
 
@@ -140,7 +154,7 @@ func Ensure(ctx context.Context, opts Options) (changed bool, err error) {
 	root := rootOr(opts.Root)
 	state := Probe(root)
 	if !state.Enabled || !state.Restricted {
-		if !state.Enabled && os.Getenv("container") == "" {
+		if !parserInstalled(root) || (!state.Enabled && os.Getenv("container") == "") {
 			// Without AppArmor or the parser the drop-in names a profile the
 			// kernel cannot load; retire any bridge an earlier box left.
 			return remove(ctx, opts)
@@ -292,11 +306,13 @@ func appArmorMacroExists(root, name string) bool {
 	return err == nil
 }
 
-// Reload reloads the profile text when present and the parser exists.
+// Reload reloads the profile text when present and the parser exists; without
+// the parser it retires any bridge left behind so no drop-in names it.
 func Reload(ctx context.Context, opts Options) error {
 	root := rootOr(opts.Root)
 	if !parserInstalled(root) {
-		return nil
+		_, err := remove(ctx, opts)
+		return err
 	}
 	profilePath := filepath.Join(root, profileFile)
 	if _, err := os.Stat(profilePath); errors.Is(err, os.ErrNotExist) {
@@ -320,6 +336,7 @@ func Remove(ctx context.Context, opts Options) error {
 func remove(ctx context.Context, opts Options) (bool, error) {
 	root := rootOr(opts.Root)
 	changed := false
+	var reloadErr error
 	dropInPath := filepath.Join(root, dropInFile)
 	removedDropIn, err := removeFile(dropInPath)
 	if err != nil {
@@ -330,7 +347,7 @@ func remove(ctx context.Context, opts Options) (bool, error) {
 		// Removes the drop-in directory only when it is empty.
 		_ = os.Remove(filepath.Dir(dropInPath)) //nolint:forbidigo // the box-owned drop-in directory under /etc, root's
 		if err := runHost(ctx, opts, "systemctl", "daemon-reload"); err != nil {
-			return changed, fmt.Errorf("systemctl daemon-reload: %w", err)
+			reloadErr = fmt.Errorf("systemctl daemon-reload: %w", err)
 		}
 	}
 	profilePath := filepath.Join(root, profileFile)
@@ -342,13 +359,13 @@ func remove(ctx context.Context, opts Options) (bool, error) {
 			_ = runHost(ctx, opts, "apparmor_parser", "-R", profilePath)
 		}
 		if _, err := removeFile(profilePath); err != nil {
-			return changed, fmt.Errorf("remove %s: %w", profilePath, err)
+			return changed, errors.Join(reloadErr, fmt.Errorf("remove %s: %w", profilePath, err))
 		}
 		changed = true
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return changed, fmt.Errorf("stat %s: %w", profilePath, err)
+		return changed, errors.Join(reloadErr, fmt.Errorf("stat %s: %w", profilePath, err))
 	}
-	return changed, nil
+	return changed, reloadErr
 }
 
 // writeIfChanged writes path atomically when its bytes differ, creating the

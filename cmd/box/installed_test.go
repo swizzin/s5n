@@ -421,6 +421,18 @@ func TestAnUndeployedReleaseLeavesNoReleaseToKeep(t *testing.T) {
 	})(context.Background()); err == nil {
 		t.Fatal("a plain read error was swallowed")
 	}
+	rollback := say.Subject{
+		Name:    release.ReleaseName,
+		Facts:   []string{"revision 2", "failed"},
+		Why:     "roll back to revision 1, then apply again",
+		Command: "helm rollback s5n 1 -n testbox --server-side=false && box apply",
+		Err:     context.DeadlineExceeded,
+	}
+	if _, err := noUndeployedRelease(func(context.Context) (release.ReleaseState, error) {
+		return release.ReleaseState{}, rollback
+	})(context.Background()); err == nil {
+		t.Fatal("a failed upgrade with a good revision to roll back to was treated as no release")
+	}
 	src := &releasedCharts{newest: newestVersion}
 	charts := &chartRelease{flags: initChartFlags(t, "--chart-repo", testChartRepo), source: src}
 	order := &applyOrder{}

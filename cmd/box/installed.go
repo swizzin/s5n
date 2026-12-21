@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/release"
-	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/update"
 )
@@ -88,7 +87,7 @@ func thisBoxRelease(kubeconfig, recordPath, grantPath, valuesPath string) (relea
 func noUndeployedRelease(read releaseReader) releaseReader {
 	return func(ctx context.Context) (release.ReleaseState, error) {
 		state, err := read(ctx)
-		if _, ok := say.SubjectOf(err); ok {
+		if release.NoEarlierRevision(err) {
 			return release.ReleaseState{}, nil
 		}
 		return state, err

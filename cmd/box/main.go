@@ -95,8 +95,7 @@ func warnExternalAppArmorRecord(rec *bootstrap.Record, pathsInNode bool, out say
 	if pathsInNode || rec == nil || rec.Source != bootstrap.SourceExternal {
 		return
 	}
-	state := hostapparmor.Probe(hostAppArmorRoot)
-	if state.Enabled && state.Restricted {
+	if hostapparmor.KernelEnabled(hostAppArmorRoot) && hostapparmor.Restricted(hostAppArmorRoot) {
 		out.Warn(appArmorExternalWarning)
 	}
 }
@@ -115,19 +114,18 @@ func warnApplyAppArmor(recordPath string, pathsInNode bool, sb *seedbox.Seedbox,
 	if rec == nil {
 		return nil
 	}
-	if rec.Source == bootstrap.SourceK0sManaged && grantAppArmor(sb) && !hostAppArmorAnswer(pathsInNode) {
+	if grantAppArmor(sb) && !hostAppArmorAnswer(pathsInNode) {
 		out.Warn(appArmorGrantWarning)
-		return nil
-	}
-	state := hostapparmor.Probe(hostAppArmorRoot)
-	if !state.Enabled || !state.Restricted {
 		return nil
 	}
 	switch rec.Source {
 	case bootstrap.SourceExternal:
-		out.Warn(appArmorExternalWarning)
+		if hostapparmor.KernelEnabled(hostAppArmorRoot) && hostapparmor.Restricted(hostAppArmorRoot) {
+			out.Warn(appArmorExternalWarning)
+		}
 	case bootstrap.SourceK0sManaged:
-		if !grantAppArmor(sb) || !hostapparmor.Loaded(hostAppArmorRoot) || !hostapparmor.DropInPresent(hostAppArmorRoot) {
+		state := hostapparmor.Probe(hostAppArmorRoot)
+		if state.Enabled && state.Restricted && (!grantAppArmor(sb) || !hostapparmor.Loaded(hostAppArmorRoot) || !hostapparmor.DropInPresent(hostAppArmorRoot)) {
 			out.Warn(appArmorStaleWarning)
 		}
 	}

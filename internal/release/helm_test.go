@@ -109,6 +109,21 @@ func TestHelmStateRefusesAFailedRelease(t *testing.T) {
 	}
 }
 
+func TestNoEarlierRevisionOnlyMatchesAFailedFirstInstall(t *testing.T) {
+	first := helmWithReleases(t)
+	storedRelease(t, first, 1, common.StatusFailed, "0.4.0")
+	if _, err := first.State(context.Background()); !NoEarlierRevision(err) {
+		t.Fatalf("State = %v, want the first-install refusal matched", err)
+	}
+
+	upgrade := helmWithReleases(t)
+	storedRelease(t, upgrade, 1, common.StatusSuperseded, "0.4.0")
+	storedRelease(t, upgrade, 2, common.StatusFailed, "0.4.1")
+	if _, err := upgrade.State(context.Background()); NoEarlierRevision(err) {
+		t.Fatalf("State = %v, want the rollback refusal matched as having a good revision", err)
+	}
+}
+
 // TestHelmExistsSeesAReleaseInAnyState: undo asks this, so a failed install must
 // answer yes where Deployed answers an error.
 func TestHelmExistsSeesAReleaseInAnyState(t *testing.T) {

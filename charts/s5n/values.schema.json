@@ -78,7 +78,7 @@
         "appArmor": {
           "type": "boolean",
           "default": false,
-          "description": "Whether every pod names the runtime's default AppArmor profile. box reads the host at configure and writes the answer here; false everywhere else, because a kubelet on a host without AppArmor refuses a pod that names one."
+          "description": "Whether every pod names the runtime's default AppArmor profile. box reads the host at configure and writes the answer here; false everywhere else, because kubelet or containerd refuses a pod that names one without AppArmor support and its apparmor_parser."
         }
       }
     },

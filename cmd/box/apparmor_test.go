@@ -333,7 +333,7 @@ func checkApplyAppArmorWarning(t *testing.T, source bootstrap.Source, enabled, r
 		t.Fatalf("warnApplyAppArmor: %v", err)
 	}
 	want := ""
-	if !pathsInNode && source == bootstrap.SourceK0sManaged && grant && !enabled {
+	if !pathsInNode && source != "" && grant && !enabled {
 		want = "! " + testGrantAppArmorWarning + "\n"
 	}
 	restrictedHost := !pathsInNode && enabled && restricted
@@ -587,8 +587,8 @@ func TestABrokenGrantHealsOnUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("updateSeedbox: %v", err)
 	}
-	if !change.Rewritten || !change.Before || change.After {
-		t.Fatalf("change = %+v, want rewritten true -> false", change)
+	if !change.Changed || !change.Rewritten || !change.Before || change.After {
+		t.Fatalf("change = %+v, want changed and rewritten true -> false", change)
 	}
 	if grantAppArmor(sb) {
 		t.Fatal("the returned seedbox still answers true")
@@ -609,6 +609,75 @@ func TestABrokenGrantHealsOnUpdate(t *testing.T) {
 	for _, want := range []string{"· AppArmor", "off", "pods will run without the runtime's default profile", "install apparmor and run `sudo box update` to turn it back on"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("notice row missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestUpdateCheckShowsTheBrokenGrantFlipWithoutWriting(t *testing.T) {
+	useHostAppArmorRoot(t, appArmorParserlessHost(t))
+	dir := t.TempDir()
+	grantPath := filepath.Join(dir, "grant.yaml")
+	body := "namespace: testbox\nglobal:\n  puid: 1000\n  pgid: 1000\n  appArmor: true\n"
+	if err := os.WriteFile(grantPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, change, err := updateSeedbox(grantPath, filepath.Join(dir, "values.yaml"), false, true)
+	if err != nil {
+		t.Fatalf("updateSeedbox(check): %v", err)
+	}
+	if !change.Changed || change.Rewritten || !change.Before || change.After {
+		t.Fatalf("change = %+v, want a reported but unwritten true -> false", change)
+	}
+	data, err := os.ReadFile(grantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != body {
+		t.Fatalf("--check rewrote the grant:\n%s", data)
+	}
+	var out bytes.Buffer
+	reportAppArmorChange(&say.Plain{W: &out}, change)
+	if !strings.Contains(out.String(), "AppArmor") || !strings.Contains(out.String(), "off") {
+		t.Fatalf("--check does not show the AppArmor flip:\n%s", out.String())
+	}
+}
+
+func TestExternalWarningsSurviveMissingParser(t *testing.T) {
+	root := appArmorParserlessHost(t)
+	useHostAppArmorRoot(t, root)
+	var out bytes.Buffer
+	if err := warnExternalAppArmor(appArmorRecordPath(t, bootstrap.SourceExternal), false, &say.Plain{W: &out}); err != nil {
+		t.Fatalf("warnExternalAppArmor: %v", err)
+	}
+	if want := "! " + testExternalAppArmorWarning + "\n"; out.String() != want {
+		t.Fatalf("external warning = %q, want %q", out.String(), want)
+	}
+	out.Reset()
+	if err := warnApplyAppArmor(appArmorRecordPath(t, bootstrap.SourceExternal), false, appArmorGrantBox(t, "namespace: testbox\n"), &say.Plain{W: &out}); err != nil {
+		t.Fatalf("warnApplyAppArmor: %v", err)
+	}
+	if want := "! " + testExternalAppArmorWarning + "\n"; out.String() != want {
+		t.Fatalf("apply external warning = %q, want %q", out.String(), want)
+	}
+}
+
+func TestUpdateRetiresAStaleBridgeOnAParserlessHost(t *testing.T) {
+	root := appArmorParserlessHost(t)
+	useHostAppArmorRoot(t, root)
+	for _, rel := range []string{"etc/apparmor.d/s5n-runtime", "etc/systemd/system/k0scontroller.service.d/10-s5n-apparmor.conf"} {
+		writeAppArmorFile(t, filepath.Join(root, rel), "stale\n")
+	}
+	useHostAppArmorEnsure(t, func(ctx context.Context, opts hostapparmor.Options) (bool, error) {
+		opts.Run = func(context.Context, string, ...string) error { return nil }
+		return hostapparmor.Ensure(ctx, opts)
+	})
+	rec := &bootstrap.Record{Source: bootstrap.SourceK0sManaged}
+	if err := retireUnsupportedHostAppArmor(context.Background(), rec); err != nil {
+		t.Fatalf("retireUnsupportedHostAppArmor: %v", err)
+	}
+	for _, rel := range []string{"etc/apparmor.d/s5n-runtime", "etc/systemd/system/k0scontroller.service.d/10-s5n-apparmor.conf"} {
+		if _, err := os.Stat(filepath.Join(root, rel)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survived the retirement: %v", rel, err)
 		}
 	}
 }

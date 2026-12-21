@@ -137,6 +137,20 @@ func TestEnabledRestrictedAndProbe(t *testing.T) {
 	}
 }
 
+func TestKernelEnabledIgnoresTheParser(t *testing.T) {
+	root := appArmorRoot(t, "Y\n", one())
+	if !KernelEnabled(root) {
+		t.Fatal("KernelEnabled = false on an enabled kernel")
+	}
+	root = withoutParser(t, root)
+	if !KernelEnabled(root) {
+		t.Fatal("KernelEnabled = false without the parser")
+	}
+	if Enabled(root) {
+		t.Fatal("Enabled = true without the parser")
+	}
+}
+
 func TestEnabledMatchesContainerdContainerCheck(t *testing.T) {
 	root := appArmorRoot(t, "Y\n", one())
 	if !Enabled(root) {
@@ -292,6 +306,24 @@ func TestEnsureSkipsAndRetiresStaleBridgeWithoutParser(t *testing.T) {
 			t.Errorf("Ensure ran the parser without it: %q", call)
 		}
 	}
+
+	t.Setenv("container", "1")
+	for _, p := range []string{filepath.Join(root, profileFile), filepath.Join(root, dropInFile)} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("stale\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.calls = nil
+	changed, err = Ensure(context.Background(), Options{Root: root, Run: r.run})
+	if err != nil {
+		t.Fatalf("Ensure retiring a stale bridge in a container environment: %v", err)
+	}
+	if !changed || DropInPresent(root) {
+		t.Error("Ensure left or hid the stale drop-in without a parser in a container environment")
+	}
 }
 
 func TestEnsureDoesNothingUnlessEnabledAndRestricted(t *testing.T) {
@@ -414,24 +446,35 @@ func TestReload(t *testing.T) {
 	}
 }
 
-func TestReloadSkipsWithoutParser(t *testing.T) {
+func TestReloadSkipsAndRetiresStaleBridgeWithoutParser(t *testing.T) {
 	root := withoutParser(t, appArmorRoot(t, "Y\n", one()))
-	profilePath := filepath.Join(root, profileFile)
-	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(profilePath, []byte(wantProfile), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	r := &fakeRunner{}
 	if err := Reload(context.Background(), Options{Root: root, Run: r.run}); err != nil {
 		t.Fatalf("Reload without a parser: %v", err)
 	}
 	if len(r.calls) != 0 {
-		t.Errorf("Reload ran commands without a parser: %q", r.calls)
+		t.Errorf("Reload ran commands on a host with no bridge: %q", r.calls)
+	}
+	profilePath := filepath.Join(root, profileFile)
+	dropInPath := filepath.Join(root, dropInFile)
+	for _, p := range []string{profilePath, dropInPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("stale\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Reload(context.Background(), Options{Root: root, Run: r.run}); err != nil {
+		t.Fatalf("Reload retiring a stale bridge: %v", err)
 	}
 	if DropInPresent(root) {
-		t.Error("Reload wrote a drop-in without a parser")
+		t.Error("Reload left a drop-in without a parser")
+	}
+	for _, call := range r.calls {
+		if strings.HasPrefix(call, "apparmor_parser") {
+			t.Errorf("Reload ran the parser without it: %q", call)
+		}
 	}
 }
 

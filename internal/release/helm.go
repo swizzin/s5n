@@ -250,6 +250,15 @@ func releaseHistory(hist []helmrelease.Releaser) notDeployed {
 	return d
 }
 
+const noEarlierRevisionWhy = "there is no earlier revision to roll back to"
+
+// NoEarlierRevision reports whether err is the refusal for a release with no
+// deployed revision or earlier revision to roll back to; uninstalling it clears it.
+func NoEarlierRevision(err error) bool {
+	subject, ok := say.SubjectOf(err)
+	return ok && subject.Why == noEarlierRevisionWhy
+}
+
 // refusal is the row a person reads: the revision Helm left, and the one command
 // that clears it. box does not roll back or uninstall a release itself (docs/box.md).
 func (d notDeployed) refusal(release, namespace string) error {
@@ -257,7 +266,7 @@ func (d notDeployed) refusal(release, namespace string) error {
 		d.Status = "unknown"
 	}
 	command := fmt.Sprintf("helm uninstall %s -n %s && box apply", release, namespace)
-	why := "there is no earlier revision to roll back to"
+	why := noEarlierRevisionWhy
 	if d.Back > 0 {
 		// Server-side, Helm's rollback applies as its own field manager and
 		// conflicts with every field box owns; --server-side=false is Helm's

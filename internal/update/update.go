@@ -383,6 +383,11 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	if !ok {
+		if opts.GrantAnswerChanged {
+			if err := restoreGrantAnswer(opts.Apply); err != nil {
+				return res, err
+			}
+		}
 		u.report().Line("oh heck, nvm")
 		return res, release.ErrCancelled
 	}
@@ -418,6 +423,21 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("%s is on %s, but the pins could not be written: %w", res.Name, res.Target, err)
 	}
 	return res, nil
+}
+
+// restoreGrantAnswer puts back the AppArmor answer a declined update would have
+// applied, so the next run still sees the difference.
+func restoreGrantAnswer(opts release.Options) error {
+	sb, err := seedbox.Load(opts.GrantPath, opts.ValuesPath)
+	if err != nil {
+		return err
+	}
+	global, _ := sb.Grant.Map()["global"].(map[string]any)
+	on, _ := global["appArmor"].(bool)
+	if err := sb.SetGrant("global.appArmor", !on); err != nil {
+		return fmt.Errorf("restore the AppArmor answer in %s: %w", opts.GrantPath, err)
+	}
+	return nil
 }
 
 // k0sPath is what the one-minor rule reads: the version this host runs, when its cluster
@@ -499,8 +519,13 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if opts.Retry {
 		res.Retried = newestHeld(state.Failed)
 		if res.Retried == "" {
-			res.NothingHeld = true
-			return res, nil
+			if opts.GrantAnswerChanged {
+				// A changed AppArmor answer still re-applies the current release.
+				opts.Retry = false
+			} else {
+				res.NothingHeld = true
+				return res, nil
+			}
 		}
 	}
 
@@ -521,12 +546,16 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		// A held release the box already runs, or one it has moved past, is a step
 		// that ended: a passing step drops the failures at or below it.
 		if cmp, cmpErr := compareVersions(res.Retried, installed.ChartVersion); cmpErr != nil || cmp <= 0 {
-			res.NothingHeld = true
-			if cmpErr == nil && cmp == 0 {
-				// The failure a person is looking at: name the app still down.
-				res.notReady = u.notReadyOnRetry(ctx, res)
+			if opts.GrantAnswerChanged {
+				opts.Retry, res.Retried, res.notReady = false, "", nil
+			} else {
+				res.NothingHeld = true
+				if cmpErr == nil && cmp == 0 {
+					// The failure a person is looking at: name the app still down.
+					res.notReady = u.notReadyOnRetry(ctx, res)
+				}
+				return res, nil
 			}
-			return res, nil
 		}
 	}
 

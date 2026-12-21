@@ -1,6 +1,9 @@
 package update
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -79,6 +82,75 @@ func TestAChangedGrantAnswerReappliesACurrentFailedRelease(t *testing.T) {
 	if len(h.app.calls) == 0 || h.app.calls[0].ChartVersion != "0.4.0" {
 		t.Fatalf("applies = %+v, want the current release reapplied", h.app.calls)
 	}
+}
+
+// A retry with nothing held still re-applies a current box whose AppArmor answer
+// changed.
+func TestARetryWithAChangedGrantAnswerReappliesACurrentBox(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+
+	res, err := h.u.Run(t.Context(), Options{
+		Apply:              release.Options{GrantPath: h.grant, ValuesPath: h.values},
+		Retry:              true,
+		GrantAnswerChanged: true,
+	})
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if res.NothingHeld {
+		t.Fatalf("retry stopped at nothing held:\n%s", h.out)
+	}
+	if len(res.Steps) != 1 || res.Steps[0].From != "0.4.0" || res.Steps[0].To != "0.4.0" {
+		t.Fatalf("steps = %+v, want one same-release step", res.Steps)
+	}
+	if len(h.app.calls) == 0 || h.app.calls[0].ChartVersion != "0.4.0" {
+		t.Fatalf("applies = %+v, want the current release reapplied", h.app.calls)
+	}
+}
+
+// Declining an update leaves the previous AppArmor answer in the grant so the next
+// update still sees the change and re-applies it.
+func TestADeclinedChangedGrantAnswerRestoresTheGrant(t *testing.T) {
+	grant, err := os.ReadFile("testdata/grant.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	grantPath := filepath.Join(dir, "grant.yaml")
+	valuesPath := filepath.Join(dir, "values.yaml")
+	values, err := os.ReadFile("testdata/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(valuesPath, values, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(grant), "global:\n  puid: 1000\n  pgid: 1000\n", "global:\n  puid: 1000\n  pgid: 1000\n  appArmor: false\n", 1)
+	if err := os.WriteFile(grantPath, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.confirm.answer = false
+	if _, err := h.u.Run(t.Context(), Options{
+		Apply:              release.Options{GrantPath: grantPath, ValuesPath: valuesPath},
+		GrantAnswerChanged: true,
+	}); !errors.Is(err, release.ErrCancelled) {
+		t.Fatalf("update decline = %v, want ErrCancelled", err)
+	}
+	if got := string(mustReadFile(t, grantPath)); !strings.Contains(got, "appArmor: true") {
+		t.Fatalf("declined update did not restore the previous answer:\n%s", got)
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 // An unchanged grant answer leaves a current box current: no apply, no question.

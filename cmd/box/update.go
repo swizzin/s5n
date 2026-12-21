@@ -15,6 +15,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/attention"
 	"github.com/swizzin/s5n/internal/bootstrap"
+	"github.com/swizzin/s5n/internal/hostapparmor"
 	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/notice"
 	"github.com/swizzin/s5n/internal/release"
@@ -104,16 +105,17 @@ func (o *updateFlags) runOptions(step release.Options, grantAnswerChanged bool) 
 	}
 }
 
-// appArmorAnswerChange is what updateSeedbox did to the grant's AppArmor answer.
+// appArmorAnswerChange is what updateSeedbox found or did to the grant's AppArmor
+// answer.
 type appArmorAnswerChange struct {
+	Changed   bool
 	Rewritten bool
 	Before    bool
 	After     bool
 }
 
 // updateSeedbox loads the grant and values and splices the host's AppArmor answer
-// when it differs. A check writes nothing and reports no change, leaving the
-// re-apply to the next real run.
+// when it differs. A check reports the difference without writing the grant.
 func updateSeedbox(grantPath, valuesPath string, pathsInNode, check bool) (*seedbox.Seedbox, appArmorAnswerChange, error) {
 	change := appArmorAnswerChange{}
 	sb, err := seedbox.Load(grantPath, valuesPath)
@@ -122,15 +124,41 @@ func updateSeedbox(grantPath, valuesPath string, pathsInNode, check bool) (*seed
 	}
 	change.Before = grantAppArmor(sb)
 	answer := hostAppArmorAnswer(pathsInNode)
-	if change.Before == answer || check {
-		change.After = change.Before
+	change.Changed = change.Before != answer
+	change.After = answer
+	if !change.Changed || check {
 		return sb, change, nil
 	}
 	if err := sb.SetGrant("global.appArmor", answer); err != nil {
 		return nil, change, fmt.Errorf("write the AppArmor answer to %s: %w", grantPath, err)
 	}
-	change.Rewritten, change.After = true, answer
+	change.Rewritten = true
 	return sb, change, nil
+}
+
+// reportAppArmorChange prints the one plain row when the answer flips true to false.
+func reportAppArmorChange(out say.Reporter, change appArmorAnswerChange) {
+	if change.Changed && change.Before && !change.After {
+		out.Rows([]say.Row{appArmorOffRow()})
+	}
+}
+
+// retireUnsupportedHostAppArmor removes a stale bridge on a parser-less host
+// before update plans, since a failed release stops it before converge does.
+func retireUnsupportedHostAppArmor(ctx context.Context, rec *bootstrap.Record) error {
+	if rec == nil || rec.Source != bootstrap.SourceK0sManaged {
+		return nil
+	}
+	if hostAppArmorRoot == "" && geteuid() != 0 {
+		return nil
+	}
+	if hostapparmor.Enabled(hostAppArmorRoot) {
+		return nil
+	}
+	if _, err := hostAppArmorEnsure(ctx, hostapparmor.Options{Root: hostAppArmorRoot}); err != nil {
+		return fmt.Errorf("retire the AppArmor runtime bridge: %w", err)
+	}
+	return nil
 }
 
 // selfUpdateOptions is the version, release page, package and hold.
@@ -359,9 +387,12 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 	if err != nil {
 		return err
 	}
-	answerChanged := answer.Rewritten
-	if answer.Rewritten && answer.Before && !answer.After {
-		out.Rows([]say.Row{appArmorOffRow()})
+	answerChanged := answer.Changed
+	reportAppArmorChange(out, answer)
+	if !*o.check && !o.pathsInNode {
+		if err := retireUnsupportedHostAppArmor(ctx, rec); err != nil {
+			return err
+		}
 	}
 	warnExternalAppArmorRecord(rec, o.pathsInNode, out)
 	// The grant gives the notices the namespace and the box's name.

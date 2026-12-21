@@ -40,9 +40,10 @@ can run the check will run it.
 
 ## AppArmor
 
-`box configure` also checks whether the host enforces AppArmor. If it does, every pod runs
-under the runtime's default profile. If it doesn't, no profile is named, because a kubelet
-without AppArmor refuses a pod that names one.
+`box configure` also checks whether the host enforces AppArmor and has its parser,
+`/sbin/apparmor_parser`. If both are there, every pod runs under the runtime's default
+profile. If not, no profile is named, because kubelet or containerd refuses a pod that
+names one.
 
 ## Storage paths
 
