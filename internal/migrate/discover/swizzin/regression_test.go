@@ -3,12 +3,14 @@ package swizzin
 import (
 	"context"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/internal/migrate/bencode"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/seedpath"
 )
@@ -629,5 +631,183 @@ func TestStoredPathUnderChosenDataRootIsRewritten(t *testing.T) {
 	}
 	if _, err := plan.Parse(raw); err != nil {
 		t.Fatalf("plan.Parse: %v\n%s", err, raw)
+	}
+}
+
+func TestRtorrentSessionPathRoundTripsWithHomeMove(t *testing.T) {
+	f := newFixture(t)
+	f.lock("rtorrent")
+	f.write("/home/alice/.rtorrent.rc", "session.path.set = /home/alice/.session\nnetwork.port_range.set = 50100-50100\ndirectory.default.set = /home/alice/torrents/rtorrent\n")
+	f.mkdir("/home/alice/.session")
+	f.mkdir("/home/alice/torrents/rtorrent")
+	f.unit("rtorrent@alice.service", "[Service]\nUser=%i\n")
+	f.write("/etc/nginx/apps/rutorrent.conf", "location /rutorrent {\n  auth_basic \"What's the password?\";\n}\n")
+	reader := NewWith(Options{Root: f.root, Mounts: fixtureMounts()})
+	res, err := readFixture(t, f, reader, nil)
+	if err != nil {
+		t.Fatalf("discover.Read: %v", err)
+	}
+	raw, err := yaml.Marshal(res.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Parse(raw); err != nil {
+		t.Fatalf("discovered plan does not round-trip: %v\n%s", err, raw)
+	}
+	if got, ok := res.Plan.Rewrite("rtorrent", "/home/alice/.session"); !ok || got != "/config/sessions" {
+		t.Fatalf("Rewrite(/home/alice/.session) = %q (%v), want /config/sessions", got, ok)
+	}
+}
+
+func TestRtorrentRelativeSessionPathInConfigTree(t *testing.T) {
+	f := newFixture(t)
+	f.lock("rtorrent")
+	f.write("/home/alice/.rtorrent.rc", "session.path.set = ./session\nnetwork.port_range.set = 50100-50100\n")
+	f.mkdir("/home/alice/session")
+	f.unit("rtorrent@alice.service", "[Service]\nUser=%i\n")
+	f.write("/etc/nginx/apps/rutorrent.conf", "location /rutorrent {\n  auth_basic \"What's the password?\";\n}\n")
+	reader := NewWith(Options{Root: f.root, Mounts: fixtureMounts()})
+	res, err := readFixture(t, f, reader, nil)
+	if err != nil {
+		t.Fatalf("discover.Read: %v", err)
+	}
+	app, ok := res.Inventory.App("rtorrent")
+	if !ok {
+		t.Fatalf("inventory has no rtorrent")
+	}
+	found := false
+	for _, e := range app.Config.Entries {
+		if e.From == "/home/alice/session" && e.To == "session" && e.Dir {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("rtorrent ConfigTree omits the relative session directory: %+v", app.Config.Entries)
+	}
+	if got, ok := res.Plan.Rewrite("rtorrent", "/home/alice/session"); !ok || got != "/config/sessions" {
+		t.Fatalf("Rewrite(/home/alice/session) = %q (%v), want /config/sessions", got, ok)
+	}
+}
+
+//nolint:gocognit // one test walks both custom session path shapes end to end.
+func TestRtorrentCustomSessionMagnetPlaceholderIsConfigNotData(t *testing.T) {
+	for _, tc := range []struct{ name, dir string }{
+		{"dot session dir", "/home/alice/.session"},
+		{"plain session dir", "/home/alice/session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.lock("rtorrent")
+			f.write("/home/alice/.rtorrent.rc", "session.path.set = "+tc.dir+"\nnetwork.port_range.set = 50100-50100\n")
+			f.mkdir(tc.dir)
+			rel := strings.TrimPrefix(tc.dir, "/home/alice/")
+			v := bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
+				{Key: []byte("info"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
+					{Key: []byte("name"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("Show")}},
+				}}},
+				{Key: []byte("rtorrent"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
+					{Key: []byte("directory"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte(tc.dir)}},
+					{Key: []byte("state"), Value: bencode.Value{Kind: bencode.Int, Int: 1}},
+				}}},
+			}}
+			raw, err := bencode.Encode(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.write(path.Join(tc.dir, "abc.torrent.rtorrent"), string(raw))
+			f.write(path.Join(tc.dir, "abc.meta"), "magnet metadata\n")
+			f.unit("rtorrent@alice.service", "[Service]\nUser=%i\n")
+			f.write("/etc/nginx/apps/rutorrent.conf", "location /rutorrent {\n  auth_basic \"What's the password?\";\n}\n")
+			reader := NewWith(Options{Root: f.root, Mounts: fixtureMounts()})
+			res, err := readFixture(t, f, reader, nil)
+			if err != nil {
+				t.Fatalf("discover.Read refused the custom-session magnet fixture: %v", err)
+			}
+			for _, m := range res.Plan.HomeMoves {
+				if m.From == tc.dir || strings.HasPrefix(m.From, tc.dir+"/") {
+					t.Fatalf("the session directory became a home move: %+v", res.Plan.HomeMoves)
+				}
+			}
+			if got, ok := res.Plan.Rewrite("rtorrent", tc.dir); !ok || got != "/config/sessions" {
+				t.Fatalf("Rewrite(%s) = %q (%v), want /config/sessions", tc.dir, got, ok)
+			}
+			app, _ := res.Inventory.App("rtorrent")
+			found := false
+			for _, e := range app.Config.Entries {
+				if e.From == tc.dir && e.To == rel && e.Dir {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("ConfigTree omits %s -> %s: %+v", tc.dir, rel, app.Config.Entries)
+			}
+			rawPlan, err := yaml.Marshal(res.Plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := plan.Parse(rawPlan); err != nil {
+				t.Fatalf("discovered plan does not round-trip: %v\n%s", err, rawPlan)
+			}
+		})
+	}
+}
+
+func TestRtorrentSessionPathOutsideHomeIsRefused(t *testing.T) {
+	for _, bad := range []string{"/etc", "/home/alice/../../etc"} {
+		t.Run(bad, func(t *testing.T) {
+			f := newFixture(t)
+			f.lock("rtorrent")
+			f.write("/home/alice/.rtorrent.rc", "session.path.set = "+bad+"\nnetwork.port_range.set = 50100-50100\n")
+			f.unit("rtorrent@alice.service", "[Service]\nUser=%i\n")
+			f.write("/etc/nginx/apps/rutorrent.conf", "location /rutorrent {\n  auth_basic \"What's the password?\";\n}\n")
+			reader := NewWith(Options{Root: f.root, Mounts: fixtureMounts()})
+			_, err := readFixture(t, f, reader, nil)
+			if err == nil || !strings.Contains(err.Error(), "outside the owner's home") {
+				t.Fatalf("discover.Read = %v, want the outside-home refusal", err)
+			}
+		})
+	}
+}
+
+func TestRtorrentCustomSessionPathIsInConfigTreeAndPlan(t *testing.T) {
+	f := newFixture(t)
+	f.lock("rtorrent")
+	f.write("/home/alice/.rtorrent.rc", "session.path.set = /home/alice/.session\nnetwork.port_range.set = 50100-50100\n")
+	f.mkdir("/home/alice/.session")
+	f.unit("rtorrent@alice.service", "[Service]\nUser=%i\n")
+	f.write("/etc/nginx/apps/rutorrent.conf", "location /rutorrent {\n  auth_basic \"What's the password?\";\n}\n")
+	reader := NewWith(Options{Root: f.root, Mounts: fixtureMounts()})
+	res, err := readFixture(t, f, reader, nil)
+	if err != nil {
+		t.Fatalf("discover.Read: %v", err)
+	}
+	app, ok := res.Inventory.App("rtorrent")
+	if !ok {
+		t.Fatalf("inventory has no rtorrent: %+v", res.Inventory.Apps)
+	}
+	foundEntry := false
+	for _, e := range app.Config.Entries {
+		if e.From == "/home/alice/.session" && e.To == ".session" && e.Dir {
+			foundEntry = true
+		}
+	}
+	if !foundEntry {
+		t.Fatalf("rtorrent ConfigTree omits the rc session directory: %+v", app.Config.Entries)
+	}
+	planApp, ok := res.Plan.Apps["rtorrent"]
+	if !ok {
+		t.Fatalf("plan has no rtorrent app: %v", sortedAppNames(res.Plan))
+	}
+	foundRule := false
+	for _, r := range planApp.Paths {
+		if r.From == "/home/alice/.session" && r.To == "/config/sessions" {
+			foundRule = true
+		}
+	}
+	if !foundRule {
+		t.Fatalf("rtorrent path rules omit /home/alice/.session -> /config/sessions: %+v", planApp.Paths)
+	}
+	if got, ok := res.Plan.Rewrite("rtorrent", "/home/alice/.session"); !ok || got != "/config/sessions" {
+		t.Fatalf("Rewrite(/home/alice/.session) = %q (%v), want /config/sessions", got, ok)
 	}
 }

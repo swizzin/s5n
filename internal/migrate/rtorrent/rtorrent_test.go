@@ -20,12 +20,17 @@ func testPlan() *plan.Plan {
 		Version: plan.Version,
 		Data:    []plan.Data{{Root: "/srv/library", Downloads: "Downloads", Media: "media"}},
 		Apps: map[string]plan.App{
-			"rtorrent": {Paths: []plan.PathRule{
-				{From: "/config", To: "/config"},
-				{From: "/home/u/torrents", To: "/data/downloads"},
-				{From: "/home/u/.sessions", To: "/config/sessions"},
-				{From: "/home/u/rwatch", To: "/data/downloads/watch"},
-			}},
+			"rtorrent": {
+				Home:     "/home/u",
+				HomeHost: "/home/u",
+				Paths: []plan.PathRule{
+					{From: "/config", To: "/config"},
+					{From: "/home/u/torrents", To: "/data/downloads"},
+					{From: "/home/u/.sessions", To: "/config/sessions"},
+					{From: "/home/u/.session", To: "/config/sessions"},
+					{From: "/home/u/rwatch", To: "/data/downloads/watch"},
+				},
+			},
 		},
 	}
 }
@@ -102,6 +107,9 @@ func TestPeerPortReadsTheRcRange(t *testing.T) {
 func TestRCTranslation(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, rcRel, sourceRC)
+	if err := os.MkdirAll(filepath.Join(dir, dotSessionsRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	rep, err := run(t, dir, false)
 	if err != nil {
 		t.Fatalf("write: %v", err)
@@ -205,13 +213,18 @@ func sessionTorrent(t *testing.T, dir, name string, state int64) {
 // sessionTorrentIn writes one session file into the directory a source kept it in.
 func sessionTorrentIn(t *testing.T, where, name string, state int64) {
 	t.Helper()
+	sessionTorrentDirIn(t, where, name, state, "/home/u/torrents/Show")
+}
+
+func sessionTorrentDirIn(t *testing.T, where, name string, state int64, directory string) {
+	t.Helper()
 	v := bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
 		{Key: []byte("info"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
 			{Key: []byte("name"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("Show")}},
 		}}},
 		{Key: []byte("rtorrent"), Value: bencode.Value{Kind: bencode.Dict, Dict: []bencode.Field{
 			{Key: []byte("custom1"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("tv")}},
-			{Key: []byte("directory"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("/home/u/torrents/Show")}},
+			{Key: []byte("directory"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte(directory)}},
 			{Key: []byte("state"), Value: bencode.Value{Kind: bencode.Int, Int: state}},
 			{Key: []byte("tied_to_file"), Value: bencode.Value{Kind: bencode.String, Bytes: []byte("/home/u/rwatch/show.torrent")}},
 		}}},
@@ -308,9 +321,11 @@ func TestRehearsalCountsATorrentOnce(t *testing.T) {
 	if err := os.MkdirAll(sessions, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// What download_storer writes: the metainfo, the keys, libtorrent's resume.
+	// What download_storer writes: the metainfo, the keys, libtorrent's resume,
+	// and a magnet placeholder's metadata file beside them.
 	write(t, sessions, "abc.torrent", "d4:infod4:name4:Showee")
 	write(t, sessions, "abc.torrent.libtorrent_resume", "d4:infod4:name4:Showee")
+	write(t, sessions, "abc.meta", "magnet metadata\n")
 	sessionTorrentIn(t, sessions, "abc.torrent.rtorrent", 1)
 	rep, err := run(t, dir, true)
 	if err != nil {
@@ -324,6 +339,9 @@ func TestRehearsalCountsATorrentOnce(t *testing.T) {
 	}
 	if got := read(t, dir, filepath.Join(sessionsRel, "abc.torrent")); got != "d4:infod4:name4:Showee" {
 		t.Fatalf("the metainfo came back as %q, want its own bytes", got)
+	}
+	if got := read(t, dir, filepath.Join(sessionsRel, "abc.meta")); got != "magnet metadata\n" {
+		t.Fatalf("abc.meta came back as %q, want its own bytes", got)
 	}
 }
 
@@ -345,6 +363,256 @@ func TestDotSessionsIsRemovedFromTheStagedCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); err != nil {
 		t.Fatalf("the session file is not under %s: %v", sessionsRel, err)
+	}
+}
+
+// TestMagnetMetaIsCarried: a magnet placeholder's metadata file is a session file
+// beside the three bencode files, and must come across byte for byte.
+func TestMagnetMetaIsCarried(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\nsession.path.set = /home/u/.sessions\n")
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dot, "ABC.torrent", "d4:infod13:meta_downloadi1e4:name8:ABC.meta6:pieces20:01234567890123456789ee")
+	sessionTorrentIn(t, dot, "ABC.torrent.rtorrent", 1)
+	sessionTorrentIn(t, dot, "ABC.torrent.libtorrent_resume", 1)
+	meta := "metadata bytes, not bencode: \x00\xff\n"
+	if err := os.WriteFile(filepath.Join(dot, "ABC.meta"), []byte(meta), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := run(t, dir, false)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, sessionsRel, "ABC.meta"))
+	if err != nil {
+		t.Fatalf("ABC.meta was not carried into %s: %v", sessionsRel, err)
+	}
+	if string(got) != meta {
+		t.Fatalf("ABC.meta = %q, want its own bytes %q", got, meta)
+	}
+	if info, err := os.Stat(filepath.Join(dir, sessionsRel, "ABC.meta")); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("ABC.meta mode = %v, %v; want 0640", info, err)
+	}
+	if _, err := os.Stat(dot); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s is still beside the chart's %s: %v", dotSessionsRel, sessionsRel, err)
+	}
+	if rep.Stopped != 0 {
+		t.Errorf("Stopped = %d, want 0 for a non-rehearsal run", rep.Stopped)
+	}
+}
+
+// TestRCSessionPathDirectoryIsCarried: the session directory is where the rc says,
+// under both the canonical and the older command name, and its files move to the
+// chart's sessions/ with the source directory removed from the staged copy.
+func TestRCSessionPathDirectoryIsCarried(t *testing.T) {
+	for _, tc := range []struct{ name, line string }{
+		{"session.path.set", "session.path.set = /home/u/.session\n"},
+		{"old session spelling", "session = /home/u/.session\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, rcRel, "# mine\n"+tc.line)
+			custom := filepath.Join(dir, ".session")
+			if err := os.MkdirAll(custom, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sessionTorrentDirIn(t, custom, "abc.torrent.rtorrent", 1, "/home/u/.session")
+			write(t, custom, "abc.meta", "magnet metadata\n")
+			if _, err := run(t, dir, false); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			v := decodeSession(t, dir, "abc.torrent.rtorrent")
+			if got := benchString(v, "directory"); got != "/config/sessions" {
+				t.Fatalf("directory = %q, want /config/sessions", got)
+			}
+			if got := read(t, dir, filepath.Join(sessionsRel, "abc.meta")); got != "magnet metadata\n" {
+				t.Fatalf("abc.meta = %q, want its bytes in %s", got, sessionsRel)
+			}
+			if _, err := os.Stat(custom); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s is still in the staged copy: %v", custom, err)
+			}
+			if out := read(t, dir, rcRel); strings.Contains(out, "session.path.set") || strings.Contains(out, "session =") {
+				t.Fatalf("the rewritten rc still holds the source session line:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestNamedSessionPathMissingIsRefused: an rc that names a session directory has to
+// have it; falling back to sessions/ would silently migrate an empty torrent set.
+func TestNamedSessionPathMissingIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "session.path.set = /home/u/.session\n")
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrentIn(t, dot, "abc.torrent.rtorrent", 1)
+	before := read(t, dir, rcRel)
+	in := rewrite.Input{App: "rtorrent", Dir: dir, Plan: testPlan()}
+	if _, err := (rewriter{}).Check(context.Background(), in); err == nil || !strings.Contains(err.Error(), ".session") {
+		t.Fatalf("Check = %v, want the missing named session directory refusal", err)
+	}
+	if _, err := (rewriter{}).Write(context.Background(), in); err == nil || !strings.Contains(err.Error(), ".session") {
+		t.Fatalf("Write = %v, want the missing named session directory refusal", err)
+	}
+	if got := read(t, dir, rcRel); got != before {
+		t.Fatalf("Write changed the rc it refused:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a missing named session directory silently copied from %s: %v", dotSessionsRel, err)
+	}
+}
+
+// TestFallbackChoosesPopulatedSessionDirectory: with no session path in the rc and
+// both names present, an empty sessions/ must not hide a populated .sessions/.
+func TestFallbackChoosesPopulatedSessionDirectory(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "# mine\n")
+	if err := os.MkdirAll(filepath.Join(dir, sessionsRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrentIn(t, dot, "abc.torrent.rtorrent", 1)
+	write(t, dot, "abc.meta", "magnet metadata\n")
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); err != nil {
+		t.Fatalf("the populated %s was not carried into %s: %v", dotSessionsRel, sessionsRel, err)
+	}
+	if got := read(t, dir, filepath.Join(sessionsRel, "abc.meta")); got != "magnet metadata\n" {
+		t.Fatalf("abc.meta = %q, want its bytes in %s", got, sessionsRel)
+	}
+	if _, err := os.Stat(dot); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the populated %s was left in the staged copy: %v", dotSessionsRel, err)
+	}
+}
+
+func TestSessionPathReadsRCLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"canonical", "session.path.set = /home/u/.session\n", "/home/u/.session"},
+		{"old spelling", "session = /home/u/.session/\n", "/home/u/.session/"},
+		{"last line wins", "session.path.set = /home/u/old\nsession.path.set = /home/u/new\n", "/home/u/new"},
+		{"quoted", `session.path.set = "/home/u/my session"` + "\n", "/home/u/my session"},
+		{"expression ignored", "session.path.set = (cat, (cfg.session))\n", ""},
+		{"later expression clears earlier", "session.path.set = /home/u/old\nsession.path.set = (cat, (cfg.session))\n", ""},
+		{"comment ignored", "# session.path.set = /home/u/.session\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SessionPath([]byte(tc.body)); got != tc.want {
+				t.Errorf("SessionPath = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRCSessionPathTildeAndRelative: rTorrent expands ~ from HOME, and a relative
+// session path lives under the source config root.
+func TestRCSessionPathTildeAndRelative(t *testing.T) {
+	for _, tc := range []struct{ name, line, rel string }{
+		{"tilde", "session.path.set = ~/.session\n", ".session"},
+		{"relative", "session.path.set = ./session\n", "session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, rcRel, tc.line)
+			where := filepath.Join(dir, tc.rel)
+			if err := os.MkdirAll(where, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sessionTorrentIn(t, where, "abc.torrent.rtorrent", 1)
+			if _, err := run(t, dir, false); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); err != nil {
+				t.Fatalf("the session file was not carried into %s: %v", sessionsRel, err)
+			}
+			if _, err := os.Stat(where); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s was left in the staged copy: %v", where, err)
+			}
+		})
+	}
+}
+
+// TestOldPlanTildeSessionPath: an older plan with no Home/HomeHost expands ~
+// from the image's /config home and keeps the .sessions fallback working.
+func TestOldPlanTildeSessionPath(t *testing.T) {
+	old := &plan.Plan{
+		Version: plan.Version,
+		Data:    []plan.Data{{Root: "/srv/library", Downloads: "Downloads", Media: "media"}},
+		Apps: map[string]plan.App{
+			"rtorrent": {Paths: []plan.PathRule{
+				{From: "/config", To: "/config"},
+				{From: "/home/u/torrents", To: "/data/downloads"},
+				{From: "/home/u/.sessions", To: "/config/sessions"},
+				{From: "/home/u/rwatch", To: "/data/downloads/watch"},
+			}},
+		},
+	}
+	dir := t.TempDir()
+	write(t, dir, rcRel, "session.path.set = ~/.sessions\n")
+	dot := filepath.Join(dir, dotSessionsRel)
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrentIn(t, dot, "abc.torrent.rtorrent", 1)
+	in := rewrite.Input{App: "rtorrent", Dir: dir, Plan: old}
+	if _, err := (rewriter{}).Check(context.Background(), in); err != nil {
+		t.Fatalf("Check with old plan: %v", err)
+	}
+	if _, err := (rewriter{}).Write(context.Background(), in); err != nil {
+		t.Fatalf("Write with old plan: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); err != nil {
+		t.Fatalf("the old plan's .sessions was not carried into %s: %v", sessionsRel, err)
+	}
+}
+
+// TestMissingNestedSessionPathDoesNotUseBasename: a missing named directory
+// under the plan's home is refused, not replaced by a stale same-basename dir.
+func TestMissingNestedSessionPathDoesNotUseBasename(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "session.path.set = /home/u/old/.session\n")
+	stale := filepath.Join(dir, ".session")
+	if err := os.MkdirAll(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrentIn(t, stale, "abc.torrent.rtorrent", 1)
+	in := rewrite.Input{App: "rtorrent", Dir: dir, Plan: testPlan()}
+	if _, err := (rewriter{}).Check(context.Background(), in); err == nil || !strings.Contains(err.Error(), "/home/u/old/.session") {
+		t.Fatalf("Check = %v, want the missing nested session directory refusal", err)
+	}
+	if _, err := (rewriter{}).Write(context.Background(), in); err == nil || !strings.Contains(err.Error(), "/home/u/old/.session") {
+		t.Fatalf("Write = %v, want the missing nested session directory refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale .session was carried into %s: %v", sessionsRel, err)
+	}
+}
+
+// TestLastSessionExpressionUsesFallback: a later unevaluable session line
+// clears an earlier literal, so the populated sessions/ fallback is used.
+func TestLastSessionExpressionUsesFallback(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, rcRel, "session.path.set = /home/u/old\nsession.path.set = (cat, (cfg.session))\n")
+	if err := os.MkdirAll(filepath.Join(dir, sessionsRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionTorrent(t, dir, "abc.torrent.rtorrent", 1)
+	if _, err := run(t, dir, false); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionsRel, "abc.torrent.rtorrent")); err != nil {
+		t.Fatalf("the populated %s fallback was not used: %v", sessionsRel, err)
 	}
 }
 

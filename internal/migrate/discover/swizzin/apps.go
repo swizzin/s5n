@@ -17,6 +17,7 @@ import (
 	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/migrate/discover"
 	"github.com/swizzin/s5n/internal/migrate/plan"
+	"github.com/swizzin/s5n/internal/migrate/rtorrent"
 	"github.com/swizzin/s5n/internal/seedpath"
 )
 
@@ -773,11 +774,42 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 			return fail(err)
 		}
 	case "rtorrent":
-		if err := addFile(&entries, path.Join(home, ".rtorrent.rc"), ".rtorrent.rc", true); err != nil {
+		rcPath := path.Join(home, ".rtorrent.rc")
+		if err := addFile(&entries, rcPath, ".rtorrent.rc", true); err != nil {
 			return fail(err)
 		}
-		if err := addDir(&entries, path.Join(home, ".sessions"), ".sessions", false); err != nil {
+		sessionRel := ""
+		raw, ok, err := r.readFile(rcPath)
+		if err != nil {
 			return fail(err)
+		}
+		if ok {
+			session := rtorrent.SessionPath(raw)
+			if session != "" {
+				if expanded, ok := plan.ExpandHome(home, session); ok {
+					session = expanded
+				}
+				if !path.IsAbs(session) && home != "" {
+					session = path.Join(home, session)
+				}
+				session = path.Clean(session)
+				rel, underHome := strings.CutPrefix(session, path.Clean(home)+"/")
+				if !underHome || rel == "" {
+					return fail(fmt.Errorf("rtorrent: session.path.set names %s, which is outside the owner's home %s: migrate reads only the user's home", session, home))
+				}
+				sessionRel = rel
+				if err := addDir(&entries, session, sessionRel, false); err != nil {
+					return fail(err)
+				}
+			}
+		}
+		if sessionRel == "" {
+			if err := addDir(&entries, path.Join(home, ".sessions"), ".sessions", false); err != nil {
+				return fail(err)
+			}
+			if err := addDir(&entries, path.Join(home, "sessions"), "sessions", false); err != nil {
+				return fail(err)
+			}
 		}
 		if err := addDir(&entries, path.Join(home, ".config/rutorrent"), rutorrentLock, false); err != nil {
 			return fail(err)

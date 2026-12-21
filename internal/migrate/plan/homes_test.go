@@ -159,6 +159,57 @@ func TestHomeMovesValidation(t *testing.T) {
 	}
 }
 
+// TestHomeMoveRulesAllowConfigMappingUnderHome: rTorrent's session directory
+// lives under the login home and maps into the config root, not into the moved
+// data, so it is not a homeMoves rule.
+func TestHomeMoveRulesAllowConfigMappingUnderHome(t *testing.T) {
+	src := `version: 3
+data:
+  - root: /srv/s5n/alice/data
+    downloads: downloads
+    media: media
+homeMoves:
+  - from: /home/alice/torrents
+    to: /srv/s5n/alice/data/downloads
+apps:
+  rtorrent:
+    kind: swizzin
+    source: rtorrent
+    config: /home/alice/.rtorrent.rc
+    paths:
+      - {from: /config, to: /config}
+      - {from: /home/alice/torrents, to: /data/downloads}
+      - {from: /home/alice/.session, to: /config/sessions}
+`
+	if _, err := Parse([]byte(src)); err != nil {
+		t.Fatalf("config mapping under the login home refused: %v", err)
+	}
+}
+
+func TestHomeMoveRulesRejectStaleHomeDataRule(t *testing.T) {
+	src := `version: 3
+data:
+  - root: /srv/s5n/alice/data
+    downloads: downloads
+    media: media
+homeMoves:
+  - from: /home/alice/torrents
+    to: /srv/s5n/alice/data/downloads
+apps:
+  rtorrent:
+    kind: swizzin
+    source: rtorrent
+    config: /home/alice/.rtorrent.rc
+    paths:
+      - {from: /config, to: /config}
+      - {from: /home/alice/torrents, to: /data/downloads}
+      - {from: /home/alice/other, to: /data/downloads/other}
+`
+	if _, err := Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), "no homeMoves entry covers it") {
+		t.Fatalf("stale home data rule = %v, want the homeMoves coverage refusal", err)
+	}
+}
+
 func TestHomeMoveRejectsUnsafeTargetByHomeGuard(t *testing.T) {
 	// A target under a home marker directory is refused by the shared home guard.
 	src := "version: 3\ndata:\n  - root: /srv/s5n/alice/data\nhomeMoves:\n  - {from: /home/alice/a, to: /srv/.ssh/a}\napps:\n  q:\n    kind: swizzin\n    source: q\n    config: /home/alice/.config/q\n    paths:\n      - {from: /home/alice/a, to: /data/a}\n"

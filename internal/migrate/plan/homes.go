@@ -147,6 +147,11 @@ func (p *Plan) checkHomeMoveRules(users []homeguard.User, root string) []string 
 			if !underPasswdHome(r.From, users) {
 				continue
 			}
+			if r.To == "/config" || strings.HasPrefix(r.To, "/config/") {
+				// A config mapping under the login home (rTorrent's session
+				// directory) belongs to the config root, not to the moved data.
+				continue
+			}
 			owner := -1
 			for mi, m := range p.HomeMoves {
 				if r.From == m.From || isAncestor(m.From, r.From) {

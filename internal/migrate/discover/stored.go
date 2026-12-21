@@ -18,6 +18,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/bencode"
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
+	"github.com/swizzin/s5n/internal/migrate/rtorrent"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
 	"github.com/swizzin/s5n/internal/nzbconf"
 	"github.com/swizzin/s5n/internal/qbtconf"
@@ -600,9 +601,212 @@ func (d *discovery) rtorrentRCPaths(in *instance) ([]string, error) {
 }
 
 func (d *discovery) rtorrentSessionPaths(in *instance) []string {
+	dirs := []string{"sessions", ".sessions"}
+	if rel := d.rtorrentSessionRel(in); rel != "" && rel != "sessions" && rel != ".sessions" {
+		dirs = append(dirs, rel)
+	}
+	sessionDirs := d.rtorrentSessionDirPaths(in)
 	var out []string
-	for _, dir := range []string{"sessions", ".sessions"} {
-		out = append(out, d.bencodeFilesIn(in, dir, "")...)
+	for _, dir := range dirs {
+		for _, p := range d.bencodeFilesIn(in, dir, "") {
+			if !pathUnderAny(path.Clean(p), sessionDirs) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// rtorrentSessionDirPaths are the source paths of the session directory itself:
+// a magnet placeholder stores its directory there, and that is config mapped to
+// /config/sessions, not a data tree to adopt or move.
+func (d *discovery) rtorrentSessionDirPaths(in *instance) []string {
+	if session := d.rtorrentSessionPath(in); session != "" {
+		return []string{session}
+	}
+	var out []string
+	if in.kube == nil {
+		home := in.homeHost
+		if home == "" {
+			home = in.home
+		}
+		if home != "" {
+			if d.configDirExists(in, "sessions") {
+				out = append(out, path.Join(home, "sessions"))
+			}
+			if d.configDirExists(in, ".sessions") {
+				out = append(out, path.Join(home, ".sessions"))
+			}
+		}
+		return out
+	}
+	if in.configMount != "" {
+		if d.configDirExists(in, "sessions") {
+			out = append(out, path.Join(in.configMount, "sessions"))
+		}
+		if d.configDirExists(in, ".sessions") {
+			out = append(out, path.Join(in.configMount, ".sessions"))
+		}
+	}
+	return out
+}
+
+func pathUnderAny(p string, dirs []string) bool {
+	for _, dir := range dirs {
+		dir = path.Clean(dir)
+		if p == dir || strings.HasPrefix(p, dir+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// rtorrentSessionPath is the session directory the source rc names, with ~
+// expanded from the app's home; "" when the rc names none.
+func (d *discovery) rtorrentSessionPath(in *instance) string {
+	for _, name := range []string{rtorrentRC, rtorrentDotRC} {
+		raw, ok, err := d.configFile(in, name)
+		if err != nil || !ok {
+			continue
+		}
+		session := rtorrent.SessionPath(raw)
+		if session == "" {
+			return ""
+		}
+		home := in.homeHost
+		if home == "" {
+			home = in.home
+		}
+		base := home
+		if base == "" && in.kube != nil {
+			base = in.configMount
+		}
+		if expanded, ok := plan.ExpandHome(base, session); ok {
+			session = expanded
+		}
+		if !path.IsAbs(session) && base != "" {
+			session = path.Join(base, session)
+		}
+		return path.Clean(session)
+	}
+	return ""
+}
+
+// rtorrentSessionRel is the source session directory inside the app's config
+// root, as the swizzin reader maps it and the rewriter looks for it.
+func (d *discovery) rtorrentSessionRel(in *instance) string {
+	session := d.rtorrentSessionPath(in)
+	if session == "" {
+		return ""
+	}
+	home := in.homeHost
+	if home == "" {
+		home = in.home
+	}
+	if in.kube == nil {
+		if home != "" {
+			if rel, ok := trimDir(session, home); ok && rel != "" {
+				return rel
+			}
+		}
+		return path.Base(session)
+	}
+	if in.configMount != "" {
+		if rel, ok := trimDir(session, in.configMount); ok && rel != "" {
+			return rel
+		}
+	}
+	if home != "" {
+		if rel, ok := trimDir(session, home); ok && rel != "" {
+			return rel
+		}
+	}
+	return path.Base(session)
+}
+
+// configDirExists reports whether an app's config root has a directory named
+// rel, through the same ConfigTree every config read uses.
+func (d *discovery) configDirExists(in *instance, rel string) bool {
+	tree, err := in.config.Open(d.opt.Config)
+	if err != nil {
+		return false
+	}
+	defer tree.Close()
+	rel = path.Clean(rel)
+	parent := path.Dir(rel)
+	if parent == "." {
+		parent = "."
+	}
+	entries, err := tree.ReadDir(parent)
+	if err != nil {
+		return false
+	}
+	base := path.Base(rel)
+	for _, e := range entries {
+		if e.Name() == base && e.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// rtorrentSessionRules maps the source's session directory onto the chart's
+// /config/sessions so a magnet placeholder's stored directory is covered.
+//
+//nolint:gocognit // one pass over swizzin and Kubernetes session path shapes.
+func (d *discovery) rtorrentSessionRules(in *instance) []plan.PathRule {
+	if in.app != rtorrentApp {
+		return nil
+	}
+	var froms []string
+	if session := d.rtorrentSessionPath(in); session != "" {
+		mapped := false
+		if in.kube == nil {
+			home := in.homeHost
+			if home == "" {
+				home = in.home
+			}
+			if home != "" {
+				if rel, ok := trimDir(session, home); ok && rel != "" {
+					mapped = true
+				}
+			}
+		} else if in.configMount != "" {
+			if rel, ok := trimDir(session, in.configMount); ok && rel != "" {
+				mapped = true
+			}
+		}
+		if mapped {
+			froms = append(froms, session)
+		}
+	} else if in.kube == nil {
+		home := in.homeHost
+		if home == "" {
+			home = in.home
+		}
+		if home != "" {
+			if d.configDirExists(in, "sessions") {
+				froms = append(froms, path.Join(home, "sessions"))
+			}
+			if d.configDirExists(in, ".sessions") {
+				froms = append(froms, path.Join(home, ".sessions"))
+			}
+		}
+	} else if in.configMount != "" {
+		if d.configDirExists(in, "sessions") {
+			froms = append(froms, path.Join(in.configMount, "sessions"))
+		}
+		if d.configDirExists(in, ".sessions") {
+			froms = append(froms, path.Join(in.configMount, ".sessions"))
+		}
+	}
+	var out []plan.PathRule
+	for _, from := range froms {
+		from = path.Clean(from)
+		if from == "/config/sessions" {
+			continue
+		}
+		out = append(out, plan.PathRule{From: from, To: "/config/sessions"})
 	}
 	return out
 }

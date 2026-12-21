@@ -212,6 +212,13 @@ func (d *discovery) pathRules(in *instance, data []plan.Data) []plan.PathRule {
 			seen[r.From] = true
 			rules = append(rules, r)
 		}
+		for _, r := range d.rtorrentSessionRules(in) {
+			if seen[r.From] {
+				continue
+			}
+			seen[r.From] = true
+			rules = append(rules, r)
+		}
 		return rules
 	}
 	// Navidrome's library root is one row, and the chart's music folder is a
@@ -273,6 +280,13 @@ func (d *discovery) pathRules(in *instance, data []plan.Data) []plan.PathRule {
 			seen[dir] = true
 			rules = append(rules, plan.PathRule{From: dir, To: dir})
 		}
+	}
+	for _, r := range d.rtorrentSessionRules(in) {
+		if seen[r.From] {
+			continue
+		}
+		seen[r.From] = true
+		rules = append(rules, r)
 	}
 	return rules
 }

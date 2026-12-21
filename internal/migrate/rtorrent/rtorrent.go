@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -152,6 +153,45 @@ func PeerPort(dir string) (int, bool) {
 	return 0, false
 }
 
+// SessionPath is the session directory the source's rc names with
+// session.path.set or its older session spelling; "" when it names none. The
+// last line wins, as rTorrent runs the rc top to bottom.
+func SessionPath(data []byte) string {
+	session := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "session.path.set", "session":
+			v := strings.TrimSpace(value)
+			quoted := false
+			if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+				quoted = true
+				v = strings.TrimSpace(v[1 : len(v)-1])
+			}
+			if v == "" {
+				session = ""
+				continue
+			}
+			// An rc expression such as (cat, (cfg.session)) cannot be evaluated
+			// here; leave the source to the existing name fallback. The last line
+			// still wins, so an expression after a literal clears it.
+			if !quoted && (strings.HasPrefix(v, "(") || strings.ContainsAny(v, " \t,")) {
+				session = ""
+				continue
+			}
+			session = v
+		}
+	}
+	return session
+}
+
 // PortRange is the first number of the range an rc line sets, under the canonical 0.16
 // name (src/command_network.cc:319-324 at v0.16.29) or the older spelling a pre-0.16 or
 // swizzin rc holds; 0 when it names none.
@@ -217,9 +257,12 @@ type analysis struct {
 	rcPath   string
 	sessions map[string]outFile
 	settings map[string]outFile
-	// fromDotSessions says the session files came from a source's ~/.sessions, which the
-	// staged copy drops once they are in sessions/.
-	fromDotSessions bool
+	// sessionPath is the session.path.set (or older session) value the source
+	// rc held; empty when the rc named none.
+	sessionPath string
+	// sourceSessionsRel is the staged source session directory to remove once
+	// its files are in sessions/, empty when there is none or it is sessions/.
+	sourceSessionsRel string
 	// stopped is the torrents a rehearsal wrote stopped, by hash: a session's three
 	// files are one torrent.
 	stopped map[string]bool
@@ -263,6 +306,7 @@ func (a *analysis) rcFile() error {
 		if err != nil {
 			return fmt.Errorf("read %s: %w", name, err)
 		}
+		a.sessionPath = SessionPath(raw)
 		out, changed := a.rewriteRC(string(raw))
 		a.rcPath = name
 		a.rcMode = info.Mode().Perm()
@@ -494,14 +538,16 @@ func isPathEnd(c byte) bool {
 }
 
 func (a *analysis) sessionFiles() error {
-	dir, rel := a.sessionsDir()
+	dir, rel, err := a.sessionsDir()
+	if err != nil {
+		return err
+	}
 	if dir == "" {
 		return nil
 	}
-	a.fromDotSessions = rel == dotSessionsRel
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", filepath.Join(a.in.Dir, rel), err)
+		return fmt.Errorf("read %s: %w", rel, err)
 	}
 	for _, e := range entries {
 		if !e.Type().IsRegular() || !isSessionFile(e.Name()) {
@@ -514,28 +560,179 @@ func (a *analysis) sessionFiles() error {
 	return nil
 }
 
-// sessionsDir is the session directory the source spelled, or "" when it has none.
-func (a *analysis) sessionsDir() (dir, rel string) {
-	for _, candidate := range []string{sessionsRel, dotSessionsRel} {
-		p := filepath.Join(a.in.Dir, candidate)
+// sessionsDir settles the source's session directory: the one the rc names when
+// it names one (a missing named directory is a refusal), else sessions/ or
+// .sessions/ with the populated one preferred when both exist.
+func (a *analysis) sessionsDir() (dir, rel string, err error) {
+	if a.sessionPath != "" {
+		dir, rel, err := a.stagedSessionDir(a.sessionPath)
+		if err != nil {
+			return "", "", err
+		}
+		if rel != sessionsRel {
+			a.sourceSessionsRel = rel
+		}
+		return dir, rel, nil
+	}
+	type candidate struct {
+		dir, rel  string
+		populated bool
+	}
+	var found []candidate
+	for _, name := range []string{sessionsRel, dotSessionsRel} {
+		p := filepath.Join(a.in.Dir, name)
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			return p, candidate
+			found = append(found, candidate{dir: p, rel: name, populated: sessionDirPopulated(p)})
 		}
 	}
-	return "", ""
+	switch len(found) {
+	case 0:
+		return "", "", nil
+	case 1:
+		if found[0].rel != sessionsRel {
+			a.sourceSessionsRel = found[0].rel
+		}
+		return found[0].dir, found[0].rel, nil
+	default:
+		first, second := found[0], found[1]
+		if first.populated && second.populated {
+			return "", "", fmt.Errorf("both %s/ and %s/ hold session files: move one aside so migrate can choose the source's session directory", sessionsRel, dotSessionsRel)
+		}
+		chosen := first
+		if !first.populated && second.populated {
+			chosen = second
+		}
+		if chosen.rel != sessionsRel {
+			a.sourceSessionsRel = chosen.rel
+		}
+		return chosen.dir, chosen.rel, nil
+	}
+}
+
+// stagedSessionDir maps the session path the source rc named onto the staged
+// config root. A named directory that is not there is a refusal, never a silent
+// empty copy.
+func (a *analysis) stagedSessionDir(raw string) (dir, rel string, err error) {
+	sessionPath := a.expandSessionPath(raw)
+	sessionPath = path.Clean(sessionPath)
+	if !path.IsAbs(sessionPath) {
+		rel = path.Clean(sessionPath)
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+			return "", "", fmt.Errorf("session.path.set names %s, which is not a directory under the source's config", raw)
+		}
+		staged := filepath.Join(a.in.Dir, filepath.FromSlash(rel))
+		if !isSessionDir(staged) {
+			return "", "", missingSessionDir(raw, rel)
+		}
+		return staged, rel, nil
+	}
+	var candidates []string
+	app := a.in.Plan.Apps[a.in.App]
+	for _, home := range []string{app.HomeHost, app.Home} {
+		if home == "" {
+			continue
+		}
+		if rel, ok := sessionRelUnder(home, sessionPath); ok && rel != "." {
+			candidates = append(candidates, rel)
+		}
+	}
+	if rel, ok := sessionRelUnder("/config", sessionPath); ok && rel != "." {
+		candidates = append(candidates, rel)
+	}
+	if len(candidates) == 0 {
+		if base := path.Base(sessionPath); base != "." && base != "/" && base != ".." {
+			candidates = append(candidates, base)
+		}
+	}
+	seen := map[string]bool{}
+	var looked []string
+	for _, rel := range candidates {
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		looked = append(looked, rel)
+		staged := filepath.Join(a.in.Dir, filepath.FromSlash(rel))
+		if isSessionDir(staged) {
+			return staged, rel, nil
+		}
+	}
+	where := raw
+	if len(looked) > 0 {
+		where = looked[0]
+	}
+	return "", "", missingSessionDir(raw, where)
+}
+
+// expandSessionPath expands ~ and ~/ as rTorrent's expand_path does
+// (src/globals.cc:14-32 at v0.16.29) from the source app's home in the plan,
+// or from the image's /config home when an older plan names none.
+func (a *analysis) expandSessionPath(raw string) string {
+	if raw != "~" && !strings.HasPrefix(raw, "~/") {
+		return raw
+	}
+	app := a.in.Plan.Apps[a.in.App]
+	home := app.HomeHost
+	if home == "" {
+		home = app.Home
+	}
+	if home == "" {
+		home = "/config"
+	}
+	if raw == "~" {
+		return path.Clean(home)
+	}
+	return path.Join(home, strings.TrimPrefix(raw, "~/"))
+}
+
+func missingSessionDir(raw, rel string) error {
+	return fmt.Errorf("the source's rc sets session.path.set = %s, and %s is not in the source's config: restore the session directory or remove the line", raw, rel)
+}
+
+func sessionRelUnder(root, p string) (string, bool) {
+	root, p = path.Clean(root), path.Clean(p)
+	if root == p {
+		return ".", true
+	}
+	if root == "/" {
+		return strings.TrimPrefix(p, "/"), true
+	}
+	if strings.HasPrefix(p, root+"/") {
+		return strings.TrimPrefix(p, root+"/"), true
+	}
+	return "", false
+}
+
+func isSessionDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+func sessionDirPopulated(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && isSessionFile(e.Name()) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSessionFile(name string) bool {
 	return strings.HasSuffix(name, ".torrent") ||
 		strings.HasSuffix(name, ".torrent.rtorrent") ||
 		strings.HasSuffix(name, ".libtorrent_resume") ||
-		strings.HasSuffix(name, ".torrent.libtorrent_resume")
+		strings.HasSuffix(name, ".torrent.libtorrent_resume") ||
+		strings.HasSuffix(name, ".meta")
 }
 
 // sessionHash is the torrent a session file belongs to: its hash, without the suffix
 // the kind of file carries.
 func sessionHash(name string) string {
-	for _, suffix := range []string{".torrent.rtorrent", ".torrent.libtorrent_resume", ".libtorrent_resume", ".torrent"} {
+	for _, suffix := range []string{".torrent.rtorrent", ".torrent.libtorrent_resume", ".libtorrent_resume", ".torrent", ".meta"} {
 		if hash, ok := strings.CutSuffix(name, suffix); ok {
 			return hash
 		}
@@ -556,6 +753,12 @@ func (a *analysis) sessionFile(dir, rel string, e fs.DirEntry) error {
 	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", name, err)
+	}
+	if strings.HasSuffix(name, ".meta") {
+		// A magnet placeholder's metadata file is the download's raw file, not a
+		// bencode session document; carry its bytes and mode untouched.
+		a.sessions[name] = outFile{data: raw, mode: info.Mode().Perm()}
+		return nil
 	}
 	v, err := bencode.Decode(raw)
 	if err != nil {
@@ -716,11 +919,11 @@ func (a *analysis) apply() error {
 			return fmt.Errorf("write %s: %w", name, err)
 		}
 	}
-	// The chart reads sessions/, so the source's ~/.sessions is a second copy of what
-	// this run just wrote, and one the daemon never opens.
-	if a.fromDotSessions {
-		if err := os.RemoveAll(filepath.Join(a.in.Dir, dotSessionsRel)); err != nil { //nolint:forbidigo // the staged copy this run writes, never the source
-			return fmt.Errorf("remove %s: %w", dotSessionsRel, err)
+	// The chart reads sessions/, so the source's own session directory is a second
+	// copy of what this run just wrote, and one the daemon never opens.
+	if a.sourceSessionsRel != "" && a.sourceSessionsRel != sessionsRel {
+		if err := os.RemoveAll(filepath.Join(a.in.Dir, filepath.FromSlash(a.sourceSessionsRel))); err != nil { //nolint:forbidigo // the staged copy this run writes, never the source
+			return fmt.Errorf("remove %s: %w", a.sourceSessionsRel, err)
 		}
 	}
 	for rel, f := range a.settings {
