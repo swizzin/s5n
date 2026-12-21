@@ -148,6 +148,33 @@ func Unstopped(ctx context.Context, src Source, p *plan.Plan) ([]Running, error)
 	return out, nil
 }
 
+// UnstoppedActivity is the stop proof for a source whose observation carries
+// Activity (swizzin classic): stopped and running are answers, unknown refuses
+// clearly naming why and the host root the read used. Kubernetes keeps
+// Unstopped's per-workload and pod proof and wording.
+func UnstoppedActivity(inv Inventory, p *plan.Plan) (Activity, error) {
+	if p == nil {
+		return Activity{}, fmt.Errorf("no plan: cutover proves the apps a plan names")
+	}
+	act := inv.Activity
+	switch act.State {
+	case ActivityStopped, ActivityRunning:
+		return act, nil
+	case ActivityUnknown:
+		why := act.Why
+		if why == "" {
+			why = "the source did not say whether its units are active"
+		}
+		root := inv.Host.Root
+		if root == "" {
+			root = "/"
+		}
+		return act, fmt.Errorf("whether the source is stopped cannot be proved: %s (read under %s)", why, root)
+	default:
+		return act, fmt.Errorf("whether the source is stopped cannot be proved: the observation carried no activity state for the read under %s", inv.Host.Root)
+	}
+}
+
 // workloadPodSource is a source that can answer the stop proof's two reads
 // directly, preserving a Kubernetes reader's own error wording.
 type workloadPodSource interface {

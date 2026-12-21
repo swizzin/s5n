@@ -21,6 +21,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/apply"
 	"github.com/swizzin/s5n/internal/migrate/bundle"
 	"github.com/swizzin/s5n/internal/migrate/discover"
+	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/work"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
@@ -129,16 +130,14 @@ var errCutoverBlocked = errors.New("the keep path's pre-flight stopped the cutov
 type cutoverSeams struct {
 	proof func(context.Context, cutoverOptions, migrationRead) ([]discover.Running, error)
 	keep  func(context.Context, cutoverOptions, migrationRead) ([]discover.Blocker, error)
+	// install is the final handover; nil calls migrateApply.
+	install func(context.Context, string, *migrateApplyFlags, say.Reporter) error
 }
 
 // migrateCutover is the command without the exit, so a test drives its refusals.
 func migrateCutover(ctx context.Context, o cutoverOptions, out say.Reporter) error {
-	name, err := o.selectedSourceName()
-	if err != nil {
+	if _, err := o.selectedSourceName(); err != nil {
 		return err
-	}
-	if name == sourceSwizzin {
-		return errors.New("swizzin cutover is not available yet: the apply and cutover home-move step comes after the reader, so run `box migrate discover --source swizzin` to read the plan")
 	}
 	o.settleHost()
 	o.settleMinimal(out)
@@ -205,6 +204,10 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 	if err != nil {
 		return err
 	}
+	swizzinSource := read.src != nil && read.src.Kind() == plan.Swizzin
+	if swizzinSource && o.Replace {
+		return errors.New("--replace-cluster is for a Kubernetes source: a swizzin host has no cluster to replace; leave it out to take the final snapshot and install box's own cluster on this host")
+	}
 	// Check before writing, so a kept survey carries the plan apply would run.
 	if err := settleRead(ctx, o.discoverOptions, &read); err != nil {
 		read.setReport(archive.ModeSurvey, "", o.discoverOptions, err)
@@ -223,27 +226,55 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 		read.settled = settled
 		carried = c
 	}
-	running, err := seams.proof(ctx, o, read)
-	if err != nil {
-		return err
-	}
-	if len(running) > 0 {
-		// Save the read before printing stops, so the next cutover has it.
-		kept, err := keepSurvey(&read, o, out)
+	if swizzinSource {
+		activity, err := discover.UnstoppedActivity(read.inventory, read.plan)
 		if err != nil {
-			return errors.Join(errCutoverStillRunning, err)
+			if _, kerr := keepSurvey(&read, o, out); kerr != nil {
+				return errors.Join(err, kerr)
+			}
+			return err
 		}
-		out.Detail("survey: " + kept)
-		out.Rows([]say.Row{{
-			Mark:  say.MarkNeeds,
-			Facts: []string{countApps(len(running)) + " running", "stop them, then run this again"},
-		}})
-		// One command per namespace and kind (rule 3), for the cluster found.
-		nodes := read.inventory.Nodes()
-		for _, stop := range discover.Stops(running) {
-			commandLines(out, stop.Command(discover.Kubectl(nodes)))
+		if activity.State == discover.ActivityRunning {
+			kept, err := keepSurvey(&read, o, out)
+			if err != nil {
+				return errors.Join(errCutoverStillRunning, err)
+			}
+			out.Detail("survey: " + kept)
+			out.Rows([]say.Row{{
+				Mark:  say.MarkNeeds,
+				Facts: []string{"the source is still running", "stop it, then run this again"},
+			}})
+			for _, note := range activity.Stop.Notes {
+				out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{note}}})
+			}
+			for _, command := range activity.Stop.Commands {
+				commandLines(out, command)
+			}
+			return errCutoverStillRunning
 		}
-		return errCutoverStillRunning
+	} else {
+		running, err := seams.proof(ctx, o, read)
+		if err != nil {
+			return err
+		}
+		if len(running) > 0 {
+			// Save the read before printing stops, so the next cutover has it.
+			kept, err := keepSurvey(&read, o, out)
+			if err != nil {
+				return errors.Join(errCutoverStillRunning, err)
+			}
+			out.Detail("survey: " + kept)
+			out.Rows([]say.Row{{
+				Mark:  say.MarkNeeds,
+				Facts: []string{countApps(len(running)) + " running", "stop them, then run this again"},
+			}})
+			// One command per namespace and kind (rule 3), for the cluster found.
+			nodes := read.inventory.Nodes()
+			for _, stop := range discover.Stops(running) {
+				commandLines(out, stop.Command(discover.Kubectl(nodes)))
+			}
+			return errCutoverStillRunning
+		}
 	}
 	// The prior read decides whether this one is enough: an app gone missing
 	// stops the run, keeping this read.
@@ -309,7 +340,7 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 	}
 	// The kept cluster continues into install, unless the pre-flight finds
 	// something box did not make and must not install over.
-	if seams.keep != nil {
+	if seams.keep != nil && !swizzinSource {
 		blockers, err := seams.keep(ctx, o, read)
 		if err != nil {
 			return err
@@ -327,6 +358,9 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 	}
 
 	out.Phase("install")
+	if seams.install != nil {
+		return seams.install(ctx, wrote.Path, o.apply, out)
+	}
 	return migrateApply(ctx, wrote.Path, o.apply, out)
 }
 

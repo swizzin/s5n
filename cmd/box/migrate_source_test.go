@@ -145,28 +145,19 @@ func TestDiscoverSourceDetectsKubeconfigEnv(t *testing.T) {
 	}
 }
 
-func TestCutoverRefusesSwizzinUntilTheApplyLane(t *testing.T) {
+func TestCutoverSwizzinRefusesSavedManifestsAndMultiSource(t *testing.T) {
 	hermeticSourceEnv(t)
 	root := swizzinRoot(t)
-	o := cutoverOptions{discoverOptions: discoverOptions{Box: version, Root: root, Source: "swizzin"}}
+	// Swizzin is a host root reader: saved Kubernetes manifests are refused.
+	o := cutoverOptions{discoverOptions: discoverOptions{Box: version, Root: root, Source: "swizzin", FromDir: t.TempDir(), Out: filepath.Join(t.TempDir(), "final.tar.gz")}}
 	err := migrateCutover(context.Background(), o, quiet(t))
-	if err == nil || !strings.Contains(err.Error(), "swizzin cutover is not available yet") {
-		t.Fatalf("cutover on swizzin = %v, want the clear not-available refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "--from-dir") {
+		t.Fatalf("cutover on swizzin with --from-dir = %v, want the --from-dir refusal", err)
 	}
-	// Auto-detected swizzin evidence refuses the same way.
+	// A host with both sources still refuses before reading either.
 	o.Source = "auto"
-	if err := migrateCutover(context.Background(), o, quiet(t)); err == nil || !strings.Contains(err.Error(), "swizzin cutover is not available yet") {
-		t.Fatalf("auto cutover on swizzin = %v, want the refusal", err)
-	}
-	// A host with both sources refuses before the swizzin-specific refusal.
-	o.FromDir = t.TempDir()
 	err = migrateCutover(context.Background(), o, quiet(t))
 	if err == nil || !strings.Contains(err.Error(), "this host has a swizzin install and a Kubernetes cluster to read: pass --source swizzin or --source kubernetes") {
 		t.Fatalf("auto cutover with both sources = %v, want the multi-source refusal", err)
-	}
-	// And the discover-only source selection leaves a Kubernetes host alone.
-	o = cutoverOptions{discoverOptions: discoverOptions{Box: version, Root: t.TempDir(), Source: "auto"}}
-	if o.samplesSwizzin() {
-		t.Fatal("samplesSwizzin reported an empty root as swizzin")
 	}
 }

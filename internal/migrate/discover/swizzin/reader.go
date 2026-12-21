@@ -978,6 +978,13 @@ func (r *Reader) unitStates(units []string) (map[string]string, discover.Activit
 		act.State = discover.ActivityStopped
 	default:
 		act.State = discover.ActivityUnknown
+		if r.opts.UnitState != nil {
+			act.Why = "the fixture recorded no state for the installed units"
+		} else if r.root != "/" {
+			act.Why = "no unit state file at /var/lib/swizzin/unit-state"
+		} else {
+			act.Why = "systemctl is-active did not answer for the installed units"
+		}
 	}
 	return states, act, nil
 }

@@ -247,6 +247,9 @@ type Activity struct {
 	State string
 	// Stop is the operator's stop recipe.
 	Stop StopRecipe
+	// Why says why a non-Kubernetes source's stop state could not be read, for
+	// unknown.
+	Why string
 	// kube carries the Kubernetes workloads and pods for cutover's per-app proof.
 	kube *kubeActivity
 }

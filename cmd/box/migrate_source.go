@@ -150,13 +150,6 @@ func (o discoverOptions) selectedSourceName() (string, error) {
 	}
 }
 
-// samplesSwizzin reports whether this run's source is a swizzin host, so cutover
-// refuses clearly until the apply/cutover home-move lane lands.
-func (o discoverOptions) samplesSwizzin() bool {
-	name, err := o.selectedSourceName()
-	return err == nil && name == sourceSwizzin
-}
-
 // rootDevice is discovery's Options.Device resolvable under root.
 func rootDevice(root string) func(string) (uint64, error) {
 	root = filepath.Clean(root)

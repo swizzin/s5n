@@ -1753,9 +1753,11 @@ data. Everything it will change is written down before it changes anything.
   single-user boxes only: a box with more than one swizzin user is refused and names the
   users. The reader never reads `/root/*.info` or `/etc/htpasswd*`. Data trees under the
   owner's home are planned as `homeMoves` into the chosen `<root>/data`; data outside the
-  home stays where it is as an extra root. `box migrate apply` moves those trees by
-  same-filesystem rename and creates the `~/data` link; it refuses a target that exists
-  and a move across filesystems. `box migrate cutover` still refuses on swizzin.
+  home stays where it is as an extra root. `box migrate cutover` proves nginx and the app
+  units are stopped before it writes the final snapshot. `box migrate apply` moves the
+  trees by same-filesystem rename and creates the `~/data` link; it refuses a target that
+  exists and a move across filesystems. `--replace-cluster` is for a Kubernetes source: a
+  swizzin host has no cluster to replace, so cutover refuses the flag.
 - **Nothing unsettled reaches the install (decided).** discover and cutover run every
   rewriter's check pass, which writes nothing, against the draft plan. An address or a
   path that cannot be settled becomes a plan entry with a default and a one-line reason
