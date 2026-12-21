@@ -15,7 +15,7 @@ qbittorrent:
     # a reason to run another: the same image as lt2.1, whose block says what 2.1 is.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1"
-    digest: sha256:480811fa6d457406b99160ac6a13b9cf5125810a816fbf27520ef1e2f80991b5
+    digest: sha256:0853eb2f98edfc2d21c6a2470fb4c9ee16abfb33099b67b1c78820e487761cf6
   home-operations:
     # The image the default variant named until the project built its own. A box on
     # `default` moves to the project's build; this is the name that keeps home-operations'
@@ -32,7 +32,7 @@ qbittorrent:
     # qBittorrent's, and libtorrent's release is pinned by the digest alone.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2"
-    digest: sha256:64d0d1bc98307a3df3de6a177f1ad7a4a3fde3bd270e657795ede64b61b86126
+    digest: sha256:e472dced410a4a5f2129945c805aa45f568971822dc6129068038abe516c9ade
   lt1.2-10g:
     # lt1.2 with two larger compiled-in network buffers for 10 Gbit links --
     # max_peer_recv_buffer_size 4 MiB and send_not_sent_low_watermark 1 MiB -- and nothing
@@ -41,21 +41,21 @@ qbittorrent:
     # keep musl's allocator.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt1.2-10g"
-    digest: sha256:5a7983157b12d80515c36ae3cf7188d59b3a9b45b827ce19fd6969b6528f2fb3
+    digest: sha256:6706e15d8879a05f8058c792fd1258d8c3b4e50c48524fb6f688bb85621e0450
   lt2.1:
     # The same build on libtorrent 2.1. 2.0 copied files through mmap; 2.1 reads and writes
     # with pread/pwrite and a cache of its own (src/session.cpp:492, src/pread_disk_io.cpp:329
     # at v2.1.3), sized from qBittorrent's Session\DiskQueueSize.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1"
-    digest: sha256:480811fa6d457406b99160ac6a13b9cf5125810a816fbf27520ef1e2f80991b5
+    digest: sha256:0853eb2f98edfc2d21c6a2470fb4c9ee16abfb33099b67b1c78820e487761cf6
   lt2.1-10g:
     # lt2.1 with the same two buffers, and nothing else: the libtorrent line and the link
     # profile are independent axes. The chart seeds a 512 MiB Session\DiskQueueSize on it
     # (internal/qbtconf), the size a 10 Gbit link was measured with.
     repository: ghcr.io/swizzin/qbittorrent
     tag: "5.3.1-lt2.1-10g"
-    digest: sha256:b695aef26aaa593a742720d5a5248712f7a5e64042ca27f5ef2aac51b683a52b
+    digest: sha256:785d28a93281ec1a3b803d8360583fd37ed0789951de0671af2ac6bee0d90a57
 
 transmission:
   default:
@@ -300,8 +300,8 @@ pbh:
     # ends USER 0 and keeps its state under /app/data, so the chart runs it as the seedbox uid
     # and moves the data root to /config through -Dpbh.datadir; its tags carry the "v".
     repository: docker.io/ghostchu/peerbanhelper
-    tag: "v9.7.0"
-    digest: sha256:cdccad8d2b6daf6bf8a2463613b475dbe11416af23e5f87a0cd19e87bf8c6cca
+    tag: "v9.7.1"
+    digest: sha256:4338b6e37ae608c6eea8bb6d36777ae7aa6ed742107f17803d135ba9c17ce193
 
 calibre-web:
   default:
@@ -311,7 +311,7 @@ calibre-web:
     # is off, and the slim image is why.
     repository: ghcr.io/swizzin/calibre-web
     tag: "0.6.28"
-    digest: sha256:b154c2ee7774db1041d71908644241a323fd5b848c6ef8641e07c571d05b608b
+    digest: sha256:9047561f574c1d30097213d3cf1518b48a0bcf188ae8704f75ab808269c91fc3
 
 navidrome:
   default:
