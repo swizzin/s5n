@@ -869,7 +869,6 @@ func (u *Updater) notReadyOnRetry(ctx context.Context, res Result) []string {
 // reportPlan says what this run is, then only the rows a person acts on: a pin,
 // a skipped release, what playback holds or would hold, and what --check did not write.
 func (u *Updater) reportPlan(res Result, opts Options) {
-	check := opts.Check
 	r := u.report()
 	if res.NothingHeld {
 		line := "nothing is held"
@@ -893,68 +892,78 @@ func (u *Updater) reportPlan(res Result, opts Options) {
 		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{fmt.Sprintf("%s %s is current", res.Name, res.Installed)}}})
 		r.Detail(fmt.Sprintf("%s is in %s and nothing newer is published for this box", res.Installed, res.Namespace))
 	} else {
-		r.Line(planHeading(res))
-		if res.Retried != "" {
-			// The heading names the release; this row says why it is that one and
-			// not the newest published.
-			r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{
-				fmt.Sprintf("%s %s failed to update on this box before; this run takes it", res.Name, res.Retried)}}})
-		}
-		if len(res.Steps) > 1 {
-			rows := make([]say.Row, 0, len(res.Steps))
-			for _, step := range res.Steps {
-				facts := []string{"no image moves"}
-				if len(step.Moving) > 0 {
-					facts = []string{movingNames(step) + " move"}
-				}
-				rows = append(rows, say.Row{Mark: say.MarkNote, Name: step.From + " → " + step.To, Facts: facts})
-			}
-			r.Rows(rows)
-		}
-		r.Line("")
-		// Say why an app the chart moved stays: a plan that looks forgetful is
-		// worse than one that names the pin.
-		var held []say.Row
-		pinned := make(map[string]bool, len(res.pinAnswers))
-		for _, answer := range res.pinAnswers {
-			pinned[answer.App] = true
-		}
-		for _, step := range res.Steps {
-			// A pin's rebuilt tag is a move the heading cannot show: both sides
-			// read as the same version. A chart bump's row would be noise.
-			for _, app := range step.Moving {
-				change := step.Images[app]
-				move := release.SnapshotMove{App: app, Ran: change.Ran, MovedTo: change.MovedTo, Copied: change.Snapshot}
-				if pinned[app] && move.Rebuilt() {
-					held = append(held, say.Row{Mark: say.MarkNote, Facts: []string{move.Row()}})
-				}
-			}
-			// An app with nothing to copy is never rolled back; say so before
-			// the step, because it changes what a failure costs.
-			for _, app := range step.Moving {
-				if step.Images[app].Snapshot {
-					continue
-				}
-				held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
-					Facts: []string{"is moved without a copy of its config"},
-					Why:   "if its new image fails, box has no copy to put back"})
-			}
-			for _, app := range step.Held {
-				held = append(held, say.Row{Mark: say.MarkNeeds, Name: app, Facts: []string{"held at " + res.pins[app] + " by your values"}})
-			}
-			// Name the image a rollback hold waits on, so it does not read as a
-			// forgotten app.
-			for _, app := range step.HeldBack {
-				h := res.holds[app]
-				held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
-					Facts: []string{"held at " + h.At.Label() + " after a rollback"},
-					Why:   "it moves again when a release pins something other than " + h.Avoiding.Label()})
-			}
-		}
-		r.Rows(held)
+		reportPlanSteps(r, res)
 	}
-	// Say a release this box cannot take even when current: that is why a user
-	// reads the output.
+	reportPlanRows(r, res, opts)
+}
+
+// reportPlanSteps is the non-current plan: the heading, its steps, and why an
+// app the chart moves stays.
+func reportPlanSteps(r say.Reporter, res Result) {
+	r.Line(planHeading(res))
+	if res.Retried != "" {
+		// The heading names the release; this row says why it is that one and
+		// not the newest published.
+		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{
+			fmt.Sprintf("%s %s failed to update on this box before; this run takes it", res.Name, res.Retried)}}})
+	}
+	if len(res.Steps) > 1 {
+		rows := make([]say.Row, 0, len(res.Steps))
+		for _, step := range res.Steps {
+			facts := []string{"no image moves"}
+			if len(step.Moving) > 0 {
+				facts = []string{movingNames(step) + " move"}
+			}
+			rows = append(rows, say.Row{Mark: say.MarkNote, Name: step.From + " → " + step.To, Facts: facts})
+		}
+		r.Rows(rows)
+	}
+	r.Line("")
+	// Say why an app the chart moved stays: a plan that looks forgetful is
+	// worse than one that names the pin.
+	var held []say.Row
+	pinned := make(map[string]bool, len(res.pinAnswers))
+	for _, answer := range res.pinAnswers {
+		pinned[answer.App] = true
+	}
+	for _, step := range res.Steps {
+		// A pin's rebuilt tag is a move the heading cannot show: both sides
+		// read as the same version. A chart bump's row would be noise.
+		for _, app := range step.Moving {
+			change := step.Images[app]
+			move := release.SnapshotMove{App: app, Ran: change.Ran, MovedTo: change.MovedTo, Copied: change.Snapshot}
+			if pinned[app] && move.Rebuilt() {
+				held = append(held, say.Row{Mark: say.MarkNote, Facts: []string{move.Row()}})
+			}
+		}
+		// An app with nothing to copy is never rolled back; say so before
+		// the step, because it changes what a failure costs.
+		for _, app := range step.Moving {
+			if step.Images[app].Snapshot {
+				continue
+			}
+			held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
+				Facts: []string{"is moved without a copy of its config"},
+				Why:   "if its new image fails, box has no copy to put back"})
+		}
+		for _, app := range step.Held {
+			held = append(held, say.Row{Mark: say.MarkNeeds, Name: app, Facts: []string{"held at " + res.pins[app] + " by your values"}})
+		}
+		// Name the image a rollback hold waits on, so it does not read as a
+		// forgotten app.
+		for _, app := range step.HeldBack {
+			h := res.holds[app]
+			held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
+				Facts: []string{"held at " + h.At.Label() + " after a rollback"},
+				Why:   "it moves again when a release pins something other than " + h.Avoiding.Label()})
+		}
+	}
+	r.Rows(held)
+}
+
+// reportPlanRows says a release this box cannot take even when current, one-row
+// pin warnings, playback holds and what --check did not write.
+func reportPlanRows(r say.Reporter, res Result, opts Options) {
 	var rows []say.Row
 	for _, skip := range res.Skips {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{
@@ -967,12 +976,12 @@ func (u *Updater) reportPlan(res Result, opts Options) {
 	for _, warning := range res.pinWarnings {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{warning}})
 	}
-	playbackWarnings, playbackRows := u.playbackRows(res, opts)
+	playbackWarnings, playbackRows := playbackRows(res, opts)
 	for _, warning := range playbackWarnings {
 		r.Warn(warning)
 	}
 	rows = append(rows, playbackRows...)
-	if check {
+	if opts.Check {
 		rows = append(rows, say.Row{Mark: say.MarkNote, Facts: []string{"--check: nothing was written but the check time"}})
 	}
 	r.Rows(rows)

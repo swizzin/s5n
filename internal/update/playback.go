@@ -112,21 +112,8 @@ func (u *Updater) planPlayback(
 	installed, target string,
 	now time.Time,
 ) (*playbackOutcome, error) {
-	decls := map[string]catalog.Playback{}
-	for _, app := range release.EnabledApps(targetValues) {
-		if cat == nil {
-			continue
-		}
-		entry, ok := cat.App(app)
-		if !ok || entry.Playback == nil {
-			continue
-		}
-		decls[app] = *entry.Playback
-	}
-	if len(decls) == 0 && len(existing) == 0 {
-		return nil, nil
-	}
-	if len(stepPlans) == 0 && len(existing) == 0 {
+	decls := playbackDecls(targetValues, cat)
+	if (len(decls) == 0 && len(existing) == 0) || (len(stepPlans) == 0 && len(existing) == 0) {
 		return nil, nil
 	}
 	out := &playbackOutcome{
@@ -138,45 +125,96 @@ func (u *Updater) planPlayback(
 		toChart:       toChart,
 		stepCharts:    stepCharts,
 		targetValues:  targetValues,
+		compareTarget: playbackCompareTarget(targetValues, pinDigests),
 		rollbackHolds: holds,
-	}
-	if len(pinDigests) > 0 {
-		out.compareTarget = cloneValues(targetValues)
-		for app, digest := range pinDigests {
-			overlayImageDigest(out.compareTarget, app, digest)
-		}
-	} else {
-		out.compareTarget = targetValues
 	}
 	if u.PlaybackHold <= 0 || len(decls) == 0 {
 		return out, nil
 	}
+	compareCurrent, err := playbackCurrentComparison(sb, fromChart, targetValues, records, existing)
+	if err != nil {
+		return nil, err
+	}
+	oldByApp := playbackOldByApp(existing)
+	probe := &probeState{}
+	for _, app := range release.EnabledApps(targetValues) {
+		decl, ok := decls[app]
+		if !ok {
+			continue
+		}
+		old, hadOld := oldByApp[app]
+		hold, overlay, playing, warning, err := u.judgePlaybackApp(
+			ctx, namespace, app, decl, fromChart, compareCurrent, out.compareTarget, targetValues,
+			holds, stepPlans, stepCharts, toChart, old, hadOld, target, now, probe,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if warning != "" {
+			out.warnings = append(out.warnings, warning)
+		}
+		if playing != nil {
+			out.playing = append(out.playing, *playing)
+		}
+		if hold == nil {
+			continue
+		}
+		if hold.Whole {
+			out.blocked = true
+		} else {
+			out.overlays[app] = overlay
+		}
+		out.holds = append(out.holds, *hold)
+	}
+	return out, nil
+}
+
+// playbackDecls maps each enabled app whose catalog entry declares playback to
+// that declaration.
+func playbackDecls(values map[string]any, cat *catalog.Catalog) map[string]catalog.Playback {
+	decls := map[string]catalog.Playback{}
+	if cat == nil {
+		return decls
+	}
+	for _, app := range release.EnabledApps(values) {
+		entry, ok := cat.App(app)
+		if !ok || entry.Playback == nil {
+			continue
+		}
+		decls[app] = *entry.Playback
+	}
+	return decls
+}
+
+// playbackCompareTarget is this run's target values with resolved tag-pin
+// digests overlaid, as apply renders them.
+func playbackCompareTarget(targetValues map[string]any, pinDigests map[string]string) map[string]any {
+	if len(pinDigests) == 0 {
+		return targetValues
+	}
+	out := cloneValues(targetValues)
+	for app, digest := range pinDigests {
+		overlayImageDigest(out, app, digest)
+	}
+	return out
+}
+
+// playbackCurrentComparison renders-effort values for the installed release:
+// its own effective values, the recorded digest each tag pin currently renders,
+// and the image every existing playback hold keeps the app at.
+func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, targetValues map[string]any, records []snapshot.Pin, existing []PlaybackHold) (map[string]any, error) {
 	currentValues, err := sb.Effective(seedbox.Chart{Values: fromChart.Values, Schema: fromChart.Schema})
 	if err != nil {
 		return nil, fmt.Errorf("playback: the installed release's effective values: %w", err)
 	}
-	compareCurrent := cloneValues(currentValues)
+	compare := cloneValues(currentValues)
 	for _, rec := range records {
 		if rec.App == "" || rec.Digest == "" {
 			continue
 		}
 		if tag, _ := pinOf(targetValues, rec.App); tag != "" {
-			overlayImageDigest(compareCurrent, rec.App, rec.Digest)
+			overlayImageDigest(compare, rec.App, rec.Digest)
 		}
-	}
-	oldByApp := map[string]PlaybackHold{}
-	for _, h := range existing {
-		if h.App == "" {
-			continue
-		}
-		prev, seen := oldByApp[h.App]
-		if !seen || (!h.FirstHeld.IsZero() && (prev.FirstHeld.IsZero() || h.FirstHeld.Before(prev.FirstHeld))) {
-			prev = h
-		}
-		if prev.Image.Label() == "" && h.Image.Label() != "" {
-			prev.Image = h.Image
-		}
-		oldByApp[h.App] = prev
 	}
 	for _, h := range existing {
 		if h.Image.Label() == "" {
@@ -184,75 +222,103 @@ func (u *Updater) planPlayback(
 		}
 		overlay := map[string]any{}
 		addHold(overlay, snapshot.Hold{App: h.App, At: h.Image})
-		overlayValues(compareCurrent, overlay)
+		overlayValues(compare, overlay)
 	}
-	probe := &probeState{}
-	for _, app := range release.EnabledApps(targetValues) {
-		decl, ok := decls[app]
-		if !ok {
+	return compare, nil
+}
+
+// playbackOldByApp merges existing holds per app, keeping the earliest
+// first-held and any image a hold remembers.
+func playbackOldByApp(existing []PlaybackHold) map[string]PlaybackHold {
+	out := map[string]PlaybackHold{}
+	for _, h := range existing {
+		if h.App == "" {
 			continue
 		}
-		roll, err := comparePlaybackRoll(fromChart, app, compareCurrent, out.compareTarget, holds, stepPlans, stepCharts, toChart)
-		if err != nil {
-			return nil, err
+		prev, seen := out[h.App]
+		if !seen || (!h.FirstHeld.IsZero() && (prev.FirstHeld.IsZero() || h.FirstHeld.Before(prev.FirstHeld))) {
+			prev = h
 		}
-		if roll.Kind == PodRollNone {
-			continue
+		if prev.Image.Label() == "" && h.Image.Label() != "" {
+			prev.Image = h.Image
 		}
-		result, warning := u.probePlayback(ctx, namespace, app, decl, targetValues, probe)
-		if warning != "" {
-			out.warnings = append(out.warnings, warning)
-			continue
-		}
-		if !result.Playing {
-			continue
-		}
-		old, hadOld := oldByApp[app]
-		firstHeld := now
-		if hadOld && !old.FirstHeld.IsZero() {
-			firstHeld = old.FirstHeld
-		}
-		deadline := firstHeld.Add(u.PlaybackHold)
-		playing := playbackPlaying{
-			App:      app,
-			Streams:  result.Streams,
-			Users:    append([]string(nil), result.Users...),
-			Whole:    roll.Kind == PodRollBeyondImage,
-			Deadline: deadline,
-			Image:    roll.Image,
-		}
-		if !now.Before(deadline) {
-			// The deadline fails open: say so and let the update go.
-			out.playing = append(out.playing, playing)
-			continue
-		}
-		playing.Held = true
-		hold := PlaybackHold{
-			App:       app,
-			FirstHeld: firstHeld,
-			Deadline:  deadline,
-			Target:    target,
-			Streams:   result.Streams,
-		}
-		if roll.Kind == PodRollImageOnly {
-			hold.Whole = false
-			hold.Image = roll.Image
-			hold.Reason = playbackReasonImageOnly
-			out.overlays[app] = roll.Overlay
-		} else {
-			hold.Whole = true
-			hold.Reason = playbackReasonBeyondImage
-			if hadOld && old.Image.Label() != "" {
-				hold.Image = old.Image
-			}
-			out.blocked = true
-			playing.Image = hold.Image
-		}
+		out[h.App] = prev
+	}
+	return out
+}
+
+// judgePlaybackApp compares one declared app's pod template, probes it when it
+// differs, and returns the hold to record (if it should hold) plus the row's
+// playing facts and any fail-open warning.
+func (u *Updater) judgePlaybackApp(
+	ctx context.Context,
+	namespace, app string,
+	decl catalog.Playback,
+	fromChart release.Chart,
+	compareCurrent, compareTarget, targetValues map[string]any,
+	holds []snapshot.Hold,
+	stepPlans []StepPlan,
+	stepCharts map[string]release.Chart,
+	toChart release.Chart,
+	old PlaybackHold,
+	hadOld bool,
+	target string,
+	now time.Time,
+	probe *probeState,
+) (*PlaybackHold, map[string]any, *playbackPlaying, string, error) {
+	roll, err := comparePlaybackRoll(fromChart, app, compareCurrent, compareTarget, holds, stepPlans, stepCharts, toChart)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	if roll.Kind == PodRollNone {
+		return nil, nil, nil, "", nil
+	}
+	result, warning := u.probePlayback(ctx, namespace, app, decl, targetValues, probe)
+	if warning != "" {
+		return nil, nil, nil, warning, nil
+	}
+	if !result.Playing {
+		return nil, nil, nil, "", nil
+	}
+	firstHeld := now
+	if hadOld && !old.FirstHeld.IsZero() {
+		firstHeld = old.FirstHeld
+	}
+	deadline := firstHeld.Add(u.PlaybackHold)
+	playing := playbackPlaying{
+		App:      app,
+		Streams:  result.Streams,
+		Users:    append([]string(nil), result.Users...),
+		Whole:    roll.Kind == PodRollBeyondImage,
+		Deadline: deadline,
+		Image:    roll.Image,
+	}
+	if !now.Before(deadline) {
+		// The deadline fails open: say so and let the update go.
+		return nil, nil, &playing, "", nil
+	}
+	playing.Held = true
+	hold := &PlaybackHold{
+		App:       app,
+		FirstHeld: firstHeld,
+		Deadline:  deadline,
+		Target:    target,
+		Streams:   result.Streams,
+	}
+	if roll.Kind == PodRollImageOnly {
+		hold.Image = roll.Image
+		hold.Reason = playbackReasonImageOnly
 		playing.Reason = hold.Reason
-		out.holds = append(out.holds, hold)
-		out.playing = append(out.playing, playing)
+		return hold, roll.Overlay, &playing, "", nil
 	}
-	return out, nil
+	hold.Whole = true
+	hold.Reason = playbackReasonBeyondImage
+	if hadOld && old.Image.Label() != "" {
+		hold.Image = old.Image
+	}
+	playing.Image = hold.Image
+	playing.Reason = hold.Reason
+	return hold, nil, &playing, "", nil
 }
 
 // comparePlaybackRoll classifies one app across every target step, taking the
@@ -603,7 +669,7 @@ func containsApp(list []string, app string) bool {
 
 // playbackRows is what a run says about playback: probe warnings, each playing
 // app with its streams, reasons, outcome and deadline, and the hold state.
-func (u *Updater) playbackRows(res Result, opts Options) (warnings []string, rows []say.Row) {
+func playbackRows(res Result, opts Options) (warnings []string, rows []say.Row) {
 	pb := res.playback
 	if pb == nil {
 		return nil, nil
@@ -740,18 +806,4 @@ func playbackWaitLine(pb *playbackOutcome) string {
 	}
 	return fmt.Sprintf("waiting: update held until %s; the timer retries until the streams end",
 		earliest.Local().Format("Jan 2 15:04"))
-}
-
-// playbackHeldNames names each held app once, for status rows and the summary.
-func playbackHeldNames(holds []PlaybackHold) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, h := range holds {
-		if h.App == "" || seen[h.App] {
-			continue
-		}
-		seen[h.App] = true
-		out = append(out, h.App)
-	}
-	return out
 }
