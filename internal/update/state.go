@@ -44,6 +44,9 @@ type State struct {
 	// Skipped is a timer wake another command kept out: it ran no check. The
 	// next completed check clears it, and it is never a problem.
 	Skipped *Skip `json:"skipped,omitempty"`
+	// Playback lists the app updates held while someone is playing: whole-chart
+	// holds block every step, image-only holds keep only their app on its image.
+	Playback []PlaybackHold `json:"playback,omitempty"`
 }
 
 // AppHealth is one app's readiness and a short reason when it is not.

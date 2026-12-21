@@ -1,0 +1,31 @@
+login: alice
+marker: same
+initImage: ""
+podLabels: {}
+podAnnotations: {}
+storage:
+  data:
+    existingClaim: ""
+    hostPath: /srv/s5n/data
+    size: 1Ti
+  config:
+    existingClaim: ""
+    hostPath: /srv/s5n/config
+    size: 20Gi
+apps:
+  plex:
+    enabled: false
+    port: 32400
+    image: {}
+  jellyfin:
+    enabled: false
+    port: 8096
+    image: {}
+  emby:
+    enabled: false
+    port: 8096
+    image: {}
+  sonarr:
+    enabled: false
+    port: 8989
+    image: {}

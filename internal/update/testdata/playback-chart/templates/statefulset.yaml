@@ -1,0 +1,55 @@
+{{- $variants := .Files.Get "variants.yaml" | fromYaml }}
+{{- range $name := list "plex" "jellyfin" "emby" "sonarr" }}
+{{- $cfg := index $.Values.apps $name }}
+{{- if $cfg.enabled }}
+{{- $v := index (index $variants $name) "default" }}
+{{- $img := default dict (index $cfg "image") }}
+{{- $tag := default $v.tag $img.tag }}
+{{- $digest := $v.digest }}
+{{- if $img.digest }}{{ $digest = $img.digest }}{{ else if $img.tag }}{{ $digest = "" }}{{ end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+spec:
+  template:
+    metadata:
+      labels:
+        s5n.io/app: {{ $name }}
+{{- with $.Values.podLabels }}
+{{ toYaml . | indent 8 }}
+{{- end }}
+{{- with $.Values.podAnnotations }}
+      annotations:
+{{ toYaml . | indent 8 }}
+{{- end }}
+    spec:
+{{- with $.Values.initImage }}
+      initContainers:
+        - name: prep
+          image: {{ . }}
+{{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $v.repository }}:{{ $tag }}{{ if $digest }}@{{ $digest }}{{ end }}
+          env:
+            - name: MARKER
+              value: {{ default $.Values.marker (index $cfg "marker") | quote }}
+{{- with index $cfg "probePath" }}
+          livenessProbe:
+            httpGet:
+              path: {{ . }}
+              port: {{ $cfg.port }}
+{{- end }}
+{{- with index $cfg "mountPath" }}
+          volumeMounts:
+            - name: extra
+              mountPath: {{ . }}
+{{- end }}
+{{- with index $cfg "resources" }}
+          resources:
+{{ toYaml . | indent 12 }}
+{{- end }}
+{{- end }}
+{{- end }}
