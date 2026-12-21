@@ -228,6 +228,7 @@ update:
   timer: on        # off: no update checks and no health notices
   interval: 1h     # how often the timer checks for a newer release; 15m at least
   hold-box: false  # true: take no new box, the same as --hold-box on every run
+  playback-hold: 24h  # hold an update while someone is playing; off or 0s disables
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
 EOF

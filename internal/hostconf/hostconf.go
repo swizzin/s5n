@@ -38,6 +38,9 @@ type Config struct {
 	Interval time.Duration
 	// HoldBox says take no new box, the same as --hold-box on every run.
 	HoldBox bool
+	// PlaybackHold bounds how long an update waits for someone playing an app;
+	// zero disables playback holds.
+	PlaybackHold time.Duration
 	// NoticeURL is where box posts a JSON notice, or empty for none. It can carry
 	// a token, hence the 0600 file and Redact.
 	NoticeURL string
@@ -47,10 +50,10 @@ type Config struct {
 	GuardSet bool
 }
 
-// Defaults is a fresh host: the timer on, hourly, no hold, no notices, and no
-// answer about the guard.
+// Defaults is a fresh host: the timer on, hourly, no hold, a day's playback
+// hold, no notices, and no answer about the guard.
 func Defaults() Config {
-	return Config{Timer: true, Interval: time.Hour, HoldBox: false, NoticeURL: ""}
+	return Config{Timer: true, Interval: time.Hour, HoldBox: false, PlaybackHold: 24 * time.Hour, NoticeURL: ""}
 }
 
 // Path is root's config for a box whose cluster record is at recordPath: the
@@ -67,6 +70,7 @@ update:
   timer: on        # off: no update checks and no health notices
   interval: 1h     # how often the timer checks for a newer release; 15m at least
   hold-box: false  # true: take no new box, the same as --hold-box on every run
+  playback-hold: 24h  # hold an update while someone is playing; off or 0s disables
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
 `)
@@ -180,6 +184,8 @@ func parse(path string, data []byte) (Config, error) {
 				cfg.Interval, err = parseInterval(v)
 			case "hold-box":
 				cfg.HoldBox, err = parseOnOff(v)
+			case "playback-hold":
+				cfg.PlaybackHold, err = parsePlaybackHold(v)
 			default:
 				return Config{}, fmt.Errorf("%s:%d: unknown key %q", path, n, name)
 			}
@@ -227,6 +233,24 @@ func parseInterval(v string) (time.Duration, error) {
 	}
 	if d < MinInterval {
 		return 0, fmt.Errorf("is shorter than %s", MinInterval)
+	}
+	return d, nil
+}
+
+// parsePlaybackHold takes a Go duration, off or 0 as disabling the hold; a
+// negative value is refused because a deadline before the start would hold
+// nothing and read as a typo.
+func parsePlaybackHold(v string) (time.Duration, error) {
+	raw := strings.TrimSpace(v)
+	if strings.EqualFold(raw, "off") {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, errors.New("is not a duration such as 24h, or off")
+	}
+	if d < 0 {
+		return 0, errors.New("is negative; use a positive duration, 0s or off")
 	}
 	return d, nil
 }

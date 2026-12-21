@@ -16,6 +16,7 @@ update:
   timer: on        # off: no update checks and no health notices
   interval: 1h     # how often the timer checks for a newer release; 15m at least
   hold-box: false  # true: take no new box, the same as --hold-box on every run
+  playback-hold: 24h  # hold an update while someone is playing; off or 0s disables
 notices:
   url: ""          # box POSTs a JSON notice here after updates and on health changes
 `
@@ -76,7 +77,8 @@ notices:
 		t.Fatal("Load says no file exists")
 	}
 	want := Config{Timer: false, Interval: 30 * time.Minute, HoldBox: true,
-		NoticeURL: "https://hooks.example.test/services/T00/B00/token?x=1"}
+		PlaybackHold: 24 * time.Hour,
+		NoticeURL:    "https://hooks.example.test/services/T00/B00/token?x=1"}
 	if cfg != want {
 		t.Fatalf("Load = %+v, want %+v", cfg, want)
 	}
@@ -91,7 +93,7 @@ func TestLoadAcceptsAShorterFileAndKeepsTheDefaults(t *testing.T) {
 	if cfg.NoticeURL != "https://hooks.example.test/x" {
 		t.Errorf("NoticeURL = %q", cfg.NoticeURL)
 	}
-	if !cfg.Timer || cfg.Interval != time.Hour || cfg.HoldBox {
+	if !cfg.Timer || cfg.Interval != time.Hour || cfg.HoldBox || cfg.PlaybackHold != 24*time.Hour {
 		t.Errorf("the keys the file does not set did not keep their defaults: %+v", cfg)
 	}
 }
@@ -111,7 +113,7 @@ notices:
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	want := Config{Timer: true, Interval: 90 * time.Minute, HoldBox: false, NoticeURL: ""}
+	want := Config{Timer: true, Interval: 90 * time.Minute, HoldBox: false, PlaybackHold: 24 * time.Hour, NoticeURL: ""}
 	if cfg != want {
 		t.Fatalf("parse = %+v, want %+v", cfg, want)
 	}
@@ -191,6 +193,61 @@ func TestParseRefusesWhatItDoesNotUnderstand(t *testing.T) {
 				t.Fatalf("parse error = %q, want it to contain %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestPlaybackHoldIs24hByDefaultAndOffOrZeroDisables(t *testing.T) {
+	if got := Defaults().PlaybackHold; got != 24*time.Hour {
+		t.Fatalf("Defaults().PlaybackHold = %v, want 24h", got)
+	}
+	// An existing file that predates the key keeps the default.
+	cfg, _, err := Load(write(t, "update:\n  timer: on\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PlaybackHold != 24*time.Hour {
+		t.Fatalf("PlaybackHold without the key = %v, want 24h", cfg.PlaybackHold)
+	}
+	for _, c := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"24h", 24 * time.Hour},
+		{"20s", 20 * time.Second},
+		{"off", 0},
+		{"OFF", 0},
+		{"0s", 0},
+		{"0", 0},
+	} {
+		t.Run(c.value, func(t *testing.T) {
+			cfg, err := parse("box.yaml", []byte("update:\n  playback-hold: "+c.value+"\n"))
+			if err != nil {
+				t.Fatalf("parse(%q): %v", c.value, err)
+			}
+			if cfg.PlaybackHold != c.want {
+				t.Fatalf("PlaybackHold = %v, want %v", cfg.PlaybackHold, c.want)
+			}
+		})
+	}
+	for _, c := range []struct {
+		value, want string
+	}{
+		{"-1h", "is negative"},
+		{"soon", "is not a duration"},
+		{"", "is not a duration"},
+		{`"1 2h"`, "is not a duration"},
+	} {
+		_, err := parse("box.yaml", []byte("update:\n  playback-hold: "+c.value+"\n"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("parse(%q) = %v, want %q", c.value, err, c.want)
+		}
+		if !strings.Contains(err.Error(), "box.yaml:2: update.playback-hold") {
+			t.Fatalf("parse(%q) error = %v, want file:line:key", c.value, err)
+		}
+	}
+	_, err = parse("box.yaml", []byte("update:\n  playback-hold: 5m\n  playback_hold: 5m\n"))
+	if err == nil || !strings.Contains(err.Error(), `unknown key "update.playback_hold"`) {
+		t.Fatalf("unknown playback key error = %v", err)
 	}
 }
 
