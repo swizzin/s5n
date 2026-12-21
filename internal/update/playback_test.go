@@ -18,6 +18,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 
+	"github.com/swizzin/s5n/internal/apps"
 	"github.com/swizzin/s5n/internal/playback"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/seedbox"
@@ -1679,20 +1680,65 @@ func TestPlaybackHoldProbeWarningDropsResponseBody(t *testing.T) {
 		tags:    map[string]string{"plex": "2.0.0"},
 		digests: map[string]string{"plex": digestB},
 	})
+	seen := &notices{}
+	p.u.Notify = seen.add
 	p.doer.respond = func(*http.Request) (*http.Response, error) {
 		return playbackResponse(401, `{"error":"rejected token plex-secret-token"}`)
 	}
 	if _, err := p.timer(t); err != nil {
 		t.Fatalf("update: %v\n%s", err, p.out)
 	}
-	if strings.Contains(p.out.String(), "plex-secret-token") {
-		t.Fatalf("warning leaked the probe credential:\n%s", p.out)
+	if strings.Contains(p.out.String(), "plex-secret-token") || strings.Contains(p.out.String(), "rejected token") {
+		t.Fatalf("warning leaked the probe credential or response body:\n%s", p.out)
 	}
 	if !strings.Contains(p.out.String(), "401 Unauthorized") {
 		t.Fatalf("warning lost the reason:\n%s", p.out)
 	}
 	if len(p.app.calls) == 0 || len(p.state.state.Playback) != 0 {
 		t.Fatalf("applies=%d Playback=%+v, want fail-open update without a hold", len(p.app.calls), p.state.state.Playback)
+	}
+	if got := fmt.Sprintf("%+v", seen.got); strings.Contains(got, "plex-secret-token") || strings.Contains(got, "rejected token") {
+		t.Fatalf("notices leaked the probe credential or response body: %s", got)
+	}
+}
+
+// A namespaced user without services/proxy gets a clear fail-open warning and
+// the update still runs; no API error body or credential reaches the output or
+// notices.
+func TestPlaybackHoldServiceProxyDeniedFailsOpenWithOneWarning(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0"},
+		digests: map[string]string{"plex": digestB},
+	})
+	seen := &notices{}
+	p.u.Notify = seen.add
+	p.doer.respond = func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("Kubernetes API service proxy refused the request: 403 Forbidden")
+	}
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("update with denied service proxy: %v\n%s", err, p.out)
+	}
+	out := p.out.String()
+	if got := strings.Count(out, "cannot probe playback"); got != 1 {
+		t.Fatalf("warnings = %d, want one fail-open warning:\n%s", got, out)
+	}
+	if !strings.Contains(out, "403 Forbidden") || !strings.Contains(out, "updating without a hold") {
+		t.Fatalf("warning lacks the reason or fail-open wording:\n%s", out)
+	}
+	if len(p.app.calls) == 0 || len(p.state.state.Playback) != 0 {
+		t.Fatalf("applies=%d Playback=%+v, want the update to proceed without a hold",
+			len(p.app.calls), p.state.state.Playback)
+	}
+	// The update applied, so the last step's notice is the current release; the
+	// refusal warning itself is never a notice.
+	if got := fmt.Sprintf("%+v", seen.got); strings.Contains(got, "plex-secret-token") || strings.Contains(got, "services/proxy") {
+		t.Fatalf("notices leaked a credential or API body: %s", got)
+	}
+	if strings.Contains(out, "plex-secret-token") || strings.Contains(out, "services/proxy") {
+		t.Fatalf("output leaked a credential or API body:\n%s", out)
 	}
 }
 
@@ -1905,5 +1951,26 @@ func TestPlaybackHoldMultiStepUsesEachStepValues(t *testing.T) {
 	}
 	if len(res.Steps) != 2 {
 		t.Fatalf("steps = %+v, want 2", res.Steps)
+	}
+}
+
+// A login error body that reflects the password is dropped from the warning
+// reason, while the HTTP status stays as the reason.
+func TestProbeErrorReasonDropsLoginResponseBody(t *testing.T) {
+	he := &apps.HTTPError{
+		Method: http.MethodPost,
+		URL:    "http://jellyfin:8096/Users/AuthenticateByName",
+		Status: http.StatusUnauthorized,
+		Body:   `{"error":"login rejected password jellyfin-login-secret at /api/v1/namespaces/s5n-alice/services/http:jellyfin:8096/proxy"}`,
+	}
+	err := fmt.Errorf("sign in as s5n: %w", he)
+	got := probeErrorReason(err)
+	if !strings.Contains(got, "401 Unauthorized") {
+		t.Fatalf("reason = %q, want the HTTP 401 status", got)
+	}
+	for _, leak := range []string{"jellyfin-login-secret", "/api/v1/namespaces", "login rejected"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("reason leaked %q: %q", leak, got)
+		}
 	}
 }
