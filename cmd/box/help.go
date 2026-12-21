@@ -498,13 +498,14 @@ var (
 		args:    []helpRow{{"<snapshot>", "the snapshot file or unpacked directory to apply (default: the newest in " + bundle.Dir + "/)"}},
 		groups: []helpGroup{
 			{"Answers", []string{"domain", "login", "password-file", "config-path", "box-namespace"}},
-			{"Options", []string{"details", "yes", "plain", "trust-network-policy"}},
+			{"Options", []string{"details", "yes", "plain", "trust-network-policy", "rollback"}},
 			{"Advanced", join([]string{"yolo"}, fileFlags, releaseFlags)},
 		},
 		examples: []helpRow{
 			{"sudo box migrate apply", "set up from the newest snapshot"},
 			{"sudo box migrate apply ./migrate-final.tar.gz", "set up from a snapshot carried from another host"},
 			{"sudo box migrate apply ./migrate-final/", "set up from an unpacked snapshot whose plan you edited"},
+			{"sudo box migrate apply --rollback ./migrate-final.tar.gz", "move the migrated data back before the new apps start"},
 		},
 		docs: "/guides/migrate/",
 	}

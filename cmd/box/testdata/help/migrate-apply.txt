@@ -29,6 +29,8 @@ Options:
         ask with plain line prompts, not forms
   --trust-network-policy
         install even when the cluster cannot be proved to enforce NetworkPolicy
+  --rollback
+        move migrated data back and print how to restart the source
 
 Advanced:
   --yolo
@@ -56,5 +58,8 @@ Examples:
 
   # set up from an unpacked snapshot whose plan you edited
   sudo box migrate apply ./migrate-final/
+
+  # move the migrated data back before the new apps start
+  sudo box migrate apply --rollback ./migrate-final.tar.gz
 
 Docs: https://s5n.swizzin.ltd/guides/migrate/

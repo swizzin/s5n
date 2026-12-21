@@ -180,7 +180,7 @@ var switchFlags = map[string]bool{
 	"undo":         true,
 	"plex-minimal": true,
 	"details":      true, "yolo": true, "replace-cluster": true, "no-prior-discover": true,
-	"export": true, "trust-network-policy": true,
+	"export": true, "trust-network-policy": true, "rollback": true,
 }
 
 func TestHelpEntryPoints(t *testing.T) {

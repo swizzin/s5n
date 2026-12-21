@@ -52,7 +52,7 @@ func (s Summary) reportCounts() []report.Count {
 		{Label: "apps", Value: strconv.Itoa(len(s.Instances))},
 		{Label: "carried", Value: bytesText(bytes)},
 	}
-	if n := len(s.Renames) + len(s.MediaRenames) + len(s.HomeRenames); n > 0 {
+	if n := len(s.Renames) + len(s.MediaRenames) + len(s.HomeRenames) + len(s.HomeMoves); n > 0 {
 		counts = append(counts, report.Count{Label: "renamed", Value: counted(n, "directory", "directories")})
 	}
 	if kept > 0 {
@@ -99,6 +99,27 @@ func (s Summary) reportLibrary() []report.Row {
 			row.Facts = append(row.Facts, "renamed")
 		}
 		rows = append(rows, row)
+	}
+	if facts := renameFacts(s.HomeMoves, s.Rehearsal); facts != "" {
+		row := report.Row{Name: titleHome, Facts: []string{facts}}
+		if !s.Rehearsal {
+			row.Facts = append(row.Facts, "renamed")
+		}
+		rows = append(rows, row)
+	}
+	if s.HomeLink != "" {
+		fact := arrow(s.HomeLink)
+		if s.Rehearsal {
+			fact = "the real run links " + fact
+		}
+		rows = append(rows, report.Row{Name: titleLink, Facts: []string{fact}})
+	}
+	if len(s.Repoints) > 0 {
+		facts := make([]string, 0, len(s.Repoints))
+		for _, r := range s.Repoints {
+			facts = append(facts, arrow(r))
+		}
+		rows = append(rows, report.Row{Name: titleRepoint, Facts: facts})
 	}
 	return rows
 }

@@ -21,6 +21,12 @@ const (
 	// titleFolders is the folders a run moves out of an app's home into the data
 	// root, which a Syncthing source keeps there.
 	titleFolders = "folders"
+	// titleHome is the plan's explicit homeMoves: absolute from -> to rows.
+	titleHome = "home"
+	// titleLink is the ~/data symlink a home-move run creates.
+	titleLink = "link"
+	// titleRepoint is each stored path rule a home move repoints.
+	titleRepoint = "repoint"
 	// stateKept is what a row says about a value this run leaves alone: one
 	// word in the state column, never a phrase (rule 1).
 	stateKept = "kept"
@@ -295,6 +301,23 @@ func (s Summary) dataRows() []say.TableRow {
 	}
 	if facts := renameFacts(s.HomeRenames, s.Rehearsal); facts != "" {
 		rows = append(rows, say.TableRow{Glyph: "✓", Name: titleFolders, Facts: []string{facts}})
+	}
+	if facts := renameFacts(s.HomeMoves, s.Rehearsal); facts != "" {
+		rows = append(rows, say.TableRow{Glyph: "✓", Name: titleHome, Facts: []string{facts}})
+	}
+	if s.HomeLink != "" {
+		fact := arrow(s.HomeLink)
+		if s.Rehearsal {
+			fact = "the real run links " + fact
+		}
+		rows = append(rows, say.TableRow{Glyph: "✓", Name: titleLink, Facts: []string{fact}})
+	}
+	if len(s.Repoints) > 0 {
+		facts := make([]string, 0, len(s.Repoints))
+		for _, r := range s.Repoints {
+			facts = append(facts, arrow(r))
+		}
+		rows = append(rows, say.TableRow{Glyph: "✓", Name: titleRepoint, Facts: []string{strings.Join(facts, " · ")}})
 	}
 	return rows
 }

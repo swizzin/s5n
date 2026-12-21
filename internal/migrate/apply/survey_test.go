@@ -116,11 +116,12 @@ func (w *plexWorld) plan() (*plan.Plan, []byte) {
 
 func (w *plexWorld) env(v *fakeValues, o *fakeOwned, keys *fakeKeys, ask confirmFunc, run rewrite.Runner) Env {
 	return Env{
-		ConfigRoot: w.configRoot,
-		DataRoot:   w.dataRoot,
-		Configs:    w.configs,
-		PUID:       os.Geteuid(),
-		PGID:       os.Getegid(),
+		ConfigRoot:  w.configRoot,
+		DataRoot:    w.dataRoot,
+		Configs:     w.configs,
+		JournalPath: filepath.Join(w.root, "journal.json"),
+		PUID:        os.Geteuid(),
+		PGID:        os.Getegid(),
 		Targets: map[string]rewrite.Endpoint{
 			"plex":   {Host: "plex", Port: 32400},
 			"sonarr": {Host: "sonarr", Port: 8989, URLBase: "/sonarr"},

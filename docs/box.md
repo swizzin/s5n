@@ -1753,8 +1753,9 @@ data. Everything it will change is written down before it changes anything.
   single-user boxes only: a box with more than one swizzin user is refused and names the
   users. The reader never reads `/root/*.info` or `/etc/htpasswd*`. Data trees under the
   owner's home are planned as `homeMoves` into the chosen `<root>/data`; data outside the
-  home stays where it is as an extra root. `box migrate cutover` refuses on swizzin, and
-  apply refuses a plan with `homeMoves`, until the home-move step ships.
+  home stays where it is as an extra root. `box migrate apply` moves those trees by
+  same-filesystem rename and creates the `~/data` link; it refuses a target that exists
+  and a move across filesystems. `box migrate cutover` still refuses on swizzin.
 - **Nothing unsettled reaches the install (decided).** discover and cutover run every
   rewriter's check pass, which writes nothing, against the draft plan. An address or a
   path that cannot be settled becomes a plan entry with a default and a one-line reason
@@ -1796,6 +1797,13 @@ data. Everything it will change is written down before it changes anything.
   not install: the operator clears them, or `--replace-cluster` asks for box's own k0s
   instead: cutover stops after the final snapshot with the reset recipe, and
   `box migrate apply` finishes on the clean host.
+- **Rollback reverses the journaled moves (proposed).** `box migrate apply --rollback
+  <snapshot>` moves the data back before the new apps are switched on. It renames every
+  done entry in reverse journal order, removes only the `~/data` link and empty
+  directories the migration created, and prints the source restart suggestion with nginx
+  last for swizzin. It refuses once any new-box app is switched on or values have been
+  written, because new data may exist. The journal is root-owned at
+  `/var/lib/s5n/migrate/<plan-id>/journal.json`. Source configs were never modified.
 - **apply is the installer on a host with no box (decided).** It runs bootstrap and then
   configure's steps from the plan: the data root and the owner are the plan's, and the apps
   go in off -- the migration switches on what it moved, because an app started before

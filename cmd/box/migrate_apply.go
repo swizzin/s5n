@@ -41,6 +41,8 @@ import (
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/setup"
+	"github.com/swizzin/s5n/internal/update"
+	"github.com/swizzin/s5n/internal/wait"
 )
 
 // migrateApplyFlags are `box migrate apply`'s flags: apply's own (the grant,
@@ -58,6 +60,9 @@ type migrateApplyFlags struct {
 	// source is the one release this run checks and installs; a test supplies the
 	// checkout's own, and a run leaves it nil for the registry.
 	source release.ChartSource
+	// rollback is --rollback: move the journaled data back, print the source
+	// restart suggestion.
+	rollback *bool
 }
 
 func addMigrateApplyFlags(fs *flag.FlagSet) *migrateApplyFlags {
@@ -67,6 +72,7 @@ func addMigrateApplyFlags(fs *flag.FlagSet) *migrateApplyFlags {
 		plain:      fs.Bool("plain", false, "ask with plain line prompts, not forms"),
 		details:    fs.Bool("details", false, "print every change instead of a summary"),
 		yolo:       fs.Bool("yolo", false, "allow a downgrade: an older app on config a newer one wrote"),
+		rollback:   fs.Bool("rollback", false, "move migrated data back and print how to restart the source"),
 	}
 }
 
@@ -110,7 +116,11 @@ func runMigrateApply(ctx context.Context, args []string) {
 
 	out := newOutput(terminalSet(*o.plain), *o.yes, startupTheme(*o.valuesPath))
 	defer out.Close()
-	if err := migrateApply(ctx, file, o, out); err != nil {
+	run := migrateApply
+	if o.rollback != nil && *o.rollback {
+		run = migrateRollback
+	}
+	if err := run(ctx, file, o, out); err != nil {
 		if errors.Is(err, apply.ErrCancelled) || errors.Is(err, release.ErrCancelled) {
 			out.Line("oh heck, nvm")
 			os.Exit(1)
@@ -701,6 +711,7 @@ func migrateEnv(p *plan.Plan, opened *bundle.Opened, o *migrateApplyFlags, sb *s
 	}
 	env.Rehearsal = rehearsal
 	env.Confirm = migrateAnswer(out, o, namespace, rehearsal, agreed, screen)
+	env.JournalPath = apply.JournalPath(opened.Plan)
 	return env, cs, nil
 }
 
@@ -1494,4 +1505,169 @@ func chartImage(chart release.Chart, values map[string]any) func(app string) str
 		}
 		return ref
 	}
+}
+
+// migrateRollback is `box migrate apply --rollback <snapshot>`: it finds the
+// snapshot's journal, refuses when new-box data exists, reverses the journaled
+// renames and prints the operator's source restart suggestion.
+func migrateRollback(ctx context.Context, file string, o *migrateApplyFlags, out say.Reporter) error {
+	opened, cleanup, err := openSnapshot(file, out)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	p, err := loadPlan(opened)
+	if err != nil {
+		return err
+	}
+	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
+	if err != nil {
+		return err
+	}
+	vols, err := sb.Storage()
+	if err != nil {
+		return err
+	}
+	env := apply.Env{JournalPath: apply.JournalPath(opened.Plan)}
+	for _, v := range vols {
+		switch v.Kind {
+		case volumeConfig:
+			env.ConfigRoot = v.Path
+		case volumeData:
+			env.DataRoot = v.Path
+		}
+	}
+	if env.ConfigRoot == "" || env.DataRoot == "" {
+		return errors.New("the grant names no storage paths: box configure writes both")
+	}
+	if env.PUID, err = rollbackID(sb, "puid"); err != nil {
+		return err
+	}
+	if env.PGID, err = rollbackID(sb, "pgid"); err != nil {
+		return err
+	}
+	values := sb.Values.Map()
+	env.Enabled = func(instance string) bool { return apply.EnabledIn(values, instance) }
+	env.RestartUnits = rollbackUnits(opened)
+	if err := attachRollbackRunning(o, sb, &env); err != nil {
+		return err
+	}
+	out.Phase("rollback")
+	res, err := apply.Rollback(ctx, p, opened.Plan, env)
+	if err != nil {
+		return err
+	}
+	for _, renamed := range res.Renamed {
+		out.Line("renamed back: " + renamed)
+	}
+	if res.RemovedLink != "" {
+		out.Line("removed link: " + res.RemovedLink)
+	}
+	for _, dir := range res.RemovedDirs {
+		out.Line("removed empty directory: " + dir)
+	}
+	if len(res.Restart) > 0 {
+		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"source configs were never modified; start the old units again, nginx last"}}})
+		for _, cmd := range res.Restart {
+			commandLines(out, cmd)
+		}
+	}
+	return nil
+}
+
+// rollbackID reads one numeric id from the grant, else the values.
+func rollbackID(sb *seedbox.Seedbox, key string) (int, error) {
+	for _, doc := range []*seedbox.Doc{sb.Grant, sb.Values} {
+		if doc == nil {
+			continue
+		}
+		if n, err := number(doc.Map(), "global", key); err == nil {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("the grant or values name no global.%s", key)
+}
+
+// rollbackUnits parses the unit names the snapshot's swizzin evidence recorded,
+// for the restart suggestion. Empty leaves apply to derive them from the plan.
+func rollbackUnits(opened *bundle.Opened) []string {
+	for name, raw := range opened.Source {
+		if !strings.HasSuffix(name, "systemd/units") {
+			continue
+		}
+		var out []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 || !strings.HasSuffix(fields[0], ".service") {
+				continue
+			}
+			out = append(out, fields[0])
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// attachRollbackRunning wires the live check on an installed box: if any
+// release app's pods are still there, stop its StatefulSets and wait for them
+// to go before applying the rename back; when the cluster cannot be read, the
+// refusal names that instead of renaming under running apps.
+func attachRollbackRunning(o *migrateApplyFlags, sb *seedbox.Seedbox, env *apply.Env) error {
+	installed, err := boxInstalled(*o.install.record)
+	if err != nil || !installed {
+		return nil
+	}
+	ns, err := sb.Namespace()
+	if err != nil {
+		return err
+	}
+	kc, err := resolveKubeconfig(*o.kubeconfig, *o.install.record)
+	if err != nil {
+		return err
+	}
+	workloads, err := update.NewWorkloads(kc, ns, release.ReleaseName)
+	if err != nil {
+		return fmt.Errorf("read the new box's running apps before rollback: %w", err)
+	}
+	runningApps := func(ctx context.Context) ([]string, error) {
+		all, err := workloads.Running(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for app := range all {
+			pods, err := workloads.AppPods(ctx, app)
+			if err != nil {
+				return nil, err
+			}
+			if len(pods) > 0 {
+				out = append(out, app)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+	env.RunningNewApps = runningApps
+	env.StopNewApps = func(ctx context.Context, apps []string) error {
+		for _, app := range apps {
+			if err := workloads.Scale(ctx, app, 0); err != nil {
+				return err
+			}
+		}
+		for _, app := range apps {
+			waited, err := wait.Until(ctx, 2*time.Minute, 500*time.Millisecond, func(ctx context.Context) (bool, error) {
+				return workloads.Gone(ctx, app)
+			})
+			if err != nil {
+				return err
+			}
+			if !waited.Done {
+				return fmt.Errorf("%s did not stop within %s", app, 2*time.Minute)
+			}
+		}
+		return nil
+	}
+	return nil
 }

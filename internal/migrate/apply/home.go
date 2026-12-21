@@ -18,7 +18,6 @@ import (
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/safefs"
-	"golang.org/x/sys/unix"
 )
 
 // dataPrefix is where the chart mounts the data claim: a rule that lands a folder
@@ -189,119 +188,6 @@ func targetParent(data *safefs.Anchor, rel string) fs.FileInfo {
 		}
 	}
 	return nil
-}
-
-// renameHome is the folder half of step 6: every folder the plan moves out of a
-// home is renamed into the data root, after the source is stopped. A rename is the
-// only move a folder may make, so the two trees are named through the handles they
-// were opened on and the rename is one renameat between them.
-func (m *migration) renameHome() error {
-	if len(m.p.Data) == 0 || m.env.Rehearsal {
-		return nil
-	}
-	renames := homeRenames(m.p)
-	if len(renames) == 0 {
-		return nil
-	}
-	data, err := safefs.OpenOwned(m.env.DataRoot, m.env.PUID)
-	if err != nil {
-		return err
-	}
-	defer data.Close()
-	opened := map[string]*safefs.Anchor{}
-	defer func() {
-		for _, home := range opened {
-			home.Close()
-		}
-	}()
-	for _, r := range renames {
-		if has(m.st.Renamed, r.Key) {
-			continue
-		}
-		home, seen := opened[r.Home]
-		if !seen {
-			anchor, err := safefs.OpenAnchor(r.Home)
-			if err != nil {
-				return fmt.Errorf("open the source's home: %w", err)
-			}
-			opened[r.Home] = anchor
-			home = anchor
-		}
-		if err := m.renameOneHome(data, home, r); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// renameOneHome moves one folder out of the home and records it, so the next run
-// skips exactly the folders this one finished.
-func (m *migration) renameOneHome(data, home *safefs.Anchor, r homeRename) error {
-	from, to := home.Path(r.Name), data.Path(r.Rel)
-	if !rootExists(home.Root(), r.Name) && rootExists(data.Root(), r.Rel) {
-		// A re-run of a run that renamed but did not record it: the target is
-		// what this step leaves behind, so it is done.
-		return m.recordRenamed(r.Key)
-	}
-	info, err := home.Root().Lstat(r.Name)
-	if err != nil {
-		return fmt.Errorf("rename %s to %s: %w\n  $ %s", from, to, err, mvLine(from, to))
-	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("%s is not a directory, and a folder moves only by a rename: replace it with the directory it names before this run", from)
-	}
-	if err := ensureDataDir(data, path.Dir(r.Rel), m.env.PUID, m.env.PGID); err != nil {
-		return err
-	}
-	if rootExists(data.Root(), r.Rel) {
-		if err := removeEmptyTarget(data, r.Rel); err != nil {
-			return err
-		}
-	}
-	if err := renameBetween(home, r.Name, data, r.Rel); err != nil {
-		return fmt.Errorf("rename %s to %s: %w\n  $ %s", from, to, err, mvLine(from, to))
-	}
-	if err := m.recordRenamed(r.Key); err != nil {
-		return err
-	}
-	m.res.Renamed = append(m.res.Renamed, from+" to "+to)
-	if note := ownerNoteOf(data, r.Rel, m.env.PUID, m.env.PGID); note != "" {
-		m.res.Notes = append(m.res.Notes, note)
-	}
-	return nil
-}
-
-// ensureDataDir makes the directory a rename lands in, when the box's own release
-// has not made it yet, and gives it to the seedbox's user: a directory root made
-// would leave an app unable to write its folder.
-func ensureDataDir(data *safefs.Anchor, dir string, uid, gid int) error {
-	if dir == "." || dir == "" || rootExists(data.Root(), dir) {
-		return nil
-	}
-	if err := data.Root().MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", data.Path(dir), data.Err(dir, err))
-	}
-	if err := data.Root().Chown(dir, uid, gid); err != nil {
-		return fmt.Errorf("hand %s to the seedbox's user %d:%d: %w", data.Path(dir), uid, gid, data.Err(dir, err))
-	}
-	return nil
-}
-
-// renameBetween renames one directory from one opened tree into another: one
-// renameat on the two directory handles, so a tree another user can write is never
-// named by a path a second time.
-func renameBetween(from *safefs.Anchor, name string, to *safefs.Anchor, rel string) error {
-	src, err := from.Root().Open(".")
-	if err != nil {
-		return from.Err(".", err)
-	}
-	defer src.Close()
-	dst, err := to.Root().Open(path.Dir(rel))
-	if err != nil {
-		return to.Err(path.Dir(rel), err)
-	}
-	defer dst.Close()
-	return unix.Renameat(int(src.Fd()), name, int(dst.Fd()), path.Base(rel))
 }
 
 // ownerNoteOf is what a moved folder says when its owner is not the box's: a tree

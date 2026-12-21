@@ -52,6 +52,17 @@ type Env struct {
 	// only used against: a directory at the same path on another host is another
 	// tree. Empty when box could not read one, and no reference is used.
 	HostID string
+	// JournalPath is where the move journal lives; empty uses the fixed
+	// /var/lib/s5n/migrate/<plan-id>/journal.json. Tests point it at a temp path.
+	JournalPath string
+	// RunningNewApps reports planned apps the new box still runs, for rollback.
+	// Nil means rollback cannot check the cluster and does not claim it did.
+	RunningNewApps func(context.Context) ([]string, error)
+	// StopNewApps stops apps RunningNewApps named; nil refuses while any runs.
+	StopNewApps func(context.Context, []string) error
+	// RestartUnits are the source units rollback should suggest starting, nginx
+	// last for swizzin; nil derives them from the plan's app names.
+	RestartUnits []string
 	// Bulk is the rest of a full carry's config, staged once from the snapshot
 	// rather than extracted beside the checks; nil means Configs is all of it.
 	Bulk Bulk
@@ -110,6 +121,12 @@ type Summary struct {
 	// HomeRenames are the folders the run moves out of an app's home into the
 	// data root, as `~/Ace to /data/sync/Ace`.
 	HomeRenames []string
+	// HomeMoves are the plan's explicit homeMoves, as `from to to`, absolute.
+	HomeMoves []string
+	// HomeLink is the ~/data symlink a home-move plan creates: link path and target.
+	HomeLink string
+	// Repoints are the stored path rules a home move repoints, as `from to to`.
+	Repoints []string
 	// Defaults are the plan's own decisions (plan.Defaults), never silent: the
 	// confirm names every one.
 	Defaults []string
@@ -221,6 +238,15 @@ func (s Summary) Lines() []string {
 	}
 	for _, r := range s.HomeRenames {
 		rows = append(rows, "folders: rename "+r)
+	}
+	for _, r := range s.HomeMoves {
+		rows = append(rows, "home: rename "+r)
+	}
+	if s.HomeLink != "" {
+		rows = append(rows, "home: link "+s.HomeLink)
+	}
+	for _, r := range s.Repoints {
+		rows = append(rows, "repoint: "+r)
 	}
 	if s.Stopped > 0 {
 		rows = append(rows, fmt.Sprintf("%d torrents written stopped", s.Stopped))
@@ -353,6 +379,10 @@ type migration struct {
 	// summary.
 	keys     []keptKey
 	keyNames []string
+	// journal is the load of this run's move journal; journalPath is where it
+	// lives, fixed for the whole run.
+	journal     *Journal
+	journalPath string
 }
 
 // open anchors the run on its config root, which it works in until close.
@@ -416,16 +446,16 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	if err := m.show(); err != nil {
 		return m.res, err
 	}
+	if err := m.initJournal(); err != nil {
+		return m.res, err
+	}
 	if err := m.write(ctx); err != nil {
 		return m.res, err
 	}
 	if err := m.own(); err != nil {
 		return m.res, err
 	}
-	if err := m.renameData(); err != nil {
-		return m.res, err
-	}
-	if err := m.renameHome(); err != nil {
+	if err := m.executeMoves(); err != nil {
 		return m.res, err
 	}
 	if err := m.move(); err != nil {
@@ -480,9 +510,6 @@ func openRoot(dir string, env Env) (*safefs.Anchor, error) {
 // opens them, so a config root that is a link, or one somebody else owns, is a
 // refusal before the first read rather than a surprise after the question.
 func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
-	if len(p.HomeMoves) > 0 {
-		return []string{"this plan has homeMoves, which move data out of a home directory: apply cannot perform home moves yet, so this plan cannot be applied until the home-move step lands"}, nil
-	}
 	id := PlanID(planBytes)
 	if items := preflightHomes(p, env); len(items) > 0 {
 		return items, nil
@@ -513,6 +540,11 @@ func preflight(p *plan.Plan, planBytes []byte, env Env) ([]string, error) {
 	items = append(items, preflightMounts(p, env)...)
 	items = append(items, preflightData(p, env, st, data)...)
 	items = append(items, preflightHome(p, env, st, data)...)
+	moveItems, merr := preflightMoves(p, planBytes, env, data)
+	if merr != nil {
+		return nil, merr
+	}
+	items = append(items, moveItems...)
 	for _, name := range planApps(p) {
 		items = append(items, preflightApp(p, env, st, config, name)...)
 	}
@@ -993,6 +1025,20 @@ func (m *migration) summary() Summary {
 			continue
 		}
 		s.HomeRenames = append(s.HomeRenames, "~/"+r.Name+" to "+r.InBox)
+	}
+	for _, move := range m.p.HomeMoves {
+		if has(m.st.Renamed, move.From) {
+			continue
+		}
+		s.HomeMoves = append(s.HomeMoves, move.From+" to "+move.To)
+	}
+	if len(m.p.HomeMoves) > 0 {
+		if home, err := ownerHome(m.p); err == nil {
+			if primary := m.p.PrimaryData(); primary != nil {
+				s.HomeLink = filepath.Join(home, "data") + " to " + primary.Root
+			}
+		}
+		s.Repoints = append(s.Repoints, homeMoveRepoints(m.p)...)
 	}
 	for _, name := range planApps(m.p) {
 		rep := m.checks[name]

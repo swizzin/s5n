@@ -200,18 +200,19 @@ func (f *fixture) targets() map[string]rewrite.Endpoint {
 // env is the full environment one run gets, with the fakes in place.
 func (f *fixture) env(v *fakeValues, o *fakeOwned, ask confirmFunc) Env {
 	return Env{
-		ConfigRoot: f.configRoot,
-		DataRoot:   f.dataRoot,
-		Configs:    f.configs,
-		PUID:       os.Geteuid(),
-		PGID:       os.Getegid(),
-		Targets:    f.targets(),
-		Enabled:    func(string) bool { return false },
-		Owned:      o,
-		Secret:     f.keys,
-		Values:     v,
-		Confirm:    ask,
-		Catalog:    []string{"sonarr", "qbittorrent", "radarr", "prowlarr", "plex"},
+		ConfigRoot:  f.configRoot,
+		DataRoot:    f.dataRoot,
+		Configs:     f.configs,
+		JournalPath: filepath.Join(f.root, "journal.json"),
+		PUID:        os.Geteuid(),
+		PGID:        os.Getegid(),
+		Targets:     f.targets(),
+		Enabled:     func(string) bool { return false },
+		Owned:       o,
+		Secret:      f.keys,
+		Values:      v,
+		Confirm:     ask,
+		Catalog:     []string{"sonarr", "qbittorrent", "radarr", "prowlarr", "plex"},
 	}
 }
 
