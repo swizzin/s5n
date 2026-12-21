@@ -101,6 +101,37 @@ func TestHelmStateCarriesTheRecordedChart(t *testing.T) {
 	}
 }
 
+func TestHelmStateCarriesTheDeployedValues(t *testing.T) {
+	h := helmWithReleases(t)
+	config := map[string]any{
+		"auth": map[string]any{"edge": true},
+		"apps": map[string]any{"plex": map[string]any{"enabled": true, "port": 32400}},
+	}
+	rel := &v1release.Release{
+		Name:      h.Release,
+		Namespace: h.Namespace,
+		Version:   2,
+		Info:      &v1release.Info{Status: common.StatusDeployed},
+		Chart: &chartv2.Chart{
+			Metadata: &chartv2.Metadata{Name: "s5n", Version: "0.8.2", AppVersion: "0.8.2", APIVersion: "v2"},
+		},
+		Config: config,
+	}
+	if err := h.cfg.Releases.Create(rel); err != nil {
+		t.Fatalf("store release: %v", err)
+	}
+	state, err := h.State(context.Background())
+	if err != nil {
+		t.Fatalf("State: %v", err)
+	}
+	got, _ := state.Values["apps"].(map[string]any)["plex"].(map[string]any)
+	auth, _ := state.Values["auth"].(map[string]any)
+	if got == nil || got["enabled"] != true || auth["edge"] != true ||
+		(got["port"] != 32400 && got["port"] != float64(32400)) {
+		t.Fatalf("State.Values = %#v, want the deployed release's own values", state.Values)
+	}
+}
+
 func TestHelmStateRefusesAFailedRelease(t *testing.T) {
 	h := helmWithReleases(t)
 	storedRelease(t, h, 2, common.StatusFailed, "0.4.0")
