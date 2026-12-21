@@ -314,6 +314,34 @@ func TestRollbackUnwedgesRetry(t *testing.T) {
 	}
 }
 
+func TestLoadJournalChecksAndReadsTheOpenedFile(t *testing.T) {
+	f := newMoveFixture(t)
+	want := &Journal{Plan: strings.Repeat("a", 64)}
+	seedJournal(t, f.configRoot, f.raw, want)
+	at := journalAt(f.configRoot, f.raw)
+	swapped := []byte(`{"plan":"` + strings.Repeat("b", 64) + `"}`)
+	restore := journalOpened
+	t.Cleanup(func() { journalOpened = restore })
+	journalOpened = func() {
+		if err := os.Remove(at); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, swapped, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := readJournal(t, f.configRoot, f.raw)
+	if err != nil {
+		t.Fatalf("loadJournal: %v", err)
+	}
+	if got == nil || got.Plan != want.Plan {
+		t.Fatalf("loadJournal read the replaced path instead of the opened file: %+v", got)
+	}
+	if raw, rerr := os.ReadFile(at); rerr != nil || string(raw) != string(swapped) {
+		t.Fatalf("the test did not replace the path: %q, %v", raw, rerr)
+	}
+}
+
 // crashedMoveFixture leaves a home-move plan after its journal and moves are
 // written, with the values editor refusing so rollback and recovery have a
 // half-finished migration to work from.

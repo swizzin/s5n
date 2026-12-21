@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
@@ -106,20 +108,34 @@ func (r journalRef) load() (*Journal, error) { return loadJournal(r.config, r.na
 // save replaces a plan's journal atomically through the config root's handle.
 func (r journalRef) save(j *Journal) error { return saveJournal(r.config, r.name, j) }
 
-// loadJournal reads a plan's journal named inside the config root. A missing
-// journal is nil, not an error: plans without renames never write one, and
+// journalOpened is a test seam: it runs after the journal's file is opened and
+// before its fd is checked and read, so a test can replace the path and prove
+// the checks and read use the one opened file.
+var journalOpened = func() {}
+
+// loadJournal opens a plan's journal through the config root's handle, checks
+// the opened fd's type, owner and mode, and reads that same fd. A missing
+// journal is nil, not an error: plans without homeMoves never write one, and
 // older runs have State alone.
 func loadJournal(config *safefs.Anchor, name string) (*Journal, error) {
 	jpath := config.Path(name)
-	info, err := config.Root().Lstat(name)
+	// O_NOFOLLOW refuses a link at the journal name; O_NONBLOCK keeps a planted
+	// fifo from blocking before the fd's type is checked.
+	f, err := config.Root().OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
+		if errors.Is(err, syscall.ELOOP) || strings.Contains(err.Error(), "path escapes from parent") {
+			return nil, fmt.Errorf("%s is a symbolic link: a migration journal must be root's own file", jpath)
+		}
 		return nil, fmt.Errorf("read the migration journal %s: %w", jpath, config.Err(name, err))
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%s is a symbolic link: a migration journal must be root's own file", jpath)
+	defer f.Close()
+	journalOpened()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read the migration journal %s: %w", jpath, config.Err(name, err))
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file: a migration journal must be root's own file", jpath)
@@ -130,7 +146,7 @@ func loadJournal(config *safefs.Anchor, name string) (*Journal, error) {
 	if info.Mode().Perm() != 0o600 {
 		return nil, fmt.Errorf("%s is mode %04o: a migration journal must be 0600", jpath, info.Mode().Perm())
 	}
-	raw, err := config.Root().ReadFile(name)
+	raw, err := io.ReadAll(f)
 	if err != nil {
 		return nil, fmt.Errorf("read the migration journal %s: %w", jpath, config.Err(name, err))
 	}
