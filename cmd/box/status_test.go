@@ -633,6 +633,38 @@ func TestStatusAppRowsSayPinnedOrHeld(t *testing.T) {
 	}
 }
 
+func TestStatusPlaybackHoldRowsAndSummary(t *testing.T) {
+	f := statusTest()
+	deadline := f.Now.Add(4 * time.Hour)
+	wholeDeadline := f.Now.Add(2 * time.Hour)
+	f.State.Playback = []update.PlaybackHold{
+		{App: "sonarr", FirstHeld: f.Now, Deadline: deadline, Target: "0.7.1", Streams: 1, Reason: "image-only"},
+		{App: "jellyfin", Whole: true, FirstHeld: f.Now, Deadline: wholeDeadline, Target: "0.7.1", Streams: 2, Reason: "pod changes beyond its image"},
+	}
+	got := statusScreenText(f)
+	for _, want := range []string{
+		"held: update waiting for 1 stream until " + deadline.Local().Format("Jan 2 15:04"),
+		"held: update waiting; pod changes beyond its image until " + wholeDeadline.Local().Format("Jan 2 15:04"),
+		"jellyfin",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("status screen missing %q:\n%s", want, got)
+		}
+	}
+	summary := statusSummary(f)
+	if !strings.Contains(summary, "held: sonarr, jellyfin") {
+		t.Fatalf("summary = %q, want the playback held names", summary)
+	}
+	// A playback hold is information, never a problem.
+	f.Apps = f.Apps[:1]
+	if n := statusProblemCount(f); n != 0 {
+		t.Fatalf("problems = %d, want 0: a playback hold is not a problem", n)
+	}
+	if code := statusCode(f); code != 0 {
+		t.Fatalf("status exit code = %d, want 0", code)
+	}
+}
+
 func TestStatusNextCheckIsLocalTime(t *testing.T) {
 	f := statusTest()
 	at := time.Date(2026, 11, 15, 3, 12, 0, 0, time.Local)

@@ -29,6 +29,17 @@ func TestRunOptionsCarriesAChangedGrantAnswer(t *testing.T) {
 	}
 }
 
+func TestRunOptionsCarriesTimer(t *testing.T) {
+	o := updateFlagsFor(t)
+	if o.runOptions(release.Options{}, false).Timer {
+		t.Fatal("a manual run reached the updater as a timer run")
+	}
+	*o.timer = true
+	if !o.runOptions(release.Options{}, false).Timer {
+		t.Fatal("--timer did not reach the updater")
+	}
+}
+
 func TestRetryRefusesAVersionACheckAndATimer(t *testing.T) {
 	cases := []struct {
 		name string
