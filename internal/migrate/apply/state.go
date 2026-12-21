@@ -42,6 +42,9 @@ type State struct {
 	// Values says the instances were switched on, the last step: a state with it has
 	// nothing left, and one without must be finished before another starts.
 	Values bool `json:"values"`
+	// RolledBack says a completed rollback returned the data to its source, so
+	// this record no longer blocks another plan.
+	RolledBack bool `json:"rolledBack,omitempty"`
 }
 
 // Finished reports whether every step is recorded, which is what makes a run of the
@@ -156,7 +159,7 @@ func otherPlan(config *safefs.Anchor, own string, digest string) error {
 		if err != nil {
 			return err
 		}
-		if st.Plan == "" || st.Values || st.Plan == digest {
+		if st.Plan == "" || st.Values || st.RolledBack || st.Plan == digest {
 			continue
 		}
 		return fmt.Errorf("another migration is half done: %s; run `box migrate apply` on that plan again, or remove the directory if the source is untouched", config.Path(dir))

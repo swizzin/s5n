@@ -1616,7 +1616,10 @@ func rollbackUnits(opened *bundle.Opened) []string {
 // refusal names that instead of renaming under running apps.
 func attachRollbackRunning(o *migrateApplyFlags, sb *seedbox.Seedbox, env *apply.Env) error {
 	installed, err := boxInstalled(*o.install.record)
-	if err != nil || !installed {
+	if err != nil {
+		return err
+	}
+	if !installed {
 		return nil
 	}
 	ns, err := sb.Namespace()

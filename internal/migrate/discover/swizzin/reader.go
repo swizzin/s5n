@@ -901,8 +901,9 @@ func nginxLocation(line string) string {
 
 // The two systemd states the fixture and live command share.
 const (
-	unitActive   = "active"
-	unitInactive = "inactive"
+	unitActive       = "active"
+	unitInactive     = "inactive"
+	unitDeactivating = "deactivating"
 )
 
 // unitStates reads the fixture or host unit state. A live root with no fixture
@@ -936,8 +937,10 @@ func (r *Reader) unitStates(units []string) (map[string]string, discover.Activit
 					switch strings.TrimSpace(string(out)) {
 					case unitActive, "activating", "reloading":
 						state = unitActive
-					case unitInactive, "failed", "deactivating":
+					case unitInactive, "failed", "stopped":
 						state = unitInactive
+					case unitDeactivating:
+						state = "deactivating"
 					}
 				}
 				states[u] = state
@@ -962,29 +965,40 @@ func (r *Reader) unitStates(units []string) (map[string]string, discover.Activit
 	act := discover.Activity{State: discover.ActivityStopped, Stop: stop}
 	running := false
 	known := false
+	var unknown []string
 	for _, u := range units {
 		switch states[u] {
-		case unitActive, "activating", "reloading":
+		case unitActive, "activating", "reloading", unitDeactivating:
 			running = true
 			known = true
-		case unitInactive, "failed", "deactivating", "stopped":
+		case unitInactive, "failed", "stopped":
 			known = true
+		default:
+			unknown = append(unknown, u)
 		}
 	}
 	switch {
 	case running:
 		act.State = discover.ActivityRunning
+	case len(unknown) > 0:
+		act.State = discover.ActivityUnknown
+		sort.Strings(unknown)
+		if !known {
+			if r.opts.UnitState != nil {
+				act.Why = "the fixture recorded no state for the installed units"
+			} else if r.root != "/" {
+				act.Why = "no unit state file at /var/lib/swizzin/unit-state"
+			} else {
+				act.Why = "systemctl is-active did not answer for the installed units"
+			}
+		} else {
+			act.Why = "the unit state is unknown for " + strings.Join(unknown, ", ")
+		}
 	case known:
 		act.State = discover.ActivityStopped
 	default:
 		act.State = discover.ActivityUnknown
-		if r.opts.UnitState != nil {
-			act.Why = "the fixture recorded no state for the installed units"
-		} else if r.root != "/" {
-			act.Why = "no unit state file at /var/lib/swizzin/unit-state"
-		} else {
-			act.Why = "systemctl is-active did not answer for the installed units"
-		}
+		act.Why = "the source names no units whose state can be proved"
 	}
 	return states, act, nil
 }

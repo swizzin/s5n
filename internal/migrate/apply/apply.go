@@ -563,6 +563,13 @@ func dataRoot(p *plan.Plan, env Env) (*safefs.Anchor, error) {
 	}
 	data, err := openRoot(env.DataRoot, env)
 	if err != nil {
+		if len(p.HomeMoves) > 0 {
+			if _, statErr := os.Lstat(env.DataRoot); errors.Is(statErr, os.ErrNotExist) {
+				// A fresh swizzin host's target root is created by the home-move
+				// step after the confirm; preflight checks it as absent.
+				return nil, nil
+			}
+		}
 		return nil, fmt.Errorf("storage.data.path %s is not a directory migrate can rename in: %w", env.DataRoot, err)
 	}
 	return data, nil
@@ -697,16 +704,24 @@ func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []stri
 			// An earlier run made the rename; the source name is gone by design.
 			continue
 		}
+		if from == to {
+			// No rename: a fresh data root may get this directory from a home
+			// move after the confirm.
+			continue
+		}
 		if !rootIsDir(data.Root(), from) {
-			if from != to && rootExists(data.Root(), to) {
+			if rootExists(data.Root(), to) {
 				// A rename an earlier run made without recording it: renameData
 				// records it as done.
+				continue
+			}
+			if homeMoveSupplies(p, env, filepath.Join(env.DataRoot, filepath.FromSlash(from))) {
 				continue
 			}
 			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says the source downloaded into %s under %s", data.Path(from), from, env.DataRoot))
 			continue
 		}
-		if from == to || !rootExists(data.Root(), to) {
+		if !rootExists(data.Root(), to) {
 			continue
 		}
 		// Only a target holding a file is the operator's data; an empty box-made
@@ -728,8 +743,10 @@ func preflightData(p *plan.Plan, env Env, st *State, data *safefs.Anchor) []stri
 				// A rename an earlier run made without recording it.
 				continue
 			}
-			items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says %s becomes media/%s, so name the directory the source's library has",
-				data.Path(from), pair[0], pair[1]))
+			if !homeMoveSupplies(p, env, filepath.Join(env.DataRoot, filepath.FromSlash(from))) {
+				items = append(items, fmt.Sprintf("data: %s is not a directory: the plan says %s becomes media/%s, so name the directory the source's library has",
+					data.Path(from), pair[0], pair[1]))
+			}
 			continue
 		}
 		if !rootExists(data.Root(), to) {

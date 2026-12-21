@@ -429,6 +429,19 @@ func surveyEnv(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog, chart 
 	env.Bulk = snapshotBulk{opened: opened}
 	env.Catalog = cat.Names()
 	env.Image = chartImage(chart, values)
+	if p.Source != nil && p.Source.Owner != nil {
+		env.PUID, env.PGID = p.Source.Owner.UID, p.Source.Owner.GID
+	}
+	if env.PUID == 0 {
+		if n, err := number(values, "global", "puid"); err == nil {
+			env.PUID = n
+		}
+	}
+	if env.PGID == 0 {
+		if n, err := number(values, "global", "pgid"); err == nil {
+			env.PGID = n
+		}
+	}
 	targets, err := apply.Targets(values, env.Catalog, sortedKeys(p.Apps))
 	if err != nil {
 		return env, err

@@ -1581,24 +1581,26 @@ func (d *Decision) reportPaths(paths []pathTarget, uid, gid int, unattended, fix
 			}
 			continue
 		}
-		if unattended {
+		if unattended && !adopting {
 			return missingPathRefusal(d.commandName(), paths[i].flag, paths[i].path)
 		}
 		if err := d.creationRefusal(paths[i].path, paths[i].report.Anchor, uid, gid); err != nil {
 			return err
 		}
-		ok, err := d.Prompt.Confirm(Confirm{
-			Prompt: "create " + paths[i].path + " on that filesystem?",
-			// Yes is the default: init cannot finish on a missing path.
-			Default:     true,
-			Affirmative: "create it",
-			Negative:    "stop here",
-		})
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("not creating %s: nothing was written", paths[i].path)
+		if !unattended {
+			ok, err := d.Prompt.Confirm(Confirm{
+				Prompt: "create " + paths[i].path + " on that filesystem?",
+				// Yes is the default: init cannot finish on a missing path.
+				Default:     true,
+				Affirmative: "create it",
+				Negative:    "stop here",
+			})
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("not creating %s: nothing was written", paths[i].path)
+			}
 		}
 		paths[i].create = true
 	}

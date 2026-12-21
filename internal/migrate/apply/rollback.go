@@ -77,28 +77,6 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 		}
 		return res, fmt.Errorf("new-box data exists: %s, so automatic rename-back stops here: new apps may have written into the moved data. Stop the new apps and decide what to do with that data, then move it back by hand", who)
 	}
-	if env.RunningNewApps != nil {
-		running, err := env.RunningNewApps(ctx)
-		if err != nil {
-			return res, fmt.Errorf("check whether the new apps are running: %w", err)
-		}
-		if len(running) > 0 {
-			if env.StopNewApps == nil {
-				return res, fmt.Errorf("new-box apps are still running (%s): stop them before rolling back, because a rename under running apps loses writes", strings.Join(running, ", "))
-			}
-			if err := env.StopNewApps(ctx, running); err != nil {
-				return res, fmt.Errorf("stop the new apps before rolling back: %w", err)
-			}
-			again, err := env.RunningNewApps(ctx)
-			if err != nil {
-				return res, fmt.Errorf("check whether the new apps stopped: %w", err)
-			}
-			if len(again) > 0 {
-				return res, fmt.Errorf("new-box apps are still running (%s): stop them before rolling back, because a rename under running apps loses writes", strings.Join(again, ", "))
-			}
-		}
-	}
-
 	jpath := journalPathFor(env, id)
 	j, err := loadJournal(jpath)
 	if err != nil {
@@ -131,10 +109,40 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 			return res, err
 		}
 	}
-	if len(j.RemovedDirs) > 0 {
-		if data == nil {
-			return res, fmt.Errorf("the migration journal %s records empty library directories it removed, and the data root %s is not there to restore them into", jpath, env.DataRoot)
+	if len(j.RemovedDirs) > 0 && data == nil {
+		return res, fmt.Errorf("the migration journal %s records empty library directories it removed, and the data root %s is not there to restore them into", jpath, env.DataRoot)
+	}
+	// Prove the journal can be reversed before stopping live apps or touching
+	// the host: a missing/foreign journal or a changed link must refuse with no
+	// side effects.
+	if err := validateRollbackLink(j, jpath); err != nil {
+		return res, err
+	}
+	if err := validateRollbackEntries(env, data, j, jpath); err != nil {
+		return res, err
+	}
+	if env.RunningNewApps != nil {
+		running, err := env.RunningNewApps(ctx)
+		if err != nil {
+			return res, fmt.Errorf("check whether the new apps are running: %w", err)
 		}
+		if len(running) > 0 {
+			if env.StopNewApps == nil {
+				return res, fmt.Errorf("new-box apps are still running (%s): stop them before rolling back, because a rename under running apps loses writes", strings.Join(running, ", "))
+			}
+			if err := env.StopNewApps(ctx, running); err != nil {
+				return res, fmt.Errorf("stop the new apps before rolling back: %w", err)
+			}
+			again, err := env.RunningNewApps(ctx)
+			if err != nil {
+				return res, fmt.Errorf("check whether the new apps stopped: %w", err)
+			}
+			if len(again) > 0 {
+				return res, fmt.Errorf("new-box apps are still running (%s): stop them before rolling back, because a rename under running apps loses writes", strings.Join(again, ", "))
+			}
+		}
+	}
+	if len(j.RemovedDirs) > 0 {
 		for _, dir := range j.RemovedDirs {
 			rel, ok := relUnder(env.DataRoot, dir)
 			if !ok || rel == "." {
@@ -155,15 +163,16 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	// Remove only directories the journal recorded this migration made, deepest
 	// first, and only while empty.
 	removeCreatedDirs(j, &res)
-	if st != nil && len(removedKeys) > 0 && env.ConfigRoot != "" {
+	if st != nil && env.ConfigRoot != "" {
 		var kept []string
 		for _, k := range st.Renamed {
 			if !removedKeys[k] {
 				kept = append(kept, k)
 			}
 		}
-		if len(kept) != len(st.Renamed) {
+		if len(kept) != len(st.Renamed) || !st.RolledBack {
 			st.Renamed = kept
+			st.RolledBack = true
 			if err := saveState(configRoot, stateName(id), st); err != nil {
 				return res, err
 			}
@@ -171,6 +180,91 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	}
 	res.Restart = rollbackRestart(p, env)
 	return res, nil
+}
+
+// validateRollbackLink checks the ~/data link can be reversed without touching
+// it, so a refusal happens before any app is stopped.
+func validateRollbackLink(j *Journal, jpath string) error {
+	link := j.Link
+	if link == nil {
+		return nil
+	}
+	parent := filepath.Dir(link.Path)
+	anchor, err := safefs.OpenAnchor(parent)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && link.Phase == linkPlanned {
+			return nil
+		}
+		return fmt.Errorf("open %s for the ~/data link %s: %w", parent, link.Path, err)
+	}
+	defer anchor.Close()
+	base := filepath.Base(link.Path)
+	info, err := anchor.Root().Lstat(base)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect %s for rollback: %w", link.Path, anchor.Err(base, err))
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s is not a symbolic link, and the migration journal %s recorded it as the ~/data link: box will not remove it", link.Path, jpath)
+	}
+	target, err := anchor.Root().Readlink(base)
+	if err != nil {
+		return fmt.Errorf("read %s for rollback: %w", link.Path, anchor.Err(base, err))
+	}
+	if filepath.Clean(target) != filepath.Clean(link.Target) {
+		return fmt.Errorf("%s now points at %s, not %s as the migration journal %s recorded: rollback will not remove a link someone changed", link.Path, target, link.Target, jpath)
+	}
+	return nil
+}
+
+// validateRollbackEntries checks every journal entry can be reversed, without
+// changing a phase or renaming anything.
+func validateRollbackEntries(env Env, data *safefs.Anchor, j *Journal, jpath string) error {
+	for i := len(j.Entries) - 1; i >= 0; i-- {
+		e := j.Entries[i]
+		_, fromExists, err := lstatAt(env, data, e.From)
+		if err != nil {
+			return fmt.Errorf("inspect %s for rollback: %w", e.From, err)
+		}
+		_, toExists, err := lstatAt(env, data, e.To)
+		if err != nil {
+			return fmt.Errorf("inspect %s for rollback: %w", e.To, err)
+		}
+		switch e.Phase {
+		case journalPlanned, journalDone, journalRollback, journalRolledBack:
+		default:
+			return fmt.Errorf("the migration journal %s records %s for %s, which rollback cannot read", jpath, e.Phase, journalEntryLabel(e))
+		}
+		if e.Phase == journalRolledBack {
+			if fromExists && !toExists {
+				continue
+			}
+			return fmt.Errorf("the migration journal %s marks %s rolled back, but the host state disagrees: %s exists=%v, %s exists=%v", jpath, journalEntryLabel(e), e.From, fromExists, e.To, toExists)
+		}
+		if fromExists && toExists {
+			return fmt.Errorf("the migration journal %s has a conflicting entry %s: both %s and %s exist, so rollback will not guess", jpath, journalEntryLabel(e), e.From, e.To)
+		}
+		if !fromExists && !toExists {
+			return fmt.Errorf("the migration journal %s has a conflicting entry %s: neither %s nor %s exists, so rollback cannot infer what happened", jpath, journalEntryLabel(e), e.From, e.To)
+		}
+		if fromExists && !toExists {
+			if e.Phase == journalDone {
+				return fmt.Errorf("the migration journal %s marks %s done, but %s is already back at %s: inspect the host before rolling back again", jpath, journalEntryLabel(e), e.From, e.To)
+			}
+			continue
+		}
+		toInfo, _, err := lstatAt(env, data, e.To)
+		if err != nil {
+			return fmt.Errorf("inspect %s for rollback: %w", e.To, err)
+		}
+		if parent, perr := targetParentInfo(env, data, e.From); perr == nil && parent != nil && differentFilesystem(toInfo, parent) {
+			return fmt.Errorf("rollback: %s and %s are on different filesystems, and a folder moves only by a rename: move it back by hand first\n  $ %s\n  $ %s",
+				e.To, e.From, mkdirLine(filepath.Dir(e.From)), mvLine(e.To, e.From))
+		}
+	}
+	return nil
 }
 
 // rollbackLink removes the ~/data link only when it still points at the data

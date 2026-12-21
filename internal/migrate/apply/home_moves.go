@@ -258,6 +258,13 @@ func moveConflict(entries []JournalEntry) string {
 			if a.Kind != moveKindHome && b.Kind != moveKindHome {
 				continue
 			}
+			if a.Kind == moveKindHome && b.Kind != moveKindHome &&
+				(b.From == a.To || strings.HasPrefix(b.From, a.To+"/")) &&
+				b.To != a.From && !strings.HasPrefix(b.To, a.From+"/") {
+				// The home move lands the tree first, then a library or
+				// contract rename inside it runs in the same planned order.
+				continue
+			}
 			if movePathsOverlap(a.From, b.From) || movePathsOverlap(a.To, b.To) || movePathsOverlap(a.From, b.To) || movePathsOverlap(a.To, b.From) {
 				return fmt.Sprintf("moves: home move %s and %s %s overlap and cannot both run", journalEntryLabel(a), b.Kind, journalEntryLabel(b))
 			}
@@ -285,6 +292,9 @@ func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor
 	if err != nil {
 		return nil, err
 	}
+	if j != nil && journalFullyRolledBack(j) {
+		j = nil
+	}
 	expected, err := movesForPlan(p, env)
 	if err != nil {
 		return []string{err.Error()}, nil
@@ -304,10 +314,29 @@ func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor
 	return items, nil
 }
 
+// journalFullyRolledBack reports whether every entry and the link were reversed,
+// so the host is back at the source and a forward run starts fresh.
+func journalFullyRolledBack(j *Journal) bool {
+	if j == nil {
+		return false
+	}
+	for _, e := range j.Entries {
+		if e.Phase != journalRolledBack {
+			return false
+		}
+	}
+	if j.Link != nil && j.Link.Phase != linkRemoved {
+		return false
+	}
+	return true
+}
+
 // preflightJournal checks a journal against the plan and the host: a rollback
 // phase or a changed plan refuses forward, then every entry must be settled,
 // pending, or waiting behind an earlier pending one, and never both present or
 // both absent.
+//
+//nolint:gocognit // one pass over journal phases, host state and pending targets.
 func preflightJournal(j *Journal, jpath string, expected *Journal, env Env, data *safefs.Anchor) []string {
 	var items []string
 	if j.Plan != expected.Plan {
@@ -330,7 +359,15 @@ func preflightJournal(j *Journal, jpath string, expected *Journal, env Env, data
 			return []string{fmt.Sprintf("the migration journal %s records the ~/data link %s as %s: apply cannot run forward over a rollback", jpath, j.Link.Path, j.Link.Phase)}
 		}
 	}
-	pending := false
+	var pendingTargets []string
+	waitingOnPending := func(path string) bool {
+		for _, target := range pendingTargets {
+			if path == target || strings.HasPrefix(path, target+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	for _, e := range j.Entries {
 		_, fromExists, ferr := lstatAt(env, data, e.From)
 		if ferr != nil {
@@ -347,19 +384,20 @@ func preflightJournal(j *Journal, jpath string, expected *Journal, env Env, data
 			empty, eerr := emptyMoveTarget(env, data, &e)
 			if e.Phase != journalDone && eerr == nil && empty {
 				// A box-made empty target is removed by the rename itself.
-				pending = true
+				pendingTargets = append(pendingTargets, e.To)
 				continue
 			}
 			items = append(items, fmt.Sprintf("the migration journal %s has a conflicting entry %s: both %s and %s exist, so apply will not guess which is which", jpath, journalEntryLabel(e), e.From, e.To))
 		case !fromExists && !toExists:
-			if !pending {
+			if !waitingOnPending(e.From) {
 				items = append(items, fmt.Sprintf("the migration journal %s has a conflicting entry %s: neither %s nor %s exists, so apply cannot infer what happened", jpath, journalEntryLabel(e), e.From, e.To))
-			} else {
-				// Behind an earlier pending move this tree may not exist yet.
-				pending = true
+				continue
 			}
+			// A later rename inside a tree an earlier pending move has not
+			// created yet may wait; its own target becomes pending too.
+			pendingTargets = append(pendingTargets, e.To)
 		case fromExists && !toExists:
-			pending = true
+			pendingTargets = append(pendingTargets, e.To)
 		}
 	}
 	if j.Link != nil {
@@ -434,6 +472,8 @@ func preflightJournalLink(link *JournalLink, jpath string) []string {
 // preflightHomeMoves validates every explicit home move: the strict no-clobber
 // target, a real source directory, the ~/data path absent, one filesystem, and
 // the chosen root's owner and mode.
+//
+//nolint:gocognit // one pass over link, source, target, parent chain and filesystem checks.
 func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) []string {
 	items := preflightHomeChosen(p, env)
 	home, err := ownerHome(p)
@@ -467,20 +507,43 @@ func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) 
 			items = append(items, item)
 			continue
 		}
+		target := expectedMoveTarget(p, env, m)
+		if item := targetParentProblem(env, data, target); item != "" {
+			items = append(items, "homeMoves: "+item)
+			continue
+		}
 		if j == nil {
-			target := expectedMoveTarget(p, env, m)
 			if _, exists, lerr := lstatAt(env, data, target); lerr != nil {
 				items = append(items, fmt.Sprintf("homeMoves: cannot inspect target %s: %v", to, lerr))
 			} else if exists {
 				items = append(items, fmt.Sprintf("homeMoves: target %s already exists, and a home move will not overwrite it even when empty: move it aside before this run", to))
 			}
 		}
-		if parent, perr := targetParentInfo(env, data, expectedMoveTarget(p, env, m)); perr == nil && parent != nil && differentFilesystem(info, parent) {
+		parent, perr := targetParentInfo(env, data, target)
+		if perr != nil {
+			items = append(items, fmt.Sprintf("homeMoves: %s: %v", to, perr))
+			continue
+		}
+		if parent != nil && differentFilesystem(info, parent) {
 			items = append(items, fmt.Sprintf("homeMoves: %s and %s are on different filesystems, and a folder moves only by a rename: move it by hand first\n  $ %s\n  $ %s",
 				from, to, mkdirLine(filepath.Dir(to)), mvLine(from, to)))
 		}
 	}
 	return items
+}
+
+// homeMoveSupplies reports whether a path under the data root is created or
+// filled by one of the plan's home moves, so preflightData does not demand it
+// before the move runs.
+func homeMoveSupplies(p *plan.Plan, env Env, target string) bool {
+	target = filepath.Clean(target)
+	for _, m := range p.HomeMoves {
+		mt := filepath.Clean(expectedMoveTarget(p, env, m))
+		if target == mt || strings.HasPrefix(target, mt+"/") || strings.HasPrefix(mt, target+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // expectedMoveTarget maps a plan HomeMove's destination onto this run's data root.
@@ -621,6 +684,44 @@ func ownerAndMode(info fs.FileInfo) string {
 	return fmt.Sprintf("owned by %d:%d with mode %04o", st.Uid, st.Gid, info.Mode().Perm())
 }
 
+// targetParentProblem refuses a target whose existing parent chain holds a
+// file, link or other non-directory: a rename has to land inside real
+// directories, and preflight must say so before the confirm or any write.
+func targetParentProblem(env Env, data *safefs.Anchor, target string) string {
+	if data == nil || env.DataRoot == "" {
+		return ""
+	}
+	rel, ok := relUnder(env.DataRoot, target)
+	if !ok || rel == "." {
+		return ""
+	}
+	dir := path.Dir(filepath.ToSlash(rel))
+	if dir == "." || dir == "/" {
+		return ""
+	}
+	cur := ""
+	for _, part := range strings.Split(strings.Trim(dir, "/"), "/") {
+		if part == "" {
+			continue
+		}
+		cur = path.Join(cur, part)
+		info, err := data.Root().Lstat(filepath.ToSlash(cur))
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if errors.Is(err, syscall.ENOTDIR) {
+			return fmt.Sprintf("%s is not a directory, and a rename has to land inside it", data.Path(cur))
+		}
+		if err != nil {
+			return fmt.Sprintf("inspect %s: %v", data.Path(cur), data.Err(filepath.ToSlash(cur), err))
+		}
+		if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Sprintf("%s is not a directory, and a rename has to land inside it", data.Path(cur))
+		}
+	}
+	return ""
+}
+
 // lstatAt inspects an absolute path through the data anchor when it is inside
 // the data root, else through an anchor on its parent. A missing parent is an
 // absent entry, not an error.
@@ -660,13 +761,18 @@ func lstatAt(env Env, data *safefs.Anchor, abs string) (fs.FileInfo, bool, error
 
 // targetParentInfo is the nearest existing directory above target, for the
 // filesystem check before its parents are made.
+//
+//nolint:gocognit // walks the data anchor and host ancestors with the same directory checks.
 func targetParentInfo(env Env, data *safefs.Anchor, target string) (fs.FileInfo, error) {
 	if data != nil && env.DataRoot != "" {
 		if rel, ok := relUnder(env.DataRoot, target); ok && rel != "." {
 			dir := path.Dir(filepath.ToSlash(rel))
 			for {
-				info, err := data.Root().Stat(dir)
+				info, err := data.Root().Lstat(dir)
 				if err == nil {
+					if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+						return nil, fmt.Errorf("%s is not a directory, and a rename has to land inside it", data.Path(dir))
+					}
 					return info, nil
 				}
 				if !errors.Is(err, fs.ErrNotExist) {
@@ -682,6 +788,9 @@ func targetParentInfo(env Env, data *safefs.Anchor, target string) (fs.FileInfo,
 	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
 		info, err := os.Lstat(dir)
 		if err == nil {
+			if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+				return nil, fmt.Errorf("%s is not a directory, and a rename has to land inside it", dir)
+			}
 			return info, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) || dir == filepath.Dir(dir) {
@@ -711,7 +820,7 @@ func (m *migration) initJournal() error {
 	if err != nil {
 		return err
 	}
-	if j != nil {
+	if j != nil && !journalFullyRolledBack(j) {
 		m.journal = j
 		return nil
 	}

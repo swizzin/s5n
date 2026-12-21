@@ -63,6 +63,9 @@ func homeRenames(p *plan.Plan) []homeRename {
 			if !ok || rel == "" {
 				continue
 			}
+			if homeMoveCovers(p, from) {
+				continue
+			}
 			folder := path.Base(from)
 			if !plainName(folder) {
 				continue
@@ -78,6 +81,19 @@ func homeRenames(p *plan.Plan) []homeRename {
 		}
 	}
 	return out
+}
+
+// homeMoveCovers reports whether an explicit homeMoves entry already moves
+// from or an ancestor of it, so the Syncthing-style folder derivation skips it.
+func homeMoveCovers(p *plan.Plan, from string) bool {
+	from = path.Clean(from)
+	for _, m := range p.HomeMoves {
+		mf := path.Clean(m.From)
+		if from == mf || strings.HasPrefix(from, mf+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // plainName reports whether name is one directory name, never a path.
