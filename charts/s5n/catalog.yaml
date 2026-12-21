@@ -56,6 +56,14 @@
 # type; `enabled` is the values', never a grant key, because the user is the one who
 # opens or closes it.
 #
+# `playback` declares how box asks an app whether anyone is watching. `path` is a
+# relative GET path on the app; `auth` is either a Secret `secretKey` sent in a header
+# (static token) or a `login` request whose `user` is a literal account or `login` for
+# the effective values' login; `read` gives `items` as a dotted path to the JSON array
+# (empty for the root array), the `playing` field rule (`present: true` or `in` states)
+# and an optional `user` field path for watcher names. Absent means the app is never
+# probed. Credentials stay in headers; a missing Secret key fails open.
+#
 # `groups` is the order `box configure` shows the apps in: one line per group, the apps
 # of a group in the order they appear below. A group an app names and this list leaves
 # out has no place in it, and a listed group with no app is a hole.
@@ -269,6 +277,20 @@ apps:
         help: "empty: claim it later at https://plex.tv/claim"
         kind: transient
         optional: true
+    # GET /status/sessions (developer.plex.tv/pms/ at pinned 1.43.6.11212): the release
+    # Secret's plex-token goes in X-Plex-Token, and Player.state playing, paused or
+    # buffering counts as a stream.
+    playback:
+      path: /status/sessions
+      auth:
+        secretKey: plex-token
+        header: X-Plex-Token
+      read:
+        items: MediaContainer.Metadata
+        playing:
+          field: Player.state
+          in: [playing, paused, buffering]
+        user: User.title
 
   tautulli:
     description: watch history and stats for Plex
@@ -350,6 +372,26 @@ apps:
       - data/jellyfin.db-wal
       - data/jellyfin.db-shm
     questions: []
+    # GET /Sessions at v12.4 (Jellyfin.Api/Controllers/SessionController.cs) lists sessions
+    # with NowPlayingItem; sign in as s5n with jellyfin-box-password and send the token in
+    # Authorization (internal/apps/jellyfin.go:422-429).
+    playback:
+      path: /Sessions
+      auth:
+        login:
+          path: /Users/AuthenticateByName
+          user: s5n
+          passwordKey: jellyfin-box-password
+          header: Authorization
+          client: 'MediaBrowser Client="s5n", Device="box-update", DeviceId="s5n-update", Version="1.0"'
+        header: Authorization
+        format: '{client}, Token="{token}"'
+      read:
+        items: ''
+        playing:
+          field: NowPlayingItem
+          present: true
+        user: UserName
 
   # Opt-in: a third media server, served at emby.<domain> because its players are configured
   # with a server address and its web client and API are rooted at / (`/web`, `/emby`) with no
@@ -376,6 +418,26 @@ apps:
       - data/library.db-wal
       - data/library.db-shm
     questions: []
+    # GET /emby/Sessions with NowPlayingItem (dev.emby.media SessionsService at 4.10.3.0);
+    # sign in as values.login with emby-user-password, then send X-Emby-Token. The API
+    # sits under /emby (charts/s5n/templates/_helpers.tpl:564-568).
+    playback:
+      path: /emby/Sessions
+      auth:
+        login:
+          path: /emby/Users/AuthenticateByName
+          user: login
+          passwordKey: emby-user-password
+          header: X-Emby-Authorization
+          client: 'Emby Client="s5n", Device="box-update", DeviceId="s5n-update", Version="1.0"'
+        header: X-Emby-Token
+        format: '{token}'
+      read:
+        items: ''
+        playing:
+          field: NowPlayingItem
+          present: true
+        user: UserName
 
   # Opt-in: a music server for the library the Arrs keep. A box that installs the
   # defaults has no music tree, and the server reads what is already there.

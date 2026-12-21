@@ -165,6 +165,8 @@ type App struct {
 	Snapshot []string `yaml:"snapshot"`
 	// Ports are the node ports the app exposes, in the order they are decided.
 	Ports []Port `yaml:"ports"`
+	// Playback declares how box probes whether anyone is watching this app.
+	Playback *Playback `yaml:"playback,omitempty"`
 	// Questions are asked in this order, after the app is selected.
 	Questions []Question `yaml:"questions"`
 }
@@ -354,6 +356,7 @@ type manifestApp struct {
 	PortalPaths []string   `yaml:"portalPaths"`
 	Snapshot    []string   `yaml:"snapshot"`
 	Ports       []Port     `yaml:"ports"`
+	Playback    *Playback  `yaml:"playback"`
 	Questions   []Question `yaml:"questions"`
 }
 
@@ -589,6 +592,7 @@ func buildApps(m *manifest, order []string, chartApps map[string]chartApp, sch *
 			PortalPaths: entry.PortalPaths,
 			Snapshot:    entry.Snapshot,
 			Ports:       entry.Ports,
+			Playback:    entry.Playback,
 			Questions:   entry.Questions,
 		}
 		problems = append(problems, validateExposure(&app)...)
@@ -721,6 +725,7 @@ func validateApp(app *App, chart chartApp, chartApps map[string]chartApp, sch *s
 	problems = append(problems, validatePortalPaths(app)...)
 	problems = append(problems, validateSnapshot(app)...)
 	problems = append(problems, validatePorts(app, sch, portRows)...)
+	problems = append(problems, validatePlayback(app)...)
 	return append(problems, validateQuestions(app, sch)...)
 }
 
