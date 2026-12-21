@@ -529,6 +529,7 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 		Floor:        update.InstallFloor,
 		Say:          out,
 		PlaybackHold: conf.PlaybackHold,
+		PlaybackHTTP: playbackProxyDoer(kc, namespace),
 		OpenSecret: func(namespace string) (playback.SecretReader, error) {
 			return release.NewSecret(kc, namespace)
 		},
