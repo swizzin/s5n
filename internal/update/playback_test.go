@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,8 +35,12 @@ type playbackChartOpts struct {
 	appCPU         map[string]string
 	podLabels      map[string]string
 	podAnnotations map[string]string
+	ports          map[string]int
 	initImage      string
 	template       string
+	schema         string
+	extraTop       string
+	upgradeFrom    string
 }
 
 func (o playbackChartOpts) tag(app string) string {
@@ -58,11 +63,17 @@ func buildPlaybackRelease(t *testing.T, version string, opts playbackChartOpts) 
 	if err != nil {
 		t.Fatalf("load fixture chart: %v", err)
 	}
-	valuesYAML := buildPlaybackChartValues(opts)
+	valuesYAML := buildPlaybackChartValues(opts) + opts.extraTop
 	variantsYAML := buildPlaybackVariants(opts)
+	if opts.schema != "" {
+		ch.Schema = []byte(opts.schema)
+	}
 	for _, f := range ch.Raw {
 		if f.Name == "values.yaml" {
 			f.Data = []byte(valuesYAML)
+		}
+		if f.Name == "values.schema.json" && opts.schema != "" {
+			f.Data = []byte(opts.schema)
 		}
 	}
 	var catalog, variants []byte
@@ -90,6 +101,10 @@ func buildPlaybackRelease(t *testing.T, version string, opts playbackChartOpts) 
 	if err != nil {
 		t.Fatalf("read playback chart archive: %v", err)
 	}
+	upgradeFrom := opts.upgradeFrom
+	if upgradeFrom == "" {
+		upgradeFrom = "0.4.0"
+	}
 	return release.Chart{
 		Ref:        "playback",
 		Name:       "playback",
@@ -97,7 +112,7 @@ func buildPlaybackRelease(t *testing.T, version string, opts playbackChartOpts) 
 		AppVersion: version,
 		Annotations: map[string]string{
 			release.MinBoxAnnotation:      "0.4.0",
-			release.UpgradeFromAnnotation: "0.4.0",
+			release.UpgradeFromAnnotation: upgradeFrom,
 		},
 		Values:   []byte(valuesYAML),
 		Schema:   ch.Schema,
@@ -132,7 +147,11 @@ apps:
 		if app.name == "sonarr" {
 			enabled = "false"
 		}
-		fmt.Fprintf(&b, "  %s:\n    enabled: %s\n    port: %d\n    image: {}\n", app.name, enabled, app.port)
+		port := app.port
+		if opts.ports[app.name] != 0 {
+			port = opts.ports[app.name]
+		}
+		fmt.Fprintf(&b, "  %s:\n    enabled: %s\n    port: %d\n    image: {}\n", app.name, enabled, port)
 		if v := opts.appMarker[app.name]; v != "" {
 			fmt.Fprintf(&b, "    marker: %q\n", v)
 		}
@@ -274,8 +293,12 @@ func (p *playbackHarness) publish(t *testing.T, version string, opts playbackCha
 	ch := buildPlaybackRelease(t, version, opts)
 	p.charts[version] = ch
 	p.harness.charts.charts[version] = ch
+	upgradeFrom := opts.upgradeFrom
+	if upgradeFrom == "" {
+		upgradeFrom = "0.4.0"
+	}
 	p.harness.charts.releases = append(p.harness.charts.releases, release.Published{
-		Version: version, MinBox: "0.4.0", UpgradeFrom: "0.4.0",
+		Version: version, MinBox: "0.4.0", UpgradeFrom: upgradeFrom,
 	})
 	return ch
 }
@@ -286,8 +309,27 @@ func (p *playbackHarness) install(t *testing.T, version string) {
 	if !ok {
 		t.Fatalf("no fixture chart %s", version)
 	}
+	sb, err := seedbox.Load(p.grant, p.values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployed, err := sb.Effective(seedbox.Chart{Values: ch.Values, Schema: ch.Schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Helm stores the release config as JSON in a Secret, so numbers read back
+	// as float64; model that round trip.
+	raw, err := json.Marshal(deployed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
 	p.rel.state = release.ReleaseState{
 		Exists: true, ChartVersion: version, Revision: 3, Status: "deployed", Chart: ch,
+		Values: stored,
 	}
 }
 
@@ -1385,3 +1427,483 @@ func TestPlaybackHoldWholeChartPinnedAppStoresNoOverlay(t *testing.T) {
 }
 
 var _ = chartv2.Chart{}
+
+// A values-file edit after the installed release was applied is a real pod
+// template change: the comparison's current side is the deployed release's own
+// values, not today's file on both sides.
+func TestPlaybackHoldValuesEditSinceApplyIsBeyondImage(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	oldValues, err := os.ReadFile(p.values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0"},
+		digests: map[string]string{"plex": digestB},
+	})
+	if err := os.WriteFile(p.values, append(oldValues, []byte("    marker: \"debug\"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("update: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) != 0 {
+		t.Fatalf("applies = %+v, want no apply while a beyond-image hold is active; Playback=%+v output:\n%s", p.app.calls, p.state.state.Playback, p.out)
+	}
+	if len(p.state.state.Playback) != 1 {
+		t.Fatalf("Playback = %+v, want one whole-release hold", p.state.state.Playback)
+	}
+	hold := p.state.state.Playback[0]
+	if !hold.Whole || hold.Reason != playbackReasonBeyondImage {
+		t.Fatalf("download hold = %+v, want whole-release beyond-image for a values-file env change", hold)
+	}
+}
+
+// Declining the normal manual confirmation applies nothing, so an existing
+// image hold must stay recorded; the next timer run still moves the held app.
+func TestPlaybackHoldDeclinedManualConfirmKeepsImageHold(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestB},
+	})
+	p.install(t, "0.5.0")
+	firstHeld := p.now.Add(-30 * time.Minute)
+	p.state.state.Playback = []PlaybackHold{{
+		App:       "plex",
+		FirstHeld: firstHeld,
+		Deadline:  firstHeld.Add(time.Hour),
+		Target:    "0.5.0",
+		Image:     snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestA},
+		Streams:   1,
+		Reason:    playbackReasonImageOnly,
+	}}
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[]}}`)
+	p.confirm.answer = false
+
+	_, err := p.manual(t)
+	if !errors.Is(err, release.ErrCancelled) {
+		t.Fatalf("declined manual update err = %v, want ErrCancelled\n%s", err, p.out)
+	}
+	if len(p.app.calls) != 0 {
+		t.Fatalf("applies = %+v, want none on a declined update", p.app.calls)
+	}
+	if len(p.state.state.Playback) != 1 || p.state.state.Playback[0].App != "plex" ||
+		p.state.state.Playback[0].Image.Tag != "1.0.0" {
+		t.Fatalf("Playback after decline = %+v, want the plex image hold kept", p.state.state.Playback)
+	}
+
+	p.confirm.answer = true
+	p.install(t, "0.5.0")
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("timer after decline: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) == 0 || len(res.Steps) != 1 || res.Steps[0].From != "0.5.0" ||
+		!reflect.DeepEqual(res.Steps[0].Moving, []string{"plex"}) {
+		t.Fatalf("after decline: applies=%d steps=%+v, want the same-release plex image move", len(p.app.calls), res.Steps)
+	}
+	if p.state.state.Playback != nil {
+		t.Fatalf("Playback after clearing = %+v, want nil", p.state.state.Playback)
+	}
+}
+
+// A rollback hold's app actually runs the held image, not the installed
+// chart's pin, so a playback hold must keep that running image.
+func TestPlaybackHoldRollbackImageIsCurrentImage(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex"}, "")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0"},
+		digests: map[string]string{"plex": digestB},
+	})
+	p.install(t, "0.5.0")
+	target := p.publish(t, "0.6.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "3.0.0"},
+		digests: map[string]string{"plex": digestC},
+	})
+	p.holds.holds = []snapshot.Hold{{
+		App:      "plex",
+		At:       snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestA},
+		Avoiding: snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "2.0.0", Digest: digestB},
+		Snapshot: "0.4.0-0.5.0-20260102T030405Z",
+		By:       snapshot.ByUpdate,
+	}}
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, p.out)
+	}
+	if len(p.state.state.Playback) != 1 {
+		t.Fatalf("Playback = %+v, want one image-only hold", p.state.state.Playback)
+	}
+	got := p.state.state.Playback[0]
+	if got.Image.Tag != "1.0.0" || got.Image.Digest != digestA {
+		t.Fatalf("recorded playback image = %s, want the rollback hold's 1.0.0@%s; steps=%+v output:\n%s",
+			got.Image, digestA, res.Steps, p.out)
+	}
+	overlay := p.holdsAt(t, 0, target)
+	img, _ := overlay["apps"].(map[string]any)["plex"].(map[string]any)["image"].(map[string]any)
+	if img["tag"] != "1.0.0" || img["digest"] != digestA {
+		t.Fatalf("apply overlay image = %v, want the running 1.0.0@%s", img, digestA)
+	}
+}
+
+// A whole-release hold applies no step, so an image hold it would have cleared
+// stays in update.json and keeps keeping its app at its running image.
+func TestPlaybackHoldWholeHoldKeepsClearedImageHold(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "jellyfin"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "jellyfin": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "jellyfin": digestB},
+	})
+	p.doer.respond = func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "plex":
+			return playbackResponse(200, `{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+		case "jellyfin":
+			return playbackResponse(200, `[]`)
+		}
+		return nil, fmt.Errorf("unexpected probe %s", r.URL.Hostname())
+	}
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("0.4 -> 0.5: %v\n%s", err, p.out)
+	}
+	if len(p.state.state.Playback) != 1 || p.state.state.Playback[0].App != "plex" {
+		t.Fatalf("after 0.4 -> 0.5, Playback = %+v, want plex held", p.state.state.Playback)
+	}
+	p.install(t, "0.5.0")
+	applies := len(p.app.calls)
+
+	p.publish(t, "0.6.0", playbackChartOpts{
+		tags:      map[string]string{"plex": "2.0.0", "jellyfin": "2.0.0"},
+		digests:   map[string]string{"plex": digestB, "jellyfin": digestB},
+		appMarker: map[string]string{"jellyfin": "debug"},
+	})
+	p.doer.respond = func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "plex":
+			return playbackResponse(200, `{"MediaContainer":{"Metadata":[]}}`)
+		case "jellyfin":
+			return playbackResponse(200, `[{"NowPlayingItem":{"Name":"Film"}}]`)
+		}
+		return nil, fmt.Errorf("unexpected probe %s", r.URL.Hostname())
+	}
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("0.5 -> 0.6 blocked: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) != applies {
+		t.Fatalf("whole hold applied: calls = %d, want %d", len(p.app.calls), applies)
+	}
+	if !hasPlaybackHold(p.state.state.Playback, "plex", "1.0.0", digestA) {
+		t.Fatalf("after blocked run Playback = %+v, want plex's image hold kept", p.state.state.Playback)
+	}
+
+	p.doer.respond = func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "plex":
+			return playbackResponse(200, `{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+		case "jellyfin":
+			return playbackResponse(200, `[]`)
+		}
+		return nil, fmt.Errorf("unexpected probe %s", r.URL.Hostname())
+	}
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("0.5 -> 0.6 clear: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) != applies+2 || len(res.Steps) != 1 {
+		t.Fatalf("applies=%d steps=%+v, want the 0.6.0 move applied while plex is held", len(p.app.calls)-applies, res.Steps)
+	}
+	if !hasPlaybackHold(p.state.state.Playback, "plex", "1.0.0", digestA) {
+		t.Fatalf("after clear Playback = %+v, want plex held at its running 1.0.0@%s", p.state.state.Playback, digestA)
+	}
+}
+
+func hasPlaybackHold(holds []PlaybackHold, app, tag, digest string) bool {
+	for _, h := range holds {
+		if h.App == app && h.Image.Tag == tag && h.Image.Digest == digest {
+			return true
+		}
+	}
+	return false
+}
+
+// The probe asks the app that is running, on its current port, not the target
+// chart's new default port.
+func TestPlaybackHoldProbeUsesRunningAppPort(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:      map[string]string{"plex": "2.0.0"},
+		digests:   map[string]string{"plex": digestB},
+		appMarker: map[string]string{"plex": "debug"},
+		ports:     map[string]int{"plex": 32401},
+	})
+	var ports []string
+	p.doer.respond = func(r *http.Request) (*http.Response, error) {
+		ports = append(ports, r.URL.Port())
+		if r.URL.Port() != "32400" {
+			return nil, fmt.Errorf("dial tcp %s: connect: connection refused", r.URL.Host)
+		}
+		return playbackResponse(200, `{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+	}
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("update: %v\n%s", err, p.out)
+	}
+	if len(ports) != 1 || ports[0] != "32400" {
+		t.Fatalf("probed ports = %v, want the running app's 32400", ports)
+	}
+	if len(p.app.calls) != 0 || len(p.state.state.Playback) != 1 || !p.state.state.Playback[0].Whole {
+		t.Fatalf("applies=%d Playback=%+v, want a whole-release hold with no apply\n%s",
+			len(p.app.calls), p.state.state.Playback, p.out)
+	}
+}
+
+// An app's error response body can echo the credential it rejected; the
+// fail-open warning keeps the reason and drops the body.
+func TestPlaybackHoldProbeWarningDropsResponseBody(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0"},
+		digests: map[string]string{"plex": digestB},
+	})
+	p.doer.respond = func(*http.Request) (*http.Response, error) {
+		return playbackResponse(401, `{"error":"rejected token plex-secret-token"}`)
+	}
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("update: %v\n%s", err, p.out)
+	}
+	if strings.Contains(p.out.String(), "plex-secret-token") {
+		t.Fatalf("warning leaked the probe credential:\n%s", p.out)
+	}
+	if !strings.Contains(p.out.String(), "401 Unauthorized") {
+		t.Fatalf("warning lost the reason:\n%s", p.out)
+	}
+	if len(p.app.calls) == 0 || len(p.state.state.Playback) != 0 {
+		t.Fatalf("applies=%d Playback=%+v, want fail-open update without a hold", len(p.app.calls), p.state.state.Playback)
+	}
+}
+
+// A stale hold for an app the user disabled clears without moving, stopping or
+// snapshotting that app, and the clear row does not claim a probe said nobody
+// was playing.
+func TestPlaybackHoldStaleHoldDisabledAppClearsWithoutMove(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestB},
+	})
+	if err := os.WriteFile(p.values, []byte("apps:\n  sonarr:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstHeld := p.now.Add(-time.Hour)
+	p.state.state.Playback = []PlaybackHold{{
+		App:       "plex",
+		FirstHeld: firstHeld,
+		Deadline:  firstHeld.Add(24 * time.Hour),
+		Target:    "0.5.0",
+		Image:     snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestA},
+		Streams:   1,
+		Reason:    playbackReasonImageOnly,
+	}}
+	p.doer.respond = func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("disabled app's stale hold probed %s", r.URL.Hostname())
+		return nil, nil
+	}
+
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, p.out)
+	}
+	if len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"sonarr"}) {
+		t.Fatalf("steps = %+v, want only sonarr moving", res.Steps)
+	}
+	for _, app := range p.scales() {
+		if strings.HasPrefix(app, "plex") {
+			t.Fatalf("scales = %v, want disabled plex untouched", p.scales())
+		}
+	}
+	for _, take := range p.snaps.takes {
+		for _, app := range take.apps {
+			if app == "plex" {
+				t.Fatalf("snapshots = %+v, want disabled plex untouched", p.snaps.takes)
+			}
+		}
+	}
+	if p.state.state.Playback != nil {
+		t.Fatalf("Playback = %+v, want the stale hold cleared", p.state.state.Playback)
+	}
+	if strings.Contains(p.out.String(), "nobody is playing") {
+		t.Fatalf("clear row claimed a probe result nobody made:\n%s", p.out)
+	}
+}
+
+// A stale hold for an app the target chart no longer ships is dropped and the
+// remaining apps still update, rather than failing every timer check.
+func TestPlaybackHoldStaleHoldRemovedAppClears(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	target := p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestB},
+	})
+	target.Variants = []byte(strings.ReplaceAll(string(target.Variants), "plex:", "plex_removed:"))
+	p.charts["0.5.0"] = target
+	p.harness.charts.charts["0.5.0"] = target
+	firstHeld := p.now.Add(-time.Hour)
+	p.state.state.Playback = []PlaybackHold{{
+		App:       "plex",
+		FirstHeld: firstHeld,
+		Deadline:  firstHeld.Add(24 * time.Hour),
+		Target:    "0.5.0",
+		Image:     snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestA},
+		Streams:   1,
+		Reason:    playbackReasonImageOnly,
+	}}
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[]}}`)
+
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("update failed on a stale hold for a removed app: %v\n%s", err, p.out)
+	}
+	if len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"sonarr"}) {
+		t.Fatalf("steps = %+v, want sonarr moving and plex dropped", res.Steps)
+	}
+	if p.state.state.Playback != nil {
+		t.Fatalf("Playback = %+v, want the stale hold cleared", p.state.state.Playback)
+	}
+}
+
+// When a held image already equals the target image, clearing the hold must
+// not leave a planned move, snapshot or wrong "ran" image behind.
+func TestPlaybackHoldHeldImageEqualsTargetSkipsMove(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	p.u.PlaybackHold = 24 * time.Hour
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestB},
+	})
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("holding update: %v\n%s", err, p.out)
+	}
+	if len(p.state.state.Playback) != 1 || p.state.state.Playback[0].Image.Tag != "1.0.0" {
+		t.Fatalf("setup hold = %+v, want plex held at 1.0.0", p.state.state.Playback)
+	}
+	p.install(t, "0.5.0")
+	p.publish(t, "0.6.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "1.0.0", "sonarr": "3.0.0"},
+		digests: map[string]string{"plex": digestA, "sonarr": digestC},
+	})
+	p.now = p.now.Add(30 * time.Minute)
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[]}}`)
+	beforeSnaps := len(p.snaps.takes)
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("clearing update: %v\n%s", err, p.out)
+	}
+	if len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"sonarr"}) {
+		t.Fatalf("steps = %+v, want only sonarr moving", res.Steps)
+	}
+	if _, ok := res.Steps[0].Images["plex"]; ok {
+		t.Fatalf("Images = %+v, want no plex move", res.Steps[0].Images)
+	}
+	for _, take := range p.snaps.takes[beforeSnaps:] {
+		for _, app := range take.apps {
+			if app == "plex" {
+				t.Fatalf("snapshots = %+v, want plex not snapshotted", p.snaps.takes[beforeSnaps:])
+			}
+		}
+	}
+}
+
+// A rollback-held app whose target keeps the avoided image has no pod-template
+// difference while the hold stands, so no playback hold is recorded and a
+// second timer check at the new release applies nothing.
+func TestPlaybackHoldRollbackAppNotHeldWhenTargetMatches(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestB},
+	})
+	p.publish(t, "0.6.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "3.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestC},
+	})
+	p.install(t, "0.5.0")
+	p.holds.holds = []snapshot.Hold{{
+		App:      "plex",
+		At:       snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestA},
+		Avoiding: snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "2.0.0", Digest: digestB},
+		Since:    p.now.Add(-time.Hour),
+		By:       snapshot.ByUpdate,
+	}}
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("first update: %v\n%s", err, p.out)
+	}
+	if len(p.state.state.Playback) != 0 {
+		t.Fatalf("Playback = %+v, want no playback hold while the rollback hold keeps plex at 1.0.0", p.state.state.Playback)
+	}
+	p.install(t, "0.6.0")
+	p.now = p.now.Add(30 * time.Minute)
+	before := len(p.app.calls)
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("second update: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) != before || !res.Current {
+		t.Fatalf("second timer applied %d times, current=%v; want no apply at the current release",
+			len(p.app.calls)-before, res.Current)
+	}
+}
+
+// A multi-step update compares each intermediate chart with its own effective
+// values, so a key the final release adds does not fail the intermediate
+// chart's schema.
+func TestPlaybackHoldMultiStepUsesEachStepValues(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	okSchema := `{"type":"object"}`
+	noNewKey := `{"type":"object","not":{"required":["newFeature"]}}`
+	p.publish(t, "0.4.0", playbackChartOpts{schema: okSchema})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0", "sonarr": "2.0.0"},
+		digests: map[string]string{"plex": digestB, "sonarr": digestB},
+		schema:  noNewKey,
+	})
+	p.publish(t, "0.6.0", playbackChartOpts{
+		tags:        map[string]string{"plex": "3.0.0", "sonarr": "3.0.0"},
+		digests:     map[string]string{"plex": digestC, "sonarr": digestC},
+		schema:      okSchema,
+		extraTop:    "newFeature: true\n",
+		upgradeFrom: "0.5.0",
+	})
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[]}}`)
+
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("multi-step update failed: %v\n%s", err, p.out)
+	}
+	if len(res.Steps) != 2 {
+		t.Fatalf("steps = %+v, want 2", res.Steps)
+	}
+}

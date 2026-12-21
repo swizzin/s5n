@@ -433,6 +433,18 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		}
 		if !ok {
 			u.report().Line("oh heck, nvm")
+			// Nothing applied: keep the holds the plan would have cleared, so a
+			// declined run cannot strand an app on its old image.
+			if pb := res.playback; pb != nil {
+				if len(pb.old) == 0 {
+					res.state.Playback = nil
+				} else {
+					res.state.Playback = append([]PlaybackHold(nil), pb.old...)
+				}
+				if err := u.State.Save(res.state); err != nil {
+					return res, err
+				}
+			}
 			return res, release.ErrCancelled
 		}
 	}
@@ -736,7 +748,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	now := u.now()
-	pb, err := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, holds, res.pinDigests, records, cat, res.state.Playback, installed.ChartVersion, target, now)
+	pb, err := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, installed.Values, holds, res.pinDigests, records, cat, res.state.Playback, installed.ChartVersion, target, now)
 	if err != nil {
 		return res, err
 	}
