@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/swizzin/s5n/internal/apps"
 	"github.com/swizzin/s5n/internal/catalog"
 	"github.com/swizzin/s5n/internal/playback"
 	"github.com/swizzin/s5n/internal/release"
@@ -65,12 +66,13 @@ type playbackPlaying struct {
 // playbackOutcome is one run's playback decision, before a manual Wait or
 // Update now overrides it.
 type playbackOutcome struct {
-	holds    []PlaybackHold
-	blocked  bool
-	overlays map[string]map[string]any
-	playing  []playbackPlaying
-	warnings []string
-	old      []PlaybackHold
+	holds         []PlaybackHold
+	blocked       bool
+	overlays      map[string]map[string]any
+	playing       []playbackPlaying
+	warnings      []string
+	old           []PlaybackHold
+	nobodyPlaying map[string]bool
 
 	installed     string
 	target        string
@@ -104,6 +106,7 @@ func (u *Updater) planPlayback(
 	stepPlans []StepPlan,
 	stepCharts map[string]release.Chart,
 	targetValues map[string]any,
+	deployedValues map[string]any,
 	holds []snapshot.Hold,
 	pinDigests map[string]string,
 	records []snapshot.Pin,
@@ -118,6 +121,7 @@ func (u *Updater) planPlayback(
 	}
 	out := &playbackOutcome{
 		overlays:      map[string]map[string]any{},
+		nobodyPlaying: map[string]bool{},
 		old:           append([]PlaybackHold(nil), existing...),
 		installed:     installed,
 		target:        target,
@@ -131,7 +135,11 @@ func (u *Updater) planPlayback(
 	if u.PlaybackHold <= 0 || len(decls) == 0 {
 		return out, nil
 	}
-	compareCurrent, err := playbackCurrentComparison(sb, fromChart, targetValues, records, existing)
+	compareCurrent, err := playbackCurrentComparison(sb, fromChart, deployedValues, targetValues, records, existing, holds)
+	if err != nil {
+		return nil, err
+	}
+	stepTargets, err := playbackStepTargets(sb, stepPlans, stepCharts, toChart, targetValues, pinDigests)
 	if err != nil {
 		return nil, err
 	}
@@ -143,12 +151,15 @@ func (u *Updater) planPlayback(
 			continue
 		}
 		old, hadOld := oldByApp[app]
-		hold, overlay, playing, warning, err := u.judgePlaybackApp(
-			ctx, namespace, app, decl, fromChart, compareCurrent, out.compareTarget, targetValues,
+		hold, overlay, playing, idle, warning, err := u.judgePlaybackApp(
+			ctx, namespace, app, decl, fromChart, compareCurrent, compareCurrent, stepTargets,
 			holds, stepPlans, stepCharts, toChart, old, hadOld, target, now, probe,
 		)
 		if err != nil {
 			return nil, err
+		}
+		if idle {
+			out.nobodyPlaying[app] = true
 		}
 		if warning != "" {
 			out.warnings = append(out.warnings, warning)
@@ -199,15 +210,23 @@ func playbackCompareTarget(targetValues map[string]any, pinDigests map[string]st
 	return out
 }
 
-// playbackCurrentComparison renders-effort values for the installed release:
-// its own effective values, the recorded digest each tag pin currently renders,
-// and the image every existing playback hold keeps the app at.
-func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, targetValues map[string]any, records []snapshot.Pin, existing []PlaybackHold) (map[string]any, error) {
-	currentValues, err := sb.Effective(seedbox.Chart{Values: fromChart.Values, Schema: fromChart.Schema})
-	if err != nil {
-		return nil, fmt.Errorf("playback: the installed release's effective values: %w", err)
+// playbackCurrentComparison builds the current side of the comparison: the
+// deployed release's own configuration when Helm records it (so edits to the
+// values file after the apply show up as template changes), else the effective
+// values the current chart would render in this run; then the recorded digest
+// each tag pin renders, and the image every playback or rollback hold keeps the
+// app at.
+func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, deployedValues, targetValues map[string]any, records []snapshot.Pin, existing []PlaybackHold, holds []snapshot.Hold) (map[string]any, error) {
+	var compare map[string]any
+	if len(deployedValues) > 0 {
+		compare = cloneValues(deployedValues)
+	} else {
+		currentValues, err := sb.Effective(seedbox.Chart{Values: fromChart.Values, Schema: fromChart.Schema})
+		if err != nil {
+			return nil, fmt.Errorf("playback: the installed release's effective values: %w", err)
+		}
+		compare = cloneValues(currentValues)
 	}
-	compare := cloneValues(currentValues)
 	for _, rec := range records {
 		if rec.App == "" || rec.Digest == "" {
 			continue
@@ -222,6 +241,15 @@ func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, tar
 		}
 		overlay := map[string]any{}
 		addHold(overlay, snapshot.Hold{App: h.App, At: h.Image})
+		overlayValues(compare, overlay)
+	}
+	// A rollback hold's app runs the held image, not the installed chart's pin.
+	for _, h := range holds {
+		if h.App == "" || h.At.Label() == "" {
+			continue
+		}
+		overlay := map[string]any{}
+		addHold(overlay, snapshot.Hold{App: h.App, At: h.At})
 		overlayValues(compare, overlay)
 	}
 	return compare, nil
@@ -255,7 +283,8 @@ func (u *Updater) judgePlaybackApp(
 	namespace, app string,
 	decl catalog.Playback,
 	fromChart release.Chart,
-	compareCurrent, compareTarget, targetValues map[string]any,
+	compareCurrent, probeValues map[string]any,
+	stepTargets map[string]map[string]any,
 	holds []snapshot.Hold,
 	stepPlans []StepPlan,
 	stepCharts map[string]release.Chart,
@@ -265,20 +294,20 @@ func (u *Updater) judgePlaybackApp(
 	target string,
 	now time.Time,
 	probe *probeState,
-) (*PlaybackHold, map[string]any, *playbackPlaying, string, error) {
-	roll, err := comparePlaybackRoll(fromChart, app, compareCurrent, compareTarget, holds, stepPlans, stepCharts, toChart)
+) (*PlaybackHold, map[string]any, *playbackPlaying, bool, string, error) {
+	roll, err := comparePlaybackRoll(fromChart, app, compareCurrent, stepTargets, holds, stepPlans, stepCharts, toChart)
 	if err != nil {
-		return nil, nil, nil, "", err
+		return nil, nil, nil, false, "", err
 	}
 	if roll.Kind == PodRollNone {
-		return nil, nil, nil, "", nil
+		return nil, nil, nil, false, "", nil
 	}
-	result, warning := u.probePlayback(ctx, namespace, app, decl, targetValues, probe)
+	result, warning := u.probePlayback(ctx, namespace, app, decl, probeValues, probe)
 	if warning != "" {
-		return nil, nil, nil, warning, nil
+		return nil, nil, nil, false, warning, nil
 	}
 	if !result.Playing {
-		return nil, nil, nil, "", nil
+		return nil, nil, nil, true, "", nil
 	}
 	firstHeld := now
 	if hadOld && !old.FirstHeld.IsZero() {
@@ -295,7 +324,7 @@ func (u *Updater) judgePlaybackApp(
 	}
 	if !now.Before(deadline) {
 		// The deadline fails open: say so and let the update go.
-		return nil, nil, &playing, "", nil
+		return nil, nil, &playing, false, "", nil
 	}
 	playing.Held = true
 	hold := &PlaybackHold{
@@ -309,7 +338,7 @@ func (u *Updater) judgePlaybackApp(
 		hold.Image = roll.Image
 		hold.Reason = playbackReasonImageOnly
 		playing.Reason = hold.Reason
-		return hold, roll.Overlay, &playing, "", nil
+		return hold, roll.Overlay, &playing, false, "", nil
 	}
 	hold.Whole = true
 	hold.Reason = playbackReasonBeyondImage
@@ -318,13 +347,13 @@ func (u *Updater) judgePlaybackApp(
 	}
 	playing.Image = hold.Image
 	playing.Reason = hold.Reason
-	return hold, nil, &playing, "", nil
+	return hold, nil, &playing, false, "", nil
 }
 
 // comparePlaybackRoll classifies one app across every target step, taking the
 // most serious difference: beyond-image beats image-only, and any render error
 // stops the update rather than guessing.
-func comparePlaybackRoll(from release.Chart, app string, currentValues, targetValues map[string]any, holds []snapshot.Hold, stepPlans []StepPlan, stepCharts map[string]release.Chart, toChart release.Chart) (PodRoll, error) {
+func comparePlaybackRoll(from release.Chart, app string, currentValues map[string]any, stepTargets map[string]map[string]any, holds []snapshot.Hold, stepPlans []StepPlan, stepCharts map[string]release.Chart, toChart release.Chart) (PodRoll, error) {
 	charts := make([]release.Chart, 0, len(stepPlans))
 	if len(stepPlans) == 0 {
 		charts = append(charts, toChart)
@@ -344,6 +373,10 @@ func comparePlaybackRoll(from release.Chart, app string, currentValues, targetVa
 	}
 	out := PodRoll{App: app, Kind: PodRollNone}
 	for _, ch := range charts {
+		targetValues, ok := stepTargets[ch.Version]
+		if !ok {
+			return PodRoll{}, fmt.Errorf("%s: no target values for chart %s", app, ch.Version)
+		}
 		roll, err := ComparePodRoll(from, ch, currentValues, targetValues, holds, app)
 		if err != nil {
 			return PodRoll{}, fmt.Errorf("%s: compare rendered pod template: %w", app, err)
@@ -356,6 +389,28 @@ func comparePlaybackRoll(from release.Chart, app string, currentValues, targetVa
 				out = roll
 			}
 		}
+	}
+	return out, nil
+}
+
+// playbackStepTargets builds each step chart's own effective values, with this
+// run's resolved pin digests, so an intermediate release is rendered with the
+// values it ships rather than the final release's defaults.
+func playbackStepTargets(sb *seedbox.Seedbox, stepPlans []StepPlan, stepCharts map[string]release.Chart, toChart release.Chart, targetValues map[string]any, pinDigests map[string]string) (map[string]map[string]any, error) {
+	out := map[string]map[string]any{toChart.Version: playbackCompareTarget(targetValues, pinDigests)}
+	for _, sp := range stepPlans {
+		ch, ok := stepCharts[sp.To]
+		if !ok {
+			return nil, fmt.Errorf("playback: no chart was loaded for step %s", sp.To)
+		}
+		if _, done := out[ch.Version]; done {
+			continue
+		}
+		vals, err := sb.Effective(seedbox.Chart{Values: ch.Values, Schema: ch.Schema})
+		if err != nil {
+			return nil, fmt.Errorf("playback: chart %s effective values: %w", ch.Version, err)
+		}
+		out[ch.Version] = playbackCompareTarget(vals, pinDigests)
 	}
 	return out, nil
 }
@@ -387,9 +442,23 @@ func (u *Updater) probePlayback(ctx context.Context, namespace, app string, decl
 		HTTP:    u.PlaybackHTTP,
 	})
 	if err != nil {
-		return playback.Result{}, fmt.Sprintf("%s: cannot probe playback (%v), updating without a hold", app, err)
+		return playback.Result{}, fmt.Sprintf("%s: cannot probe playback (%s), updating without a hold", app, probeErrorReason(err))
 	}
 	return result, ""
+}
+
+// probeErrorReason is a probe error with any HTTP response body dropped: an
+// app or a proxy can echo the credential it rejected, and a warning must name
+// the reason and never a credential.
+func probeErrorReason(err error) string {
+	text := err.Error()
+	var he *apps.HTTPError
+	if errors.As(err, &he) {
+		clean := *he
+		clean.Body = ""
+		text = strings.ReplaceAll(text, he.Error(), clean.Error())
+	}
+	return text
 }
 
 // overlayImageDigest sets one app's pinned image digest in a cloned values
@@ -416,12 +485,35 @@ func overlayImageDigest(values map[string]any, app, digest string) {
 	image["digest"] = digest
 }
 
-// playbackHolds returns the holds a run records in update.json.
+// playbackHolds returns the holds a run records in update.json. A whole-chart
+// hold applies no step, so an existing image hold the run would otherwise clear
+// is still in force and keeps its record and first-held time.
 func playbackHolds(pb *playbackOutcome) []PlaybackHold {
-	if pb == nil || len(pb.holds) == 0 {
+	if pb == nil {
 		return nil
 	}
-	return append([]PlaybackHold(nil), pb.holds...)
+	out := append([]PlaybackHold(nil), pb.holds...)
+	if !pb.blocked {
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	seen := make(map[string]bool, len(out))
+	for _, h := range out {
+		seen[h.App] = true
+	}
+	for _, old := range pb.old {
+		if old.App == "" || old.Image.Label() == "" || seen[old.App] {
+			continue
+		}
+		out = append(out, old)
+		seen[old.App] = true
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // playbackPrompts reports whether a manual run must ask Wait or Update now.
@@ -542,13 +634,23 @@ func ensureHeldImageMoves(res *Result, olds []PlaybackHold, pb *playbackOutcome)
 		old PlaybackHold
 		to  snapshot.ImageRef
 	}
+	enabled := map[string]bool{}
+	for _, app := range release.EnabledApps(pb.targetValues) {
+		enabled[app] = true
+	}
 	var moves []move
 	for _, old := range olds {
+		if !enabled[old.App] {
+			removeImageMove(res.Steps, old.App)
+			continue
+		}
 		to, ok := renderedImage(chart, pb.compareTarget, pb.rollbackHolds, old.App)
 		if !ok {
-			return fmt.Errorf("playback: cannot render the target image for %s from chart %s", old.App, chart.Version)
+			removeImageMove(res.Steps, old.App)
+			continue
 		}
 		if sameImage(old.Image, to) {
+			removeImageMove(res.Steps, old.App)
 			continue
 		}
 		moves = append(moves, move{old: old, to: to})
@@ -586,6 +688,16 @@ func ensureHeldImageMoves(res *Result, olds []PlaybackHold, pb *playbackOutcome)
 		}
 	}
 	return nil
+}
+
+// removeImageMove drops a planned image move for an app whose hold means it is
+// already on the image it will run, or that the target no longer ships.
+func removeImageMove(steps []StepPlan, app string) {
+	drop := map[string]bool{app: true}
+	for i := range steps {
+		steps[i].Moving = withoutApps(steps[i].Moving, drop)
+		delete(steps[i].Images, app)
+	}
 }
 
 // withPlaybackOverlay merges a step's one-run image overlay with the apply's
@@ -695,7 +807,7 @@ func playbackRows(res Result, opts Options) (warnings []string, rows []say.Row) 
 		rows = append(rows, row)
 	}
 	retained := map[string]bool{}
-	for _, h := range pb.holds {
+	for _, h := range playbackHolds(pb) {
 		retained[h.App] = true
 	}
 	deadlineRow := map[string]bool{}
@@ -718,9 +830,12 @@ func playbackRows(res Result, opts Options) (warnings []string, rows []say.Row) 
 			continue
 		}
 		said[old.App] = true
-		fact := "playback hold cleared; nobody is playing"
+		fact := "playback hold cleared"
+		if pb.nobodyPlaying[old.App] {
+			fact = "playback hold cleared; nobody is playing"
+		}
 		if opts.Check {
-			fact = "playback hold would clear; nobody is playing"
+			fact = strings.Replace(fact, "cleared", "would clear", 1)
 		}
 		rows = append(rows, say.Row{Mark: say.MarkNote, Name: old.App, Facts: []string{fact}})
 	}
