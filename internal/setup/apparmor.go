@@ -10,10 +10,11 @@ const appArmorEnabled = "sys/module/apparmor/parameters/enabled"
 // host with no AppArmor module has no such directory.
 const appArmorSecurityFS = "sys/kernel/security/apparmor"
 
-// AppArmorEnabled reports whether the machine at root enforces AppArmor, by the rule
-// kubelet itself applies: the securityfs directory exists and the enabled parameter
-// starts with Y (pkg/security/apparmor/validate.go:78 at v1.37.0). A host without it
-// has kubelet refuse any pod naming a profile; on one with it, an unconfined pod is
+// AppArmorEnabled reports whether the machine at root enforces AppArmor for kubelet
+// and containerd: securityfs exists, the parser exists, and the enabled parameter
+// starts with Y (pkg/security/apparmor/validate.go:78 at v1.37.0;
+// pkg/apparmor/apparmor_linux.go:34 at v2.3.8). A host without it has kubelet or
+// containerd refuse any pod naming a profile; on one with it, an unconfined pod is
 // taken by a path-attached profile and denied its config path.
 func AppArmorEnabled(root string) bool {
 	return hostapparmor.Enabled(root)

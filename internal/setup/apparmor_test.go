@@ -7,21 +7,25 @@ import (
 	"testing"
 )
 
-// The detection is kubelet's own test: the securityfs directory and a parameter
-// whose first byte is Y, read from a root a test can build.
-func TestAppArmorEnabledMatchesWhatKubeletChecks(t *testing.T) {
+// The detection is the tests kubelet and containerd apply: the securityfs
+// directory, the parser at containerd's path, and a parameter whose first byte is
+// Y, read from a root a test can build.
+func TestAppArmorEnabledMatchesWhatKubeletAndContainerdCheck(t *testing.T) {
+	t.Setenv("container", "")
 	for _, tc := range []struct {
 		name     string
 		security bool   // /sys/kernel/security/apparmor exists
 		enabled  string // contents of the enabled parameter; "" is not created
+		parser   bool   // /sbin/apparmor_parser exists
 		want     bool
 	}{
-		{name: "an AppArmor host", security: true, enabled: "Y\n", want: true},
-		{name: "AppArmor disabled in the kernel", security: true, enabled: "N\n"},
-		{name: "no securityfs directory", enabled: "Y\n"},
-		{name: "no enabled parameter", security: true},
-		{name: "a kernel that answers a bare Y", security: true, enabled: "Y"},
-		{name: "a parameter that only ends in Y", security: true, enabled: "xY"},
+		{name: "an AppArmor host", security: true, enabled: "Y\n", parser: true, want: true},
+		{name: "AppArmor disabled in the kernel", security: true, enabled: "N\n", parser: true},
+		{name: "no securityfs directory", enabled: "Y\n", parser: true},
+		{name: "no enabled parameter", security: true, parser: true},
+		{name: "a kernel that answers a bare Y", security: true, enabled: "Y", parser: true},
+		{name: "a parameter that only ends in Y", security: true, enabled: "xY", parser: true},
+		{name: "no apparmor_parser", security: true, enabled: "Y\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -35,6 +39,12 @@ func TestAppArmorEnabledMatchesWhatKubeletChecks(t *testing.T) {
 					t.Fatal(err)
 				}
 				write(t, filepath.Join(root, appArmorEnabled), tc.enabled)
+			}
+			if tc.parser {
+				if err := os.MkdirAll(filepath.Join(root, "sbin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(root, "sbin/apparmor_parser"), "#!/bin/sh\n")
 			}
 			if got := AppArmorEnabled(root); got != tc.want {
 				t.Fatalf("AppArmorEnabled = %v, want %v", got, tc.want)

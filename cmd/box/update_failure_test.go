@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/update"
 )
@@ -26,6 +27,29 @@ func TestAFailedStepSaysWhyUnderItsRow(t *testing.T) {
 	}
 	if strings.Contains(got, "✗") {
 		t.Fatalf("the reason drew a second ✗; the step's row is the one:\n%s", got)
+	}
+}
+
+// An undeployed release stops update at its plan, and the refusal keeps the
+// command that clears it instead of flattening it to a sentence.
+func TestAnUpdatePlanFailureKeepsTheRefusalCommand(t *testing.T) {
+	var buf bytes.Buffer
+	out := &say.Plain{W: &buf, Err: &buf}
+	refusal := say.Subject{
+		Name:    release.ReleaseName,
+		Facts:   []string{"revision 1", "failed"},
+		Why:     "there is no earlier revision to roll back to",
+		Command: "helm uninstall s5n -n testbox && box apply",
+		Err:     errors.New("a release named s5n exists in testbox but is not deployed (status \"failed\"); there is no earlier revision to roll back to"),
+	}
+	err := reportUpdateFailure(out, update.Result{}, refusal)
+	if !say.ReportedBy(err) {
+		t.Fatalf("the refusal is not marked as drawn")
+	}
+	for _, want := range []string{"✗ s5n", "revision 1 · failed", "helm uninstall s5n -n testbox && box apply"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("the refusal row is missing %q:\n%s", want, buf.String())
+		}
 	}
 }
 

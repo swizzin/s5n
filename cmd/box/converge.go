@@ -656,13 +656,13 @@ func (c converge) prepareHostAppArmor(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	state := hostapparmor.Probe(seam.root)
-	if !state.Enabled || !state.Restricted {
-		return false, nil
-	}
 	if _, err := hostapparmor.Ensure(ctx, hostapparmor.Options{Root: seam.root, Run: seam.run, RunInput: seam.runInput}); err != nil {
+		if !state.Enabled || !state.Restricted {
+			return false, fmt.Errorf("retire the AppArmor runtime bridge: %w", err)
+		}
 		return false, fmt.Errorf("confine k0s with the AppArmor runtime profile: %w", err)
 	}
-	return true, nil
+	return state.Enabled && state.Restricted, nil
 }
 
 // appArmorRetired reports whether the hop's pin reaches the retirement

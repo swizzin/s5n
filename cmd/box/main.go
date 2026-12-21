@@ -44,7 +44,19 @@ const (
 	appArmorExternalWarning   = "AppArmor: box doesn't manage this cluster's runtime, so a host profile such as Transmission's can deny an app its config. Confine the cluster's containerd and runc, or run s5n on a k0s that box installs."
 	appArmorStaleWarning      = "AppArmor: the s5n-runtime profile isn't in place. Run `sudo box update` to install it; update restarts k0s and recreates the apps."
 	appArmorConfiguredWarning = "AppArmor: installed the s5n-runtime profile. k0s keeps its old profile until it restarts. Run `sudo box update` to restart it and recreate the apps."
+	appArmorGrantWarning      = "AppArmor: this host cannot load the profile the grant names, so the pods will fail. Run `sudo box update` to turn AppArmor off and recreate the apps."
 )
+
+// appArmorOffRow is update's one plain row when the host's AppArmor answer flips
+// from true to false.
+func appArmorOffRow() say.Row {
+	return say.Row{
+		Mark:  say.MarkNote,
+		Name:  "AppArmor",
+		State: "off",
+		Facts: []string{"pods will run without the runtime's default profile", "install apparmor and run `sudo box update` to turn it back on"},
+	}
+}
 
 // hostAppArmorRoot is the filesystem root AppArmor host reads use; a test points
 // it at a temporary root instead of the host.
@@ -103,6 +115,10 @@ func warnApplyAppArmor(recordPath string, pathsInNode bool, sb *seedbox.Seedbox,
 	if rec == nil {
 		return nil
 	}
+	if rec.Source == bootstrap.SourceK0sManaged && grantAppArmor(sb) && !hostAppArmorAnswer(pathsInNode) {
+		out.Warn(appArmorGrantWarning)
+		return nil
+	}
 	state := hostapparmor.Probe(hostAppArmorRoot)
 	if !state.Enabled || !state.Restricted {
 		return nil
@@ -144,11 +160,12 @@ func ensureConfigureAppArmor(ctx context.Context, recordPath string, pathsInNode
 	if configureHostAppArmorRetired(ctx) {
 		return nil
 	}
+	wasEnabled := hostapparmor.Enabled(hostAppArmorRoot)
 	changed, err := hostAppArmorEnsure(ctx, hostapparmor.Options{Root: hostAppArmorRoot})
 	if err != nil {
 		return fmt.Errorf("install the AppArmor runtime profile: %w", err)
 	}
-	if changed {
+	if changed && wasEnabled {
 		out.Warn(appArmorConfiguredWarning)
 	}
 	return nil

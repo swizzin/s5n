@@ -35,10 +35,13 @@ func (r *fakeRunner) run(_ context.Context, name string, args ...string) error {
 	return nil
 }
 
-// appArmorRoot builds a temp host with the sysfs and sysctl files the probe reads.
+// appArmorRoot builds a temp host with the sysfs, sysctl and parser files the
+// probe reads.
 func appArmorRoot(t *testing.T, enabled string, restricted *string) string {
 	t.Helper()
+	t.Setenv("container", "")
 	root := t.TempDir()
+	writeParser(t, root)
 	if err := os.MkdirAll(filepath.Join(root, securityFS), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +66,25 @@ func appArmorRoot(t *testing.T, enabled string, restricted *string) string {
 	return root
 }
 
+func writeParser(t *testing.T, root string) {
+	t.Helper()
+	p := filepath.Join(root, parserFile)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func withoutParser(t *testing.T, root string) string {
+	t.Helper()
+	if err := os.Remove(filepath.Join(root, parserFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func one() *string {
 	s := "1\n"
 	return &s
@@ -83,6 +105,7 @@ func TestEnabledRestrictedAndProbe(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(noSecurityFS, enabledFile), []byte("Y\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	writeParser(t, noSecurityFS)
 	cases := []struct {
 		name       string
 		root       string
@@ -97,6 +120,7 @@ func TestEnabledRestrictedAndProbe(t *testing.T) {
 		{"bare Y is not enabled", appArmorRoot(t, "Y", one()), false, true, State{Enabled: false, Restricted: true}},
 		{"missing enabled file", restrictedOnly, false, true, State{Enabled: false, Restricted: true}},
 		{"missing securityfs", noSecurityFS, false, false, State{Enabled: false, Restricted: false}},
+		{"missing parser", withoutParser(t, appArmorRoot(t, "Y\n", one())), false, true, State{Enabled: false, Restricted: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,6 +134,17 @@ func TestEnabledRestrictedAndProbe(t *testing.T) {
 				t.Errorf("Probe = %+v, want %+v", got, tc.probe)
 			}
 		})
+	}
+}
+
+func TestEnabledMatchesContainerdContainerCheck(t *testing.T) {
+	root := appArmorRoot(t, "Y\n", one())
+	if !Enabled(root) {
+		t.Fatal("Enabled = false with securityfs, parser and enabled Y")
+	}
+	t.Setenv("container", "1")
+	if Enabled(root) {
+		t.Fatal("Enabled = true inside a container, where containerd reports AppArmor unsupported")
 	}
 }
 
@@ -207,6 +242,54 @@ func TestEnsureWritesLoadsAndDropsIn(t *testing.T) {
 	for _, call := range r.calls {
 		if strings.Contains(call, "restart") || strings.Contains(call, "k0s") {
 			t.Errorf("Ensure restarted k0s: %q", call)
+		}
+	}
+}
+
+func TestEnsureSkipsAndRetiresStaleBridgeWithoutParser(t *testing.T) {
+	root := withoutParser(t, appArmorRoot(t, "Y\n", one()))
+	r := &fakeRunner{}
+	changed, err := Ensure(context.Background(), Options{Root: root, Run: r.run})
+	if err != nil {
+		t.Fatalf("Ensure without a parser: %v", err)
+	}
+	if changed {
+		t.Error("Ensure reported a change with no bridge on disk")
+	}
+	if len(r.calls) != 0 {
+		t.Errorf("Ensure ran commands without a parser: %q", r.calls)
+	}
+	if DropInPresent(root) {
+		t.Error("Ensure wrote a drop-in without a parser")
+	}
+
+	// A bridge from an earlier box must come off: its drop-in names a profile
+	// apparmor.service cannot load, which stops k0s starting.
+	for _, p := range []string{filepath.Join(root, profileFile), filepath.Join(root, dropInFile)} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("stale\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.calls = nil
+	changed, err = Ensure(context.Background(), Options{Root: root, Run: r.run})
+	if err != nil {
+		t.Fatalf("Ensure retiring a stale bridge: %v", err)
+	}
+	if !changed {
+		t.Error("Ensure did not report removing the stale bridge")
+	}
+	if DropInPresent(root) {
+		t.Error("the stale drop-in is still on disk without a parser")
+	}
+	if _, err := os.Stat(filepath.Join(root, profileFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the stale profile is still on disk: %v", err)
+	}
+	for _, call := range r.calls {
+		if strings.HasPrefix(call, "apparmor_parser") {
+			t.Errorf("Ensure ran the parser without it: %q", call)
 		}
 	}
 }
@@ -331,8 +414,62 @@ func TestReload(t *testing.T) {
 	}
 }
 
+func TestReloadSkipsWithoutParser(t *testing.T) {
+	root := withoutParser(t, appArmorRoot(t, "Y\n", one()))
+	profilePath := filepath.Join(root, profileFile)
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profilePath, []byte(wantProfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &fakeRunner{}
+	if err := Reload(context.Background(), Options{Root: root, Run: r.run}); err != nil {
+		t.Fatalf("Reload without a parser: %v", err)
+	}
+	if len(r.calls) != 0 {
+		t.Errorf("Reload ran commands without a parser: %q", r.calls)
+	}
+	if DropInPresent(root) {
+		t.Error("Reload wrote a drop-in without a parser")
+	}
+}
+
+func TestRemoveWithoutParserRemovesTheBridgeWithoutUnloading(t *testing.T) {
+	root := t.TempDir()
+	profilePath := filepath.Join(root, profileFile)
+	dropInPath := filepath.Join(root, dropInFile)
+	for _, p := range []string{profilePath, dropInPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &fakeRunner{}
+	if err := Remove(context.Background(), Options{Root: root, Run: r.run}); err != nil {
+		t.Fatalf("Remove without a parser: %v", err)
+	}
+	for _, p := range []string{profilePath, dropInPath} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still on disk: %v", p, err)
+		}
+	}
+	for _, call := range r.calls {
+		if strings.HasPrefix(call, "apparmor_parser") {
+			t.Errorf("Remove ran the parser without it: %q", call)
+		}
+	}
+	if len(r.calls) != 1 || r.calls[0] != "systemctl daemon-reload" {
+		t.Errorf("calls = %q, want only daemon-reload after removing the drop-in", r.calls)
+	}
+}
+
 func TestRemoveDeletesTheBridgeAndNeverFailsOnUnload(t *testing.T) {
 	root := t.TempDir()
+	writeParser(t, root)
+	t.Setenv("container", "")
 	profilePath := filepath.Join(root, profileFile)
 	dropInPath := filepath.Join(root, dropInFile)
 	for _, p := range []string{profilePath, dropInPath} {

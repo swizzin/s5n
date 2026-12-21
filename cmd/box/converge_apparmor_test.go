@@ -21,8 +21,16 @@ const (
 // appArmorHost is a temp root with the kernel's AppArmor files as named.
 func appArmorHost(t *testing.T, enabled, restricted string) string {
 	t.Helper()
+	t.Setenv("container", "")
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "sys/kernel/security/apparmor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parser := filepath.Join(root, "sbin/apparmor_parser")
+	if err := os.MkdirAll(filepath.Dir(parser), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parser, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if enabled != "" {
@@ -42,6 +50,16 @@ func appArmorHost(t *testing.T, enabled, restricted string) string {
 		if err := os.WriteFile(p, []byte(restricted), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	return root
+}
+
+// appArmorHostWithoutParser is an enabled, restricted root with no parser.
+func appArmorHostWithoutParser(t *testing.T) string {
+	t.Helper()
+	root := appArmorHost(t, "Y\n", "1\n")
+	if err := os.Remove(filepath.Join(root, "sbin/apparmor_parser")); err != nil {
+		t.Fatal(err)
 	}
 	return root
 }
@@ -426,6 +444,53 @@ func TestTheRuntimeBridgeOnlyRunsOnAnEnabledRestrictedHost(t *testing.T) {
 				t.Errorf("profile load=%v, want %v; calls %q", hasLoad, tc.active, r.calls)
 			}
 		})
+	}
+}
+
+// A parser-less host skips confinement cleanly: no parser command, no restart and
+// no stale drop-in left on k0scontroller.
+func TestAHopWithoutParserSkipsConfinementAndRetiresTheBridge(t *testing.T) {
+	c := newConvergeCase(t)
+	root := appArmorHostWithoutParser(t)
+	r := &appArmorHostRun{root: root}
+	r.seedBridge(t, root)
+	pins := convergePins
+	pins.K0s = appArmorPins
+	conv := c.converge(pins)
+	conv.appArmor = &hostAppArmorSeam{
+		root: root, run: r.run,
+		isRoot:     func() bool { return true },
+		current:    func() string { return "unconfined" },
+		advertised: func(context.Context) bool { return false },
+		ready: func(context.Context) error {
+			t.Error("converge waited for a restart without a parser")
+			return nil
+		},
+		recreateWorkloads: func(context.Context) ([]string, error) {
+			t.Error("converge recreated workloads without a parser")
+			return nil, nil
+		},
+	}
+	conv.hop = func(context.Context, release.Versions) (bootstrap.K0sHopResult, error) {
+		return bootstrap.K0sHopResult{}, nil
+	}
+	conv.trim = func(context.Context) (bootstrap.K0sTrimResult, error) {
+		return bootstrap.K0sTrimResult{}, nil
+	}
+	conv.cluster = func(context.Context) (bootstrap.Result, error) { return c.decision, nil }
+	if err := conv.run(context.Background()); err != nil {
+		t.Fatalf("converge: %v\n%s", err, c.out.String())
+	}
+	if profileExists(root) || dropInExists(root) {
+		t.Error("the bridge is still on disk without a parser")
+	}
+	for _, call := range r.calls {
+		if strings.HasPrefix(call, "apparmor_parser") || strings.Contains(call, "restart") {
+			t.Errorf("converge ran %q without a parser", call)
+		}
+	}
+	if out := c.out.String(); strings.Contains(out, "runtime confined") {
+		t.Errorf("converge claimed the runtime was confined without a parser:\n%s", out)
 	}
 }
 

@@ -104,22 +104,33 @@ func (o *updateFlags) runOptions(step release.Options, grantAnswerChanged bool) 
 	}
 }
 
+// appArmorAnswerChange is what updateSeedbox did to the grant's AppArmor answer.
+type appArmorAnswerChange struct {
+	Rewritten bool
+	Before    bool
+	After     bool
+}
+
 // updateSeedbox loads the grant and values and splices the host's AppArmor answer
 // when it differs. A check writes nothing and reports no change, leaving the
 // re-apply to the next real run.
-func updateSeedbox(grantPath, valuesPath string, pathsInNode, check bool) (*seedbox.Seedbox, bool, error) {
+func updateSeedbox(grantPath, valuesPath string, pathsInNode, check bool) (*seedbox.Seedbox, appArmorAnswerChange, error) {
+	change := appArmorAnswerChange{}
 	sb, err := seedbox.Load(grantPath, valuesPath)
 	if err != nil {
-		return nil, false, err
+		return nil, change, err
 	}
+	change.Before = grantAppArmor(sb)
 	answer := hostAppArmorAnswer(pathsInNode)
-	if grantAppArmor(sb) == answer || check {
-		return sb, false, nil
+	if change.Before == answer || check {
+		change.After = change.Before
+		return sb, change, nil
 	}
 	if err := sb.SetGrant("global.appArmor", answer); err != nil {
-		return nil, false, fmt.Errorf("write the AppArmor answer to %s: %w", grantPath, err)
+		return nil, change, fmt.Errorf("write the AppArmor answer to %s: %w", grantPath, err)
 	}
-	return sb, true, nil
+	change.Rewritten, change.After = true, answer
+	return sb, change, nil
 }
 
 // selfUpdateOptions is the version, release page, package and hold.
@@ -344,9 +355,13 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 	if err != nil {
 		return fmt.Errorf("read cluster record: %w", err)
 	}
-	sb, answerChanged, err := updateSeedbox(*o.grantPath, *o.valuesPath, o.pathsInNode, *o.check)
+	sb, answer, err := updateSeedbox(*o.grantPath, *o.valuesPath, o.pathsInNode, *o.check)
 	if err != nil {
 		return err
+	}
+	answerChanged := answer.Rewritten
+	if answer.Rewritten && answer.Before && !answer.After {
+		out.Rows([]say.Row{appArmorOffRow()})
 	}
 	warnExternalAppArmorRecord(rec, o.pathsInNode, out)
 	// The grant gives the notices the namespace and the box's name.
@@ -810,6 +825,10 @@ func rolledBackApp(n update.Notice) string {
 // (rule 2).
 func reportUpdateFailure(out say.Reporter, res update.Result, err error) error {
 	if res.Target == "" {
+		if subject, ok := say.SubjectOf(err); ok {
+			out.Rows([]say.Row{{Mark: say.MarkFailed, Name: subject.Name, Facts: subject.Facts, Why: subject.Why, Command: subject.Command}})
+			return say.Reported{Err: err}
+		}
 		out.Rows([]say.Row{{Mark: say.MarkFailed, Name: "chart", Facts: []string{err.Error()}}})
 	} else {
 		out.Note(err.Error())

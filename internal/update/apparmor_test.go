@@ -61,6 +61,26 @@ func TestAChangedGrantAnswerReappliesACurrentBox(t *testing.T) {
 	}
 }
 
+// A failed release recorded as held on the current version does not stop the
+// same-release apply a changed grant answer asks for.
+func TestAChangedGrantAnswerReappliesACurrentFailedRelease(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.rel.state.Status = "failed"
+	h.state.state.Failed = []string{"0.4.0"}
+
+	res, err := h.answerChanged(t, false, true)
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if len(res.Steps) != 1 || res.Steps[0].From != "0.4.0" || res.Steps[0].To != "0.4.0" {
+		t.Fatalf("steps = %+v, want one same-release step", res.Steps)
+	}
+	if len(h.app.calls) == 0 || h.app.calls[0].ChartVersion != "0.4.0" {
+		t.Fatalf("applies = %+v, want the current release reapplied", h.app.calls)
+	}
+}
+
 // An unchanged grant answer leaves a current box current: no apply, no question.
 func TestAnUnchangedGrantAnswerLeavesACurrentBoxCurrent(t *testing.T) {
 	h := newHarness(t)
