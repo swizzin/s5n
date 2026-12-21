@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -315,6 +317,18 @@ func TestReadShapesAndWrongTypes(t *testing.T) {
 			decl:    staticDecl,
 			body:    `{"MediaContainer":"oops"}`,
 			wantErr: `where an object was expected`,
+		},
+		{
+			name:    "root null where an object is expected",
+			decl:    staticDecl,
+			body:    `null`,
+			wantErr: `document: got null where an object was expected`,
+		},
+		{
+			name:    "null intermediate container",
+			decl:    staticDecl,
+			body:    `{"MediaContainer":null}`,
+			wantErr: `MediaContainer: got null where an object was expected`,
 		},
 		{
 			name: "nested items null is empty",
@@ -698,6 +712,74 @@ func TestPortLookupFromEffectiveValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRedirectsKeepCredentialsWithTheAppService(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		decl      catalog.Playback
+		values    map[string]any
+		secretKey string
+		secret    string
+		host      string
+	}{
+		{"static token", staticDecl, testValues(32400, ""), "media-token", "secret-token-1", "media:32400"},
+		{"login password", loginDecl, testValues(8096, ""), "box-password", "box-pw-1", "media:8096"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath, gotHeader, gotBody string
+			leak := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				gotMethod, gotPath, gotBody = r.Method, r.URL.Path, string(body)
+				if tc.decl.Auth.Login != nil {
+					gotHeader = r.Header.Get(tc.decl.Auth.Login.Header)
+					fmt.Fprint(w, `{"AccessToken":"leaked"}`)
+					return
+				}
+				gotHeader = r.Header.Get(tc.decl.Auth.Header)
+				fmt.Fprint(w, `[]`)
+			}))
+			defer leak.Close()
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, leak.URL+r.URL.Path, http.StatusTemporaryRedirect)
+			}))
+			defer redirector.Close()
+
+			_, err := Probe(context.Background(), Options{
+				App:     "media",
+				Decl:    tc.decl,
+				Values:  tc.values,
+				Secrets: secretMap{tc.secretKey: tc.secret},
+				HTTP:    clientDialingHostTo(t, tc.host, redirector.URL),
+			})
+			if err == nil {
+				t.Fatal("probe followed a redirect and succeeded")
+			}
+			if gotMethod != "" || gotPath != "" || gotHeader != "" || gotBody != "" {
+				t.Fatalf("redirect target got %s %s header %q body %q; credentials must stay with the app Service",
+					gotMethod, gotPath, gotHeader, gotBody)
+			}
+		})
+	}
+}
+
+func clientDialingHostTo(t *testing.T, host, target string) *http.Client {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if address == host {
+				address = u.Host
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, address)
+		},
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr}
 }
 
 func TestProbeHonoursContextDeadline(t *testing.T) {

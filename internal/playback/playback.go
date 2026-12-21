@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/swizzin/s5n/internal/apps"
 	"github.com/swizzin/s5n/internal/catalog"
@@ -67,7 +69,7 @@ func Probe(ctx context.Context, opts Options) (Result, error) {
 		instance = opts.App
 	}
 	baseURL := "http://" + net.JoinHostPort(instance, strconv.Itoa(port))
-	client := apps.NewClient(baseURL, opts.HTTP)
+	client := apps.NewClient(baseURL, probeDoer(opts.HTTP))
 	token, err := authenticate(ctx, client, opts)
 	if err != nil {
 		return Result{}, err
@@ -151,6 +153,22 @@ func readSecret(ctx context.Context, secrets SecretReader, key string) (string, 
 		return "", fmt.Errorf("%w: Secret key %s is empty", ErrUnprobeable, key)
 	}
 	return value, nil
+}
+
+// probeDoer never follows a redirect: a probe's token header and login password
+// body stay with the app Service, and a 3xx comes back as an HTTPError, which
+// the caller fails open on. A custom Doer already owns its redirect policy.
+func probeDoer(h apps.Doer) apps.Doer {
+	refuse := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if h == nil {
+		return &http.Client{Timeout: 60 * time.Second, CheckRedirect: refuse}
+	}
+	if c, ok := h.(*http.Client); ok {
+		clone := *c
+		clone.CheckRedirect = refuse
+		return &clone
+	}
+	return h
 }
 
 // appPort reads apps.<app>.port from effective values; YAML gives an int, JSON a
@@ -304,9 +322,6 @@ func lookup(doc any, path string) (any, bool, error) {
 	parts := strings.Split(path, ".")
 	cur := doc
 	for i, key := range parts {
-		if cur == nil {
-			return nil, false, nil
-		}
 		m, ok := cur.(map[string]any)
 		if !ok {
 			where := strings.Join(parts[:i], ".")
