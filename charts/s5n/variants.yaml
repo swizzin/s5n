@@ -73,7 +73,7 @@ rtorrent:
     # SCGI socket under /run/rtorrent (README of github.com/swizzin/containers apps/rtorrent).
     repository: ghcr.io/swizzin/rtorrent
     tag: "0.16.30"
-    digest: sha256:46fc5f80ee25fd389f1a467960cf2b7f4d2a1f204a838cdba61b8c498fa004fa
+    digest: sha256:f283a2c27e2b320811b7d9f1022a819fc337078c28ab6f540e08a95893ecb35b
 
 rutorrent:
   default:
@@ -292,7 +292,7 @@ jfa-go:
     # apps/jfa-go: built from the release tarball, frontend embedded, no cgo).
     repository: ghcr.io/swizzin/jfa-go
     tag: "0.6.0"
-    digest: sha256:b844e1742dfd59cd9170a3632c936f4266d058c5a0b471d476238b842b96634e
+    digest: sha256:fd9f0e950ee3cf5ca879648809de6c7557ea177f941b39c1787aee7740b99b02
 
 pbh:
   default:
@@ -311,7 +311,7 @@ calibre-web:
     # is off, and the slim image is why.
     repository: ghcr.io/swizzin/calibre-web
     tag: "0.6.28"
-    digest: sha256:9047561f574c1d30097213d3cf1518b48a0bcf188ae8704f75ab808269c91fc3
+    digest: sha256:2ac88aa98c03265d269ebf66770fcff33bac99b97b8574d1ffd2a70df4d9fed8
 
 navidrome:
   default:
