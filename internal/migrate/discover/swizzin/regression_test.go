@@ -600,7 +600,7 @@ func TestSrvFallbackRefusalNamesNoMissingFlags(t *testing.T) {
 	mounts := []seedpath.Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}}
 	reader := NewWith(Options{Root: f.root, Mounts: mounts})
 	_, err := readFixture(t, f, reader, nil)
-	if err == nil || !strings.Contains(err.Error(), "/srv is the login home of srvuser") {
+	if err == nil || !strings.Contains(err.Error(), "/srv is the home of srvuser") {
 		t.Fatalf("discover.Read = %v, want the /srv refusal", err)
 	}
 	if strings.Contains(err.Error(), "--config-path") || strings.Contains(err.Error(), "--data-path") {

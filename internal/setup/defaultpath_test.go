@@ -474,7 +474,7 @@ func TestDefaultPathRefusesWhenTheSrvFallbackIsAPasswdHome(t *testing.T) {
 	h.mounts = []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}}
 	d := &Decision{Host: h}
 	_, err := d.defaultLayout(Options{PUID: 1000, DefaultLogin: "alice"}, map[string]any{}, false)
-	if err == nil || !strings.Contains(err.Error(), "/srv is the login home of srvuser") {
+	if err == nil || !strings.Contains(err.Error(), "/srv is the home of srvuser") {
 		t.Fatalf("defaultLayout = %v, want the /srv passwd-home refusal", err)
 	}
 }

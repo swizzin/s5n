@@ -239,3 +239,46 @@ func TestCutoverSwizzinRefusesFromDir(t *testing.T) {
 // A swizzin read's Activity state is the proof for all three answers; the
 // Kubernetes proof keeps its own shape.
 var _ = discover.ActivityStopped
+
+func TestCutoverSwizzinRefusesAnOlderAppBeforeAnythingStops(t *testing.T) {
+	f := newSwizzinCutoverFixture(t)
+	f.unitState(t, "nginx.service active\nqbittorrent@alice.service active\n")
+	status := filepath.Join(f.root, "var", "lib", "dpkg", "status")
+	if err := os.MkdirAll(filepath.Dir(status), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(status, []byte("Package: qbittorrent-nox\nStatus: install ok installed\nVersion: 99.1.0-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := f.options(t)
+	reporter, text := recording()
+	err := cutover(context.Background(), o, reporter, cutoverSeams{})
+	if !errors.Is(err, errDowngrade) || !say.ReportedBy(err) {
+		t.Fatalf("cutover = %v, want the printed downgrade refusal", err)
+	}
+	out := text.String()
+	for _, want := range []string{"qbittorrent", "99.1 → ", "run the same command with --yolo", "nothing has moved"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the refusal does not say %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "systemctl stop") {
+		t.Errorf("the refusal asks for the apps to be stopped:\n%s", out)
+	}
+
+	yolo := true
+	o.apply = &migrateApplyFlags{yolo: &yolo}
+	if err := cutover(context.Background(), o, reporter, cutoverSeams{}); !errors.Is(err, errCutoverStillRunning) {
+		t.Fatalf("cutover --yolo = %v, want it to go on to the stop commands", err)
+	}
+}
+
+func TestCutoverReadsTheValuesFileItIsGiven(t *testing.T) {
+	o, err := cutoverFlags([]string{"--values", "/srv/pins.yaml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ValuesPath != "/srv/pins.yaml" {
+		t.Errorf("the read uses %q, want the file --values names", o.ValuesPath)
+	}
+}

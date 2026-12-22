@@ -46,7 +46,7 @@ func sourceProbes(o discoverOptions) []discover.Probe {
 		{
 			Name:   sourceKubernetes,
 			Found:  "a Kubernetes cluster to read",
-			Detect: func() (bool, error) { return detectKubernetesSource(o) },
+			Detect: func() (bool, error) { return detectKubernetesSource(o, root) },
 			Build:  func() (discover.Source, error) { return buildKubernetesSource(o) },
 		},
 	}
@@ -65,15 +65,26 @@ func buildSwizzinSource(o discoverOptions, root string) (discover.Source, error)
 
 // detectKubernetesSource reports whether a Kubernetes source is named or
 // recorded, returning its unreadable-kubeconfig error when it is present.
-func detectKubernetesSource(o discoverOptions) (bool, error) {
+func detectKubernetesSource(o discoverOptions, root string) (bool, error) {
 	if o.FromDir != "" {
 		return true, nil
 	}
 	if !kubeconfigNamed(o) {
 		return false, nil
 	}
+	if boxsOwnCluster(o) && swizzin.Detect(root) {
+		return false, nil
+	}
 	_, err := resolveKubeconfig(o.Kubeconfig, sourceRecordPath)
 	return true, err
+}
+
+func boxsOwnCluster(o discoverOptions) bool {
+	if o.Kubeconfig != "" || os.Getenv("KUBECONFIG") != "" {
+		return false
+	}
+	rec, err := bootstrap.FilesystemRecords{Path: sourceRecordPath}.Load()
+	return err == nil && rec != nil && rec.Source == bootstrap.SourceK0sManaged
 }
 
 // kubeconfigNamed reports whether any Kubernetes source is named or recorded.

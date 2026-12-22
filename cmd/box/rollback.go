@@ -124,7 +124,7 @@ func runRollback(ctx context.Context, args []string) {
 			return &update.NewestSnapshots{ConfigRoot: configRoot, Values: values}, nil
 		},
 		Apply: func(ctx context.Context, opts release.Options) (release.Result, error) {
-			return applyThenSettle(ctx, applier.Apply, opts, holds, pins)
+			return applyThenSettle(ctx, playbackSettler{out, bootstrap.RecordPath}.wrap(applier.Apply), opts, holds, pins)
 		},
 		Holds:   update.FileHolds{},
 		Confirm: confirmer(out, *o.yes),

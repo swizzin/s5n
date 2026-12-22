@@ -46,6 +46,7 @@ func (d *discovery) plan(data []plan.Data) *plan.Plan {
 			Kind:             kind,
 			Source:           in.sourceName,
 			Image:            in.image,
+			Version:          in.version,
 			Variant:          d.variant(in, variants),
 			Config:           in.configDir,
 			Namespace:        in.wl.Namespace,

@@ -14,7 +14,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -392,7 +391,7 @@ func (s *settler) settleAddresses() error {
 	for _, key := range order {
 		g := groups[key]
 		text := addressText(g.host, g.port)
-		if loopback(g.host) {
+		if rewrite.Loopback(g.host) {
 			// A localhost address is settled by the apps' ports and by nothing
 			// else, and the plan's rules may not name one (plan.checkHosts).
 			return fmt.Errorf("settle: %s is a localhost address, which only the apps' ports can settle: this plan has no app whose port it is (or two), so the plan's ports have to say which one %d means",
@@ -544,15 +543,4 @@ func addressText(host string, port int) string {
 		return host
 	}
 	return host + ":" + strconv.Itoa(port)
-}
-
-// loopback reports whether a stored host is a localhost form, which the plan
-// settles by port and never by a rule.
-func loopback(host string) bool {
-	h := strings.TrimSuffix(strings.Trim(host, "[]"), ".")
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
-	a, err := netip.ParseAddr(h)
-	return err == nil && a.Unmap().IsLoopback()
 }

@@ -75,6 +75,10 @@ Each mount is served at `/data/<name>` in every app, and its files stay where th
 | `box configure --mount <name>=<dir>` | grants `<dir>` as `/data/<name>` |
 | `box configure --mount <name>=` | drops the mount |
 
+You can also mount a disk in a folder inside your data path yourself. Your apps will see it
+without a restart. Hardlinks don't work between two disks, so keep each download on the same
+disk as its library.
+
 When a mount is dropped, the next apply deletes its claim and volume. The files are left
 alone.
 

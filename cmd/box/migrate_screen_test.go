@@ -68,7 +68,8 @@ func TestTheDiscoverScreenIsCountsAndTheReport(t *testing.T) {
 	for _, want := range []string{
 		"s5n migration report · survey · migrate-20261123T045038Z-survey.tar.gz",
 		"\nsummary\n",
-		"\napps\n  qbittorrent  from qbittorrent · in media · config /srv/apps/qbittorrent\n",
+		"\napps\n  qbittorrent  from qbittorrent · in media · 5.3 → ",
+		"/srv/apps/qbittorrent",
 		"\ndata\n  root     /srv/library · → /data\n  renames  Downloads → downloads\n",
 		"\npaths\n  qbittorrent /config      left as it is\n",
 	} {

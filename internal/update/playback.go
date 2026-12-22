@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -543,6 +544,40 @@ func playbackHolds(pb *playbackOutcome) []PlaybackHold {
 	return out
 }
 
+func DropAppliedHolds(store StateStore, version string) error {
+	state, err := store.Load()
+	if err != nil || len(state.Playback) == 0 {
+		return err
+	}
+	var waiting []PlaybackHold
+	for _, h := range state.Playback {
+		if cmp, err := compareVersions(h.Target, version); err == nil && cmp <= 0 {
+			continue
+		}
+		h.Image = snapshot.ImageRef{}
+		waiting = append(waiting, h)
+	}
+	state.Playback = waiting
+	return store.Save(state)
+}
+
+func withUnmovedHolds(next, before []PlaybackHold, nobodyPlaying map[string]bool) []PlaybackHold {
+	out := append([]PlaybackHold(nil), next...)
+	for _, old := range before {
+		if slices.ContainsFunc(next, func(h PlaybackHold) bool { return h.App == old.App }) {
+			continue
+		}
+		if nobodyPlaying[old.App] {
+			if old.Image.Label() == "" {
+				continue
+			}
+			old.FirstHeld, old.Deadline = time.Time{}, time.Time{}
+		}
+		out = append(out, old)
+	}
+	return out
+}
+
 // playbackPrompts reports whether a manual run must ask Wait or Update now.
 func (p *playbackOutcome) prompts() []playbackPlaying {
 	if p == nil {
@@ -629,7 +664,7 @@ func (u *Updater) playbackUpdateNow(res *Result) error {
 	for i := range res.Steps {
 		res.Steps[i].PlaybackOverlay = nil
 	}
-	res.state.Playback = nil
+	res.playbackNext = nil
 	var olds []PlaybackHold
 	for _, old := range pb.old {
 		if old.Image.Label() != "" {

@@ -274,7 +274,8 @@ func TestMigrateDiscoverWritesASurveyThatHoldsNoConfig(t *testing.T) {
 	for _, want := range []string{
 		"s5n migration report · survey · " + filepath.Base(out),
 		"\nsummary\n",
-		"\napps\n  qbittorrent  from qbittorrent · in media · config /srv/apps/qbittorrent\n",
+		"\napps\n  qbittorrent  from qbittorrent · in media · 5.3 → ",
+		"/srv/apps/qbittorrent",
 		"\ndata\n  root     /srv/library · → /data\n",
 	} {
 		if !strings.Contains(text, want) {

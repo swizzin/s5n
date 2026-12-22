@@ -454,10 +454,11 @@ type Result struct {
 	// Passwords are the app accounts this apply generated, in appPasswords' order.
 	// They are set only on the run that made each key: the chart generates and
 	// keeps it, so a later run would print a credential the person already has.
-	Passwords []AppPassword
-	Applied   bool
-	Revision  int
-	Receipt   Receipt
+	Passwords    []AppPassword
+	Applied      bool
+	ChartVersion string
+	Revision     int
+	Receipt      Receipt
 }
 
 // NetworkProof proves the cluster's CNI enforces NetworkPolicy. It runs after the
@@ -922,6 +923,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 
 	// Everything is checked, but a write can fail: remember what this run
 	// creates so a failure before the release can remove it.
+	defer say.Unbroken()()
 	var created []StorageObject
 
 	// Create the namespace only when it was missing: an existing one keeps
@@ -1024,7 +1026,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		// the Job failed. The Job still wrote this run's receipt: its rows and
 		// reason are the answer, and Helm's words go to the log.
 		if rec, ok := a.hookReceipt(ctx, client, started, opts.SkipHooks); ok {
-			res.Receipt = rec
+			res.Receipt, res.ChartVersion = rec, chart.Version
 			r.Detail(fmt.Sprintf("helm: %v", err))
 			err = say.Reported{Err: wiringError(rec, err)}
 			upgrade.Failed(err)
@@ -1037,6 +1039,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 		return res, a.undoAfterUpgrade(ctx, client, store, created, withSnapshotDirs(err, snapDirs))
 	}
 	res.Applied = true
+	res.ChartVersion = chart.Version
 	res.Revision = rev
 	r.Detail(fmt.Sprintf("applied %s revision %d in %s", ReleaseName, rev, namespace))
 	upgrade.Done(strings.Join(releaseFacts(values, cat, res.FirstInstall, chartMoved, installed.ChartVersion), " · "))

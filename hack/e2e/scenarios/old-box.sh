@@ -29,8 +29,6 @@ VALUES_FILE=/root/.config/box/values.yaml
 RECORD_FILE=/etc/s5n/cluster.yaml
 HELM_KUBECONFIG=$K0S_KUBECONFIG
 OCIMIRROR=$WORK/ocimirror
-BOX_RELEASES=$WORK/box-releases
-BOX_RELEASES_PID=""
 OB_PF_PID=""
 OB_PF_PORT=""
 OB_CHART_PROXY_PID=""
@@ -170,7 +168,7 @@ PY
   # shellcheck disable=SC2034 # read by hack/e2e-k0s.sh's cleanup
   OB_CHART_PROXY_PID=$!
   BOX_CHART_REPO="oci://127.0.0.1:${OB_CHART_PROXY_PORT}/charts/s5n"
-  for i in $(seq 1 100); do
+  for _ in $(seq 1 100); do
     if curl -fsS -o /dev/null "http://127.0.0.1:${OB_CHART_PROXY_PORT}/v2/" 2>/dev/null; then return 0; fi
     sleep 0.1
   done
@@ -178,51 +176,13 @@ PY
   return 1
 }
 
-old_box_start_box_releases() {
-  local port
-  mkdir -p "$BOX_RELEASES/releases/download/box-v${OLD_BOX_STONE}"
-  port=$(python3 -c 'import socket
-s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-  BOX_RELEASES_PORT=$port
-  python3 - "$BOX_RELEASES" "$BOX_RELEASES_PORT" "$OLD_BOX_STONE" >"$WORK/box-releases.log" 2>&1 <<'PY' &
-import http.server, os, sys
-
-root, port, stone = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=root, **kwargs)
-
-    def do_GET(self):
-        if self.path.rstrip("/") == "/releases/latest":
-            self.send_response(302)
-            self.send_header("Location", "/releases/download/box-v" + stone)
-            self.end_headers()
-            return
-        super().do_GET()
-
-    def log_message(self, fmt, *args):
-        print(fmt % args, flush=True)
-
-http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
-PY
-  # shellcheck disable=SC2034 # read by hack/e2e-k0s.sh's cleanup
-  BOX_RELEASES_PID=$!
-  BOX_RELEASES_URL_LOCAL="http://127.0.0.1:${BOX_RELEASES_PORT}"
-  for i in $(seq 1 100); do
-    if curl -sS -o /dev/null "${BOX_RELEASES_URL_LOCAL}/releases/latest" 2>/dev/null; then break; fi
-    [ "$i" = 100 ] && fatal "the box release page never answered on ${BOX_RELEASES_URL_LOCAL}"
-    sleep 0.1
-  done
-}
-
 old_box_port_forward() { # old_box_port_forward <pod> <container-port>
-  local pod=$1 port=$2 i
+  local pod=$1 port=$2
   OB_PF_PORT=$(python3 -c 'import socket
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
   k -n "$NS" port-forward "pod/${pod}" "${OB_PF_PORT}:${port}" >"$WORK/old-box-pf-${pod}.log" 2>&1 &
   OB_PF_PID=$!
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     if curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:${OB_PF_PORT}/" 2>/dev/null; then
       return 0
     fi
@@ -515,12 +475,12 @@ old_box_torrent_add() {
 }
 
 old_box_restart_qbt() {
-  local old_uid new_uid="" i
+  local old_uid new_uid=""
   old_uid=$(k -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
   [ -n "$old_uid" ] || { echo "no qbittorrent pod before its restart"; fail=1; return 0; }
   k -n "$NS" delete pod qbittorrent-0 --wait=true --timeout=180s >/dev/null ||
     { echo "could not restart qbittorrent-0"; fail=1; return 0; }
-  for i in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     new_uid=$(k -n "$NS" get pod qbittorrent-0 -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
     [ -n "$new_uid" ] && [ "$new_uid" != "$old_uid" ] && break
     sleep 2
@@ -535,10 +495,10 @@ old_box_restart_qbt() {
 }
 
 old_box_torrent_check() { # old_box_torrent_check <when>
-  local when=$1 name=$OLD_BOX_TORRENT jar="$WORK/old-box-qbt-read.jar" state="" i
+  local when=$1 name=$OLD_BOX_TORRENT jar="$WORK/old-box-qbt-read.jar" state=""
   old_box_port_forward qbittorrent-0 8080 || { fail=1; return 0; }
   old_box_qbt_login "$jar" || { old_box_port_forward_stop; fail=1; return 0; }
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     state=$(curl -sS --max-time 30 -b "$jar" "http://127.0.0.1:${OB_PF_PORT}/api/v2/torrents/info" 2>/dev/null |
       OB_NAME="$name" python3 -c 'import json, os, sys
 try:
@@ -786,10 +746,7 @@ old_box() {
     fatal "could not stage box-v${OLD_BOX_STONE} on the run box release page"
   cp "$version_dir/sha256sums.txt" "$box_dir/sha256sums.txt" ||
     fatal "could not stage box-v${OLD_BOX_STONE} sha256sums.txt"
-  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
-    "$SIGN_DIR/sign" sign "$OLD_BOX_STONE" "$box_dir/sha256sums.txt" >/dev/null) ||
-    fatal "could not sign the run box release page's sha256sums.txt with the run key"
-  old_box_start_box_releases
+  start_box_releases "$OLD_BOX_STONE"
 
   # ---- the old install ------------------------------------------------------
   log "box bootstrap: published box ${UPGRADE_FROM} installs k0s, the platform and ${OLD_BOX_APPS}"

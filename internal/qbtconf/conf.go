@@ -498,7 +498,8 @@ func Seal(existing []byte, username, password string, port int, authBypass []str
 		})
 	}
 
-	unchanged := storedHash != ""
+	legacy := dropLegacyWebUI(doc)
+	unchanged := storedHash != "" && !legacy
 	for _, d := range desired {
 		if !unchanged {
 			break
@@ -524,6 +525,22 @@ func Seal(existing []byte, username, password string, port int, authBypass []str
 		doc.Set(d.section, d.key, d.value)
 	}
 	return doc.Render(), true, nil
+}
+
+// qBittorrent's settings upgrade copies [Preferences] WebUI\\* over [WebUI], so an old
+// address, port or login would replace the ones above at the first start
+// (https://github.com/qbittorrent/qBittorrent/blob/release-5.3.1/src/app/upgrade.cpp#L579).
+func dropLegacyWebUI(doc *Document) bool {
+	dropped := false
+	for _, key := range []string{
+		"Enabled", "Address", "Port", "Username", "Password_PBKDF2", "ServerDomains", "HostHeaderValidation",
+		"LocalHostAuth", "AuthSubnetWhitelistEnabled", "AuthSubnetWhitelist", "CSRFProtection", `HTTPS\Enabled`,
+	} {
+		if doc.Delete("Preferences", `WebUI\`+key) {
+			dropped = true
+		}
+	}
+	return dropped
 }
 
 // Seed writes the tuning a variant was measured with into qBittorrent.conf, only where

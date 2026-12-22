@@ -1367,8 +1367,14 @@ spec:
                    the cache live: the image's own ND_DATAFOLDER is /data, which the data
                    contract gives to the library. The music is that contract's music tree,
                    mounted read-only. */}}
+            - name: ND_CONFIGFILE
+              value: /config/navidrome.toml
+            - name: ND_ADDRESS
+              value: 0.0.0.0
             - name: ND_DATAFOLDER
               value: /config
+            - name: ND_CACHEFOLDER
+              value: /config/cache
             - name: ND_MUSICFOLDER
               value: /data/media/music
             - name: ND_PORT

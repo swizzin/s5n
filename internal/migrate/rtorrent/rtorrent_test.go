@@ -106,7 +106,7 @@ func TestPeerPortReadsTheRcRange(t *testing.T) {
 // and the keys the chart's rc owns are gone rather than left as dead settings.
 func TestRCTranslation(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, rcRel, sourceRC)
+	write(t, dir, rcRel, sourceRC+"\nencoding.add = UTF-8\n")
 	if err := os.MkdirAll(filepath.Join(dir, dotSessionsRel), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestRCTranslation(t *testing.T) {
 	for _, gone := range []string{
 		"directory.default.set =", "session.path.set =", "network.scgi.open_local =",
 		"execute.nothrow =", "execute2", "schedule2", "network.port_range", "network.port_random",
-		"initplugins.php",
+		"initplugins.php", "encoding.add",
 		"network.listen.port.range.set", "network.listen.port.random.set",
 	} {
 		if strings.Contains(out, gone) {

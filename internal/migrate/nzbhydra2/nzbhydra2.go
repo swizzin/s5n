@@ -48,7 +48,11 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	if !ok || ep.Port == 0 {
 		return rep, fmt.Errorf("nzbhydra2: the box knows no port for %s, so the file's port cannot be set to the chart's", in.App)
 	}
-	out, changes, err := nzhconf.Ensure(raw, nzhconf.Settings{Port: ep.Port, URLBase: ep.URLBase})
+	settings := nzhconf.Settings{Port: ep.Port, URLBase: ep.URLBase}
+	if rewrite.Loopback(nzhconf.Host(raw)) {
+		settings.Host = "0.0.0.0"
+	}
+	out, changes, err := nzhconf.Ensure(raw, settings)
 	if err != nil {
 		return rep, fmt.Errorf("nzbhydra2: %w", err)
 	}

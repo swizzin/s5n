@@ -916,6 +916,9 @@ func TestAFailedWiringHookShowsTheReceipt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "wiring failed: seerr/radarr: request/body/id is read-only") {
 		t.Fatalf("error = %v, want the Job's reason", err)
 	}
+	if res.Applied || res.ChartVersion == "" {
+		t.Fatalf("applied %v, chart %q; want the chart named: its apps are in", res.Applied, res.ChartVersion)
+	}
 	if strings.Contains(err.Error(), "Job Failed") {
 		t.Fatalf("error %q still leads with Helm's hook text", err)
 	}

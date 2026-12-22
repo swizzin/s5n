@@ -222,7 +222,10 @@ func (a *analysis) libraries(in rewrite.Input) error {
 
 const networkFile = "config/network.xml"
 
-var certificatePath = regexp.MustCompile(`<CertificatePath>[^<]+</CertificatePath>`)
+var (
+	certificatePath = regexp.MustCompile(`<CertificatePath>[^<]+</CertificatePath>`)
+	baseURL         = regexp.MustCompile(`<BaseUrl>[^<]+</BaseUrl>`)
+)
 
 func (a *analysis) network(in rewrite.Input) error {
 	raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(networkFile)))
@@ -238,8 +241,14 @@ func (a *analysis) network(in rewrite.Input) error {
 	}
 	rewrote = certificatePath.ReplaceAllString(rewrote, "<CertificatePath />")
 	if rewrote != string(raw) {
-		a.libraryEdits = append(a.libraryEdits, fileEdit{file: networkFile, rewrote: rewrote})
 		a.notes = append(a.notes, "jellyfin: its own HTTPS is turned off, because box serves it over HTTPS")
+	}
+	if at := baseURL.ReplaceAllString(rewrote, "<BaseUrl />"); at != rewrote {
+		rewrote = at
+		a.notes = append(a.notes, "jellyfin: its base URL is removed, because box gives it a name of its own")
+	}
+	if rewrote != string(raw) {
+		a.libraryEdits = append(a.libraryEdits, fileEdit{file: networkFile, rewrote: rewrote})
 	}
 	return nil
 }

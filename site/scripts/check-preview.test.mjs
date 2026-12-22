@@ -46,6 +46,13 @@ test('preview pages with the banner and noindex pass and are counted', (t) => {
 	assert.match(output, /^preview: 3 pages carry the banner and noindex for 0\.9\.0-rc\.1$/m);
 });
 
+test('a candidate preview that downloads stable box fails', (t) => {
+	const html = page(banner('0.9.0-rc.1') + 'curl https://github.com/swizzin/s5n/releases/latest/download/sha256sums.txt', NOINDEX);
+	const { code, output } = check(site(t, { 'index.html': html }), '0.9.0-rc.1');
+	assert.equal(code, 1);
+	assert.match(output, /^index\.html: downloads the latest stable box, not 0\.9\.0-rc\.1$/m);
+});
+
 test('a preview page with no banner fails', (t) => {
 	const { code, output } = check(site(t, { 'index.html': page('hi', NOINDEX) }), 'develop @ abc');
 	assert.equal(code, 1);

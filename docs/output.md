@@ -467,7 +467,8 @@ or a recorded tree box could not use. In that last case one note row names the p
 what was missing.
 
 The version column is what the source ran and what this release runs, read from
-the source's image tag and the chart's pinned image. `↑` is an upgrade, a value
+the source's image tag and the chart's pinned image. A swizzin server has no image
+tags, so box reads the package list or the app's own files. `↑` is an upgrade, a value
 with no arrow is the same version, and a version box could not read is `?` and
 judges nothing. The fourth part of a tag and beyond is a build number (Plex's
 1.43.5.11079), so it is in neither the column nor the comparison: two builds of
@@ -484,6 +485,9 @@ runs it anyway.
   $ box migrate apply /var/lib/s5n/migrate/migrate-20261123T045038Z-final.tar.gz --yolo
 · nothing has moved
 ```
+
+`box migrate cutover` makes the same check before it prints the commands that stop the
+apps, and `box migrate discover` prints a `!` row for each app.
 
 `--yolo` is that word: the confirm then carries one `!` row per downgraded app
 instead of the refusal, and the run goes ahead.

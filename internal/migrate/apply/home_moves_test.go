@@ -794,12 +794,55 @@ func TestPlanWithoutHomeMovesWritesNoJournalAndRollbackRefuses(t *testing.T) {
 	}
 }
 
-func TestRollbackWithoutAJournalRefuses(t *testing.T) {
+func TestRollbackBeforeAnythingMovedGoesBackToSwizzin(t *testing.T) {
 	f := newMoveFixture(t)
-	_, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
-	if err == nil || !strings.Contains(err.Error(), "no journal") || !strings.Contains(err.Error(), "nothing to roll back") {
-		t.Fatalf("Rollback = %v, want the no-journal refusal", err)
+	seedState(t, f)
+	for name, app := range f.p.Apps {
+		app.Kind, app.Source = plan.Swizzin, name
+		f.p.Apps[name] = app
 	}
+	res, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+	if err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if len(res.Restart) == 0 || strings.Join(res.RemovedConfigs, ",") != "sonarr" || exists(filepath.Join(f.configRoot, "sonarr")) {
+		t.Fatalf("result %+v; want sonarr's copy removed", res)
+	}
+	if !exists(filepath.Join(f.home, "Media", "TV", "show.mkv")) {
+		t.Fatal("rollback touched the library")
+	}
+}
+
+func TestAMigrationCanRunAgainAfterARollback(t *testing.T) {
+	f := movedLibraryFixture(t)
+	if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	for _, app := range []string{"sonarr", "qbittorrent"} {
+		if exists(filepath.Join(f.configRoot, app)) {
+			t.Errorf("rollback left %s's copied settings", app)
+		}
+	}
+	values := &fakeValues{}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(values, yes(t, &Summary{}))); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if len(values.enabled()) != 2 || !exists(filepath.Join(f.configRoot, "sonarr", "sonarr.db")) {
+		t.Fatalf("enabled %v; want both apps on with their settings", values.enabled())
+	}
+}
+
+func seedState(t *testing.T, f *moveFixture) {
+	t.Helper()
+	config, err := openRoot(f.configRoot, f.env(&fakeValues{}, yes(t, &Summary{})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.Close()
+	if err := saveState(config, stateName(PlanID(f.raw)), &State{Plan: PlanDigest(f.raw), Moved: []string{"sonarr"}}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.configRoot, "sonarr", "sonarr.db"), "copy", 0o600)
 }
 
 func TestRollbackRestartSuggestionPutsNginxLast(t *testing.T) {
@@ -1037,5 +1080,172 @@ func TestAFolderThatAppearsAfterTheMoves(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func movedLibraryFixture(t *testing.T) *moveFixture {
+	t.Helper()
+	f := newMoveFixture(t)
+	f.target1 = filepath.Join(f.dataRoot, "media", "media")
+	f.p.HomeMoves[0].To = f.target1
+	f.p.Data[0].Media = "media"
+	f.p.Data[0].Folders = []plan.MediaFolder{{From: "media/TV", To: "tv"}}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(&fakeValues{fail: os.ErrPermission}, yes(t, &Summary{}))); err == nil {
+		t.Fatal("Run succeeded although the values editor refused")
+	}
+	if !exists(filepath.Join(f.dataRoot, "media", "tv", "show.mkv")) || exists(f.target1) {
+		t.Fatal("want the show in media/tv and the emptied media/media removed")
+	}
+	return f
+}
+
+func TestRollbackAfterTheWholeLibraryMovedOutOfItsFolder(t *testing.T) {
+	f := movedLibraryFixture(t)
+	if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	for _, p := range []string{"Media/TV/show.mkv", "torrents/qbittorrent/a.mkv"} {
+		if !exists(filepath.Join(f.home, p)) {
+			t.Errorf("rollback did not put %s back", p)
+		}
+	}
+}
+
+func TestApplyResumesAfterTheWholeLibraryMovedOutOfItsFolder(t *testing.T) {
+	f := movedLibraryFixture(t)
+	values := &fakeValues{}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(values, yes(t, &Summary{}))); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if len(values.enabled()) != 2 || !exists(filepath.Join(f.dataRoot, "media", "tv", "show.mkv")) {
+		t.Fatalf("enabled %v; want both apps on and the show in place", values.enabled())
+	}
+}
+
+func TestASecondRollbackLeavesNewerSettingsAlone(t *testing.T) {
+	f := movedLibraryFixture(t)
+	for i := range 2 {
+		if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+			t.Fatalf("rollback %d: %v", i+1, err)
+		}
+		if i == 0 {
+			writeFile(t, filepath.Join(f.configRoot, "sonarr", "mine.db"), "new", 0o600)
+		}
+	}
+	if !exists(filepath.Join(f.configRoot, "sonarr", "mine.db")) {
+		t.Fatal("the second rollback removed settings made after the first")
+	}
+}
+
+func TestARollbackThatFailedHalfWayDoesNotLoseAnAppsSettings(t *testing.T) {
+	f := movedLibraryFixture(t)
+	blocked := filepath.Join(f.configRoot, stateName(PlanID(f.raw)), "discarded")
+	writeFile(t, blocked, "in the way", 0o600)
+	if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err == nil {
+		t.Fatal("the rollback passed with nowhere to put the copies")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatalf("the second rollback: %v", err)
+	}
+	values := &fakeValues{}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(values, yes(t, &Summary{}))); err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range values.enabled() {
+		if entries, err := os.ReadDir(filepath.Join(f.configRoot, app)); err != nil || len(entries) == 0 {
+			t.Errorf("%s was turned on with no settings (%v)", app, err)
+		}
+	}
+}
+
+func TestAHalfDoneRetryStillBlocksAnotherPlan(t *testing.T) {
+	f := movedLibraryFixture(t)
+	if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(&fakeValues{fail: os.ErrPermission}, yes(t, &Summary{}))); err == nil {
+		t.Fatal("Run succeeded although the values editor refused")
+	}
+	st, err := loadState(anchorFor(t, f.configRoot), stateName(PlanID(f.raw)))
+	if err != nil || st.RolledBack {
+		t.Fatalf("state %+v, err %v; want the retry to be the one in progress", st, err)
+	}
+}
+
+func TestARunAfterARollbackThatCrashedHalfWay(t *testing.T) {
+	f := movedLibraryFixture(t)
+	if _, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatal(err)
+	}
+	config, err := openRoot(f.configRoot, f.env(&fakeValues{}, yes(t, &Summary{})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer config.Close()
+	id := PlanID(f.raw)
+	if err := saveState(config, stateName(id), &State{Plan: PlanDigest(f.raw), Moved: []string{"qbittorrent", "sonarr"}}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.configRoot, discardedName(id), "qbittorrent", "old"), "copy", 0o600)
+	writeFile(t, filepath.Join(f.configRoot, "sonarr", "sonarr.db"), "copy", 0o600)
+
+	values := &fakeValues{}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(values, yes(t, &Summary{}))); err != nil {
+		t.Fatal(err)
+	}
+	if len(values.enabled()) != 2 {
+		t.Fatalf("enabled %v, want both apps", values.enabled())
+	}
+	for _, app := range values.enabled() {
+		if entries, err := os.ReadDir(filepath.Join(f.configRoot, app)); err != nil || len(entries) == 0 {
+			t.Errorf("%s was turned on with no settings (%v)", app, err)
+		}
+	}
+	if exists(filepath.Join(f.configRoot, discardedName(id))) {
+		t.Error("the old copies are still there")
+	}
+}
+
+func TestASwizzinPlanWithNothingToMoveOutOfTheHomeRollsBack(t *testing.T) {
+	f := newFixture(t)
+	p, raw := f.plan()
+	for name, app := range p.Apps {
+		app.Kind, app.Source = plan.Swizzin, name
+		p.Apps[name] = app
+	}
+	env := func(v *fakeValues) Env { return f.env(v, &fakeOwned{}, yes(t, &Summary{})) }
+	if _, err := Run(t.Context(), p, raw, env(&fakeValues{fail: os.ErrPermission})); err == nil {
+		t.Fatal("Run succeeded although the values editor refused")
+	}
+	if !exists(filepath.Join(f.dataRoot, "downloads")) {
+		t.Fatal("the downloads folder was not renamed")
+	}
+	res, err := Rollback(t.Context(), p, raw, env(&fakeValues{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(f.dataRoot, "Downloads")) || exists(filepath.Join(f.dataRoot, "downloads")) || len(res.Restart) == 0 {
+		t.Fatalf("result %+v; want Downloads back and the way to start swizzin", res)
+	}
+}
+
+func TestALeftoverCopyNeverCostsAFinishedMigrationItsSettings(t *testing.T) {
+	f := newMoveFixture(t)
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{}))); err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(f.configRoot, discardedName(PlanID(f.raw)))
+	writeFile(t, filepath.Join(left, "sonarr", "old"), "copy", 0o600)
+	_, _ = Run(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
+	for _, app := range []string{"sonarr", "qbittorrent"} {
+		if entries, err := os.ReadDir(filepath.Join(f.configRoot, app)); err != nil || len(entries) == 0 {
+			t.Errorf("%s lost its settings (%v)", app, err)
+		}
+	}
+	if exists(left) {
+		t.Error("the leftover copy is still there")
 	}
 }

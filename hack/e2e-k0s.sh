@@ -72,6 +72,8 @@ PREP_IMAGE="ghcr.io/swizzin/s5n-prep:${PREP_TAG}"
 WORK=$(mktemp -d)
 REGISTRY="s5n-e2e-k0s-$$"
 RELEASES_PID=""
+BOX_RELEASES="$WORK/box-releases"
+BOX_RELEASES_PID=""
 FIXTURE_PID=""
 IMAGE_IMPORT_PID=""
 RESTRICTION_SAVED=""
@@ -85,6 +87,45 @@ fatal() {
 
 # k is the cluster's client: k0s carries kubectl, so the runner installs no second one.
 k() { k0s kubectl --kubeconfig "$K0S_KUBECONFIG" "$@"; }
+
+start_box_releases() { # start_box_releases <version>
+  local version=$1 port
+  (cd "$SIGN_DIR" && BOX_SIGNING_KEY=$(cat "$SIGN_DIR/box-signing.key") \
+    "$SIGN_DIR/sign" sign "$version" "$BOX_RELEASES/releases/download/box-v${version}/sha256sums.txt" >/dev/null) ||
+    fatal "could not sign the box release page's sha256sums.txt with the run key"
+  port=$(python3 -c 'import socket
+s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+  BOX_RELEASES_PORT=$port
+  python3 - "$BOX_RELEASES" "$BOX_RELEASES_PORT" "$version" >"$WORK/box-releases.log" 2>&1 <<'PY' &
+import http.server, os, sys
+
+root, port, version = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=root, **kwargs)
+
+    def do_GET(self):
+        if self.path.rstrip("/") == "/releases/latest":
+            self.send_response(302)
+            self.send_header("Location", "/releases/download/box-v" + version)
+            self.end_headers()
+            return
+        super().do_GET()
+
+    def log_message(self, fmt, *args):
+        print(fmt % args, flush=True)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PY
+  BOX_RELEASES_PID=$!
+  BOX_RELEASES_URL_LOCAL="http://127.0.0.1:${BOX_RELEASES_PORT}"
+  for i in $(seq 1 100); do
+    if curl -sS -o /dev/null "${BOX_RELEASES_URL_LOCAL}/releases/latest" 2>/dev/null; then break; fi
+    [ "$i" = 100 ] && fatal "the box release page never answered on ${BOX_RELEASES_URL_LOCAL}"
+    sleep 0.1
+  done
+}
 
 # boxlog is the newest run log the command named by the prefix wrote: box's Detail
 # lines (the guard's proof among them) go only there.
@@ -142,7 +183,7 @@ cleanup() {
   code=$?
   if [ "$code" -ne 0 ]; then dump; fi
   if [ -n "$RELEASES_PID" ]; then kill "$RELEASES_PID" >/dev/null 2>&1 || true; fi
-  if [ -n "${BOX_RELEASES_PID:-}" ]; then kill "$BOX_RELEASES_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "$BOX_RELEASES_PID" ]; then kill "$BOX_RELEASES_PID" >/dev/null 2>&1 || true; fi
   if [ -n "${OB_PF_PID:-}" ]; then kill "$OB_PF_PID" >/dev/null 2>&1 || true; fi
   if [ -n "${OB_CHART_PROXY_PID:-}" ]; then kill "$OB_CHART_PROXY_PID" >/dev/null 2>&1 || true; fi
   if [ -n "$FIXTURE_PID" ]; then kill "$FIXTURE_PID" >/dev/null 2>&1 || true; fi
@@ -1199,6 +1240,70 @@ release_secrets_after=$(k -n "$NS" get secret -l owner=helm,name=s5n -o name | s
   echo "box update wrote a Helm revision for a box that was already current"
   fail=1
 }
+
+log "the update timer: systemd starts an older box, which replaces itself"
+UNITS=/etc/systemd/system
+for want in is-enabled is-active; do
+  systemctl "$want" --quiet box-update.timer ||
+    { echo "systemctl ${want} box-update.timer says no after bootstrap"; fail=1; }
+done
+systemctl stop box-update.timer
+
+OLDER_BOX="${CHART_VERSION%%-*}-0"
+CGO_ENABLED=0 go build -overlay "$SIGN_DIR/overlay.json" \
+  -ldflags "-X main.version=${OLDER_BOX}" -o "$WORK/box-older" ./cmd/box ||
+  fatal "could not build box ${OLDER_BOX}"
+box_asset="box-linux-$(go env GOARCH)"
+box_page="$BOX_RELEASES/releases/download/box-v${CHART_VERSION}"
+mkdir -p "$box_page"
+cp "$WORK/box" "$box_page/$box_asset"
+(cd "$box_page" && sha256sum "$box_asset" >sha256sums.txt)
+start_box_releases "$CHART_VERSION"
+
+mkdir -p "$UNITS/box-update.service.d"
+printf '[Service]\nExecStart=\nExecStart=%s --chart-repo %s --chart-releases %s --box-releases %s\n' \
+  "$(sed -n 's/^ExecStart=//p' "$UNITS/box-update.service")" \
+  "$CHART_REPO" "$CHART_RELEASES" "$BOX_RELEASES_URL_LOCAL" >"$UNITS/box-update.service.d/e2e.conf"
+systemctl daemon-reload
+python3 - /etc/s5n/update.json <<'PY'
+import json, sys
+state = json.load(open(sys.argv[1]))
+state["lastCheck"] = "2020-01-01T00:00:00Z"
+json.dump(state, open(sys.argv[1], "w"))
+PY
+install -m 0755 "$WORK/box-older" "$BOX"
+
+timer_code=0
+timer_started=$(date '+%Y-%m-%d %H:%M:%S')
+timeout 180 systemctl start box-update.service || timer_code=$?
+journalctl --sync
+journalctl -u box-update.service --since "$timer_started" --no-pager -o cat >"$WORK/update-timer.txt" 2>&1 || true
+cat "$WORK/update-timer.txt"
+[ "$timer_code" = 0 ] ||
+  { echo "systemctl start box-update.service exited ${timer_code}"; fail=1; }
+installed=$("$BOX" version)
+[ "$installed" = "$CHART_VERSION" ] ||
+  { echo "${BOX} is '${installed}' after the timer's update, want ${CHART_VERSION}"; fail=1; }
+grep -qF "${OLDER_BOX} → ${CHART_VERSION}" "$WORK/update-timer.txt" ||
+  { echo "the timer's update does not say box moved from ${OLDER_BOX} to ${CHART_VERSION}"; fail=1; }
+grep -qF "s5n ${CHART_VERSION} is current" "$WORK/update-timer.txt" ||
+  { echo "the new box did not go on to check the seedbox"; fail=1; }
+last_check=$(python3 -c 'import json; print(json.load(open("/etc/s5n/update.json"))["lastCheck"])')
+case "$last_check" in
+  2020-*) echo "the timer's update recorded no check"; fail=1 ;;
+esac
+
+log "box update --rollback-box: the box before the update is back"
+rollback_code=0
+"$BOX" update --rollback-box || rollback_code=$?
+[ "$rollback_code" = 0 ] ||
+  { echo "box update --rollback-box exited ${rollback_code}"; fail=1; }
+installed=$("$BOX" version)
+[ "$installed" = "$OLDER_BOX" ] ||
+  { echo "${BOX} is '${installed}' after --rollback-box, want ${OLDER_BOX}"; fail=1; }
+install -m 0755 "$WORK/box" "$BOX"
+rm -r "$UNITS/box-update.service.d"
+systemctl daemon-reload
 
 # ---- the hop that fails ------------------------------------------------------
 # A k0s release whose bytes are verified and will not run. The fixture is a script that

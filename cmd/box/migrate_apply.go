@@ -376,6 +376,9 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 			if !rehearsal {
 				reportSwizzinRestart(out, rollbackUnits(opened))
 			}
+			if err != nil {
+				out.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"your apps and folders have moved, but s5n didn't finish starting", "see what is wrong, fix it, then run `sudo box apply`"}, Command: "sudo box status"}})
+			}
 			return err
 		},
 	}
@@ -563,7 +566,7 @@ func refuseDowngradeUnlessApplied(out say.Reporter, versions []apply.AppVersion,
 	if applied {
 		return nil
 	}
-	return refuseDowngrades(out, versions, allow, snapshot)
+	return refuseDowngrades(out, versions, allow, applyCommand(snapshot))
 }
 
 // appliedOnBox is apply.Applied from the grant: the config root it names and the
@@ -803,7 +806,7 @@ func migrateConfirm(out say.Reporter, ask asker, namespace string, opts askOptio
 // database belongs to the writer, and a migration is the last moment to choose.
 // --yolo puts a `!` row per app instead. It reads two image references, so it
 // answers before staging a file, and Reported keeps the line from printing twice.
-func refuseDowngrades(out say.Reporter, versions []apply.AppVersion, allow bool, snapshot string) error {
+func refuseDowngrades(out say.Reporter, versions []apply.AppVersion, allow bool, command string) error {
 	if allow {
 		return nil
 	}
@@ -821,14 +824,17 @@ func refuseDowngrades(out say.Reporter, versions []apply.AppVersion, allow bool,
 		})
 	}
 	out.Rows(rows)
-	command := "box migrate apply"
-	if snapshot != "" {
-		command += " " + snapshot
+	if command == "" {
+		out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"to move anyway, run the same command with --yolo"}}})
+	} else {
+		commandLines(out, command+" --yolo")
 	}
-	command += " --yolo"
-	commandLines(out, command)
 	out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"nothing has moved"}}})
 	return say.Reported{Err: errDowngrade}
+}
+
+func applyCommand(snapshot string) string {
+	return strings.TrimSpace("box migrate apply " + snapshot)
 }
 
 // errDowngrade says the release is older than the source, and the refusal has
@@ -1577,6 +1583,9 @@ func migrateRollback(ctx context.Context, file string, o *migrateApplyFlags, out
 	for _, dir := range res.RemovedDirs {
 		out.Line("removed empty directory: " + dir)
 	}
+	if len(res.RemovedConfigs) > 0 {
+		out.Line("removed the copied settings of: " + strings.Join(res.RemovedConfigs, ", "))
+	}
 	if len(res.Restart) > 0 {
 		rec, err := bootstrap.FilesystemRecords{Path: *o.install.record}.Load()
 		if err != nil {
@@ -1634,15 +1643,35 @@ func rollbackUnits(opened *bundle.Opened) []string {
 	return nil
 }
 
+const (
+	k0sUnit  = "k0scontroller.service"
+	s5nUnits = k0sUnit + " " + hostconf.TimerFile + " " + hostconf.GuardFile
+)
+
+func s5nTurnedOff(recordPath string) error {
+	rec, err := bootstrap.FilesystemRecords{Path: recordPath}.Load()
+	if err != nil || rec == nil || rec.Source != bootstrap.SourceK0sManaged || unitIsActive(k0sUnit) && unitIsEnabled(k0sUnit) {
+		return err
+	}
+	return say.Subject{
+		Facts:   []string{"s5n is turned off", "turn it on, then run this again"},
+		Command: "sudo systemctl enable --now " + s5nUnits,
+	}
+}
+
 func reportBackToSwizzin(out say.Reporter) {
 	out.Rows([]say.Row{{
 		Mark:  say.MarkNeeds,
 		Name:  sourceSwizzin,
 		Facts: []string{"s5n is still using ports 80 and 443", "turn it off and restart the server, and swizzin will start by itself"},
 	}})
-	commandLines(out, "sudo systemctl disable k0scontroller.service "+hostconf.TimerFile+" "+hostconf.GuardFile)
+	commandLines(out, "sudo systemctl disable "+s5nUnits)
 	commandLines(out, "sudo reboot")
-	out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"to try the migration again instead, leave s5n on and run `sudo box migrate apply`"}}})
+	out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"to try again, run `sudo box migrate cutover`. You can do that now or after the restart"}}})
+}
+
+var unitIsEnabled = func(unit string) bool {
+	return exec.Command("systemctl", "is-enabled", "--quiet", unit).Run() == nil
 }
 
 var unitIsActive = func(unit string) bool {

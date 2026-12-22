@@ -197,6 +197,7 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 
 	// Nothing was written yet, so start the app again rather than leaving it
 	// down.
+	defer say.Unbroken()()
 	if err := scaleApps(ctx, cluster, []string{res.App}, 0); err != nil {
 		r.startAgain(ctx, cluster, res.App)
 		err = fmt.Errorf("stopping %s: %w", res.App, err)

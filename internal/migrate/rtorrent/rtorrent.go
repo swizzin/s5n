@@ -126,6 +126,13 @@ var boxOwned = map[string]bool{
 	"port_random.set":         true,
 }
 
+// rTorrent refuses to start on a command it doesn't have
+// (https://github.com/rakshasa/rtorrent/blob/v0.16.30/src/command_local.cc).
+var goneCommands = map[string]bool{
+	"encoding.add":  true,
+	"encoding_list": true,
+}
+
 // stateKeys are the rtorrent keys whose string is a stored path, so an unmatched one is
 // a gap rather than some other text beginning with a slash.
 var stateKeys = map[string]bool{
@@ -371,7 +378,7 @@ func (a *analysis) rewriteRC(body string) (string, bool) {
 // dropLine is a source line the chart's rc overwrites anyway. The session mkdir and the
 // socket chmod are box's own execute lines, and an old one names the source's paths.
 func dropLine(key, value string) bool {
-	if boxOwned[key] {
+	if boxOwned[key] || goneCommands[key] {
 		return true
 	}
 	if key == cmdSchedule || key == cmdSchedule2 {

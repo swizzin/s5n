@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/wiring"
 )
 
@@ -382,20 +383,19 @@ func TestRunAdoptsAConnectionIntoAnExistingRecord(t *testing.T) {
 	}
 }
 
-func TestRunRefusesAnOwnedConflict(t *testing.T) {
+func TestAnOldRecordOfAnAppThatHasANewDatabaseIsReplaced(t *testing.T) {
 	f := newFixture(t)
 	p, raw := f.plan()
-	owned := &fakeOwned{data: []byte(`{"version":1,"arr":{"sonarr":{"downloadClient":9}}}`)}
-	var shown Summary
-	_, err := Run(context.Background(), p, raw, f.env(&fakeValues{}, owned, yes(t, &shown)))
-	if err == nil {
-		t.Fatal("the run replaced an id wiring already recorded")
+	owned := &fakeOwned{data: []byte(`{"version":1,"arr":{"sonarr":{"downloadClient":9,"sabnzbd":4}}}`)}
+	if _, err := Run(context.Background(), p, raw, f.env(&fakeValues{}, owned, yes(t, &Summary{}))); err != nil {
+		t.Fatal(err)
 	}
-	if !contains(err.Error(), "someone wired it first") {
-		t.Errorf("the refusal is %q", err)
+	rec, err := wiring.ParseOwnedRecord(owned.data)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if owned.writes != 0 {
-		t.Error("the record was written over")
+	if rec.ArrDownloadClientID("sonarr") != 1 || rec.ArrSabnzbdClientID("sonarr") != 0 {
+		t.Fatalf("sonarr = %+v, want only the client this migration adopted", rec.Arr["sonarr"])
 	}
 }
 
@@ -518,5 +518,38 @@ func TestRehearsalRenamesNothingAndStopsTheTorrents(t *testing.T) {
 		if !strings.Contains(conf, want) {
 			t.Errorf("the rehearsal conf has no %q:\n%s", want, conf)
 		}
+	}
+}
+
+func TestEachDownloadClientHasItsOwnPlace(t *testing.T) {
+	apps := map[string]string{"radarr": "radarr", "prowlarr": "prowlarr", "qbittorrent": "qbittorrent", "sabnzbd": "sabnzbd"}
+	client := func(id int, target string) rewrite.Owned {
+		return rewrite.Owned{Kind: kindDownloadClient, ID: id, Name: target, Target: target}
+	}
+	off := func(id int, target string) rewrite.Owned {
+		o := client(id, target)
+		o.Disabled = true
+		return o
+	}
+	rec, seeded, err := seedOwned(nil, []rewrite.Report{{App: "radarr", Owned: []rewrite.Owned{
+		off(5, "qbittorrent"), client(1, "qbittorrent"), client(2, "sabnzbd"), client(3, "qbittorrent"),
+	}}, {App: "prowlarr", Owned: []rewrite.Owned{client(7, "qbittorrent")}}}, apps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ArrDownloadClientID("radarr") != 1 || rec.ArrSabnzbdClientID("radarr") != 2 || len(seeded) != 3 || rec.ProwlarrDownloadClientID("qbittorrent") != 7 {
+		t.Fatalf("qBittorrent %d, SABnzbd %d, seeded %d; want 1, 2, Prowlarr's own, and the other qBittorrents left alone",
+			rec.ArrDownloadClientID("radarr"), rec.ArrSabnzbdClientID("radarr"), len(seeded))
+	}
+}
+
+func TestAStaleRecordGoesEvenWhenNothingIsAdopted(t *testing.T) {
+	rec, seeded, err := seedOwned([]byte(`{"version":1,"arr":{"sonarr":{"downloadClient":1},"radarr":{"downloadClient":7}},"autobrr":{"clients":{"sonarr":1}}}`),
+		[]rewrite.Report{{App: "sonarr"}, {App: "autobrr"}}, map[string]string{"sonarr": "sonarr", "autobrr": "autobrr"})
+	if err != nil || len(seeded) != 0 {
+		t.Fatalf("seeded %v, err %v", seeded, err)
+	}
+	if rec.ArrDownloadClientID("sonarr") != 0 || rec.ArrDownloadClientID("radarr") != 7 || rec.Autobrr != nil {
+		t.Fatalf("record %+v; want only radarr's left", rec)
 	}
 }

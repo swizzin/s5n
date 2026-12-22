@@ -125,14 +125,19 @@ func NewReporter(o ReporterOptions) *Reporter {
 	return r
 }
 
-// watchInterrupt stops the spinner and leaves the cursor on a fresh line on
-// Ctrl-C. There is nothing to roll back: the commands' own defer Close does the
-// same on every normal error path.
+// watchInterrupt quits on Ctrl-C, except while a step holds say.Unbroken: then the
+// command's cancelled context ends that step, and a second Ctrl-C quits.
 func (r *Reporter) watchInterrupt() {
 	r.sig = make(chan os.Signal, 1)
 	r.sigDone = make(chan struct{})
 	signal.Notify(r.sig, os.Interrupt, syscall.SIGTERM)
 	go func() {
+		select {
+		case <-r.sig:
+			r.stopping()
+		case <-r.sigDone:
+			return
+		}
 		select {
 		case <-r.sig:
 			r.interrupted()
@@ -145,7 +150,16 @@ func (r *Reporter) watchInterrupt() {
 // back before it goes, and nothing else can run after it.
 var exit = os.Exit
 
-// interrupted is the Ctrl-C and SIGTERM path: stop the spinner, leave the cursor
+func (r *Reporter) stopping() {
+	if say.Breakable() {
+		r.interrupted()
+		return
+	}
+	r.stopActive()
+	r.Warn("Stopping after this step. Press Ctrl-C again to quit now")
+}
+
+// interrupted is the second Ctrl-C or SIGTERM: stop the spinner, leave the cursor
 // on a fresh line, put the background back and exit. A deferred Close does not run
 // through os.Exit, so the paint is undone by hand here.
 func (r *Reporter) interrupted() {
@@ -157,6 +171,7 @@ func (r *Reporter) interrupted() {
 	_, _ = io.WriteString(r.out, "\n")
 	r.mu.Unlock()
 	r.Close()
+	say.Quit()
 	exit(130)
 }
 
@@ -1126,6 +1141,7 @@ func (r *Reporter) Ask(question string, def bool) (bool, error) { return r.Confi
 
 // Error is one ✗ row, its reason under it, the log's path last: no frame.
 func (r *Reporter) Error(err error) {
+	err = say.Stopped(err)
 	r.stopActive()
 	if err == nil {
 		return

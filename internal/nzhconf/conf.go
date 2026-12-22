@@ -27,6 +27,7 @@ const Config = "nzbhydra.yml"
 type Settings struct {
 	Port    int
 	URLBase string
+	Host    string
 }
 
 // Change is one key the writer set, named as a dotted path.
@@ -70,6 +71,9 @@ func Ensure(existing []byte, s Settings) ([]byte, []Change, error) {
 		{mainBlock, "updateCheckEnabled", "false", "false", "update check"},
 		{"auth", "authType", strconv.Quote("NONE"), "NONE", "own login"},
 	}
+	if s.Host != "" {
+		wants = append(wants, setting{mainBlock, "host", strconv.Quote(s.Host), s.Host, "bind"})
+	}
 	var changes []Change
 	for _, w := range wants {
 		lines, changed, err := setKey(doc.lines, w)
@@ -100,6 +104,11 @@ func Port(raw []byte) (int, bool) {
 		return 0, false
 	}
 	return p, true
+}
+
+func Host(raw []byte) string {
+	host, _ := scalarOf(raw, mainBlock, "host")
+	return host
 }
 
 // APIKey is the key the file's main block stores, as the file holds it: the app

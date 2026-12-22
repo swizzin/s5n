@@ -242,12 +242,14 @@ func (r *Reader) buildSnapshot(ctx context.Context, s *snapshot, byName map[stri
 		}
 		return supported[i] < supported[j]
 	})
+	packages := r.installedPackages()
 	ports := map[int]string{}
 	for _, lock := range supported {
 		app, ep, err := r.buildApp(lock, specs[lock], chosen[lock], s, ports)
 		if err != nil {
 			return err
 		}
+		app.Version = r.installedVersion(lock, chosen[lock], packages)
 		s.apps = append(s.apps, app)
 		if ep != nil {
 			s.endpoints = append(s.endpoints, *ep)

@@ -40,6 +40,7 @@ const (
 	keyDestDir      = "DestDir"
 	keyInterDir     = "InterDir"
 	keyAuthorizedIP = "AuthorizedIP"
+	keyControlIP    = "ControlIP"
 	keyUsername     = "ControlUsername"
 	keyPassword     = "ControlPassword"
 	categoryName    = "Category%d.Name"
@@ -74,6 +75,7 @@ func Seal(existing []byte, s Settings) (out []byte, changed bool, err error) {
 		{keyMainDir, s.MainDir},
 		{keyDestDir, s.DestDir},
 		{keyInterDir, s.InterDir},
+		{keyControlIP, "0.0.0.0"},
 		{keyAuthorizedIP, strings.Join(s.AuthorizedIP, ",")},
 		// The edge is the only login: the image's template carries a username and a
 		// password (ControlUsername=nzbget, ControlPassword=tegbzn6789), and its

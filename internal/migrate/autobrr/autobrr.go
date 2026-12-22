@@ -31,6 +31,7 @@ func init() { rewrite.Register("autobrr", rewriter) }
 const (
 	configName = "config.toml"
 	dbName     = "autobrr.db"
+	boxLogPath = "/config/logs/autobrr.log"
 	// bindAddr is what a pod needs; autobrr's 127.0.0.1 default answers the pod
 	// itself (internal/config/config.go:171).
 	bindAddr = "0.0.0.0"
@@ -141,10 +142,9 @@ func planTOML(in rewrite.Input, end rewrite.Endpoint, t rewrite.Tally, rep *rewr
 	if v, ok := f.get("logPath"); ok && strings.TrimSpace(v.str) != "" {
 		moved, covered := in.Plan.Rewrite(in.App, v.str)
 		if !covered {
-			rep.Uncovered = append(rep.Uncovered, plan.Uncovered{
-				App: in.App, File: configName, Key: "logPath", Path: v.str,
-			})
-		} else if moved != v.str {
+			moved = boxLogPath
+		}
+		if moved != v.str {
 			edits = append(edits, v.setString(moved))
 			t.Add(configName, "logPath", "path")
 		}

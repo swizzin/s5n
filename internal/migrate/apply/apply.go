@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -23,6 +24,8 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/space"
 	"github.com/swizzin/s5n/internal/safefs"
+	"github.com/swizzin/s5n/internal/say"
+	"github.com/swizzin/s5n/internal/wiring"
 )
 
 // ErrCancelled says the operator answered no, or could not be asked. Nothing
@@ -411,6 +414,9 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	}
 	m := &migration{p: p, env: env, id: PlanID(planBytes), checks: map[string]rewrite.Report{}, deferred: map[string]bool{}}
 	m.res.PlanID = m.id
+	if err := finishRollback(p, m.id, env); err != nil {
+		return res, err
+	}
 	if err := Preflight(p, planBytes, env); err != nil {
 		return res, err
 	}
@@ -443,8 +449,15 @@ func Run(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Result, 
 	if err := m.show(); err != nil {
 		return m.res, err
 	}
+	defer say.Unbroken()()
 	if err := m.initJournal(); err != nil {
 		return m.res, err
+	}
+	if st.RolledBack {
+		st.RolledBack = false
+		if err := saveState(m.root, m.name, st); err != nil {
+			return m.res, err
+		}
 	}
 	if err := m.write(ctx); err != nil {
 		return m.res, err
@@ -1120,12 +1133,7 @@ func (m *migration) alreadyEnabled(name string) bool {
 // caller with no chart, leaves the row `?` rather than judging a pair it cannot
 // read.
 func (m *migration) version(name string) AppVersion {
-	app := CatalogApp(name, m.env.Catalog)
-	release := ""
-	if m.env.Image != nil && app != "" {
-		release = m.env.Image(app)
-	}
-	return versionOf(name, m.p.Apps[name].Image, release)
+	return appVersion(m.p, name, m.env.Catalog, m.env.Image)
 }
 
 // write is step 5: every app's Write pass, held to the report its Check made.
@@ -1434,11 +1442,15 @@ func (m *migration) adoptOwned(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(seeded) > 0 {
-		data, err := encodeOwned(rec)
-		if err != nil {
-			return err
-		}
+	data, err := encodeOwned(rec)
+	if err != nil {
+		return err
+	}
+	before, err := wiring.ParseOwnedRecord(raw)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(before, rec) {
 		if err := m.env.Owned.Write(ctx, data); err != nil {
 			return fmt.Errorf("write owned.json: %w", err)
 		}

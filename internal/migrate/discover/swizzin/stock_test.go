@@ -658,7 +658,8 @@ func refusedWith(t *testing.T, f *fixture, r *Reader, devices map[string]uint64,
 func stockFixture(t *testing.T, apps ...stockApp) *fixture {
 	t.Helper()
 	f := newFixture(t)
-	f.write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nplex:x:109:109:Plex:/var/lib/plexmediaserver:/usr/sbin/nologin\n")
+	f.write("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nplex:x:109:109:Plex:/var/lib/plexmediaserver:/usr/sbin/nologin\nftp:x:104:107:ftp daemon:/srv/ftp:/usr/sbin/nologin\n")
+	f.mkdir("/srv/ftp")
 	for _, a := range apps {
 		a.build(f)
 	}
@@ -678,6 +679,19 @@ func TestStockSwizzin(t *testing.T) {
 	t.Run("all", func(t *testing.T) {
 		checkStock(t, stockFixture(t, together...), together)
 	})
+}
+
+func TestStockSwizzinWithTheHomeOnTheRootDisk(t *testing.T) {
+	apps := stockByLock("qbittorrent", "sonarr")
+	f := stockFixture(t, apps...)
+	mounts := []seedpath.Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}}
+	res, err := readFixture(t, f, NewWith(Options{Root: f.root, Mounts: mounts}), nil)
+	if err != nil {
+		t.Fatalf("discover.Read: %v", err)
+	}
+	if got := res.Plan.Data[0].Root; got != "/srv/s5n/alice/data" {
+		t.Fatalf("data root = %s, want /srv/s5n/alice/data", got)
+	}
 }
 
 func stockByLock(locks ...string) []stockApp {

@@ -211,7 +211,7 @@ func TestThePlanSaysWhatTheSnapshotLeft(t *testing.T) {
 	if _, err := decideSnapshotCarry(&read, o, o.Out, archive.ModeFinal); err != nil {
 		t.Fatalf("decide the carry: %v", err)
 	}
-	rows := appReportRows(read.plan)
+	rows := appReportRows(read.plan, nil)
 	if len(rows) != 1 {
 		t.Fatalf("the report has %d app rows: %+v", len(rows), rows)
 	}

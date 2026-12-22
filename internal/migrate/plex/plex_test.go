@@ -311,6 +311,17 @@ func TestDatabaseInTheDataDir(t *testing.T) {
 	if len(runner.reads) != 1 {
 		t.Errorf("the database at the config root was not read")
 	}
+	if _, err := (rewriter{runPass}).Write(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{prefsName, dbRel} {
+		if _, err := os.Stat(filepath.Join(in.Dir, filepath.FromSlash(supportDir), filepath.FromSlash(name))); err != nil {
+			t.Errorf("the image will not find %s: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(in.Dir, filepath.FromSlash(name))); err == nil {
+			t.Errorf("%s is still at the config root", name)
+		}
+	}
 }
 
 // TestFollowsTheLibrarysCategory: the plan's rule for the library directory is more

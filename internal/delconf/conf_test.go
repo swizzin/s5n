@@ -37,6 +37,7 @@ func TestSealWebTurnsTheLoginOffForTheRelease(t *testing.T) {
 		"base":           "/deluge",
 		"port":           float64(8112),
 		"interface":      "0.0.0.0",
+		"https":          false,
 		"default_daemon": HostID,
 	} {
 		if conf[key] != want {

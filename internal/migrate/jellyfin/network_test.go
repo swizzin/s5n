@@ -16,7 +16,7 @@ func TestSwizzinsForcedHTTPSIsTurnedOff(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	source := "<NetworkConfiguration>\n  <RequireHttps>true</RequireHttps>\n  <EnableHttps>true</EnableHttps>\n  <EnableIPV4>true</EnableIPV4>\n  <CertificatePath>/home/alice/.ssl/alice.pfx</CertificatePath>\n</NetworkConfiguration>\n"
+	source := "<NetworkConfiguration>\n  <RequireHttps>true</RequireHttps>\n  <EnableHttps>true</EnableHttps>\n  <EnableIPV4>true</EnableIPV4>\n  <CertificatePath>/home/alice/.ssl/alice.pfx</CertificatePath>\n  <BaseUrl>/jellyfin</BaseUrl>\n</NetworkConfiguration>\n"
 	if err := os.WriteFile(file, []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestSwizzinsForcedHTTPSIsTurnedOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"<RequireHttps>false<", "<EnableHttps>false<", "<EnableIPV4>true<", "<CertificatePath />"} {
+	for _, want := range []string{"<RequireHttps>false<", "<EnableHttps>false<", "<EnableIPV4>true<", "<CertificatePath />", "<BaseUrl />"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("network.xml lacks %s:\n%s", want, raw)
 		}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
+	"github.com/swizzin/s5n/internal/nzhconf"
 )
 
 const sourceConfig = `---
@@ -162,5 +163,23 @@ func TestAFileThatIsNotTheAppsIsRefused(t *testing.T) {
 	}
 	if _, err := rewriter.Write(context.Background(), in); err == nil {
 		t.Fatal("the rewriter accepted a file without the app's main block")
+	}
+}
+
+func TestTheAppListensForTheOtherPods(t *testing.T) {
+	in := input(t)
+	file := filepath.Join(in.Dir, configName)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(raw), "main:\n", "main:\n  host: \"127.0.0.1\"\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rewriter(t.Context(), in, true); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err = os.ReadFile(file); err != nil || nzhconf.Host(raw) != "0.0.0.0" {
+		t.Fatalf("host = %q, err %v; want 0.0.0.0", nzhconf.Host(raw), err)
 	}
 }

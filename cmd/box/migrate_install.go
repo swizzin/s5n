@@ -110,7 +110,7 @@ type migrateInstallSteps struct {
 // beforeInstall decides, refuses, shows and asks before installing; it returns
 // the summary the adoption is held to.
 func (s migrateInstallSteps) beforeInstall(ctx context.Context, ask asker, opts askOptions, target string, screen confirmScreen, out say.Reporter) (*apply.Summary, error) {
-	if err := refuseDowngrades(out, s.versions, opts.AllowDowngrades, screen.Snapshot); err != nil {
+	if err := refuseDowngrades(out, s.versions, opts.AllowDowngrades, applyCommand(screen.Snapshot)); err != nil {
 		return nil, err
 	}
 	summary, plat, err := s.survey(ctx)

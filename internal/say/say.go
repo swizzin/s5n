@@ -7,11 +7,13 @@ package say
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -1019,6 +1021,7 @@ func (p *Plain) Confirm(question string, def bool) (bool, error) {
 // Error is the one failure line, in box's voice: a ✗ row, its reason hanging under
 // it, and the run log's path last, on stderr.
 func (p *Plain) Error(err error) {
+	err = Stopped(err)
 	w := p.Err
 	if w == nil {
 		w = p.out()
@@ -1066,4 +1069,62 @@ func glueSeparators(words []string) []string {
 		out = append(out, w)
 	}
 	return out
+}
+
+// Stopped is a cancelled run's error as the person who pressed Ctrl-C reads it.
+func Stopped(err error) error {
+	if !errors.Is(err, context.Canceled) {
+		return err
+	}
+	doing, ok := strings.CutSuffix(err.Error(), context.Canceled.Error())
+	if doing = strings.TrimSuffix(doing, ": "); !ok || doing == "" {
+		return errors.New("stopped")
+	}
+	return errors.New("stopped: " + doing)
+}
+
+var unbroken atomic.Int32
+
+// Unbroken marks a step that Ctrl-C must not cut in half, until the function it returns is
+// called. Anywhere else the first Ctrl-C quits.
+func Unbroken() func() {
+	unbroken.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { unbroken.Add(-1) }) }
+}
+
+// Breakable says nothing that must finish is running.
+func Breakable() bool { return unbroken.Load() == 0 }
+
+var quitting struct {
+	sync.Mutex
+	next  int
+	steps map[int]func()
+}
+
+// BeforeQuit runs f if Ctrl-C ends box, until the function it returns is called.
+func BeforeQuit(f func()) func() {
+	quitting.Lock()
+	defer quitting.Unlock()
+	if quitting.steps == nil {
+		quitting.steps = map[int]func(){}
+	}
+	id := quitting.next
+	quitting.next++
+	quitting.steps[id] = f
+	return func() {
+		quitting.Lock()
+		defer quitting.Unlock()
+		delete(quitting.steps, id)
+	}
+}
+
+// Quit runs what BeforeQuit registered.
+func Quit() {
+	quitting.Lock()
+	defer quitting.Unlock()
+	for id, f := range quitting.steps {
+		f()
+		delete(quitting.steps, id)
+	}
 }

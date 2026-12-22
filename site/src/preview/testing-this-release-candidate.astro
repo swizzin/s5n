@@ -1,5 +1,6 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import InstallBox from '../components/InstallBox.astro';
 
 const source = import.meta.env.DOCS_PREVIEW_SOURCE;
 ---
@@ -18,9 +19,12 @@ const source = import.meta.env.DOCS_PREVIEW_SOURCE;
 		A release candidate is a signed prerelease. A stable box will never install one by itself.
 	</p>
 	<p>
-		To try it, install the box from the release candidate's page, then run{' '}
-		<code>sudo box update</code>, or <code>sudo box bootstrap</code> on a new server. Use a
-		server you can rebuild, because box can't go back to an older release.
+		To try it, install box by hand once:
+	</p>
+	<InstallBox />
+	<p>
+		Then run <code>sudo box update</code>, or <code>sudo box bootstrap</code> on a new server.
+		Use a server you can rebuild, because box can't go back to an older release.
 	</p>
 	<p>
 		From then on, box will take each newer candidate by itself, then the finished release.

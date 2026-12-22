@@ -269,8 +269,9 @@ type migrationRead struct {
 	// chart is the release this plan is for: variants, catalog and endpoints.
 	chart release.Chart
 	// raw is the plan's YAML, carried in the snapshot.
-	raw    []byte
-	report discover.Report
+	raw      []byte
+	report   discover.Report
+	versions []apply.AppVersion
 	// doc is the report the snapshot carries as report.txt and writes beside it.
 	doc report.Doc
 	// text is doc as text, which is what a snapshot's report.txt entry holds.
@@ -337,6 +338,7 @@ func migrateDiscover(ctx context.Context, o discoverOptions, out say.Reporter) (
 		return read.text, err
 	}
 	read.digest("box migrate discover", out)
+	read.downgradeRows(out)
 	out.Detail("wrote " + wrote.Path + " (" + string(mode) + ")")
 	// End with the count of decisions box took; the report names each reason.
 	read.defaultsRow(out)
@@ -369,7 +371,7 @@ func readSource(ctx context.Context, o discoverOptions, mode archive.Mode) (migr
 	}
 	read.chart = chart
 	// Ask the release for its categories: the library renames onto them.
-	categories, err := readCategories(o, chart)
+	values, err := pendingFor(o.ValuesPath, chart)
 	if err != nil {
 		read.setReport(mode, "", o, err)
 		return read, err
@@ -377,7 +379,7 @@ func readSource(ctx context.Context, o discoverOptions, mode archive.Mode) (migr
 	dopt := discover.Options{
 		Namespaces: o.Namespaces,
 		Variants:   chart.Variants,
-		Categories: categories,
+		Categories: apply.Categories(values),
 		// Each app's config directory, read through a handle on it.
 		Config: discover.HostConfig{Root: root},
 		// A database is copied before opening, into the run's working directory.
@@ -401,18 +403,24 @@ func readSource(ctx context.Context, o discoverOptions, mode archive.Mode) (migr
 		read.setReport(mode, "", o, derr)
 		return read, derr
 	}
+	cat, err := catalog.Parse(chart.Ref+"/"+catalog.FileName, chart.Catalog, chart.Values, chart.Schema)
+	if err != nil {
+		read.setReport(mode, "", o, err)
+		return read, err
+	}
+	read.versions = apply.Versions(read.plan, cat.Names(), chartImage(chart, values))
 	return read, nil
 }
 
-// readCategories is each instance's library directory from this read's values.
-// A read that cannot work them out refuses: every directory would keep the
-// source's name and the Arrs would get a second root folder.
-func readCategories(o discoverOptions, chart release.Chart) (map[string]string, error) {
-	values, err := seedbox.Pending(seedbox.Chart{Values: chart.Values, Schema: chart.Schema}, o.ValuesPath)
+// pendingFor is this read's values over the chart's. A read that cannot work them
+// out refuses: every directory would keep the source's name and the Arrs would get a
+// second root folder.
+func pendingFor(valuesPath string, chart release.Chart) (map[string]any, error) {
+	values, err := seedbox.Pending(seedbox.Chart{Values: chart.Values, Schema: chart.Schema}, valuesPath)
 	if err != nil {
 		return nil, fmt.Errorf("the values this read is for name no categories: %w", err)
 	}
-	return apply.Categories(values), nil
+	return values, nil
 }
 
 // settleRead runs every rewriter's check over the configs and writes what they

@@ -228,19 +228,6 @@ func TestJournalLaterNeitherBehindPendingRefuses(t *testing.T) {
 }
 
 func TestRollbackValidatesBeforeStoppingNewApps(t *testing.T) {
-	t.Run("no journal", func(t *testing.T) {
-		f := newMoveFixture(t)
-		env := f.env(&fakeValues{}, yes(t, &Summary{}))
-		stopped := false
-		env.RunningNewApps = func(context.Context) ([]string, error) { return []string{"sonarr"}, nil }
-		env.StopNewApps = func(context.Context, []string) error { stopped = true; return nil }
-		if _, err := Rollback(t.Context(), f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "no journal") {
-			t.Fatalf("Rollback = %v, want no-journal refusal", err)
-		}
-		if stopped {
-			t.Error("rollback stopped new apps before refusing a missing journal")
-		}
-	})
 	t.Run("foreign journal", func(t *testing.T) {
 		f := newMoveFixture(t)
 		env := f.env(&fakeValues{}, yes(t, &Summary{}))

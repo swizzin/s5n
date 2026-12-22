@@ -317,7 +317,7 @@ func (a *analysis) downloadClient(p provider) error {
 	if has {
 		// Wiring adopts the client by id, so the source's becomes the release's
 		// (docs/box.md, "Migrated connections are adopted by ID").
-		a.owned = append(a.owned, rewrite.Owned{Kind: "downloadclient", ID: int(p.id), Name: p.name, Target: ad.target})
+		a.owned = append(a.owned, rewrite.Owned{Kind: "downloadclient", ID: int(p.id), Name: p.name, Target: ad.target, Disabled: !p.enabled})
 	}
 	return a.store("DownloadClients", p, changed)
 }

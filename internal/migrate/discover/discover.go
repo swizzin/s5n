@@ -431,7 +431,7 @@ type instance struct {
 	// info is that app's entry in the catalog.
 	info appInfo
 	// kind, sourceName and image are the observation's platform identity.
-	kind, sourceName, image string
+	kind, sourceName, image, version string
 	// config is the app's config as its rewriters see it.
 	config         ConfigTree
 	storesOwnPaths bool
@@ -480,6 +480,7 @@ func (in *instance) applyApp(app App) {
 	in.kind = app.Kind
 	in.sourceName = app.Source
 	in.image = app.Image
+	in.version = app.Version
 	in.routes = app.Routes
 	in.home, in.homeHost = app.Home, app.HomeHost
 	in.storedPaths = append([]string(nil), app.StoredPaths...)
@@ -562,7 +563,7 @@ func (d *discovery) syncInventory() {
 	for _, in := range d.instances {
 		app := App{
 			Name: in.name, Catalog: in.app, Source: in.sourceName, Kind: in.kind,
-			Owner: in.owner, Image: in.image, Config: in.config, Paths: in.paths,
+			Owner: in.owner, Image: in.image, Version: in.version, Config: in.config, Paths: in.paths,
 			Home: in.home, HomeHost: in.homeHost, StoredPaths: append([]string(nil), in.storedPaths...),
 			Ports:  append([]int(nil), in.ports...),
 			Routes: in.routes, kube: in.kube,

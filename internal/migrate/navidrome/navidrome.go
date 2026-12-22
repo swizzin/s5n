@@ -26,9 +26,9 @@ import (
 )
 
 func init() {
-	rewrite.Register("navidrome", sqlitedb.Rewriter(func(rewrite.Input) string { return dbFile }, func(ctx context.Context, in rewrite.Input, db *sql.DB) (sqlitedb.Analysis, error) {
+	rewrite.Register("navidrome", withSettings{sqlitedb.Rewriter(func(rewrite.Input) string { return dbFile }, func(ctx context.Context, in rewrite.Input, db *sql.DB) (sqlitedb.Analysis, error) {
 		return analyseRows(ctx, in, db)
-	}))
+	})})
 }
 
 const (

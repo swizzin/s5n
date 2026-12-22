@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 )
 
@@ -159,5 +160,29 @@ func TestCutoverSwizzinRefusesSavedManifestsAndMultiSource(t *testing.T) {
 	err = migrateCutover(context.Background(), o, quiet(t))
 	if err == nil || !strings.Contains(err.Error(), "this host has a swizzin install and a Kubernetes cluster to read: pass --source swizzin or --source kubernetes") {
 		t.Fatalf("auto cutover with both sources = %v, want the multi-source refusal", err)
+	}
+}
+
+func TestBoxsOwnClusterIsNotASourceBesideSwizzin(t *testing.T) {
+	hermeticSourceEnv(t)
+	if err := (bootstrap.FilesystemRecords{Path: sourceRecordPath}).Save(&bootstrap.Record{Source: bootstrap.SourceK0sManaged, Kubeconfig: "/var/lib/k0s/pki/admin.conf",
+		Platform: bootstrap.PlatformConfig{GatewayAPI: bootstrap.ModeExternal, LoadBalancer: bootstrap.ModeExternal, Gateway: bootstrap.ModeExternal, CertManager: bootstrap.ModeExternal}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (bootstrap.FilesystemRecords{Path: sourceRecordPath}).Load(); err != nil {
+		t.Fatal(err)
+	}
+	src, err := discoverSource(discoverOptions{Source: "auto", Root: swizzinRoot(t)})
+	if err != nil || src.Kind() != plan.Swizzin {
+		t.Fatalf("source %v, err %v; want swizzin without --source", src, err)
+	}
+	active, enabled := unitIsActive, unitIsEnabled
+	t.Cleanup(func() { unitIsActive, unitIsEnabled = active, enabled })
+	unitIsActive = func(string) bool { return true }
+	for _, on := range []bool{true, false} {
+		unitIsEnabled = func(string) bool { return on }
+		if err := s5nTurnedOff(sourceRecordPath); (err == nil) != on {
+			t.Errorf("k0s on %v: err = %v", on, err)
+		}
 	}
 }

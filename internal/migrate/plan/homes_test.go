@@ -301,3 +301,27 @@ apps:
 		t.Fatalf("rule under the chosen /home/s5n tree refused: %v", err)
 	}
 }
+
+func TestAPathInTheHomeThatWontMoveIsRefusedInPlainWords(t *testing.T) {
+	src := `version: 3
+data:
+  - root: /srv/s5n/alice/data
+    downloads: downloads
+homeMoves:
+  - from: /home/alice/torrents
+    to: /srv/s5n/alice/data/downloads
+apps:
+  qbittorrent:
+    kind: swizzin
+    source: qbittorrent
+    config: /home/alice/.config/qBittorrent
+    paths:
+      - {from: /config, to: /config}
+      - {from: /home/alice/torrents, to: /data/downloads}
+      - {from: /home/alice/linux-isos, to: /home/alice/linux-isos, default: true}
+`
+	_, err := Parse([]byte(src))
+	if err == nil || !strings.Contains(err.Error(), "qbittorrent uses /home/alice/linux-isos") {
+		t.Fatalf("Parse = %v, want the folder named", err)
+	}
+}

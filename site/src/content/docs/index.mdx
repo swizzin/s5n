@@ -19,14 +19,8 @@ hero:
       variant: minimal
 ---
 
-import { Card, CardGrid, Code } from '@astrojs/starlight/components';
-
-export const install = `arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-curl -fLO "https://github.com/swizzin/s5n/releases/latest/download/box-linux-\${arch}"
-curl -fLO https://github.com/swizzin/s5n/releases/latest/download/sha256sums.txt
-sha256sum --ignore-missing -c sha256sums.txt
-sudo install -m 0755 "box-linux-\${arch}" /usr/local/bin/box
-sudo box bootstrap`;
+import { Card, CardGrid } from '@astrojs/starlight/components';
+import InstallBox from '../../components/InstallBox.astro';
 
 :::note[Before 1.0]
 s5n isn't 1.0 yet. Updates are tested and upgrades from older releases work, but how a box
@@ -40,7 +34,7 @@ You need a Linux server (amd64 or arm64) you're root on, and a DNS name pointing
 You never type `kubectl`: `box` finds or installs the cluster, asks you a few questions,
 and runs the stack.
 
-<Code code={install} lang="sh" title="Install box and bootstrap" />
+<InstallBox title="Install box and bootstrap" then="sudo box bootstrap" />
 
 ## What you get
 

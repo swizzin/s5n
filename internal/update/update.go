@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -233,6 +234,12 @@ type Result struct {
 
 	// state is the record this run read and keeps current.
 	state State
+
+	answerPending bool
+	answerWaits   bool
+	revision      int
+	playbackNext  []PlaybackHold
+
 	// values are this run's effective values, which name the instances copied.
 	values map[string]any
 	// pins is each held app's pin label, for the report, which has no values.
@@ -366,7 +373,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		switch {
 		case opts.Timer:
 			if pb.blocked || (res.Current && len(res.Steps) == 0) {
-				return res, keepGrantAnswer(opts)
+				return res, nil
 			}
 		case len(pb.prompts()) > 0:
 			if u.Confirm == nil {
@@ -378,12 +385,9 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 			}
 			if !ok {
 				u.report().Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{playbackWaitLine(pb)}}})
-				return res, keepGrantAnswer(opts)
+				return res, nil
 			}
 			if err := u.playbackUpdateNow(&res); err != nil {
-				return res, err
-			}
-			if err := u.State.Save(res.state); err != nil {
 				return res, err
 			}
 			askedPlayback = true
@@ -394,6 +398,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 		// an earlier check: converge the pins, then repair serving certificates and
 		// the host-CA anchor without moving the Helm release.
 		if u.Converge != nil {
+			defer say.Unbroken()()
 			if err := u.Converge(ctx, Step{From: res.Installed, To: res.Target}); err != nil {
 				return res, err
 			}
@@ -428,7 +433,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 	question := fmt.Sprintf("update %s from %s to %s?", res.Name, res.Installed, res.Target)
 	if res.Installed == res.Target {
 		question = fmt.Sprintf("move %s's pinned images?", res.Name)
-		if opts.GrantAnswerChanged {
+		if res.answerPending {
 			question = fmt.Sprintf("apply the AppArmor change to %s?", res.Name)
 		}
 	}
@@ -438,22 +443,7 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 			return res, err
 		}
 		if !ok {
-			if err := keepGrantAnswer(opts); err != nil {
-				return res, err
-			}
 			u.report().Line("oh heck, nvm")
-			// Nothing applied: keep the holds the plan would have cleared, so a
-			// declined run cannot strand an app on its old image.
-			if pb := res.playback; pb != nil {
-				if len(pb.old) == 0 {
-					res.state.Playback = nil
-				} else {
-					res.state.Playback = append([]PlaybackHold(nil), pb.old...)
-				}
-				if err := u.State.Save(res.state); err != nil {
-					return res, err
-				}
-			}
 			return res, release.ErrCancelled
 		}
 	}
@@ -491,22 +481,27 @@ func (u *Updater) Run(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
-// keepGrantAnswer puts back the AppArmor answer a run that applied nothing had
-// rewritten -- declined, or held while someone plays -- so the next still sees it.
-func keepGrantAnswer(opts Options) error {
-	if !opts.GrantAnswerChanged {
-		return nil
+func answerPending(deployed, values map[string]any) bool {
+	if len(deployed) == 0 {
+		return false
 	}
-	sb, err := seedbox.Load(opts.Apply.GrantPath, opts.Apply.ValuesPath)
-	if err != nil {
-		return err
+	return appArmorOf(deployed) != appArmorOf(values)
+}
+
+func appArmorOff() map[string]any {
+	return map[string]any{"global": map[string]any{"appArmor": false}}
+}
+
+func setAppArmorOff(values map[string]any) {
+	if global, ok := values["global"].(map[string]any); ok {
+		global["appArmor"] = false
 	}
-	global, _ := sb.Grant.Map()["global"].(map[string]any)
+}
+
+func appArmorOf(values map[string]any) bool {
+	global, _ := values["global"].(map[string]any)
 	on, _ := global["appArmor"].(bool)
-	if err := sb.SetGrant("global.appArmor", !on); err != nil {
-		return fmt.Errorf("restore the AppArmor answer in %s: %w", opts.Apply.GrantPath, err)
-	}
-	return nil
+	return on
 }
 
 // k0sPath is what the one-minor rule reads: the version this host runs, when its cluster
@@ -610,7 +605,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("no %s release is deployed in %s: `box configure` installs one, and `box apply` re-applies the one that is there",
 			release.ReleaseName, namespace)
 	}
-	res.Installed = installed.ChartVersion
+	res.Installed, res.revision = installed.ChartVersion, installed.Revision
 	if u.Floor != "" {
 		below, err := BelowFloor(installed.ChartVersion, u.Floor)
 		if err != nil {
@@ -739,6 +734,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	res.values = values
+	res.answerPending = opts.GrantAnswerChanged || answerPending(installed.Values, values)
 	var records []snapshot.Pin
 	if u.PinStore != nil {
 		if records, err = u.PinStore.Load(root); err != nil {
@@ -760,11 +756,18 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	res.pinDigests = pin.Digests(answers)
 	res.pinWarnings = pin.Warnings(answers)
 	res.pinNotes = chartMovedPastPins(answers, toChart, values)
+	if !res.answerPending && !opts.Check {
+		res.state.AppArmorFailed = ""
+	}
+	if cmp >= 0 && opts.Timer && res.answerPending && versionsEqual(state.AppArmorFailed, installed.ChartVersion) {
+		res.answerPending, res.answerWaits = false, true
+		setAppArmorOff(values)
+	}
 	playbackOnly := false
 	if cmp >= 0 {
 		// The release has nowhere to go; a rebuilt tag still moves its app, and a
 		// step that installs the same release is how apply moves a values pin.
-		if !anyPinMoves(answers) && !opts.GrantAnswerChanged {
+		if !anyPinMoves(answers) && !res.answerPending {
 			// A leftover playback image hold can still clear on this release.
 			if len(res.state.Playback) == 0 {
 				res.Current = true
@@ -792,15 +795,22 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	now := u.now()
 	applyOpts := opts.Apply
 	applyOpts.PinDigests = res.pinDigests
+	if res.answerWaits {
+		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, appArmorOff())
+	}
 	pb := u.planPlayback(ctx, sb, namespace, fromChart, toChart, res.Steps, stepCharts, values, installed.Values, holds, records, cat, res.state.Playback, installed.ChartVersion, target, now, applyOpts)
 	res.playback = pb
 	if !opts.Check {
-		res.state.Playback = playbackHolds(pb)
+		res.playbackNext = playbackHolds(pb)
+		res.state.Playback = res.playbackNext
 	}
 	if pb != nil {
 		if err := u.adjustPlaybackHold(&res, playbackOnly); err != nil {
 			return res, err
 		}
+	}
+	if pb != nil && !opts.Check && !res.Current {
+		res.state.Playback = withUnmovedHolds(res.playbackNext, state.Playback, pb.nobodyPlaying)
 	}
 	res.state.Checked(now)
 	if err := u.State.Save(res.state); err != nil {
@@ -861,6 +871,7 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 		return chart.Version, nil, nil, nil
 	}
 
+	installed := releases[0].Version
 	byVersion := make(map[string]string, len(releases))
 	tags := make([]string, 0, len(releases))
 	for _, r := range releases {
@@ -872,6 +883,9 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 		failed[v] = true
 	}
 	exclude := func(version string) bool {
+		if versionsEqual(version, installed) {
+			return false
+		}
 		if failed[version] {
 			return true
 		}
@@ -882,11 +896,14 @@ func (u *Updater) target(ctx context.Context, opts Options, releases []release.P
 		}
 		return false
 	}
-	chosen, skips, err := release.SelectVersion(tags, u.BoxVersion, func(version string) (string, error) {
-		return byVersion[version], nil
-	}, exclude)
-	if err != nil {
-		return "", nil, nil, err
+	chosen := installed
+	if slices.ContainsFunc(tags[1:], func(version string) bool { return !exclude(version) }) {
+		chosen, skips, err = release.SelectVersion(tags, u.BoxVersion, func(version string) (string, error) {
+			return byVersion[version], nil
+		}, exclude)
+		if err != nil {
+			return "", nil, nil, err
+		}
 	}
 	for _, bad := range state.Failed {
 		if versionsEqual(chosen, bad) {
@@ -1028,6 +1045,11 @@ func reportPlanRows(r say.Reporter, res Result, opts Options) {
 	}
 	for _, warning := range res.pinWarnings {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Facts: []string{warning}})
+	}
+	if res.answerWaits {
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: "AppArmor",
+			Facts:   []string{"the change failed on " + res.Installed + ". The timer will try it again with the next release"},
+			Command: "sudo box update"})
 	}
 	playbackWarnings, playbackRows := playbackRows(res, opts)
 	for _, warning := range playbackWarnings {
@@ -1193,9 +1215,20 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		handle.Failed(err)
 		return err
 	}
+	if !versionsEqual(before.ChartVersion, step.From) {
+		err := fmt.Errorf("%s is on %s now, not %s: another box command changed it. Run `sudo box update` again", res.Name, before.ChartVersion, step.From)
+		handle.Failed(err)
+		return err
+	}
+	if len(res.Taken) == 0 && before.Revision != res.revision {
+		err := fmt.Errorf("another box command changed %s. Run `sudo box update` again", res.Name)
+		handle.Failed(err)
+		return err
+	}
 
 	// The host and platform first, at this hop's release's pins. Its own rows are
 	// the platform's; a failure stops the hop before the chart moves.
+	defer say.Unbroken()()
 	if u.Converge != nil {
 		if err := u.Converge(ctx, step.Step); err != nil {
 			handle.Failed(err)
@@ -1250,10 +1283,13 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 	applyOpts.SkipHooks = true
 	// The plan already resolved every tag pin; the apply renders that answer.
 	applyOpts.PinDigests = res.pinDigests
+	if res.answerWaits {
+		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, appArmorOff())
+	}
 	if len(step.PlaybackOverlay) > 0 {
 		applyOpts.Holds = withPlaybackOverlay(applyOpts.Holds, step.PlaybackOverlay)
 	}
-	gate, outcome, err := u.applyAndGate(ctx, rel, cluster, step, applyOpts)
+	gate, outcome, err := u.applyAndGate(ctx, rel, cluster, res, step, applyOpts)
 	if err != nil {
 		handle.Failed(err)
 		return u.fail(ctx, rel, cluster, res, step, before.Revision, gate, err, "")
@@ -1501,17 +1537,26 @@ func waitGone(ctx context.Context, cluster Cluster, apps []string, budget, poll 
 	return nil
 }
 
+func (u *Updater) applyStep(ctx context.Context, res *Result, opts release.Options) (release.Result, error) {
+	applied, err := u.Apply(ctx, opts)
+	if !applied.Applied || len(res.state.Playback) == 0 {
+		return applied, err
+	}
+	res.state.Playback = res.playbackNext
+	return applied, errors.Join(err, u.State.Save(res.state))
+}
+
 // applyAndGate runs one step's apply and gate; a failed apply while a moved app
 // restarts gets the second look in afterFailedApply.
-func (u *Updater) applyAndGate(ctx context.Context, rel Release, cluster Cluster, step StepPlan, applyOpts release.Options) (string, GateResult, error) {
-	applied, err := u.Apply(ctx, applyOpts)
+func (u *Updater) applyAndGate(ctx context.Context, rel Release, cluster Cluster, res *Result, step StepPlan, applyOpts release.Options) (string, GateResult, error) {
+	applied, err := u.applyStep(ctx, res, applyOpts)
 	if err != nil {
 		gate := gateApply
 		if applied.Applied {
 			// Helm moved it; the wiring receipt apply waits for is what failed.
 			gate = gateWiring
 		}
-		return u.afterFailedApply(ctx, rel, cluster, step, applyOpts, gate, err)
+		return u.afterFailedApply(ctx, rel, cluster, res, step, applyOpts, gate, err)
 	}
 	outcome, err := u.waitHealthy(ctx, rel, cluster, step.Moving)
 	if err != nil {
@@ -1529,7 +1574,7 @@ func (u *Updater) applyAndGate(ctx context.Context, rel Release, cluster Cluster
 // Otherwise an app reaching three exits is the crashloop to step back from, all
 // apps running again means the image was slow and the apply is run once more,
 // and a watch that runs out is an ordinary health-gate failure.
-func (u *Updater) afterFailedApply(ctx context.Context, rel Release, cluster Cluster, step StepPlan, applyOpts release.Options, gate string, cause error) (string, GateResult, error) {
+func (u *Updater) afterFailedApply(ctx context.Context, rel Release, cluster Cluster, res *Result, step StepPlan, applyOpts release.Options, gate string, cause error) (string, GateResult, error) {
 	if len(step.Moving) == 0 {
 		return gate, GateResult{}, cause
 	}
@@ -1553,7 +1598,7 @@ func (u *Updater) afterFailedApply(ctx context.Context, rel Release, cluster Clu
 	}
 	// Every app runs again: Helm read a pod too early. Apply once more; a second
 	// failure is ordinary.
-	applied, err := u.Apply(ctx, applyOpts)
+	applied, err := u.applyStep(ctx, res, applyOpts)
 	if err != nil {
 		gate := gateApply
 		if applied.Applied {
@@ -1914,6 +1959,9 @@ func (u *Updater) recordOK(res *Result, step StepPlan, revision int, rolledBack 
 		RolledBack:  rolledBack,
 	}
 	res.state.Failed = dropAtOrBelow(res.state.Failed, step.To)
+	if !res.answerWaits {
+		res.state.AppArmorFailed = ""
+	}
 	return u.State.Save(res.state)
 }
 
@@ -1933,6 +1981,9 @@ func (u *Updater) recordFailed(res *Result, step StepPlan, revision int, gate, d
 	}
 	if !containsVersion(res.state.Failed, step.To) {
 		res.state.Failed = append(res.state.Failed, step.To)
+	}
+	if res.answerPending && step.From == step.To {
+		res.state.AppArmorFailed = step.To
 	}
 	return u.State.Save(res.state)
 }

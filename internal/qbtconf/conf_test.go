@@ -382,3 +382,24 @@ func TestSealLeavesTheDiskQueueSizeAlone(t *testing.T) {
 		t.Fatalf("Seal wrote a disk queue size:\n%s", fresh)
 	}
 }
+
+func TestSealDropsTheOldWebUIKeysAnUpgradeWouldCopyBack(t *testing.T) {
+	const swizzin = "[Meta]\nMigrationVersion=8\n\n[Preferences]\nGeneral\\Locale=en\nWebUI\\Address=127.0.0.1\nWebUI\\Port=10466\nWebUI\\Username=alice\nWebUI\\Password_PBKDF2=\"@ByteArray(a:b)\"\nWebUI\\BanDuration=60\n"
+	out, changed, err := Seal([]byte(swizzin), "admin", "s3cret", 8080, nil)
+	if err != nil || !changed {
+		t.Fatalf("changed %v, err %v", changed, err)
+	}
+	for _, gone := range []string{`WebUI\Address`, `WebUI\Port`, `WebUI\Username`, `WebUI\Password_PBKDF2`} {
+		if strings.Contains(string(out), gone) {
+			t.Errorf("%s is still there:\n%s", gone, out)
+		}
+	}
+	for _, kept := range []string{`WebUI\BanDuration=60`, `General\Locale=en`, "Address=*", "Port=8080"} {
+		if !strings.Contains(string(out), kept) {
+			t.Errorf("%s is missing:\n%s", kept, out)
+		}
+	}
+	if _, again, err := Seal(out, "admin", "s3cret", 8080, nil); err != nil || again {
+		t.Fatalf("a second seal changed the file (%v, %v)", again, err)
+	}
+}

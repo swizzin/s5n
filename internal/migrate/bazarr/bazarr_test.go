@@ -450,3 +450,21 @@ func readPaths(t *testing.T, dir string) map[string]string {
 	}
 	return out
 }
+
+func TestTheAppListensForTheOtherPods(t *testing.T) {
+	for bind, want := range map[string]string{"127.0.0.1": "0.0.0.0", "'*'": "*"} {
+		in := setup(t)
+		file := filepath.Join(in.Dir, filepath.FromSlash(settingsFile))
+		doc := strings.Replace(string(mustRead(t, file)), "general:\n", "general:\n  ip: "+bind+"\n", 1)
+		if err := os.WriteFile(file, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rw, _ := rewrite.For("bazarr")
+		if _, err := rw.Write(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := parseSettings(mustRead(t, file)).scalar("general", "ip"); got != want {
+			t.Errorf("general.ip %s became %q, want %q", bind, got, want)
+		}
+	}
+}

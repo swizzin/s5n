@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // New makes a 0700 directory under under, the snapshot file's own directory,
@@ -32,5 +34,7 @@ func New(under string) (string, func(), error) {
 	if err != nil {
 		return "", none, fmt.Errorf("a private directory in %s: %w", under, err)
 	}
-	return dir, func() { os.RemoveAll(dir) }, nil //nolint:forbidigo // the 0700 directory this run made under a random name
+	remove := func() { os.RemoveAll(dir) } //nolint:forbidigo // the 0700 directory this run made under a random name
+	forget := say.BeforeQuit(remove)
+	return dir, func() { remove(); forget() }, nil
 }

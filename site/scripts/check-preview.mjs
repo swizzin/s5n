@@ -46,6 +46,9 @@ export function checkPreviewTree(dist, source) {
 	for (const file of files) {
 		const label = relative(dist, file).split(sep).join('/');
 		const html = readFileSync(file, 'utf8');
+		if (/-rc\.\d+$/.test(source) && html.includes('/releases/latest/download/')) {
+			problems.push(`${label}: downloads the latest stable box, not ${source}`);
+		}
 		const banner = /<div\b([^>]*\bdata-preview-banner\b[^>]*)>([\s\S]*?)<\/div>/i.exec(html);
 		if (!banner) {
 			problems.push(`${label}: no preview banner`);

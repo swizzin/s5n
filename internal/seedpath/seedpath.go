@@ -200,6 +200,16 @@ func RootOnMount(host Host, users []homeguard.User, mount, name, span string) (r
 	return root, true, ""
 }
 
+func SrvProblem(host Host, users []homeguard.User, root string) error {
+	if owner := PasswdHomeOwner(host, users, "/srv"); owner != "" {
+		return fmt.Errorf("/srv is the home of %s, so box can't put the seedbox in %s", owner, root)
+	}
+	if clause := host.HomeProblem(root); clause != "" {
+		return fmt.Errorf("%s %s", root, clause)
+	}
+	return nil
+}
+
 // Choice is a selected layout or the fallback reason when /srv was chosen.
 type Choice struct {
 	Layout
@@ -216,8 +226,8 @@ func ChooseHome(host Host, users []homeguard.User, mounts []Mount, name, home st
 	}
 	fallback := func(reason string) (Choice, error) {
 		root := SeedboxRoot("/srv", name)
-		if clause := host.HomeProblem("/srv"); clause != "" {
-			return Choice{}, fmt.Errorf("/srv %s; box cannot use %s as the seedbox path until /srv is safe to hold it", clause, root)
+		if err := SrvProblem(host, users, root); err != nil {
+			return Choice{}, err
 		}
 		return Choice{Layout: Layout{Root: root, Reason: reason}, Fallback: true}, nil
 	}

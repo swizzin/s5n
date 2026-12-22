@@ -35,8 +35,9 @@ e2e_app_navidrome_source() { # e2e_app_navidrome_source <src> <music dir>
       ffmpeg -nostdin -loglevel error -f lavfi -i anullsrc=r=44100:cl=stereo -t 2 \
         -metadata title="Source Track" -metadata artist="Source Artist" \
         -metadata album="Source Album" -codec:a libmp3lame -q:a 9 "$dir/01 Source Track.mp3"
-      test -s "$dir/01 Source Track.mp3"' sh "$music"; then
-    echo "the source navidrome's pod could not write a track into its library"; return 1
+      test -s "$dir/01 Source Track.mp3"
+      printf "Address = \"127.0.0.1\"\nTLSCert = \"/gone.crt\"\nTLSKey = \"/gone.key\"\nUIWelcomeMessage = \"e2e-welcome\"\n" >/config/navidrome.toml' sh "$music"; then
+    echo "the source navidrome's pod could not write a track and its settings file"; return 1
   fi
   migrate_forward "$MIGRATE_LEGACY_NS" svc/navidrome 4533 || return 1
   if ! python3 - "http://127.0.0.1:${MIGRATE_PF_PORT}" "$MIGRATE_APPS_NAV_USER" "$MIGRATE_APPS_NAV_PASSWORD" <<'PYNAVSEED'
@@ -121,6 +122,11 @@ def subsonic(endpoint, **params):
         return json.loads(resp.read()).get("subsonic-response", {})
 
 problems = []
+with urllib.request.urlopen(base + "/app/", timeout=60) as resp:
+    if "e2e-welcome" not in resp.read().decode():
+        problems.append("the source's setting is not in navidrome.toml, or the app does not read it")
+    else:
+        print("  navidrome: navidrome.toml is in use")
 ping = subsonic("ping")
 if ping.get("status") != "ok":
     problems.append("the account the source had cannot sign in: %r" % ping)

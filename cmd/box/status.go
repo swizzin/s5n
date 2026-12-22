@@ -293,6 +293,9 @@ func statusHeld(f statusFacts) string {
 	for _, version := range f.State.Failed {
 		parts = append(parts, "release "+version+" (failed)")
 	}
+	if f.State.AppArmorFailed != "" {
+		parts = append(parts, "AppArmor change (failed)")
+	}
 	for _, h := range f.Holds {
 		parts = append(parts, fmt.Sprintf("%s (rolled back from %s)", h.App, h.Avoiding.Label()))
 	}

@@ -3,19 +3,14 @@ title: Install
 description: From a bare Linux server to a running seedbox with one command.
 ---
 
+import InstallBox from '../../../components/InstallBox.astro';
+
 You need:
 - A Linux server (amd64 or arm64) you're root on
 - A DNS name pointing at it (`example.com`)
   - A wildcard DNS pointing at the same IP (`*.example.com`)
 
-```sh
-arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-curl -fLO "https://github.com/swizzin/s5n/releases/latest/download/box-linux-${arch}"
-curl -fLO https://github.com/swizzin/s5n/releases/latest/download/sha256sums.txt
-sha256sum --ignore-missing -c sha256sums.txt
-sudo install -m 0755 "box-linux-${arch}" /usr/local/bin/box
-sudo box bootstrap
-```
+<InstallBox then="sudo box bootstrap" />
 
 ## What bootstrap does
 

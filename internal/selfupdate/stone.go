@@ -12,6 +12,8 @@ import (
 	"syscall"
 
 	"github.com/Masterminds/semver/v3"
+
+	"github.com/swizzin/s5n/internal/say"
 )
 
 // StoneExit is a stepping-stone box that ran and exited non-zero; Code is its
@@ -116,9 +118,11 @@ func RunStone(ctx context.Context, o Options, version string, args []string, std
 	defer func() { _ = os.RemoveAll(dir) }() //nolint:forbidigo // the fresh directory FetchStone made under box's state tree
 
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Cancel = func() error { return os.ErrProcessDone }
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	defer say.Unbroken()()
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

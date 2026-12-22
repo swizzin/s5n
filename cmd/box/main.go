@@ -1114,7 +1114,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	if err := warnApplyAppArmor(recordPath, o.pathsInNode, sb, out); err != nil {
 		return res, err
 	}
-	return applyThenSettle(ctx, app.Apply, opts, holds, pins)
+	return applyThenSettle(ctx, playbackSettler{out, recordPath}.wrap(app.Apply), opts, holds, pins)
 }
 
 func runConfigure(ctx context.Context, args []string) {
@@ -1401,7 +1401,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 			}
 			holds := newBoxHolds(out)
 			pins := newBoxPins(out, release.Registry{})
-			applied, err = applyThenSettle(ctx, app.Apply, release.Options{
+			applied, err = applyThenSettle(ctx, playbackSettler{out, o.recordPath}.wrap(app.Apply), release.Options{
 				Chart:       &chart,
 				GrantPath:   req.GrantPath,
 				ValuesPath:  req.ValuesPath,

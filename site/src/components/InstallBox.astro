@@ -1,0 +1,18 @@
+---
+import { Code } from '@astrojs/starlight/components';
+
+const { title, then } = Astro.props;
+const source = import.meta.env.DOCS_PREVIEW_SOURCE ?? '';
+const candidate = /^\d+\.\d+\.\d+-rc\.\d+$/.test(source);
+const release = `https://github.com/swizzin/s5n/releases/${candidate ? `download/box-v${source}` : 'latest/download'}`;
+const code = [
+	`arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')`,
+	`curl -fLO "${release}/box-linux-\${arch}"`,
+	`curl -fLO ${release}/sha256sums.txt`,
+	`sha256sum --ignore-missing -c sha256sums.txt`,
+	`sudo install -m 0755 "box-linux-\${arch}" /usr/local/bin/box`,
+	...(then ? [then] : []),
+].join('\n');
+---
+
+<Code code={code} lang="sh" title={title} />

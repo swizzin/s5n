@@ -3,6 +3,7 @@ package apply
 // versions_test.go is the confirm's version column and the refusal it can make:
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +150,27 @@ func TestAPlanWithNoChartSaysNothingAboutVersions(t *testing.T) {
 	m := &migration{p: &plan.Plan{Apps: map[string]plan.App{"sonarr": {Kind: plan.Kubernetes}}}, env: Env{}}
 	if got := m.version("sonarr"); got.Cell() != "" {
 		t.Errorf("a version with no chart is %q, want nothing", got.Cell())
+	}
+}
+
+func TestASwizzinAppIsComparedByItsInstalledVersion(t *testing.T) {
+	p := &plan.Plan{Apps: map[string]plan.App{
+		"prowlarr": {Version: "3.3.0.5874"},
+		"jackett":  {Version: "0.25.242.0"},
+		"autobrr":  {},
+	}}
+	images := map[string]string{"prowlarr": "x/prowlarr:3.2.0.5840", "jackett": "x/jackett:0.25.232", "autobrr": "x/autobrr:v1.94.0"}
+	versions := Versions(p, []string{"autobrr", "jackett", "prowlarr"}, func(app string) string { return images[app] })
+	cells := map[string]string{}
+	for _, v := range versions {
+		cells[v.App] = v.Cell()
+	}
+	want := map[string]string{"autobrr": "?", "jackett": "0.25.242 → 0.25.232  ↓", "prowlarr": "3.3 → 3.2  ↓"}
+	if !reflect.DeepEqual(cells, want) {
+		t.Errorf("cells are %v, want %v", cells, want)
+	}
+	downs := Downgrades(versions)
+	if len(downs) != 1 || downs[0].App != "prowlarr" {
+		t.Errorf("downgrades are %+v, want Prowlarr alone: Jackett has no database", downs)
 	}
 }

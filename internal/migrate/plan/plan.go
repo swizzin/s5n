@@ -60,7 +60,8 @@ type App struct {
 	Source string `yaml:"source"`
 	// Image is informational: the chart's variant is what runs, since admission
 	// is the guard on what a pod may run.
-	Image string `yaml:"image,omitempty"`
+	Image   string `yaml:"image,omitempty"`
+	Version string `yaml:"version,omitempty"`
 	// Variant is the blessed variant that image already is, empty when it is
 	// none and the chart's default runs.
 	Variant string `yaml:"variant,omitempty"`

@@ -142,20 +142,21 @@ rows:
     run: [update]
     e2e: {old-box: "tree box update --yes"}
   - do: let the timer update the box
+    run: [update]
+    e2e: {k0s: "systemd starts an older box, which replaces itself"}
+  - do: have the timer leave a current box alone
     run: [update --timer]
     e2e: {fresh: "a due wake on a box that is already current"}
-    gap: systemd starting it. The e2e runs the command itself
   - do: have box update itself
     run: [update]
-    unit:
-      - internal/selfupdate TestUpdateInstallsTheSignedRelease
-      - cmd/box TestUpdateInstallsANewerBoxInsteadOfDoingTheChartWork
-    gap: a box replacing itself on a server
-  - do: keep the box you have, or go back to the last one
-    run: [update --hold-box --rollback-box]
-    unit:
-      - internal/selfupdate TestUpdateHoldsTheRelease
-      - internal/selfupdate TestRollbackPutsThePreviousBinaryBack
+    e2e: {k0s: "systemd starts an older box, which replaces itself"}
+    unit: [internal/selfupdate TestUpdateRefusesABadSignature]
+  - do: go back to the last box
+    run: [update --rollback-box]
+    e2e: {k0s: "box update --rollback-box: the box before the update is back"}
+  - do: keep the box you have
+    run: [update --hold-box]
+    unit: [internal/selfupdate TestUpdateHoldsTheRelease]
   - do: update while someone is watching Jellyfin
     run: [update --timer]
     e2e: {jellyfin: "playback hold: a real Jellyfin session"}

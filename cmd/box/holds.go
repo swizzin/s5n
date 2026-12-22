@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/release"
@@ -58,6 +60,25 @@ func applyThenSettle(ctx context.Context, apply func(context.Context, release.Op
 		record.applied()
 	}
 	return res, nil
+}
+
+type playbackSettler struct {
+	out        say.Reporter
+	recordPath string
+}
+
+func (p playbackSettler) wrap(apply func(context.Context, release.Options) (release.Result, error)) func(context.Context, release.Options) (release.Result, error) {
+	return func(ctx context.Context, opts release.Options) (release.Result, error) {
+		res, err := apply(ctx, opts)
+		if res.ChartVersion == "" {
+			return res, err
+		}
+		serr := update.DropAppliedHolds(update.FileState{Path: update.FilePath(p.recordPath)}, res.ChartVersion)
+		if serr != nil && !errors.Is(serr, fs.ErrPermission) {
+			p.out.Warn(fmt.Sprintf("keeping the playback holds: %v", serr))
+		}
+		return res, err
+	}
 }
 
 // applied removes lapsed holds, only after a successful apply. A hold that

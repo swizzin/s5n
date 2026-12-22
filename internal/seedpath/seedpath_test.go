@@ -78,15 +78,27 @@ func TestChooseHomeFollowsTheHomeFilesystem(t *testing.T) {
 
 func TestChooseHomeRefusesUnsafeSrvFallback(t *testing.T) {
 	users := []homeguard.User{{Name: "alice", UID: 1000, GID: 1000, Home: "/home/alice", Shell: "/bin/bash"}}
+	users = append(users, homeguard.User{Name: "srvuser", UID: 1002, GID: 1002, Home: "/srv", Shell: "/bin/bash"})
+	_, err := ChooseHome(testHost{}, users, []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}}, "alice", "/home/alice")
+	if err == nil || !strings.Contains(err.Error(), "/srv is the home of srvuser") {
+		t.Fatalf("ChooseHome = %v, want the /srv refusal", err)
+	}
+}
+
+func TestASystemUsersHomeUnderSrvDoesNotStopTheSeedbox(t *testing.T) {
+	users := []homeguard.User{
+		{Name: "alice", UID: 1000, GID: 1000, Home: "/home/alice", Shell: "/bin/bash"},
+		{Name: "ftp", UID: 104, GID: 107, Home: "/srv/ftp", Shell: "/usr/sbin/nologin"},
+	}
 	host := testHost{problem: func(dir string) string {
 		if dir == "/srv" {
-			return "is the login home of srvuser"
+			return "contains the login home of ftp (/srv/ftp)"
 		}
 		return ""
 	}}
-	_, err := ChooseHome(host, users, []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}}, "alice", "/home/alice")
-	if err == nil || !strings.Contains(err.Error(), "/srv is the login home of srvuser") {
-		t.Fatalf("ChooseHome = %v, want the /srv refusal", err)
+	got, err := ChooseHome(host, users, []Mount{{Major: 8, Minor: 1, Point: "/", FSType: "ext4"}}, "alice", "/home/alice")
+	if err != nil || got.Root != "/srv/s5n/alice" {
+		t.Fatalf("ChooseHome = %+v, %v; want /srv/s5n/alice", got, err)
 	}
 }
 

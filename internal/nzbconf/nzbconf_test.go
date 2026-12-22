@@ -1,6 +1,7 @@
 package nzbconf
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -221,5 +222,13 @@ func TestAnArrsCategoryTakesItsSpellingFromTheArr(t *testing.T) {
 	}
 	if n := strings.Count(string(out), ".Name=music\n") + strings.Count(string(out), ".Name=Music\n"); n != 1 {
 		t.Errorf("the seal left %d music categories, want the image's one, renamed", n)
+	}
+}
+
+func TestSealListensForTheOtherPods(t *testing.T) {
+	conf := bytes.Replace(imageConf(t), []byte("ControlIP=0.0.0.0"), []byte("ControlIP=127.0.0.1"), 1)
+	out, changed, err := Seal(conf, Settings{MainDir: "/config", DestDir: "/data/downloads", InterDir: "/data/downloads/intermediate"})
+	if err != nil || !changed || !bytes.Contains(out, []byte("\nControlIP=0.0.0.0")) {
+		t.Fatalf("changed %v, err %v; want ControlIP=0.0.0.0", changed, err)
 	}
 }

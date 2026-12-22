@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scriptRelease builds a signed release serving script as its binary.
@@ -341,4 +342,27 @@ func TestRunStoneNeverRunsAnUnverifiedBinary(t *testing.T) {
 		t.Fatalf("an unverified stone ran and left the marker: %v", err)
 	}
 	assertEmptyDir(t, parent, "RunStone")
+}
+
+func TestAStoneThatFinishesAfterCtrlCSucceeded(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	t.Setenv("STONE_STARTED", started)
+	release := scriptRelease(t, "0.7.0", "#!/bin/sh\ntouch \"$STONE_STARTED\"\nsleep 0.3\necho finished\n")
+	server := release.serve(t)
+	opts, _ := stoneOptions(t, server, installDir(t, "old box"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	var stdout bytes.Buffer
+	if err := RunStone(ctx, opts, "0.7.0", nil, nil, &stdout, &bytes.Buffer{}); err != nil || !strings.Contains(stdout.String(), "finished") {
+		t.Fatalf("RunStone = %v, stdout %q; want the update to finish and pass", err, stdout.String())
+	}
 }

@@ -2412,6 +2412,9 @@ changes. A paused stream counts as playing, like any other.
   anyway: an image-only hold applies the normal image, a whole-release hold applies the
   target step, the hold clears, and a row says so. A stream that stays paused to the
   deadline therefore cannot block updates forever.
+- **An apply ends the hold.** `box apply` runs while apps are playing. When it moves a held
+  app to the installed release's image, that app's hold is removed from `update.json`. A
+  hold on a newer release stays.
 - **When box cannot ask (decided).** Plex needs `secrets.plexToken`, stored as the release
   Secret's `plex-token`; without it Plex cannot be asked, so Plex fails open and is never
   held. Emby signs in with `values.login` and the release Secret's `emby-user-password`;

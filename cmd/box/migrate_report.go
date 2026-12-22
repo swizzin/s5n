@@ -47,7 +47,7 @@ func readReport(read migrationRead, mode archive.Mode, snapshot string, taken ti
 	p := read.plan
 	d.Counts = readCounts(p, read)
 	for _, s := range []report.Section{
-		{Title: "apps", Rows: appReportRows(p)},
+		{Title: "apps", Rows: appReportRows(p, read.versions)}, //nolint:goconst // a heading, not the values key
 		{Title: "data", Rows: dataReportRows(p)},
 		{Title: "paths", Rows: pathReportRows(p)},
 		{Title: "addresses", Rows: addressReportRows(p)},
@@ -92,14 +92,23 @@ func readCounts(p *plan.Plan, read migrationRead) []report.Count {
 	}
 }
 
-// appReportRows is one row per app: name, config, library and carry.
-func appReportRows(p *plan.Plan) []report.Row {
+// appReportRows is one row per app: name, versions, config, library and carry.
+func appReportRows(p *plan.Plan, versions []apply.AppVersion) []report.Row {
+	cells := make(map[string]string, len(versions))
+	for _, v := range versions {
+		if v.Known {
+			cells[v.App] = v.Cell()
+		}
+	}
 	rows := make([]report.Row, 0, len(p.Apps))
 	for _, name := range sortedKeys(p.Apps) {
 		app := p.Apps[name]
 		facts := []string{"from " + app.Source}
 		if app.Namespace != "" {
 			facts = append(facts, "in "+app.Namespace)
+		}
+		if cell := cells[name]; cell != "" {
+			facts = append(facts, cell)
 		}
 		facts = append(facts, "config "+app.Config)
 		if app.Category != "" {
@@ -140,6 +149,11 @@ func dataReportRows(p *plan.Plan) []report.Row {
 			Name:  "mount " + d.Mount,
 			Facts: []string{d.Root, "→ /data/" + d.Mount, "copies on import: hardlinks do not cross filesystems"},
 		})
+	}
+	for _, m := range p.HomeMoves {
+		if !m.Absent {
+			rows = append(rows, report.Row{Name: "moves", Facts: []string{m.From + " → " + m.To}})
+		}
 	}
 	d := p.PrimaryData()
 	if d == nil {
@@ -332,6 +346,18 @@ func (r migrationRead) digest(command string, out say.Reporter) {
 		out.Line(fmt.Sprintf("%s · %s from %s", command, r.doc.Kind, r.doc.Taken.UTC().Format("2006-01-02 15:04 UTC")))
 	}
 	readDigest(r.doc, out)
+}
+
+func (r migrationRead) downgradeRows(out say.Reporter) {
+	downs := apply.Downgrades(r.versions)
+	if len(downs) == 0 {
+		return
+	}
+	rows := make([]say.Row, 0, len(downs))
+	for _, v := range downs {
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: v.App, Facts: []string{v.Source + " → " + v.Box, "the config is newer than the app"}})
+	}
+	out.Rows(rows)
 }
 
 // defaultsRow is the last line of a read that took decisions nobody answered: how

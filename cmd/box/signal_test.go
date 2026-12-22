@@ -127,7 +127,7 @@ func TestRunBootstrapUsesItsContext(t *testing.T) {
 	if !errors.As(err, &exited) || exited.ExitCode() != 1 {
 		t.Fatalf("bootstrap with a cancelled context exited %v (want 1):\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "✗ context canceled") {
+	if !strings.Contains(string(out), "✗ stopped") {
 		t.Fatalf("bootstrap did not report the cancellation:\n%s", out)
 	}
 }

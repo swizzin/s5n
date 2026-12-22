@@ -1985,3 +1985,155 @@ func TestProbeErrorReasonDropsLoginResponseBody(t *testing.T) {
 		}
 	}
 }
+
+const (
+	nobodyPlaying  = `{"MediaContainer":{"Metadata":[]}}`
+	someonePlaying = `{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`
+)
+
+func heldPlex(t *testing.T) *playbackHarness {
+	t.Helper()
+	p := newPlaybackHarness(t, []string{"plex", "sonarr"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{
+		tags:    map[string]string{"plex": "2.0.0"},
+		digests: map[string]string{"plex": digestB},
+	})
+	p.install(t, "0.5.0")
+	firstHeld := p.now.Add(-30 * time.Minute)
+	p.state.state.Playback = []PlaybackHold{{
+		App:       "plex",
+		FirstHeld: firstHeld,
+		Deadline:  firstHeld.Add(time.Hour),
+		Target:    "0.5.0",
+		Image:     snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestA},
+		Reason:    playbackReasonImageOnly,
+	}}
+	return p
+}
+
+func TestPlaybackHoldSurvivesAFailedStep(t *testing.T) {
+	p := heldPlex(t)
+	p.doer.respond = playbackJSON(nobodyPlaying)
+	p.app.errFor["0.5.0"] = errors.New("the API server did not answer")
+	if _, err := p.timer(t); err == nil {
+		t.Fatal("the failing apply passed")
+	}
+	p.app.errFor = map[string]error{}
+	before := len(p.app.calls)
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatalf("next run: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) == before || len(res.Steps) != 1 || !reflect.DeepEqual(res.Steps[0].Moving, []string{"plex"}) {
+		t.Fatalf("current %v, steps %+v; want plex moved to the image it was held from\n%s", res.Current, res.Steps, p.out)
+	}
+	if p.state.state.Playback != nil {
+		t.Fatalf("Playback = %+v, want cleared once plex moved", p.state.state.Playback)
+	}
+}
+
+func TestPlaybackHoldDeadlineDoesNotRestartAfterAFailedStep(t *testing.T) {
+	p := heldPlex(t)
+	p.doer.respond = playbackJSON(someonePlaying)
+	p.now = p.now.Add(45 * time.Minute)
+	p.snaps.checkErr = errors.New("no space")
+	if _, err := p.timer(t); err == nil {
+		t.Fatal("the failing snapshot check passed")
+	}
+	p.snaps.checkErr = nil
+	p.now = p.now.Add(time.Hour)
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("next run: %v\n%s", err, p.out)
+	}
+	if len(p.app.calls) == 0 || p.state.state.Playback != nil {
+		t.Fatalf("applies %d, Playback %+v; want plex moved, its deadline passed an hour ago", len(p.app.calls), p.state.state.Playback)
+	}
+}
+
+func TestPlaybackHoldIsGoneOnceTheAppMoved(t *testing.T) {
+	wiring := errors.New("the wiring failed")
+	for name, applies := range map[string][]error{
+		"on the first apply":      {nil, wiring},
+		"after Helm gave up once": {errors.New("CrashLoopBackOff"), nil, wiring},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := heldPlex(t)
+			p.doer.respond = playbackJSON(nobodyPlaying)
+			p.app.errSeq = map[string][]error{"0.5.0": applies}
+			p.cluster.restarts = map[string]int32{"plex": 1}
+			if _, err := p.timer(t); err == nil {
+				t.Fatal("the failing hooks passed")
+			}
+			if len(p.app.calls) != len(applies) {
+				t.Fatalf("applies = %d, want %d", len(p.app.calls), len(applies))
+			}
+			if p.state.state.Playback != nil {
+				t.Fatalf("Playback = %+v, want none: plex already runs the new image", p.state.state.Playback)
+			}
+		})
+	}
+}
+
+func TestADeclinedUpdateKeepsWhatAnotherRunRecorded(t *testing.T) {
+	p := heldPlex(t)
+	p.doer.respond = playbackJSON(nobodyPlaying)
+	p.u.Confirm = askedDuring{answer: false, do: func() { p.state.state.Failed = []string{"0.6.0"} }}
+	if _, err := p.manual(t); !errors.Is(err, release.ErrCancelled) {
+		t.Fatalf("err = %v, want ErrCancelled", err)
+	}
+	if !reflect.DeepEqual(p.state.state.Failed, []string{"0.6.0"}) {
+		t.Fatalf("Failed = %v, want the failure the timer recorded kept", p.state.state.Failed)
+	}
+}
+
+func TestPlaybackHoldStartsOverForANewSession(t *testing.T) {
+	const jellyfinPlaying = `[{"NowPlayingItem":{"Name":"Film"}}]`
+	p := newPlaybackHarness(t, []string{"plex", "jellyfin"}, "")
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{appCPU: map[string]string{"plex": "2", "jellyfin": "2"}})
+	for _, wake := range []struct {
+		after          time.Duration
+		plex, jellyfin string
+	}{
+		{0, nobodyPlaying, jellyfinPlaying},
+		{10 * time.Minute, someonePlaying, `[]`},
+		{55 * time.Minute, nobodyPlaying, jellyfinPlaying},
+	} {
+		p.now = p.now.Add(wake.after)
+		p.doer.respond = func(r *http.Request) (*http.Response, error) {
+			if r.URL.Hostname() == "plex" {
+				return playbackResponse(200, wake.plex)
+			}
+			return playbackResponse(200, wake.jellyfin)
+		}
+		if _, err := p.timer(t); err != nil {
+			t.Fatalf("timer: %v\n%s", err, p.out)
+		}
+	}
+	if len(p.app.calls) != 0 {
+		t.Fatalf("applies = %d over a session that just started\n%s", len(p.app.calls), p.out)
+	}
+}
+
+func TestPlaybackHoldKeepsOnlyTheImageOnceNobodyPlays(t *testing.T) {
+	p := heldPlex(t)
+	p.doer.respond = playbackJSON(nobodyPlaying)
+	p.app.errFor["0.5.0"] = errors.New("the API server did not answer")
+	if _, err := p.timer(t); err == nil {
+		t.Fatal("the failing apply passed")
+	}
+	p.app.errFor = map[string]error{}
+	p.now = p.now.Add(2 * time.Hour)
+	p.doer.respond = playbackJSON(someonePlaying)
+	before := len(p.app.calls)
+	if _, err := p.timer(t); err != nil {
+		t.Fatalf("timer: %v\n%s", err, p.out)
+	}
+	holds := p.state.state.Playback
+	if len(p.app.calls) != before || len(holds) != 1 || holds[0].Image.Tag != "1.0.0" || !holds[0].FirstHeld.Equal(p.now) {
+		t.Fatalf("applies %d, Playback %+v; want a new hold on 1.0.0 from now", len(p.app.calls)-before, holds)
+	}
+}

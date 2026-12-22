@@ -97,6 +97,7 @@ func SealWeb(existing []byte, s Settings) ([]byte, bool, error) {
 	want := map[string]json.RawMessage{
 		"base":                raw(s.Base),
 		"port":                raw(s.WebPort),
+		"https":               raw(false),
 		"interface":           raw("0.0.0.0"),
 		"default_daemon":      raw(s.HostID),
 		"pwd_salt":            raw(salt),

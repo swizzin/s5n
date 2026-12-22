@@ -80,6 +80,8 @@ func pushChart(t *testing.T, host string) []byte {
 	return data
 }
 
+var candidateSuffix = regexp.MustCompile(`(\d+\.\d+\.\d+)-rc\.\d+`)
+
 // packageChart builds the archive a registry carries: files under <name>/, tarred.
 func packageChart(t *testing.T, dir string) []byte {
 	t.Helper()
@@ -101,6 +103,9 @@ func packageChart(t *testing.T, dir string) []byte {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if rel == "Chart.yaml" {
+			data = candidateSuffix.ReplaceAll(data, []byte("$1"))
 		}
 		hdr := &tar.Header{
 			Name:     ch.Metadata.Name + "/" + filepath.ToSlash(rel),
@@ -142,6 +147,9 @@ func TestOCIRoundTrip(t *testing.T) {
 		t.Fatalf("load the directory: %v", err)
 	}
 
+	fromDir.Version = candidateSuffix.ReplaceAllString(fromDir.Version, "$1")
+	fromDir.AppVersion = candidateSuffix.ReplaceAllString(fromDir.AppVersion, "$1")
+	fromDir.Annotations[MinBoxAnnotation] = candidateSuffix.ReplaceAllString(fromDir.Annotations[MinBoxAnnotation], "$1")
 	if pulled.Name != "s5n" || pulled.Name != fromDir.Name {
 		t.Fatalf("name = %q, want s5n from both sources", pulled.Name)
 	}

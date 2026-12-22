@@ -24,6 +24,7 @@ import (
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
+	"github.com/swizzin/s5n/internal/safefs"
 )
 
 func init() { rewrite.Register("plex", rewriter{runPass}) }
@@ -106,6 +107,9 @@ func runPass(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report,
 	} else {
 		rep.Notes = append(rep.Notes, displayDBPath(support)+" is not in the staged config; nothing to rewrite in it")
 	}
+	if support != supportDir {
+		d.tally.Add(supportDir, "folder", "folder")
+	}
 	rep.Changes = d.tally.Changes()
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("plex: the plan does not settle every path; nothing was written")
@@ -123,13 +127,43 @@ func runPass(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report,
 			return rep, fmt.Errorf("plex: %w", err)
 		}
 	}
-	if len(d.dbMoved) == 0 {
-		return rep, nil
+	if len(d.dbMoved) > 0 {
+		if err := writeDB(ctx, in, d.dbMoved); err != nil {
+			return rep, err
+		}
 	}
-	if err := writeDB(ctx, in, d.dbMoved); err != nil {
-		return rep, err
+	return rep, moveHome(in.Dir, support)
+}
+
+func moveHome(dir, support string) error {
+	if support == supportDir {
+		return nil
 	}
-	return rep, nil
+	at, err := safefs.OpenAnchor(dir)
+	if err != nil {
+		return fmt.Errorf("plex: %w", err)
+	}
+	defer at.Close()
+	entries, err := os.ReadDir(filepath.Join(dir, filepath.FromSlash(support)))
+	if err != nil {
+		return fmt.Errorf("plex: %w", err)
+	}
+	if err := at.Root().MkdirAll(supportDir, 0o755); err != nil {
+		return fmt.Errorf("plex: %w", err)
+	}
+	top, _, _ := strings.Cut(supportDir, "/")
+	for _, e := range entries {
+		if support == "" && e.Name() == top {
+			continue
+		}
+		if err := at.Root().Rename(path.Join(support, e.Name()), path.Join(supportDir, e.Name())); err != nil {
+			return fmt.Errorf("plex: move its home to %s: %w", supportDir, err)
+		}
+	}
+	if support != "" {
+		return at.Root().Remove(support)
+	}
+	return nil
 }
 
 // supportDirIn is the directory holding Plex's home, a slash path relative to the

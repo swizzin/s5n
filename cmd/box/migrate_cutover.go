@@ -51,36 +51,12 @@ func runMigrateCutover(ctx context.Context, args []string) {
 	if err != nil {
 		fatal(err, 2)
 	}
-	fs := flag.NewFlagSet("migrate cutover", flag.ExitOnError)
-	usageFor(fs, migrateCutoverHelp)
-	o := cutoverOptions{discoverOptions: discoverOptions{Box: version}}
-	ns := addDiscoverFlags(fs, &o.discoverOptions, "the final snapshot to write (default: "+bundle.Dir+"/migrate-<time>-final.tar.gz)")
-	o.apply = addCutoverApplyFlags(fs, &o.Kubeconfig)
+	o, err := cutoverFlags(args)
+	if err != nil {
+		fatal(err, 2)
+	}
 	o.apply.install.pathsInNode = pathsInNode
 	o.apply.install.unitDir = unitDir
-	// One release for the read and the install: apply's flags supply it.
-	o.chart = o.apply.chart
-	o.ValuesPath = *o.apply.valuesPath
-	replace := fs.Bool("replace-cluster", false, "stop after the snapshot and print how to remove this cluster")
-	export := fs.Bool("export", false, "carry everything in the snapshot, Plex's metadata too (default: Plex's metadata stays on this host)")
-	noPrior := fs.Bool("no-prior-discover", false, "cut over without an earlier discover to compare against")
-	if err := fs.Parse(args); err != nil {
-		fatal(err, 2)
-	}
-	o.Namespaces = *ns
-	o.Replace = *replace
-	o.Export = *export
-	o.NoPriorDiscover = *noPrior
-	if fs.NArg() != 0 {
-		fatal(fmt.Errorf("migrate cutover takes no arguments: %s", strings.Join(fs.Args(), " ")), 2)
-	}
-	// Two flags answering one question oppositely are refused before the read.
-	if err := oppositeCarries(o.Export, o.Minimal || o.PlexMinimal); err != nil {
-		fatal(err, 2)
-	}
-	if *o.apply.valuesPath == "" {
-		fatal(errors.New("no values file: pass --values"), 2)
-	}
 	// --yes answers for the defaults too; otherwise a terminal is asked and a
 	// pipe takes them all, saying so.
 	o.Plain = *o.apply.plain
@@ -112,6 +88,38 @@ func runMigrateCutover(ctx context.Context, args []string) {
 		out.Error(portRangeHint(err))
 		os.Exit(1)
 	}
+}
+
+func cutoverFlags(args []string) (cutoverOptions, error) {
+	fs := flag.NewFlagSet("migrate cutover", flag.ExitOnError)
+	usageFor(fs, migrateCutoverHelp)
+	o := cutoverOptions{discoverOptions: discoverOptions{Box: version}}
+	ns := addDiscoverFlags(fs, &o.discoverOptions, "the final snapshot to write (default: "+bundle.Dir+"/migrate-<time>-final.tar.gz)")
+	o.apply = addCutoverApplyFlags(fs, &o.Kubeconfig)
+	// One release for the read and the install: apply's flags supply it.
+	o.chart = o.apply.chart
+	replace := fs.Bool("replace-cluster", false, "stop after the snapshot and print how to remove this cluster")
+	export := fs.Bool("export", false, "carry everything in the snapshot, Plex's metadata too (default: Plex's metadata stays on this host)")
+	noPrior := fs.Bool("no-prior-discover", false, "cut over without an earlier discover to compare against")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	o.ValuesPath = *o.apply.valuesPath
+	o.Namespaces = *ns
+	o.Replace = *replace
+	o.Export = *export
+	o.NoPriorDiscover = *noPrior
+	if fs.NArg() != 0 {
+		return o, fmt.Errorf("migrate cutover takes no arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	// Two flags answering one question oppositely are refused before the read.
+	if err := oppositeCarries(o.Export, o.Minimal || o.PlexMinimal); err != nil {
+		return o, err
+	}
+	if *o.apply.valuesPath == "" {
+		return o, errors.New("no values file: pass --values")
+	}
+	return o, nil
 }
 
 // errCutoverStillRunning says the source has not stopped: the refusal has
@@ -226,6 +234,15 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 		read.settled = settled
 		carried = c
 	}
+	if !o.Replace {
+		allow := o.apply != nil && *o.apply.yolo
+		if err := refuseDowngrades(out, read.versions, allow, ""); err != nil {
+			if _, kerr := keepSurvey(&read, o, out); kerr != nil {
+				return kerr
+			}
+			return err
+		}
+	}
 	if swizzinSource {
 		activity, err := discover.UnstoppedActivity(read.inventory, read.plan)
 		if err != nil {
@@ -251,6 +268,9 @@ func cutover(ctx context.Context, o cutoverOptions, out say.Reporter, seams cuto
 				commandLines(out, command)
 			}
 			return errCutoverStillRunning
+		}
+		if err := s5nTurnedOff(sourceRecordPath); err != nil {
+			return err
 		}
 	} else {
 		running, err := seams.proof(ctx, o, read)

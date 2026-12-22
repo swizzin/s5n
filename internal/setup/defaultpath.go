@@ -69,18 +69,18 @@ func (d *Decision) accountLayout(entry homeguard.User, puid int, span string, us
 	}
 	home := strings.TrimSpace(entry.Home)
 	if home == "" {
-		return d.rootFallback(name, span+name+" has no passwd home, so box uses /srv")
+		return d.rootFallback(users, name, span+name+" has no passwd home, so box uses /srv")
 	}
 	if !filepath.IsAbs(home) {
-		return d.rootFallback(name, span+name+"'s passwd home "+home+" is not absolute, so box uses /srv")
+		return d.rootFallback(users, name, span+name+"'s passwd home "+home+" is not absolute, so box uses /srv")
 	}
 	mount, ok := seedpath.HomeFilesystem(d.Host, mounts, home)
 	if !ok || mount == "/" {
-		return d.rootFallback(name, span+name+"'s home is on /")
+		return d.rootFallback(users, name, span+name+"'s home is on /")
 	}
 	root, ok, why := d.defaultRootOnMount(mount, name, span, users)
 	if !ok {
-		return d.rootFallback(name, why)
+		return d.rootFallback(users, name, why)
 	}
 	reason := mount + " is its own filesystem and holds " + name + "'s home"
 	if span != "" {
@@ -103,11 +103,11 @@ func (d *Decision) newAccountLayout(opts Options, puid int, base HomeBase, span 
 	mount, ok := seedpath.HomeFilesystem(d.Host, mounts, base.Path)
 	head := fmt.Sprintf("account for uid %d does not exist yet; ", puid)
 	if !ok || mount == "/" {
-		return d.rootFallback(name, head+span+"the HOME base "+base.Path+" is on /")
+		return d.rootFallback(users, name, head+span+"the HOME base "+base.Path+" is on /")
 	}
 	root, ok, why := d.defaultRootOnMount(mount, name, head+span, users)
 	if !ok {
-		return d.rootFallback(name, why)
+		return d.rootFallback(users, name, why)
 	}
 	reason := head + span + mount + " is its own filesystem and holds the HOME base " + base.Path
 	if span != "" {
@@ -178,10 +178,10 @@ func userByUID(users []homeguard.User, uid int) (homeguard.User, bool) {
 	return homeguard.User{}, false
 }
 
-func (d *Decision) rootFallback(name, reason string) (DefaultLayout, error) {
+func (d *Decision) rootFallback(users []homeguard.User, name, reason string) (DefaultLayout, error) {
 	root := seedboxRoot("/srv", name)
-	if clause := d.Host.HomeProblem("/srv"); clause != "" {
-		return DefaultLayout{}, fmt.Errorf("/srv %s; box cannot use %s for the default path: pass --data-path and --config-path", clause, root)
+	if err := seedpath.SrvProblem(d.Host, users, root); err != nil {
+		return DefaultLayout{}, fmt.Errorf("%w. Pass --data-path and --config-path", err)
 	}
 	return DefaultLayout{Root: root, Reason: reason}, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -176,7 +177,7 @@ func (n *Navidrome) setPassword(ctx context.Context, user map[string]any, passwo
 	id, _ := user["id"].(string)
 	user["password"] = password
 	err := n.asUser().Put(ctx, "/api/user/"+url.PathEscape(id), user, nil)
-	if statusIs(err, http.StatusUnprocessableEntity) || IsForbidden(err) {
+	if statusIs(err, http.StatusUnprocessableEntity) || IsForbidden(err) || statusIs(err, http.StatusBadRequest) && strings.Contains(err.Error(), "currentPassword") {
 		return fmt.Errorf("%w: %v", ErrPasswordOwned, err)
 	}
 	return err

@@ -26,10 +26,17 @@ type AppVersion struct {
 	// Cmp is the release against the source: -1 when the release runs an older
 	// app, 0 when they are the same version, 1 when it runs a newer one.
 	Cmp int
+	// NoDatabase is an app whose older version reads the same settings files.
+	NoDatabase bool
 }
 
+// noDatabase are the apps with only settings files. Jackett keeps one JSON file per
+// indexer (src/Jackett.Common/Services/IndexerConfigurationService.cs:43-112 at
+// v0.25.232).
+var noDatabase = map[string]bool{"jackett": true}
+
 // Downgrade says this release runs an older app than wrote the config.
-func (v AppVersion) Downgrade() bool { return v.Known && v.Cmp < 0 }
+func (v AppVersion) Downgrade() bool { return v.Known && v.Cmp < 0 && !v.NoDatabase }
 
 // Cell is the row's text: one version, a marked pair, `?`, or empty with no chart.
 func (v AppVersion) Cell() string {
@@ -59,20 +66,33 @@ func versionOf(instance, source, release string) AppVersion {
 	return v
 }
 
+func sourceRef(app plan.App) string {
+	if app.Image == "" && app.Version != "" {
+		return ":" + app.Version
+	}
+	return app.Image
+}
+
 // Versions is the column from the plan and chart alone: the confirm prints it and
 // the refusal reads it, so a downgrade stops before any copy.
 func Versions(p *plan.Plan, catalog []string, image func(app string) string) []AppVersion {
 	names := planApps(p)
 	out := make([]AppVersion, 0, len(names))
 	for _, name := range names {
-		app := CatalogApp(name, catalog)
-		release := ""
-		if image != nil && app != "" {
-			release = image(app)
-		}
-		out = append(out, versionOf(name, p.Apps[name].Image, release))
+		out = append(out, appVersion(p, name, catalog, image))
 	}
 	return out
+}
+
+func appVersion(p *plan.Plan, name string, catalog []string, image func(app string) string) AppVersion {
+	app := CatalogApp(name, catalog)
+	release := ""
+	if image != nil && app != "" {
+		release = image(app)
+	}
+	v := versionOf(name, sourceRef(p.Apps[name]), release)
+	v.NoDatabase = noDatabase[app]
+	return v
 }
 
 // Downgrades filters a version column to the apps this release would run at an

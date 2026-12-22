@@ -47,6 +47,8 @@ type State struct {
 	// Playback lists the app updates held while someone is playing: whole-chart
 	// holds block every step, image-only holds keep only their app on its image.
 	Playback []PlaybackHold `json:"playback,omitempty"`
+
+	AppArmorFailed string `json:"appArmorFailed,omitempty"`
 }
 
 // AppHealth is one app's readiness and a short reason when it is not.

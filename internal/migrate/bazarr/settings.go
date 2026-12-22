@@ -50,6 +50,9 @@ func (a *analysis) settings() error {
 		return fmt.Errorf("bazarr: %w", err)
 	}
 	a.doc = parseSettings(data)
+	if bind, ok := a.doc.scalar("general", "ip"); ok && rewrite.Loopback(bind) {
+		a.setScalar("general", "ip", "0.0.0.0", true, "general.ip")
+	}
 	for _, s := range sides {
 		if err := a.side(s.kind, s.useKey); err != nil {
 			return err

@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -209,6 +210,7 @@ type Owned struct {
 	StringID string
 	Name     string // as the source named it, kept
 	Target   string // box instance name
+	Disabled bool
 }
 
 // Address is a stored host reference no rule covers.
@@ -367,4 +369,15 @@ func Apps() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Loopback reports whether a stored host is a localhost form, which the plan
+// settles by port and never by a rule.
+func Loopback(host string) bool {
+	h := strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Unmap().IsLoopback()
 }

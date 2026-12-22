@@ -151,7 +151,8 @@ type App struct {
 	// Owner is the account the app ran as.
 	Owner Owner
 	// Image is the source image evidence; empty on a source without images.
-	Image string
+	Image   string
+	Version string
 	// Config is the app's config as box's rewriters see it.
 	Config ConfigTree
 	// Paths maps app-visible roots onto host roots.

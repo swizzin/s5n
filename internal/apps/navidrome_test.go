@@ -115,7 +115,7 @@ func (f *navFake) set(w http.ResponseWriter, r *http.Request) {
 	}
 	f.put++
 	if f.own {
-		http.Error(w, `{"password":"ra.validation.required"}`, http.StatusUnprocessableEntity)
+		http.Error(w, `{"errors":{"currentPassword":"ra.validation.passwordDoesNotMatch"}}`, http.StatusBadRequest)
 		return
 	}
 	var body map[string]any

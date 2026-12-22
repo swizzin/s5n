@@ -2271,3 +2271,62 @@ func TestAWiringGateFailureNamesTheFailedCheck(t *testing.T) {
 		t.Fatalf("LastStep = %+v, want the wiring gate and the Job's reason", rec)
 	}
 }
+
+type askedDuring struct {
+	do     func()
+	answer bool
+}
+
+func (a askedDuring) Ask(string, bool) (bool, error) { a.do(); return a.answer, nil }
+
+func TestAStepRefusesAReleaseAnotherRunMoved(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.u.Confirm = askedDuring{answer: true, do: func() { h.rel.state.ChartVersion = "0.6.0" }}
+	_, err := h.run(t, false)
+	if err == nil || !strings.Contains(err.Error(), "0.6.0") {
+		t.Fatalf("err = %v, want a refusal that names 0.6.0", err)
+	}
+	if len(h.app.calls) != 0 || len(h.scales()) != 0 || len(h.state.state.Failed) != 0 || h.state.state.LastStep != nil {
+		t.Fatalf("applies %d, scales %v, state %+v; want nothing done and nothing recorded", len(h.app.calls), h.scales(), h.state.state)
+	}
+}
+
+func TestABoxWhoseEveryReleaseFailedIsCurrent(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.state.state.Failed = []string{"0.4.0", "0.5.0"}
+	res, err := h.run(t, false)
+	if err != nil || !res.Current || !reflect.DeepEqual(res.Skipped, []string{"0.5.0"}) {
+		t.Fatalf("current %v, Skipped %v, err %v; want current with 0.5.0 skipped", res.Current, res.Skipped, err)
+	}
+}
+
+func TestAStableBoxOnACandidateSkipsItsFailedRelease(t *testing.T) {
+	h := newHarness(t)
+	h.u.BoxVersion = "0.5.0"
+	h.charts.publish("0.5.0-rc.1", "0.4.0", "0.4.0", digestA)
+	h.rel.state.ChartVersion = "0.5.0-rc.1"
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.state.state.Failed = []string{"0.5.0"}
+	res, err := h.run(t, false)
+	if err != nil || !res.Current {
+		t.Fatalf("current %v, err %v; want current on the candidate", res.Current, err)
+	}
+}
+
+func TestCtrlCWaitsWhileAnUpdateChangesTheServer(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestC)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestC)
+	held := false
+	h.u.Converge = func(context.Context, Step) error { held = !say.Breakable(); return nil }
+	if _, err := h.run(t, false); err != nil {
+		t.Fatal(err)
+	}
+	if !held || !say.Breakable() {
+		t.Fatalf("held during the change %v, free after it %v; want both", held, say.Breakable())
+	}
+}
