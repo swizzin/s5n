@@ -247,8 +247,8 @@ qui:
     # default with an entrypoint that execs the binary as whichever uid runs it, and keeps its
     # whole state under /config.
     repository: ghcr.io/autobrr/qui
-    tag: "v1.39.0"
-    digest: sha256:3ad3ceb59fafe6789d7081eb88790c8a9a33d49b7dc868103639bf5c9edf7064
+    tag: "v1.40.0"
+    digest: sha256:5f84882afaa8ae814b9284355a9dc9858c56b10b5eed0bf174ac8d9143a673d8
 
 autobrr:
   default:
@@ -300,8 +300,8 @@ pbh:
     # ends USER 0 and keeps its state under /app/data, so the chart runs it as the seedbox uid
     # and moves the data root to /config through -Dpbh.datadir; its tags carry the "v".
     repository: docker.io/ghostchu/peerbanhelper
-    tag: "v9.7.1"
-    digest: sha256:4338b6e37ae608c6eea8bb6d36777ae7aa6ed742107f17803d135ba9c17ce193
+    tag: "v9.7.2"
+    digest: sha256:dd8570bdb44b4a721b6dec8f28c2b209244ff77b48b0d9d539d329af74eb1220
 
 calibre-web:
   default:
@@ -357,5 +357,5 @@ s5n:
 s5n-prep:
   default:
     repository: ghcr.io/swizzin/s5n-prep
-    tag: "c-e8bbe57794f6e9fd"
+    tag: "c-fc18a8d1d339c6db"
     digest: ""

@@ -71,7 +71,7 @@ func TestTheDiscoverScreenIsCountsAndTheReport(t *testing.T) {
 		"\napps\n  qbittorrent  from qbittorrent · in media · 5.3 → ",
 		"/srv/apps/qbittorrent",
 		"\ndata\n  root     /srv/library · → /data\n  renames  Downloads → downloads\n",
-		"\npaths\n  qbittorrent /config      left as it is\n",
+		"\npaths\n  every app /config        left as it is\n",
 	} {
 		if !strings.Contains(string(beside), want) {
 			t.Errorf("the report does not say %q:\n%s", want, beside)

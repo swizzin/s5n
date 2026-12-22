@@ -27,7 +27,21 @@ software for now.
 - **Seerr,** when Plex is not on the box. With Plex too, a second Seerr instance
   (`seerr-jellyfin`) against Jellyfin can be added in the grant. See [Seerr](/apps/seerr/).
 
-A migrated Jellyfin keeps its own accounts, and box only reports what it finds.
+## An account for box
+
+A migrated Jellyfin keeps its own accounts, and box can't sign in to it until you add one
+for it. Without it, jfa-go won't turn on, and Bazarr won't connect to Jellyfin.
+
+1. Print the password box will use. Replace `<login>` with your box login:
+
+   ```bash
+   sudo k0s kubectl -n s5n-<login> get secret s5n-keys \
+     -o jsonpath='{.data.jellyfin-box-password}' | base64 -d; echo
+   ```
+
+2. In Jellyfin, open **Dashboard > Users** and add a user called `s5n` with that password.
+3. Allow that user to manage the server.
+4. Run `sudo box apply`. If you use jfa-go, run it a second time to turn jfa-go on.
 
 ## What's yours
 

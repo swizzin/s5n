@@ -28,7 +28,7 @@ const HostID = "localclient"
 // and the version header each file carries, its own `file_version`
 // (configmanager.py:89: 1 for core.conf, web/server.py:703: 2, hostlist.py:106: 3).
 const (
-	rpcPort    = 58846
+	RPCPort    = 58846
 	fileCore   = 1
 	fileWeb    = 2
 	fileHosts  = 3
@@ -119,7 +119,7 @@ func SealHostlist(existing []byte, s Settings) ([]byte, bool, error) {
 	if err != nil {
 		return existing, false, err
 	}
-	ours := []any{s.HostID, "127.0.0.1", rpcPort, s.HostID, s.DaemonPassword}
+	ours := []any{s.HostID, "127.0.0.1", RPCPort, s.HostID, s.DaemonPassword}
 	replaced := false
 	for i, h := range hosts {
 		if len(h) > 0 && h[0] == s.HostID {
@@ -165,6 +165,7 @@ func SealCore(existing []byte, s Settings) ([]byte, bool, error) {
 		// from its own pod, and the release's policy is what keeps every other pod out
 		// (deluge/core/rpcserver.py:410-413 at 2.2.0: this key is the bind address).
 		"allow_remote":    raw(true),
+		"daemon_port":     raw(RPCPort),
 		"enabled_plugins": marshal(plugins),
 	}
 	return sealFile(existing, fileCore, fields, want)

@@ -77,6 +77,11 @@ func readCounts(p *plan.Plan, read migrationRead) []report.Count {
 		renames = len(primary.Renames())
 		folders = len(primary.MediaRenames())
 	}
+	for _, m := range p.HomeMoves {
+		if !m.Absent {
+			renames++
+		}
+	}
 	decided := 0
 	for _, g := range read.settled {
 		decided += len(g.Items)
@@ -185,7 +190,14 @@ func pairs(list [][2]string) string {
 
 // pathReportRows is every path rule; an unchanged path says so.
 func pathReportRows(p *plan.Plan) []report.Row {
-	var rows []report.Row
+	shared := map[plan.PathRule]int{}
+	for _, app := range p.Apps {
+		for _, r := range app.Paths {
+			shared[r]++
+		}
+	}
+	var every, rows []report.Row
+	said := map[plan.PathRule]bool{}
 	for _, name := range sortedKeys(p.Apps) {
 		for _, r := range p.Apps[name].Paths {
 			facts := []string{"→ " + r.To}
@@ -195,10 +207,17 @@ func pathReportRows(p *plan.Plan) []report.Row {
 			if r.Why != "" {
 				facts = append(facts, reasonOf(r.Why))
 			}
+			if len(p.Apps) > 1 && shared[r] == len(p.Apps) {
+				if !said[r] {
+					said[r] = true
+					every = append(every, report.Row{Name: "every app " + r.From, Facts: facts})
+				}
+				continue
+			}
 			rows = append(rows, report.Row{Name: name + " " + r.From, Facts: facts})
 		}
 	}
-	return rows
+	return append(every, rows...)
 }
 
 // addressReportRows is every address rule and its app or leave.

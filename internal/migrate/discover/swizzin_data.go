@@ -116,7 +116,7 @@ func (d *discovery) findSwizzinData(ctx context.Context) ([]plan.Data, error) {
 		for _, top := range downloads {
 			target := path.Join(dataRoot, plan.DownloadsDir)
 			if len(downloads) > 1 {
-				target = path.Join(target, swizzinLabel(top, takenLabels))
+				target = path.Join(target, swizzinLabel(top, home, takenLabels))
 			}
 			moves = append(moves, plan.HomeMove{From: top, To: target})
 		}
@@ -126,7 +126,7 @@ func (d *discovery) findSwizzinData(ctx context.Context) ([]plan.Data, error) {
 		for _, top := range media {
 			target := path.Join(dataRoot, plan.MediaDir)
 			if len(media) > 1 {
-				target = path.Join(target, swizzinLabel(top, takenLabels))
+				target = path.Join(target, swizzinLabel(top, home, takenLabels))
 			} else if path.Base(top) == "music" && d.byApp(navidromeApp) != nil {
 				target = path.Join(target, "music")
 			}
@@ -273,8 +273,21 @@ func topUnderHome(p, home string) (string, bool) {
 }
 
 // swizzinLabel turns a moved tree's base name into a safe target segment.
-func swizzinLabel(top string, taken map[string]bool) string {
-	base := strings.ToLower(path.Base(top))
+func swizzinLabel(top, home string, taken map[string]bool) string {
+	label := safeLabel(path.Base(top))
+	if parent := path.Dir(top); taken[label] && parent != home {
+		label = safeLabel(path.Base(parent))
+	}
+	candidate := label
+	for n := 2; taken[candidate]; n++ {
+		candidate = fmt.Sprintf("%s-%d", label, n)
+	}
+	taken[candidate] = true
+	return candidate
+}
+
+func safeLabel(name string) string {
+	base := strings.ToLower(name)
 	var b strings.Builder
 	lastDash := false
 	for _, r := range base {
@@ -293,12 +306,7 @@ func swizzinLabel(top string, taken map[string]bool) string {
 	if label == "" || label == "." || label == ".." {
 		label = "data"
 	}
-	candidate := label
-	for n := 2; taken[candidate]; n++ {
-		candidate = fmt.Sprintf("%s-%d", label, n)
-	}
-	taken[candidate] = true
-	return candidate
+	return label
 }
 
 // checkSwizzinMove refuses a home move across filesystems, onto an existing

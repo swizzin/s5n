@@ -1492,8 +1492,10 @@ func (m *migration) enable() error {
 // cleanStaging removes the staged copies and the runner's files once every step
 // is recorded. The record stays: it is what makes a re-run a no-op and what
 // stops a second plan from starting over a migration that did not finish.
-func (m *migration) cleanStaging() {
-	f, err := m.root.Root().Open(m.name)
+func (m *migration) cleanStaging() { cleanStaging(m.root, m.name) }
+
+func cleanStaging(root *safefs.Anchor, name string) {
+	f, err := root.Root().Open(name)
 	if err != nil {
 		return
 	}
@@ -1506,7 +1508,7 @@ func (m *migration) cleanStaging() {
 		if e.Name() == stateFileName || e.Name() == journalFileName {
 			continue
 		}
-		_ = m.root.Root().RemoveAll(path.Join(m.name, e.Name()))
+		_ = root.Root().RemoveAll(path.Join(name, e.Name()))
 	}
 }
 

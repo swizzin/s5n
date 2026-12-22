@@ -84,7 +84,7 @@ func Rollback(ctx context.Context, p *plan.Plan, planBytes []byte, env Env) (Rol
 	if err != nil {
 		return res, err
 	}
-	if j == nil && fromSwizzin(p) && len(st.Renamed) == 0 {
+	if j == nil && FromSwizzin(p) && len(st.Renamed) == 0 {
 		defer say.Unbroken()()
 		if err := stopNewApps(ctx, env); err != nil {
 			return res, err
@@ -260,7 +260,7 @@ func dropCopies(config *safefs.Anchor, p *plan.Plan, id string, st *State, res *
 			return err
 		}
 	}
-	_ = config.Root().RemoveAll(discarded)
+	cleanStaging(config, stateName(id))
 	return nil
 }
 
@@ -586,7 +586,7 @@ func removeEmptyDirIn(root *os.Root, name, host string, res *RollbackResult) boo
 //
 //nolint:gocognit // the swizzin unit ordering and fallback read plainly in one pass.
 func rollbackRestart(p *plan.Plan, env Env) []string {
-	if !fromSwizzin(p) {
+	if !FromSwizzin(p) {
 		return nil
 	}
 	units := append([]string(nil), env.RestartUnits...)
@@ -635,7 +635,7 @@ func rollbackRestart(p *plan.Plan, env Env) []string {
 	return cmds
 }
 
-func fromSwizzin(p *plan.Plan) bool {
+func FromSwizzin(p *plan.Plan) bool {
 	for _, app := range p.Apps {
 		if app.Kind == plan.Swizzin {
 			return true

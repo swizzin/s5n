@@ -137,8 +137,8 @@ func TestWiringReportsNavidromesOwnPassword(t *testing.T) {
 	}
 	for _, step := range res.Steps {
 		if step.Name == navStep {
-			if step.Result != "pending" {
-				t.Fatalf("%s = %+v, want pending", navStep, step)
+			if step.Result != "ok" {
+				t.Fatalf("%s = %+v, want ok", navStep, step)
 			}
 			if step.Detail == "" {
 				t.Fatalf("%s gives no reason", navStep)

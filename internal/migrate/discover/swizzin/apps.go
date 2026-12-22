@@ -979,6 +979,12 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 		if err := requireFile(dir, "ServerConfig.json"); err != nil {
 			return fail(err)
 		}
+		// Jackett deletes an indexer whose definition is gone, and reads a person's own
+		// from here (src/Jackett.Common/Services/ConfigurationService.cs:214-221 at
+		// v0.25.232).
+		if err := addDir(&entries, path.Join(home, ".config/cardigann/definitions"), "cardigann/definitions", false); err != nil {
+			return fail(err)
+		}
 	case "nzbhydra":
 		dir := path.Join(home, ".config/nzbhydra2")
 		if err := addDir(&entries, dir, ".", true); err != nil {

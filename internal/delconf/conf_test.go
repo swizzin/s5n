@@ -265,6 +265,7 @@ func TestSealCoreHoldsTheDataContract(t *testing.T) {
 		"listen_ports":          []any{float64(30000), float64(30000)},
 		"random_port":           false,
 		"allow_remote":          true,
+		"daemon_port":           float64(RPCPort),
 	} {
 		if !sameValue(conf[key], want) {
 			t.Errorf("core.conf %s = %#v, want %#v", key, conf[key], want)

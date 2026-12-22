@@ -127,7 +127,7 @@ func TestAMigratedServerWithoutASessionIsPendingNotFatal(t *testing.T) {
 	if login.Result != stepPending {
 		t.Fatalf("jellyfin/login = %+v, want pending", login)
 	}
-	for _, want := range []string{"s5n", "alice", "jellyfin-box-password"} {
+	for _, want := range []string{"s5n", "administrator", "jellyfin-box-password"} {
 		if !strings.Contains(login.Detail, want) {
 			t.Errorf("the reason does not name %q: %s", want, login.Detail)
 		}

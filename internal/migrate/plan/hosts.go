@@ -3,6 +3,7 @@ package plan
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -125,10 +126,24 @@ func (p *Plan) resolveLocal(port int) Resolution {
 			}
 		}
 	}
-	if match == "" {
-		return Resolution{}
+	if match != "" {
+		return Resolution{Verdict: Rewrite, App: match}
 	}
-	return Resolution{Verdict: Rewrite, App: match}
+	for _, r := range p.Hosts {
+		if r.Leave && r.Port == port && isLocalhost(normaliseHost(r.Host)) {
+			return Resolution{Verdict: Leave}
+		}
+	}
+	return Resolution{}
+}
+
+func (p *Plan) Claimed(port int) bool {
+	for _, app := range p.Apps {
+		if port != 0 && slices.Contains(app.Ports, port) {
+			return true
+		}
+	}
+	return false
 }
 
 // matches reports whether the rule is about the host, normalised, from an app in
@@ -209,7 +224,7 @@ func (p *Plan) checkHosts() []string {
 				problems = append(problems, fmt.Sprintf("%s: path %q must be one line", at, r.Path))
 			}
 		}
-		if r.Host != "" && isLocalhost(strings.ToLower(strings.Trim(r.Host, "[]"))) {
+		if r.Host != "" && isLocalhost(strings.ToLower(strings.Trim(r.Host, "[]"))) && (!r.Leave || p.Claimed(r.Port)) {
 			problems = append(problems, fmt.Sprintf("%s: host %q is localhost, which is resolved by the apps' ports, not by a rule", at, r.Host))
 		}
 		if r.Port < 0 || r.Port > 65535 {

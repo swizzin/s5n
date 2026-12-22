@@ -183,6 +183,8 @@ func TestBoxsOwnClusterIsNotASourceBesideSwizzin(t *testing.T) {
 		unitIsEnabled = func(string) bool { return on }
 		if err := s5nTurnedOff(sourceRecordPath); (err == nil) != on {
 			t.Errorf("k0s on %v: err = %v", on, err)
+		} else if err != nil && !strings.Contains(portRangeHint(err).Error(), "turned off") {
+			t.Errorf("the refusal reads %q", err)
 		}
 	}
 }

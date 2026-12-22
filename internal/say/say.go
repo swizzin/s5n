@@ -144,7 +144,12 @@ type Subject struct {
 	Err     error
 }
 
-func (s Subject) Error() string { return s.Err.Error() }
+func (s Subject) Error() string {
+	if s.Err == nil {
+		return strings.Join(append([]string{s.Name}, s.Facts...), " ")
+	}
+	return s.Err.Error()
+}
 
 func (s Subject) Unwrap() error { return s.Err }
 

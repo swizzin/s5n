@@ -248,7 +248,7 @@ func movesForPlan(p *plan.Plan, env Env) (*Journal, error) {
 }
 
 func journaled(p *plan.Plan) bool {
-	return p != nil && (len(p.HomeMoves) > 0 || fromSwizzin(p))
+	return p != nil && (len(p.HomeMoves) > 0 || FromSwizzin(p))
 }
 
 // moveConflict refuses duplicate or overlapping planned moves before any

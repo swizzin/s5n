@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
+	"github.com/swizzin/s5n/internal/delconf"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
@@ -53,7 +54,18 @@ var hostPlusPort = map[string]bool{"QBITTORRENT": true, "TRANSMISSION": true}
 // typesBoxRuns are the types this box runs (charts/s5n/catalog.yaml). Any other
 // row is left and called out: rewriting it would point autobrr at an app box does
 // not run, and deleting it is the operator's call.
-var typesBoxRuns = map[string]bool{"QBITTORRENT": true, "SONARR": true, "RADARR": true, "LIDARR": true}
+var typesBoxRuns = map[string]bool{"QBITTORRENT": true, "SONARR": true, "RADARR": true, "LIDARR": true, "SABNZBD": true, "NZBGET": true}
+
+var wiredClients = map[string]struct {
+	app     string
+	address func(rewrite.Endpoint) (string, int)
+}{
+	"TRANSMISSION": {"transmission", func(end rewrite.Endpoint) (string, int) { return end.URL() + "/", 0 }},
+	"DELUGE_V2":    {"deluge", func(end rewrite.Endpoint) (string, int) { return end.Host, delconf.RPCPort }},
+	"RTORRENT": {"rtorrent", func(end rewrite.Endpoint) (string, int) {
+		return rewrite.Endpoint{Host: end.Host, Port: end.Port}.URL() + "/RPC2", 0
+	}},
+}
 
 // actionPaths are the macro-capable path columns (action.go:17-24).
 var actionPaths = []string{"exec_cmd", "watch_folder", "save_path", "download_path"}
@@ -237,6 +249,11 @@ func planDB(ctx context.Context, in rewrite.Input, t rewrite.Tally, rep *rewrite
 		return nil, err
 	}
 	edits = append(edits, actionEdits...)
+	feedEdits, err := planFeeds(ctx, db, in, t, rep)
+	if err != nil {
+		return nil, err
+	}
+	edits = append(edits, feedEdits...)
 	accountEdits, err := planAccounts(ctx, db, rep)
 	if err != nil {
 		return nil, err
@@ -361,6 +378,25 @@ func planClient(in rewrite.Input, id int64, name, kind sql.NullString, host stri
 	// A type box does not run, and a switched-off client nothing dials: left
 	// and called out, because neither is a gap in the plan.
 	off := enabled.Valid && enabled.Int64 == 0
+	if wired, ok := wiredClients[strings.ToUpper(kind.String)]; ok {
+		app, sole := in.Sole(wired.app)
+		end, known := in.Targets[app]
+		here := rewrite.Loopback(clientName) || res.Verdict == plan.Rewrite && res.App == app
+		if sole && known && here {
+			wantHost, wantPort := wired.address(end)
+			if res.Verdict != plan.Rewrite && host != wantHost {
+				rep.Notes = append(rep.Notes, rewrite.OnlyOne(label, rewrite.HostPort(clientName, p), app))
+			}
+			return moveClient(t, id, host, wantHost, int(port.Int64), wantPort, tls), nil
+		}
+		if sole {
+			rep.Left = append(rep.Left, rewrite.Left{
+				File: dbName, Where: where, What: rewrite.HostPort(clientName, p), Why: "it is on another server",
+				Detail: fmt.Sprintf("%q is a client on another server, so it stays as it is", label),
+			})
+			return nil, nil
+		}
+	}
 	if clientLeft(rep, kind, label, where, clientName, p, res, off) {
 		return nil, nil
 	}
@@ -385,8 +421,8 @@ func clientLeft(rep *rewrite.Report, kind sql.NullString, label, where, clientNa
 	case !typesBoxRuns[strings.ToUpper(kind.String)]:
 		rep.Left = append(rep.Left, rewrite.Left{
 			File: dbName, Where: where, What: rewrite.HostPort(clientName, p),
-			Why: fmt.Sprintf("%s client: only qBittorrent and the Arrs are installed", kind.String),
-			Detail: fmt.Sprintf("%q is a %s client; only qBittorrent and the Arrs are installed. Delete it in autobrr if unused",
+			Why: fmt.Sprintf("%s client: this box does not run one", kind.String),
+			Detail: fmt.Sprintf("%q is a %s client, and this box does not run one. Delete it in autobrr if unused",
 				label, kind.String),
 		})
 		return true
@@ -400,6 +436,23 @@ func clientLeft(rep *rewrite.Report, kind sql.NullString, label, where, clientNa
 		return true
 	}
 	return false
+}
+
+func moveClient(t rewrite.Tally, id int64, host, wantHost string, port, wantPort int, tls sql.NullInt64) []dbEdit {
+	var edits []dbEdit
+	if host != wantHost {
+		edits = append(edits, dbEdit{tableClient, "host", id, wantHost})
+		t.Add(dbName, tableClient+".host", "host")
+	}
+	if port != wantPort {
+		edits = append(edits, dbEdit{tableClient, keyPort, id, wantPort})
+		t.Add(dbName, tableClient+"."+keyPort, "port")
+	}
+	if tls.Int64 != 0 {
+		edits = append(edits, dbEdit{tableClient, "tls", id, 0})
+		t.Add(dbName, tableClient+".tls", "tls")
+	}
+	return edits
 }
 
 func clientEdits(in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, id int64, kind sql.NullString, clientName, host string, p int, tls sql.NullInt64, res plan.Resolution, arr bool, where string) ([]dbEdit, error) {
@@ -446,6 +499,40 @@ func clientEdits(in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, id int6
 		})
 	}
 	return edits, nil
+}
+
+func planFeeds(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report) ([]dbEdit, error) {
+	const table = "feed"
+	found, err := sqlitedb.HasTable(ctx, db, table)
+	if err != nil || !found {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, name, url FROM feed WHERE url <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("autobrr: read %s: %w", table, err)
+	}
+	defer rows.Close()
+	var edits []dbEdit
+	for rows.Next() {
+		var id int64
+		var name sql.NullString
+		var stored string
+		if err := rows.Scan(&id, &name, &stored); err != nil {
+			return nil, fmt.Errorf("autobrr: read %s: %w", table, err)
+		}
+		moved, ok, local := in.Feed(stored)
+		if local {
+			rep.Left = append(rep.Left, rewrite.Left{
+				File: dbName, Where: "feed.url", What: rewrite.Origin(stored), Why: "no app on s5n answers there",
+				Detail: fmt.Sprintf("the feed %q uses %s, and no app on s5n answers there, so it won't work. Change its address in autobrr", name.String, rewrite.Origin(stored)),
+			})
+		}
+		if ok && moved != stored {
+			edits = append(edits, dbEdit{table, "url", id, moved})
+			t.Add(dbName, "feed.url", "host")
+		}
+	}
+	return edits, rows.Err()
 }
 
 // planActions rewrites the four macro-capable path columns.
@@ -526,6 +613,8 @@ func clientApp(kind string) (string, bool) {
 		return appLidarr, true
 	case "PROWLARR":
 		return appProwlarr, true
+	case "SABNZBD", "NZBGET":
+		return strings.ToLower(kind), true
 	}
 	return "", false
 }

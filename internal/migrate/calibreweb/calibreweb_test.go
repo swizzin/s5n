@@ -241,3 +241,26 @@ func TestAMissingDatabaseIsANote(t *testing.T) {
 		t.Errorf("changes %v notes %v, want the one note", rep.Changes, rep.Notes)
 	}
 }
+
+func TestTheOldServersLogFilesAreReset(t *testing.T) {
+	ctx := context.Background()
+	in := setup(t, fixture)
+	db, err := sqlitedb.OpenReadWrite(ctx, filepath.Join(in.Dir, dbName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE settings SET config_logfile = '/opt/calibreweb/calibre-web.log', config_access_logfile = '/opt/calibreweb/access.log'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	rep, err := rewriter.Write(ctx, in)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("a log file blocked the run: %v", rep.Uncovered)
+	}
+	if got := query(t, in, `SELECT config_logfile || config_access_logfile FROM settings`).(sql.NullString).String; got != "" {
+		t.Errorf("the log files are %q, want the app's defaults", got)
+	}
+}

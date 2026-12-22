@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -324,6 +325,10 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 	if err != nil {
 		return err
 	}
+	defer say.BeforeQuit(func() {
+		goBack := !rehearsal && apply.FromSwizzin(p) && apply.CanRollBack(targetConfigPath(*o.grantPath), raw)
+		sayHowToGoOn(os.Stdout, opened.Path, goBack)
+	})()
 	var agreed *apply.Summary
 	if !installed {
 		steps, err := migrationStepsWith(ctx, o, o.install, p, opened, raw, charts, chart, cat, rehearsal, out)
@@ -831,6 +836,13 @@ func refuseDowngrades(out say.Reporter, versions []apply.AppVersion, allow bool,
 	}
 	out.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{"nothing has moved"}}})
 	return say.Reported{Err: errDowngrade}
+}
+
+func sayHowToGoOn(w io.Writer, snapshot string, goBack bool) {
+	fmt.Fprintf(w, "%s stopped before the end. To carry on:\n  %s sudo %s\n", say.MarkNeeds, say.MarkCommand, applyCommand(snapshot))
+	if goBack {
+		fmt.Fprintf(w, "%s to go back to swizzin instead:\n  %s sudo box migrate apply --rollback %s\n", say.MarkNote, say.MarkCommand, snapshot)
+	}
 }
 
 func applyCommand(snapshot string) string {
@@ -1656,6 +1668,7 @@ func s5nTurnedOff(recordPath string) error {
 	return say.Subject{
 		Facts:   []string{"s5n is turned off", "turn it on, then run this again"},
 		Command: "sudo systemctl enable --now " + s5nUnits,
+		Err:     errors.New("s5n is turned off"),
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,9 +25,14 @@ func init() { rewrite.Register("calibre-web", rewriter) }
 // dbName is the app's settings database (cps/config_sql.py:58 at 0.6.27).
 const dbName = "app.db"
 
-// livePaths are the columns a running app reads a directory from: the library,
-// the split library a book is saved into, and the two log files.
-var livePaths = []string{"config_calibre_dir", "config_calibre_split_dir", "config_logfile", "config_access_logfile"}
+// livePaths are the columns a running app reads a directory from: the library
+// and the split library a book is saved into.
+var livePaths = []string{"config_calibre_dir", "config_calibre_split_dir"}
+
+// logPaths are the app's two log files. An empty one is its own default in its config
+// directory (cps/logger.py:34-35 and 104-117 at 0.6.28), and a stock install stores that
+// default as a full path into the old server (cps/config_sql.py:94-96).
+var logPaths = []string{"config_logfile", "config_access_logfile"}
 
 // imagePaths are the columns naming programs the chart's image does not ship:
 // its build has no Calibre and no ebook-convert (the variant's comment), and a
@@ -82,6 +88,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rep rewrite.Report,
 	}
 
 	row.rewritePaths(in, &rep)
+	row.resetLogPaths(in)
 	row.dropImagePaths()
 	row.dropTLSPaths()
 	if len(row.droppedImage) > 0 {
@@ -182,6 +189,18 @@ func (r *settingsRow) rewritePaths(in rewrite.Input, rep *rewrite.Report) {
 	}
 }
 
+func (r *settingsRow) resetLogPaths(in rewrite.Input) {
+	for _, column := range logPaths {
+		if next, covered := rewritePath(in, r.values[column].String); covered {
+			if r.values[column].String != "" {
+				r.set(column, next, "path")
+			}
+			continue
+		}
+		r.clear(column)
+	}
+}
+
 // dropImagePaths clears the columns naming programs the image does not ship.
 func (r *settingsRow) dropImagePaths() {
 	for _, column := range imagePaths {
@@ -234,7 +253,7 @@ func (r *settingsRow) sortedChanges() []rewrite.Change {
 // older than a column must not refuse the run.
 func readSettings(ctx context.Context, db *sql.DB, columns map[string]bool) (*settingsRow, error) {
 	var wanted []string
-	for _, c := range append(append(append([]string{}, livePaths...), imagePaths...), tlsPaths...) {
+	for _, c := range slices.Concat(livePaths, logPaths, imagePaths, tlsPaths) {
 		if columns[c] {
 			wanted = append(wanted, c)
 		}

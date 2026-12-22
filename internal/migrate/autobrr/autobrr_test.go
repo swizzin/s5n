@@ -2,6 +2,7 @@ package autobrr
 
 import (
 	"context"
+	"fmt"
 	"github.com/swizzin/s5n/internal/migrate/rewritetest"
 	"os"
 	"path/filepath"
@@ -522,5 +523,86 @@ func readActions(t *testing.T, dir string) map[string]string {
 	return map[string]string{
 		"exec_cmd": execCmd, "watch_folder": watch,
 		"save_path": save, "download_path": download,
+	}
+}
+
+func TestFeedsFollowTheAppsTheyUse(t *testing.T) {
+	ctx := context.Background()
+	in := setup(t, dbFixture+`
+CREATE TABLE feed (id INTEGER PRIMARY KEY, name TEXT, type TEXT, url TEXT);
+INSERT INTO feed VALUES (1, 'jackett', 'TORZNAB', 'http://127.0.0.1:9117/jackett/api/v2.0/indexers/a/results/torznab');
+INSERT INTO feed VALUES (2, 'gone', 'RSS', 'http://127.0.0.1:7777/rss?key=secret');
+INSERT INTO feed VALUES (3, 'tracker', 'RSS', 'https://tracker.example.com/rss?key=secret');
+`)
+	in.Targets["jackett"] = rewrite.Endpoint{Host: "jackett", Port: 9117, URLBase: "/jackett"}
+	in.Runs = map[string][]string{"jackett": {"jackett"}}
+	rep, err := rewriter.Check(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	for _, l := range rep.Left {
+		if l.Where != "feed.url" {
+			continue
+		}
+		left++
+		if l.What != "http://127.0.0.1:7777" || strings.Contains(l.Detail, "secret") {
+			t.Errorf("Left = %+v, want the address without its key", l)
+		}
+	}
+	if left != 1 {
+		t.Errorf("%d feeds left, want the one no app answers", left)
+	}
+	if _, err := rewriter.Write(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlitedb.OpenReadOnly(ctx, filepath.Join(in.Dir, dbName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for id, want := range map[int]string{
+		1: "http://jackett:9117/jackett/api/v2.0/indexers/a/results/torznab",
+		2: "http://127.0.0.1:7777/rss?key=secret",
+		3: "https://tracker.example.com/rss?key=secret",
+	} {
+		var got string
+		if err := db.QueryRow(`SELECT url FROM feed WHERE id = ?`, id).Scan(&got); err != nil || got != want {
+			t.Errorf("feed %d is %q (%v), want %q", id, got, err, want)
+		}
+	}
+}
+
+func TestTorrentClientsMoveToTheAddressBoxAdoptsThemBy(t *testing.T) {
+	ctx := context.Background()
+	in := setup(t, dbFixture+`
+DELETE FROM client;
+INSERT INTO client (id, name, enabled, type, host, port, tls) VALUES
+	(1, 'seedbox', 1, 'DELUGE_V2', '127.0.0.1', 20397, 0),
+	(2, 'tr', 1, 'TRANSMISSION', '127.0.0.1', 9091, 0),
+	(3, 'rt', 1, 'RTORRENT', 'https://127.0.0.1/alice', 0, 1),
+	(4, 'elsewhere', 1, 'DELUGE_V2', '192.0.2.9', 58846, 0);
+`)
+	in.Targets["deluge"] = rewrite.Endpoint{Host: "deluge", Port: 8112}
+	in.Targets["transmission"] = rewrite.Endpoint{Host: "transmission", Port: 9091, URLBase: "/transmission/"}
+	in.Targets["rtorrent"] = rewrite.Endpoint{Host: "rtorrent", Port: 5000}
+	in.Runs = map[string][]string{"deluge": {"deluge"}, "transmission": {"transmission"}, "rtorrent": {"rtorrent"}}
+	rep, err := rewriter.Write(ctx, in)
+	if err != nil {
+		t.Fatalf("Write: %v (%v)", err, rep.Unclassified)
+	}
+	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, `"seedbox" used 127.0.0.1:20397`) {
+		t.Errorf("the notes don't say where the client went: %s", notes)
+	}
+	got := readClients(t, in.Dir)
+	for id, want := range map[int64]string{
+		1: "deluge 58846", 2: "http://transmission:9091/transmission/ 0", 3: "http://rtorrent:5000/RPC2 0", 4: "192.0.2.9 58846",
+	} {
+		if c := got[id]; fmt.Sprintf("%s %d", c.host, c.port) != want {
+			t.Errorf("client %d is %s %d, want %s", id, c.host, c.port, want)
+		}
+	}
+	if again, err := rewriter.Check(ctx, in); err != nil || len(again.Changes) != 0 {
+		t.Errorf("a second pass changes %+v (%v)", again.Changes, err)
 	}
 }

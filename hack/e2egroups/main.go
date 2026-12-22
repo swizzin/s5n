@@ -386,7 +386,7 @@ var unwritten = []struct {
 		why: "autobrr's downloaders the Job writes are the clients and the Arrs; its usenet clients and its qui entry are the person's",
 		pairs: [][2]string{
 			{"autobrr", "sabnzbd"}, {"autobrr", "nzbget"},
-			{"autobrr", "qui"}, {"autobrr", "prowlarr"},
+			{"autobrr", "qui"}, {"autobrr", "prowlarr"}, {"autobrr", "jackett"}, {"autobrr", "nzbhydra2"},
 		},
 	},
 	{

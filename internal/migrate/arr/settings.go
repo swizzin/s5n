@@ -57,10 +57,13 @@ var downloadClientsKnown = map[string]bool{
 	"sabnzbd": true, "utorrent": true, "vuze": true,
 }
 
-// downloadClientsBoxRuns are the clients box runs (charts/s5n/catalog.yaml). Any
-// other implementation is left and called out: rewriting it would point at an app
-// that does not speak its protocol, and deleting it is the operator's call.
-var downloadClientsBoxRuns = map[string]bool{"qbittorrent": true, "sabnzbd": true, "rtorrent": true, "deluge": true}
+// downloadClientsBoxRuns are the clients box runs (charts/s5n/catalog.yaml), whose names
+// there are the implementations' own. Any other implementation is left and called out:
+// rewriting it would point at an app that does not speak its protocol, and deleting it
+// is the operator's call.
+var downloadClientsBoxRuns = map[string]bool{
+	"qbittorrent": true, "sabnzbd": true, "rtorrent": true, "deluge": true, "transmission": true, "nzbget": true,
+}
 
 // notificationTargets name another machine on the source; other notifiers point
 // outside it and are left alone.
@@ -242,7 +245,7 @@ func (a *analysis) providerTable(ctx context.Context, db *sql.DB, table string, 
 
 // providers rewrites the settings rows: paths and the apps they talk to.
 func (a *analysis) providers(ctx context.Context, db *sql.DB) error {
-	steps := []func(context.Context, *sql.DB) error{a.downloadClients, a.notifications}
+	steps := []func(context.Context, *sql.DB) error{a.downloadClients, a.notifications, a.indexers}
 	if a.kind == kindProwlarr {
 		steps = append(steps, a.applications)
 	} else {
@@ -258,6 +261,35 @@ func (a *analysis) providers(ctx context.Context, db *sql.DB) error {
 
 func (a *analysis) downloadClients(ctx context.Context, db *sql.DB) error {
 	return a.providerTable(ctx, db, "DownloadClients", a.downloadClient)
+}
+
+func (a *analysis) indexers(ctx context.Context, db *sql.DB) error {
+	const table = "Indexers"
+	found, err := sqlitedb.HasTable(ctx, db, table)
+	if err != nil || !found {
+		return err
+	}
+	return a.providerTable(ctx, db, table, func(p provider) error {
+		const where = "Indexers.Settings.baseUrl"
+		key, ok := p.settings.find("baseUrl")
+		if !ok {
+			return nil
+		}
+		stored, _ := p.settings.str(key)
+		moved, ok, local := a.in.Feed(stored)
+		if local {
+			a.left = append(a.left, rewrite.Left{
+				File: a.file, Where: where, What: rewrite.Origin(stored),
+				Why:    "no app on s5n answers there",
+				Detail: fmt.Sprintf("the indexer %q uses %s, and no app on s5n answers there, so it won't work. Change its address in the app", p.name, rewrite.Origin(stored)),
+			})
+		}
+		if !ok || !p.settings.setString(key, moved) {
+			return nil
+		}
+		a.add(a.file, "Indexers.Settings", "host")
+		return a.store(table, p, true)
+	})
 }
 
 // downloadClient points a client at the box and rewrites its paths. A client with
@@ -280,6 +312,14 @@ func (a *analysis) downloadClient(p provider) error {
 				p.name, p.implementation),
 		})
 		return nil
+	}
+	if has && ad.verdict == plan.Unclassified && rewrite.Loopback(ad.host) {
+		if app, sole := a.in.Sole(impl); sole {
+			if ep, known := a.in.Targets[app]; known {
+				ad.verdict, ad.target, ad.ep = plan.Rewrite, app, ep
+				a.notes = append(a.notes, rewrite.OnlyOne(p.name, ad.text(), app))
+			}
+		}
 	}
 	if has && ad.verdict == plan.Unclassified {
 		if !p.enabled {

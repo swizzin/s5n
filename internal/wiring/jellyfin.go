@@ -84,8 +84,8 @@ func (r *Runner) wireJellyfin(ctx context.Context, res *Result, c *JellyfinConfi
 // sentence for every step that needed a session. It names no secret and no box command
 // that does not exist.
 func (r *Runner) jellyfinNoSession(res *Result, c *JellyfinConfig) {
-	reason := fmt.Sprintf("neither the box's account %q nor %q signs in, so this server holds a password box does not: sign in to Jellyfin as one of its administrators and set %q's password to the release Secret's jellyfin-box-password, or create that account there as an administrator, then apply again",
-		jellyfinBoxAccount, c.Username, jellyfinBoxAccount)
+	reason := fmt.Sprintf("Jellyfin kept its own accounts, and box needs one. In Jellyfin, add an administrator called %q with the password in the release Secret's jellyfin-box-password, then apply again. The steps are at https://s5n.swizzin.ltd/apps/jellyfin/#an-account-for-box",
+		jellyfinBoxAccount)
 	r.jellyfinKeyReason = reason
 	res.Steps = append(res.Steps, Step{Name: "jellyfin/login", Result: stepPending, Detail: reason})
 	r.stepLog("jellyfin/login", stepPending+" (no account signs in)")

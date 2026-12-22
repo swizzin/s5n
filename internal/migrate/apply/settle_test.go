@@ -570,6 +570,35 @@ func TestSettleLeavesAnAmbiguousLocalhostAddressToThePlan(t *testing.T) {
 	}
 }
 
+func TestSettleLeavesALocalhostAddressNoAppAnswersAt(t *testing.T) {
+	r := newRehearsal(t, rehearsalHosts(false), false)
+	p := r.plan()
+	for name, app := range p.Apps {
+		app.Ports = nil
+		p.Apps[name] = app
+	}
+	settled, called, err := Settle(context.Background(), p, r.settleInput())
+	if err != nil {
+		t.Fatalf("Settle: %v", err)
+	}
+	left := 0
+	for _, h := range settled.Hosts {
+		if rewrite.Loopback(h.Host) && h.Leave {
+			left++
+		}
+	}
+	if left == 0 || !strings.Contains(strings.Join(called.Lines(), "\n"), "no app on s5n answers at") {
+		t.Errorf("%d addresses left; called out:\n%s", left, strings.Join(called.Lines(), "\n"))
+	}
+	raw, err := yaml.Marshal(settled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Parse(raw); err != nil {
+		t.Errorf("the settled plan does not read back: %v", err)
+	}
+}
+
 func TestApplyWritesWhatSettleCalledOut(t *testing.T) {
 	ctx := context.Background()
 	r := newRehearsal(t, rehearsalHosts(true), true)

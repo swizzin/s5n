@@ -24,6 +24,10 @@ func (r *Runner) wireNavidrome(ctx context.Context, res *Result, c *NavidromeCon
 	}
 	r.okStep(res, "navidrome/ready", c.URL)
 	change, err := n.EnsurePassword(ctx, password)
+	if errors.Is(err, apps.ErrPasswordOwned) {
+		r.okStep(res, "navidrome/account", fmt.Sprintf("%q keeps its own password", c.Username))
+		return nil
+	}
 	if detail, ok := navidromePending(err, c.Username); ok {
 		res.Steps = append(res.Steps, Step{Name: "navidrome/account", Result: stepPending, Detail: detail})
 		r.stepLog("navidrome/account", stepPending)
@@ -37,8 +41,6 @@ func (r *Runner) wireNavidrome(ctx context.Context, res *Result, c *NavidromeCon
 // decision, not a broken release.
 func navidromePending(err error, login string) (string, bool) {
 	switch {
-	case errors.Is(err, apps.ErrPasswordOwned):
-		return fmt.Sprintf("the account %q keeps a password box did not set: set it in Navidrome to the one this box printed, or keep your own; a phone app signs in with that password", login), true
 	case errors.Is(err, apps.ErrNotAdmin):
 		return fmt.Sprintf("Navidrome already has its own accounts and %q is not one of their administrators: sign in to Navidrome as an administrator and set that account's password, or use an account it already has", login), true
 	case errors.Is(err, apps.ErrHeaderNotTrusted):

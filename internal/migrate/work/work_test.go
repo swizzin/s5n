@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewIsBesideTheSnapshotAndGoneAfter(t *testing.T) {
@@ -81,5 +82,41 @@ func TestNewRefusesWhatIsNotADirectory(t *testing.T) {
 	}
 	if _, _, err := New(""); err == nil {
 		t.Error("New accepted no directory at all")
+	}
+}
+
+func TestNewRemovesWhatAKilledRunLeft(t *testing.T) {
+	under := t.TempDir()
+	running, done, err := New(under)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	old := time.Now().Add(-time.Hour)
+	killed := filepath.Join(under, "box-work-killed")
+	starting := filepath.Join(under, "box-work-starting")
+	snapshot := filepath.Join(under, "migrate-final")
+	for _, dir := range []string{killed, starting, snapshot} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{running, killed, snapshot} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, second, err := New(under)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second()
+	if _, err := os.Stat(killed); !os.IsNotExist(err) {
+		t.Errorf("a killed run's copy is still there: %v", err)
+	}
+	for _, dir := range []string{running, starting, snapshot} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("%s is gone: %v", filepath.Base(dir), err)
+		}
 	}
 }

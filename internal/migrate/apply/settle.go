@@ -391,13 +391,13 @@ func (s *settler) settleAddresses() error {
 	for _, key := range order {
 		g := groups[key]
 		text := addressText(g.host, g.port)
-		if rewrite.Loopback(g.host) {
+		if rewrite.Loopback(g.host) && s.plan.Claimed(g.port) {
 			// A localhost address is settled by the apps' ports and by nothing
 			// else, and the plan's rules may not name one (plan.checkHosts).
 			return fmt.Errorf("settle: %s is a localhost address, which only the apps' ports can settle: this plan has no app whose port it is (or two), so the plan's ports have to say which one %d means",
 				text, g.port)
 		}
-		if app, why, ok := proposal(g.apps); ok {
+		if app, why, ok := proposal(g.apps); ok && !rewrite.Loopback(g.host) {
 			// A proposal names an app, and a rule may only name one the plan
 			// plan cannot carry, so it is left rather than written as a file
 			// the plan validation refuses.
@@ -414,6 +414,9 @@ func (s *settler) settleAddresses() error {
 			}
 		}
 		why := "box cannot tell what " + text + " is, so it is left as stored"
+		if rewrite.Loopback(g.host) {
+			why = "no app on s5n answers at " + text + ", so it is left as stored"
+		}
 		if len(g.apps) > 1 {
 			why = "the apps that hold " + text + " do not agree about which app it is, so it is left as stored"
 		}

@@ -1284,3 +1284,101 @@ func TestSabnzbdClientIsRewrittenToTheBox(t *testing.T) {
 		t.Errorf("apiKey was invented: %v", got["apiKey"])
 	}
 }
+
+const swizzinPlan = `version: 3
+apps:
+  sonarr: {kind: swizzin, source: sonarr, config: /home/alice/.config/Sonarr, ports: [8989], paths: []}
+  rtorrent: {kind: swizzin, source: rtorrent, config: /home/alice/.sessions, paths: []}
+  jackett: {kind: swizzin, source: jackett, config: /home/alice/.config/Jackett, ports: [9117], paths: []}
+  nzbhydra2: {kind: swizzin, source: nzbhydra, config: /home/alice/.config/nzbhydra2, ports: [5076], paths: []}
+  prowlarr: {kind: swizzin, source: prowlarr, config: /home/alice/.config/Prowlarr, ports: [9696], paths: []}
+`
+
+func swizzinInput(t *testing.T, dir string) rewrite.Input {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, "config.xml"), "<Config>\n  <Port>8989</Port>\n</Config>")
+	in := input(t, dir, "sonarr", swizzinPlan)
+	in.Targets = map[string]rewrite.Endpoint{
+		"sonarr":    {Host: "sonarr", Port: 8989, URLBase: "/sonarr"},
+		"rtorrent":  {Host: "rtorrent", Port: 5000},
+		"jackett":   {Host: "jackett", Port: 9117, URLBase: "/jackett"},
+		"nzbhydra2": {Host: "nzbhydra2", Port: 5076, URLBase: "/nzbhydra2"},
+		"prowlarr":  {Host: "prowlarr", Port: 9696, URLBase: "/prowlarr"},
+	}
+	in.Runs = map[string][]string{}
+	for name := range in.Targets {
+		in.Runs[name] = []string{name}
+	}
+	return in
+}
+
+func TestIndexersFollowTheAppsTheyUse(t *testing.T) {
+	dir := t.TempDir()
+	statements := append(sonarrSchema(), `CREATE TABLE Indexers (Id INTEGER PRIMARY KEY, Name TEXT, Implementation TEXT, Settings TEXT)`)
+	stored := []string{
+		"http://127.0.0.1:9117/jackett/api/v2.0/indexers/rarbg/results/torznab/",
+		"http://localhost:5076/nzbhydra",
+		"http://127.0.0.1:5076/nzbhydra/torznab",
+		"http://127.0.0.1:9696/prowlarr/3/",
+		"https://127.0.0.1/jackett/api/v2.0/indexers/all/results/torznab/",
+		"https://indexer.example.com/api",
+		"http://bob:hunter2@127.0.0.1:7777/secret?passkey=secret",
+	}
+	for i, u := range stored {
+		statements = append(statements, fmt.Sprintf(`INSERT INTO Indexers VALUES (%d, 'i%d', 'Torznab', '{"baseUrl":"%s","apiKey":"k"}')`, i+1, i+1, u))
+	}
+	newDB(t, filepath.Join(dir, "sonarr.db"), statements...)
+	in := swizzinInput(t, dir)
+	rep, err := rewriterFor(kindSonarr).Check(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if rep.Blocked() {
+		t.Fatalf("an indexer blocked the run: %v", addressStrings(rep.Unclassified))
+	}
+	if len(rep.Left) != 1 || rep.Left[0].What != "http://127.0.0.1:7777" || strings.Contains(rep.Left[0].Detail, "secret") {
+		t.Errorf("Left = %+v, want only the address no app answers at", rep.Left)
+	}
+	want := []string{
+		"http://jackett:9117/jackett/api/v2.0/indexers/rarbg/results/torznab/",
+		"http://nzbhydra2:5076/nzbhydra2",
+		"http://nzbhydra2:5076/nzbhydra2/torznab",
+		"http://prowlarr:9696/prowlarr/3/",
+		"http://jackett:9117/jackett/api/v2.0/indexers/all/results/torznab/",
+		"https://indexer.example.com/api",
+		"http://bob:hunter2@127.0.0.1:7777/secret?passkey=secret",
+	}
+	for range 2 {
+		if _, err := rewriterFor(kindSonarr).Write(context.Background(), in); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		for i, w := range want {
+			got := setting(t, filepath.Join(dir, "sonarr.db"), fmt.Sprintf("SELECT Settings FROM Indexers WHERE Id = %d", i+1))
+			if got["baseUrl"] != w || got["apiKey"] != "k" {
+				t.Errorf("%s became %v, want %s", stored[i], got, w)
+			}
+		}
+	}
+}
+
+func TestAClientBehindNginxIsTheOnlyAppOfItsKind(t *testing.T) {
+	dir := t.TempDir()
+	newDB(t, filepath.Join(dir, "sonarr.db"), append(sonarrSchema(),
+		`INSERT INTO DownloadClients (Id, Name, Enable, Implementation, Settings) VALUES
+			(1, 'rt', 1, 'RTorrent', '{"host":"127.0.0.1","port":443,"useSsl":true,"urlBase":"/alice"}')`)...)
+	in := swizzinInput(t, dir)
+	rep, err := rewriterFor(kindSonarr).Write(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Write: %v (%v)", err, addressStrings(rep.Unclassified))
+	}
+	got := setting(t, filepath.Join(dir, "sonarr.db"), "SELECT Settings FROM DownloadClients WHERE Id = 1")
+	if got["host"] != "rtorrent" || got["port"] != float64(5000) || got["useSsl"] != false {
+		t.Errorf("the client is %v, want s5n's rTorrent", got)
+	}
+	if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, `"rt" used 127.0.0.1:443`) {
+		t.Errorf("the notes don't say where the client went: %s", notes)
+	}
+	if len(rep.Owned) != 1 || rep.Owned[0].Target != "rtorrent" {
+		t.Errorf("owned = %+v, want rTorrent's client", rep.Owned)
+	}
+}

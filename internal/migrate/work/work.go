@@ -8,6 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/swizzin/s5n/internal/say"
 )
@@ -30,11 +34,57 @@ func New(under string) (string, func(), error) {
 	} else {
 		return "", none, fmt.Errorf("a private directory beside %s: %w", under, err)
 	}
-	dir, err := os.MkdirTemp(under, "box-work-") //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
+	removeAbandoned(under)
+	dir, err := os.MkdirTemp(under, prefix) //nolint:forbidigo // a 0700 directory under a random name: mkdir is atomic, nothing can be planted
 	if err != nil {
 		return "", none, fmt.Errorf("a private directory in %s: %w", under, err)
 	}
-	remove := func() { os.RemoveAll(dir) } //nolint:forbidigo // the 0700 directory this run made under a random name
+	lock, lockErr := hold(dir)
+	remove := func() {
+		os.RemoveAll(dir) //nolint:forbidigo // the 0700 directory this run made under a random name
+		if lockErr == nil {
+			lock.Close()
+		}
+	}
 	forget := say.BeforeQuit(remove)
 	return dir, func() { remove(); forget() }, nil
+}
+
+const prefix = "box-work-"
+
+const startingUp = time.Minute
+
+func hold(dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func removeAbandoned(under string) {
+	entries, err := os.ReadDir(under)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) < startingUp {
+			continue
+		}
+		dir := filepath.Join(under, e.Name())
+		lock, err := hold(dir)
+		if err != nil {
+			continue
+		}
+		os.RemoveAll(dir) //nolint:forbidigo // a 0700 directory an earlier run made here and no run holds
+		lock.Close()
+	}
 }

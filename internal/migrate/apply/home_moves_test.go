@@ -669,6 +669,9 @@ func TestRollbackRefusesAfterEnableOrNewBoxData(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "will not roll back") {
 			t.Fatalf("Rollback = %v, want the new-box data refusal", err)
 		}
+		if CanRollBack(f.configRoot, f.raw) {
+			t.Error("CanRollBack offers a rollback that refuses")
+		}
 		if !exists(f.target1) || exists(filepath.Join(f.home, "Media")) {
 			t.Error("a refused rollback moved data back")
 		}
@@ -801,9 +804,19 @@ func TestRollbackBeforeAnythingMovedGoesBackToSwizzin(t *testing.T) {
 		app.Kind, app.Source = plan.Swizzin, name
 		f.p.Apps[name] = app
 	}
+	staged := filepath.Join(f.configRoot, stateName(PlanID(f.raw)), "sonarr")
+	if err := os.MkdirAll(staged, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	res, err := Rollback(t.Context(), f.p, f.raw, f.env(&fakeValues{}, yes(t, &Summary{})))
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
+	}
+	if !CanRollBack(f.configRoot, f.raw) || CanRollBack("", f.raw) {
+		t.Error("CanRollBack disagrees with a rollback that worked")
+	}
+	if exists(staged) {
+		t.Error("rollback left the copy of the settings it had not put in place yet")
 	}
 	if len(res.Restart) == 0 || strings.Join(res.RemovedConfigs, ",") != "sonarr" || exists(filepath.Join(f.configRoot, "sonarr")) {
 		t.Fatalf("result %+v; want sonarr's copy removed", res)

@@ -996,3 +996,11 @@ func TestAnAppBoxDoesNotMoveKeepsItsService(t *testing.T) {
 		t.Errorf("box would turn off: %s", state)
 	}
 }
+
+func TestJackettBringsTheDefinitionsAPersonAdded(t *testing.T) {
+	f := stockFixture(t, stockByLock("jackett")...)
+	f.home(".config/cardigann/definitions/mine.yml", "id: mine\n")
+	if got := stockEntries(t, f, "jackett"); got["cardigann/definitions"] != path.Join(stockHome, ".config/cardigann/definitions") {
+		t.Errorf("entries = %v, want the definitions", got)
+	}
+}

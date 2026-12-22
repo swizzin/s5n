@@ -514,7 +514,7 @@ apps:
     # Deluge is its torrent downloader too, and that is the one call not over http: the daemon's
     # own RPC port, which the chart's policy admits to autobrr's pods alone (templates/
     # networkpolicy.yaml), so this list gives it Deluge's web port and Deluge's pod gives it 58846.
-    calls: [qbittorrent, transmission, rtorrent, deluge, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr]
+    calls: [qbittorrent, transmission, rtorrent, deluge, qui, sabnzbd, nzbget, sonarr, radarr, lidarr, prowlarr, jackett, nzbhydra2]
     # Its API keys work through the Gateway without the box's login; the auth routes stay
     # behind it, so its password sign-in is reached only through the portal.
     clientPaths: [/api]

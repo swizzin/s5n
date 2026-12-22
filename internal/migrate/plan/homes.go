@@ -142,14 +142,14 @@ func (p *Plan) checkHomeMoveRules(users []homeguard.User, root string) []string 
 		app := p.Apps[name]
 		for i, r := range app.Paths {
 			at := fmt.Sprintf("apps.%s paths[%d]", name, i)
-			if r.Default && r.From == r.To && ruleEntersHome(r.To, users) {
+			if r.Default && r.From == r.To && ruleEntersHome(r.To, loginUsers(users)) {
 				problems = append(problems, fmt.Sprintf("%s uses %s, and box won't move that folder, so %s couldn't see it on s5n. Point %s at a folder you use for downloads or media, or remove it there, then run discover again", name, r.From, name, name))
 				continue
 			}
-			if ruleEntersHome(r.To, users) {
+			if r.From != r.To && ruleEntersHome(r.To, users) || ruleEntersHome(r.To, loginUsers(users)) {
 				problems = append(problems, fmt.Sprintf("%s: to %s maps into a login home, which box cannot mount into apps; map it under the data root", at, r.To))
 			}
-			if !underPasswdHome(r.From, users) {
+			if r.From == r.To || !underPasswdHome(r.From, users) {
 				continue
 			}
 			if r.To == "/config" || strings.HasPrefix(r.To, "/config/") {
@@ -265,6 +265,16 @@ func underPasswdHome(p string, users []homeguard.User) bool {
 	}
 	head, tail, ok := strings.Cut(rest, "/")
 	return ok && head != "" && head != "s5n" && tail != ""
+}
+
+func loginUsers(users []homeguard.User) []homeguard.User {
+	var out []homeguard.User
+	for _, u := range users {
+		if u.IsLogin() {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // ruleEntersHome reports whether a path rule's target is a login home or inside one.
