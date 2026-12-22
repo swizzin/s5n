@@ -202,6 +202,16 @@ func TestCutInProgress(t *testing.T) {
 	}{
 		{name: "the version is above every tag", version: "0.7.4", tags: []string{"s5n-v0.7.2", "s5n-v0.7.3"}, want: true},
 		{name: "no s5n-v tag at all", version: "0.7.3", want: true},
+		{name: "an rc above the stable tags is a cut in progress", version: "0.9.0-rc.1", tags: []string{"s5n-v0.8.35"}, want: true},
+		{name: "the next rc above the previous rc is a cut in progress", version: "0.9.0-rc.2", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0-rc.1"}, want: true},
+		{name: "the stable cut above the rc tags is a cut in progress", version: "0.9.0", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0-rc.1", "s5n-v0.9.0-rc.2"}, want: true},
+		{name: "an rc already tagged is not a cut", version: "0.9.0-rc.1", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0-rc.1"}},
+		{name: "a stable already tagged after rc tags is not a cut", version: "0.9.0", tags: []string{"s5n-v0.9.0-rc.1", "s5n-v0.9.0"}},
+		{name: "build metadata on another tag is not this stable tag", version: "0.9.0", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0+build"}, want: true},
+		{name: "a coerced non-version tag does not tag the stable cut", version: "0.9.0", tags: []string{"s5n-v0.9", "s5n-vv0.9.0"}, want: true},
+		{name: "a newer rc line does not suppress a stable patch cut", version: "0.8.36", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0-rc.1"}, want: true},
+		{name: "an rc cut behind a newer rc is not in progress", version: "0.9.0-rc.1", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0-rc.2"}},
+		{name: "an rc cut below a stable release is not in progress", version: "0.9.0-rc.1", tags: []string{"s5n-v0.8.35", "s5n-v0.9.0"}},
 		{name: "the version is already tagged", version: "0.7.3", tags: []string{"s5n-v0.7.2", "s5n-v0.7.3"}},
 		{name: "an automatic patch release is above the version", version: "0.7.3", tags: []string{"s5n-v0.7.4"}},
 		{name: "the version is not a version", version: "next", wantErr: true},
@@ -257,6 +267,53 @@ func TestMinBoxReadsThisCatalog(t *testing.T) {
 	}
 	if err := checkMinBoxCatalog(root, f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestPreviousK0sSkipsPrereleases: the tag before a release is the newest
+// stable tag, so an rc above it never becomes the k0s floor.
+func TestPreviousK0sSkipsPrereleases(t *testing.T) {
+	stablePath := filepath.Join("..", "..", platformFile)
+	stablePlatform, err := os.ReadFile(stablePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stablePin, err := readPlatformK0s(stablePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-b", "main")
+	writeFile(t, dir, platformFile, stablePlatform)
+	commitAll(t, dir, "the stable platform")
+	gitIn(t, dir, "tag", "s5n-v0.2.0")
+
+	rcPlatform := string(stablePlatform)
+	at := strings.Index(rcPlatform, "k0s: ")
+	if at < 0 {
+		t.Fatalf("the shipped %s has no k0s pin", platformFile)
+	}
+	end := strings.IndexByte(rcPlatform[at:], '\n')
+	if end < 0 {
+		end = len(rcPlatform) - at
+	}
+	rcPlatform = rcPlatform[:at] + "k0s: v1.99.0+k0s.0" + rcPlatform[at+end:]
+	writeFile(t, dir, platformFile, []byte(rcPlatform))
+	commitAll(t, dir, "an rc platform pin")
+	gitIn(t, dir, "tag", "s5n-v0.9.0-rc.1")
+	gitIn(t, dir, "tag", "s5n-v0.9.0-rc.2")
+
+	p := planner{root: dir}
+	out, err := p.git("tag", "--list", tagPrefix+"*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, tag, err := previousK0s(p, strings.Fields(out))
+	if err != nil {
+		t.Fatalf("previousK0s: %v", err)
+	}
+	if tag != "s5n-v0.2.0" || pin != stablePin {
+		t.Fatalf("previousK0s = %q from %q, want %q from s5n-v0.2.0 (rc tags skipped)", pin, tag, stablePin)
 	}
 }
 
@@ -319,6 +376,10 @@ func TestMinBoxIsThisRelease(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "the floor is this release", f: chartFloors{Version: "0.8.0", MinBox: "0.8.0"}, want: true},
+		{name: "an rc chart names its own rc box", f: chartFloors{Version: "0.9.0-rc.1", MinBox: "0.9.0-rc.1"}, want: true},
+		{name: "the stable cut after rc tags names its own box", f: chartFloors{Version: "0.9.0", MinBox: "0.9.0"}, want: true},
+		{name: "an rc floor above an older rc is above its own version", f: chartFloors{Version: "0.9.0-rc.1", MinBox: "0.9.0-rc.2"}, wantErr: true},
+		{name: "an rc floor at the stable release is above its own version", f: chartFloors{Version: "0.9.0-rc.1", MinBox: "0.9.0"}, wantErr: true},
 		{name: "the floor is an older box", f: chartFloors{Version: "0.8.0", MinBox: "0.7.0"}},
 		{name: "a patch keeps an older floor", f: chartFloors{Version: "0.8.3", MinBox: "0.8.0"}},
 		{name: "the floor is above the release", f: chartFloors{Version: "0.8.0", MinBox: "0.9.0"}, wantErr: true},

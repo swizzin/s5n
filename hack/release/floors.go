@@ -12,6 +12,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/swizzin/s5n/hack/internal/releasefiles"
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/update"
 )
@@ -96,16 +97,28 @@ func checkUpgradeFrom(chartPath, e2ePath string) (chartFloors, error) {
 // s5n-v<version> tag exists and the version is above every s5n-v* tag. Between releases the
 // version is already tagged, or lags an automatic patch release cut above it.
 func cutInProgress(version string, tags []string) (bool, error) {
-	v, err := semver.NewVersion(version)
+	v, err := semver.StrictNewVersion(version)
 	if err != nil {
 		return false, fmt.Errorf("%s version %q is not a version: %w", chartFile, version, err)
 	}
-	for _, tag := range tags {
-		sv, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(tag), tagPrefix))
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		rawVersion, ok := strings.CutPrefix(tag, tagPrefix)
+		if !ok {
+			continue
+		}
+		sv, err := semver.StrictNewVersion(rawVersion)
 		if err != nil {
 			continue
 		}
-		if !sv.LessThan(v) {
+		if rawVersion == version {
+			return false, nil
+		}
+		// A prerelease on another line does not put a stable patch cut behind it.
+		if sv.Prerelease() != "" && v.Prerelease() == "" {
+			continue
+		}
+		if sv.GreaterThan(v) {
 			return false, nil
 		}
 	}
@@ -278,21 +291,11 @@ func readPlatformK0s(path string) (string, error) {
 	return pins.K0s, nil
 }
 
-// previousK0s is the highest published release's k0s pin and the tag it was read from. A
-// tag with no platform.yaml is a release from before the platform layer, and no previous
-// pin to compare with.
+// previousK0s is the highest stable published release's k0s pin and the tag it was
+// read from. A tag with no platform.yaml is a release from before the platform layer,
+// and no previous pin to compare with.
 func previousK0s(p planner, tags []string) (string, string, error) {
-	var newest *semver.Version
-	tag := ""
-	for _, t := range tags {
-		v, err := semver.NewVersion(strings.TrimPrefix(strings.TrimSpace(t), tagPrefix))
-		if err != nil {
-			continue
-		}
-		if newest == nil || v.GreaterThan(newest) {
-			newest, tag = v, strings.TrimSpace(t)
-		}
-	}
+	tag := releasefiles.NewestStableTag(tags, tagPrefix, "")
 	if tag == "" {
 		return "", "", nil
 	}

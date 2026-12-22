@@ -5,19 +5,27 @@
 #                   the registry does not have that tag yet, and the chart at
 #                   oci://ghcr.io/swizzin/charts/s5n, version and appVersion
 #                   both <version>, the s5n image named by tag and digest. An
-#                   image whose inputs did not change since the previous
+#                   image whose inputs did not change since the previous stable
 #                   release is not built: the chart names that release's tag
 #                   and digest. Its GitHub release lists the app images and
-#                   the platform pins that moved since the last s5n-v* tag,
-#                   and is never marked latest. It also carries chart.sig: the
-#                   signature over the chart manifest digest box pulls, which
-#                   box checks before it installs a chart.
+#                   the platform pins that moved since the last stable s5n-v*
+#                   tag, and is never marked latest. It also carries chart.sig:
+#                   the signature over the chart manifest digest box pulls,
+#                   which box checks before it installs a chart.
 #   box-v<version>  publishes box's binaries, sha256sums.txt and the signature
 #                   over it as the assets of a GitHub release marked latest, so
 #                   releases/latest always means box. Only a maintainer's tag
 #                   cuts one: box's own code is released by hand, and a platform
 #                   patch ships in the chart, so there is nothing for a bot to
 #                   decide.
+#
+# A prerelease is a maintainer's tag push, s5n-v<version>-rc.<n> or
+# box-v<version>-rc.<n>: it signs with the same release-signing key and is
+# published as a GitHub prerelease, so a stable box never selects an rc unasked.
+# The chart release stays --latest=false; a box release is --prerelease
+# --latest=false for an rc, so releases/latest keeps the newest stable box.
+# route derives prerelease from semver (build metadata is not a prerelease) and a
+# called workflow refuses a prerelease: an rc is only ever a tag push.
 #
 # A tag pushed with the default GITHUB_TOKEN starts no workflow, so the job that
 # decides a push to main may release (ci.yaml) cannot reach this one by pushing
@@ -51,7 +59,8 @@
 # tag/input and packages with `helm package --version/--app-version`, because
 # the workflow never commits to main: Chart.yaml still carries the previous
 # patch. The automatic version is checked to be the same major.minor as
-# Chart.yaml, one patch above the previous s5n-v* tag.
+# Chart.yaml, one patch above the previous stable s5n-v* tag, and never a
+# prerelease.
 #
 # Actions are pinned by commit; the comment names the tag the commit belongs to.
 # Tool binaries are fetched and sha256-checked the way test.yaml does it.
@@ -110,6 +119,7 @@ jobs:
       version: ${{ steps.route.outputs.version }}
       ref: ${{ steps.route.outputs.ref }}
       automated: ${{ steps.route.outputs.automated }}
+      prerelease: ${{ steps.route.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The check is hack/release.sh's, so test.yaml's rehearsal decides these
@@ -132,8 +142,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.route.outputs.ref }}
-          fetch-depth: 0 # tags: the automatic check needs the previous s5n-v*
-      - name: the version is the chart's, or one patch above the last tag
+          fetch-depth: 0 # tags: the automatic check needs the previous stable s5n-v*
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: the version is the chart's, or one patch above the last stable tag
         env:
           VERSION: ${{ needs.route.outputs.version }}
           AUTOMATED: ${{ needs.route.outputs.automated }}
@@ -185,10 +198,11 @@ jobs:
             exit 0
           }
           git fetch --tags --force --quiet
-          prev=$(git tag --list 's5n-v*' | sed 's/^s5n-v//' | { grep -vx "$VERSION" || true; } | sort -V | tail -1)
-          if [[ -z "$prev" ]]; then
-            build "no previous s5n-v* tag"
+          prev_tag=$(go run ./hack/release previous-tag --family s5n --exclude "s5n-v${VERSION}")
+          if [[ -z "$prev_tag" ]]; then
+            build "no previous stable s5n-v* tag"
           fi
+          prev="${prev_tag#s5n-v}"
           # The chart that release published names its image: the committed variants.yaml
           # keeps its ""s, so the released chart is the only place a tag and digest are.
           dir="${RUNNER_TEMP}/previous"
@@ -495,15 +509,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.route.outputs.version }}
+          PRERELEASE: ${{ needs.route.outputs.prerelease }}
         run: |
           set -euo pipefail
           # Never latest: releases/latest means box, so a host's install curl
-          # always fetches a box, never a chart.
+          # always fetches a box, never a chart. An rc is a prerelease, still never latest.
+          args=(--latest=false --verify-tag)
+          if [[ "$PRERELEASE" = true ]]; then
+            args+=(--prerelease)
+          fi
           gh release create "s5n-v${VERSION}" \
             --title "s5n ${VERSION}" \
             --notes-file "${RUNNER_TEMP}/body.md" \
-            --latest=false \
-            --verify-tag \
+            "${args[@]}" \
             "${RUNNER_TEMP}/signed/chart.sig"
 
   # ---- box: the binaries ------------------------------------------------------
@@ -557,14 +575,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.route.outputs.version }}
+          PRERELEASE: ${{ needs.route.outputs.prerelease }}
         run: |
           set -euo pipefail
           # Latest: releases/latest/download/box-linux-<arch> is how README's
-          # install curl finds box, so the newest box must be the newest release.
+          # install curl finds box, so the newest stable box is the newest release.
+          # An rc is --prerelease --latest=false and never moves releases/latest.
+          args=(--latest=true)
+          if [[ "$PRERELEASE" = true ]]; then
+            args=(--prerelease --latest=false)
+          fi
           gh release create "box-v${VERSION}" \
             --title "box ${VERSION}" \
             --generate-notes \
-            --latest=true \
+            "${args[@]}" \
             --verify-tag \
             dist/box-linux-amd64 dist/box-linux-arm64 dist/sha256sums.txt dist/sha256sums.txt.sig
 
