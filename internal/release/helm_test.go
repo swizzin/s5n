@@ -14,6 +14,7 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
 	v1release "helm.sh/helm/v4/pkg/release/v1"
@@ -371,11 +372,13 @@ func TestClearFailedInstallRemovesOnlyWhatNeverRan(t *testing.T) {
 	for name, tc := range map[string]struct {
 		statuses []common.Status
 		age      time.Duration
+		alone    bool
 		want     string
 	}{
 		"failed first install":    {statuses: []common.Status{common.StatusFailed}},
 		"interrupted long ago":    {statuses: []common.Status{common.StatusPendingInstall}, age: 2 * time.Hour},
 		"may still be running":    {statuses: []common.Status{common.StatusPendingInstall}, want: "may still be installing"},
+		"no other run":            {statuses: []common.Status{common.StatusPendingInstall}, alone: true},
 		"a revision ran":          {statuses: []common.Status{common.StatusSuperseded, common.StatusFailed}, want: "roll back to revision 1"},
 		"deployed":                {statuses: []common.Status{common.StatusDeployed}, want: "not a failed first install"},
 		"nothing to clear at all": {want: "not a failed first install"},
@@ -383,6 +386,7 @@ func TestClearFailedInstallRemovesOnlyWhatNeverRan(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := helmWithReleases(t)
 			h.cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+			h.Alone = tc.alone
 			for i, status := range tc.statuses {
 				rel := &v1release.Release{
 					Name: h.Release, Namespace: h.Namespace, Version: i + 1,
@@ -406,4 +410,53 @@ func TestClearFailedInstallRemovesOnlyWhatNeverRan(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpgradeAfterAKilledRun(t *testing.T) {
+	chart := &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "s5n", Version: "0.4.0", APIVersion: "v2"}}
+	path, err := chartutil.Save(chart, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []common.Status{common.StatusPendingUpgrade, common.StatusPendingRollback} {
+		t.Run(string(status), func(t *testing.T) {
+			h := helmLeftPending(t, chart, status)
+			upgrade := func() (int, error) {
+				return h.Upgrade(context.Background(), Chart{Ref: "test", Archive: archive}, map[string]any{})
+			}
+			if _, err := upgrade(); err == nil || !strings.Contains(err.Error(), "in progress") {
+				t.Fatalf("Upgrade beside another run = %v, want Helm's refusal", err)
+			}
+			h.Alone = true
+			if rev, err := upgrade(); err != nil || rev != 3 {
+				t.Fatalf("Upgrade = %d, %v, want revision 3", rev, err)
+			}
+			state, err := h.State(context.Background())
+			if err != nil || state.Revision != 3 || !state.Deployed() {
+				t.Fatalf("State = %+v, %v", state, err)
+			}
+		})
+	}
+}
+
+// helmLeftPending is a deployed release whose next revision a run never finished.
+func helmLeftPending(t *testing.T, chart *chartv2.Chart, status common.Status) *Helm {
+	t.Helper()
+	h := helmWithReleases(t)
+	h.cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+	h.cfg.Capabilities = chartcommon.DefaultCapabilities
+	h.SkipHooks = true
+	for i, s := range []common.Status{common.StatusDeployed, status} {
+		if err := h.cfg.Releases.Create(&v1release.Release{
+			Name: h.Release, Namespace: h.Namespace, Version: i + 1,
+			Info: &v1release.Info{Status: s, LastDeployed: time.Now()}, Chart: chart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h
 }

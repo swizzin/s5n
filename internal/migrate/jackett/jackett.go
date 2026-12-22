@@ -105,7 +105,7 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 
 	indexers := countIndexers(in.Dir)
 	if indexers > 0 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("carried its API key and %s; add each one's Torznab feed to an Arr by hand, as on the source", indexerCount(indexers)))
+		rep.Notes = append(rep.Notes, fmt.Sprintf("carried its API key and %s", indexerCount(indexers)))
 	}
 
 	for key, n := range counts {

@@ -60,7 +60,9 @@ s5n decides a few settings itself, so these will change:
 - New downloads go to `/data/downloads`, with a folder for each category, such as
   `/data/downloads/tv`. Your current torrents stay where the move puts them.
 - Sonarr and Radarr are connected to every download client you have on s5n.
-- Indexers that use your Jackett, NZBHydra2 or Prowlarr will use the ones on s5n.
+- Indexers that use your Jackett, NZBHydra2 or Prowlarr will use the ones on s5n. If you set
+  one up with your domain or IP address instead of `localhost`, box might not move it. The
+  report lists the ones to change by hand.
 - Each torrent client gets a new port for peers. If your server is behind a router or a
   firewall, [open the new ones](/guides/firewall/).
 - Netronome keeps your results and schedules, but the settings in its `config.toml` go back

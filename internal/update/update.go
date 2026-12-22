@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -55,6 +56,9 @@ type Cluster interface {
 	// Scale sets every StatefulSet of one app, instances included. An app with
 	// none is not an error: there is nothing to stop.
 	Scale(ctx context.Context, app string, replicas int32) error
+	// StopToCopy is Scale to zero, marked so the next run starts the app again if this
+	// one is killed.
+	StopToCopy(ctx context.Context, app string) error
 	// Gone reports whether every pod of that app is gone.
 	Gone(ctx context.Context, app string) (bool, error)
 	// Health reads whether every StatefulSet is ready and which moved apps keep
@@ -1236,6 +1240,15 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		}
 	}
 
+	if err := keepEarlierCopies(ctx, cluster, &step); err != nil {
+		handle.Failed(err)
+		return err
+	}
+	for _, app := range step.Moving {
+		if step.Images[app].Earlier {
+			r.Rows([]say.Row{{Mark: say.MarkNote, Name: app, Facts: []string{"already moved by an earlier update. box will keep the copy from before that"}}})
+		}
+	}
 	copied := step.Copied()
 	var taken Taken
 	if len(copied) > 0 {
@@ -1250,7 +1263,7 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		}
 		// Down to the apply, nothing has moved the release: start the apps
 		// again and return the step's error.
-		if err := scaleApps(ctx, cluster, copied, 0); err != nil {
+		if err := stopToCopy(ctx, cluster, copied); err != nil {
 			u.startAgain(ctx, cluster, copied)
 			err = fmt.Errorf("update %s to %s: stopping %s: %w", res.Name, step.To, strings.Join(copied, ", "), err)
 			handle.Failed(err)
@@ -1350,6 +1363,40 @@ func (u *Updater) take(ctx context.Context, rel Release, cluster Cluster, snaps 
 		Apps: movedApps(step, rolledBack),
 	})
 	return nil
+}
+
+// keepEarlierCopies takes no new copy of an app with an instance already on the step's
+// image: an update that was stopped or failed moved it, so its config may be the new
+// version's. The copy that update made is what `box rollback` puts back.
+func keepEarlierCopies(ctx context.Context, cluster Cluster, step *StepPlan) error {
+	copied := step.Copied()
+	if len(copied) == 0 {
+		return nil
+	}
+	running, err := cluster.Running(ctx)
+	if err != nil {
+		return err
+	}
+	step.Images = maps.Clone(step.Images)
+	for _, app := range copied {
+		change := step.Images[app]
+		if sameImage(change.Ran, change.MovedTo) || !runsAny(running[app], change.MovedTo) {
+			continue
+		}
+		change.Snapshot, change.Earlier = false, true
+		step.Images[app] = change
+	}
+	return nil
+}
+
+// runsAny reports whether an instance asks for image.
+func runsAny(run Running, image snapshot.ImageRef) bool {
+	for _, asked := range run.Images {
+		if sameImage(asked, image) {
+			return true
+		}
+	}
+	return false
 }
 
 // wire applies the step's release once more with hooks on: the step's one run of
@@ -1454,7 +1501,7 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 		if health, herr := cluster.Health(cctx, step.Moving); herr == nil {
 			var down []string
 			for _, app := range health.NotReady {
-				if step.Images[app].Snapshot {
+				if step.Images[app].Snapshot || step.Images[app].Earlier {
 					down = append(down, app)
 				}
 			}
@@ -1493,6 +1540,15 @@ func rollbackRows(apps []string) []say.Row {
 func scaleApps(ctx context.Context, cluster Cluster, apps []string, replicas int32) error {
 	for _, app := range apps {
 		if err := cluster.Scale(ctx, app, replicas); err != nil {
+			return fmt.Errorf("%s: %w", app, err)
+		}
+	}
+	return nil
+}
+
+func stopToCopy(ctx context.Context, cluster Cluster, apps []string) error {
+	for _, app := range apps {
+		if err := cluster.StopToCopy(ctx, app); err != nil {
 			return fmt.Errorf("%s: %w", app, err)
 		}
 	}

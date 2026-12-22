@@ -75,7 +75,7 @@ func thisBoxRelease(kubeconfig, recordPath, grantPath, valuesPath string) (relea
 	if err != nil {
 		return nil, nil
 	}
-	helm, err := release.NewHelm(kc, namespace, release.ReleaseName)
+	helm, err := newHelm(kc, namespace)
 	if err != nil {
 		return nil, err
 	}

@@ -23,41 +23,15 @@ func configRoot(t *testing.T) string {
 	return root
 }
 
-func TestSharedLocksNest(t *testing.T) {
-	root := configRoot(t)
-	first, err := Shared(root, os.Geteuid())
-	if err != nil {
-		t.Fatalf("first Shared: %v", err)
-	}
-	defer first.Close()
-	second, err := Shared(root, os.Geteuid())
-	if err != nil {
-		t.Fatalf("second Shared while the first is held: %v", err)
-	}
-	second.Close()
-}
-
-func TestExclusiveIsRefusedWhileShared(t *testing.T) {
-	root := configRoot(t)
-	held, err := Shared(root, os.Geteuid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
-	if _, err := Exclusive(root, os.Geteuid()); !errors.Is(err, ErrBusy) {
-		t.Fatalf("Exclusive beside a shared lock = %v, want ErrBusy", err)
-	}
-}
-
-func TestSharedIsRefusedWhileExclusive(t *testing.T) {
+func TestOneHolderAtATime(t *testing.T) {
 	root := configRoot(t)
 	held, err := Exclusive(root, os.Geteuid())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if _, err := Shared(root, os.Geteuid()); !errors.Is(err, ErrBusy) {
-		t.Fatalf("Shared beside an exclusive lock = %v, want ErrBusy", err)
+	if _, err := Exclusive(root, os.Geteuid()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("a second holder = %v, want ErrBusy", err)
 	}
 }
 
@@ -68,7 +42,7 @@ func TestBusyNamesTheLockFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	_, err = Shared(root, os.Geteuid())
+	_, err = Exclusive(root, os.Geteuid())
 	if err == nil || !strings.Contains(err.Error(), Path(root)) {
 		t.Fatalf("busy error = %v, want it to name %s", err, Path(root))
 	}
@@ -76,7 +50,7 @@ func TestBusyNamesTheLockFile(t *testing.T) {
 
 func TestMissingConfigRootIsNoLock(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "not-there")
-	l, err := Shared(root, os.Geteuid())
+	l, err := Exclusive(root, os.Geteuid())
 	if err != nil {
 		t.Fatalf("Shared on a missing config root = %v, want no error", err)
 	}
@@ -88,7 +62,7 @@ func TestMissingConfigRootIsNoLock(t *testing.T) {
 
 func TestCreatesBoxAndLockForTheirOwner(t *testing.T) {
 	root := configRoot(t)
-	l, err := Shared(root, os.Geteuid())
+	l, err := Exclusive(root, os.Geteuid())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,9 +88,7 @@ func TestCreatesBoxAndLockForTheirOwner(t *testing.T) {
 	}
 }
 
-// A tree the lock cannot be taken in must not stop a command that ran before there was a
-// lock; box preset is the one that refuses it.
-func TestSharedGoesAheadWhereTheLockCannotBeTaken(t *testing.T) {
+func TestRefusesATreeItCannotLock(t *testing.T) {
 	for name, spoil := range map[string]func(root string) error{
 		"linked .box": func(root string) error { return os.Symlink(t.TempDir(), filepath.Join(root, ".box")) },
 		"a file at .box": func(root string) error {
@@ -129,9 +101,6 @@ func TestSharedGoesAheadWhereTheLockCannotBeTaken(t *testing.T) {
 		root := t.TempDir()
 		if err := spoil(root); err != nil {
 			t.Fatal(err)
-		}
-		if l, err := Shared(root, os.Geteuid()); l != nil || err != nil {
-			t.Errorf("%s: Shared = %v, %v; want no lock and no error", name, l, err)
 		}
 		if l, err := Exclusive(root, os.Geteuid()); l != nil || err == nil {
 			t.Errorf("%s: Exclusive = %v, %v; want a refusal", name, l, err)
@@ -259,13 +228,13 @@ func TestAConfigRootUnderALinkedDirectoryIsLocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Exclusive under a linked directory: %v", err)
 	}
-	if _, err := Shared(root, os.Geteuid()); !errors.Is(err, ErrBusy) {
+	if _, err := Exclusive(root, os.Geteuid()); !errors.Is(err, ErrBusy) {
 		t.Errorf("Shared beside an exclusive lock under a linked directory = %v, want ErrBusy", err)
 	}
 	if err := exclusive.Close(); err != nil {
 		t.Fatal(err)
 	}
-	shared, err := Shared(root, os.Geteuid())
+	shared, err := Exclusive(root, os.Geteuid())
 	if err != nil || shared == nil {
 		t.Fatalf("Shared under a linked directory = %v, %v; want the lock", shared, err)
 	}
@@ -290,9 +259,6 @@ func TestAConfigRootThatIsALinkIsStillRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(base, "config")
-	if l, err := Shared(root, os.Geteuid()); l != nil || err != nil {
-		t.Fatalf("Shared on a config root that is a link = %v, %v; want no lock and no error", l, err)
-	}
 	if _, err := Exclusive(root, os.Geteuid()); err == nil || errors.Is(err, ErrBusy) {
 		t.Fatalf("Exclusive on a config root that is a link = %v, want a refusal", err)
 	}
@@ -316,9 +282,6 @@ func TestAConfigRootAnotherUserOwnsIsRefused(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chown(root, 0, 0) })
 	}
 	uid := owner + 1
-	if l, err := Shared(root, uid); l != nil || err != nil {
-		t.Fatalf("Shared on a config root owned by %d, for %d = %v, %v; want no lock and no error", owner, uid, l, err)
-	}
 	if _, err := Exclusive(root, uid); err == nil || errors.Is(err, ErrBusy) {
 		t.Fatalf("Exclusive on a config root owned by %d, for %d = %v, want a refusal", owner, uid, err)
 	}
@@ -452,27 +415,13 @@ func warnLines(host Host) (Host, func() []string) {
 	return host, func() []string { return lines }
 }
 
-func TestRootSharedLocksNest(t *testing.T) {
-	root := configRoot(t)
-	host := rootHost(t)
-	first, err := host.Take(context.Background(), root, os.Geteuid(), ModeShared)
-	if err != nil {
-		t.Fatalf("first root Shared: %v", err)
-	}
-	defer first.Close()
-	second, err := host.Take(context.Background(), root, os.Geteuid(), ModeShared)
-	if err != nil {
-		t.Fatalf("second root Shared beside the first: %v", err)
-	}
-	second.Close()
-}
-
-func TestRootAndPresetRefuseEachOther(t *testing.T) {
+func TestRootHoldersRefuseEachOther(t *testing.T) {
 	root := configRoot(t)
 	host := rootHost(t)
 	for _, c := range []struct{ held, want Mode }{
-		{ModeShared, ModeExclusive},
-		{ModeExclusive, ModeShared},
+		{ModeWriter, ModeWriter},
+		{ModeWriter, ModeExclusive},
+		{ModeExclusive, ModeWriter},
 	} {
 		lock, err := host.Take(context.Background(), root, os.Geteuid(), c.held)
 		if err != nil {
@@ -514,7 +463,7 @@ func TestRootLockNamesTheCleanedAbsolutePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if _, err := host.Take(context.Background(), cleaned, os.Geteuid(), ModeShared); !errors.Is(err, ErrBusy) {
+	if _, err := host.Take(context.Background(), cleaned, os.Geteuid(), ModeWriter); !errors.Is(err, ErrBusy) {
 		t.Fatalf("/a/b/../c beside /a/c = %v, want ErrBusy", err)
 	}
 }
@@ -529,11 +478,14 @@ func TestRootWaitsForAUserCommandThenRunsWithoutItsLock(t *testing.T) {
 
 	host, lines := warnLines(rootHost(t))
 	host.Sleep = fastSleep
-	l, err := host.Take(context.Background(), root, os.Geteuid(), ModeShared)
+	l, err := host.Take(context.Background(), root, os.Geteuid(), ModeWriter)
 	if err != nil || l == nil {
 		t.Fatalf("root beside a user's command = %v, %v; want its own lock", l, err)
 	}
 	defer l.Close()
+	if l.Alone() {
+		t.Error("root says it is alone beside a user's command")
+	}
 	got := lines()
 	if len(got) != 2 || !strings.Contains(got[0], "waiting up to") ||
 		!strings.Contains(got[1], "without the user's lock") {
@@ -562,7 +514,7 @@ func TestRootTakesTheUserLockWhenItIsReleased(t *testing.T) {
 		held.Close()
 		return nil
 	}
-	l, err := host.Take(context.Background(), root, os.Geteuid(), ModeShared)
+	l, err := host.Take(context.Background(), root, os.Geteuid(), ModeWriter)
 	if err != nil || l == nil {
 		t.Fatalf("root took no lock: %v, %v", l, err)
 	}
@@ -587,7 +539,7 @@ func TestRootCancelDuringTheWaitEndsAtOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
-	if _, err := host.Take(ctx, root, os.Geteuid(), ModeShared); !errors.Is(err, context.Canceled) {
+	if _, err := host.Take(ctx, root, os.Geteuid(), ModeWriter); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a cancelled wait = %v, want context.Canceled", err)
 	}
 	if took := time.Since(start); took > 5*time.Second {
@@ -706,7 +658,7 @@ func TestABadRootLockDirectoryIsRefused(t *testing.T) {
 			if _, err := host.Take(context.Background(), root, os.Geteuid(), ModeExclusive); err == nil || errors.Is(err, ErrBusy) {
 				t.Fatalf("preset with %s for root's directory = %v, want a refusal", c.name, err)
 			}
-			l, err := host.Take(context.Background(), root, os.Geteuid(), ModeShared)
+			l, err := host.Take(context.Background(), root, os.Geteuid(), ModeWriter)
 			if err != nil || l == nil {
 				t.Fatalf("a writer with %s for root's directory = %v, %v; want the user's lock", c.name, l, err)
 			}
@@ -733,7 +685,7 @@ func TestNonRootOpensNoRootLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	host, lines := warnLines(Host{Dir: bad})
-	l, err := host.Take(context.Background(), configRoot(t), os.Geteuid(), ModeShared)
+	l, err := host.Take(context.Background(), configRoot(t), os.Geteuid(), ModeWriter)
 	if err != nil || l == nil {
 		t.Fatalf("a user's lock = %v, %v", l, err)
 	}

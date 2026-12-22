@@ -234,10 +234,10 @@ apps:
     group: indexers
     instances: false
     default: false
-    # It calls nothing inside the release: its indexers are sites on the internet.
     # The Arrs and Prowlarr reach its Newznab API on the pod network, where a feed
     # URL's own key is the credential, and the edge's login is in front of the UI
     # (login: portal).
+    calls: [jackett, prowlarr, sabnzbd, nzbget, sonarr, radarr, lidarr]
     login: portal
     # Its whole configuration: the port, URL base and login type the chart seals,
     # the API key, the users and one entry per indexer with its credential
@@ -483,7 +483,7 @@ apps:
     # title to the ID it searches for, from qui's own pod. Prowlarr is where its cross-seed
     # search imports indexers from (docs/features/search.md at v1.37.0). A missing edge here is
     # a connection the callee refuses with nothing in the app to say so.
-    calls: [qbittorrent, sonarr, radarr, prowlarr]
+    calls: [qbittorrent, sonarr, radarr, prowlarr, jackett, nzbhydra2]
     # Its API keys work through the Gateway without the box's login; the auth routes stay
     # behind it. The client proxy reaches qBittorrent through qui, never its own API.
     clientPaths: [/api, /proxy]

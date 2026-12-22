@@ -222,6 +222,8 @@ type ImageChange struct {
 	// stops and copies the app; one without them is moved uncopied, unstoppable
 	// and never rolled back.
 	Snapshot bool
+	// Earlier says an unfinished update already moved and copied the app.
+	Earlier bool
 }
 
 // movingApps is the enabled apps whose image moves, the ones a pin or hold keeps

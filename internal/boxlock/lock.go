@@ -1,6 +1,5 @@
-// Package boxlock keeps other box commands out while `box preset` has qBittorrent
-// stopped: it takes the lock exclusive, and every command that writes takes it
-// shared, so writers still run beside each other.
+// Package boxlock lets one box command change a seedbox at a time. A command that
+// writes keeps every other one out until it ends.
 //
 // A user's command locks <config root>/.box/lock, a tree the seedbox's user owns: it
 // is anchored on the config root itself, never on a link at that name, and a config
@@ -47,27 +46,21 @@ const (
 	rootPoll = time.Second
 )
 
-// The two lines root leaves while it takes the seedbox user's lock: when the wait
-// begins, and why it went on without the lock.
-var (
-	rootWaitLine = "waiting up to " + say.Duration(rootWait) + " for another box command to finish"
-	rootHeldLine = "another box command is still running: box goes on without the user's lock"
-)
+const rootHeldLine = "another box command is still running: box goes on without the user's lock"
 
 // ErrBusy says another box command holds the lock. A caller that wraps it in a
 // line for the operator should not print it as a failure of this run.
 var ErrBusy = errors.New("another box command holds the lock")
 
-// Mode is what a command asks the lock for: none, shared beside other writers,
-// or exclusive on its own.
+// Mode is what a command asks the lock for.
 type Mode int
 
 const (
 	// ModeNone is a command that writes nothing: it takes no lock.
 	ModeNone Mode = iota
-	// ModeShared is a writer: it runs beside every other shared holder.
-	ModeShared
-	// ModeExclusive is `box preset`: nothing else may hold the lock beside it.
+	// ModeWriter is a command that writes: root's goes on where root's lock cannot be taken.
+	ModeWriter
+	// ModeExclusive is `box preset`: root's refuses there.
 	ModeExclusive
 )
 
@@ -77,29 +70,22 @@ const (
 type Lock struct {
 	files []*os.File
 	tree  *safefs.Tree
+	alone bool
 }
+
+// Alone reports whether this run took every lock another box command would need. It
+// says no when root went on without the user's lock.
+func (l *Lock) Alone() bool { return l != nil && l.alone }
 
 // Path is where one config root's lock lives.
 func Path(configRoot string) string {
 	return filepath.Join(configRoot, boxDir, lockName)
 }
 
-// Shared takes the lock a writer takes; two writers hold it together. uid is who the
-// config root belongs to: the seedbox's user, or root. ErrBusy is its only error: a
-// lock that cannot be taken must not stop a command that runs without one, and
-// Exclusive refuses the same tree.
-func Shared(configRoot string, uid int) (*Lock, error) {
-	l, err := take(configRoot, uid, ModeShared)
-	if err != nil && !errors.Is(err, ErrBusy) {
-		return nil, nil
-	}
-	return l, err
-}
-
-// Exclusive takes the lock `box preset` takes: no other box command holds one
-// beside it. A missing config root is no lock and no error.
+// Exclusive takes the lock `box preset` runs under, and refuses a tree it cannot lock.
+// A missing config root is no lock and no error.
 func Exclusive(configRoot string, uid int) (*Lock, error) {
-	return take(configRoot, uid, ModeExclusive)
+	return take(configRoot, uid)
 }
 
 // Host is the host a command's lock is taken on: whether this run is root, where
@@ -111,6 +97,8 @@ type Host struct {
 	// Dir is root's lock directory; UID is the user it must belong to: root's.
 	Dir string
 	UID int
+	// Wait is how long to wait for another command before ErrBusy; zero is not at all.
+	Wait time.Duration
 	// Sleep waits one poll; nil waits for real. Every poll is rootPoll long.
 	Sleep func(context.Context, time.Duration) error
 	// Warn prints a line: the wait beginning, or why root went on without a lock.
@@ -126,29 +114,56 @@ func (h Host) Take(ctx context.Context, configRoot string, uid int, mode Mode) (
 		return nil, nil
 	}
 	if !h.Root {
-		return take(configRoot, uid, mode)
+		l, err := h.waitFor(ctx, h.Wait, func() (*Lock, error) { return take(configRoot, uid) })
+		if l != nil {
+			l.alone = true
+		}
+		return l, err
 	}
-	root, err := h.takeRoot(configRoot, mode)
+	root, err := h.waitFor(ctx, h.Wait, func() (*Lock, error) { return h.takeRoot(configRoot) })
 	switch {
-	case errors.Is(err, ErrBusy):
+	case errors.Is(err, ErrBusy), err != nil && ctx.Err() != nil:
 		return nil, err
 	case err != nil && mode == ModeExclusive:
 		return nil, err
 	case err != nil:
 		h.warn("root's lock is not taken: " + err.Error() + "; this command goes on without it")
 	}
-	user, err := h.courtesy(ctx, configRoot, uid, mode)
+	user, err := h.courtesy(ctx, configRoot, uid)
 	if err != nil {
 		root.Close()
 		return nil, err
 	}
-	return keep(root, user), nil
+	alone := root != nil && user != nil
+	l := keep(root, user)
+	if l != nil {
+		l.alone = alone
+	}
+	return l, nil
+}
+
+// waitFor retries a busy lock for up to budget, and says so once.
+func (h Host) waitFor(ctx context.Context, budget time.Duration, try func() (*Lock, error)) (*Lock, error) {
+	l, err := try()
+	if budget <= 0 || !errors.Is(err, ErrBusy) {
+		return l, err
+	}
+	h.warn("waiting up to " + say.Duration(budget) + " for another box command to finish")
+	for waited := time.Duration(0); waited < budget; waited += rootPoll {
+		if serr := h.sleep(ctx, rootPoll); serr != nil {
+			return nil, serr
+		}
+		if l, err = try(); !errors.Is(err, ErrBusy) {
+			return l, err
+		}
+	}
+	return nil, err
 }
 
 // takeRoot takes root's own lock for configRoot in h.Dir, making the directory when it
 // is absent. It is a file named for the config root's cleaned absolute path, so two
 // spellings of it are one lock.
-func (h Host) takeRoot(configRoot string, mode Mode) (*Lock, error) {
+func (h Host) takeRoot(configRoot string) (*Lock, error) {
 	if err := prepareRootDir(h.Dir, h.UID); err != nil {
 		return nil, err
 	}
@@ -177,11 +192,7 @@ func (h Host) takeRoot(configRoot string, mode Mode) (*Lock, error) {
 			return closef(err)
 		}
 	}
-	how := syscall.LOCK_SH
-	if mode == ModeExclusive {
-		how = syscall.LOCK_EX
-	}
-	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 			return closef(fmt.Errorf("%s: %w", path, ErrBusy))
 		}
@@ -193,24 +204,17 @@ func (h Host) takeRoot(configRoot string, mode Mode) (*Lock, error) {
 // courtesy takes the seedbox user's lock beside root's, as a courtesy to the user's own
 // commands: it waits for one that is running, and a lock still held at the end, or any
 // fault in that tree, is one warning and no lock. Only a cancelled context stops it.
-func (h Host) courtesy(ctx context.Context, configRoot string, uid int, mode Mode) (*Lock, error) {
-	user, err := take(configRoot, uid, mode)
-	if !errors.Is(err, ErrBusy) {
-		h.spoiled(err)
-		return user, nil
+func (h Host) courtesy(ctx context.Context, configRoot string, uid int) (*Lock, error) {
+	user, err := h.waitFor(ctx, rootWait, func() (*Lock, error) { return take(configRoot, uid) })
+	switch {
+	case ctx.Err() != nil:
+		return nil, errors.Join(ctx.Err(), user.Close())
+	case errors.Is(err, ErrBusy):
+		h.warn(rootHeldLine)
+		return nil, nil
 	}
-	h.warn(rootWaitLine)
-	for waited := time.Duration(0); waited < rootWait; waited += rootPoll {
-		if serr := h.sleep(ctx, rootPoll); serr != nil {
-			return nil, serr
-		}
-		if user, err = take(configRoot, uid, mode); !errors.Is(err, ErrBusy) {
-			h.spoiled(err)
-			return user, nil
-		}
-	}
-	h.warn(rootHeldLine)
-	return nil, nil
+	h.spoiled(err)
+	return user, nil
 }
 
 // spoiled says the user's tree would not hold a lock, and root goes on without one.
@@ -280,7 +284,7 @@ func (l *Lock) Close() error {
 // take opens the config root as an anchor of its owner's: a link at the root's own
 // name is refused, and one above it is followed, which is how /srv on an atomic host
 // reaches the tree box installed under /var/srv.
-func take(configRoot string, uid int, mode Mode) (*Lock, error) {
+func take(configRoot string, uid int) (*Lock, error) {
 	if configRoot == "" {
 		return nil, nil
 	}
@@ -298,7 +302,7 @@ func take(configRoot string, uid int, mode Mode) (*Lock, error) {
 		anchor.Close()
 		return nil, err
 	}
-	l, err := takeIn(tree, mode)
+	l, err := takeIn(tree)
 	if err != nil {
 		tree.Close()
 		return nil, err
@@ -307,7 +311,7 @@ func take(configRoot string, uid int, mode Mode) (*Lock, error) {
 }
 
 // takeIn locks the file inside an open tree and never removes it.
-func takeIn(tree *safefs.Tree, mode Mode) (*Lock, error) {
+func takeIn(tree *safefs.Tree) (*Lock, error) {
 	if err := ensureBox(tree); err != nil {
 		return nil, err
 	}
@@ -351,11 +355,7 @@ func takeIn(tree *safefs.Tree, mode Mode) (*Lock, error) {
 			}
 		}
 	}
-	how := syscall.LOCK_SH
-	if mode == ModeExclusive {
-		how = syscall.LOCK_EX
-	}
-	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 			return closef(fmt.Errorf("%s: %w", tree.Path(filepath.Join(boxDir, lockName)), ErrBusy))
 		}

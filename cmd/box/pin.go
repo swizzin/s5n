@@ -434,7 +434,7 @@ func installedChart(ctx context.Context, charts release.ChartSource, kubeconfig 
 	if err != nil {
 		return release.Chart{}, err
 	}
-	state, err := release.NewHelm(kubeconfig, namespace, release.ReleaseName)
+	state, err := newHelm(kubeconfig, namespace)
 	if err != nil {
 		return release.Chart{}, err
 	}

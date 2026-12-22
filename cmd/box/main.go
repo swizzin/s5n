@@ -1064,11 +1064,14 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	if err != nil {
 		return res, err
 	}
+	if err := startStopped(ctx, kc, namespace, out); err != nil {
+		return res, err
+	}
 	opts := o.options()
 	if chart != nil {
 		opts.Chart = chart
 	} else {
-		installed, err := release.NewHelm(kc, namespace, release.ReleaseName)
+		installed, err := newHelm(kc, namespace)
 		if err != nil {
 			return res, err
 		}
@@ -1082,7 +1085,7 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 		Confirm: confirmer(out, yes),
 		Say:     out,
 		Open: func(namespace string) (release.ReleaseClient, error) {
-			return release.NewHelm(kc, namespace, release.ReleaseName)
+			return newHelm(kc, namespace)
 		},
 		OpenSecret: func(namespace string) (release.SecretKeys, error) {
 			return release.NewSecret(kc, namespace)
@@ -1389,7 +1392,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				Confirm: confirm,
 				Say:     out,
 				Open: func(namespace string) (release.ReleaseClient, error) {
-					return release.NewHelm(kc, namespace, release.ReleaseName)
+					return newHelm(kc, namespace)
 				},
 				// A re-run of init is a re-run of apply, Plex token included.
 				OpenSecret: func(namespace string) (release.SecretKeys, error) {

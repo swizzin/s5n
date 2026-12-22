@@ -1649,7 +1649,8 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		"prowlarr":     "deluge,jackett,lidarr,nzbget,nzbhydra2,qbittorrent,radarr,rtorrent,sabnzbd,sonarr,transmission",
 		"tautulli":     "plex",
 		"seerr":        "jellyfin,plex,radarr,sonarr,tautulli",
-		"qui":          "prowlarr,qbittorrent,radarr,sonarr",
+		"nzbhydra2":    "jackett,lidarr,nzbget,prowlarr,radarr,sabnzbd,sonarr",
+		"qui":          "jackett,nzbhydra2,prowlarr,qbittorrent,radarr,sonarr",
 		"autobrr":      "deluge,jackett,lidarr,nzbget,nzbhydra2,prowlarr,qbittorrent,qui,radarr,rtorrent,sabnzbd,sonarr,transmission",
 		"flood":        "deluge,qbittorrent,rtorrent,transmission",
 		"pbh":          "qbittorrent",
@@ -1669,7 +1670,7 @@ func TestRealChartCallsAreTheReleaseEdges(t *testing.T) {
 		}
 	}
 	// The apps that are only ever called.
-	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbhydra2", "nzbget", "rtorrent"} {
+	for _, name := range []string{"qbittorrent", "plex", "jellyfin", "sabnzbd", "jackett", "nzbget", "rtorrent"} {
 		if app, _ := cat.App(name); len(app.Calls) != 0 {
 			t.Fatalf("apps.%s.calls = %v, want none: it is a callee, not a caller", name, app.Calls)
 		}

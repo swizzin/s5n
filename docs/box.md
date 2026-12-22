@@ -768,12 +768,19 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 
 `--user <name>` (planned) lets root run any user command against that user's seedbox.
 
-Commands that write run beside each other: `box apply`, `box update` and the rest take
-a shared lock. `box preset qbittorrent` takes it exclusively and runs alone while
-qBittorrent is stopped. Root's lock is its own, in `/run/s5n-locks`, so a user's
-command never keeps root's out; root then waits up to two minutes for the user's lock
+One command that writes runs at a time. Another one waits up to 30 seconds, then refuses.
+Root's lock is its own, in `/run/s5n-locks`, so a user's command never keeps root's out;
+root then waits up to two minutes for the user's lock
 and goes on without it. A timer wake that another command keeps out exits 0 and records
-the skip, which `status` shows and the next completed check clears.
+the skip, which `status` shows and the next completed check clears. `box update --check`
+and `--dry-run` take no lock.
+
+A killed `box apply` or `box update` can leave an app stopped, or a Helm revision
+unfinished. The next one starts the app again, and marks that revision as failed so Helm
+can install. An app that already runs the new image is not copied again, because its
+config is already the new version's. Once an update has finished the move, `box rollback`
+will use the copy the killed run made. Don't run Helm by hand while box runs: box would
+take its unfinished revision for a killed one.
 
 ### bootstrap and configure (decided)
 

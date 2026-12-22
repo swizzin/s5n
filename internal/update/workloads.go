@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,10 @@ func NewWorkloadsFor(namespace, releaseName string, cs kubernetes.Interface) *Wo
 // Scale sets one app's replicas on every StatefulSet whose pod template names
 // it. An app with none is not an error: the apply that follows creates it.
 func (w *Workloads) Scale(ctx context.Context, app string, replicas int32) error {
+	return w.scale(ctx, app, replicas, false)
+}
+
+func (w *Workloads) scale(ctx context.Context, app string, replicas int32, toCopy bool) error {
 	sets, err := w.statefulSets(ctx)
 	if err != nil {
 		return err
@@ -66,14 +71,79 @@ func (w *Workloads) Scale(ctx context.Context, app string, replicas int32) error
 		if appOf(&sets[i]) != app {
 			continue
 		}
-		scale, err := w.cs.AppsV1().StatefulSets(w.namespace).GetScale(ctx, sets[i].Name, metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("read scale of %s: %w", sets[i].Name, err)
+		if replicas == 0 {
+			mark := ""
+			if toCopy && replicasOf(&sets[i]) > 0 {
+				mark = strconv.FormatInt(sets[i].Generation+1, 10)
+			}
+			if err := w.markStopped(ctx, &sets[i], mark); err != nil {
+				return err
+			}
 		}
-		scale.Spec.Replicas = replicas
-		if _, err := w.cs.AppsV1().StatefulSets(w.namespace).UpdateScale(ctx, sets[i].Name, scale, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("scale %s to %d: %w", sets[i].Name, replicas, err)
+		if err := w.scaleSet(ctx, sets[i].Name, replicas); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func (w *Workloads) scaleSet(ctx context.Context, name string, replicas int32) error {
+	scale, err := w.cs.AppsV1().StatefulSets(w.namespace).GetScale(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read scale of %s: %w", name, err)
+	}
+	scale.Spec.Replicas = replicas
+	if _, err := w.cs.AppsV1().StatefulSets(w.namespace).UpdateScale(ctx, name, scale, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("scale %s to %d: %w", name, replicas, err)
+	}
+	return nil
+}
+
+// stoppedMark is on a StatefulSet box stopped to copy its config. It holds the generation
+// that stop makes, so any later change to the app makes it void. An app stopped for a
+// restore has none: its config may be half written.
+const stoppedMark = "box.s5n/stopped-to-copy"
+
+// StopToCopy is Scale to zero for a copy, which StartStopped undoes after a killed run.
+func (w *Workloads) StopToCopy(ctx context.Context, app string) error {
+	return w.scale(ctx, app, 0, true)
+}
+
+// StartStopped starts every app a killed run left stopped for a copy, and names them.
+func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
+	sets, err := w.statefulSets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var apps []string
+	for i := range sets {
+		if replicasOf(&sets[i]) == 0 && sets[i].Annotations[stoppedMark] == strconv.FormatInt(sets[i].Generation, 10) {
+			if err := w.scaleSet(ctx, sets[i].Name, 1); err != nil {
+				return nil, err
+			}
+			apps = append(apps, appOf(&sets[i]))
+			continue
+		}
+		if err := w.markStopped(ctx, &sets[i], ""); err != nil {
+			return nil, err
+		}
+	}
+	return sortedUnique(apps), nil
+}
+
+// markStopped writes stoppedMark, or removes it when mark is empty; a set already as
+// asked is not written.
+func (w *Workloads) markStopped(ctx context.Context, set *appsv1.StatefulSet, mark string) error {
+	if set.Annotations[stoppedMark] == mark {
+		return nil
+	}
+	value := "null"
+	if mark != "" {
+		value = strconv.Quote(mark)
+	}
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s}}}`, stoppedMark, value)
+	if _, err := w.cs.AppsV1().StatefulSets(w.namespace).Patch(ctx, set.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("mark %s: %w", set.Name, err)
 	}
 	return nil
 }

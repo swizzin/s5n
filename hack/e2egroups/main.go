@@ -383,6 +383,10 @@ var unwritten = []struct {
 		pairs: [][2]string{{"qui", "prowlarr"}},
 	},
 	{
+		why:   "qui's and NZBHydra2's indexers, and NZBHydra2's downloaders and external tools, are the person's: the Job sets up none of them",
+		pairs: [][2]string{{"qui", "jackett"}, {"qui", "nzbhydra2"}, {"nzbhydra2", "jackett"}, {"nzbhydra2", "prowlarr"}, {"nzbhydra2", "sabnzbd"}, {"nzbhydra2", "nzbget"}, {"nzbhydra2", "sonarr"}, {"nzbhydra2", "radarr"}, {"nzbhydra2", "lidarr"}},
+	},
+	{
 		why: "autobrr's downloaders the Job writes are the clients and the Arrs; its usenet clients and its qui entry are the person's",
 		pairs: [][2]string{
 			{"autobrr", "sabnzbd"}, {"autobrr", "nzbget"},

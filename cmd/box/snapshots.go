@@ -14,7 +14,7 @@ import (
 func applySnapshots(kubeconfig string) *update.ApplySnapshots {
 	return &update.ApplySnapshots{
 		OpenRelease: func(namespace string) (update.Release, error) {
-			return release.NewHelm(kubeconfig, namespace, release.ReleaseName)
+			return newHelm(kubeconfig, namespace)
 		},
 		OpenCluster: func(namespace string) (update.Cluster, error) {
 			return update.NewWorkloads(kubeconfig, namespace, release.ReleaseName)

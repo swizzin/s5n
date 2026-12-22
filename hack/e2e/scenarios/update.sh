@@ -1154,10 +1154,30 @@ PY
     --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-locked.txt" 2>&1; then
     echo "box apply ran while box preset's lock was held"; fail=1
   fi
-  grep -qF "box preset is running: try again when it ends" "$WORK/apply-locked.txt" ||
+  grep -qF "another box command is running: try again when it ends" "$WORK/apply-locked.txt" ||
     { echo "the refused apply did not say why:"; cat "$WORK/apply-locked.txt"; fail=1; }
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
+
+  log "a killed run: an app stopped for a copy and a Helm revision left pending"
+  local generation
+  generation=$($K -n "$NS" get statefulset/qbittorrent -o jsonpath='{.metadata.generation}') || fail=1
+  $K -n "$NS" annotate statefulset/qbittorrent "box.s5n/stopped-to-copy=$((generation + 1))" >/dev/null || fail=1
+  $K -n "$NS" scale statefulset/qbittorrent --replicas=0 >/dev/null || fail=1
+  local pending
+  pending=$($K -n "$NS" get secret -l owner=helm,name=s5n -o json | python3 -c '
+import base64, gzip, json, sys
+newest = max(json.load(sys.stdin)["items"], key=lambda s: int(s["metadata"]["labels"]["version"]))
+rel = json.loads(gzip.decompress(base64.b64decode(base64.b64decode(newest["data"]["release"]))))
+rel["version"] += 1
+rel["info"]["status"] = "pending-upgrade"
+name = "sh.helm.release.v1.s5n.v%d" % rel["version"]
+labels = dict(newest["metadata"]["labels"], version=str(rel["version"]), status="pending-upgrade")
+body = base64.b64encode(base64.b64encode(gzip.compress(json.dumps(rel).encode()))).decode()
+json.dump({"apiVersion": "v1", "kind": "Secret", "type": newest["type"], "data": {"release": body},
+           "metadata": {"name": name, "namespace": newest["metadata"]["namespace"], "labels": labels}}, open(sys.argv[1], "w"))
+print(name)' "$WORK/pending.json") || fail=1
+  $K create -f "$WORK/pending.json" >/dev/null || fail=1
 
   # The saved preset is one more thing apply has to do, and the conf keeps its values.
   if ! "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
@@ -1165,6 +1185,10 @@ PY
     --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-preset.txt" 2>&1; then
     cat "$WORK/apply-preset.txt"; fail=1; return 0
   fi
+  grep -q "an earlier box command stopped it" "$WORK/apply-preset.txt" ||
+    { echo "apply did not start the stopped app:"; cat "$WORK/apply-preset.txt"; fail=1; }
+  [ "$($K -n "$NS" get secret "$pending" -o jsonpath='{.metadata.labels.status}')" = failed ] ||
+    { echo "the unfinished revision is not marked failed"; fail=1; }
   $K -n "$NS" rollout status statefulset/qbittorrent --timeout=300s >/dev/null || fail=1
   after=$(qbit_tuning) || true
   [ "$after" = "536870912 -1 25000 50000 1" ] ||

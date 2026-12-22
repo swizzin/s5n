@@ -41,6 +41,9 @@ type Helm struct {
 	// SkipHooks installs without the chart's hooks; `box update` sets it for its
 	// first apply so its health gate judges the apps before the wiring Job.
 	SkipHooks bool
+	// Alone says no other box command is running, so a revision still pending belongs
+	// to a run that was killed.
+	Alone bool
 
 	cfg *action.Configuration
 	cs  kubernetes.Interface
@@ -327,8 +330,10 @@ func (h *Helm) ClearFailedInstall(ctx context.Context) error {
 	if !NoEarlierRevision(err) {
 		return err
 	}
-	if err := h.refuseRunningInstall(); err != nil {
-		return err
+	if !h.Alone {
+		if err := h.refuseRunningInstall(); err != nil {
+			return err
+		}
 	}
 	un := action.NewUninstall(h.cfg)
 	un.DisableHooks = true
@@ -343,7 +348,7 @@ func (h *Helm) ClearFailedInstall(ctx context.Context) error {
 }
 
 // refuseRunningInstall refuses a pending revision young enough for another run to be
-// installing it: commands share their lock, so a second bootstrap can get here.
+// installing it.
 func (h *Helm) refuseRunningInstall() error {
 	hist, err := h.cfg.Releases.History(h.Release)
 	if err != nil {
@@ -359,6 +364,28 @@ func (h *Helm) refuseRunningInstall() error {
 			return fmt.Errorf("another run may still be installing %s. If none is, run `sudo box bootstrap` again after %s",
 				h.Release, until.Local().Format("15:04"))
 		}
+	}
+	return nil
+}
+
+// failUnfinished marks the revision a killed run left pending as failed. Helm refuses
+// every upgrade after a pending one, and upgrades from the deployed one after a failed one:
+// https://github.com/helm/helm/blob/v4.3.3/pkg/action/upgrade.go#L246
+func (h *Helm) failUnfinished() error {
+	if !h.Alone {
+		return nil
+	}
+	last, err := h.cfg.Releases.Last(h.Release)
+	if err != nil {
+		return fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
+	}
+	rel, ok := last.(*v1release.Release)
+	if !ok || rel.Info == nil || !rel.Info.Status.IsPending() {
+		return nil
+	}
+	rel.SetStatus(common.StatusFailed, "box was stopped before this finished")
+	if err := h.cfg.Releases.Update(rel); err != nil {
+		return fmt.Errorf("clear the unfinished revision %d of %s in %s: %w", rel.Version, h.Release, h.Namespace, err)
 	}
 	return nil
 }
@@ -385,6 +412,9 @@ func (h *Helm) Upgrade(ctx context.Context, chart Chart, values map[string]any) 
 
 	var rel helmrelease.Releaser
 	if exists {
+		if err := h.failUnfinished(); err != nil {
+			return 0, err
+		}
 		up := action.NewUpgrade(h.cfg)
 		up.Namespace = h.Namespace
 		up.WaitStrategy = h.waitStrategy()

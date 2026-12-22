@@ -4,7 +4,7 @@
 // dataDir moves it. The database interns repeated strings into string_pool, so a
 // rewritten value is interned and the row pointed at the new id, never edited in
 // place -- the same text can be referenced from another table (InternStrings).
-// Only instances.host and arr_instances.base_url are interned; the scan caches are
+// Only instances.host, arr_instances.base_url and torznab_indexers.base_url are interned; the scan caches are
 // emptied, because a cache of files found under a moved directory is wrong even
 // when every path in it is rewritten.
 package qui
@@ -163,6 +163,9 @@ func decide(ctx context.Context, in rewrite.Input, end rewrite.Endpoint, t rewri
 		return w, err
 	}
 	if err := planInterned(ctx, db, in, t, rep, &w); err != nil {
+		return w, err
+	}
+	if err := planIndexers(ctx, db, in, t, rep, &w); err != nil {
 		return w, err
 	}
 	if err := planAccounts(ctx, db, rep, &w); err != nil {
@@ -559,6 +562,46 @@ func planInterned(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.T
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func planIndexers(ctx context.Context, db *sql.DB, in rewrite.Input, t rewrite.Tally, rep *rewrite.Report, w *work) error {
+	const table, column, poolColumn = "torznab_indexers", "base_url", "base_url_id"
+	ok, err := sqlitedb.HasColumn(ctx, db, table, poolColumn)
+	if err != nil {
+		return fmt.Errorf("qui: read %s schema: %w", table, err)
+	}
+	if !ok {
+		return nil
+	}
+	found, err := internRows(ctx, db, table, column, poolColumn)
+	if err != nil {
+		return err
+	}
+	named, err := internRows(ctx, db, table, "name", "name_id")
+	if err != nil {
+		return err
+	}
+	names := make(map[int64]string, len(named))
+	for _, r := range named {
+		names[r.id] = r.value
+	}
+	const where = table + "." + column
+	for _, r := range found {
+		moved, ok := in.Feed(r.value)
+		if !ok {
+			if left, stranded := in.Stranded(dbName, where, fmt.Sprintf("the indexer %q", names[r.id]), r.value, "qui"); stranded {
+				rep.Left = append(rep.Left, left)
+			}
+		}
+		if !ok || moved == r.value {
+			continue
+		}
+		w.dbEdits = append(w.dbEdits, internEdit{
+			table: table, column: poolColumn, id: r.id, old: r.value, value: moved,
+		})
+		t.Add(dbName, where, "url")
 	}
 	return nil
 }

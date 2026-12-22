@@ -119,11 +119,11 @@ func TestCheckReportsTheChartsKeysAndWritesNothing(t *testing.T) {
 		t.Errorf("reported %v, want exactly %v", got, want)
 	}
 	for _, note := range rep.Notes {
-		if strings.Contains(note, "1 indexer") && strings.Contains(note, "by hand") {
+		if strings.HasSuffix(note, "1 indexer") {
 			return
 		}
 	}
-	t.Errorf("the report does not say the indexer is carried and added to an Arr by hand: %v", rep.Notes)
+	t.Errorf("the report does not say the indexer is carried: %v", rep.Notes)
 }
 
 func TestWriteSetsTheChartsKeysAndKeepsTheOperators(t *testing.T) {

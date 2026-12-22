@@ -42,7 +42,7 @@ func TestTheDiscoverScreenIsCountsAndTheReport(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"box migrate discover · survey from 2026-11-23 04:50 UTC",
-		"✓ read           2 apps · 0 rewritten · 0 left as it is",
+		"✓ read           2 apps",
 		"· snapshot       " + out,
 		"· report         " + filepath.Join(dir, "migrate-20261123T045038Z-survey-report.txt"),
 		"                 $ less " + filepath.Join(dir, "migrate-20261123T045038Z-survey-report.txt"),

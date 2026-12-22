@@ -276,13 +276,11 @@ func (a *analysis) indexers(ctx context.Context, db *sql.DB) error {
 			return nil
 		}
 		stored, _ := p.settings.str(key)
-		moved, ok, local := a.in.Feed(stored)
-		if local {
-			a.left = append(a.left, rewrite.Left{
-				File: a.file, Where: where, What: rewrite.Origin(stored),
-				Why:    "no app on s5n answers there",
-				Detail: fmt.Sprintf("the indexer %q uses %s, and no app on s5n answers there, so it won't work. Change its address in the app", p.name, rewrite.Origin(stored)),
-			})
+		moved, ok := a.in.Feed(stored)
+		if !ok {
+			if left, stranded := a.in.Stranded(a.file, where, fmt.Sprintf("the indexer %q", p.name), stored, "the app"); stranded {
+				a.left = append(a.left, left)
+			}
 		}
 		if !ok || !p.settings.setString(key, moved) {
 			return nil

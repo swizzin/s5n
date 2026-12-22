@@ -2,8 +2,7 @@ package main
 
 // lock.go is the one place a command's lock is decided: what it takes before it
 // runs, which grant names its config root, and what it says when the lock is busy.
-// A command that writes takes the lock shared, so writers still run beside each
-// other; `box preset` takes it exclusive. Root's own lock is the authoritative one,
+// One command that writes runs at a time. Root's own lock is the authoritative one,
 // and the seedbox user's is a courtesy root waits for and then goes without.
 
 import (
@@ -17,17 +16,18 @@ import (
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/boxlock"
+	"github.com/swizzin/s5n/internal/release"
+	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/update"
 )
 
-// The lines a busy lock leaves: the command that holds it, and the way out.
 const (
-	presetBusyLine = "box preset is running: try again when it ends"
-	writerBusyLine = "another box command is running: try again when it ends"
-	// presetReason is what a skipped timer wake records: only `box preset` takes
-	// root's lock exclusive, so only it can refuse a wake.
-	presetReason = "box preset was running"
+	busyLine = "another box command is running: try again when it ends"
+	// busyReason is what a skipped timer wake records.
+	busyReason = "another box command was running"
+	// busyWait outlasts a timer wake that has nothing to do.
+	busyWait = 30 * time.Second
 )
 
 // The command names this table spells that no other file does.
@@ -41,23 +41,22 @@ const (
 	hostGuardCmd = "host-guard"
 )
 
-// commandLocks is every command's decision. A command that writes is shared; one
-// that only reads takes none.
+// commandLocks is every command's decision: one that only reads takes no lock.
 var commandLocks = map[string]boxlock.Mode{
-	bootstrapCmd:  boxlock.ModeShared,
-	configureCmd:  boxlock.ModeShared,
-	initCmd:       boxlock.ModeShared,
-	applyCmd:      boxlock.ModeShared,
-	updateCmd:     boxlock.ModeShared,
-	rollbackCmd:   boxlock.ModeShared,
-	pinCommand:    boxlock.ModeShared,
-	unpinCommand:  boxlock.ModeShared,
-	migrateCmd:    boxlock.ModeShared,
+	bootstrapCmd:  boxlock.ModeWriter,
+	configureCmd:  boxlock.ModeWriter,
+	initCmd:       boxlock.ModeWriter,
+	applyCmd:      boxlock.ModeWriter,
+	updateCmd:     boxlock.ModeWriter,
+	rollbackCmd:   boxlock.ModeWriter,
+	pinCommand:    boxlock.ModeWriter,
+	unpinCommand:  boxlock.ModeWriter,
+	migrateCmd:    boxlock.ModeWriter,
 	presetCommand: boxlock.ModeExclusive,
-	installCmd:    boxlock.ModeShared,
-	removeCmd:     boxlock.ModeShared,
-	allowCmd:      boxlock.ModeShared,
-	disallowCmd:   boxlock.ModeShared,
+	installCmd:    boxlock.ModeWriter,
+	removeCmd:     boxlock.ModeWriter,
+	allowCmd:      boxlock.ModeWriter,
+	disallowCmd:   boxlock.ModeWriter,
 	statusCmd:     boxlock.ModeNone,
 	logsCmd:       boxlock.ModeNone,
 	// A shell writes no host file: it creates a pod in the release and deletes it.
@@ -92,8 +91,8 @@ func takeCommandLock(ctx context.Context, command string, args []string) (lock *
 	if !ok || mode == boxlock.ModeNone {
 		return nil, "", 0, nil
 	}
-	// Help and a dry run change nothing, so neither waits for a writer.
-	if helpRequested(args) || flagOn(args, "dry-run") {
+	// Help, a dry run and a check change nothing, so none waits for a writer.
+	if helpRequested(args) || flagOn(args, "dry-run") || (command == updateCmd && flagOn(args, "check")) {
 		return nil, "", 0, nil
 	}
 	configRoot, uid, ok := configRootOf(grantFromArgs(args))
@@ -101,28 +100,79 @@ func takeCommandLock(ctx context.Context, command string, args []string) (lock *
 		return nil, "", 0, nil
 	}
 	host := commandLockHost()
+	timer := command == updateCmd && flagOn(args, "timer")
+	if !timer {
+		host.Wait = busyWait
+	}
 	l, err := host.Take(ctx, configRoot, uid, mode)
 	if errors.Is(err, boxlock.ErrBusy) {
-		if mode == boxlock.ModeExclusive {
-			return nil, writerBusyLine, 1, nil
-		}
-		// Shared locks nest, so only the exclusive holder can refuse a writer:
-		// the next timer wake tries again, every other command stops.
-		if command == updateCmd && flagOn(args, "timer") {
+		// The next timer wake tries again; every other command stops.
+		if timer {
 			// A user's lock is not recorded: their box is not this record's.
 			if host.Root {
-				if serr := recordSkip(args, presetReason); serr != nil {
+				if serr := recordSkip(args, busyReason); serr != nil {
 					warnLock(host, "the skipped check is not recorded: "+serr.Error())
 				}
 			}
-			return nil, presetBusyLine, 0, nil
+			return nil, busyLine, 0, nil
 		}
-		return nil, presetBusyLine, 1, nil
+		return nil, busyLine, 1, nil
 	}
 	if err != nil {
 		return nil, "", 0, err
 	}
 	return l, "", 0, nil
+}
+
+// withoutLock lets go of this run's lock while run starts another box, which takes the
+// lock itself, and takes it again after.
+func withoutLock(ctx context.Context, command string, args []string, run func() error) error {
+	if heldLock == nil {
+		return run()
+	}
+	_ = heldLock.Close()
+	heldLock = nil
+	runErr := run()
+	lock, busy, _, err := takeCommandLock(ctx, command, args)
+	heldLock = lock
+	if busy != "" {
+		err = errors.New(busy)
+	}
+	return errors.Join(runErr, err)
+}
+
+// newHelm is the release client. It may clear what a killed run left when this run
+// is the only one.
+func newHelm(kubeconfig, namespace string) (*release.Helm, error) {
+	h, err := release.NewHelm(kubeconfig, namespace, release.ReleaseName)
+	if err != nil {
+		return nil, err
+	}
+	h.Alone = heldLock.Alone()
+	return h, nil
+}
+
+// startStopped starts the apps a killed run stopped to copy and never started again.
+func startStopped(ctx context.Context, kubeconfig, namespace string, out say.Reporter) error {
+	if !heldLock.Alone() {
+		return nil
+	}
+	w, err := update.NewWorkloads(kubeconfig, namespace, release.ReleaseName)
+	if err != nil {
+		return err
+	}
+	apps, err := w.StartStopped(ctx)
+	if err != nil {
+		return err
+	}
+	rows := make([]say.Row, 0, len(apps))
+	for _, app := range apps {
+		rows = append(rows, say.Row{Mark: say.MarkDone, Name: app, Facts: []string{"started again: an earlier box command stopped it and didn't finish"}})
+	}
+	if len(rows) > 0 {
+		out.Rows(rows)
+	}
+	return nil
 }
 
 // recordSkip says in update.json that this wake ran no check because another command
@@ -162,7 +212,7 @@ func commandLockMode(command string, args []string) (boxlock.Mode, bool) {
 	case migrateDiscoverCmd:
 		return boxlock.ModeNone, true
 	case migrateApplyCmd, migrateCutoverCmd:
-		return boxlock.ModeShared, true
+		return boxlock.ModeWriter, true
 	}
 	return boxlock.ModeNone, true
 }

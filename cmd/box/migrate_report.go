@@ -87,14 +87,16 @@ func readCounts(p *plan.Plan, read migrationRead) []report.Count {
 		decided += len(g.Items)
 	}
 	before := len(p.Outside) + len(read.report.Skipped) + len(read.report.Ignored)
-	return []report.Count{
-		{Label: "apps", Value: strconv.Itoa(len(p.Apps))},
-		{Label: "addresses", Value: fmt.Sprintf("%d rewritten · %d left as it is", rewritten, left)},
+	counts := []report.Count{{Label: "apps", Value: strconv.Itoa(len(p.Apps))}}
+	if len(p.Hosts) > 0 {
+		counts = append(counts, report.Count{Label: "addresses", Value: fmt.Sprintf("%d rewritten · %d left as it is", rewritten, left)})
+	}
+	return append(counts, []report.Count{
 		{Label: "data", Value: fmt.Sprintf("%d renames · %d library directories", renames, folders)},
 		{Label: "decisions", Value: strconv.Itoa(decided)},
 		{Label: "notes", Value: strconv.Itoa(len(read.report.Notes))},
 		{Label: "left", Value: fmt.Sprintf("%d workloads and mounts", before)},
-	}
+	}...)
 }
 
 // appReportRows is one row per app: name, versions, config, library and carry.
@@ -341,9 +343,11 @@ func readDigest(d report.Doc, out say.Reporter) {
 	for _, c := range d.Counts {
 		counts[c.Label] = c.Value
 	}
-	rows := []say.Row{
-		{Mark: say.MarkDone, Name: "read", Facts: []string{counts["apps"] + " apps", counts["addresses"]}},
+	read := []string{counts["apps"] + " apps"}
+	if n := counts["addresses"]; n != "" {
+		read = append(read, n)
 	}
+	rows := []say.Row{{Mark: say.MarkDone, Name: "read", Facts: read}}
 	if n := counts["decisions"]; n != "" && n != "0" {
 		rows = append(rows, say.Row{Mark: say.MarkDone, Name: "decided", Facts: []string{n}})
 	}

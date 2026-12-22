@@ -107,7 +107,7 @@ func (s *ApplySnapshots) Take(ctx context.Context, plan release.SnapshotPlan, wo
 	if err := snaps.Check(ctx, s.step(work), copied); err != nil {
 		return nil, fmt.Errorf("apply: %s cannot be snapshotted: %w", strings.Join(copied, ", "), err)
 	}
-	if err := scaleApps(ctx, cluster, copied, 0); err != nil {
+	if err := stopToCopy(ctx, cluster, copied); err != nil {
 		s.startAgain(ctx, cluster, copied)
 		return nil, fmt.Errorf("stopping %s: %w", strings.Join(copied, ", "), err)
 	}

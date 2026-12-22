@@ -192,6 +192,10 @@ func (f *fakeCluster) Scale(_ context.Context, app string, replicas int32) error
 	return nil
 }
 
+func (f *fakeCluster) StopToCopy(ctx context.Context, app string) error {
+	return f.Scale(ctx, app, 0)
+}
+
 func (f *fakeCluster) Gone(_ context.Context, app string) (bool, error) {
 	f.log.add("gone %s", app)
 	if f.neverGone {
@@ -2328,5 +2332,26 @@ func TestCtrlCWaitsWhileAnUpdateChangesTheServer(t *testing.T) {
 	}
 	if !held || !say.Breakable() {
 		t.Fatalf("held during the change %v, free after it %v; want both", held, say.Breakable())
+	}
+}
+
+// The app already runs the new image, so its config is the new version's: only the copy the
+// stopped update made is worth keeping.
+func TestARetryTakesNoCopyOfAnAppAlreadyMoved(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.cluster.running = map[string]Running{"sonarr": {Images: map[string]snapshot.ImageRef{
+		"sonarr":    {Repository: sonarrRepo, Tag: "5.0.0", Digest: digestB},
+		"sonarr-4k": {Repository: sonarrRepo, Tag: "5.0.0", Digest: digestA},
+	}}}
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, h.out)
+	}
+	if !strings.Contains(h.out.String(), "already moved by an earlier update") {
+		t.Errorf("the update does not say why it takes no copy:\n%s", h.out)
+	}
+	if len(h.app.calls) == 0 || len(h.snaps.takes) != 0 || len(h.scales()) != 0 {
+		t.Fatalf("applies %d, copies %v, scales %v; want the release applied and no copy", len(h.app.calls), h.snaps.takes, h.scales())
 	}
 }

@@ -468,7 +468,7 @@ func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Open
 	}
 	// The release is what migrate adopts into: claims hold staging, its wiring
 	// record takes the adopted connections.
-	client, err := release.NewHelm(kc, namespace, release.ReleaseName)
+	client, err := newHelm(kc, namespace)
 	if err != nil {
 		return in, err
 	}
@@ -982,7 +982,7 @@ func migrateRelease(ctx context.Context, o *migrateApplyFlags, chart release.Cha
 		Confirm: answered{},
 		Say:     out,
 		Open: func(namespace string) (release.ReleaseClient, error) {
-			return release.NewHelm(kc, namespace, release.ReleaseName)
+			return newHelm(kc, namespace)
 		},
 		OpenSecret: func(namespace string) (release.SecretKeys, error) {
 			return release.NewSecret(kc, namespace)

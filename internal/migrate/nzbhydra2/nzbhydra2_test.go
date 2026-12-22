@@ -173,7 +173,7 @@ func TestTheAppListensForTheOtherPods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte(strings.Replace(string(raw), "main:\n", "main:\n  host: \"127.0.0.1\"\n", 1)), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(strings.Replace(string(raw), "main:\n", "main:\n    host: \"127.0.0.1\"\n", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rewriter(t.Context(), in, true); err != nil {

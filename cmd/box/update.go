@@ -186,7 +186,7 @@ func (o *updateFlags) selfUpdateOptions(baseURL string) selfupdate.Options {
 // thirty-five minutes, so the step's gate must judge first. `box apply` keeps
 // Helm's own wait because nothing else gates it.
 func updateHelm(kubeconfig, namespace string) (*release.Helm, error) {
-	h, err := release.NewHelm(kubeconfig, namespace, release.ReleaseName)
+	h, err := newHelm(kubeconfig, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -459,6 +459,11 @@ func updateCharts(ctx context.Context, o *updateFlags, out say.Reporter, resolve
 	namespace, err := sb.Namespace()
 	if err != nil {
 		return err
+	}
+	if !*o.check {
+		if err := startStopped(ctx, kc, namespace, out); err != nil {
+			return err
+		}
 	}
 	// The notice address is a secret: keep it out of the log.
 	redact(conf.NoticeURL)
@@ -767,7 +772,9 @@ func newStoneMachine(o *updateFlags, out say.Reporter, kc, namespace string) sto
 			return charts.Releases(ctx, release.ChartRef{Repo: repo}, installed)
 		},
 		Run: func(ctx context.Context, stoneVersion string, args []string, in io.Reader, stdout, stderr io.Writer) error {
-			return selfupdate.RunStone(ctx, o.selfUpdateOptions(o.boxReleases), stoneVersion, args, in, stdout, stderr)
+			return withoutLock(ctx, os.Args[1], os.Args[2:], func() error {
+				return selfupdate.RunStone(ctx, o.selfUpdateOptions(o.boxReleases), stoneVersion, args, in, stdout, stderr)
+			})
 		},
 	}
 }

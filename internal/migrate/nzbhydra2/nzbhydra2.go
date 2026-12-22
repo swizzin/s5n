@@ -5,9 +5,6 @@
 // box decides all of them but three (the key, the users and the indexers are the
 // person's), so this package sets them as the chart's init container does and
 // reads them back in Check exactly as Write changes them.
-//
-// The indexers are never touched or copied anywhere: on the source, a person added
-// each feed to an Arr by hand, and the same feed goes into an Arr on the box.
 package nzbhydra2
 
 import (
@@ -59,14 +56,20 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rewrite.Report, err
 	for _, c := range changes {
 		rep.Changes = append(rep.Changes, rewrite.Change{File: configName, Where: c.Key, What: c.What, Count: 1})
 	}
+	out, moved, left, err := moveAddresses(in, out)
+	if err != nil {
+		return rep, fmt.Errorf("nzbhydra2: %w", err)
+	}
+	rep.Changes = append(rep.Changes, moved...)
+	rep.Left = append(rep.Left, left...)
 	if n := nzhconf.Indexers(raw); n > 0 {
 		keyed := ""
 		if _, ok := nzhconf.APIKey(raw); ok {
 			keyed = "its API key and "
 		}
-		rep.Notes = append(rep.Notes, fmt.Sprintf("carried %s%s; add each one's Newznab feed to an Arr by hand, as on the source", keyed, indexerCount(n)))
+		rep.Notes = append(rep.Notes, fmt.Sprintf("carried %s%s", keyed, indexerCount(n)))
 	}
-	if !write || len(changes) == 0 {
+	if !write || len(rep.Changes) == 0 {
 		return rep, nil
 	}
 	info, err := os.Stat(file)

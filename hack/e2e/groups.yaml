@@ -28,7 +28,7 @@ groups:
   # The usenet clients and the indexers, with the three Arrs that grab through them and
   # the two apps that push to both protocols.
   - name: usenet
-    apps: [sabnzbd, nzbget, nzbhydra2, jackett, sonarr, radarr, lidarr, prowlarr, autobrr]
+    apps: [sabnzbd, nzbget, nzbhydra2, jackett, sonarr, radarr, lidarr, prowlarr, autobrr, qui]
     # 5m32s measured, so twice that.
     timeout: 12
 

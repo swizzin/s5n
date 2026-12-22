@@ -5,6 +5,9 @@ package update
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +20,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/swizzin/s5n/internal/snapshot"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // appSet is one StatefulSet of an app, with the image its app container asks for.
@@ -40,6 +44,11 @@ func appSet(name, app string, replicas int32, image string) *appsv1.StatefulSet 
 	}
 }
 
+// version stands in for the resourceVersion the fake clientset doesn't keep.
+func version(set *appsv1.StatefulSet) string {
+	return fmt.Sprintf("%d %v", set.Generation, set.Annotations)
+}
+
 func scaleReactor(t *testing.T, cs *k8sfake.Clientset) *[]metav1.UpdateOptions {
 	t.Helper()
 	updates := &[]metav1.UpdateOptions{}
@@ -58,7 +67,7 @@ func scaleReactor(t *testing.T, cs *k8sfake.Clientset) *[]metav1.UpdateOptions {
 			replicas = *set.Spec.Replicas
 		}
 		return true, &autoscalingv1.Scale{
-			ObjectMeta: metav1.ObjectMeta{Name: set.Name, Namespace: set.Namespace},
+			ObjectMeta: metav1.ObjectMeta{Name: set.Name, Namespace: set.Namespace, ResourceVersion: version(set)},
 			Spec:       autoscalingv1.ScaleSpec{Replicas: replicas},
 		}, nil
 	})
@@ -69,8 +78,24 @@ func scaleReactor(t *testing.T, cs *k8sfake.Clientset) *[]metav1.UpdateOptions {
 		}
 		impl := action.(k8stesting.UpdateActionImpl)
 		*updates = append(*updates, impl.GetUpdateOptions())
-		// The API server's dry run changes nothing, so neither does the fake.
-		return true, update.GetObject(), nil
+		if len(impl.GetUpdateOptions().DryRun) > 0 {
+			return true, update.GetObject(), nil
+		}
+		scale := update.GetObject().(*autoscalingv1.Scale)
+		gvr := appsv1.SchemeGroupVersion.WithResource("statefulsets")
+		obj, err := cs.Tracker().Get(gvr, "testbox", scale.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		set := obj.(*appsv1.StatefulSet).DeepCopy()
+		if scale.ResourceVersion != version(set) {
+			return true, nil, apierrors.NewConflict(gvr.GroupResource(), set.Name, errors.New("the object has been modified"))
+		}
+		if *set.Spec.Replicas != scale.Spec.Replicas {
+			set.Generation++
+		}
+		set.Spec.Replicas = &scale.Spec.Replicas
+		return true, scale, cs.Tracker().Update(gvr, set, "testbox")
 	})
 	return updates
 }
@@ -169,5 +194,52 @@ func TestWorkloadWithNoContainerIsEmpty(t *testing.T) {
 	}
 	if got.Image != (snapshot.ImageRef{}) {
 		t.Fatalf("image = %+v, want nothing", got.Image)
+	}
+}
+
+func TestStartStoppedStartsOnlyWhatACopyStopped(t *testing.T) {
+	ctx := context.Background()
+	cs := k8sfake.NewClientset(
+		appSet("sonarr", "sonarr", 1, "x:1"), appSet("radarr", "radarr", 1, "x:1"),
+		appSet("plex", "plex", 1, "x:1"), appSet("lidarr", "lidarr", 0, "x:1"),
+		appSet("bazarr", "bazarr", 1, "x:1"), appSet("sonarr-4k", "sonarr", 0, "x:1"))
+	scaleReactor(t, cs)
+	w := NewWorkloadsFor("testbox", "s5n", cs)
+	for _, app := range []string{"sonarr", "radarr", "plex"} {
+		if err := w.StopToCopy(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Scale(ctx, "radarr", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Scale(ctx, "plex", 0); err != nil {
+		t.Fatal(err)
+	}
+	// A person stops an app after the update that stopped it to copy has started it.
+	if err := w.StopToCopy(ctx, "bazarr"); err != nil {
+		t.Fatal(err)
+	}
+	for _, replicas := range []int32{1, 0} {
+		scale, err := cs.AppsV1().StatefulSets("testbox").GetScale(ctx, "bazarr", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scale.Spec.Replicas = replicas
+		if _, err := cs.AppsV1().StatefulSets("testbox").UpdateScale(ctx, "bazarr", scale, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range [][]string{{"sonarr"}, nil} {
+		got, err := w.StartStopped(ctx)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("StartStopped = %v, %v, want %v", got, err, want)
+		}
+	}
+	for app, want := range map[string]int32{"sonarr": 1, "sonarr-4k": 0, "radarr": 1, "plex": 0, "lidarr": 0, "bazarr": 0} {
+		set, err := cs.AppsV1().StatefulSets("testbox").Get(ctx, app, metav1.GetOptions{})
+		if err != nil || *set.Spec.Replicas != want {
+			t.Errorf("%s = %d replicas, %v, want %d", app, *set.Spec.Replicas, err, want)
+		}
 	}
 }

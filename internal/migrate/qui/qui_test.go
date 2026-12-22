@@ -627,3 +627,64 @@ func exec(t *testing.T, dir, sql string) {
 		t.Fatal(err)
 	}
 }
+
+func TestIndexersFollowTheAppsTheyUse(t *testing.T) {
+	ctx := context.Background()
+	in := setup(t)
+	in.Targets["jackett"] = rewrite.Endpoint{Host: "jackett", Port: 9117, URLBase: "/jackett"}
+	in.Targets["prowlarr"] = rewrite.Endpoint{Host: "prowlarr", Port: 9696, URLBase: "/prowlarr"}
+	var err error
+	in.Plan, err = plan.Parse([]byte(strings.Replace(planYAML, "  qui:\n", `  jackett:
+    kind: kubernetes
+    source: jackett
+    config: /srv/apps/jackett
+    ports: [9117]
+    paths: []
+  prowlarr:
+    kind: kubernetes
+    source: prowlarr
+    config: /srv/apps/prowlarr
+    ports: [9696]
+    paths: []
+  qui:
+`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, in.Dir, `CREATE TABLE torznab_indexers (id INTEGER PRIMARY KEY, name_id INTEGER NOT NULL, base_url_id INTEGER NOT NULL);
+		INSERT INTO string_pool (id, value) VALUES
+			(101, 'one'), (102, 'two'), (103, 'three'), (104, 'four'), (105, 'five'),
+			(111, 'http://127.0.0.1:9117/jackett'), (112, 'http://localhost:9696/prowlarr'),
+			(113, 'https://tracker.example.test/api?apikey=secret'), (114, 'http://127.0.0.1:7777/x?apikey=secret'),
+			(115, 'http://192.0.2.10:9117/jackett');
+		INSERT INTO torznab_indexers VALUES (1, 101, 111), (2, 102, 112), (3, 103, 113), (4, 104, 114), (5, 105, 115);`)
+	rep, err := rewriter.Write(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Left) != 2 || rep.Left[0].What != "http://127.0.0.1:7777" || !strings.Contains(rep.Left[0].Detail, `"four"`) || strings.Contains(rep.Left[0].Detail, "secret") || !strings.Contains(rep.Left[1].Detail, `"five" uses http://192.0.2.10:9117. If that is this server`) {
+		t.Errorf("Left = %+v, want the address nothing answers, without its key, and the one that may be this server", rep.Left)
+	}
+	db, err := sqlitedb.OpenReadOnly(ctx, filepath.Join(in.Dir, dbName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := internRows(ctx, db, "torznab_indexers", "base_url", "base_url_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	want := map[int64]string{
+		1: "http://jackett:9117/jackett", 2: "http://prowlarr:9696/prowlarr",
+		3: "https://tracker.example.test/api?apikey=secret", 4: "http://127.0.0.1:7777/x?apikey=secret",
+		5: "http://192.0.2.10:9117/jackett",
+	}
+	for _, r := range rows {
+		if r.value != want[r.id] {
+			t.Errorf("indexer %d = %q, want %q", r.id, r.value, want[r.id])
+		}
+	}
+	if len(rows) != len(want) {
+		t.Errorf("%d indexers, want %d", len(rows), len(want))
+	}
+}
