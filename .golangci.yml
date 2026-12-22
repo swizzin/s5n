@@ -4,12 +4,44 @@ linters:
   # The v2 default set: errcheck, govet, ineffassign, staticcheck, unused.
   default: standard
   enable:
+    - depguard
     - dupl
     - forbidigo
     - goconst
     - gocognit
     - unparam
   settings:
+    depguard:
+      rules:
+        client-go:
+          list-mode: lax
+          files:
+            - "!**/cmd/box/*.go"
+            - "!**/internal/attention/configmap/*.go"
+            - "!**/internal/bootstrap/*.go"
+            - "!**/internal/kube/*.go"
+            - "!**/internal/migrate/apply/*.go"
+            - "!**/internal/migrate/discover/*.go"
+            - "!**/internal/netproof/*.go"
+            - "!**/internal/platform/*.go"
+            - "!**/internal/release/*.go"
+            - "!**/internal/update/*.go"
+          deny:
+            - pkg: k8s.io/client-go
+              desc: "read the cluster through internal/kube or internal/update, which already hold the clients and the rollout checks"
+        registry:
+          list-mode: lax
+          files:
+            - "!**/cmd/box/*_test.go"
+            - "!**/hack/e2e/ocimirror/*.go"
+            - "!**/internal/platform/*.go"
+            - "!**/internal/release/*.go"
+            - "!**/internal/update/*_test.go"
+          deny:
+            - pkg: helm.sh/helm
+              desc: "call internal/release or internal/platform, which own Helm"
+            - pkg: oras.land/oras-go
+              desc: "call internal/release, which owns the registry client and its plain-HTTP rule"
     dupl:
       threshold: 100
     gocognit:
