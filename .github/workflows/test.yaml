@@ -281,14 +281,6 @@ jobs:
   # all. It costs seconds and saves the ones it skips; a job runs unless its line is
   # exactly false, so an old caller, an empty output or a failure here runs all of it.
   #
-  # A run whose whole change is documentation skips both e2e jobs, because such a
-  # change cannot alter what they assert and on develop that is the common case:
-  # a push to develop and a pull request into develop. Every other run has them:
-  # a pull request into main tests main's own tree, and the back-merge's call passes
-  # a ref and is a job inside main's run. The release's own changes are the
-  # exceptions, below: an image bump's pull request runs the bump scoped, and so
-  # does the push that merges it.
-  #
   # A change that names the apps it touches runs those apps' cells and the groups
   # that wire them, and skips the platform scenarios unless a path outside that
   # allowlist changed too. `apps` is the selection the two matrix jobs filter by,
@@ -312,27 +304,13 @@ jobs:
   # no shard. The push the merge makes proves the same diff again before the
   # release job decides (below).
   #
-  # A push to main asks the release job's own question, hack/release's decide: when
-  # the net change since the last s5n-v* tag is only the two release files, that diff
-  # is what this run proves, by the same rule a bump's pull request gets -- the scope
-  # is tag to HEAD, so two bumps merged one after the other are both in it. Anything
-  # else -- a hand fix, a structural chart change, a decide that cannot read the
-  # tag -- is the full matrix, and the release job still waits on this run: a
-  # release's e2e is scoped, never skipped.
-  #
-  # The allowlist scopes a push to develop as it scopes a pull request into it: what the
-  # diff names is what runs, so a change to one app costs that app's cell and no platform
-  # scenario. What a scoped run leaves unproven is the push to main's, which runs the full
-  # matrix unless it is an automatic release.
-  #
   # A dependency update is the one change develop passes over, on its pull request and
   # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
   # action or toolchain version, and Renovate's own config change what a build
   # downloads, not what an e2e asserts. A moved platform pin beside them runs the
   # platform scenarios and no cell, since a pin is what those install. hack/changes
   # reads the lines that moved, so a step added beside a moved pin is a workflow change
-  # and runs as one. A push to main that is not an automatic release is never scoped, and
-  # that full matrix is what lets develop skip: the cut is still proven.
+  # and runs as one.
   #
   # The same paths scope the cheap jobs, which each run only when the diff can reach
   # what they check: go.mod and go.sum need go and lint, the chart's two release files
@@ -484,8 +462,13 @@ jobs:
             elif [ "$released" = true ]; then
               echo "::warning::hack/release decided a release without naming the tag it is since; running the e2e"
               reason="a release whose tag could not be read"
+            elif [ -n "$since" ]; then
+              mode=bump
+              base=$since
+              head=$HEAD
+              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             else
-              reason="a push to main that is not an automatic release"
+              reason="a push to main with no release tag to diff from"
             fi
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
             # A bump into main is tested here, on main's merge ref -- the tree it ships --
@@ -504,7 +487,10 @@ jobs:
               echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
               reason="hack/release could not decide whether this is an image bump"
             else
-              reason="a pull request into main that is not an image bump"
+              mode="pr"
+              base=$PR_BASE
+              head=$PR_HEAD
+              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             fi
           else
             reason="not a push to develop or a pull request into develop or main"

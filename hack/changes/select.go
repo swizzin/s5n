@@ -289,6 +289,16 @@ func noE2E(c change) (string, bool) {
 	return "", false
 }
 
+func besideRelease(c change) (string, bool) {
+	if isDoc(c.path) && (c.old == "" || isDoc(c.old)) {
+		return c.path + " -> documentation", true
+	}
+	if isOtherWorkflowChange(c) {
+		return c.path + " -> a workflow: the lint job", true
+	}
+	return noE2E(c)
+}
+
 // withoutOtherWorkflows drops non-test workflow changes from rest, logging them, and
 // reports whether nothing is left.
 func withoutOtherWorkflows(rest []change, rows []string) ([]change, []string, bool) {
@@ -334,10 +344,14 @@ func (s selector) bumpE2E(changed []change, base, head string) Verdict {
 			rows = append(rows, c.path+" -> inert: ignored")
 			continue
 		}
+		if row, ok := besideRelease(c); ok {
+			rows = append(rows, row)
+			continue
+		}
 		kept = append(kept, c)
 	}
 	if len(kept) == 0 {
-		rows = append(rows, "the e2e is skipped: the only paths changed are inert")
+		rows = append(rows, "the e2e is skipped: no e2e runs what changed")
 		return Verdict{Reason: strings.Join(rows, "\n")}
 	}
 	want := map[string]bool{}

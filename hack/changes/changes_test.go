@@ -892,7 +892,7 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 		changed:  []change{{status: 'M', path: renovateConfig}},
 		head:     map[string]string{renovateConfig: "{}\n"},
 		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + noJobsLine,
-		reasonIn: []string{renovateConfig + " -> inert: ignored", "the only paths changed are inert"},
+		reasonIn: []string{renovateConfig + " -> inert: ignored", "no e2e runs what changed"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{}
@@ -1003,6 +1003,35 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"},
 			},
 			want: "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+		},
+		{
+			name: "a bump and the website",
+			commits: []commit{
+				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+				{"site/src/content/docs/index.md", "words\n"},
+			},
+			want: "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\n" + chartJobsLine,
+		},
+		{
+			name: "the website and its workflow",
+			commits: []commit{
+				{"site/src/content/docs/index.md", "words\n"},
+				{".github/workflows/docs.yaml", "name: docs\n"},
+			},
+			want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\n" + lintJobsLine,
+		},
+		{
+			name: "a hand fix under the website",
+			commits: []commit{
+				{"code.go", "package main\n\n// a hand fix\n"},
+				{"site/src/content/docs/index.md", "words\n"},
+			},
+			want: "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
+		},
+		{
+			name:    "the e2e's own workflow",
+			commits: []commit{{".github/workflows/test.yaml", "name: test\n"}},
+			want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\n" + allJobsLine,
 		},
 		{
 			// Since the last tag main took nothing an e2e asserts: there is nothing
