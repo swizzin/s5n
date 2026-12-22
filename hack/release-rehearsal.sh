@@ -906,7 +906,7 @@ expect_ok "notes: an rc release diffs from the last stable tag, never the previo
 hasnt "notes: the rc body does not use the previous rc as its base" "$body" "since s5n-v${rc_version}"
 has "notes: the rc body warns this is a release candidate" "$body" "this release candidate is prerelease software"
 has "notes: the rc body names the signed binary path" "$body" "box-v${rc_version2}/box-linux-amd64"
-has "notes: the rc body gives the chart-version update command" "$body" "sudo box update --chart-version ${rc_version2}"
+has "notes: the rc body gives the update command" "$body" ">     sudo box update"
 
 expect_ok "version check: an automatic release computes its patch from the stable tag, not rc tags" \
   "releasing s5n ${fixture_auto}" \
@@ -950,7 +950,7 @@ expect_ok "notes: a stable release after rc tags still diffs from the last stabl
   "$tagclone/hack/release.sh" notes "$body"
 hasnt "notes: stable after rc tags does not use an rc as its base" "$body" "since s5n-v${rc_version2}"
 hasnt "notes: a stable body has no release-candidate warning" "$body" "this release candidate is prerelease software"
-hasnt "notes: a stable body has no chart-version update command" "$body" "box update --chart-version"
+hasnt "notes: a stable body has no update command" "$body" ">     sudo box update"
 
 pickclone="$tmp/clone-pick"
 scratch_clone "$pickclone"

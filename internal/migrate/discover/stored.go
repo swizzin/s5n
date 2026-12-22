@@ -80,6 +80,10 @@ func (d *discovery) storedPaths(ctx context.Context, placed []placed) ([]storedP
 			if in.onConfig(stored) {
 				continue
 			}
+			if in.kind == plan.Swizzin && in.ownsPath(stored) {
+				in.storesOwnPaths = true
+				continue
+			}
 			host, ok := in.hostDirOf(stored)
 			if !ok || host == "" {
 				continue
@@ -593,11 +597,32 @@ func (d *discovery) rtorrentRCPaths(in *instance) ([]string, error) {
 				if value = strings.TrimSpace(value); path.IsAbs(value) {
 					out = append(out, value)
 				}
+			case "schedule", "schedule2":
+				if dir, ok := rtorrentWatchDir(value); ok {
+					out = append(out, dir)
+				}
 			}
 		}
 		return out, nil
 	}
 	return nil, nil
+}
+
+func rtorrentWatchDir(schedule string) (string, bool) {
+	for _, command := range []string{"load.start", "load.normal", "load.verbose", "load.start_verbose", "load_start"} {
+		_, value, ok := strings.Cut(schedule, command+"=")
+		if !ok {
+			continue
+		}
+		pattern, _, _ := strings.Cut(strings.Trim(strings.TrimSpace(value), `"'`), ",")
+		if glob := strings.IndexAny(pattern, "*?["); glob >= 0 {
+			pattern = pattern[:glob+1]
+			if dir := path.Dir(pattern); path.IsAbs(dir) && dir != "/" {
+				return dir, true
+			}
+		}
+	}
+	return "", false
 }
 
 func (d *discovery) rtorrentSessionPaths(in *instance) []string {
@@ -847,7 +872,7 @@ func (d *discovery) nzbgetStoredPaths(in *instance) ([]string, error) {
 	seen := map[string]bool{}
 	for _, key := range []string{"DestDir", "InterDir", "UnpackPassFile"} {
 		if v, ok := f.Get(key); ok && strings.TrimSpace(v) != "" {
-			out = append(out, strings.TrimSpace(v))
+			out = append(out, d.nzbgetHostPath(in, f, v))
 		}
 	}
 	for _, key := range f.Keys() {
@@ -860,22 +885,41 @@ func (d *discovery) nzbgetStoredPaths(in *instance) ([]string, error) {
 		}
 		seen[strings.ToLower(key)] = true
 		if v, ok := f.Get(key); ok && strings.TrimSpace(v) != "" {
-			out = append(out, strings.TrimSpace(v))
+			out = append(out, d.nzbgetHostPath(in, f, v))
 		}
 	}
 	return out, nil
 }
 
+// https://github.com/nzbgetcom/nzbget/blob/main/linux/build-nzbget.sh ships MainDir=${AppDir}/downloads.
+func (d *discovery) nzbgetHostPath(in *instance, f *nzbconf.File, value string) string {
+	value = strings.TrimSpace(value)
+	if in.kind != plan.Swizzin || d.inv.Layout == nil {
+		return value
+	}
+	mainDir, _ := f.Get("MainDir")
+	value = strings.ReplaceAll(value, "${MainDir}", strings.TrimSpace(mainDir))
+	for _, e := range in.config.Entries {
+		if e.To == "nzbget.conf" {
+			value = strings.ReplaceAll(value, "${AppDir}", path.Dir(e.From))
+		}
+	}
+	if rest, ok := strings.CutPrefix(value, "~/"); ok {
+		value = path.Join(d.inv.Layout.Home, rest)
+	}
+	return value
+}
+
 func (d *discovery) plexStoredPaths(ctx context.Context, in *instance) ([]string, error) {
 	var out []string
-	home := ""
+	home, found := "", false
 	for _, candidate := range carry.PlexHomeDirs {
 		if d.configHas(in, path.Join(candidate, carry.PlexPrefsName)) || d.configHas(in, path.Join(candidate, carry.PlexDBRel)) {
-			home = candidate
+			home, found = candidate, true
 			break
 		}
 	}
-	if home == "" {
+	if !found {
 		return nil, nil
 	}
 	if raw, ok, err := d.configFile(in, path.Join(home, carry.PlexPrefsName)); err != nil {

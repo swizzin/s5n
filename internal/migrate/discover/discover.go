@@ -433,7 +433,8 @@ type instance struct {
 	// kind, sourceName and image are the observation's platform identity.
 	kind, sourceName, image string
 	// config is the app's config as its rewriters see it.
-	config ConfigTree
+	config         ConfigTree
+	storesOwnPaths bool
 	// paths maps app-visible roots onto host roots.
 	paths []PathMap
 	// owner is the account the source observed.
@@ -711,6 +712,25 @@ func (in *instance) onConfig(containerPath string) bool {
 	}
 	m, ok := in.container.mountOf(containerPath)
 	return ok && in.isConfigMount(m)
+}
+
+func (in *instance) ownRules() []plan.PathRule {
+	var out []plan.PathRule
+	for _, e := range in.config.Entries {
+		if e.Dir && (strings.HasPrefix(e.From, "/var/lib/") || strings.HasPrefix(e.From, "/etc/")) {
+			out = append(out, plan.PathRule{From: e.From, To: path.Join(configPath, e.To)})
+		}
+	}
+	return out
+}
+
+func (in *instance) ownsPath(stored string) bool {
+	for _, r := range in.ownRules() {
+		if _, ok := trimDir(stored, r.From); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // mountHost is the host directory of the mount a container path came from: the

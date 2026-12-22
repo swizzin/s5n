@@ -3,6 +3,10 @@ package hostguard
 import (
 	"errors"
 	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -78,5 +82,26 @@ func TestTrustedUIDsSkipsAProcessThatExited(t *testing.T) {
 	}
 	if len(got) != 2 || got[0] != 0 || got[1] != 972 {
 		t.Fatalf("TrustedUIDs = %v, want root and the scheduler", got)
+	}
+}
+
+func TestReadCommReportsAnExitedProcessAsGone(t *testing.T) {
+	sleep := exec.Command("sleep", "60")
+	if err := sleep.Start(); err != nil {
+		t.Skipf("no process to end: %v", err)
+	}
+	comm, err := os.Open(filepath.Join("/proc", strconv.Itoa(sleep.Process.Pid), "comm"))
+	if err != nil {
+		_ = sleep.Process.Kill()
+		_ = sleep.Wait()
+		t.Skipf("no /proc: %v", err)
+	}
+	defer comm.Close()
+	if err := sleep.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = sleep.Wait()
+	if _, err := readComm(comm); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("readComm = %v, want fs.ErrNotExist", err)
 	}
 }

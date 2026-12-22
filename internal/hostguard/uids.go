@@ -3,6 +3,7 @@ package hostguard
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -73,7 +74,12 @@ func (p LinuxProc) PIDs() ([]int, error) {
 // Process reads one process's comm and the uid that owns its /proc entry.
 func (p LinuxProc) Process(pid int) (Process, error) {
 	dir := filepath.Join(p.root(), strconv.Itoa(pid))
-	raw, err := os.ReadFile(filepath.Join(dir, "comm"))
+	comm, err := os.Open(filepath.Join(dir, "comm"))
+	if err != nil {
+		return Process{}, err
+	}
+	defer comm.Close()
+	raw, err := readComm(comm)
 	if err != nil {
 		return Process{}, err
 	}
@@ -86,6 +92,16 @@ func (p LinuxProc) Process(pid int) (Process, error) {
 		return Process{}, fmt.Errorf("%s: no owner", dir)
 	}
 	return Process{Comm: strings.TrimSpace(string(raw)), UID: int(stat.Uid)}, nil
+}
+
+// readComm reports a process that exited after its comm was opened as gone: the
+// kernel answers that read with ESRCH (fs/proc/base.c:1753 at v6.12).
+func readComm(comm io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(comm)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil, fmt.Errorf("%w: %w", fs.ErrNotExist, err)
+	}
+	return raw, err
 }
 
 // TrustedUIDs is root and every uid running one of ControlPlane: the numbers the

@@ -1041,7 +1041,7 @@ func (m *migration) summary() Summary {
 		s.HomeRenames = append(s.HomeRenames, "~/"+r.Name+" to "+r.InBox)
 	}
 	for _, move := range m.p.HomeMoves {
-		if has(m.st.Renamed, move.From) {
+		if move.Absent || has(m.st.Renamed, move.From) {
 			continue
 		}
 		s.HomeMoves = append(s.HomeMoves, move.From+" to "+move.To)

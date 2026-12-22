@@ -251,6 +251,7 @@ type analysis struct {
 	in        rewrite.Input
 	changes   map[changeKey]int
 	uncovered []plan.Uncovered
+	notes     []string
 	rc        []byte
 	rcMode    fs.FileMode
 	// rcPath is the file the source spelled it as; the box always gets rtorrent.rc.
@@ -862,7 +863,7 @@ func (a *analysis) rutorrentFiles() error {
 			}
 			to, ok := a.in.Plan.Rewrite(a.in.App, s)
 			if !ok {
-				a.gap(rel, "string", s)
+				a.notes = append(a.notes, fmt.Sprintf("ruTorrent's %s names %s, which the new box doesn't have. Change it in ruTorrent afterwards", filepath.Base(rel), s))
 				return s, false
 			}
 			if to != s {
@@ -881,7 +882,7 @@ func (a *analysis) rutorrentFiles() error {
 }
 
 func (a *analysis) report() rewrite.Report {
-	rep := rewrite.Report{App: a.in.App, Uncovered: a.uncovered, Stopped: len(a.stopped)}
+	rep := rewrite.Report{App: a.in.App, Uncovered: a.uncovered, Stopped: len(a.stopped), Notes: a.notes}
 	for k, n := range a.changes {
 		rep.Changes = append(rep.Changes, rewrite.Change{File: k.file, Where: k.where, What: k.what, Count: n})
 	}

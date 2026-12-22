@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/mediaroot"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
@@ -69,6 +70,7 @@ type analysis struct {
 	uncover    []plan.Uncovered
 	itemEdits  []edit
 	extraEdits []extraEdit
+	files      []mediaroot.Edit
 	notes      []string
 }
 
@@ -81,6 +83,14 @@ func analyseRows(ctx context.Context, in rewrite.Input, db *sql.DB) (*analysis, 
 	}
 	if err := a.libraries(ctx, db); err != nil {
 		return nil, err
+	}
+	files, uncovered, err := mediaroot.Analyse(in)
+	if err != nil {
+		return nil, fmt.Errorf("emby: %w", err)
+	}
+	a.files = files
+	for _, u := range uncovered {
+		a.notes = append(a.notes, mediaroot.Note(u))
 	}
 	return a, nil
 }
@@ -222,6 +232,9 @@ func (a *analysis) Report() rewrite.Report {
 	for _, k := range where {
 		rep.Changes = append(rep.Changes, rewrite.Change{File: dbFile, Where: k, What: "path", Count: a.changes[k]})
 	}
+	for _, f := range a.files {
+		rep.Changes = append(rep.Changes, rewrite.Change{File: f.File, Where: f.Where, What: "path", Count: f.Count})
+	}
 	sort.Slice(rep.Uncovered, func(i, j int) bool { return rep.Uncovered[i].String() < rep.Uncovered[j].String() })
 	return rep
 }
@@ -230,7 +243,7 @@ func (a *analysis) Report() rewrite.Report {
 // items and libraries disagree.
 func (a *analysis) Apply(ctx context.Context, db *sql.DB) error {
 	if len(a.itemEdits)+len(a.extraEdits) == 0 {
-		return nil
+		return mediaroot.Write(a.in.Dir, a.files)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -252,5 +265,5 @@ func (a *analysis) Apply(ctx context.Context, db *sql.DB) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit %s: %w", dbFile, err)
 	}
-	return nil
+	return mediaroot.Write(a.in.Dir, a.files)
 }

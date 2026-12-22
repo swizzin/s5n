@@ -228,6 +228,7 @@ func TestTheSelectionRule(t *testing.T) {
 		{"the one pod spec", "charts/s5n/templates/workloads.yaml", nil, true},
 		{"the platform", "internal/platform/envoy.go", nil, true},
 		{"this command", "hack/changes/select.go", nil, false},
+		{"the proof map", "hack/proof/proof.yaml", nil, false},
 		{"an app's own file outside the allowlist", "internal/migrate/plan/plan.go", nil, true},
 		{"a doc", "docs/box.md", nil, false},
 		{"the website", "site/src/pages/index.astro", nil, false},
@@ -1046,7 +1047,7 @@ func TestABumpScopesItsOwnDiff(t *testing.T) {
 		changed:  []change{{status: 'M', path: renovateConfig}},
 		head:     map[string]string{renovateConfig: "{}\n"},
 		want:     "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + noJobsLine,
-		reasonIn: []string{renovateConfig + " -> inert: ignored", "the only paths changed are inert"},
+		reasonIn: []string{renovateConfig + " -> inert: ignored", "no e2e runs what changed"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{}
@@ -1157,6 +1158,35 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 				{renovateConfig, "{\n  \"extends\": [\"config:recommended\"]\n}\n"},
 			},
 			want: "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
+		},
+		{
+			name: "a bump and the website",
+			commits: []commit{
+				{variantsFile, imageFixture("sha256:cc", "sha256:bb", "sha256:aa")},
+				{"site/src/content/docs/index.md", "words\n"},
+			},
+			want: "e2e=true\napps=sonarr\nplatform=false\nscenarios=\ncells=true\noldbox=false\n" + chartJobsLine,
+		},
+		{
+			name: "the website and its workflow",
+			commits: []commit{
+				{"site/src/content/docs/index.md", "words\n"},
+				{".github/workflows/docs.yaml", "name: docs\n"},
+			},
+			want: "e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n" + lintJobsLine,
+		},
+		{
+			name: "a hand fix under the website",
+			commits: []commit{
+				{"code.go", "package main\n\n// a hand fix\n"},
+				{"site/src/content/docs/index.md", "words\n"},
+			},
+			want: "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
+		},
+		{
+			name:    "the e2e's own workflow",
+			commits: []commit{{".github/workflows/test.yaml", "name: test\n"}},
+			want:    "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 		},
 		{
 			// Since the last tag main took nothing an e2e asserts: there is nothing

@@ -249,7 +249,7 @@ func TestStopProofIncludesDelugedAndEmbyServer(t *testing.T) {
 			setup: func(f *fixture) {
 				f.lock("emby")
 				f.owner("emby", "alice")
-				f.mkdir("/etc/emby")
+				f.mkdir("/var/lib/emby/config")
 				f.mkdir("/var/lib/emby/data")
 				f.write("/var/lib/emby/data/library.db", "x")
 				f.unit("emby-server.service", "[Service]\nUser=emby\n")
@@ -317,7 +317,7 @@ func TestSystemOwnedAppsUseTheBoxOwner(t *testing.T) {
 		}},
 		{"emby", func(f *fixture) {
 			f.lock("emby")
-			f.mkdir("/etc/emby")
+			f.mkdir("/var/lib/emby/config")
 			f.mkdir("/var/lib/emby/data")
 			f.write("/var/lib/emby/data/library.db", "x")
 			f.unit("emby-server.service", "[Service]\nUser=emby\n")
@@ -546,7 +546,7 @@ func TestSymlinkHomeTreeIsRefused(t *testing.T) {
 	}
 	reader := NewWith(Options{Root: f.root, Mounts: fixtureMounts()})
 	_, err := readFixture(t, f, reader, nil)
-	if err == nil || !strings.Contains(err.Error(), "symlink") {
+	if err == nil || !strings.Contains(err.Error(), "is a link to") {
 		t.Fatalf("discover.Read = %v, want the symlink home-move refusal", err)
 	}
 }
@@ -809,5 +809,99 @@ func TestRtorrentCustomSessionPathIsInConfigTreeAndPlan(t *testing.T) {
 	}
 	if got, ok := res.Plan.Rewrite("rtorrent", "/home/alice/.session"); !ok || got != "/config/sessions" {
 		t.Fatalf("Rewrite(/home/alice/.session) = %q (%v), want /config/sessions", got, ok)
+	}
+}
+
+// https://github.com/swizzin/swizzin/blob/master/scripts/install/rtorrent.sh, _rconf and _makedirs.
+const swizzinRtorrentRC = `# -- START HERE --
+directory.default.set = /home/alice/torrents/rtorrent
+encoding.add = UTF-8
+encryption = allow_incoming,try_outgoing,enable_retry
+execute.nothrow = chmod,777,/home/alice/.config/rpc.socket
+execute.nothrow = chmod,777,/home/alice/.sessions
+network.port_random.set = yes
+network.port_range.set = 50100-51600
+network.scgi.open_local = /var/run/alice/.rtorrent.sock
+schedule2 = chmod_scgi_socket, 0, 0, "execute2=chmod,\"g+w,o=\",/var/run/alice/.rtorrent.sock"
+network.tos.set = throughput
+pieces.hash.on_completion.set = no
+schedule = watch_directory,5,5,load.start=/home/alice/rwatch/*.torrent
+session.path.set = /home/alice/.sessions/
+schedule2 = session_save, 1200, 3600, ((session.save))
+method.set_key = event.download.inserted, 2_save_session, ((d.save_full_session))
+execute = {sh,-c,/usr/bin/php /srv/rutorrent/php/initplugins.php alice &}
+# -- END HERE --
+`
+
+func TestStockSwizzinRtorrentMakesAPlan(t *testing.T) {
+	f := newFixture(t)
+	f.lock("rtorrent")
+	f.write("/home/alice/.rtorrent.rc", swizzinRtorrentRC)
+	f.mkdir("/home/alice/torrents/rtorrent")
+	f.mkdir("/home/alice/.sessions")
+	f.mkdir("/home/alice/rwatch")
+	f.unit("rtorrent@alice.service", "[Service]\nUser=%i\n")
+	f.write("/etc/nginx/apps/rutorrent.conf", "location /rutorrent {\n  auth_basic \"What's the password?\";\n}\n")
+	res, err := readFixture(t, f, NewWith(Options{Root: f.root, Mounts: fixtureMounts()}), nil)
+	if err != nil {
+		t.Fatalf("discover.Read: %v", err)
+	}
+	raw, err := yaml.Marshal(res.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan.Parse(raw)
+	if err != nil {
+		t.Fatalf("the plan does not read back: %v\n%s", err, raw)
+	}
+	for from, to := range map[string]string{
+		"/home/alice/rwatch/*.torrent":  "/data/downloads/rwatch/*.torrent",
+		"/home/alice/torrents/rtorrent": "/data/downloads/torrents/rtorrent",
+		"/home/alice/.sessions":         "/config/sessions",
+	} {
+		if got, ok := p.Rewrite("rtorrent", from); !ok || got != to {
+			t.Errorf("Rewrite(%s) = %q (%v), want %s", from, got, ok, to)
+		}
+	}
+}
+
+// https://github.com/nzbgetcom/nzbget/blob/main/linux/build-nzbget.sh sets these three paths, and
+// https://github.com/swizzin/swizzin/blob/master/scripts/install/nzbget.sh unpacks them into ~/nzbget.
+func TestStockSwizzinNZBGetMovesOnlyItsDownloads(t *testing.T) {
+	f := newFixture(t)
+	f.lock("nzbget")
+	f.write("/home/alice/nzbget/nzbget.conf", "MainDir=${AppDir}/downloads\nDestDir=${MainDir}/completed\nInterDir=${MainDir}/intermediate\nScriptDir=${AppDir}/scripts\nControlPort=6789\n")
+	f.write("/home/alice/nzbget/nzbget", "the program")
+	f.write("/home/alice/nzbget/scripts/EMail.py", "a script")
+	f.write("/home/alice/nzbget/downloads/completed/show.mkv", "a file")
+	f.mkdir("/home/alice/nzbget/downloads/intermediate")
+	f.unit("nzbget@alice.service", "[Service]\nUser=%i\n")
+	res, err := readFixture(t, f, NewWith(Options{Root: f.root, Mounts: fixtureMounts()}), nil)
+	if err != nil {
+		t.Fatalf("discover.Read: %v", err)
+	}
+	moved := map[string]bool{}
+	for _, m := range res.Plan.HomeMoves {
+		moved[m.From] = true
+	}
+	if !moved["/home/alice/nzbget/downloads"] || moved["/home/alice/nzbget"] {
+		t.Errorf("moves = %+v, want the downloads folder and not the app around it", res.Plan.HomeMoves)
+	}
+	raw, err := yaml.Marshal(res.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Parse(raw); err != nil {
+		t.Fatalf("the plan does not read back: %v\n%s", err, raw)
+	}
+	for _, app := range res.Inventory.Apps {
+		if app.Name != "nzbget" {
+			continue
+		}
+		for _, e := range app.Config.Entries {
+			if e.Dir && e.From != "/home/alice/nzbget/scripts" {
+				t.Errorf("the snapshot copies %s, downloads and all", e.From)
+			}
+		}
 	}
 }

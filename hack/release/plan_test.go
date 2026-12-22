@@ -149,8 +149,8 @@ func TestDecidePrintsTheTagItDiffsFrom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decision output: %v", err)
 	}
-	if strings.Contains(out, "since=") {
-		t.Fatalf("a push that is no release names a tag to scope by: %q", out)
+	if !strings.Contains(out, "release=false\n") || !strings.Contains(out, "since=s5n-v0.2.0\n") {
+		t.Fatalf("a push that is no release = %q, want release=false and the tag to scope by", out)
 	}
 	if strings.Contains(out, "inert=") {
 		t.Fatalf("a hand fix is not inert, and the output claims it: %q", out)
@@ -181,9 +181,6 @@ func TestDecidePrintsInertOnlyForAnInertRange(t *testing.T) {
 	}
 	if !strings.Contains(out, "inert=true\n") {
 		t.Fatalf("an inert-only range = %q, want inert=true", out)
-	}
-	if strings.Contains(out, "since=") {
-		t.Fatalf("an inert-only range names a tag to scope by: %q", out)
 	}
 
 	// A bump beside it is a release, and a release's output names its tag: no inert line.

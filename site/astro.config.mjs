@@ -94,7 +94,7 @@ export default defineConfig({
 				},
 				{
 					label: 'Guides',
-					items: ['guides/configure', 'guides/dashboard', 'guides/updates', 'guides/firewall', 'guides/migrate', 'guides/helm'],
+					items: ['guides/configure', 'guides/dashboard', 'guides/updates', 'guides/firewall', 'guides/migrate-swizzin', 'guides/migrate', 'guides/helm'],
 				},
 				{
 					label: 'Apps',

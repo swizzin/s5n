@@ -11,7 +11,8 @@ In order. The first step is under way and the second is built.
    shows which.
 2. **A front door.** A page at the box's address, behind the login, listing its apps.
    It only shows status when an app is down. Built.
-3. **More `box migrate` sources.** A bare-metal swizzin install, then a Docker one.
+3. **More `box migrate` sources.** A Docker install is next. Single-user swizzin servers already
+   work.
 4. **1.0.**
 5. **More than one person on a server.** `box adduser`, `box chpasswd`, `box deluser`.
 

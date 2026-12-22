@@ -1,6 +1,5 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
-import { Code } from '@astrojs/starlight/components';
 
 const source = import.meta.env.DOCS_PREVIEW_SOURCE;
 ---
@@ -16,17 +15,15 @@ const source = import.meta.env.DOCS_PREVIEW_SOURCE;
 		<a href="/">release documentation</a>.
 	</p>
 	<p>
-		An rc is a signed prerelease. A stable box ignores it unless you name it. Install the
-		box binary from the rc release after verifying its checksum and signature, then name
-		the rc chart version:
+		A release candidate is a signed prerelease. A stable box will never install one by itself.
 	</p>
-	<Code
-		code={`sudo box update --check --chart-version <version>
-sudo box update --yes --chart-version <version>`}
-		lang="sh"
-	/>
 	<p>
-		Use the rc chart version named by the release tag. Normal <code>box update</code> and
-		the update timer stay on stable releases.
+		To try it, install the box from the release candidate's page, then run{' '}
+		<code>sudo box update</code>, or <code>sudo box bootstrap</code> on a new server. Use a
+		server you can rebuild, because box can't go back to an older release.
+	</p>
+	<p>
+		From then on, box will take each newer candidate by itself, then the finished release.
+		To stop that, set <code>update.timer</code> to off in <code>/etc/s5n/box.yaml</code>.
 	</p>
 </StarlightPage>

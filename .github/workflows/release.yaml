@@ -459,8 +459,14 @@ jobs:
           echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           # The digest of the manifest this run pushed, which the chart's signature
           # covers: box installs that digest, not whatever the tag names later.
-          helm push "${RUNNER_TEMP}/chart/dist/s5n-${VERSION}.tgz" "${CHART_REPO}" |
-            tee "${RUNNER_TEMP}/push.txt"
+          # GHCR can answer "not found" for a manifest it was just sent:
+          # https://github.com/swizzin/s5n/issues/500
+          for try in 1 2 3; do
+            helm push "${RUNNER_TEMP}/chart/dist/s5n-${VERSION}.tgz" "${CHART_REPO}" |
+              tee "${RUNNER_TEMP}/push.txt" && break
+            if [[ "$try" == 3 ]]; then exit 1; fi
+            sleep $((try * 15))
+          done
           chart_digest=$(sed -n 's/^Digest: //p' "${RUNNER_TEMP}/push.txt")
           if [[ ! "$chart_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "helm push named no chart digest (got '${chart_digest}')" >&2

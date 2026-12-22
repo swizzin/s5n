@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 func runHelp(t *testing.T, args string) (string, string, int) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), helpChildEnv+"="+args, "HOME="+t.TempDir(), "KUBECONFIG=/nonexistent", "TERM=dumb")
+	cmd.Env = append(os.Environ(), helpChildEnv+"="+args, "HOME="+t.TempDir(), "KUBECONFIG=/nonexistent", "TERM=dumb", "GORACE=atexit_sleep_ms=0")
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

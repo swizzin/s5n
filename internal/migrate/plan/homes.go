@@ -17,8 +17,9 @@ import (
 // directory under the single swizzin owner's home and To is where it lands under
 // the plan's primary data.root.
 type HomeMove struct {
-	From string `yaml:"from"`
-	To   string `yaml:"to"`
+	From   string `yaml:"from"`
+	To     string `yaml:"to"`
+	Absent bool   `yaml:"absent,omitempty"`
 }
 
 // checkHomeMoves enforces §4.3: clean absolute from/to, from strictly under a

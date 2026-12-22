@@ -212,6 +212,14 @@ func (d *discovery) pathRules(in *instance, data []plan.Data) []plan.PathRule {
 			seen[r.From] = true
 			rules = append(rules, r)
 		}
+		if in.storesOwnPaths {
+			for _, r := range in.ownRules() {
+				if !seen[r.From] {
+					seen[r.From] = true
+					rules = append(rules, r)
+				}
+			}
+		}
 		for _, r := range d.rtorrentSessionRules(in) {
 			if seen[r.From] {
 				continue

@@ -117,3 +117,33 @@ func TestSelectVersionDoesNotFallThroughAFailure(t *testing.T) {
 		t.Fatalf("error = %v, want the pull failure", err)
 	}
 }
+
+func TestACandidateBoxFollowsItsOwnRelease(t *testing.T) {
+	tags := []string{"0.8.41", "0.9.0-rc.1", "0.9.0-rc.2", "0.10.0-rc.1"}
+	for name, tc := range map[string]struct {
+		box  string
+		tags []string
+		want string
+	}{
+		"a stable box stays stable":                {box: "0.8.41", tags: tags, want: "0.8.41"},
+		"a later stable box ignores its past":      {box: "0.9.1", tags: tags, want: "0.8.41"},
+		"a candidate box takes the newest it can":  {box: "0.9.0-rc.2", tags: tags, want: "0.9.0-rc.2"},
+		"an older candidate box waits for its own": {box: "0.9.0-rc.1", tags: tags, want: "0.9.0-rc.1"},
+		"another release's candidate is no offer":  {box: "0.10.0-rc.1", tags: tags[:3], want: "0.8.41"},
+		"the release itself beats its candidates":  {box: "0.9.0", tags: append([]string{"0.9.0"}, tags...), want: "0.9.0"},
+		"a development build is offered stable":    {box: DevVersion, tags: tags, want: "0.8.41"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			minBox := func(version string) (string, error) {
+				if strings.Contains(version, "-rc.") {
+					return version, nil
+				}
+				return "0.8.0", nil
+			}
+			got, _, err := SelectVersion(tc.tags, tc.box, minBox, nil)
+			if err != nil || got != tc.want {
+				t.Fatalf("SelectVersion = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}

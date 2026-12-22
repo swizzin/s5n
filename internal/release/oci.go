@@ -126,7 +126,6 @@ func (o *OCIChart) Load(ctx context.Context, ref ChartRef) (Chart, error) {
 // no schema). A release above the floor that cannot be read is still an error;
 // an empty listing is current.
 // Pulled charts are cached, so the settled release is not downloaded twice.
-// Non-version tags and prereleases are left out: box never installs one unasked.
 func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]Published, error) {
 	p, err := o.open(ctx, ref)
 	if err != nil {
@@ -149,7 +148,7 @@ func (o *OCIChart) Releases(ctx context.Context, ref ChartRef, floor string) ([]
 	versions := 0
 	for _, tag := range tags {
 		v, err := semver.NewVersion(tag)
-		if err != nil || v.Prerelease() != "" {
+		if err != nil || !OffersTo(o.BoxVersion, v) {
 			continue
 		}
 		versions++

@@ -1,0 +1,258 @@
+scenarios:
+  fresh: {script: hack/e2e/scenarios/fresh.sh, real: cluster in CI}
+  jellyfin: {script: hack/e2e/scenarios/jellyfin.sh, real: cluster in CI}
+  preinstalled: {script: hack/e2e/scenarios/preinstalled.sh, real: cluster in CI}
+  foreign-gateway: {script: hack/e2e/scenarios/foreign-gateway.sh, real: cluster in CI}
+  update: {script: hack/e2e/scenarios/update.sh, real: cluster in CI}
+  upgrade: {script: hack/e2e/scenarios/upgrade.sh, real: cluster in CI}
+  migrate: {script: hack/e2e/scenarios/migrate.sh, real: cluster in CI}
+  migrate-keep: {script: hack/e2e/scenarios/migrate-keep.sh, real: cluster in CI}
+  migrate-home: {script: hack/e2e/scenarios/migrate-home.sh, real: cluster in CI}
+  migrate-swizzin: {script: hack/e2e/scenarios/migrate-swizzin.sh, real: made-up fixture}
+  cell: {script: hack/e2e/scenarios/cell.sh, ci: hack/e2e-box.sh shard, real: cluster in CI}
+  group: {script: hack/e2e/scenarios/group.sh, ci: hack/e2e-box.sh group, real: cluster in CI}
+  kind: {script: hack/e2e-kind.sh, ci: hack/e2e-kind.sh, real: cluster in CI}
+  k0s: {script: hack/e2e-k0s.sh, ci: hack/e2e-k0s.sh, real: real host}
+  old-box: {script: hack/e2e/scenarios/old-box.sh, ci: hack/e2e-k0s.sh old-box, real: real host}
+
+rows:
+  # Setting up
+  - do: set up a box on a bare server
+    run: [bootstrap --domain --data-path --config-path --apps --login --password-file --puid --pgid]
+    e2e:
+      k0s: "box bootstrap --yes: k0s, the platform"
+      old-box: "installs k0s, the platform and"
+    gap: a server that isn't Ubuntu
+  - do: answer the setup questions at a terminal
+    run: [bootstrap]
+    e2e: {fresh: "then root's first install, one question"}
+    unit: [internal/tui TestInputTakesTheAnswerAndShowsTheChrome]
+    gap: the forms. The e2e answers plain prompts
+  - do: see what setup would do before it does it
+    run: [bootstrap --dry-run]
+    unit:
+      - internal/bootstrap TestPreviewIsTheDecisionTheRunThenMakes
+      - internal/bootstrap TestPreviewOnACleanHostDecidesAndInstallsNothing
+  - do: set up a box on a cluster you already run
+    run: [bootstrap]
+    e2e: {preinstalled: "the Gateway gets an address without MetalLB"}
+  - do: be told your cluster's Gateway can't be used
+    run: [bootstrap]
+    e2e: {foreign-gateway: "a foreign Gateway implementation is refused"}
+  - do: choose between two Envoy Gateway classes
+    run: [bootstrap --gateway-class]
+    unit: [internal/bootstrap TestGatewayClassSeveralEnvoyGuidedPicks]
+  - do: run setup again safely
+    run: [bootstrap, configure]
+    e2e: {fresh: "a second run must install nothing and change nothing"}
+  - do: start qBittorrent with a preset
+    run: [bootstrap --qbittorrent-preset, configure --qbittorrent-preset]
+    unit: [internal/setup TestPresetPlan, internal/qbtconf TestSeedPresetWritesTheWholeTable]
+  - do: claim Plex during setup
+    run: [bootstrap --set-transient, configure --set-transient]
+    unit: [internal/release TestTransientIsAskedAfterTheConfirm]
+    gap: a real claim token
+  - do: use s5n without box, with Helm
+    page: https://s5n.swizzin.ltd/guides/helm/
+    e2e: {kind: "installing s5n (the wiring Job runs as the post-install hook)"}
+
+  # Changing it
+  - do: change your answers later
+    run: [configure --domain --data-path --config-path --apps --login --password-file --puid --pgid]
+    e2e: {fresh: "the same answers must splice nothing and apply nothing"}
+    gap: a different domain or login on a box that's running
+  - do: turn every app off
+    run: [configure --apps]
+    e2e: {fresh: "box configure --apps none"}
+  - do: give the apps another disk
+    run: [configure --mount]
+    e2e: {update: "box configure --mount hdd: a host directory every app sees"}
+  - do: edit a value and apply it
+    run: [apply]
+    e2e: {fresh: "one edited value is diffed and applied"}
+  - do: install on a cluster that can't be proved to isolate pods
+    run: [apply --trust-network-policy, migrate apply --trust-network-policy]
+    unit: [cmd/box TestTrustingAnOlderChartInstallsAndProvesNothing]
+  - do: turn an app off and on again
+    run: [remove, install]
+    e2e: {fresh: "box install: an app host with none of its objects"}
+  - do: run a second instance of an app
+    run: [allow --instance, install --instance, remove --instance]
+    unit: [cmd/box TestTargetNamesOneWorkload]
+    gap: a second instance added to a running box
+  - do: delete an app's settings with it
+    run: [remove --purge, disallow --purge]
+    unit: [cmd/box TestPurgeTakesOnlyTheAppsOwnDirectories]
+    gap: a purge on a running box, with the neighbours' settings untouched
+  - do: let the box run another app, or stop it
+    run: [allow, disallow]
+    unit: [cmd/box TestAllowAfter]
+    gap: either one on a running box
+  - do: retune qBittorrent and undo it
+    run: [preset --undo]
+    e2e: {update: "box preset qbittorrent: no changes nothing"}
+
+  # Living with it
+  - do: sign in once and reach every app
+    page: https://<domain>/<app>
+    e2e:
+      fresh: "every client's OIDC round trips"
+      k0s: "the login and an app route over the box's address"
+  - do: see your apps on the dashboard
+    page: https://<domain>/
+    e2e: {fresh: "the dashboard: the page and its app list behind the login"}
+  - do: invite someone to Jellyfin
+    page: https://<domain>/jfa-go/
+    e2e: {fresh: "its admin page behind the login, its invite links public"}
+  - do: run any one app and bring its settings from another install
+    run: [migrate cutover --no-prior-discover]
+    e2e: {cell: "box migrate cutover: the snapshot, box onto this cluster"}
+  - do: have the apps already connected to each other
+    page: https://<domain>/<app>
+    e2e: {group: "each caller's own test of each callee"}
+  - do: check whether the box is healthy
+    run: [status]
+    e2e: {k0s: "box status", fresh: "box status: the header and the summary"}
+  - do: read an app's log
+    run: [logs --lines]
+    e2e: {fresh: "box logs: an app's newest lines"}
+  - do: follow a log, or read the one from before a restart
+    run: [logs --follow --previous]
+    unit: [cmd/box TestLogsArgs, cmd/box TestPrintLogsCopiesTheStream]
+  - do: run a command next to your data
+    run: [shell]
+    e2e: {update: "box shell: mkbrr"}
+  - do: keep other processes on the server away from the apps
+    run: [bootstrap]
+    e2e: {k0s: "box host-guard probe as root, then as uid 65534"}
+  - do: restart the server
+    page: https://<domain>/
+    gap: the whole box after a restart. Only the host guard's unit is restarted
+
+  # Updating
+  - do: see what an update would change
+    run: [update --check]
+    e2e: {update: "refused above the tree box's min-box", old-box: "nothing written"}
+  - do: update by hand
+    run: [update]
+    e2e:
+      upgrade: "the tree's box over the published install"
+      k0s: "k0s ${START_K0S} -> ${CUR_K0S}"
+  - do: update a box that's several releases behind
+    run: [update]
+    e2e: {old-box: "tree box update --yes"}
+  - do: let the timer update the box
+    run: [update --timer]
+    e2e: {fresh: "a due wake on a box that is already current"}
+    gap: systemd starting it. The e2e runs the command itself
+  - do: have box update itself
+    run: [update]
+    unit:
+      - internal/selfupdate TestUpdateInstallsTheSignedRelease
+      - cmd/box TestUpdateInstallsANewerBoxInsteadOfDoingTheChartWork
+    gap: a box replacing itself on a server
+  - do: keep the box you have, or go back to the last one
+    run: [update --hold-box --rollback-box]
+    unit:
+      - internal/selfupdate TestUpdateHoldsTheRelease
+      - internal/selfupdate TestRollbackPutsThePreviousBinaryBack
+  - do: update while someone is watching Jellyfin
+    run: [update --timer]
+    e2e: {jellyfin: "playback hold: a real Jellyfin session"}
+  - do: update while someone is watching Plex or Emby
+    run: [update --timer]
+    unit: [internal/update TestPlaybackHoldImageOnlyKeepsPlayingAppWhileOthersMove]
+    gap: a session from a real Plex or Emby
+  - do: keep an app that won't start on its old version
+    run: [update]
+    e2e: {update: "box puts sonarr back on the image it ran"}
+  - do: put an app back by hand
+    run: [rollback --pin]
+    e2e: {update: "box rollback sonarr --pin: the newest copy"}
+  - do: try a failed release again
+    run: [update --retry]
+    unit: [internal/update TestARetryTakesTheHeldReleaseAgain]
+  - do: stay on one version of an app, then stop
+    run: [pin, unpin]
+    unit:
+      - cmd/box TestPinWritesTheTagInTheVariantsShape
+      - cmd/box TestUnpinRemovesBothHalvesAndTheRecord
+    gap: a pinned app staying put through an update
+  - do: survive a k0s that won't start
+    run: [update]
+    e2e: {k0s: "the failure hop: a k0s that downloads, verifies and never starts"}
+  - do: run the update again after it was cut off
+    run: [update]
+    gap: an update killed partway
+  - do: get a notice when something changes
+    run: [update]
+    e2e: {update: "notices: the step's updated and rolled-back bodies"}
+
+  # Moving in
+  - do: move from Kubernetes and replace the cluster
+    run: [migrate cutover --replace-cluster --out --root, migrate apply]
+    e2e: {migrate: "box migrate apply: the installer on a host with no box"}
+  - do: move from Kubernetes and keep the cluster
+    run:
+      - migrate cutover --domain --login --password-file --config-path --box-namespace
+      - migrate apply
+    e2e: {migrate-keep: "box migrate cutover: the final snapshot, then box onto this cluster"}
+  - do: plan a move from Kubernetes
+    run: [migrate discover --out --root]
+    e2e: {migrate: "box migrate discover --rehearsal"}
+    gap: a plain discover. The e2e only runs a rehearsal
+  - do: choose which namespaces to move
+    run: [migrate discover --namespace, migrate cutover --namespace]
+    unit: [internal/migrate/discover TestDiscoverNamespaces]
+  - do: rehearse a move on another server
+    run: [migrate discover --rehearsal]
+    e2e: {migrate: "the rehearsal box: the source's data aside"}
+  - do: move onto an older app version anyway
+    run: [migrate apply --yolo --details]
+    e2e: {migrate: "a downgrade refuses, before anything moves"}
+  - do: do the same during the cutover
+    run: [migrate cutover --yolo --details]
+    unit: [cmd/box TestYoloRunsADowngradeOnABox, cmd/box TestEveryPathThatBuildsTheApplyFlagsHasTheDetailsSwitch]
+  - do: move to another server
+    run: [migrate cutover --export]
+    unit: [cmd/box TestExportCarriesTheBytesForAnotherMachine]
+    gap: a snapshot applied without the old server's disk
+  - do: leave artwork and previews behind
+    run: [migrate discover --minimal, migrate cutover --minimal]
+    unit: [cmd/box TestTheJellyfinMinimalCarryHoldsItsStateAndNotItsArtwork]
+  - do: plan a move from saved manifests
+    run: [migrate discover --from-dir, migrate cutover --from-dir]
+    unit: [internal/migrate/discover TestDirectoryReadsEveryDocumentShape]
+  - do: move a library that has no download client
+    run: [migrate discover --data-path, migrate cutover --data-path]
+    unit: [internal/migrate/discover TestDiscoverTakesTheDataRootThePersonNames]
+  - do: move Syncthing folders kept in your home
+    run: [migrate cutover --replace-cluster, migrate apply]
+    e2e: {migrate-home: "the operator runs the commands the refusal printed"}
+  - do: move from swizzin
+    run:
+      - migrate discover --source
+      - migrate cutover --source
+      - migrate apply --domain --login --password-file --config-path --box-namespace
+    e2e: {migrate-swizzin: "box migrate apply: the journaled run again"}
+    gap: a server swizzin's own installer set up
+  - do: go back to swizzin after a failed migration
+    run: [migrate apply --rollback]
+    e2e: {migrate-swizzin: "box migrate apply --rollback"}
+  - do: go back to Kubernetes after a failed migration
+    run: [migrate apply]
+    gap: box can't undo the library renames
+
+  # Flags most commands share
+  - do: run box without questions
+    run: [any --yes]
+    e2e: {k0s: "box bootstrap --yes"}
+  - do: answer plain prompts
+    run: [any --plain]
+    e2e: {update: "box preset qbittorrent"}
+  - do: use another namespace, values file, grant, cluster record or kubeconfig
+    run: [any --namespace --values --grant --record --kubeconfig]
+    e2e: {update: "box bootstrap: the platform layer"}
+  - do: install one release, or one from another repository
+    run: [any --chart-version --chart-repo]
+    e2e: {update: "installs the signed rc chart"}

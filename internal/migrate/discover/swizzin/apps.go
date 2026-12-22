@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/swizzin/s5n/internal/homeguard"
+	"github.com/swizzin/s5n/internal/linktree"
 	"github.com/swizzin/s5n/internal/migrate/discover"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rtorrent"
@@ -68,12 +69,12 @@ var specs = map[string]spec{
 	"plex":         {catalog: "plex", own: systemOwned, systemDirs: []string{"/var/lib/plexmediaserver/Library/Application Support/Plex Media Server"}, defaultPort: 32400},
 	"tautulli":     {catalog: "tautulli", own: systemOwned, systemDirs: []string{"/opt/tautulli"}, defaultPort: 8181, defaultBase: "/tautulli"},
 	"navidrome":    {catalog: "navidrome", own: singleOwned, homeDirs: []string{".config/navidrome"}, defaultPort: 4533, defaultBase: "/navidrome"},
-	"syncthing":    {catalog: "syncthing", own: perUserOwned, homeDirs: []string{".config/syncthing"}, defaultPort: 8384, defaultBase: "/syncthing"},
+	"syncthing":    {catalog: "syncthing", own: perUserOwned, homeDirs: []string{".config/syncthing", ".local/state/syncthing"}, defaultPort: 8384, defaultBase: "/syncthing"},
 	"jfago":        {catalog: "jfa-go", own: systemOwned, systemDirs: []string{"/opt/jfago/config"}, defaultPort: 8056, defaultBase: "/jfa-go"},
 	"calibreweb":   {catalog: "calibre-web", own: systemOwned, systemDirs: []string{"/opt/calibreweb"}, defaultPort: 8083, defaultBase: "/calibreweb"}, //nolint:goconst // swizzin lock name
 	"bazarr":       {catalog: "bazarr", own: systemOwned, systemDirs: []string{"/opt/bazarr/data"}, defaultPort: 6767, defaultBase: "/bazarr"},
 	"jellyfin":     {catalog: "jellyfin", own: systemOwned, systemDirs: []string{"/etc/jellyfin"}, defaultPort: 8096, defaultBase: "/jellyfin"},
-	"emby":         {catalog: "emby", own: systemOwned, systemDirs: []string{"/etc/emby"}, defaultPort: 8096, defaultBase: "/emby"},
+	"emby":         {catalog: "emby", own: systemOwned, systemDirs: []string{"/var/lib/emby"}, defaultPort: 8096, defaultBase: "/emby"},
 }
 
 // absentFromSwizzin are catalog apps swizzin 1bb1321 never installs.
@@ -110,31 +111,6 @@ func (r *Reader) layoutRefusal(lock string) error {
 		if !okYAML || !okDB {
 			return fmt.Errorf("bazarr's swizzin layout has neither %s nor %s (it has legacy %s or no matching DB): box's bazarr config is config/config.yaml with db/bazarr.db, so this layout is not migrated", path.Join(data, "config/config.yaml"), path.Join(data, "db/bazarr.db"), legacy)
 		}
-	case "filebrowser":
-		dir := "/home"
-		entries, ok, err := r.readDir(dir)
-		if err != nil {
-			return err
-		}
-		var found string
-		if ok {
-			for _, e := range entries {
-				if !e.IsDir() {
-					continue
-				}
-				dbPath := path.Join(dir, e.Name(), ".config/Filebrowser/filebrowser.db")
-				if present, err := r.exists(dbPath); err != nil {
-					return err
-				} else if present {
-					found = dbPath
-					break
-				}
-			}
-		}
-		if found == "" {
-			found = "/home/<master>/.config/Filebrowser/filebrowser.db"
-		}
-		return fmt.Errorf("filebrowser in swizzin is the legacy Bolt DB at %s with its working directory set to the owner's home, while box's filebrowser config is Filebrowser Quantum's database.sqlite/config.yaml under a source at /data: the version and layout differ and the home root would be exposed, so it is not migrated", found)
 	case "jellyfin":
 		db := "/var/lib/jellyfin/data/jellyfin.db"
 		if err := requireSplitDB(r, lock, "/etc/jellyfin", db, "data/jellyfin.db"); err != nil {
@@ -142,8 +118,10 @@ func (r *Reader) layoutRefusal(lock string) error {
 		}
 	case "emby":
 		db := "/var/lib/emby/data/library.db"
-		if err := requireSplitDB(r, lock, "/etc/emby", db, "data/library.db"); err != nil {
+		if ok, err := r.exists(db); err != nil {
 			return err
+		} else if !ok {
+			return fmt.Errorf("emby has no library database at %s. Open Emby in swizzin once, then run discover again", db)
 		}
 	}
 	return nil
@@ -185,6 +163,13 @@ func (r *Reader) buildSnapshot(ctx context.Context, s *snapshot, byName map[stri
 
 	var supported []string
 	for _, lock := range s.installed {
+		if lock == "filebrowser" {
+			s.skipped = append(s.skipped, discover.Skipped{
+				Workload: "swizzin/" + lock,
+				Why:      "box can't read the settings of swizzin's FileBrowser. Turn on box's own after the migration",
+			})
+			continue
+		}
 		if err := r.layoutRefusal(lock); err != nil {
 			return err
 		}
@@ -401,6 +386,17 @@ func (r *Reader) ownerCandidates(lock string, sp spec, s *snapshot, byName map[s
 		if len(homes) == 0 {
 			for _, u := range r.swizzinEvidenceUsers(s, byName) {
 				homes = append(homes, u.Name)
+			}
+		}
+		if len(homes) == 0 {
+			for _, u := range s.users {
+				if u.IsLogin() && u.Home != "" {
+					homes = append(homes, u.Name)
+				}
+			}
+			if len(homes) > 1 {
+				sort.Strings(homes)
+				return nil, fmt.Errorf("box can't tell which user %s belongs to: this server has %s. Run `swizdb set %s/owner <user>`, then run discover again", lock, strings.Join(homes, ", "), lock)
 			}
 		}
 	}
@@ -706,6 +702,98 @@ func (r *Reader) buildApp(lock string, sp spec, owner homeguard.User, s *snapsho
 	return app, ep, nil
 }
 
+func (r *Reader) deadLink(dir, name string) (bool, error) {
+	rel, err := r.resolve(dir)
+	if err != nil {
+		return false, err
+	}
+	root, err := r.openRoot()
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	target, err := root.Readlink(path.Join(rel, name))
+	if err != nil {
+		return false, err
+	}
+	if res, err := linktree.Resolve(dir, name, target); err == nil && res.Skip {
+		return true, nil
+	}
+	leads := target
+	if !path.IsAbs(leads) {
+		leads = path.Join(dir, target)
+	}
+	if ok, err := r.exists(leads); err != nil || !ok {
+		return err == nil, err
+	}
+	folder, err := r.isDir(leads)
+	if err != nil {
+		return false, err
+	}
+	if folder || path.IsAbs(target) {
+		return false, fmt.Errorf("%s is a link to %s, and box can't copy settings through a link. Replace it with the real file or folder, then run discover again", path.Join(dir, name), target)
+	}
+	return false, nil
+}
+
+func (r *Reader) holdersOf(dirs []string) (map[string][]string, error) {
+	holders := map[string][]string{}
+	for _, dir := range dirs {
+		list, _, err := r.readDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range list {
+			if e.Type()&(fs.ModeSocket|fs.ModeNamedPipe) != 0 {
+				continue
+			}
+			if e.Type()&fs.ModeSymlink != 0 {
+				if dead, err := r.deadLink(dir, e.Name()); err != nil {
+					return nil, err
+				} else if dead {
+					continue
+				}
+			}
+			holders[e.Name()] = append(holders[e.Name()], path.Join(dir, e.Name()))
+		}
+	}
+	return holders, nil
+}
+
+func (r *Reader) mergeDirs(entries *[]discover.ConfigEntry, dirs []string, to string) error {
+	holders, err := r.holdersOf(dirs)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(holders))
+	for name := range holders {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		from := holders[name]
+		var trees []string
+		for _, p := range from {
+			ok, err := r.isDir(p)
+			if err != nil {
+				return err
+			}
+			if ok {
+				trees = append(trees, p)
+			}
+		}
+		target := path.Join(to, name)
+		if len(trees) > 1 {
+			if err := r.mergeDirs(entries, trees, target); err != nil {
+				return err
+			}
+			continue
+		}
+		*entries = append(*entries, discover.ConfigEntry{From: from[0], To: target, Dir: len(trees) == 1 && trees[0] == from[0]})
+	}
+	return nil
+}
+
 // buildTree maps one swizzin app's config files onto the chart's config root.
 //
 //nolint:gocognit // one case per supported app mapping its swizzin layout onto the chart config root.
@@ -758,8 +846,9 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 	fail := func(err error) (discover.ConfigTree, error) { return discover.ConfigTree{}, err }
 	switch lock {
 	case "qbittorrent":
+		// https://github.com/qbittorrent/qBittorrent/blob/release-5.3.0/src/base/profile_p.cpp#L77-L105
 		dir := path.Join(home, ".config/qBittorrent")
-		if err := addDir(&entries, dir, "qBittorrent", true); err != nil {
+		if err := r.mergeDirs(&entries, []string{dir, path.Join(home, ".local/share/qBittorrent")}, "qBittorrent"); err != nil {
 			return fail(err)
 		}
 		if err := requireFile(dir, "qBittorrent.conf"); err != nil {
@@ -811,7 +900,8 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 				return fail(err)
 			}
 		}
-		if err := addDir(&entries, path.Join(home, ".config/rutorrent"), rutorrentLock, false); err != nil {
+		profile := path.Join("share/users", owner.Name)
+		if err := addDir(&entries, path.Join("/srv/rutorrent", profile), path.Join(rutorrentLock, profile), false); err != nil {
 			return fail(err)
 		}
 	case "deluge":
@@ -832,10 +922,10 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 		}
 	case "nzbget":
 		dir := path.Join(home, "nzbget")
-		if err := addDir(&entries, dir, ".", true); err != nil {
+		if err := addFile(&entries, path.Join(dir, "nzbget.conf"), "nzbget.conf", true); err != nil {
 			return fail(err)
 		}
-		if err := requireFile(dir, "nzbget.conf"); err != nil {
+		if err := addDir(&entries, path.Join(dir, "scripts"), "scripts", false); err != nil {
 			return fail(err)
 		}
 	case "autobrr":
@@ -917,7 +1007,13 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 			return fail(err)
 		}
 	case "syncthing":
+		// https://github.com/syncthing/syncthing/blob/v2.0.0/lib/locations/locations.go unixConfigDir
 		dir := path.Join(home, ".config/syncthing")
+		if ok, err := r.exists(path.Join(dir, "config.xml")); err != nil {
+			return fail(err)
+		} else if !ok {
+			dir = path.Join(home, ".local/state/syncthing")
+		}
 		if err := addDir(&entries, dir, ".", true); err != nil {
 			return fail(err)
 		}
@@ -953,15 +1049,21 @@ func (r *Reader) buildTree(lock string, sp spec, owner homeguard.User) (discover
 		if err := addDir(&entries, "/var/lib/jellyfin/data", "data", true); err != nil {
 			return fail(err)
 		}
-		if err := addDir(&entries, "/var/lib/jellyfin/root", "root", false); err != nil {
-			return fail(err)
+		for _, dir := range []string{"root", "plugins", "metadata"} {
+			if err := addDir(&entries, path.Join("/var/lib/jellyfin", dir), dir, false); err != nil {
+				return fail(err)
+			}
 		}
 	case "emby":
-		if err := addDir(&entries, "/etc/emby", "config", true); err != nil {
-			return fail(err)
+		for _, dir := range []string{"config", "data"} {
+			if err := addDir(&entries, path.Join("/var/lib/emby", dir), dir, true); err != nil {
+				return fail(err)
+			}
 		}
-		if err := addDir(&entries, "/var/lib/emby/data", "data", true); err != nil {
-			return fail(err)
+		for _, dir := range []string{"root", "plugins", "metadata"} {
+			if err := addDir(&entries, path.Join("/var/lib/emby", dir), dir, false); err != nil {
+				return fail(err)
+			}
 		}
 	default:
 		return fail(fmt.Errorf("%s is not a supported swizzin app", lock))
@@ -1024,12 +1126,19 @@ func normalizeBase(base string) string {
 	return strings.TrimSuffix(base, "/")
 }
 
+var writesToMovedFolders = map[string]bool{
+	"btsync": true, "calibrecs": true, "filebrowser": true, "medusa": true,
+	"mylar": true, "rapidleech": true, "sickchill": true, "sickgear": true,
+}
+
 // installedUnits lists the unit names the stop recipe covers: shared nginx and
-// every installed app's unit instances and companions.
+// the unit instances and companions of every app box moves or whose folders it moves.
 func (r *Reader) installedUnits(s *snapshot) []string {
 	installed := map[string]bool{}
 	for _, lock := range s.installed {
-		installed[lock] = true
+		if _, moves := specs[lock]; moves || writesToMovedFolders[lock] {
+			installed[lock] = true
+		}
 	}
 	companions := map[string]string{
 		"deluge-web":      "deluge",
@@ -1041,6 +1150,7 @@ func (r *Reader) installedUnits(s *snapshot) []string {
 		"jellyfin":        "jellyfin",
 		"emby":            "emby",
 		"emby-server":     "emby",
+		"resilio-sync":    "btsync",
 	}
 	seen := map[string]bool{}
 	var out []string

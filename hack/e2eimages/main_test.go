@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,6 +74,19 @@ func TestInventoryCoversPinsAndScopes(t *testing.T) {
 	}
 	// By repository, not by pin: Renovate moves the pins on main, and a pin named here
 	// would fail develop at the next back-merge. A count is how many versions the e2e runs.
+	pins, err := readPlatformPins(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unmapped := map[string]bool{}
+	if _, ok := envoyGatewayDefaults[strings.TrimPrefix(pins.EnvoyGateway, "v")]; !ok {
+		unmapped["docker.io/envoyproxy/envoy"] = true
+	}
+	if _, ok := k0sImages[pins.K0s]; !ok {
+		for _, repo := range []string{"kube-proxy", "pause", "coredns"} {
+			unmapped["quay.io/k0sproject/"+repo] = true
+		}
+	}
 	versions := repoVersions(all)
 	for repo, count := range map[string]int{
 		"docker.io/jellyfin/jellyfin":              1,
@@ -92,7 +106,7 @@ func TestInventoryCoversPinsAndScopes(t *testing.T) {
 		"ghcr.io/nginx/nginx-gateway-fabric":       1,
 		"ghcr.io/home-operations/prowlarr":         1,
 	} {
-		if versions[repo] < count {
+		if !unmapped[repo] && versions[repo] < count {
 			t.Errorf("inventory all has %d versions of %s, want at least %d", versions[repo], repo, count)
 		}
 	}
@@ -129,7 +143,7 @@ func TestInventoryCoversPinsAndScopes(t *testing.T) {
 		"quay.io/k0sproject/kube-proxy": 2,
 		"quay.io/k0sproject/coredns":    1,
 	} {
-		if k0sVersions[repo] < count {
+		if !unmapped[repo] && k0sVersions[repo] < count {
 			t.Errorf("inventory k0s has %d versions of %s, want at least %d", k0sVersions[repo], repo, count)
 		}
 	}
@@ -147,6 +161,19 @@ func TestInventoryCoversPinsAndScopes(t *testing.T) {
 	}
 	if _, err := inventory(root, "bogus"); err == nil {
 		t.Error("inventory accepted an unknown scope")
+	}
+}
+
+func TestAnUnmappedVersionIsLeftOutOfTheCache(t *testing.T) {
+	refs, err := platformImageRefs("99.0.0", "0.16.2", "v1.22.0", "docker.io/authelia/authelia:4.39.28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(refs, "docker.io/envoyproxy/gateway:v99.0.0") {
+		t.Errorf("the gateway image the chart names is missing: %v", refs)
+	}
+	if k0s, err := k0sControlPlaneRefs("v99.0.0+k0s.0"); err != nil || len(k0s) != 0 {
+		t.Errorf("k0sControlPlaneRefs = %v, %v, want no refs and no error", k0s, err)
 	}
 }
 

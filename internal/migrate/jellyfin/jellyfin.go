@@ -16,9 +16,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/migrate/mediaroot"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/sqlitedb"
@@ -34,14 +36,6 @@ const (
 	dbFile = "data/jellyfin.db"
 	// baseItems is the entity's own mapped table name (BaseItemEntity.cs).
 	baseItems = "BaseItems"
-	// stateKey is the plan key a library's own options report under: the list is
-	// the state, and the .mblink is the path.
-	stateKey = "path"
-	// libraryRoot is where each library keeps its own options: a directory per
-	// library under the root folder, with options.xml and the .mblink naming the
-	// directory the library is (MediaBrowser.Controller/Entities/AggregateFolder.cs
-	// at v12.4, GetPhysicalFolders, reads both).
-	libraryRoot = "root/default"
 	// pathColumn and dataColumn are the two columns it writes, named as the
 	// entity's properties are.
 	pathColumn = "Path"
@@ -83,7 +77,6 @@ type fileChange struct {
 // XML and a .mblink are not databases, so each is written back whole.
 type fileEdit struct {
 	file    string // relative to the staged config, for the report
-	stored  string
 	rewrote string
 }
 
@@ -93,6 +86,9 @@ func analyse(ctx context.Context, in rewrite.Input, db *sql.DB) (sqlitedb.Analys
 		return nil, err
 	}
 	if err := a.libraries(in); err != nil {
+		return nil, err
+	}
+	if err := a.network(in); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -206,96 +202,46 @@ func rewriteJSON(in rewrite.Input, a *analysis, where, document string) (string,
 // rebuilt from these, so a run that edited only the database leaves every library
 // on the source's paths -- the server answers /Library/VirtualFolders from here.
 func (a *analysis) libraries(in rewrite.Input) error {
-	root := filepath.Join(in.Dir, libraryRoot)
-	entries, err := os.ReadDir(root)
+	edits, uncovered, err := mediaroot.Analyse(in)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("jellyfin: %s: %w", libraryRoot, err)
+		return fmt.Errorf("jellyfin: %w", err)
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	for _, u := range uncovered {
+		if strings.HasSuffix(u.File, ".mblink") && path.Base(u.File) != path.Base(path.Dir(u.File))+".mblink" {
+			a.notes = append(a.notes, mediaroot.Note(u))
 			continue
 		}
-		name := entry.Name()
-		options := path.Join(libraryRoot, name, "options.xml")
-		raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(options)))
-		if err != nil {
-			return fmt.Errorf("jellyfin: %s: %w", options, err)
-		}
-		rewrote, count := a.rewriteOptions(in, options, raw)
-		if count > 0 {
-			a.libraryEdits = append(a.libraryEdits, fileEdit{file: options, stored: string(raw), rewrote: rewrote})
-			a.fileChanges = append(a.fileChanges, fileChange{file: options, where: "PathInfos", count: count})
-		}
-		link := path.Join(libraryRoot, name, name+".mblink")
-		raw, err = os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(link)))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return fmt.Errorf("jellyfin: %s: %w", link, err)
-		}
-		stored := strings.TrimSpace(string(raw))
-		if stored == "" {
-			continue
-		}
-		moved, ok := in.Plan.Rewrite(in.App, stored)
-		if !ok {
-			a.uncover = append(a.uncover, plan.Uncovered{App: in.App, File: link, Key: stateKey, Path: stored})
-			continue
-		}
-		if moved == stored {
-			continue
-		}
-		// The app's own bytes, the path replaced: the file is the path and nothing
-		// else, and a newline this package added would be read as part of it.
-		a.libraryEdits = append(a.libraryEdits, fileEdit{file: link, stored: string(raw), rewrote: strings.Replace(string(raw), stored, moved, 1)})
-		a.fileChanges = append(a.fileChanges, fileChange{file: link, where: stateKey, count: 1})
+		a.uncover = append(a.uncover, u)
+	}
+	for _, e := range edits {
+		a.libraryEdits = append(a.libraryEdits, fileEdit{file: e.File, rewrote: e.Rewrote})
+		a.fileChanges = append(a.fileChanges, fileChange{file: e.File, where: e.Where, count: e.Count})
 	}
 	return nil
 }
 
-// rewriteOptions rewrites every library path the options declare, leaving the
-// document's other bytes as they are: the app writes this file and reads it back,
-// and a shape this package re-serialised would be a file Jellyfin does not expect.
-func (a *analysis) rewriteOptions(in rewrite.Input, file string, raw []byte) (string, int) {
-	const open, close = "<Path>", "</Path>"
-	text := string(raw)
-	var out strings.Builder
-	count := 0
-	rest := text
-	for {
-		start := strings.Index(rest, open)
-		if start < 0 {
-			out.WriteString(rest)
-			break
-		}
-		end := strings.Index(rest[start:], close)
-		if end < 0 {
-			out.WriteString(rest)
-			break
-		}
-		end += start
-		stored := rest[start+len(open) : end]
-		out.WriteString(rest[:start+len(open)])
-		trimmed := strings.TrimSpace(stored)
-		if trimmed == "" || !filepath.IsAbs(trimmed) {
-			out.WriteString(stored)
-		} else {
-			moved, covered := in.Plan.Rewrite(in.App, trimmed)
-			if !covered {
-				a.uncover = append(a.uncover, plan.Uncovered{App: in.App, File: file, Key: "PathInfos", Path: trimmed})
-			}
-			out.WriteString(moved)
-			if covered && moved != trimmed {
-				count++
-			}
-		}
-		rest = rest[end:]
+const networkFile = "config/network.xml"
+
+var certificatePath = regexp.MustCompile(`<CertificatePath>[^<]+</CertificatePath>`)
+
+func (a *analysis) network(in rewrite.Input) error {
+	raw, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(networkFile)))
+	if os.IsNotExist(err) {
+		return nil
 	}
-	return out.String(), count
+	if err != nil {
+		return fmt.Errorf("jellyfin: %s: %w", networkFile, err)
+	}
+	rewrote := string(raw)
+	for _, setting := range []string{"RequireHttps", "EnableHttps"} {
+		rewrote = strings.ReplaceAll(rewrote, "<"+setting+">true</"+setting+">", "<"+setting+">false</"+setting+">")
+	}
+	rewrote = certificatePath.ReplaceAllString(rewrote, "<CertificatePath />")
+	if rewrote != string(raw) {
+		a.libraryEdits = append(a.libraryEdits, fileEdit{file: networkFile, rewrote: rewrote})
+		a.notes = append(a.notes, "jellyfin: its own HTTPS is turned off, because box serves it over HTTPS")
+	}
+	return nil
 }
 
 // writeLibraries writes back every library file this pass rewrote, after the

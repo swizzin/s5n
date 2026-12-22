@@ -131,6 +131,29 @@ jobs:
       # longer stops their runners -- it fails the run a merge is judged on.
       - name: k0s checksums match the release's assets
         run: go run ./hack/k0s-sums --check
+      - name: the tests leave the checkout as they found it
+        run: |
+          changed=$(git status --porcelain)
+          if [ -n "$changed" ]; then
+            echo "::error::go test changed files in the checkout: write to t.TempDir() instead"
+            echo "$changed"
+            git diff
+            exit 1
+          fi
+      - name: the tests hold across a version bump
+        run: |
+          set -euo pipefail
+          go run ./hack/release bump
+          # MustPins reads the pins before the tests start, which Go's test cache does not
+          # record (go1.27.4 src/testing/testing.go:2833 starts the log).
+          mapfile -t uncached < <(grep -rl --include='*_test.go' 'releasetest\.MustPins()' . | xargs -r dirname | sort -u)
+          failed=0
+          go test -race ./... || failed=1
+          if [ "${#uncached[@]}" -gt 0 ]; then go test -race -count=1 "${uncached[@]}" || failed=1; fi
+          if [ "$failed" = 1 ]; then
+            echo "::error::a test restates a version Renovate bumps: read it from the file that pins it (go run ./hack/release bump reproduces this)"
+            exit 1
+          fi
 
   lint:
     # A job's line is false only when the diff cannot reach what it checks, and an
@@ -225,7 +248,7 @@ jobs:
           version: ${{ env.KUBECONFORM_VERSION }}
           sha256: ${{ env.KUBECONFORM_SHA256 }}
       - run: hack/validate-chart.sh "${{ matrix.kubernetes }}"
-      # The same checks after Renovate's next patch of every image: a check that restates
+      # The same checks after Renovate's next bump of every pin: a check that restates
       # a shipped tag or digest fails here, on the pull request that adds it, rather than
       # on the first image bump into main. One Kubernetes version is enough; the pins
       # are the variable.
@@ -282,14 +305,6 @@ jobs:
   # all. It costs seconds and saves the ones it skips; a job runs unless its line is
   # exactly false, so an old caller, an empty output or a failure here runs all of it.
   #
-  # A run whose whole change is documentation skips both e2e jobs, because such a
-  # change cannot alter what they assert and on develop that is the common case:
-  # a push to develop and a pull request into develop. Every other run has them:
-  # a pull request into main tests main's own tree, and the back-merge's call passes
-  # a ref and is a job inside main's run. The release's own changes are the
-  # exceptions, below: an image bump's pull request runs the bump scoped, and so
-  # does the push that merges it.
-  #
   # A change that names the apps it touches runs those apps' cells and the groups
   # that wire them, and skips the platform scenarios unless a path outside that
   # allowlist changed too. `apps` is the selection the two matrix jobs filter by,
@@ -314,26 +329,13 @@ jobs:
   # no shard. The push the merge makes proves the same diff again before the
   # release job decides (below).
   #
-  # A push to main asks the release job's own question, hack/release's decide: when
-  # the net change since the last s5n-v* tag is only the two release files, that diff
-  # is what this run proves, by the same rule a bump's pull request gets -- the scope
-  # is tag to HEAD, so two bumps merged one after the other are both in it. Anything
-  # else -- a hand fix, a structural chart change, a decide that cannot read the
-  # tag -- is the full matrix, and the release job still waits on this run: a
-  # release's e2e is scoped, never skipped.
-  #
-  # The allowlist scopes a push to develop as it scopes a pull request into it: what the
-  # diff names is what runs, so a change to one app costs that app's cell and no platform
-  # scenario. What a scoped run leaves unproven is the push to main's, which runs the full
-  # matrix unless it is an automatic release.
-  #
   # A dependency update is the one change develop passes over, on its pull request and
   # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
   # action or toolchain version, and Renovate's own config change what a build
   # downloads, not what an e2e asserts. A moved platform pin beside them runs the
   # platform scenarios and no cell, since a pin is what those install. hack/changes
   # reads the lines that moved, so a step added beside a moved pin is a workflow change
-  # and runs as one. A push to main that is not an automatic release is never scoped;
+  # and runs as one.
   # hack/proven counts a completed successful ci.yaml push run on develop or main on the
   # same sha as proof, so develop's gate diffs from that commit.
   #
@@ -490,8 +492,13 @@ jobs:
             elif [ "$released" = true ]; then
               echo "::warning::hack/release decided a release without naming the tag it is since; running the e2e"
               reason="a release whose tag could not be read"
+            elif [ -n "$since" ]; then
+              mode=bump
+              base=$since
+              head=$HEAD
+              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             else
-              reason="a push to main that is not an automatic release"
+              reason="a push to main with no release tag to diff from"
             fi
           elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
             # A bump into main is tested here, on main's merge ref -- the tree it ships --
@@ -510,7 +517,10 @@ jobs:
               echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
               reason="hack/release could not decide whether this is an image bump"
             else
-              reason="a pull request into main that is not an image bump"
+              mode="pr"
+              base=$PR_BASE
+              head=$PR_HEAD
+              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             fi
           else
             reason="not a push to develop or a pull request into develop or main"

@@ -22,7 +22,7 @@
 //	release notes --all REF     every app image and platform pin a ref ships
 //	release images BASE HEAD    whether a pull request only bumps those files
 //	release floors              check the chart's min-box and upgrade-from and box's install floor
-//	release bump                raise every pin in variants.yaml one patch, for the chart job
+//	release bump                raise every pin Renovate manages, for the go and chart jobs
 //
 // images is what a pull request into main runs when it may be an image bump (see
 // docs/box.md, "Automatic chart releases"); floors is what a cut and every pull request
@@ -96,17 +96,17 @@ func decideCmd() error {
 }
 
 // decisionOutput is the decision as the lines $GITHUB_OUTPUT takes. `since` is the tag the
-// diff is from, printed for a release alone: a run that scopes by that diff (test.yaml's
-// changes job) asks the release's own range, rather than naming a tag a second time.
+// diff is from: a run that scopes by that diff (test.yaml's changes job) asks the
+// decision's own range, rather than naming a tag a second time.
 // `inert` is printed only for an inert-only range, so an absent line is never read as one.
 func (p planner) decisionOutput(d Decision) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "release=%t\nversion=%s\n", d.Release, d.Version)
-	if d.Release {
-		tag, _, err := p.lastTag()
-		if err != nil {
-			return "", err
-		}
+	tag, _, err := p.lastTag()
+	if err != nil {
+		return "", err
+	}
+	if tag != "" {
 		fmt.Fprintf(&b, "since=%s\n", tag)
 	}
 	if d.Inert {

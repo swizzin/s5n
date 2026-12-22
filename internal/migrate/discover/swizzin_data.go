@@ -50,6 +50,7 @@ func (d *discovery) findSwizzinData(ctx context.Context) ([]plan.Data, error) {
 	tops := map[string]*swizzinTop{}
 	var outside []storedPath
 	d.swizzinInside = nil
+	real := map[string]bool{home: true}
 	for _, sp := range stored {
 		host := path.Clean(sp.host)
 		if err := swizzinOwnerCheck(sp, host, layout); err != nil {
@@ -61,14 +62,25 @@ func (d *discovery) findSwizzinData(ctx context.Context) ([]plan.Data, error) {
 			d.swizzinInside = append(d.swizzinInside, host)
 			continue
 		}
+		if host == home {
+			return nil, fmt.Errorf("%s uses %s itself as a folder, and box can't move a whole home. Point %s at a folder inside it, then run discover again", sp.app, home, sp.app)
+		}
 		top, ok := topUnderHome(host, home)
 		if !ok {
 			outside = append(outside, sp)
 			continue
 		}
-		if strings.HasPrefix(path.Base(top), ".") {
+		if top, ok = d.belowSettings(top, host); !ok {
+			return nil, fmt.Errorf("%s stored %s in a folder that also holds an app's settings. Move the downloads or media to a folder of its own, update %s, then run discover again", sp.app, sp.host, sp.app)
+		}
+		if strings.Contains(strings.TrimPrefix(top, home), "/.") {
 			return nil, fmt.Errorf("%s stored %s under %s, a dotfile directory: a home move never moves dotfiles or credential directories, so move the data into a plain directory under the home and run discover again",
 				sp.app, sp.host, top)
+		}
+		if link, target, err := d.linkOnTheWay(top, home, host, real); err != nil {
+			return nil, err
+		} else if link != "" {
+			return nil, fmt.Errorf("%s uses %s, and %s is a link to %s. The link will break when your folders move. Point %s at the real one, or replace the link with it, then run discover again", sp.app, host, link, target, sp.app)
 		}
 		ti := tops[top]
 		if ti == nil {
@@ -125,15 +137,20 @@ func (d *discovery) findSwizzinData(ctx context.Context) ([]plan.Data, error) {
 
 	// Failsafes for each home move: same filesystem as the chosen data root,
 	// target absent, source checked against the home guard's rule.
-	for _, m := range moves {
-		if err := d.checkSwizzinMove(m, dataRoot, layout); err != nil {
+	for i := range moves {
+		m := &moves[i]
+		if err := d.checkSwizzinMove(*m, dataRoot, layout); err != nil {
 			return nil, err
+		}
+		if _, err := d.swizzinLstat(m.From); errors.Is(err, fs.ErrNotExist) {
+			m.Absent = true
+			d.note("an app's settings name %s, which doesn't exist. The setting will change to %s and nothing will move", m.From, m.To)
 		}
 	}
 
 	data := &plan.Data{Root: dataRoot, Downloads: downloadsRel, Media: mediaRel}
 	if mediaRel != "" {
-		data.Folders = d.mediaFolders(dataRoot, mediaRel, movedPlaces(placed, moves))
+		data.Folders = d.mediaFolders(dataRoot, mediaRel, movedPlaces(d.existingPlaces(placed), moves))
 	}
 	entries := []plan.Data{*data}
 
@@ -217,6 +234,29 @@ func isDownloadClientApp(app string) bool {
 	return false
 }
 
+func (d *discovery) belowSettings(top, host string) (string, bool) {
+	for d.holdsSettings(top) {
+		rest, ok := strings.CutPrefix(host, top+"/")
+		if !ok {
+			return "", false
+		}
+		next, _, _ := strings.Cut(rest, "/")
+		top = path.Join(top, next)
+	}
+	return top, true
+}
+
+func (d *discovery) holdsSettings(dir string) bool {
+	for _, in := range d.instances {
+		for _, e := range in.config.Entries {
+			if e.From == dir || strings.HasPrefix(e.From, dir+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // topUnderHome is the first directory of p below home, or false when p is the
 // home itself or outside it.
 func topUnderHome(p, home string) (string, bool) {
@@ -272,14 +312,14 @@ func (d *discovery) checkSwizzinMove(m plan.HomeMove, dataRoot string, layout *S
 	switch {
 	case err == nil:
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("home move source %s is a symlink: a home move renames a real directory, never a link that leads out of the home", m.From)
+			return fmt.Errorf("home move source %s is a symlink, and box only moves real folders. Point the apps that use it at the folder it leads to, then run discover again", m.From)
 		}
 		if !info.IsDir() {
 			return fmt.Errorf("home move source %s is not a directory: a home move renames one directory tree", m.From)
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		// A stored path the app would create (a watch folder or category) may
-		// not exist yet; apply's preflight refuses a missing move source.
+		// not exist yet; the plan marks its move absent.
 	default:
 		return fmt.Errorf("check home move source %s: %w", m.From, err)
 	}
@@ -292,7 +332,7 @@ func (d *discovery) checkSwizzinMove(m plan.HomeMove, dataRoot string, layout *S
 		return fmt.Errorf("read the filesystem of the data root %s: %w", dataRoot, err)
 	}
 	if fromDev != rootDev {
-		return fmt.Errorf("%s cannot be renamed to %s: they are on different filesystems, and copying would break hardlinks; move the tree to the data root's filesystem or serve it as an outside root by hand, then run discover again", m.From, m.To)
+		return fmt.Errorf("%s cannot be renamed to %s: they are on different filesystems. If %s is a disk of its own, mount it outside the home and update the apps that use it. Then run discover again", m.From, m.To, m.From)
 	}
 	if _, err := d.swizzinLstat(m.To); err == nil {
 		return fmt.Errorf("home move target %s already exists: a home move never overwrites, creates or merges into an existing path, so move it away (or rename it) and run discover again", m.To)
@@ -391,6 +431,48 @@ func swizzinLstatAt(root, logical string) (fs.FileInfo, error) {
 	return handle.Lstat(filepath.FromSlash(rel))
 }
 
+func (d *discovery) linkOnTheWay(top, home, host string, real map[string]bool) (string, string, error) {
+	rel, _ := trimDir(host, home)
+	for at := home; ; {
+		if !real[at] {
+			info, err := d.swizzinLstat(at)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				return "", "", nil
+			}
+			if err != nil {
+				return "", "", fmt.Errorf("check %s: %w", at, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, err := os.Readlink(HostPath(HostConfig{Root: d.inv.Host.Root}, at))
+				if err != nil {
+					return "", "", fmt.Errorf("read the link %s: %w", at, err)
+				}
+				inside, ok := trimDir(path.Join(path.Dir(at), target), top)
+				if path.IsAbs(target) || !ok || inside == "" || at == top {
+					return at, target, nil
+				}
+			}
+			real[at] = true
+		}
+		if rel == "" {
+			return "", "", nil
+		}
+		var next string
+		next, rel, _ = strings.Cut(rel, "/")
+		at = path.Join(at, next)
+	}
+}
+
+func (d *discovery) existingPlaces(list []placed) []placed {
+	out := make([]placed, 0, len(list))
+	for _, p := range list {
+		if _, err := d.swizzinLstat(p.host); !errors.Is(err, fs.ErrNotExist) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // movedPlaces maps each library root folder through its home move, so the
 // media folder logic sees the tree at its target path.
 func movedPlaces(list []placed, moves []plan.HomeMove) []placed {
@@ -451,6 +533,11 @@ func (d *discovery) swizzinExtraRoots(outside []storedPath, dataRoot string, lay
 		}
 		seenRoot[rootDir] = true
 		if problem := plan.RootProblem(rootDir); problem != "" {
+			for _, sp := range list {
+				if _, err := d.swizzinLstat(sp.host); errors.Is(err, fs.ErrNotExist) {
+					return nil, fmt.Errorf("%s uses %s, which doesn't exist. Mount it, or remove it from %s, then run discover again", sp.app, sp.host, sp.app)
+				}
+			}
 			return nil, fmt.Errorf("data root: %s", problem)
 		}
 		if problem := swizzinHomeProblem(rootDir, layout.Users, root); problem != "" {

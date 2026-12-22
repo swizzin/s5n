@@ -141,7 +141,7 @@ func singleUserFixture(t *testing.T) *fixture {
 	f.lock("qbittorrent")
 	f.lock("transmission")
 	f.lock("sonarr")
-	for _, lock := range []string{"airsonic", "quassel", "wireguard"} {
+	for _, lock := range []string{"airsonic", "quassel", "wireguard", "filebrowser"} {
 		f.lock(lock)
 	}
 	f.write("/home/alice/.config/qBittorrent/qBittorrent.conf",
@@ -276,7 +276,7 @@ func TestSingleUserFixtureGoldenPlan(t *testing.T) {
 	if qbit.Owner.Name != "alice" || !qbit.Owner.Known || qbit.Owner.UID != 1000 || qbit.Owner.GID != 1000 {
 		t.Errorf("qbittorrent owner = %+v", qbit.Owner)
 	}
-	if got := qbit.Config.Entries; len(got) != 1 || got[0] != (discover.ConfigEntry{From: "/home/alice/.config/qBittorrent", To: "qBittorrent", Dir: true}) {
+	if got := qbit.Config.Entries; len(got) != 1 || got[0] != (discover.ConfigEntry{From: "/home/alice/.config/qBittorrent/qBittorrent.conf", To: "qBittorrent/qBittorrent.conf"}) {
 		t.Errorf("qbittorrent ConfigTree = %+v", got)
 	}
 	if len(qbit.Routes) != 1 || qbit.Routes[0].Path != "/qbittorrent" || qbit.Routes[0].Port != 8081 {
@@ -342,12 +342,12 @@ func TestSingleUserFixtureGoldenPlan(t *testing.T) {
 	for _, o := range p.Outside {
 		outside[o] = true
 	}
-	for _, want := range []string{"swizzin/airsonic", "swizzin/quassel", "swizzin/wireguard"} {
+	for _, want := range []string{"swizzin/airsonic", "swizzin/quassel", "swizzin/wireguard", "swizzin/filebrowser"} {
 		if !outside[want] {
 			t.Errorf("Outside = %v, want %s", p.Outside, want)
 		}
 	}
-	for _, name := range []string{"airsonic", "quassel", "wireguard"} {
+	for _, name := range []string{"airsonic", "quassel", "wireguard", "filebrowser"} {
 		if _, ok := p.Apps[name]; ok {
 			t.Errorf("non-catalog swizzin app %s was mapped into the plan", name)
 		}
@@ -479,14 +479,6 @@ func TestRefusalMatrix(t *testing.T) {
 			[]string{"/opt/bazarr/data/config/config.ini", "config/config.yaml", "db/bazarr.db"},
 		},
 		{
-			"legacy filebrowser",
-			func(f *fixture) {
-				f.lock("filebrowser")
-				f.write("/home/alice/.config/Filebrowser/filebrowser.db", "bolt")
-			},
-			[]string{"filebrowser", "Filebrowser/filebrowser.db", "database.sqlite", "home"},
-		},
-		{
 			"split jellyfin without matching db",
 			func(f *fixture) {
 				f.lock("jellyfin")
@@ -499,10 +491,9 @@ func TestRefusalMatrix(t *testing.T) {
 			"split emby without matching db",
 			func(f *fixture) {
 				f.lock("emby")
-				f.mkdir("/etc/emby")
 				f.mkdir("/var/lib/emby")
 			},
-			[]string{"/etc/emby", "/var/lib/emby", "data/library.db"},
+			[]string{"/var/lib/emby/data/library.db"},
 		},
 		{
 			"catalog lock with missing config",

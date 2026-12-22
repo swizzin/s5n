@@ -1,6 +1,6 @@
 ---
 title: Coming from another install
-description: Move a seedbox you already run on Kubernetes or a single-user classic swizzin host onto s5n, keeping its apps' settings, torrents and media servers.
+description: Move a seedbox you already run on Kubernetes onto s5n, keeping its apps' settings, torrents and media servers.
 ---
 
 `box migrate` takes a seedbox you already run on Kubernetes (your own manifests or another
@@ -27,7 +27,7 @@ are never moved beyond a top-level directory rename.
 sudo box migrate discover
 ```
 
-`--source swizzin` reads a classic swizzin host instead of a cluster. Without `--source`, box detects swizzin and Kubernetes and refuses if both are present; pass `--source swizzin` or `--source kubernetes` to pick one. Only single-user boxes are supported. A box with more than one swizzin user is refused. Cutover checks that nginx and the swizzin services are stopped before it writes the final snapshot. Apply then moves your data into box's layout.
+Coming from swizzin? Follow [its own guide](/guides/migrate-swizzin/) instead.
 
 This reads the cluster, or manifests you saved from it (`--from-dir`), and writes a
 migration snapshot: every supported app it found, the paths and addresses they use, and
@@ -115,16 +115,6 @@ same pre-flight checks (for example: ports 80/443 free, and no auto-updaters lik
 Keel watching box's namespaces).
 
 If everything passes, the migration is applied.
-
-If a migration fails before the new apps are switched on, perform a rollback with `--rollback`:
-
-```bash
-sudo box migrate apply --rollback ./migrate-final.tar.gz
-```
-
-box will rename your data back to where it was and remove the `~/data` link and any empty directories the migration created. It will then print the commands to restart swizzin. Source configs are never changed, so swizzin will start as it was.
-
-Rollback will refuse once an app on the new box is switched on, because that app may have written new data. It will also stop any new apps that are still running before it renames anything.
 
 ## Try it first
 

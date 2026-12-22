@@ -50,8 +50,7 @@ const (
 // besides the gateway image the chart names. The proxy image is the controller's
 // own default (envoyproxy/gateway api/v1alpha1/shared_types.go at the tagged
 // release), and the ratelimit image comes from the gateway-helm values.
-// A new Envoy Gateway pin needs its entry here before the cache can hold every
-// image that release pulls.
+// A version with no entry here is pulled on demand, uncached.
 type envoyGatewayDefault struct {
 	ratelimit string
 	proxy     string
@@ -70,8 +69,7 @@ var envoyGatewayDefaults = map[string]envoyGatewayDefault{
 
 // k0sImages are the control-plane images a k0s release pulls from quay.io.
 // The e2e starts one patch behind the tree's pin and updates to it, so both
-// versions' images are cached. A new k0s pin needs its entry here before the
-// cache can hold every image the k0s jobs pull.
+// versions' images are cached. A version with no entry here is pulled on demand, uncached.
 var k0sImages = map[string][]string{
 	"v1.37.4+k0s.0": {
 		"quay.io/k0sproject/apiserver-network-proxy-agent:v0.37.2-k0s.1",
@@ -238,9 +236,13 @@ func inventory(root, scope string) ([]Image, error) {
 	return imgs, nil
 }
 
+func warnUnmapped(table, version string) {
+	fmt.Fprintf(os.Stderr, "::warning file=hack/e2eimages/main.go::the image cache leaves out some of %s's images: add it to %s\n", version, table)
+}
+
 func k0sControlPlaneRefs(pin string) ([]string, error) {
 	if _, ok := k0sImages[pin]; !ok {
-		return nil, fmt.Errorf("hack/e2eimages has no k0s image mapping for %s (add its control-plane images)", pin)
+		warnUnmapped("k0sImages", pin)
 	}
 	seen := map[string]bool{}
 	var refs []string
@@ -355,7 +357,7 @@ func platformImageRefs(envoyGateway, metalb, certManager, authelia string) ([]st
 	version := strings.TrimPrefix(envoyGateway, "v")
 	defaults, ok := envoyGatewayDefaults[version]
 	if !ok {
-		return nil, fmt.Errorf("hack/e2eimages has no image mapping for Envoy Gateway %s (add its ratelimit and default proxy image)", version)
+		warnUnmapped("envoyGatewayDefaults", version)
 	}
 	return []string{
 		authelia,

@@ -760,3 +760,70 @@ func TestParsePublicKey(t *testing.T) {
 		t.Fatalf("ParsePublicKey on an empty key returned %v, want the missing-key refusal", err)
 	}
 }
+
+func TestACandidateBoxFindsNewerCandidatesUntilTheRelease(t *testing.T) {
+	for name, tc := range map[string]struct {
+		own, stable, want string
+		candidates        []string
+		newer             bool
+		asked             int
+	}{
+		"the next one":               {own: "0.9.0-rc.1", stable: "0.8.35", candidates: []string{"0.9.0-rc.2"}, want: "0.9.0-rc.2", newer: true, asked: 12},
+		"one that never published":   {own: "0.9.0-rc.1", stable: "0.8.35", candidates: []string{"0.9.0-rc.3"}, want: "0.9.0-rc.3", newer: true, asked: 13},
+		"none newer":                 {own: "0.9.0-rc.2", stable: "0.8.35", candidates: []string{"0.9.0-rc.1", "0.9.0-rc.2"}, want: "0.8.35", asked: 11},
+		"the release wins":           {own: "0.9.0-rc.1", stable: "0.9.0", candidates: []string{"0.9.0-rc.2"}, want: "0.9.0", newer: true},
+		"nine that never published":  {own: "0.9.0-rc.1", stable: "0.8.35", candidates: []string{"0.9.0-rc.11"}, want: "0.9.0-rc.11", newer: true, asked: 21},
+		"finished, not the latest":   {own: "0.9.0-rc.2", stable: "0.8.44", candidates: []string{"0.9.0", "0.9.0-rc.3"}, want: "0.9.0", newer: true, asked: 1},
+		"a candidate as the latest":  {own: "0.8.35", stable: "0.9.0-rc.2", want: "0.9.0-rc.2"},
+		"a stable box asks for none": {own: "0.8.35", stable: "0.8.35", candidates: []string{"0.9.0-rc.1"}, want: "0.8.35"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/releases/latest" {
+					http.Redirect(w, r, "/releases/tag/"+tagPrefix+tc.stable, http.StatusFound)
+					return
+				}
+				asked++
+				for _, version := range tc.candidates {
+					if r.URL.Path == "/releases/download/"+tagPrefix+version+"/"+sigAsset {
+						http.Redirect(w, r, "/elsewhere", http.StatusFound)
+						return
+					}
+				}
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			got, err := Check(context.Background(), Options{Version: tc.own, BaseURL: server.URL})
+			if err != nil || got.Latest != tc.want || got.Newer != tc.newer || asked != tc.asked {
+				t.Fatalf("Check = %+v, %v after %d questions; want %s, newer %v, %d", got, err, asked, tc.want, tc.newer, tc.asked)
+			}
+		})
+	}
+}
+
+func TestLookingForCandidatesEnds(t *testing.T) {
+	for _, tc := range []struct{ status, max int }{{http.StatusFound, candidateMax}, {http.StatusMovedPermanently, 0}} {
+		asked := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/releases/latest" {
+				http.Redirect(w, r, "/releases/tag/"+tagPrefix+"0.8.35", http.StatusFound)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, tagPrefix+"0.9.0/"+sigAsset) && tc.max > 0 {
+				http.NotFound(w, r)
+				return
+			}
+			asked++
+			http.Redirect(w, r, "/elsewhere", tc.status)
+		}))
+		_, err := Check(context.Background(), Options{Version: "0.9.0-rc.1", BaseURL: server.URL})
+		server.Close()
+		if tc.max > 0 && (err != nil || asked != tc.max) {
+			t.Errorf("status %d: %d questions, %v; want %d", tc.status, asked, err, tc.max)
+		}
+		if tc.max == 0 && (err == nil || asked != 1) {
+			t.Errorf("status %d: %d questions, %v; want one and an error", tc.status, asked, err)
+		}
+	}
+}

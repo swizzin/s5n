@@ -68,9 +68,19 @@ func NewestStableTag(tags []string, prefix, exclude string) string {
 	return bestTag
 }
 
+func OffersTo(boxVersion string, v *semver.Version) bool {
+	if v.Prerelease() == "" {
+		return true
+	}
+	own, err := semver.NewVersion(boxVersion)
+	if err != nil || IsDevVersion(boxVersion) || own.Prerelease() == "" {
+		return false
+	}
+	return own.Major() == v.Major() && own.Minor() == v.Minor() && own.Patch() == v.Patch()
+}
+
 // SelectVersion picks the newest release this box can use. Ordering is semver,
-// not string order; non-versions are ignored, and prereleases are ignored unless
-// named with --chart-version. minBoxOf pulls one release's annotation, and an
+// not string order; non-versions are ignored, and so is what OffersTo refuses. minBoxOf pulls one release's annotation, and an
 // error stops selection rather than falling through to an older release.
 // exclude names releases a step failed on: treated as absent, not refused.
 func SelectVersion(tags []string, boxVersion string, minBoxOf func(version string) (string, error), exclude func(version string) bool) (string, []VersionSkip, error) {
@@ -84,7 +94,7 @@ func SelectVersion(tags []string, boxVersion string, minBoxOf func(version strin
 		if err != nil {
 			continue
 		}
-		if v.Prerelease() != "" {
+		if !OffersTo(boxVersion, v) {
 			continue
 		}
 		releases = append(releases, release{tag: tag, version: v})

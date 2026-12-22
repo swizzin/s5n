@@ -444,7 +444,7 @@ step_notes() {
 >
 > Install the signed \`box-linux-amd64\` from https://github.com/swizzin/s5n/releases/download/box-v${VERSION}/box-linux-amd64 as \`/usr/local/bin/box\` after verifying \`sha256sums.txt\` with \`sha256sums.txt.sig\` and \`signing.pub\`, then run:
 >
->     sudo box update --chart-version ${VERSION}
+>     sudo box update
 
 "
   fi

@@ -955,3 +955,87 @@ func TestPreflightRefusesACreatedLinkJournalEntryWithNoLink(t *testing.T) {
 		t.Fatalf("Preflight = %v, want a missing-link refusal", err)
 	}
 }
+
+func TestAnAbsentFolderIsRepointedButNotMoved(t *testing.T) {
+	f := newMoveFixture(t)
+	missing := filepath.Join(f.home, "Downloads")
+	f.p.HomeMoves = append([]plan.HomeMove{{From: missing, To: f.p.Data[0].Root + "/torrents-moved/downloads", Absent: true}}, f.p.HomeMoves...)
+	if err := os.Mkdir(missing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(nil, nil)); err == nil || !strings.Contains(err.Error(), missing+" wasn't there when the plan was made") {
+		t.Fatalf("a folder that appeared since: %v", err)
+	}
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+
+	var shown Summary
+	if _, err := Run(t.Context(), f.p, f.raw, f.env(nil, yes(t, &shown))); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, m := range shown.HomeMoves {
+		if strings.HasPrefix(m, missing) {
+			t.Errorf("the confirm says %q will move", m)
+		}
+	}
+	for _, e := range f.journal(t).Entries {
+		if e.From == missing {
+			t.Errorf("the journal moves %s", missing)
+		}
+	}
+	if exists(filepath.Join(f.home, "Media")) {
+		t.Error("the folders that do exist did not move")
+	}
+}
+
+func TestAMissingLibraryFolderStopsBeforeAnythingMoves(t *testing.T) {
+	for _, absent := range []bool{true, false} {
+		f := newMoveFixture(t)
+		library := filepath.Join(f.home, "Library")
+		if !absent {
+			if err := os.Mkdir(library, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.p.HomeMoves = append(f.p.HomeMoves[1:], plan.HomeMove{From: library, To: f.p.Data[0].Root + "/media", Absent: absent})
+		f.p.Data[0].Media = "media"
+		f.p.Data[0].Folders = []plan.MediaFolder{{From: "tv-shows", To: "tv"}}
+		if _, err := Run(t.Context(), f.p, f.raw, f.env(nil, nil)); err == nil {
+			t.Fatalf("absent=%v: apply ran", absent)
+		}
+		if !exists(filepath.Join(f.home, "torrents")) {
+			t.Errorf("absent=%v: torrents moved before apply refused", absent)
+		}
+	}
+}
+
+func TestAFolderThatAppearsAfterTheMoves(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase, want string
+	}{
+		{"every move is done", journalDone, ""},
+		{"one move is left", journalPlanned, "Rename it, then run this again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			missing := filepath.Join(f.home, "Downloads")
+			f.p.HomeMoves = append([]plan.HomeMove{{From: missing, To: f.p.Data[0].Root + "/torrents-moved/downloads", Absent: true}}, f.p.HomeMoves...)
+			if _, err := Run(t.Context(), f.p, f.raw, f.env(nil, nil)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(missing, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			j := f.journal(t)
+			j.Entries[len(j.Entries)-1].Phase = tc.phase
+			got := strings.Join(preflightHomeMoves(f.p, f.env(nil, nil), nil, j), "\n")
+			if tc.want == "" && strings.Contains(got, missing) {
+				t.Errorf("refused: %s", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

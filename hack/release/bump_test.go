@@ -4,22 +4,48 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-// The rehearsed bump is one a release would carry: every pinned image moves, by its last
-// number (a patch, or a minor where the tag has two numbers) or by digest, and nothing is
-// added, removed or renamed. A bump decide refuses would rehearse
-// something Renovate never ships.
+func repoManagers(t *testing.T) []manager {
+	t.Helper()
+	config, err := os.ReadFile(filepath.Join("..", "..", renovateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	managers, err := parseManagers(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return managers
+}
+
+func bumpFile(t *testing.T, path string, b []byte) []byte {
+	t.Helper()
+	for _, m := range repoManagers(t) {
+		if !m.manages(path) {
+			continue
+		}
+		out, n, err := m.bump(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			t.Fatalf("no pin matched in %s", path)
+		}
+		return out
+	}
+	t.Fatalf("no manager covers %s", path)
+	return nil
+}
+
 func TestBumpVariantsIsAReleasableBump(t *testing.T) {
 	old, err := os.ReadFile(filepath.Join("..", "..", variantsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bumped, err := bumpVariants(old)
-	if err != nil {
-		t.Fatal(err)
-	}
+	bumped := bumpFile(t, variantsFile, old)
 	oldApps, err := parseVariants(old)
 	if err != nil {
 		t.Fatal(err)
@@ -57,22 +83,37 @@ func TestBumpVariantsIsAReleasableBump(t *testing.T) {
 	}
 }
 
-func TestBumpVariantsTags(t *testing.T) {
+func TestBumpRaisesPlatformPins(t *testing.T) {
+	old := "\nauthelia: \"docker.io/authelia/authelia:4.39.28@" + hex64("d") + "\"  # renovate: datasource=docker depName=authelia/authelia\n" +
+		"k0s: v1.37.4+k0s.0       # renovate: datasource=github-releases depName=k0sproject/k0s\n" +
+		"k0sSHA256amd64: \"db36\"\n"
+	got := string(bumpFile(t, platformFile, []byte(old)))
+	for _, want := range []string{"authelia:4.40.29@sha256:", "k0s: v1.38.5+k0s.0 ", "k0sSHA256amd64: \"db36\"\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, hex64("d")) {
+		t.Error("the digest did not move")
+	}
+}
+
+func TestRaise(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
-		{"4.1.4", "4.1.5"},
-		{"v0.17.0", "v0.17.1"},
+		{"4.1.4", "4.2.5"},
+		{"v0.17.0", "v0.18.1"},
 		{"12.4", "12.5"},
-		{"1.43.6.11212", "1.43.6.11213"},
-		{"5.3.1-lt2.1-10g", "5.3.2-lt2.1-10g"},
-		{"2.1.0-stable", "2.1.1-stable"},
+		{"1.43.6.11212", "1.44.7.11213"},
+		{"5.3.1-lt2.1-10g", "5.4.2-lt2.1-10g"},
+		{"3", "3"},
 		{"alpine-slim", "alpine-slim"},
 	} {
-		got, err := bumpVariants([]byte("a:\n  default:\n    tag: \"" + c.in + "\"\n"))
+		got, err := raise(c.in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "a:\n  default:\n    tag: \"" + c.want + "\"\n"; string(got) != want {
-			t.Errorf("%s: got %q, want %q", c.in, got, want)
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.in, got, c.want)
 		}
 	}
 }

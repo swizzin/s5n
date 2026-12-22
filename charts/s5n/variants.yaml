@@ -195,8 +195,8 @@ filebrowser:
     # resolves. Its Dockerfile ends USER filebrowser (uid 1000), EXPOSEs 80, and writes only
     # under FILEBROWSER_CONFIG's directory, FILEBROWSER_DATABASE_PATH and server.cacheDir.
     repository: ghcr.io/gtsteffaniak/filebrowser
-    tag: "2.1.0-stable"
-    digest: sha256:17de8d0ac6a6bcfd5ef9aca43d6c0aa2fd031a07d6ee9b8a3b7c6c646efe35bf
+    tag: "2.1.1-stable"
+    digest: sha256:a4b5a66f29307f288f38e418a0bf0ed0bd28b47f0993131339d84de07550022b
 
 plex:
   default:
@@ -256,8 +256,8 @@ autobrr:
     # so it would run as root without the pod's security context, and keeps its state
     # (config.toml, the database and its WAL) under /config.
     repository: ghcr.io/autobrr/autobrr
-    tag: "v1.93.0"
-    digest: sha256:c6ef24a1a9d04161e2f27889a7fb2628e4188340bc5d59c0ce122c7081930285
+    tag: "v1.94.0"
+    digest: sha256:f2349a4f6065a77123495195e1b6f4055817488f846b0515a749c5d2d5ead0a4
 
 flood:
   default:

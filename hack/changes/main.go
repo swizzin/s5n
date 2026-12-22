@@ -218,7 +218,7 @@ func (r repo) bump(base, head string) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, err
 	}
-	return (selector{read: r.blob}).bump(changed, from, head), nil
+	return (selector{read: r.blob, patch: r.patch}).bump(changed, from, head), nil
 }
 
 // jobs is the five cheap jobs a diff can reach, asked for the step's own two verdicts: an

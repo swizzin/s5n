@@ -79,11 +79,11 @@ type change struct {
 // under docs/, or any path under site/ (the website, which docs.yaml builds on its own).
 // Nothing reads any of them at test or e2e time, so such a change cannot alter what an
 // e2e asserts.
-// isSelector is hack/changes itself: the command that scopes CI. No e2e runs it -- box, the
-// chart and the e2e scripts never call it -- so its proof is its own tests, which the go job
-// runs, and a change to it alone asks the e2e nothing.
+// isSelector is hack/changes and hack/proof: no e2e runs either -- box, the chart and the
+// e2e scripts never call them -- so their proof is their own tests, which the go job runs,
+// and a change to them alone asks the e2e nothing.
 func isSelector(path string) bool {
-	return strings.HasPrefix(path, "hack/changes/")
+	return strings.HasPrefix(path, "hack/changes/") || strings.HasPrefix(path, "hack/proof/")
 }
 
 // chartCheck is the chart's own validation script. The chart job runs it and the release

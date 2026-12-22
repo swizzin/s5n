@@ -198,6 +198,9 @@ func movesForPlan(p *plan.Plan, env Env) (*Journal, error) {
 			return nil, err
 		}
 		for _, m := range p.HomeMoves {
+			if m.Absent {
+				continue
+			}
 			from, to := path.Clean(m.From), path.Clean(m.To)
 			rel, ok := relUnder(root, to)
 			if !ok || rel == "." {
@@ -319,6 +322,18 @@ func preflightMoves(p *plan.Plan, planBytes []byte, env Env, data *safefs.Anchor
 	}
 	items = append(items, preflightHomeMoves(p, env, data, j)...)
 	return items, nil
+}
+
+func journalComplete(j *Journal) bool {
+	if j == nil || (j.Link != nil && j.Link.Phase != linkCreated) {
+		return false
+	}
+	for _, e := range j.Entries {
+		if e.Phase != journalDone {
+			return false
+		}
+	}
+	return true
 }
 
 // journalFullyRolledBack reports whether every entry and the link were reversed,
@@ -551,9 +566,21 @@ func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) 
 			items = append(items, fmt.Sprintf("homeMoves: %s already exists, and apply creates the ~/data link there: move or remove it before this run", linkPath))
 		}
 	}
-	for i, m := range p.HomeMoves {
+	entry := -1
+	for _, m := range p.HomeMoves {
 		from, to := path.Clean(m.From), path.Clean(m.To)
-		state, known := journalHomeMoveState(j, i, from)
+		if m.Absent {
+			switch {
+			case !fileExists(from) || journalComplete(j):
+			case j != nil:
+				items = append(items, fmt.Sprintf("homeMoves: %s wasn't there when the plan was made, and it is now. Rename it, then run this again. Don't run discover again: your other folders have started moving", from))
+			default:
+				items = append(items, fmt.Sprintf("homeMoves: %s wasn't there when the plan was made, and it is now. Run discover again so the plan moves it", from))
+			}
+			continue
+		}
+		entry++
+		state, known := journalHomeMoveState(j, entry, from)
 		if j != nil && known && state == "waiting" {
 			continue
 		}
@@ -601,8 +628,14 @@ func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) 
 func homeMoveSupplies(p *plan.Plan, env Env, target string) bool {
 	target = filepath.Clean(target)
 	for _, m := range p.HomeMoves {
+		if m.Absent {
+			continue
+		}
 		mt := filepath.Clean(expectedMoveTarget(p, env, m))
-		if target == mt || strings.HasPrefix(target, mt+"/") || strings.HasPrefix(mt, target+"/") {
+		if target == mt || strings.HasPrefix(mt, target+"/") {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(target, mt+"/"); ok && fileExists(filepath.Join(m.From, rest)) {
 			return true
 		}
 	}

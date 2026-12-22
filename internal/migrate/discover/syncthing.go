@@ -46,7 +46,7 @@ func syncthingHome(in *instance) string {
 // top one's rule, and a directory no folder uses stays where it is, named in the
 // report.
 func (d *discovery) homeRules(in *instance) []plan.PathRule {
-	if in.home == "" || in.homeHost == "" {
+	if in.home == "" || in.homeHost == "" || in.kind == plan.Swizzin {
 		return nil
 	}
 	home := path.Clean(in.home)
