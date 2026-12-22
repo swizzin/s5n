@@ -190,6 +190,8 @@ jobs:
           # nothing on a push; --new-from-merge-base is the linter's own filter
           # and works on both.
           args: --new-from-merge-base=origin/develop
+      - name: new comments cite a source
+        run: go run ./hack/comments check origin/develop
 
   # Every script this tree ships, at the pinned shellcheck: a finding that changes what a
   # script does is silent otherwise. The listing is hack/shell-files, so a new script is
