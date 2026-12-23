@@ -11,6 +11,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
+	"github.com/swizzin/s5n/internal/nzhconf"
 )
 
 type address struct {
@@ -40,14 +41,26 @@ func moveAddresses(in rewrite.Input, raw []byte) ([]byte, []rewrite.Change, []re
 		count := 0
 		for i := range list {
 			n := node(&list[i])
-			moved, ok := resolve(n.Value)
+			what := fmt.Sprintf("the %s %q", kind, list[i].Name)
+			stored, hidden, err := nzhconf.Reveal(n.Value)
+			if err != nil {
+				left = append(left, rewrite.Left{File: configName, Where: where, What: "the address of " + what, Why: "box can't read it",
+					Detail: "box can't read the address of " + what + ", so it may not work. Check its address in NZBHydra2"})
+				continue
+			}
+			moved, ok := resolve(stored)
 			if !ok {
-				if l, stranded := in.Stranded(configName, where, fmt.Sprintf("the %s %q", kind, list[i].Name), n.Value, "NZBHydra2"); stranded {
+				if l, stranded := in.Stranded(configName, where, what, stored, "NZBHydra2"); stranded {
 					left = append(left, l)
 				}
 			}
-			if !ok || moved == n.Value {
+			if !ok || moved == stored {
 				continue
+			}
+			if hidden {
+				if moved, err = nzhconf.Hide(moved); err != nil {
+					return fmt.Errorf("%s: %w", where, err)
+				}
 			}
 			if err := setScalar(lines, n, moved); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
