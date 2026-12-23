@@ -322,8 +322,8 @@ navidrome:
     # transcoding cache) and /tmp (Dockerfile:205-216 at v0.65.0). The digest is the
     # index's: amd64, arm64, arm/v7, arm/v6, 386 and riscv64.
     repository: ghcr.io/navidrome/navidrome
-    tag: "0.65.0"
-    digest: sha256:9e53a54af883627d7c4ca54a7a11c804e4b89844544eb715656fa93badce0ce4
+    tag: "0.66.0"
+    digest: sha256:3df0fca81d2b81d3ccff31ab654dff091f87925aaf88ff1724fc4a6baed2e04f
 syncthing:
   default:
     # The project's own image, Alpine with the release binary and curl. Its entrypoint su-execs
