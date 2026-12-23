@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/swizzin/s5n/internal/delconf"
 	"github.com/swizzin/s5n/internal/migrate/bencode"
 	"github.com/swizzin/s5n/internal/migrate/pickle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
@@ -497,4 +498,65 @@ func sameFiles(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func TestTheOldServersDaemonIsDropped(t *testing.T) {
+	dir := sourceDir(t)
+	file := filepath.Join(dir, hostsRel)
+	if err := os.WriteFile(file, twoObjects(1, 3, `{"hosts": [["old", "127.0.0.1", 24709, "alice", "pw"], ["far", "10.0.0.9", 58846, "bob", "pw"], ["named", "localhost", 24709, "alice", "pw"]]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}
+	rep, err := rewriter{}.Write(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readConfig(t, file)["hosts"]); got != `[["far","10.0.0.9",58846,"bob","pw"]]` {
+		t.Errorf("hosts = %s, want the far daemon alone", got)
+	}
+	dropped := 0
+	for _, c := range rep.Changes {
+		if c.File == hostsRel && c.What == "dropped" {
+			dropped = c.Count
+		}
+	}
+	if dropped != 2 {
+		t.Errorf("changes = %+v, want two dropped daemons", rep.Changes)
+	}
+}
+
+func TestADeluge13HostListBecomesHostlistConf(t *testing.T) {
+	dir := sourceDir(t)
+	old := filepath.Join(dir, oldHostsRel)
+	if err := os.WriteFile(old, twoObjects(1, 1, `{"hosts": [["old", "127.0.0.1", 58846, "localclient", "pw"], ["far", "10.0.0.9", 58846, "bob", "pw"]]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (rewriter{}).Write(t.Context(), rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("%s is still there (%v), and Deluge 2 will put it over box's list", oldHostsRel, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, hostsRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, _, err := delconf.SealHostlist(raw, delconf.Settings{HostID: delconf.HostID, DaemonPassword: "box"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"hosts":[["localclient","127.0.0.1",58846,"localclient","box"],["far","10.0.0.9",58846,"bob","pw"]]`
+	if !strings.Contains(string(sealed), want) || !strings.HasPrefix(string(sealed), `{"file":3,"format":1}`) && !strings.HasPrefix(string(sealed), `{"format":1,"file":3}`) {
+		t.Errorf("the sealed list is %s, want %s", sealed, want)
+	}
+}
+
+func TestAnEmptyHostListIsLeftForTheChart(t *testing.T) {
+	dir := sourceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, hostsRel), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (rewriter{}).Write(t.Context(), rewrite.Input{App: "deluge", Dir: dir, Plan: testPlan()}); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -27,6 +27,7 @@ import (
 	"sort"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
+	"github.com/swizzin/s5n/internal/delconf"
 	"github.com/swizzin/s5n/internal/migrate/bencode"
 	"github.com/swizzin/s5n/internal/migrate/pickle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
@@ -38,10 +39,12 @@ func init() { rewrite.Register("deluge", rewriter{}) }
 // The app's state, relative to its config directory: the daemon's and the web UI's
 // settings, the torrent manager's own state, and libtorrent's resume data.
 const (
-	coreRel   = "core.conf"
-	webRel    = "web.conf"
-	stateRel  = "state/torrents.state"
-	resumeRel = "state/torrents.fastresume"
+	coreRel     = "core.conf"
+	webRel      = "web.conf"
+	hostsRel    = "hostlist.conf"
+	oldHostsRel = "hostlist.conf.1.2"
+	stateRel    = "state/torrents.state"
+	resumeRel   = "state/torrents.fastresume"
 )
 
 // corePaths are the daemon's path settings: where a torrent is saved, where a .torrent
@@ -161,7 +164,8 @@ type analysis struct {
 	notes   []string
 	stopped int
 	// files are the files this run writes, by their path inside the config directory.
-	files map[string]outFile
+	files  map[string]outFile
+	remove []string
 }
 
 func analyse(in rewrite.Input) (*analysis, error) {
@@ -170,6 +174,9 @@ func analyse(in rewrite.Input) (*analysis, error) {
 		return nil, err
 	}
 	if err := a.configFile(webRel, webPaths, nil, nil); err != nil {
+		return nil, err
+	}
+	if err := a.hostsFile(); err != nil {
 		return nil, err
 	}
 	if err := a.autoaddFile(); err != nil {
@@ -182,6 +189,94 @@ func analyse(in rewrite.Input) (*analysis, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// hostsFile drops the old server's own daemon from the web UI's list. Deluge 1.3 kept the list
+// in hostlist.conf.1.2, and 2.x replaces hostlist.conf with that file at its first start:
+// https://github.com/deluge-torrent/deluge/blob/deluge-2.2.0/deluge/ui/hostlist.py#L64
+func (a *analysis) hostsFile() error {
+	name := oldHostsRel
+	list, err := a.readHosts(name)
+	if err != nil {
+		return err
+	}
+	if list == nil {
+		name = hostsRel
+		if list, err = a.readHosts(name); err != nil || list == nil {
+			return err
+		}
+	}
+	kept := make([][]any, 0, len(list.hosts))
+	for _, h := range list.hosts {
+		// One entry is [id, host, port, user, password]:
+		// https://github.com/deluge-torrent/deluge/blob/deluge-2.2.0/deluge/ui/hostlist.py#L29
+		if len(h) > 1 && h[0] != delconf.HostID {
+			if host, ok := h[1].(string); ok && rewrite.Loopback(host) {
+				continue
+			}
+		}
+		kept = append(kept, h)
+	}
+	if name == hostsRel && len(kept) == len(list.hosts) {
+		return nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	list.fields["hosts"] = encoded
+	settings, err := json.Marshal(list.fields)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	header := list.header
+	if name == oldHostsRel {
+		// https://github.com/deluge-torrent/deluge/blob/deluge-2.2.0/deluge/ui/hostlist.py#L106
+		header = `{"file":3,"format":1}`
+		a.remove = append(a.remove, oldHostsRel)
+	}
+	a.files[hostsRel] = outFile{data: append(append([]byte(header), '\n'), settings...), mode: list.mode}
+	if n := len(list.hosts) - len(kept); n > 0 {
+		a.changes[changeKey{file: name, where: "hosts", what: "dropped"}] += n
+	}
+	return nil
+}
+
+type hostList struct {
+	fields map[string]json.RawMessage
+	header string
+	hosts  [][]any
+	mode   fs.FileMode
+}
+
+// readHosts is nil for a file that is absent or empty, which delconf.SealHostlist fills (#547).
+func (a *analysis) readHosts(name string) (*hostList, error) {
+	path := filepath.Join(a.in.Dir, name)
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	fields, header, err := parseConfig(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	list := &hostList{fields: fields, header: header, mode: info.Mode().Perm()}
+	if len(fields["hosts"]) > 0 {
+		if err := json.Unmarshal(fields["hosts"], &list.hosts); err != nil {
+			return nil, fmt.Errorf("%s: hosts is not a list of host lists: %w", name, err)
+		}
+	}
+	return list, nil
 }
 
 func (a *analysis) change(file, where string, n int) {
@@ -217,6 +312,12 @@ func (a *analysis) apply() error {
 		f := a.files[name]
 		if err := atomicfile.Write(filepath.Join(a.in.Dir, name), f.data, f.mode); err != nil {
 			return fmt.Errorf("write %s: %w", name, err)
+		}
+	}
+	for _, name := range a.remove {
+		//nolint:forbidigo // a name in the staged copy this run made
+		if err := os.Remove(filepath.Join(a.in.Dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", name, err)
 		}
 	}
 	return nil
