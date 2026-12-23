@@ -104,6 +104,10 @@ func (w *Workloads) scaleSet(ctx context.Context, name string, replicas int32) e
 // restore has none: its config may be half written.
 const stoppedMark = "box.s5n/stopped-to-copy"
 
+func stoppedToCopy(set *appsv1.StatefulSet) bool {
+	return replicasOf(set) == 0 && set.Annotations[stoppedMark] == strconv.FormatInt(set.Generation, 10)
+}
+
 // StopToCopy is Scale to zero for a copy, which StartStopped undoes after a killed run.
 func (w *Workloads) StopToCopy(ctx context.Context, app string) error {
 	return w.scale(ctx, app, 0, true)
@@ -117,7 +121,7 @@ func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
 	}
 	var apps []string
 	for i := range sets {
-		if replicasOf(&sets[i]) == 0 && sets[i].Annotations[stoppedMark] == strconv.FormatInt(sets[i].Generation, 10) {
+		if stoppedToCopy(&sets[i]) {
 			if err := w.scaleSet(ctx, sets[i].Name, 1); err != nil {
 				return nil, err
 			}
@@ -434,6 +438,8 @@ type Instance struct {
 	Ready bool
 	// Scaled says the StatefulSet asks for no replicas: nothing should run.
 	Scaled bool
+	// StoppedToCopy is the current generation mark StartStopped reads (#550).
+	StoppedToCopy bool
 	// NoPod says no pod of the instance is there yet.
 	NoPod bool
 	// Since is when the pod's Ready condition became true; zero when it is not
@@ -476,7 +482,9 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 	out := make([]Instance, 0, len(sets))
 	for i := range sets {
 		set := &sets[i]
-		inst := Instance{App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0}
+		inst := Instance{
+			App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0, StoppedToCopy: stoppedToCopy(set),
+		}
 		pod := newest[set.Name]
 		inst.Image = parseImage(appImage(pod, set, inst.App))
 		if pod == nil {

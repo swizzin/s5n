@@ -135,8 +135,9 @@ func statusCode(f statusFacts) int {
 }
 
 // statusProblemCount is what the summary counts and the exit code reports: a failed
-// release, a not-ready instance, a failed wiring run, a volume at 90% used, a failed
-// update. A pin, a hold, the guard not set and restarts on a ready app are information.
+// release, a not-ready instance or one box stopped for a copy (#550), a failed
+// wiring run, a volume at 90% used, or a failed update. Holds, pins, missing
+// guard and restarts on a ready app are information.
 func statusProblemCount(f statusFacts) int {
 	n := 0
 	if f.Failed != nil {
@@ -144,7 +145,7 @@ func statusProblemCount(f statusFacts) int {
 	}
 	if f.AppsReason == "" {
 		for _, app := range f.Apps {
-			if !app.Ready {
+			if !app.Ready || app.StoppedToCopy {
 				n++
 			}
 		}
@@ -313,6 +314,8 @@ func statusHeld(f statusFacts) string {
 	return "held: " + strings.Join(parts, ", ")
 }
 
+const statusApplyCommand = "sudo box apply"
+
 // statusAppRows lists every instance the release runs, ready ones included: the
 // image it is on, then its state, then what keeps it there. A row that is not
 // ready names the command that shows why.
@@ -325,9 +328,12 @@ func statusAppRows(f statusFacts) []say.Row {
 		// refuses with. A ready app is the sign-in proved, whatever the receipt says.
 		step, detail, signInPending := wiring.SignInPending(f.Wiring.Steps, app.App)
 		switch {
+		case app.StoppedToCopy:
+			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped by box for a copy"}
+			row.Command = statusApplyCommand
 		case signInPending && !app.Ready:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"not ready: " + step + " is pending"}
-			row.Why, row.Command = detail, "sudo box apply"
+			row.Why, row.Command = detail, statusApplyCommand
 		case app.Scaled:
 			row.Facts = []string{"scaled to zero"}
 		case app.NoPod:
@@ -364,7 +370,7 @@ func statusAppRows(f statusFacts) []say.Row {
 	for _, wait := range statusWaitingApps(f) {
 		rows = append(rows, say.Row{
 			Mark: say.MarkNeeds, Name: wait.App, State: "waiting",
-			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: "sudo box apply",
+			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: statusApplyCommand,
 		})
 	}
 	return rows

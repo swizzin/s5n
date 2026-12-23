@@ -779,8 +779,10 @@ A killed `box apply` or `box update` can leave an app stopped, or a Helm revisio
 unfinished. The next one starts the app again, and marks that revision as failed so Helm
 can install. An app that already runs the new image is not copied again, because its
 config is already the new version's. Once an update has finished the move, `box rollback`
-will use the copy the killed run made. Don't run Helm by hand while box runs: box would
-take its unfinished revision for a killed one.
+will use the copy the killed run made. `box status` lists a still-marked stopped app
+as a problem and shows `sudo box apply`; an app you scaled to zero yourself stays
+an informational row. Don't run Helm by hand while box runs: box would take its
+unfinished revision for a killed one.
 
 ### bootstrap and configure (decided)
 
