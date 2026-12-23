@@ -93,6 +93,8 @@ s5n decides a few settings itself, so these will change:
   keep working with the same password.
 - **NZBGet's queue.** Its settings, scripts and finished downloads move. Let the queue finish
   first.
+- **SABnzbd's queue.** Its settings and finished downloads move. Let the queue finish first. The
+  report says how many downloads are unfinished.
 - **jfa-go with Emby.** s5n can only set up jfa-go with Jellyfin for now. If yours uses Emby,
   remove it in swizzin first.
 - **Your home folder and SSH access.** Both stay as they are.
