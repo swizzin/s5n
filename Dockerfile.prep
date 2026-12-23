@@ -2,7 +2,7 @@
 # The app pods' own binary: seed, probe, wait-login, jfa-account and rpc-filter. Its tag is
 # the content hash hack/release/prep.go computes, so a release that changes none of it
 # leaves every app pod template unchanged.
-FROM golang:1.27-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS build
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 # cmd/s5n-prep imports only the standard library and this module, so no module download
 # is needed; the compiler cache stays a BuildKit cache mount between builds.
