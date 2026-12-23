@@ -97,6 +97,13 @@ func Seal(existing []byte, s Settings) (out []byte, changed bool, err error) {
 	return f.Bytes(), true, nil
 }
 
+// HasLogin reports whether NZBGet asks for its own login, which it does only with a password:
+// https://github.com/nzbgetcom/nzbget/blob/v26.3/daemon/remote/WebServer.cpp#L256
+func (f *File) HasLogin() bool {
+	value, ok := f.Get(keyPassword)
+	return ok && value != ""
+}
+
 func (f *File) ensureCategories(names []string) (bool, error) {
 	changed := false
 	for _, name := range names {

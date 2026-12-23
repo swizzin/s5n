@@ -250,3 +250,19 @@ func TestTheImagesOwnPathsAreTheChartImages(t *testing.T) {
 		t.Errorf("a path that already follows ${MainDir} was reported as replaced:\n%s", notes)
 	}
 }
+
+func TestTheReportSaysItsLoginIsSwitchedOff(t *testing.T) {
+	for conf, want := range map[string]bool{
+		sourceConf: true,
+		strings.NewReplacer("ControlUsername=person", "ControlUsername=", "ControlPassword=hunter2", "ControlPassword=").Replace(sourceConf): false,
+		strings.Replace(sourceConf, "ControlPassword=hunter2", "ControlPassword=", 1):                                                        false,
+	} {
+		rep, err := rewriter.Check(t.Context(), input(t, sourcePlan, conf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(rep.Notes, "\n"), "its own login is switched off"); got != want {
+			t.Errorf("the note is there: %v, want %v: %q", got, want, rep.Notes)
+		}
+	}
+}
