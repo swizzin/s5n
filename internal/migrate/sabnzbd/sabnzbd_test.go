@@ -206,3 +206,72 @@ func hasNote(notes []string, want string) bool {
 	}
 	return false
 }
+
+// The testdata is what Python's pickle.dump writes for the shapes in
+// https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/postproc.py#L163 and nzbqueue.py#L278
+func TestUnfinishedDownloadsAreReported(t *testing.T) {
+	const lost = "2 unfinished downloads in SABnzbd's queue won't move"
+	for _, c := range []struct{ name, queue, postproc, dir, admin, to, want string }{
+		{name: "two jobs", queue: "queue10.sab", dir: "/downloads/partial", want: lost},
+		{name: "a folder in the home", queue: "queue10.sab", dir: "~/Downloads/incomplete", want: lost},
+		{name: "a folder that becomes the one s5n uses", queue: "queue10.sab", dir: "/downloads/incomplete", want: "2 unfinished downloads in SABnzbd's queue may not move"},
+		{name: "the folder s5n uses", queue: "queue10.sab", dir: "/data/downloads/incomplete", to: "/data/downloads"},
+		{name: "the folder s5n uses, moved", queue: "queue10.sab", dir: "/data/downloads/incomplete", to: "/data/usb", want: lost},
+		{name: "4.x is unpacking", postproc: "postproc-v2.sab", dir: "/downloads/partial", want: lost},
+		{name: "5.x is unpacking", postproc: "postproc-v3.sab", dir: "/downloads/partial", want: "1 unfinished download in SABnzbd's queue won't move"},
+		{name: "both", queue: "queue10.sab", postproc: "postproc-v3.sab", dir: "/downloads/partial", want: "3 unfinished downloads"},
+		{name: "another admin folder", queue: "queue10.sab", dir: "/downloads/partial", admin: "state/sab", want: lost},
+		{name: "an admin folder elsewhere", dir: "/downloads/partial", admin: "/srv/sab", want: "box can't read SABnzbd's queue"},
+		{name: "an empty queue", queue: "empty-queue10.sab", dir: "/downloads/partial"},
+		{name: "no queue", dir: "/downloads/partial"},
+		{name: "not a queue", queue: "../sabnzbd_test.go", dir: "/downloads/partial", want: "box can't read SABnzbd's queue"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := input(t, sourcePlan)
+			app := in.Plan.Apps["sabnzbd"]
+			app.Home = "/home/alice"
+			app.Paths = append(app.Paths, plan.PathRule{From: "/home/alice/Downloads", To: "/data/downloads/downloads"})
+			if c.to != "" {
+				app.Paths = append(app.Paths, plan.PathRule{From: "/data/downloads", To: c.to})
+			}
+			in.Plan.Apps["sabnzbd"] = app
+			ini := strings.Replace(sourceINI, "download_dir = /downloads/incomplete", "download_dir = "+c.dir, 1)
+			admin := "admin"
+			if c.admin != "" {
+				ini = strings.Replace(ini, "[misc]\n", "[misc]\nadmin_dir = "+c.admin+"\n", 1)
+				admin = c.admin
+			}
+			in.Dir = writeFile(t, ini)
+			copyQueue(t, c.queue, filepath.Join(in.Dir, admin, queueName))
+			copyQueue(t, c.postproc, filepath.Join(in.Dir, admin, postprocName))
+			rep, err := rewriter.Check(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, l := range rep.Left {
+				got += l.Detail
+			}
+			if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+				t.Errorf("the report says %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func copyQueue(t *testing.T, from, to string) {
+	t.Helper()
+	if from == "" {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join("testdata", from))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(to, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

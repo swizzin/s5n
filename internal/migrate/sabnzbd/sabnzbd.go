@@ -9,11 +9,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/swizzin/s5n/internal/atomicfile"
+	"github.com/swizzin/s5n/internal/migrate/pickle"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/sabconf"
@@ -25,6 +27,14 @@ func init() { rewrite.Register("sabnzbd", rewriter) }
 // --config-file (apps/sabnzbd/entrypoint.sh in home-operations/containers).
 const configName = "sabnzbd.ini"
 
+// https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/constants.py#L43-L44
+const (
+	queueName    = "queue10.sab"
+	postprocName = "postproc2.sab"
+)
+
+const chartDownloadDir = "/data/downloads/incomplete"
+
 // The keys this package reads, all in [misc] (sabnzbd/cfg.py at 5.1.3).
 const (
 	sectionMisc    = "misc"
@@ -32,6 +42,7 @@ const (
 	keyDownloadDir = "download_dir"
 	keyScriptDir   = "script_dir"
 	keyBackupDir   = "nzb_backup_dir"
+	keyAdminDir    = "admin_dir"
 	keyUsername    = "username"
 	keyPassword    = "password"
 )
@@ -40,8 +51,8 @@ var rewriter rewrite.Pass = run
 
 func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error) {
 	rep := rewrite.Report{App: in.App}
-	path := filepath.Join(in.Dir, configName)
-	raw, err := os.ReadFile(path)
+	file := filepath.Join(in.Dir, configName)
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		if os.IsNotExist(err) {
 			rep.Notes = append(rep.Notes, configName+" is not in the staged config; nothing to rewrite in it")
@@ -53,6 +64,8 @@ func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error
 	if err != nil {
 		return rep, fmt.Errorf("sabnzbd: %s: %w", configName, err)
 	}
+
+	rep.Left = append(rep.Left, unfinished(in, f)...)
 
 	counts := map[[2]string]int{}
 	note := func(where, what string) { counts[[2]string{where, what}]++ }
@@ -83,14 +96,91 @@ func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error
 	if !write || len(counts) == 0 {
 		return rep, nil
 	}
-	info, err := os.Stat(path)
+	info, err := os.Stat(file)
 	if err != nil {
 		return rep, fmt.Errorf("sabnzbd: %w", err)
 	}
-	if err := atomicfile.Write(path, f.Bytes(), info.Mode()); err != nil {
+	if err := atomicfile.Write(file, f.Bytes(), info.Mode()); err != nil {
 		return rep, fmt.Errorf("sabnzbd: %w", err)
 	}
 	return rep, nil
+}
+
+// unfinished names the downloads SABnzbd may not find on s5n. Since 3.5 each job stores its
+// own absolute folder, so moving the folder does not bring the job back:
+// https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/nzb/object.py#L203
+func unfinished(in rewrite.Input, f *sabconf.File) []rewrite.Left {
+	stored, _ := f.Get(sectionMisc, keyDownloadDir)
+	stored = strings.TrimSpace(stored)
+	source, _ := plan.ExpandHome(in.Plan.Apps[in.App].Home, stored)
+	moved, _ := in.Plan.Rewrite(in.App, source)
+	stays := path.Clean(moved) == chartDownloadDir
+	if stays && path.Clean(source) == chartDownloadDir {
+		return nil
+	}
+	admin, _ := f.Get(sectionMisc, keyAdminDir)
+	if admin = strings.TrimSpace(admin); admin == "" {
+		admin = "admin"
+	}
+	where := path.Join(admin, queueName)
+	n, err := unfinishedJobs(in.Dir, admin)
+	if err != nil {
+		return []rewrite.Left{{File: where, Where: "queue", What: "its queue", Why: "box can't read it",
+			Detail: "box can't read SABnzbd's queue, so any unfinished downloads in it may not move. Let them finish before you move, or check its queue after"}}
+	}
+	if n == 0 {
+		return nil
+	}
+	count, them, they := fmt.Sprintf("%d unfinished downloads", n), "them", "they"
+	if n == 1 {
+		count, them, they = "1 unfinished download", "it", "it"
+	}
+	left := rewrite.Left{File: where, Where: "queue", What: count, Why: they + " won't be in its queue on s5n",
+		Detail: fmt.Sprintf("%s in SABnzbd's queue won't move. Let %s finish before you move, or add %s again after", count, them, them)}
+	if stays {
+		// Before 3.5 a job's folder follows download_dir:
+		// https://github.com/sabnzbd/sabnzbd/blob/3.4.2/sabnzbd/nzbstuff.py
+		left.Why = they + " may not be in its queue on s5n"
+		left.Detail = fmt.Sprintf("%s in SABnzbd's queue may not move. Let %s finish before you move, or check its queue after", count, them)
+	}
+	return []rewrite.Left{left}
+}
+
+func unfinishedJobs(dir, admin string) (int, error) {
+	if !filepath.IsLocal(admin) {
+		return 0, fmt.Errorf("%s is outside the settings folder", admin)
+	}
+	jobs := map[string]bool{}
+	for _, file := range []struct {
+		name string
+		job  func(string) bool
+	}{
+		// A queued job is <folder>/<id>: https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/nzbqueue.py#L268
+		{queueName, func(v string) bool { return strings.Contains(v, "/") }},
+		// One being unpacked is a whole job in 4.x and <folder>/__ADMIN__/<file> since:
+		// https://github.com/sabnzbd/sabnzbd/blob/5.2.0/sabnzbd/postproc.py#L163
+		{postprocName, func(v string) bool {
+			return strings.HasPrefix(v, "SABnzbd_nzo_") || strings.Contains(v, "/__ADMIN__/")
+		}},
+	} {
+		raw, err := os.ReadFile(filepath.Join(dir, admin, file.name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		values, err := pickle.Strings(raw)
+		if err != nil {
+			return 0, err
+		}
+		for _, v := range values {
+			if file.job(v) {
+				jobs[v] = true
+			}
+		}
+	}
+	return len(jobs), nil
 }
 
 // rewritePaths moves every stored path through the app's table; one no rule
