@@ -81,6 +81,10 @@ func run(_ context.Context, in rewrite.Input, write bool) (rewrite.Report, error
 		return rep, fmt.Errorf("nzbget: %s: %w", configName, err)
 	}
 
+	if f.HasLogin() {
+		rep.Notes = append(rep.Notes, "its own login is switched off; you sign in through the box")
+	}
+
 	counts := map[[2]string]int{}
 	note := func(where string) { counts[[2]string{where, "path"}]++ }
 	for _, key := range pathKeys {
