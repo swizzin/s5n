@@ -120,18 +120,15 @@ func SealHostlist(existing []byte, s Settings) ([]byte, bool, error) {
 		return existing, false, err
 	}
 	ours := []any{s.HostID, "127.0.0.1", RPCPort, s.HostID, s.DaemonPassword}
-	replaced := false
-	for i, h := range hosts {
-		if len(h) > 0 && h[0] == s.HostID {
-			hosts[i] = ours
-			replaced = true
-			break
+	// An Arr connects an unconnected web UI to the first 127.0.0.1 entry:
+	// https://github.com/Sonarr/Sonarr/blob/v4.0.15.2941/src/NzbDrone.Core/Download/Clients/Deluge/DelugeProxy.cs#L357
+	ordered := [][]any{ours}
+	for _, h := range hosts {
+		if len(h) == 0 || h[0] != s.HostID {
+			ordered = append(ordered, h)
 		}
 	}
-	if !replaced {
-		hosts = append(hosts, ours)
-	}
-	want := map[string]json.RawMessage{"hosts": marshal(hosts)}
+	want := map[string]json.RawMessage{"hosts": marshal(ordered)}
 	return sealFile(existing, fileHosts, fields, want)
 }
 

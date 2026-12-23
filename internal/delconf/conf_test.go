@@ -245,6 +245,31 @@ func TestSealHostlistPointsTheWebAtTheDaemon(t *testing.T) {
 	}
 }
 
+func TestSealHostlistPutsItsDaemonFirst(t *testing.T) {
+	first, _, err := SealHostlist(nil, settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := `["localclient","127.0.0.1",58846,"localclient","daemon-password"]`
+	for name, hosts := range map[string]string{
+		"before it is there": `["old","127.0.0.1",24709,"alice","pw"]`,
+		"after another":      `["old","127.0.0.1",24709,"alice","pw"],` + ours,
+	} {
+		out, changed, err := SealHostlist(replace(t, first, ours, hosts), settings())
+		if err != nil || !changed {
+			t.Fatalf("%s: changed %v, %v", name, changed, err)
+		}
+		_, conf := split(t, out)
+		got, _ := conf["hosts"].([]any)
+		if len(got) != 2 || got[0].([]any)[0] != HostID || got[1].([]any)[0] != "old" {
+			t.Errorf("%s: hosts = %v, want box's first and the other kept", name, got)
+		}
+		if _, changed, err := SealHostlist(out, settings()); err != nil || changed {
+			t.Errorf("%s: a second run changed %v, %v", name, changed, err)
+		}
+	}
+}
+
 func TestSealCoreHoldsTheDataContract(t *testing.T) {
 	s := settings()
 	out, changed, err := SealCore(nil, s)
