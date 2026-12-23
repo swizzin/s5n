@@ -63,9 +63,8 @@ there, not here.
 
 - `cmd/s5n` is stdlib plus `internal/{apps,atomicfile,wiring}` and the `*conf` seeders. The
   Helm SDK and client-go never reach the distroless image.
-- Helm: only `internal/platform` and `internal/release`. client-go: those, plus `cmd/box`,
-  `internal/{bootstrap,kube,netproof,update}` and `internal/migrate/{discover,apply}`. Only
-  `cmd/box` links them.
+- Which packages import client-go, Helm and oras is in `.golangci.yml` (`depguard`). Only
+  `cmd/box` links Helm and client-go.
 - `go.yaml.in/yaml/v3`: `internal/{seedbox,admission,catalog,authelia}`,
   `internal/migrate/plan`, `cmd/box` and `hack/release`. The JSON-schema library: only
   `internal/seedbox`. huh, lipgloss and bubbletea: only `internal/tui` (bootstrap and platform
@@ -98,12 +97,9 @@ Keep commits small, each one green.
 
 ## Comments
 
-A comment says what the code cannot: why, an invariant or hazard, an upstream fact with its
-`path:line at tag`, security reasoning, and directives exactly as they are (`//go:`,
-`//nolint:x // reason`, `# renovate:`, `# shellcheck`). Three lines is the cap; a longer reason
-belongs in `docs/` and the comment points there. No change history ("no longer", "used to",
-"now"), no designs that were dropped, no restating the line below or the test's name. An
-exported identifier gets a one-line doc comment that starts with its name.
+A new Go comment cites its source: a URL, `path:line at tag`, or an issue. CI refuses one that
+doesn't. Package docs and directives (`//go:`, `//nolint:x // reason`) need none. Three lines is
+the cap; a longer reason belongs in `docs/`.
 
 In a chart template a note is `{{- /* */}}`, never `#`: a `#` line renders into every
 manifest and Helm's release Secret. A `#` inside a block scalar (a ConfigMap's file, a script
