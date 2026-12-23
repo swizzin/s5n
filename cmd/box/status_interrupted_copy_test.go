@@ -63,18 +63,20 @@ func TestStatusReportsWorkloadBoxStoppedForCopy(t *testing.T) {
 			if got := strings.Contains(screen, "● 1 problem"); got != (c.wantCode == 1) {
 				t.Errorf("problem summary shown = %v:\n%s", got, screen)
 			}
-			if c.wantCode == 1 {
-				f.Apps[0].Copying = true
-				screen = statusScreenText(f)
-				if statusCode(f) != 0 || !strings.Contains(screen, "updating") || strings.Contains(screen, "box apply") {
-					t.Errorf("during the copy status = %d, want 0:\n%s", statusCode(f), screen)
-				}
-			}
 			for _, action := range client.Actions() {
 				if action.GetVerb() != "list" {
 					t.Fatalf("status must be read-only, got %v", action)
 				}
 			}
 		})
+	}
+}
+
+func TestStatusShowsAnAppBoxIsUpdating(t *testing.T) {
+	f := statusTest()
+	f.Apps = []update.Instance{{App: "sonarr", Name: "sonarr", Ready: true, Scaled: true, StoppedToCopy: true, Copying: true}}
+	screen := statusScreenText(f)
+	if statusCode(f) != 0 || !strings.Contains(screen, "updating") || strings.Contains(screen, "box apply") {
+		t.Errorf("status = %d, want 0:\n%s", statusCode(f), screen)
 	}
 }
