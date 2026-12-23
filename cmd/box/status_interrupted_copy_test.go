@@ -22,7 +22,7 @@ func TestStatusReportsWorkloadBoxStoppedForCopy(t *testing.T) {
 		wantFact string
 	}{
 		{name: "manually stopped", wantFact: "scaled to zero"},
-		{name: "box stopped for copy", mark: "9", wantCode: 1, wantFact: "stopped by box for a copy"},
+		{name: "box stopped for copy", mark: "9", wantCode: 1, wantFact: "stopped: the update didn't finish"},
 		{name: "stale generation", mark: "8", wantFact: "scaled to zero"},
 		{name: "future generation", mark: "10", wantFact: "scaled to zero"},
 		{name: "malformed generation", mark: "invalid", wantFact: "scaled to zero"},
@@ -62,6 +62,13 @@ func TestStatusReportsWorkloadBoxStoppedForCopy(t *testing.T) {
 			}
 			if got := strings.Contains(screen, "● 1 problem"); got != (c.wantCode == 1) {
 				t.Errorf("problem summary shown = %v:\n%s", got, screen)
+			}
+			if c.wantCode == 1 {
+				f.Apps[0].Copying = true
+				screen = statusScreenText(f)
+				if statusCode(f) != 0 || !strings.Contains(screen, "updating") || strings.Contains(screen, "box apply") {
+					t.Errorf("during the copy status = %d, want 0:\n%s", statusCode(f), screen)
+				}
 			}
 			for _, action := range client.Actions() {
 				if action.GetVerb() != "list" {
