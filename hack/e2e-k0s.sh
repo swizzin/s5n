@@ -211,7 +211,7 @@ fi
 # the key, and nothing in the tree is written.
 log "the chart: helm package ${TREE_RELEASE}, push to a registry on 127.0.0.1, sign it"
 docker info >/dev/null 2>&1 || fatal "docker is not usable on this runner: the chart's registry runs on it"
-REGISTRY_IMAGE=registry:3@sha256:41d26afe8fcc6a4207477775043700b6a3af939268b9d5b44b8af9bd6aeef2c0  # renovate: datasource=docker
+REGISTRY_IMAGE=registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04  # renovate: datasource=docker
 docker rm -fv "$REGISTRY" >/dev/null 2>&1 || true
 docker run -d --rm --name "$REGISTRY" -p 127.0.0.1::5000 "$REGISTRY_IMAGE" >/dev/null
 REGISTRY_PORT=$(docker port "$REGISTRY" 5000/tcp | head -1 | sed 's/.*://' || true)
