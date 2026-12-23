@@ -377,7 +377,7 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 			return apply.Run(ctx, p, raw, env)
 		},
 		handover: func(ctx context.Context, in adoptRun) error {
-			err := migrateHandOver(ctx, o, chart, in.kubeconfig, out)
+			err := migrateHandOver(ctx, o, chart, cat, in, versions, out)
 			if !rehearsal {
 				reportSwizzinRestart(out, rollbackUnits(opened))
 			}
@@ -825,7 +825,7 @@ func refuseDowngrades(out say.Reporter, versions []apply.AppVersion, allow bool,
 			Mark:  say.MarkFailed,
 			Name:  v.App,
 			Facts: []string{v.Source + " → " + v.Box},
-			Why:   "the config is newer than the app",
+			Why:   apply.MayNotStart,
 		})
 	}
 	out.Rows(rows)
@@ -963,8 +963,12 @@ func migrateAgreed(out say.Reporter, agreed apply.Summary) func(apply.Summary) (
 }
 
 // migrateHandOver is step 11: `box apply`'s path, chart loaded, question answered.
-func migrateHandOver(ctx context.Context, o *migrateApplyFlags, chart release.Chart, kc string, out say.Reporter) error {
-	res, err := migrateRelease(ctx, o, chart, kc, out)
+func migrateHandOver(ctx context.Context, o *migrateApplyFlags, chart release.Chart, cat *catalog.Catalog, in adoptRun, versions []apply.AppVersion, out say.Reporter) error {
+	start, err := migrateStart(o, chart, cat, in.kubeconfig, in.namespace, versions, out)
+	if err != nil {
+		return err
+	}
+	res, err := start.run(ctx)
 	if err != nil {
 		return err
 	}

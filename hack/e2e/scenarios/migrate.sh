@@ -2962,7 +2962,7 @@ migrate_box() {
   cat "$WORK/apply-downgrade.txt"
   grep -qE '^✗ sonarr +9\.9\.9 → 5\.0$' "$WORK/apply-downgrade.txt" ||
     { echo "the refusal does not name the app and both versions:"; tail -12 "$WORK/apply-downgrade.txt"; fail=1; }
-  grep -qE '^ +the config is newer than the app$' "$WORK/apply-downgrade.txt" ||
+  grep -qE "^ +s5n's version is older, so it may not start$" "$WORK/apply-downgrade.txt" ||
     { echo "the refusal does not say what is wrong"; tail -12 "$WORK/apply-downgrade.txt"; fail=1; }
   grep -qE '^  \$ box migrate apply ' "$WORK/apply-downgrade.txt" ||
     { echo "the refusal does not print the command that runs it anyway:"; tail -12 "$WORK/apply-downgrade.txt"; fail=1; }
@@ -3059,7 +3059,7 @@ migrate_box() {
   grep -qE '^  qbittorrent +[0-9.]+ (KiB|MiB|GiB) +5\.3( {2,}|$| → [0-9][0-9.]*  ↑)' "$WORK/apply-migrate-rows.txt" ||
     { echo "the confirm does not show qBittorrent's version, or its move up:";
       grep -E "^  qbittorrent" "$WORK/apply-migrate-rows.txt" | head -3; fail=1; }
-  grep -qE '^  ! sonarr +9\.9\.9 → [0-9][0-9.]* · the config is newer than the app$' "$WORK/apply-migrate-rows.txt" ||
+  grep -qE "^  ! sonarr +9\.9\.9 → [0-9][0-9.]* · s5n's version is older, so it may not start$" "$WORK/apply-migrate-rows.txt" ||
     { echo "--yolo did not carry the downgrade as a row that needs the operator:";
       grep -E "^  ! " "$WORK/apply-migrate-rows.txt" | head -5; fail=1; }
   # The page carries the same column the confirm showed.

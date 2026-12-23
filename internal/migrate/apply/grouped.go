@@ -357,7 +357,7 @@ func (s Summary) needsYou() []say.TableRow {
 	groups := make(map[string]*group)
 	rows := make([]say.TableRow, 0)
 	for _, v := range s.Downgrades() {
-		rows = append(rows, say.TableRow{Glyph: "!", Name: v.App, Facts: []string{v.Source + " → " + v.Box, "the config is newer than the app"}})
+		rows = append(rows, say.TableRow{Glyph: "!", Name: v.App, Facts: []string{v.Source + " → " + v.Box, MayNotStart}})
 	}
 	for _, in := range s.Instances {
 		for _, l := range in.Left {

@@ -136,6 +136,10 @@ box will also tell you if one of your apps is newer than s5n's. An older version
 able to read that app's database, so `cutover` won't start. Wait for an s5n release with your
 version, or add `--yolo` to the `cutover` command to move anyway.
 
+If an app can't start after the move, box will turn it off and finish moving the rest. It will tell
+you which app is off and why, and the command that turns it back on. The app's settings are kept.
+An app that needs one that can't start will also be turned off, such as Tautulli without Plex.
+
 :::caution
 box only checks the files and folders your apps have stored, not every file you have. A symlink
 to a full path, such as `/home/alice/torrents/…`, will stop working after the move. If your

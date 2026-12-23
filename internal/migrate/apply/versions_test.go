@@ -109,7 +109,7 @@ func TestTheVersionColumnIsATableColumn(t *testing.T) {
 		"  qbittorrent  570.0 MiB  5.3",
 		"  seerr        8.0 MiB    ?",
 		"  sonarr       1.0 GiB    9.9.9 → 5.0  ↓",
-		"  ! sonarr  9.9.9 → 5.0 · the config is newer than the app",
+		"  ! sonarr  9.9.9 → 5.0 · s5n's version is older, so it may not start",
 		"",
 	}, "\n")
 	if got := out.String(); got != want {

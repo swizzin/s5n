@@ -61,9 +61,10 @@ migrate_swizzin_box() {
     "$alice_home/.config/qBittorrent" "$alice_home/.config/Sonarr" \
     "$alice_home/.session" "$alice_home/torrents/qbittorrent" \
     "$alice_home/Media/TV" "$alice_home/rtorrent/Show" \
+    "$alice_home/.config/navidrome" "$alice_home/music" \
     "$fix_home/s5n/alice/data" "$fix_home/s5n/alice/config/sonarr"
 
-  for lock in nginx qbittorrent sonarr rtorrent rutorrent airsonic; do
+  for lock in nginx qbittorrent sonarr rtorrent rutorrent navidrome airsonic; do
     : >"$fix/install/.${lock}.lock"
   done
   cat >"$fix/etc/passwd" <<'EOF'
@@ -82,6 +83,7 @@ nginx.service active
 qbittorrent@alice.service active
 sonarr.service active
 rtorrent@alice.service active
+navidrome.service active
 EOF
   cat >"$fix/etc/systemd/system/nginx.service" <<'EOF'
 [Unit]
@@ -142,7 +144,20 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 EOF
+  cat >"$fix/etc/systemd/system/navidrome.service" <<'EOF'
+[Unit]
+Description=Navidrome
+After=network.target
+[Service]
+User=alice
+Group=alice
+ExecStart=/opt/navidrome/navidrome --configfile "/home/alice/.config/navidrome/navidrome.toml"
+WorkingDirectory=/home/alice/.config/navidrome/
+[Install]
+WantedBy=multi-user.target
+EOF
   mkdir -p "$fix/etc/systemd/system/multi-user.target.wants"
+  ln -s /etc/systemd/system/navidrome.service "$fix/etc/systemd/system/multi-user.target.wants/navidrome.service"
   ln -s /etc/systemd/system/nginx.service "$fix/etc/systemd/system/multi-user.target.wants/nginx.service"
   ln -s /etc/systemd/system/qbittorrent@.service "$fix/etc/systemd/system/multi-user.target.wants/qbittorrent@alice.service"
   ln -s /etc/systemd/system/rtorrent@.service "$fix/etc/systemd/system/multi-user.target.wants/rtorrent@alice.service"
@@ -175,6 +190,11 @@ location /sonarr {
 location /sonarr/api {
     auth_basic off;
     proxy_pass http://127.0.0.1:8989;
+}
+EOF
+  cat >"$fix/etc/nginx/apps/navidrome.conf" <<'EOF'
+location /navidrome {
+    proxy_pass http://127.0.0.1:4533/navidrome;
 }
 EOF
   cat >"$fix/etc/nginx/apps/rutorrent.conf" <<'EOF'
@@ -241,6 +261,31 @@ db.commit()
 db.close()
 PY
     { echo "could not add the fixture root folder to Sonarr's database"; fail=1; return 0; }
+  # Navidrome's migrations fail on these tables, so it exits on every start, as 0.65
+  # did on a 0.66 database: https://github.com/swizzin/s5n/issues/546
+  cat >"$alice_home/.config/navidrome/navidrome.toml" <<'EOF'
+MusicFolder = "/home/alice/music"
+Port = "4533"
+Address = "127.0.0.1"
+BaseUrl = "/navidrome"
+EOF
+  python3 - "$alice_home/.config/navidrome/navidrome.db" <<'PY' ||
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript("""
+CREATE TABLE goose_db_version (id INTEGER PRIMARY KEY AUTOINCREMENT, version_id INTEGER NOT NULL, is_applied INTEGER NOT NULL, tstamp TIMESTAMP DEFAULT (datetime('now')));
+INSERT INTO goose_db_version (version_id, is_applied) VALUES (0, 1);
+CREATE TABLE library (id INTEGER PRIMARY KEY, name TEXT, path TEXT, remote_path TEXT);
+INSERT INTO library VALUES (1, 'Music', '/home/alice/music', '');
+CREATE TABLE media_file (id TEXT PRIMARY KEY, path TEXT, library_id INTEGER);
+CREATE TABLE album (id TEXT PRIMARY KEY, library_id INTEGER, embed_art_path TEXT);
+CREATE TABLE playlist (id TEXT PRIMARY KEY, path TEXT);
+CREATE TABLE item_artwork (item_kind TEXT, item_id TEXT, image_type TEXT, source_path TEXT);
+""")
+db.close()
+PY
+    { echo "could not write the fixture Navidrome database"; fail=1; return 0; }
+  printf 's5n e2e: a track\n' >"$alice_home/music/track.mp3"
   cat >"$alice_home/.rtorrent.rc" <<'EOF'
 # swizzin's own rc
 directory.default.set = /home/alice/rtorrent
@@ -428,6 +473,7 @@ nginx.service inactive
 qbittorrent@alice.service inactive
 sonarr.service inactive
 rtorrent@alice.service inactive
+navidrome.service inactive
 EOF
   # An empty directory mounted over one app's config destination passes preflight
   # and fails its rename after the journaled home moves and before enable, which is
@@ -551,6 +597,17 @@ EOF
   has_receipt "$WORK/apply.txt" ||
     { echo "the finished apply reported no healthy receipt"; fail=1; return 0; }
   migrate_assert_ready "$CTX" qbittorrent sonarr rtorrent || { fail=1; return 0; }
+
+  # Navidrome can't start, so the migration turned it off, kept its settings and finished.
+  grep -qE '^! navidrome +off +couldn.t start: it crashed [0-9]+ times' "$WORK/apply.txt" ||
+    { echo "the apply does not say that Navidrome is off:"; grep -n navidrome "$WORK/apply.txt" | head; fail=1; }
+  grep -qF '$ sudo box install navidrome' "$WORK/apply.txt" ||
+    { echo "the apply does not say how to turn Navidrome on"; fail=1; }
+  if $K -n "$NS" get statefulset navidrome >/dev/null 2>&1; then
+    echo "Navidrome still runs after the migration turned it off"; fail=1
+  fi
+  node_root "$CLUSTER" "test -f '$config_root/navidrome/navidrome.db' && test -f /home/s5n/alice/data/media/music/track.mp3" ||
+    { echo "Navidrome's settings or music did not move"; fail=1; }
   migrate_assert_ownership "$CLUSTER" "$config_root" 1000 1000 || { fail=1; return 0; }
 
   # The apply report counts the stored paths each rewriter changed, and the

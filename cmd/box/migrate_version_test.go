@@ -94,7 +94,7 @@ func TestADowngradeRefusesBeforeABoxIsTouched(t *testing.T) {
 			}
 			want := strings.Join([]string{
 				"✗ sonarr         9.6 → 5.0",
-				"                 the config is newer than the app",
+				"                 s5n's version is older, so it may not start",
 				"  $ box migrate apply \\",
 				"      " + downgradeSnapshot + " --yolo",
 				"· nothing has moved",
@@ -120,7 +120,7 @@ func TestAnAppliedPlanIsNotRefused(t *testing.T) {
 	if !strings.Contains(printed, "s5n in s5n-alice: the plan is already applied") {
 		t.Errorf("the run did not say the plan was already applied:\n%s", printed)
 	}
-	if strings.Contains(printed, "the config is newer than the app") {
+	if strings.Contains(printed, "s5n's version is older, so it may not start") {
 		t.Errorf("an applied plan carried the downgrade refusal:\n%s", printed)
 	}
 }
@@ -250,7 +250,7 @@ func TestADowngradeRefusesBeforeAnythingMoves(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"✗ sonarr         9.6 → 5.0",
-		"                 the config is newer than the app",
+		"                 s5n's version is older, so it may not start",
 		"  $ box migrate apply \\",
 		"      /var/lib/s5n/migrate/migrate-20261123T045038Z-final.tar.gz --yolo",
 		"· nothing has moved",
@@ -308,7 +308,7 @@ func TestYoloRunsADowngradeWithARowForIt(t *testing.T) {
 	if len(ask.questions) != 1 {
 		t.Fatalf("a --yolo run asked %d questions, want one", len(ask.questions))
 	}
-	if !strings.Contains(out.String(), "! sonarr          9.6 → 5.0 · the config is newer than the app") {
+	if !strings.Contains(out.String(), "! sonarr          9.6 → 5.0 · s5n's version is older, so it may not start") {
 		t.Errorf("the screen does not carry the downgrade as a row that needs a person:\n%s", out.String())
 	}
 	// An upgrade and an unreadable source version are not rows: one is the

@@ -18,10 +18,13 @@ import (
 	helmrelease "helm.sh/helm/v4/pkg/release"
 	"helm.sh/helm/v4/pkg/release/common"
 	v1release "helm.sh/helm/v4/pkg/release/v1"
+	releaseutil "helm.sh/helm/v4/pkg/release/v1/util"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -44,6 +47,8 @@ type Helm struct {
 	// Alone says no other box command is running, so a revision still pending belongs
 	// to a run that was killed.
 	Alone bool
+
+	leftovers error
 
 	cfg *action.Configuration
 	cs  kubernetes.Interface
@@ -390,6 +395,70 @@ func (h *Helm) failUnfinished() error {
 	return nil
 }
 
+// Leftovers is what the last Upgrade could not remove of a failed revision; the next one tries again (#546).
+func (h *Helm) Leftovers() error { return h.leftovers }
+
+// removeLeftovers deletes what a failed revision added and the installed one does not hold. Helm
+// itself compares only with the last revision that was deployed:
+// https://github.com/helm/helm/blob/v4.3.3/pkg/action/upgrade.go#L257
+func (h *Helm) removeLeftovers(installed string) error {
+	hist, err := h.cfg.Releases.History(h.Release)
+	if err != nil {
+		return fmt.Errorf("read release %s in %s: %w", h.Release, h.Namespace, err)
+	}
+	var target helmkube.ResourceList
+	var problems []error
+	for _, r := range hist {
+		rel, ok := r.(*v1release.Release)
+		if !ok || rel.Info == nil || rel.Info.Status != common.StatusFailed {
+			continue
+		}
+		if target == nil {
+			if target, err = h.cfg.KubeClient.Build(strings.NewReader(installed), false); err != nil {
+				return fmt.Errorf("read what %s installed: %w", h.Release, err)
+			}
+		}
+		for _, manifest := range releaseutil.SplitManifests(rel.Manifest) {
+			had, err := h.cfg.KubeClient.Build(strings.NewReader(manifest), false)
+			if meta.IsNoMatchError(err) {
+				// The cluster has no such kind any more, so it has no such object (#546).
+				continue
+			}
+			if err != nil {
+				problems = append(problems, fmt.Errorf("read what revision %d of %s installed: %w", rel.Version, h.Release, err))
+				continue
+			}
+			for _, info := range had.Difference(target) {
+				if err := h.removeLeftover(info); err != nil {
+					problems = append(problems, fmt.Errorf("remove %s: %w", info.ObjectName(), err))
+				}
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func (h *Helm) removeLeftover(info *resource.Info) error {
+	if err := info.Get(); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	object, err := meta.Accessor(info.Object)
+	if err != nil {
+		return err
+	}
+	// https://github.com/helm/helm/blob/v4.3.3/pkg/action/validate.go#L37
+	notes := object.GetAnnotations()
+	if notes["meta.helm.sh/release-name"] != h.Release || notes["meta.helm.sh/release-namespace"] != h.Namespace ||
+		notes[helmkube.ResourcePolicyAnno] == helmkube.KeepPolicy {
+		return nil
+	}
+	_, errs := h.cfg.KubeClient.Delete(helmkube.ResourceList{info}, metav1.DeletePropagationBackground)
+	return errors.Join(errs...)
+}
+
 // pendingInstallAge is past any install box still waits on (timeout).
 const pendingInstallAge = time.Hour
 
@@ -423,6 +492,9 @@ func (h *Helm) Upgrade(ctx context.Context, chart Chart, values map[string]any) 
 		up.Timeout = timeout
 		up.Description = "box apply"
 		rel, err = up.RunWithContext(ctx, h.Release, chrt, values)
+		if done, ok := rel.(*v1release.Release); err == nil && ok {
+			h.leftovers = h.removeLeftovers(done.Manifest)
+		}
 	} else {
 		in := action.NewInstall(h.cfg)
 		in.ReleaseName = h.Release

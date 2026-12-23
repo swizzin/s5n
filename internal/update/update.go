@@ -165,6 +165,14 @@ func (b Broken) Sentence() string {
 	return fmt.Sprintf("crashed %d times on the new image", b.Restarts)
 }
 
+// StartSentence is Sentence for an app that never ran on this box (#546).
+func (b Broken) StartSentence() string {
+	if b.Reason != "" {
+		return "couldn't start: its image can't be pulled (" + b.Reason + ")"
+	}
+	return fmt.Sprintf("couldn't start: it crashed %d times", b.Restarts)
+}
+
 func (b Broken) cause() string {
 	if b.Reason != "" {
 		return fmt.Sprintf("%s could not pull its new image (%s)", b.App, b.Reason)
