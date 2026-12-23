@@ -114,11 +114,13 @@ has_line() { # has_line <name> <file> <the whole line>
   fi
 }
 
-# stage_release <clone>: copy the release script and Go helper from this checkout,
+# stage_release <clone>: copy the release scripts, Go helper and Chart.yaml from this checkout,
 # so a rehearsed edit is what runs in the scratch clone.
 stage_release() {
   cp -p "$release" "$1/hack/release.sh"
   cp -p hack/release/*.go "$1/hack/release/"
+  cp -p hack/final-version.sh "$1/hack/final-version.sh"
+  cp -p charts/s5n/Chart.yaml "$1/charts/s5n/Chart.yaml"
 }
 
 # scratch_clone <dir>: a clone of this checkout with released tags cleared, ready
@@ -131,6 +133,9 @@ scratch_clone() {
   git -C "$1" config user.name rehearsal
   git -C "$1" config user.email rehearsal@example.com
   stage_release "$1"
+  if ! git -C "$1" diff --quiet -- charts/s5n/Chart.yaml; then
+    git -C "$1" commit --quiet -m "rehearsal: this checkout's Chart.yaml" -- charts/s5n/Chart.yaml
+  fi
 }
 
 # ---- a. the packaged chart ---------------------------------------------------
@@ -802,6 +807,14 @@ expect_ok "floors: the rc cut passes without a box-v${rc_version} stone tag" \
   "min-box ${rc_version} is this release's own box" rcfloors
 expect_ok "floors: the rc cut's previous release is stable ${fixture_stable_tag}" \
   "within one minor of ${fixture_stable_tag}'s" rcfloors
+
+expect_ok "final-version: the rc chart is tested as its final version" \
+  "testing ${rc_version} as ${stable_after_rc}" "$rcclone/hack/final-version.sh"
+has_line "final-version: the chart's version" "$rcclone/charts/s5n/Chart.yaml" "version: ${stable_after_rc}"
+has_line "final-version: the chart's appVersion" "$rcclone/charts/s5n/Chart.yaml" "appVersion: \"${stable_after_rc}\""
+has_line "final-version: the chart's min-box" "$rcclone/charts/s5n/Chart.yaml" "  box.s5n/min-box: \"${stable_after_rc}\""
+expect_ok "final-version: a stable chart is left alone" \
+  "${stable_after_rc} is not a release candidate" "$rcclone/hack/final-version.sh"
 
 stablefloor="$tmp/clone-floor-stable"
 scratch_clone "$stablefloor"

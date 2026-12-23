@@ -297,6 +297,8 @@ jobs:
           tool: kubeconform
           version: ${{ env.KUBECONFORM_VERSION }}
           sha256: ${{ env.KUBECONFORM_SHA256 }}
+      - name: test a release candidate as its final version
+        run: hack/final-version.sh
       - run: hack/release-rehearsal.sh
 
   # ---- whether an e2e is worth a runner, and which apps it proves -------------
@@ -743,6 +745,8 @@ jobs:
           scope: ${{ matrix.scope }}
       - name: nft is on the runner
         run: command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+      - name: test a release candidate as its final version
+        run: hack/final-version.sh
       # box runs as root and builds itself first; the caches are the runner user's, so root
       # is given them instead of compiling client-go and the Helm SDK from zero.
       - run: sudo env GITHUB_ACTIONS=true PATH="$PATH" GOCACHE="$HOME/.cache/go-build" GOMODCACHE="$HOME/go/pkg/mod" S5N_E2E_IMAGE_MIRROR_STATE="${S5N_E2E_IMAGE_MIRROR_STATE:-}" hack/e2e-k0s.sh
@@ -794,6 +798,8 @@ jobs:
           scope: all
       - name: nft is on the runner
         run: command -v nft >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq nftables; }
+      - name: test a release candidate as its final version
+        run: hack/final-version.sh
       - run: sudo env GITHUB_ACTIONS=true PATH="$PATH" GOCACHE="$HOME/.cache/go-build" GOMODCACHE="$HOME/go/pkg/mod" S5N_E2E_IMAGE_MIRROR_STATE="${S5N_E2E_IMAGE_MIRROR_STATE:-}" hack/e2e-k0s.sh old-box
 
   # The other half of the acceptance test: the same install done through
@@ -972,6 +978,9 @@ jobs:
             sudo apparmor_parser -R /etc/apparmor.d/transmission
           fi
           sudo grep '^transmission' /sys/kernel/security/apparmor/profiles 2>/dev/null || echo "no transmission profile loaded"
+      - name: test a release candidate as its final version
+        if: matrix.scenario == 'update' || matrix.scenario == 'upgrade'
+        run: hack/final-version.sh
       - run: hack/e2e-box.sh ${{ matrix.scenario }}
 
   # ---- the app cells, packed into shards -------------------------------------
