@@ -72,8 +72,8 @@ rtorrent:
     # (--without-ncurses), tini as PID 1, PHP CLI for ruTorrent's event handlers, and the
     # SCGI socket under /run/rtorrent (README of github.com/swizzin/containers apps/rtorrent).
     repository: ghcr.io/swizzin/rtorrent
-    tag: "0.16.30"
-    digest: sha256:f283a2c27e2b320811b7d9f1022a819fc337078c28ab6f540e08a95893ecb35b
+    tag: "0.16.31"
+    digest: sha256:c003219216f660d7253e21438ec3481f3e308f431ac912f1a8c0b6e9a9f9efd3
 
 rutorrent:
   default:
@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.242"
-    digest: sha256:98ce8d1a21cdb14f0d92bee9b06e4379e7ee61068c65ecf6810cc0bbed612c47
+    tag: "0.25.257"
+    digest: sha256:f8a0efc8d426ad6d6e10dda59d7836cf73b254568f83538f4549fc6733938028
 
 nzbhydra2:
   default:
