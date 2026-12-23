@@ -121,3 +121,56 @@ func TestAddressesFollowTheAppsTheyUse(t *testing.T) {
 		})
 	}
 }
+
+// The hidden addresses are what encrypt writes:
+// https://github.com/theotherp/nzbhydra2/blob/v9.6.0/core/src/main/java/org/nzbhydra/config/sensitive/SensitiveDataObfuscator.java
+func TestHiddenDownloaderAddressesMove(t *testing.T) {
+	source := strings.NewReplacer(
+		"http://127.0.0.1:65080/sabnzbd/", "{OBF}GtWlWNv4z6nyCB2Jy2baKo9VNf1yR1RMpf5i24RNspo=",
+		"http://user:p%40ss@localhost:6789", "{OBF}P+mV7VOozx5lo+6HaR+5133XVLm3RaSoCdM3jN1cQYGE2v9z6VlNDQRf46blKVOo",
+		"http://127.0.0.1:7000/", "{OBF}GtWlWNv4z6nyCB2Jy2baKt/Kk2ppT7km7zIakFoGq70=",
+	).Replace(connected) + "notes: kept\n"
+	in := connectedInput(t, source)
+	rep, err := rewriter.Write(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(in.Dir, configName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"SABnzbd's": `url: "{OBF}nziCQmfoZ9DZHDaBv75+uFzaIuYZLF5N+ybcptUchJ4="`,
+		"NZBGet's":  `url: "{OBF}P+mV7VOozx5lo+6HaR+517XgOQlcXwR5PeDGjJt8eiA="`,
+		"the gone":  `url: "{OBF}GtWlWNv4z6nyCB2Jy2baKt/Kk2ppT7km7zIakFoGq70="`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("%s address is not %s:\n%s", name, want, raw)
+		}
+	}
+	found := false
+	for _, l := range rep.Left {
+		found = found || strings.Contains(l.Detail, `downloader "gone" uses http://127.0.0.1:7000`)
+	}
+	if !found {
+		t.Errorf("Left = %+v, want the gone downloader by its real address", rep.Left)
+	}
+	again, err := rewriter.Write(t.Context(), in)
+	if err != nil || len(again.Changes) != 0 {
+		t.Errorf("a second pass changed %+v, %v", again.Changes, err)
+	}
+}
+
+func TestADownloaderAddressBoxCannotReadIsReported(t *testing.T) {
+	in := connectedInput(t, strings.Replace(connected, "http://127.0.0.1:65080/sabnzbd/", "{OBF}AAAAAAAAAAAAAAAAAAAAAA==", 1))
+	rep, err := rewriter.Write(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range rep.Left {
+		if strings.Contains(l.Detail, `can't read the address of the downloader "sab"`) && strings.Contains(l.What, `"sab"`) {
+			return
+		}
+	}
+	t.Errorf("Left = %+v, want the downloader box can't read", rep.Left)
+}

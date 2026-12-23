@@ -357,5 +357,5 @@ s5n:
 s5n-prep:
   default:
     repository: ghcr.io/swizzin/s5n-prep
-    tag: "c-29a9ce35472fa758"
+    tag: "c-6db9faaa22b31db2"
     digest: ""
