@@ -138,14 +138,20 @@ func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
 // markStopped writes stoppedMark, or removes it when mark is empty; a set already as
 // asked is not written.
 func (w *Workloads) markStopped(ctx context.Context, set *appsv1.StatefulSet, mark string) error {
-	if set.Annotations[stoppedMark] == mark {
+	by := ""
+	if mark != "" {
+		by = thisProcess()
+	}
+	if set.Annotations[stoppedMark] == mark && set.Annotations[stoppedByMark] == by {
 		return nil
 	}
-	value := "null"
-	if mark != "" {
-		value = strconv.Quote(mark)
+	value := func(s string) string {
+		if s == "" {
+			return "null"
+		}
+		return strconv.Quote(s)
 	}
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s}}}`, stoppedMark, value)
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s,%q:%s}}}`, stoppedMark, value(mark), stoppedByMark, value(by))
 	if _, err := w.cs.AppsV1().StatefulSets(w.namespace).Patch(ctx, set.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 		return fmt.Errorf("mark %s: %w", set.Name, err)
 	}
@@ -440,6 +446,8 @@ type Instance struct {
 	Scaled bool
 	// StoppedToCopy is the current generation mark StartStopped reads (#550).
 	StoppedToCopy bool
+	// Copying says the box process that stopped it is still running (#557).
+	Copying bool
 	// NoPod says no pod of the instance is there yet.
 	NoPod bool
 	// Since is when the pod's Ready condition became true; zero when it is not
@@ -489,6 +497,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 		inst := Instance{
 			App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0, StoppedToCopy: stoppedToCopy(set),
 		}
+		inst.Copying = inst.StoppedToCopy && stillRunning(set.Annotations[stoppedByMark])
 		pod := newest[set.Name]
 		inst.Image = parseImage(appImage(pod, set, inst.App))
 		if pod == nil {
