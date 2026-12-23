@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -268,25 +269,33 @@ func (c *Catalog) OIDCApps(enabled []string) []string {
 // configure and apply refuse with these before anything is written, and the chart
 // refuses the same render, so no door keeps its own list.
 func (c *Catalog) Unmet(enabled []string) []string {
+	var out []string
+	for _, need := range c.Needs(enabled) {
+		out = append(out, unmetLine(need.App, need.OneOf))
+	}
+	return out
+}
+
+// Need is an enabled app and the apps it needs one of, none of them enabled (#546).
+type Need struct {
+	App   string
+	OneOf []string
+}
+
+// Needs is Unmet's answer as data, in manifest order (#546).
+func (c *Catalog) Needs(enabled []string) []Need {
 	on := make(map[string]bool, len(enabled))
 	for _, name := range enabled {
 		on[name] = true
 	}
-	var out []string
+	var out []Need
 	for _, app := range c.apps {
 		if !on[app.Name] {
 			continue
 		}
 		for _, group := range app.Requires {
-			met := false
-			for _, name := range group {
-				if on[name] {
-					met = true
-					break
-				}
-			}
-			if !met {
-				out = append(out, unmetLine(app.Name, group))
+			if !slices.ContainsFunc(group, func(name string) bool { return on[name] }) {
+				out = append(out, Need{App: app.Name, OneOf: group})
 			}
 		}
 	}

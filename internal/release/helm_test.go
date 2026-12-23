@@ -3,8 +3,12 @@ package release
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,14 +19,20 @@ import (
 	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
+	helmkube "helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
 	v1release "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/cli-runtime/pkg/resource"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8sscheme "k8s.io/client-go/kubernetes/scheme"
+	restfake "k8s.io/client-go/rest/fake"
 
 	"github.com/swizzin/s5n/internal/say"
 )
@@ -459,4 +469,84 @@ func helmLeftPending(t *testing.T, chart *chartv2.Chart, status common.Status) *
 		}
 	}
 	return h
+}
+
+type leftoverKube struct {
+	kubefake.PrintingKubeClient
+	live    map[string]map[string]string
+	deleted []string
+}
+
+func (k *leftoverKube) Build(r io.Reader, _ bool) (helmkube.ResourceList, error) {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	var out helmkube.ResourceList
+	for _, name := range strings.Fields(string(raw)) {
+		if name == "unserved" {
+			return nil, fmt.Errorf("build: %w", &meta.NoKindMatchError{GroupKind: schema.GroupKind{Kind: "HTTPRoute"}})
+		}
+		gvk := schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+		out = append(out, &resource.Info{Name: name, Namespace: "testbox", Mapping: &meta.RESTMapping{
+			Resource: gvk.GroupVersion().WithResource("configmaps"), GroupVersionKind: gvk, Scope: meta.RESTScopeNamespace},
+			Client: &restfake.RESTClient{
+				NegotiatedSerializer: k8sscheme.Codecs.WithoutConversion(), GroupVersion: gvk.GroupVersion(), VersionedAPIPath: "/api/v1",
+				Client: restfake.CreateHTTPClient(k.get(name)),
+			}})
+	}
+	return out, nil
+}
+
+func (k *leftoverKube) get(name string) func(*http.Request) (*http.Response, error) {
+	return func(*http.Request) (*http.Response, error) {
+		var body any = &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: k.live[name]}}
+		code := http.StatusOK
+		if name == "unread" {
+			return nil, errors.New("no answer")
+		}
+		if _, ok := k.live[name]; !ok {
+			body, code = &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusFailure, Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound}, http.StatusNotFound
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw))}, nil
+	}
+}
+
+func (k *leftoverKube) Delete(list helmkube.ResourceList, _ metav1.DeletionPropagation) (*helmkube.Result, []error) {
+	for _, info := range list {
+		k.deleted = append(k.deleted, info.Name)
+	}
+	return &helmkube.Result{}, nil
+}
+
+func TestAnInstallRemovesWhatAFailedOneLeft(t *testing.T) {
+	ours := map[string]string{"meta.helm.sh/release-name": ReleaseName, "meta.helm.sh/release-namespace": "testbox"}
+	kept := map[string]string{"meta.helm.sh/release-name": ReleaseName, "meta.helm.sh/release-namespace": "testbox", helmkube.ResourcePolicyAnno: helmkube.KeepPolicy}
+	kc := &leftoverKube{PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard}, live: map[string]map[string]string{
+		"sonarr": ours, "navidrome": ours, "keys": kept, "theirs": {}, "old": ours}}
+	h := helmWithReleases(t)
+	h.cfg.KubeClient = kc
+	for i, r := range []struct {
+		status   common.Status
+		manifest string
+	}{
+		{common.StatusSuperseded, "sonarr old"},
+		{common.StatusFailed, "unserved\n---\nsonarr unread navidrome keys theirs gone"},
+		{common.StatusDeployed, "sonarr"},
+	} {
+		if err := h.cfg.Releases.Create(&v1release.Release{Name: h.Release, Namespace: h.Namespace, Version: i + 1,
+			Info: &v1release.Info{Status: r.status}, Manifest: r.manifest}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.removeLeftovers("sonarr"); err == nil || !strings.Contains(err.Error(), "unread") || strings.Contains(err.Error(), "HTTPRoute") {
+		t.Errorf("the problems are %v, want the object that can't be read alone", err)
+	}
+	if len(kc.deleted) != 1 || kc.deleted[0] != "navidrome" {
+		t.Errorf("deleted %v, want navidrome alone: not what is installed, kept, somebody else's or gone", kc.deleted)
+	}
 }

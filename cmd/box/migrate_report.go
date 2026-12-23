@@ -378,7 +378,7 @@ func (r migrationRead) downgradeRows(out say.Reporter) {
 	}
 	rows := make([]say.Row, 0, len(downs))
 	for _, v := range downs {
-		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: v.App, Facts: []string{v.Source + " → " + v.Box, "the config is newer than the app"}})
+		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: v.App, Facts: []string{v.Source + " → " + v.Box, apply.MayNotStart}})
 	}
 	out.Rows(rows)
 }

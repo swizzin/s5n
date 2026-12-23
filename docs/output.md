@@ -481,7 +481,7 @@ runs it anyway.
 
 ```
 ✗ sonarr  4.0.29 → 4.0.14
-          the config is newer than the app
+          s5n's version is older, so it may not start
   $ box migrate apply /var/lib/s5n/migrate/migrate-20261123T045038Z-final.tar.gz --yolo
 · nothing has moved
 ```
@@ -493,7 +493,19 @@ apps, and `box migrate discover` prints a `!` row for each app.
 instead of the refusal, and the run goes ahead.
 
 ```
-! sonarr  4.0.29 → 4.0.14 · the config is newer than the app
+! sonarr  4.0.29 → 4.0.14 · s5n's version is older, so it may not start
+```
+
+An app that can't start doesn't stop the migration (decided, #546). box waits until every app
+is ready or has crashed three times. It turns off the ones that crashed and any app that needs
+one of them, then installs the rest. Only the instance that crashed is turned off. Each app
+gets a row when it is turned off and again at the end. If nothing would be left running, box
+turns nothing off and the run fails.
+
+```
+! navidrome  off  couldn't start: s5n has 0.65, and its settings are from 0.66
+                  its settings are kept · turn it on once s5n has 0.66 or newer
+                  $ sudo box install navidrome
 ```
 
 The report's shape, which is the same for a read and for the run that applies it:

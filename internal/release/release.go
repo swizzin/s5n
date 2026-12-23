@@ -1041,6 +1041,9 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	res.Applied = true
 	res.ChartVersion = chart.Version
 	res.Revision = rev
+	if c, ok := client.(interface{ Leftovers() error }); ok && c.Leftovers() != nil {
+		r.Warn(fmt.Sprintf("an earlier install that failed left something behind; the next one will try to remove it again: %v", c.Leftovers()))
+	}
 	r.Detail(fmt.Sprintf("applied %s revision %d in %s", ReleaseName, rev, namespace))
 	upgrade.Done(strings.Join(releaseFacts(values, cat, res.FirstInstall, chartMoved, installed.ChartVersion), " · "))
 

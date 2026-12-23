@@ -451,6 +451,10 @@ type Instance struct {
 	// Restarts is the app container's exits and when the last one ended.
 	Restarts    int32
 	LastRestart time.Time
+	// InitRestarts is the exits of the init container that failed most, and Pull is why an image
+	// can't be pulled: either keeps the app from starting (#546).
+	InitRestarts int32
+	Pull         string
 	// LastRunStarted is when the run that ended last had started. It dates a reboot: the
 	// runtime records the end of a run a reboot cut off only once the host is back.
 	LastRunStarted time.Time
@@ -493,6 +497,10 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 			inst.Ready = podReady(pod)
 			inst.Since = readySince(pod)
 			inst.setExits(pod)
+			inst.Pull = pullReason(pod)
+			for _, status := range pod.Status.InitContainerStatuses {
+				inst.InitRestarts = max(inst.InitRestarts, status.RestartCount)
+			}
 			if !inst.Ready {
 				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
 			}
