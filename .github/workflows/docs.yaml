@@ -1,13 +1,14 @@
 # The website, s5n.swizzin.ltd: site/ built with Starlight.
 #
-# One deploy publishes both trees: the release pages at / from main, and the unreleased
-# preview at /next/ from the newest s5n-v*-rc.* tag, else develop. The preview pages carry
-# a source banner and noindex. The build checks the preview copy never changes the release
+# One deploy publishes both trees: the release pages at / from the release branch of the
+# newest stable s5n-v* tag, and the unreleased preview at /next/ from a candidate tag newer
+# than that release, else main (site/scripts/pages-sources.mjs). The preview pages carry a
+# source banner and noindex. The build checks the preview copy never changes the release
 # tree before uploading the combined artifact.
 #
-# A pull request builds and tests both trees from the pull request. A push to main, develop
-# or an s5n-v*-rc.* tag, or a manual run on main or develop, deploys the combined tree.
-# Stable tags do not trigger this workflow.
+# A pull request builds and tests both trees from the pull request. A push to main, a
+# release branch or an s5n-v*-rc.* tag, or a manual run on one of those branches, deploys
+# the combined tree. Stable tags do not trigger this workflow.
 #
 # The paths are the site's own and the files it reads from outside site/: the logo
 # (docs/brand, written by hack/brand), the chart's catalog.yaml and variants.yaml (each app
@@ -30,7 +31,7 @@ on:
       - cmd/box/testdata/help/**
       - .github/workflows/docs.yaml
   push:
-    branches: [main, develop]
+    branches: [main, 'release/**']
     tags: ['s5n-v*-rc.*']
     paths:
       - site/**
@@ -49,7 +50,7 @@ permissions:
 concurrency:
   group: docs-${{ github.event_name == 'pull_request' && github.ref || 'pages' }}
   # A newer push to a pull request supersedes its build; deploy runs queue so a preview
-  # update never races a main release deploy.
+  # update never races a release deploy.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -57,15 +58,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout release tree
-        if: github.event_name != 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          path: release-src
-          persist-credentials: false
-          fetch-depth: 0
-
       - name: Checkout pull request tree
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,76 +65,38 @@ jobs:
           path: release-src
           persist-credentials: false
 
+      - name: Checkout the source resolver
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trigger-src
+          persist-credentials: false
+
       - name: Resolve release and preview sources
-        id: preview
-        shell: bash
+        id: sources
         run: |
           set -euo pipefail
-          release_sha=$(git -C release-src rev-parse HEAD)
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            expected_release_sha="$release_sha"
-            preview_ref="$release_sha"
-            expected_preview_sha="$release_sha"
-            source="develop @ ${release_sha:0:12}"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            sha=$(git -C release-src rev-parse HEAD)
+            printf 'release_sha=%s\npreview_sha=%s\nsource=main @ %s\n' "$sha" "$sha" "${sha:0:12}" | tee -a "$GITHUB_OUTPUT"
           else
-            expected_release_sha=$(git -C release-src ls-remote origin refs/heads/main | cut -f1)
-            if [ "$release_sha" != "$expected_release_sha" ]; then
-              echo "release checkout $release_sha is not main ($expected_release_sha)" >&2
-              exit 1
-            fi
-            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.sha }}" != "$release_sha" ]; then
-              echo "main push sha ${{ github.sha }} is not the release checkout $release_sha" >&2
-              exit 1
-            fi
-            tag_pair=$(git -C release-src ls-remote --tags origin 'refs/tags/s5n-v*-rc.*' | python3 -c '
-          import re, sys
-          tags = {}
-          for line in sys.stdin:
-              if not line.strip():
-                  continue
-              sha, ref = line.split()
-              name = ref.removeprefix("refs/tags/")
-              if name.endswith("^{}"):
-                  tags[name[:-3]] = sha
-              else:
-                  tags.setdefault(name, sha)
-          def key(tag):
-              m = re.fullmatch(r"s5n-v(\d+)\.(\d+)\.(\d+)-rc\.(\d+)", tag)
-              return tuple(int(x) for x in m.groups()) if m else None
-          valid = [(key(tag), tag) for tag in tags if key(tag)]
-          if valid:
-              _, tag = max(valid)
-              print(tag, tags[tag])
-          ')
-            tag=${tag_pair%% *}
-            tag_sha=${tag_pair#* }
-            if [ -n "$tag" ]; then
-              preview_ref="$tag_sha"
-              expected_preview_sha="$tag_sha"
-              source="${tag#s5n-v}"
-            else
-              expected_preview_sha=$(git -C release-src ls-remote origin refs/heads/develop | cut -f1)
-              preview_ref="$expected_preview_sha"
-              source="develop @ $expected_preview_sha"
-            fi
+            git -C trigger-src ls-remote origin 'refs/heads/main' 'refs/heads/release/*' 'refs/tags/s5n-v*' > "$RUNNER_TEMP/refs"
+            node trigger-src/site/scripts/pages-sources.mjs < "$RUNNER_TEMP/refs" | tee -a "$GITHUB_OUTPUT"
           fi
-          if [ -z "$expected_preview_sha" ]; then
-            echo "no preview source found" >&2
-            exit 1
-          fi
-          {
-            echo "release_sha=$release_sha"
-            echo "expected_release_sha=$expected_release_sha"
-            echo "ref=$preview_ref"
-            echo "expected_preview_sha=$expected_preview_sha"
-            echo "source=$source"
-          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tree
+        if: github.event_name != 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.sources.outputs.release_sha }}
+          path: release-src
+          persist-credentials: false
 
       - name: Checkout preview tree
         if: github.event_name != 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.preview.outputs.ref }}
+          ref: ${{ steps.sources.outputs.preview_sha }}
           path: preview-src
           persist-credentials: false
 
@@ -181,14 +135,14 @@ jobs:
         working-directory: preview-src/site
         env:
           DOCS_BASE: /next
-          DOCS_PREVIEW_SOURCE: ${{ steps.preview.outputs.source }}
+          DOCS_PREVIEW_SOURCE: ${{ steps.sources.outputs.source }}
         run: npm run build
 
       - name: Assemble and check pages
         env:
-          EXPECTED_RELEASE_SHA: ${{ steps.preview.outputs.expected_release_sha }}
-          EXPECTED_PREVIEW_SHA: ${{ steps.preview.outputs.expected_preview_sha }}
-          PREVIEW_SOURCE: ${{ steps.preview.outputs.source }}
+          EXPECTED_RELEASE_SHA: ${{ steps.sources.outputs.release_sha }}
+          EXPECTED_PREVIEW_SHA: ${{ steps.sources.outputs.preview_sha }}
+          PREVIEW_SOURCE: ${{ steps.sources.outputs.source }}
         run: |
           node preview-src/site/scripts/assemble-pages.mjs \
             --release release-src/site/dist \
@@ -200,13 +154,13 @@ jobs:
             --preview-sha "$(git -C preview-src rev-parse HEAD)" \
             --expected-preview-sha "$EXPECTED_PREVIEW_SHA"
 
-      - if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/s5n-v'))
+      - if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/s5n-v'))
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: pages
 
   deploy:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/s5n-v'))
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/s5n-v'))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

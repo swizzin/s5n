@@ -10,7 +10,7 @@ import starlight from '@astrojs/starlight';
 // so neither is copied here to drift.
 //
 // DOCS_BASE=/next builds the unreleased preview at /next/; DOCS_PREVIEW_SOURCE names its
-// source (the rc tag or develop @ <sha>) and turns on the preview banner, noindex and
+// source (the rc tag or main @ <sha>) and turns on the preview banner, noindex and
 // testing page.
 const previewSource = process.env.DOCS_PREVIEW_SOURCE ?? '';
 const base = (process.env.DOCS_BASE ?? '/').replace(/\/+$/, '') || '/';
@@ -79,7 +79,7 @@ export default defineConfig({
 					: {}),
 			},
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/swizzin/s5n' }],
-			editLink: { baseUrl: 'https://github.com/swizzin/s5n/edit/develop/site/' },
+			editLink: { baseUrl: 'https://github.com/swizzin/s5n/edit/main/site/' },
 			lastUpdated: true,
 			sidebar: [
 				{
