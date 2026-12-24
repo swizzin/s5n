@@ -54,22 +54,22 @@ test('a candidate preview that downloads stable box fails', (t) => {
 });
 
 test('a preview page with no banner fails', (t) => {
-	const { code, output } = check(site(t, { 'index.html': page('hi', NOINDEX) }), 'develop @ abc');
+	const { code, output } = check(site(t, { 'index.html': page('hi', NOINDEX) }), 'main @ abc');
 	assert.equal(code, 1);
 	assert.match(output, /^index\.html: no preview banner$/m);
 });
 
 test('a preview page with no noindex meta fails', (t) => {
-	const { code, output } = check(site(t, { 'index.html': page(banner('develop @ abc')) }), 'develop @ abc');
+	const { code, output } = check(site(t, { 'index.html': page(banner('main @ abc')) }), 'main @ abc');
 	assert.equal(code, 1);
 	assert.match(output, /^index\.html: no robots meta$/m);
 });
 
 test('a preview page with the wrong source or no release link fails', (t) => {
 	const html = '<div data-preview-banner data-preview-source="0.9.0-rc.1">Unreleased documentation for 0.9.0-rc.1 — not a release.</div>';
-	const { code, output } = check(site(t, { 'index.html': page(html, NOINDEX) }), 'develop @ abc');
+	const { code, output } = check(site(t, { 'index.html': page(html, NOINDEX) }), 'main @ abc');
 	assert.equal(code, 1);
-	assert.match(output, /^index\.html: banner source is "0\.9\.0-rc\.1", want "develop @ abc"$/m);
+	assert.match(output, /^index\.html: banner source is "0\.9\.0-rc\.1", want "main @ abc"$/m);
 	assert.match(output, /^index\.html: banner text is "Unreleased documentation for 0\.9\.0-rc\.1 — not a release\.", want /m);
 	assert.match(output, /^index\.html: banner has no link to the release documentation at \/$/m);
 });
@@ -85,7 +85,7 @@ test('release pages without the banner or noindex pass and are counted', (t) => 
 });
 
 test('a release page with the banner or noindex fails', (t) => {
-	const dir = site(t, { 'index.html': page(banner('develop @ abc'), NOINDEX) });
+	const dir = site(t, { 'index.html': page(banner('main @ abc'), NOINDEX) });
 	const { code, output } = check(dir);
 	assert.equal(code, 1);
 	assert.match(output, /^index\.html: release page has the preview banner$/m);
