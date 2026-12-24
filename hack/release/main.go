@@ -1,11 +1,11 @@
-// Command release decides whether a push to main may cut a chart release, and writes
+// Command release decides whether a push to a release branch may cut a chart release, and writes
 // the body of the release it cuts.
 //
-// A release is cut on a push to main, after CI is green (docs/box.md, "Where a release
+// A release is cut on a push to a release branch, after CI is green (docs/box.md, "Where a release
 // lives"). The decision is whether the net change since the last s5n-v* tag is only bumps of
 // charts/s5n/variants.yaml or charts/s5n/platform.yaml: any upgrade of a tag, pin or digest,
 // since what Renovate does not merge by itself (a major, a k0s minor, a 0.x pin's minor) reached
-// main through the maintainer's merge. Anything else -- an added or removed variant or pin, a
+// the branch through the maintainer's merge. Anything else -- an added or removed variant or pin, a
 // changed repository, a downgrade, any other file -- waits for the maintainer's own tag. CI,
 // docs and tests are passed over: no artifact an automatic release publishes is built from them.
 //
@@ -22,9 +22,10 @@
 //	release notes --all REF     every app image and platform pin a ref ships
 //	release images BASE HEAD    whether a pull request only bumps those files
 //	release floors              check the chart's min-box and upgrade-from and box's install floor
+//	release older               refuse images and pins older than the last stable release's
 //	release bump                raise every pin Renovate manages, for the go and chart jobs
 //
-// images is what a pull request into main runs when it may be an image bump (see
+// images is what a pull request into a release branch runs when it may be an image bump (see
 // docs/box.md, "Automatic chart releases"); floors is what a cut and every pull request
 // run against the chart's two stated floors and box's install floor (docs/box.md, "A
 // minimum box version", "An install floor").
@@ -57,6 +58,8 @@ func main() {
 		err = imagesCmd(os.Args[2:])
 	case "bump":
 		err = bumpCmd(os.Args[2:])
+	case "older":
+		err = olderCmd(os.Args[2:])
 	case "floors":
 		if len(os.Args) != 2 {
 			usage()
@@ -74,7 +77,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: release decide | release previous-tag [--family s5n|box] [--exclude <tag>] | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release floors | release bump")
+	fmt.Fprintln(os.Stderr, "usage: release decide | release previous-tag [--family s5n|box] [--exclude <tag>] | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release older [--exclude <tag>] | release floors | release bump")
 	os.Exit(2)
 }
 
@@ -151,17 +154,24 @@ func (p planner) decide() (Decision, error) {
 	if err != nil {
 		return Decision{}, err
 	}
-	var files [4][]byte
+	files, err := p.releaseFiles(tag)
+	if err != nil {
+		return Decision{}, err
+	}
+	return decideRange(changed, files[0], files[1], files[2], files[3], version)
+}
+
+func (p planner) releaseFiles(tag string) (files [4][]byte, err error) {
 	for i, side := range [4]struct{ ref, file string }{
 		{tag, variantsFile}, {"HEAD", variantsFile},
 		{tag, platformFile}, {"HEAD", platformFile},
 	} {
 		files[i], err = p.fileAt(side.ref, side.file)
 		if err != nil {
-			return Decision{}, err
+			return files, err
 		}
 	}
-	return decideRange(changed, files[0], files[1], files[2], files[3], version)
+	return files, nil
 }
 
 // lastTag is the highest stable s5n-v* tag by semver and its version without the

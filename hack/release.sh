@@ -67,11 +67,11 @@ version_is_prerelease() {
   [[ "${1%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]
 }
 
-# step_route is release.yaml's first question: a tag push or a call from the push to main,
+# step_route is release.yaml's first question: a tag push or a call from the push to a release branch,
 # then which family, version and ref. It reads the version input, never github.event_name:
 # a called workflow's `github` context is the caller's, so event_name there is `push` and
-# ref_name `main`, and a test for workflow_call is false forever -- route once took the
-# tag-push branch on main and refused. inputs exist only under workflow_call, so a set
+# ref_name the branch, and a test for workflow_call is false forever -- route once took the
+# tag-push branch on that push and refused. inputs exist only under workflow_call, so a set
 # version input is the only signal that survives, and it is what makes a step automatic.
 step_route() {
   local out=${1:-}
@@ -165,6 +165,8 @@ step_verify_version() {
       echo "charts/s5n/Chart.yaml appVersion is ${app_version}, but the tag is s5n-v${VERSION}: the image tag and the chart's appVersion are the same version" >&2
       exit 1
     fi
+    git fetch --tags --force --quiet
+    go run ./hack/release older --exclude "s5n-v${VERSION}"
   fi
   echo "releasing s5n ${VERSION}"
 }
@@ -304,7 +306,7 @@ PY
 
 # step_package_chart validates the stamped copy, packages it and renders the archive:
 # the tree is not what ships, this copy is. An automated release takes its version from
-# the input, because the workflow never commits to main; a maintainer's tag already
+# the input, because the workflow never commits; a maintainer's tag already
 # matches Chart.yaml.
 step_package_chart() {
   local work=${1:-}
