@@ -62,7 +62,7 @@ function main() {
 	const out = resolve(args.out);
 	if (out === releaseDir || out === previewDir) fail('--out must differ from --release and --preview');
 	if (args['release-sha'] !== args['expected-release-sha']) {
-		fail(`release tree is ${args['release-sha']}, want main ${args['expected-release-sha']}`);
+		fail(`release tree is ${args['release-sha']}, want ${args['expected-release-sha']}`);
 	}
 	if (args['preview-sha'] !== args['expected-preview-sha']) {
 		fail(`preview tree is ${args['preview-sha']}, want ${args['expected-preview-sha']}`);
