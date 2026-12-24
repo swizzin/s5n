@@ -22,6 +22,8 @@ type boxHolds struct {
 	// root and lapsed are this apply's config root and lapsed holds.
 	root   string
 	lapsed []update.Lapse
+	// running is what this apply starts, so no longer an app that is off (#576).
+	running []string
 }
 
 func newBoxHolds(out say.Reporter) *boxHolds { return &boxHolds{out: out} }
@@ -42,6 +44,10 @@ func (b *boxHolds) values(_ context.Context, sb *seedbox.Seedbox, chart release.
 		return nil, err
 	}
 	b.root, b.lapsed = root, lapsed
+	b.running = nil
+	for _, inst := range seedbox.Instances(values) {
+		b.running = append(b.running, inst.Name)
+	}
 	return overlay, nil
 }
 
@@ -84,6 +90,11 @@ func (p playbackSettler) wrap(apply func(context.Context, release.Options) (rele
 // applied removes lapsed holds, only after a successful apply. A hold that
 // cannot be removed stays and box says so: being held is the safe half.
 func (b *boxHolds) applied() {
+	if len(b.running) > 0 {
+		if err := snapshot.DropOff(b.root, b.running...); err != nil {
+			b.out.Detail(fmt.Sprintf("forget why an app was off: %v", err))
+		}
+	}
 	if len(b.lapsed) == 0 {
 		return
 	}

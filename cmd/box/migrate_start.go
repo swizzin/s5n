@@ -14,6 +14,7 @@ import (
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/snapshot"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -27,6 +28,10 @@ type startWithout struct {
 	install  func(context.Context) (release.Result, error)
 	started  func(context.Context) (broken []update.Broken, slow bool, err error)
 	turnOff  func([]update.Broken) ([]offApp, error)
+	// log is an app's last lines, read before the next install removes its pod (#576).
+	log func(context.Context, string) []string
+	// keep records why an app is off, for status and logs (#576).
+	keep func(...snapshot.Off) error
 }
 
 type offApp struct {
@@ -34,6 +39,7 @@ type offApp struct {
 	Broken    update.Broken
 	// Needs is set for an app that can start and needs these, which can't (#546).
 	Needs []string
+	Log   []string
 }
 
 func (s startWithout) run(ctx context.Context) (release.Result, error) {
@@ -57,6 +63,10 @@ func (s startWithout) run(ctx context.Context) (release.Result, error) {
 			again = false
 			continue
 		}
+		logs := map[string][]string{}
+		for _, b := range broken {
+			logs[b.App] = s.log(ctx, b.App)
+		}
 		more, terr := s.turnOff(broken)
 		if terr != nil {
 			return res, errors.Join(err, fmt.Errorf("box couldn't turn off what can't start: %w", terr))
@@ -64,38 +74,52 @@ func (s startWithout) run(ctx context.Context) (release.Result, error) {
 		if len(more) == 0 {
 			return res, err
 		}
+		records := make([]snapshot.Off, 0, len(more))
+		for i := range more {
+			more[i].Log = logs[more[i].Name]
+			row := s.row(more[i])
+			records = append(records, snapshot.Off{Name: more[i].Name, Fact: row.Facts[0], Command: row.Command, Log: more[i].Log})
+		}
+		if kerr := s.keep(records...); kerr != nil {
+			s.out.Warn(fmt.Sprintf("box status won't list the apps that are off: %v", kerr))
+		}
 		off = append(off, more...)
 		s.report(more)
 	}
 }
 
 func (s startWithout) report(off []offApp) {
-	rows := make([]say.Row, 0, len(off))
 	for _, o := range off {
-		row := say.Row{Mark: say.MarkNeeds, Name: o.Name, State: stateOff, Facts: []string{o.Broken.StartSentence()},
-			Why:     "its settings are kept · find out why it didn't start, then turn it on",
-			Command: "sudo box " + installCmd + " " + o.App}
-		if suffix, ok := strings.CutPrefix(o.Name, o.App+"-"); ok {
-			row.Command += " --instance " + suffix
+		s.out.Rows([]say.Row{s.row(o)})
+		for _, line := range o.Log {
+			s.out.Line("      " + line)
 		}
-		if len(o.Needs) > 0 {
-			needs := strings.Join(o.Needs, " and ")
-			row.Facts = []string{"it needs " + needs + ", which couldn't start"}
-			row.Why = "its settings are kept · turn it on after " + needs
-			rows = append(rows, row)
-			continue
-		}
-		for _, v := range s.versions {
-			if v.App == o.Name && v.Downgrade() {
-				row.Facts = []string{fmt.Sprintf("couldn't start: s5n has %s, and its settings are from %s", v.Box, v.Source)}
-				row.Why = fmt.Sprintf("its settings are kept · turn it on once s5n has %s or newer", v.Source)
-			}
-		}
-		rows = append(rows, row)
 	}
-	if len(rows) > 0 {
-		s.out.Rows(rows)
+}
+
+func (s startWithout) row(o offApp) say.Row {
+	row := say.Row{Mark: say.MarkNeeds, Name: o.Name, State: stateOff, Facts: []string{o.Broken.StartSentence()},
+		Why:     "its settings are kept · find out why it didn't start, then turn it on",
+		Command: "sudo box " + installCmd + " " + o.App}
+	if suffix, ok := strings.CutPrefix(o.Name, o.App+"-"); ok {
+		row.Command += " --instance " + suffix
 	}
+	if len(o.Needs) > 0 {
+		needs := strings.Join(o.Needs, " and ")
+		row.Facts = []string{"it needs " + needs + ", which couldn't start"}
+		row.Why = "its settings are kept · turn it on after " + needs
+		return row
+	}
+	if len(o.Log) > 0 {
+		row.Why = "its settings are kept · its last log lines are below · fix it, then turn it on"
+	}
+	for _, v := range s.versions {
+		if v.App == o.Name && v.Downgrade() {
+			row.Facts = []string{fmt.Sprintf("couldn't start: s5n has %s, and its settings are from %s", v.Box, v.Source)}
+			row.Why = fmt.Sprintf("its settings are kept · turn it on once s5n has %s or newer", v.Source)
+		}
+	}
+	return row
 }
 
 // planOff is the instances to turn off: the broken ones, and every app that needs one of them.
@@ -248,6 +272,18 @@ func migrateStart(o *migrateApplyFlags, chart release.Chart, cat *catalog.Catalo
 	return startWithout{
 		out:      out,
 		versions: versions,
+		log:      func(ctx context.Context, name string) []string { return lastLines(ctx, w, name) },
+		keep: func(off ...snapshot.Off) error {
+			sb, err := migrateSeedbox(*o.grantPath, *o.valuesPath, cat)
+			if err != nil {
+				return err
+			}
+			root, err := update.ConfigRoot(sb)
+			if err != nil {
+				return err
+			}
+			return snapshot.AddOff(root, off...)
+		},
 		install: func(ctx context.Context) (release.Result, error) {
 			return migrateRelease(ctx, o, chart, kc, out)
 		},

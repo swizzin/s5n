@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -9,6 +10,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
+
+// ErrNoApp is an instance the release doesn't run (#576).
+var ErrNoApp = errors.New("no app")
 
 // LogOptions is what part of an instance's log to read.
 type LogOptions struct {
@@ -37,9 +41,9 @@ func (w *Workloads) Logs(ctx context.Context, instance string, o LogOptions) (io
 	}
 	switch {
 	case len(list) == 0:
-		return nil, fmt.Errorf("no app %q: no apps are installed", instance)
+		return nil, fmt.Errorf("%w %q: no apps are installed", ErrNoApp, instance)
 	case inst == nil:
-		return nil, fmt.Errorf("no app %q: the apps are %s", instance, strings.Join(names, ", "))
+		return nil, fmt.Errorf("%w %q: the apps are %s", ErrNoApp, instance, strings.Join(names, ", "))
 	case inst.Scaled:
 		return nil, fmt.Errorf("%s is scaled to zero, so it has no logs", instance)
 	case inst.NoPod:

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,6 +79,8 @@ type statusFacts struct {
 	// Granted is the apps the values switch on, including one box holds off the
 	// release: the files keep what the person asked for.
 	Granted []string
+	// Off are the apps box turned off because they couldn't start (#576).
+	Off []snapshot.Off
 	// Shells are the toolbox pods a `box shell` holds open: one line each, so a shell
 	// someone left running is not a mystery.
 	Shells []shellRunning
@@ -374,6 +377,26 @@ func statusAppRows(f statusFacts) []say.Row {
 			Mark: say.MarkNeeds, Name: wait.App, State: "waiting",
 			Facts: []string{wait.Step + " is pending"}, Why: wait.Detail, Command: statusApplyCommand,
 		})
+	}
+	return append(rows, statusOffRows(f)...)
+}
+
+// statusOffRows is the apps box turned off and nobody has turned on since. Information, not a
+// problem: the exit code does not count one (#576).
+func statusOffRows(f statusFacts) []say.Row {
+	if f.AppsReason != "" {
+		return nil
+	}
+	var rows []say.Row
+	for _, off := range f.Off {
+		if slices.ContainsFunc(f.Apps, func(app update.Instance) bool { return app.Name == off.Name }) {
+			continue
+		}
+		row := say.Row{Mark: say.MarkNeeds, Name: off.Name, State: stateOff, Facts: []string{off.Fact}, Command: off.Command}
+		if len(off.Log) > 0 {
+			row.Command = "sudo " + logsCommand(off.Name)
+		}
+		rows = append(rows, row)
 	}
 	return rows
 }
@@ -898,6 +921,9 @@ func readStatus(ctx context.Context, o *statusFlags, unitDir string, src statusS
 			return facts, err
 		}
 		facts.Holds = holds
+		if off, err := snapshot.LoadOff(root); err == nil {
+			facts.Off = off
+		}
 	}
 
 	// A failed cluster read is an answer; the other blocks still print.
