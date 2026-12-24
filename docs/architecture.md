@@ -405,15 +405,15 @@ Dockerfile               the image the wiring Job and the init containers run
 
 ## CI and acceptance
 
-- Every pull request and every push to main or develop: gofmt, `go vet`, `go test -race`, the
+- Every pull request and every push to main or a release branch: gofmt, `go vet`, `go test -race`, the
   `cmd/s5n` boundary (`go list -deps` names the standard library and this module, nothing
-  else), `go mod tidy -diff`, golangci-lint on what the branch adds since develop, shellcheck
+  else), `go mod tidy -diff`, golangci-lint on what the branch adds since its base, shellcheck
   over every script `hack/shell-files` names, `helm lint` with kubeconform against 1.30, 1.34
   and 1.37, and the release rehearsal (the release's own scripts on the tree). `hack/changes`
   scopes those five by the same paths it scopes the e2e by: `go.mod` and `go.sum` run the go
   and lint jobs, the chart's two release files run the chart job and the rehearsal, the docs
   site, a workflow pin and Renovate's config run none, and a file on no rule runs all five.
-- The e2e is scoped by `hack/changes` on pull requests into develop and on pushes to it. A
+- The e2e is scoped by `hack/changes` on pull requests into main and on pushes to it. A
   change whose paths the allowlist maps to one app runs that app's cell and the groups that
   run it; a path off the allowlist, or a change outside the app entries of a chart file, runs
   everything; a change that is only documentation runs none. The dashboard API's own paths —
@@ -425,15 +425,15 @@ Dockerfile               the image the wiring Job and the init containers run
   and `go.sum`, the docs site, a workflow's pinned action or toolchain version, Renovate's
   config — runs none either, on its pull request and on the push that merges it, and a moved
   platform pin beside it runs the platform scenarios and no cell; the lines a workflow moved
-  are read, so a new step is a workflow change. The cut is safe because a push to main that is
-  not an automatic release is never scoped. A push diffs against the newest commit proven on
-  develop's history by a develop or main push, a develop pull request, or test-develop's status.
+  are read, so a new step is a workflow change. The cut is safe because a push to a release
+  branch is scoped only when it is an automatic release. A push to main diffs against the
+  newest commit on its history proven by a push to main or a pull request into it.
 - An automatic release is scoped by its own change, the chart's two release files. A pull
-  request into main that moves only `variants.yaml` and `platform.yaml` runs no e2e on main's
-  own tree, and its develop call runs the apps a moved image names, the platform scenarios a
-  moved pin names, and no app cell for a pin alone. The push that merges it runs that same
-  diff since the last `s5n-v*` tag before the release job decides. Any other push to main
-  runs the full e2e.
+  request into a release branch that moves only `variants.yaml` and `platform.yaml` runs the
+  apps a moved image names, the platform scenarios a moved pin names, and no app cell for a
+  pin alone. The push that merges it runs that same
+  diff since the last `s5n-v*` tag before the release job decides. Any other push to a
+  release branch runs the full e2e.
 - The e2e layers, each on its own runner:
   - the all-defaults kind smoke (`hack/e2e-kind.sh`): the default apps plus Jellyfin and a 4K
     Radarr, through `helm`, with qBittorrent on its `lt1.2` variant. It asserts the wiring
@@ -458,13 +458,12 @@ Dockerfile               the image the wiring Job and the init containers run
     hop with every app container left running, a hop whose bytes verify and never start
     leaving the box where it was, the release's own s5n image, a route behind the login, a
     clean `box status` and a `box update` no-op.
-- Release: a push to `main` whose net change since the last `s5n-v*` tag is only a patch,
+- Release: a push to a release branch whose net change since the last `s5n-v*` tag is only a patch,
   minor or digest bump of `variants.yaml` or `platform.yaml` (k0s and a 0.x pin's minor
   excepted) tags the next chart patch once the checks above are green, and publishes the
-  image, the chart and `chart.sig`; any larger change on `main` waits for a maintainer's
+  image, the chart and `chart.sig`; any larger change there waits for a maintainer's
   `s5n-v*` tag, and a `box-v*` tag is the maintainer's alone. Nothing publishes from a push
-  to `develop` or from a pull request. After a release, `main` is merged back into `develop`
-  and the tests run again on it.
+  to `main` or from a pull request.
 - Upgrade: the platform scenarios' `upgrade` installs a published release, mirrors its charts
   and fetches its box, then moves the box onto this tree's chart through the box's own update
   path.

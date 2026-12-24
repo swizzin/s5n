@@ -1434,51 +1434,52 @@ it and uploads the asset, and cuts no release (with `sign` empty a dispatch does
 Do them oldest first. box reads every release at or above the installed one, so an
 unsigned release in that range stops an update there until it is signed.
 
-**Branches (decided).** `main` is what has been released; work lands on `develop`. Both
-move by ordinary pull-request merges, not fast-forward only: CI runs on every push to
-`main`, and a release is built from its tagged commit, so a straight line adds nothing.
-A feature release merges `develop` into `main`; once CI is green on `main`, the
-maintainer tags it there. After every release, `main` is merged back into `develop`, so
-`develop`'s e2e always tests the images and pins users are running.
+**Branches (decided).** Work lands on `main`. A feature release gets its own branch,
+`release/<major.minor>`, cut from `main`. The maintainer tags its candidates, its stable
+release and its patches there. A release branch is never merged back into `main`.
+
+- A fix lands on `main` first, then gets cherry-picked onto the release branch.
+- Only the newest stable release line gets updates. Once the next one is out, the old
+  branch is deleted. Its tags keep its commits.
+- A maintainer's `s5n-v*` tag is refused when it has an app image or platform pin older
+  than the last stable release's. Updating to it would downgrade that app.
 
 **Automatic chart releases (decided).** Renovate bumps the app images in `variants.yaml`
-on `main` only; `develop` gets them through the back-merge. The platform pins are bumped
-on both branches, so work on `develop` is built and tested against the platform it will
-ship on. On `main`, an app image's patch, minor or digest bump merges itself as soon as
-the e2e its own diff needs is green -- that app's cells, or a moved pin's platform
-scenarios -- a minor in a pull request of its own; a major waits for the
-maintainer's merge. Platform pins follow the same rule, except that a k0s minor and a 0.x
-pin's minor wait for the maintainer too. Renovate groups the patch and digest bumps that
-land in one window into one pull request. There is no waiting period: the upstream projects
-stage their own releases, and holding a build longer adds age, not testing. On every
-push to `main`, if `main` has changed since the last `s5n-v*` tag and every change since
-is a bump of those two files -- one Renovate merged, or a major the maintainer merged,
-since that merge is the call -- CI raises the chart's patch version and tags it. Any other
-change on `main` (an added or removed variant or pin, a changed repository, a downgrade, any
-other file) waits for a maintainer's release, and the job names it — except Renovate's own
-config (`.github/renovate.json`), which Renovate reads from `main` and nothing ships, so
-tuning Renovate never holds a release (nor makes one). CI, the docs, the website and the
-tests (`hack/`, `.github/`, `docs/`, `site/`, `*_test.go`, `testdata/`) don't hold one either: an
-automatic release packages the chart and reuses the previous s5n image, so no artifact it
-publishes is built from them, and a CI fix cherry-picked onto `main` between cuts leaves
-Renovate's next bump releasing; a website fix lands on `main` the same way, which is
-what deploys it. They make no release alone, and a push that carries one
-still runs the e2e it reaches. A push whose only change since the
-last tag is that config runs no e2e either: nothing an e2e asserts moved, and the job says
-so rather than reading a known diff as an empty one. There is no off
-switch in the repo: disabling the workflow in GitHub is the kill switch. Nothing is
-released without a previous `s5n-v*` tag to build on, and nothing is published from a
-push to `develop`.
+and the platform pins in `platform.yaml` on the release branch and on `main`.
 
-A pull request that only bumps those files is tested by the tree it lands on: Renovate
-opens them against `main`, and the run scopes itself by the bump's diff on `main`'s merge
-ref (a moved image runs that app's shard and groups, a moved pin the platform scenarios).
-That is the tree the merge pushes and the release publishes, so a bump that needs code
-`main` lacks fails before it merges. A bump `develop`'s tree would break (Tautulli 2.19.1)
-is caught after it ships: the back-merge's `test-develop` call and `develop`'s next push
-run it, and the next release is cut from `develop`. A back-merge that conflicts pushes
-nothing and opens a "Back-merge failed" issue naming the files (or comments on the open
-one); a maintainer merges by hand, and the next back-merge that pushes closes the issue.
+On a release branch, an app image's patch, minor or digest bump merges itself as soon as
+the e2e its own diff needs is green: that app's cells, or a moved pin's platform
+scenarios. A minor gets a pull request of its own. A major waits for the maintainer.
+Platform pins follow the same rule, except that a k0s minor and a 0.x pin's minor wait for
+the maintainer too. Patch and digest bumps that land in one window share a pull request.
+There is no waiting period: the upstream projects stage their own releases, and holding a
+build longer adds age, not testing.
+
+On `main` the same bumps arrive at the same time and merge themselves under the same rule.
+Nothing is released from `main`.
+
+CI raises the chart's patch version and tags it on a push to a release branch when every
+change since the last `s5n-v*` tag is a bump of those two files. A major the maintainer
+merged counts, since that merge is the call. Any other change (an added or removed variant
+or pin, a changed repository, a downgrade, any other file) waits for a maintainer's
+release, and the job names it. Two kinds of change don't hold an automatic release, and
+make none alone:
+
+- Renovate's own config (`.github/renovate.json`). A push whose only change since the last
+  tag is that file runs no e2e either, and the job says so.
+- CI, the docs, the website and the tests (`hack/`, `.github/`, `docs/`, `site/`,
+  `*_test.go`, `testdata/`). An automatic release packages the chart and reuses the
+  previous s5n image, so nothing it publishes is built from them. A push that has one
+  still runs the e2e it reaches. A website fix picked onto the release branch deploys from
+  there.
+
+There is no off switch in the repo: disabling the workflow in GitHub is the kill switch.
+Nothing is released without a previous `s5n-v*` tag to build on.
+
+Renovate opens a release branch's bumps against that branch, not against `main`, so each
+is tested on the tree it ships in. The run scopes itself by the bump's diff on the
+branch's merge ref (a moved image runs that app's shard and groups, a moved pin the
+platform scenarios). A bump that needs code only `main` has fails before it merges.
 
 What makes this safe is the e2e first: a bump that breaks on a clean box never becomes
 a release. What the e2e can't see is one box's own data meeting a new image, and that
@@ -1560,7 +1561,7 @@ together with the image the app had.
 
 **Testing a build on a real machine (proposed).** The e2e runs on kind, which is not a
 host: no k0s, no disks, nobody answering a question. So before a release is cut, a
-maintainer takes `develop` to a machine running a fresh OS and installs it there the way
+maintainer takes `main` to a machine running a fresh OS and installs it there the way
 a user does -- `box bootstrap`, then `box migrate apply` -- without tagging or
 publishing anything. `hack/dev-box.sh` packs that build. Its three artifacts have to
 agree on one version, so they are all `<next patch>-dev.<short sha>`:
@@ -2672,9 +2673,9 @@ Envoy Gateway, MetalLB, cert-manager, the login and k0s follow the same path as 
 images. Their pins ship in the chart:
 
 1. Renovate opens a pull request when an upstream release lands for a pinned component,
-   on `main` and on `develop`.
+   on the release branch and on `main`.
 2. CI runs the e2e the pin's own diff needs on it: the platform scenarios and no app
-   cell. On `main`, a patch or minor bump merges itself as soon as
+   cell. On a release branch, a patch or minor bump merges itself as soon as
    it is green, and the push cuts a chart patch release like any image bump. A major waits
    for the maintainer, and so do a k0s minor (a Kubernetes minor: `box update` moves one
    per hop) and a 0.x pin's minor (MetalLB: semver lets a 0.x minor break); once the

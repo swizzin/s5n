@@ -10,8 +10,8 @@ hack/e2e-box.sh    # the same stack through box: fresh, jellyfin, preinstalled,
 hack/grab-test.sh  # against a kept cluster: a real grab, imported as a hardlink
 ```
 
-CI runs both e2e scripts on every push to `main` and every pull request into it. On
-`develop`, a push and a pull request alike run them unless every path changed is
+Open pull requests against `main`. CI runs both e2e scripts on every push to a release
+branch. On `main`, a push and a pull request alike run them unless every path changed is
 documentation, a Go test, box's help text, a non-test workflow, `hack/changes` itself or
 `hack/validate-chart.sh`. Otherwise the diff scopes the e2e to the app cells and scenarios
 it can reach, or every app for a shared path.
