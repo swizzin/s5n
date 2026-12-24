@@ -2237,7 +2237,7 @@ func TestTheInstalledChartComesFromHelmsRecord(t *testing.T) {
 	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
 	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
 	installed := h.charts.charts["0.4.0"]
-	h.rel.state.Chart = release.Chart{Name: installed.Name, Version: installed.Version, Variants: installed.Variants}
+	h.rel.state.Chart = release.Chart{Name: installed.Name, Version: installed.Version, Variants: installed.Variants, Values: installed.Values, Schema: installed.Schema}
 	delete(h.charts.charts, "0.4.0") // the registry no longer serves it
 
 	res, err := h.run(t, false)

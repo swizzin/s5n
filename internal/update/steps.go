@@ -2,6 +2,7 @@ package update
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -232,7 +233,7 @@ type ImageChange struct {
 // Images compare by repository and digest, by tag when neither release pins one.
 // An app in only one release has nothing to migrate. A pin holds an app on one
 // image; it cannot hold one whose repository changes.
-func movingApps(from, to release.Chart, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer) (moving, held, heldBack []string, images map[string]ImageChange, err error) {
+func movingApps(from, to release.Chart, installed, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer) (moving, held, heldBack []string, images map[string]ImageChange, err error) {
 	if len(from.Variants) == 0 || len(to.Variants) == 0 {
 		return nil, nil, nil, nil, nil
 	}
@@ -247,6 +248,14 @@ func movingApps(from, to release.Chart, values map[string]any, holds []snapshot.
 	images = make(map[string]ImageChange)
 	for _, app := range release.EnabledApps(values) {
 		kind, change := appDecision(app, values, oldImages, newImages, holds, answers)
+		if ran, movedTo, ok := valuesImages(from, to, installed, values, holds, answers, app); ok {
+			switch {
+			case !sameImage(ran, movedTo):
+				kind, change = moveMoves, ImageChange{Ran: ran, MovedTo: movedTo}
+			case kind == moveMoves:
+				kind = moveNone
+			}
+		}
 		switch kind {
 		case moveMoves:
 			moving = append(moving, app)
@@ -261,6 +270,22 @@ func movingApps(from, to release.Chart, values map[string]any, holds []snapshot.
 	sort.Strings(held)
 	sort.Strings(heldBack)
 	return moving, held, heldBack, images, nil
+}
+
+func valuesImages(from, to release.Chart, installed, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer, app string) (ran, movedTo snapshot.ImageRef, ok bool) {
+	if !slices.Contains(release.EnabledApps(installed), app) {
+		return ran, movedTo, false
+	}
+	if ran, ok = renderedImage(from, installed, nil, app); !ok {
+		return ran, movedTo, false
+	}
+	if movedTo, ok = renderedImage(to, values, holds, app); !ok {
+		return ran, movedTo, false
+	}
+	if answer, tagged := answers[app]; tagged {
+		movedTo.Digest = answer.Digest
+	}
+	return ran, movedTo, true
 }
 
 // appMove is what one step does with one app.

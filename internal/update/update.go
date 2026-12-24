@@ -641,6 +641,9 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 				if cmpErr == nil && cmp == 0 {
 					// The failure a person is looking at: name the app still down.
 					res.notReady = u.notReadyOnRetry(ctx, res)
+					if values, err := sb.Effective(seedbox.Chart{Values: installed.Chart.Values, Schema: installed.Chart.Schema}); err == nil {
+						res.values = values
+					}
 				}
 				return res, nil
 			}
@@ -796,7 +799,11 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		steps = []Step{{From: installed.ChartVersion, To: installed.ChartVersion}}
 	}
 	var stepCharts map[string]release.Chart
-	res.Steps, res.pins, res.holds, stepCharts, err = u.stepsPlan(ctx, repo, fromChart, steps, values, holds, answersByApp(answers))
+	current, err := playbackCurrentComparison(sb, fromChart, installed.Values, records, state.Playback, holds)
+	if err != nil {
+		return res, err
+	}
+	res.Steps, res.pins, res.holds, stepCharts, err = u.stepsPlan(ctx, repo, fromChart, steps, current, values, holds, answersByApp(answers))
 	if err != nil {
 		return res, err
 	}
@@ -831,18 +838,14 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 	if len(res.Steps) > 0 {
-		current, err := playbackCurrentComparison(sb, fromChart, installed.Values, values, records, state.Playback, holds)
-		if err == nil {
-			err = planRestarts(res.Steps, fromChart, current, stepCharts, newPlaybackTargets(ctx, sb, applyOpts, installed.Values), holds)
-		}
-		res.restartsErr = err
+		res.restartsErr = planRestarts(res.Steps, fromChart, current, stepCharts, newPlaybackTargets(ctx, sb, applyOpts, installed.Values), holds)
 	}
 	return res, nil
 }
 
 // stepsPlan compares each step's images with the release before it, and
 // carries held pins and the catalog's copy globs for the report.
-func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart, steps []Step, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer) ([]StepPlan, map[string]string, map[string]snapshot.Hold, map[string]release.Chart, error) {
+func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart, steps []Step, installed, values map[string]any, holds []snapshot.Hold, answers map[string]pin.Answer) ([]StepPlan, map[string]string, map[string]snapshot.Hold, map[string]release.Chart, error) {
 	var plans []StepPlan
 	pins := make(map[string]string)
 	heldByRollback := make(map[string]snapshot.Hold)
@@ -852,7 +855,7 @@ func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		moving, held, heldBack, images, err := movingApps(from, to, values, holds, answers)
+		moving, held, heldBack, images, err := movingApps(from, to, installed, values, holds, answers)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -875,6 +878,12 @@ func (u *Updater) stepsPlan(ctx context.Context, repo string, from release.Chart
 		}
 		plans = append(plans, StepPlan{Step: s, Moving: moving, Images: images, Held: held, HeldBack: heldBack, Digest: to.Digest})
 		stepCharts[s.To] = to
+		if installed, err = valuesWithHolds(to, values, holds); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		for app, answer := range answers {
+			overlayImageDigest(installed, app, answer.Digest)
+		}
 		from = to
 	}
 	return plans, pins, heldByRollback, stepCharts, nil
@@ -974,7 +983,7 @@ func (u *Updater) reportPlan(res Result, opts Options) {
 		}
 		r.Rows([]say.Row{{Mark: say.MarkNote, Facts: []string{line}}})
 		r.Detail(detail)
-		if rows := rollbackRows(res.notReady); len(rows) > 0 {
+		if rows := rollbackRows(res.notReady, res.values); len(rows) > 0 {
 			r.Rows(rows)
 		}
 		return
@@ -1441,7 +1450,9 @@ func (u *Updater) wire(ctx context.Context, rel Release, cluster Cluster, step S
 // gate's failure stands.
 func (u *Updater) putBack(ctx context.Context, rel Release, cluster Cluster, snaps Snapshotter, res *Result, step StepPlan, applyOpts release.Options, taken Taken, broken []Broken, revision int) ([]string, release.Receipt, error) {
 	for _, app := range broken {
-		if !step.Images[app.App].Snapshot {
+		tag, digest := pinOf(res.values, app.App)
+		change := step.Images[app.App]
+		if !change.Snapshot || tag != "" || digest != "" || change.Ran.Repository != change.MovedTo.Repository {
 			err := errors.New(brokenText(broken))
 			return nil, release.Receipt{}, u.fail(ctx, rel, cluster, res, step, revision, gateHealth, err, "")
 		}
@@ -1515,7 +1526,7 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 					down = append(down, app)
 				}
 			}
-			if rows := rollbackRows(down); len(rows) > 0 {
+			if rows := rollbackRows(down, res.values); len(rows) > 0 {
 				u.report().Rows(rows)
 			}
 		}
@@ -1537,11 +1548,20 @@ func (u *Updater) fail(ctx context.Context, rel Release, cluster Cluster, res *R
 
 // rollbackRows names the command that puts each app back from this step's copy: a
 // failed health gate leaves it as the way out box does not take itself.
-func rollbackRows(apps []string) []say.Row {
+// RollbackCommand is the rollback that box will accept for one app: a pinned one needs --pin (#572).
+func RollbackCommand(values map[string]any, app string) string {
+	command := "box rollback " + app
+	if tag, digest := pinOf(values, app); tag != "" || digest != "" {
+		command += " --pin"
+	}
+	return command
+}
+
+func rollbackRows(apps []string, values map[string]any) []say.Row {
 	rows := make([]say.Row, 0, len(apps))
 	for _, app := range apps {
 		rows = append(rows, say.Row{Mark: say.MarkNeeds, Name: app,
-			Facts: []string{"not ready on the new image"}, Command: "sudo box rollback " + app})
+			Facts: []string{"not ready on the new image"}, Command: "sudo " + RollbackCommand(values, app)})
 	}
 	return rows
 }

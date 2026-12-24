@@ -136,7 +136,7 @@ func (u *Updater) planPlayback(
 	if u.PlaybackHold <= 0 || len(decls) == 0 {
 		return out
 	}
-	compareCurrent, currentErr := playbackCurrentComparison(sb, fromChart, deployedValues, targetValues, records, existing, holds)
+	compareCurrent, currentErr := playbackCurrentComparison(sb, fromChart, deployedValues, records, existing, holds)
 	targets := newPlaybackTargets(ctx, sb, applyOpts, deployedValues)
 	if full, err := targets.get(toChart); err == nil {
 		out.compareTarget = full
@@ -270,7 +270,7 @@ func playbackDecls(values map[string]any, cat *catalog.Catalog) map[string]catal
 // values the current chart would render in this run; then the recorded digest
 // each tag pin renders, and the image every playback or rollback hold keeps the
 // app at.
-func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, deployedValues, targetValues map[string]any, records []snapshot.Pin, existing []PlaybackHold, holds []snapshot.Hold) (map[string]any, error) {
+func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, deployedValues map[string]any, records []snapshot.Pin, existing []PlaybackHold, holds []snapshot.Hold) (map[string]any, error) {
 	var compare map[string]any
 	if len(deployedValues) > 0 {
 		compare = cloneValues(deployedValues)
@@ -290,7 +290,7 @@ func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, dep
 		if rec.App == "" || rec.Digest == "" {
 			continue
 		}
-		if tag, _ := pinOf(targetValues, rec.App); tag != "" {
+		if tag, digest := pinOf(compare, rec.App); tag != "" && digest == "" {
 			overlayImageDigest(compare, rec.App, rec.Digest)
 		}
 	}

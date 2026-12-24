@@ -172,6 +172,11 @@ func TestTheRollbackCommandNeedsASnapshotFromTheLastStep(t *testing.T) {
 	if got := h.command("radarr", state); got != "box rollback radarr" {
 		t.Fatalf("command = %q, want the rollback for an app with this step's copy", got)
 	}
+	h.Values = map[string]any{"apps": map[string]any{"radarr": map[string]any{"image": map[string]any{"digest": "sha256:aa"}}}}
+	if got := h.command("radarr", state); got != "box rollback radarr --pin" {
+		t.Fatalf("command = %q, want --pin: a rollback refuses a pinned app without it", got)
+	}
+	h.Values = nil
 	// An app that did not move, one the step already put back, and one whose
 	// newest copy is an older step's all keep the logs.
 	for _, c := range []struct {
