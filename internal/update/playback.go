@@ -281,6 +281,11 @@ func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, dep
 		}
 		compare = cloneValues(currentValues)
 	}
+	pinned := map[string]bool{}
+	for _, h := range holds {
+		tag, digest := pinOf(compare, h.App)
+		pinned[h.App] = tag != "" || digest != ""
+	}
 	for _, rec := range records {
 		if rec.App == "" || rec.Digest == "" {
 			continue
@@ -299,7 +304,7 @@ func playbackCurrentComparison(sb *seedbox.Seedbox, fromChart release.Chart, dep
 	}
 	// A rollback hold's app runs the held image, not the installed chart's pin.
 	for _, h := range holds {
-		if h.App == "" || h.At.Label() == "" {
+		if h.App == "" || h.At.Label() == "" || pinned[h.App] {
 			continue
 		}
 		overlay := map[string]any{}
