@@ -3,6 +3,8 @@ package update
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -150,5 +152,36 @@ func TestARetryWithNothingHeldSaysSoAndWritesNothing(t *testing.T) {
 	}
 	if h.state.saves != 0 || len(h.charts.floors) != 0 {
 		t.Fatalf("read or wrote: state saves=%d registry reads=%v", h.state.saves, h.charts.floors)
+	}
+}
+
+func TestARetryKeepsThePinInTheRollbackCommand(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	h.charts.publish("0.5.0", "0.4.0", "0.4.0", digestB)
+	h.rel.state.ChartVersion = "0.5.0"
+	h.state.state.Failed = []string{"0.5.0"}
+	h.state.state.LastStep = &StepRecord{
+		From: "0.4.0", To: "0.5.0", At: h.now, Outcome: OutcomeFailed,
+		Gate: gateHealth, Moved: []string{"sonarr"},
+	}
+	h.cluster.notReady = []string{"sonarr"}
+	path := filepath.Join(t.TempDir(), "values.yaml")
+	body := "wiring:\n  timeoutSeconds: 300\napps:\n  sonarr:\n    enabled: true\n    run: [sonarr]\n    image:\n      tag: \"5.0.0\"\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.values = path
+
+	res, err := h.retry(t)
+	if err != nil {
+		t.Fatalf("update --retry: %v\n%s", err, h.out)
+	}
+	if !res.NothingHeld || res.Retried != "0.5.0" {
+		t.Fatalf("result = %+v, want the held release the box already runs", res)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "$ sudo box rollback sonarr --pin") {
+		t.Fatalf("retry's rollback row dropped --pin for a pinned app with a run list:\n%s", out)
 	}
 }

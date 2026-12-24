@@ -211,12 +211,7 @@ func healthOnly(ctx context.Context, o *updateFlags, out say.Reporter, conf host
 		out.Warn(fmt.Sprintf("not checking on the apps: %v", err))
 		return
 	}
-	values, err := sb.Merge()
-	if err != nil {
-		out.Warn(fmt.Sprintf("not checking on the apps: %v", err))
-		return
-	}
-	boxHealth(kc, namespace, configRoot, values, out, conf, o.statePath(), grantDomain(sb), hostBooted()).run(ctx)
+	boxHealth(kc, namespace, configRoot, sb.Values.Map(), out, conf, o.statePath(), grantDomain(sb), hostBooted()).run(ctx)
 }
 
 // boxHealth is one box's read, record and notices.
