@@ -1,8 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "main is what has been released and develop is where work lands (docs/box.md, \"Where a release lives\"). Renovate feeds the release train, and main takes nothing else: the chart's app images on main only, whose patch, digest and minor bumps merge themselves once CI is green, and the platform pins on both branches, one pull request per pin, whose patch bumps on main merge themselves once CI is green (k0s's too: the e2e-k0s job installs the pin on a runner and hops a box onto it; a k0s minor waits). On develop only Go module and GitHub Action patch, minor and digest bumps merge themselves. What merges itself is merged by Renovate, not GitHub's auto-merge (platformAutomerge off): neither branch requires a status check, so GitHub would merge the moment a pull request is mergeable, before CI has run, where Renovate merges only once every check on the branch is green. The sums bot is listed in gitIgnoredAuthors: it commits k0s's asset checksums onto Renovate's own k0s branch, and s5n-prep's content tag onto a Renovate branch that moves Dockerfile.prep, go.mod or go.sum, and without that listing Renovate reads either commit as another author's edit -- it stops committing to the branch, and the pull request is left alone.",
+  "description": "Work lands on main and releases ship from release/<major.minor> (docs/box.md, \"Where a release lives\"). A release branch takes only the chart's app images and platform pins, and each bump there is a chart release. main takes the same bumps as they come out, and every other dependency in weekly batches: nothing ships from main. What merges itself is merged by Renovate, not GitHub's auto-merge (platformAutomerge off): no branch requires a status check, so GitHub would merge the moment a pull request is mergeable, before CI has run, where Renovate merges only once every check on the branch is green. The sums bot is listed in gitIgnoredAuthors: it commits k0s's asset checksums onto Renovate's own k0s branch, and s5n-prep's content tag onto a Renovate branch that moves Dockerfile.prep, go.mod or go.sum, and without that listing Renovate reads either commit as another author's edit -- it stops committing to the branch, and the pull request is left alone.",
   "extends": ["config:recommended"],
-  "baseBranchPatterns": ["main", "develop"],
+  "baseBranchPatterns": ["main", "/^release\\/.*/"],
   "gitIgnoredAuthors": ["355469897+s5n-sums[bot]@users.noreply.github.com"],
   "automerge": false,
   "platformAutomerge": false,
@@ -10,7 +10,7 @@
   "prConcurrentLimit": 0,
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
-    "description": "A fix for a known vulnerability (OSV's database: Go modules, the docs site's npm packages) is opened at once, alone, labelled security: Renovate's own defaults for these take it out of every schedule and group below, so the weekly batch never holds one back. On develop it merges itself under the same rule as any Go module or Action bump, the moment its checks are green; reaching users is still a release.",
+    "description": "A fix for a known vulnerability (OSV's database: Go modules, the docs site's npm packages) is opened at once, alone, labelled security: Renovate's own defaults for these take it out of every schedule and group below, so the weekly batch never holds one back. On main it merges itself under the same rule as any Go module or Action bump, the moment its checks are green; reaching users is still a release.",
     "labels": ["security"],
     "automergeSchedule": ["at any time"]
   },
@@ -54,58 +54,90 @@
   ],
   "packageRules": [
     {
-      "description": "main takes only the chart's two pin files, the app images (variants.yaml) and the platform pins (platform.yaml): they are what a release ships, and a bump to one is a chart release. Everything else -- Go modules, GitHub Actions, the Dockerfile, the test-only images in hack/ -- is code, and code reaches main through develop and a release, never as a pull request to main of its own. This rule switches every update off on main and the next one switches the two files back on: in Renovate the later matching rule wins.",
-      "matchBaseBranches": ["main"],
+      "description": "A release branch takes only the chart's two pin files, the app images (variants.yaml) and the platform pins (platform.yaml): they are what a release ships, and a bump to one is a chart release. Everything else (Go modules, GitHub Actions, the Dockerfile, the test-only images in hack/) lands on main and reaches a release when its branch is cut. This rule switches every update off on a release branch and the next one switches the two files back on: in Renovate the later matching rule wins.",
+      "matchBaseBranches": ["/^release\\/.*/"],
       "enabled": false
     },
     {
-      "description": "The two files main does take (see the rule above).",
-      "matchBaseBranches": ["main"],
+      "description": "The two files a release branch does take (see the rule above).",
+      "matchBaseBranches": ["/^release\\/.*/"],
       "matchFileNames": ["charts/s5n/variants.yaml", "charts/s5n/platform.yaml"],
       "enabled": true
     },
     {
-      "description": "A pull request is rebased only on a conflict, never because its base moved. Into main, its proof is its scoped run on main's merge ref, the tree it ships; what main gains after that run is proven by the push its merge makes, which runs the same diff again on main before the release job cuts anything. Into develop, the push its merge makes runs develop's own checks over the result. Rebasing would re-run every open pull request's CI for a diff it does not change. A conflict still rebases: that is the one case where the change has to be replayed.",
-      "matchBaseBranches": ["main", "develop"],
+      "description": "A pull request is rebased only on a conflict, never because its base moved. Into a release branch, its proof is its scoped run on that branch's merge ref, the tree it ships; the push its merge makes runs the same diff again before the release job cuts anything. Into main, the push its merge makes runs main's own checks over the result. Rebasing would re-run every open pull request's CI for a diff it does not change.",
+      "matchBaseBranches": ["main", "/^release\\/.*/"],
       "rebaseWhen": "conflicted"
     },
     {
-      "description": "The app images are main only: develop gets them through the back-merge after each release, never as a pull request of its own, so a develop branch is never ahead of the images users run. A custom manager cannot be scoped to a base branch, so the rule disables this file on develop rather than the manager: the nearest Renovate allows, and it leaves the platform pins (which both branches want) alone.",
-      "matchFileNames": ["charts/s5n/variants.yaml"],
-      "matchBaseBranches": ["develop"],
+      "description": "No hourly limit anywhere (the top-level 0s replace config:recommended's two an hour): a release branch takes only the chart's pins, which are what users run, so holding them back buys nothing. main takes everything, which can arrive twenty at once, so at most five are open there at a time: the next opens as one merges or closes.",
+      "matchBaseBranches": ["main"],
+      "prConcurrentLimit": 5
+    },
+    {
+      "description": "Nothing merges itself on main, whatever a rule above says, except what the rules after it name: main is where a change is read before it is released.",
+      "matchBaseBranches": ["main"],
+      "automerge": false
+    },
+    {
+      "description": "An exception, after the rule above so it wins: a Go module or GitHub Action patch, minor or digest bump on main merges itself once every check is green. CI runs the unit tests and the linters on it (hack/changes passes a dependency update over the e2e), and a new release branch runs the full matrix. A major Go module bump changes its import path, so it is code to write, and waits.",
+      "matchBaseBranches": ["main"],
+      "matchManagers": ["gomod", "github-actions"],
+      "matchUpdateTypes": ["patch", "minor", "digest"],
+      "automerge": true
+    },
+    {
+      "description": "A Go module pull request carries the tree its new version needs: gomodTidy runs go mod tidy over the branch before Renovate commits, so the go job's tidiness check passes the pull request instead of failing it over a go.sum Renovate never opened. The gomod manager is the only one that reads it.",
+      "matchManagers": ["gomod"],
+      "postUpdateOptions": ["gomodTidy"]
+    },
+    {
+      "description": "A Go major is a new module path -- v2 and up put it in the path -- so the bump is code to write, every import rewritten, and never a pull request: Renovate would edit go.mod's requirement and leave the imports naming the old path, and the branch would not build. The main automerge rule already excludes majors, but a closed pull request reopens on the next run, so the update is switched off instead. This rule is last, so nothing above it -- the main automerge exception in particular -- can switch it back on.",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["major"],
       "enabled": false
     },
     {
-      "description": "The chart's app images are exactly what the kind e2e installs, so on main every patch or digest bump that lands in one window goes into one pull request and merges itself as soon as the checks are green: CI runs the full e2e on them, and the push that carries it cuts the chart release. Grouping is the batching -- there is no schedule to tune.",
-      "matchFileNames": ["charts/s5n/variants.yaml"],
+      "description": "main's dependencies arrive weekly, one pull request per kind, on Wednesdays (UTC), apart from swizzin/containers' Monday batch so the two repositories' weekly builds do not share a runner queue: Go modules, GitHub Actions, the docs site's npm packages, and the test images in hack/ and test.yaml. None of them is what a user runs, so a week's wait costs nothing, and one pull request a kind is one CI run instead of one per bump. A fix for a known vulnerability is not held (vulnerabilityAlerts above); the chart's pins are not held either, through the next rule. The batch opens only in Wednesday's first eight hours and merges only after them: a release inside the window updates the open branch, one after it waits a week, so a group merged that morning is not reopened the same afternoon. Eight hours, because the hosted app runs every few hours at no fixed time.",
       "matchBaseBranches": ["main"],
+      "schedule": ["* 0-7 * * 3"],
+      "automergeSchedule": ["* 8-23 * * 3", "* * * * 0-2,4-6"]
+    },
+    {
+      "description": "The chart's pins are not part of main's weekly batch: main gets each app image and platform pin as it comes out, like the release branch, so new work is tested on what users run.",
+      "matchBaseBranches": ["main"],
+      "matchFileNames": ["charts/s5n/variants.yaml", "charts/s5n/platform.yaml"],
+      "schedule": ["at any time"],
+      "automergeSchedule": ["at any time"],
+      "prConcurrentLimit": 0
+    },
+    {
+      "description": "The chart's app images are exactly what the kind e2e installs, so every patch or digest bump that lands in one window goes into one pull request and merges itself as soon as the checks are green, and on a release branch the push that carries it cuts the chart release. Grouping is the batching -- there is no schedule to tune.",
+      "matchFileNames": ["charts/s5n/variants.yaml"],
       "matchUpdateTypes": ["patch", "digest"],
       "groupName": "app images",
       "automerge": true
     },
     {
-      "description": "A minor app image bump on main merges itself once the full e2e is green, in a pull request of its own (no groupName: one app's broken minor must not hold the others back, and its red e2e is what keeps it out). The e2e installs, wires and signs in to every app, which is what catches a minor that changes an app's login or API.",
+      "description": "A minor app image bump merges itself once the e2e is green, in a pull request of its own (no groupName: one app's broken minor must not hold the others back, and its red e2e is what keeps it out). The e2e installs, wires and signs in to every app, which is what catches a minor that changes an app's login or API.",
       "matchFileNames": ["charts/s5n/variants.yaml"],
-      "matchBaseBranches": ["main"],
       "matchUpdateTypes": ["minor"],
       "automerge": true
     },
     {
       "description": "A major app image bump can change how an app stores its config or speaks its API in ways the e2e does not touch, so it gets its own pull request (no groupName, so it never joins the app images one) and waits for the maintainer, who cuts the release that ships it.",
       "matchFileNames": ["charts/s5n/variants.yaml"],
-      "matchBaseBranches": ["main"],
       "matchUpdateTypes": ["major"],
       "automerge": false
     },
     {
-      "description": "The platform pins are bumped on both branches, so work on develop is built and tested against the platform it will ship on. One pull request per pin: no groupName here on purpose, because a bad cert-manager and a bad k0s are different questions and the maintainer reads them one at a time. Patch and minor bumps on main merge themselves through the next rules.",
+      "description": "The platform pins are bumped on main and on the release branch, so work on main is built and tested against the platform it will ship on. One pull request per pin: no groupName here on purpose, because a bad cert-manager and a bad k0s are different questions and the maintainer reads them one at a time. Patch and minor bumps merge themselves through the next rules.",
       "matchFileNames": ["charts/s5n/platform.yaml"],
       "automerge": false
     },
     {
-      "description": "Platform pin patch and minor bumps on main merge themselves once CI is green: hack/e2e-box.sh runs in CI and installs the platform through box (Envoy Gateway, MetalLB, cert-manager and the login), and the e2e-k0s job installs k0s on a runner and hops a box onto the new pin, so a green run tests exactly the pins that ship, and the push that carries the merge cuts the chart patch release. The authelia line's digest moves with its tag, so a patch covers it. A major always waits for the maintainer, and so does a 0.x pin's minor (MetalLB), through the next rule. A k0s minor waits through the k0s rules after that. All must stay after this one: in Renovate the later matching rule wins.",
+      "description": "Platform pin patch and minor bumps merge themselves once CI is green: hack/e2e-box.sh runs in CI and installs the platform through box (Envoy Gateway, MetalLB, cert-manager and the login), and the e2e-k0s job installs k0s on a runner and hops a box onto the new pin, so a green run tests exactly the pins that ship, and on a release branch the push that carries the merge cuts the chart patch release. The authelia line's digest moves with its tag, so a patch covers it. A major always waits for the maintainer, and so does a 0.x pin's minor (MetalLB), through the next rule. A k0s minor waits through the k0s rules after that. All must stay after this one: in Renovate the later matching rule wins.",
       "matchFileNames": ["charts/s5n/platform.yaml"],
-      "matchBaseBranches": ["main"],
       "matchUpdateTypes": ["patch", "minor"],
       "automerge": true
     },
@@ -117,7 +149,7 @@
       "automerge": false
     },
     {
-      "description": "k0s's versioning, and its patches kept apart from its minors. k0s versions its own respins in the build metadata (v1.37.2+k0s.0, then +k0s.1), which semver ignores, so the default versioning reads a respin as the version already pinned and never offers it: the regex versioning names the respin as the build, and a higher build is an update. separateMinorPatch keeps the patch line open while a minor waits: without it Renovate offers only the newest version, so a pending 1.38 would stop every 1.37 patch. A patch or respin on main merges itself through the platform rule above once CI is green, e2e-k0s included (it boots the pin on a runner and hops a box from the patch below it onto it, both arches). .github/workflows/k0s-sums.yaml writes the asset checksums Renovate cannot (as the sums bot, whose App token push starts CI where a GITHUB_TOKEN one would not), so the pull request can go green.",
+      "description": "k0s's versioning, and its patches kept apart from its minors. k0s versions its own respins in the build metadata (v1.37.2+k0s.0, then +k0s.1), which semver ignores, so the default versioning reads a respin as the version already pinned and never offers it: the regex versioning names the respin as the build, and a higher build is an update. separateMinorPatch keeps the patch line open while a minor waits: without it Renovate offers only the newest version, so a pending 1.38 would stop every 1.37 patch. A patch or respin merges itself through the platform rule above once CI is green, e2e-k0s included (it boots the pin on a runner and hops a box from the patch below it onto it, both arches). .github/workflows/k0s-sums.yaml writes the asset checksums Renovate cannot (as the sums bot, whose App token push starts CI where a GITHUB_TOKEN one would not), so the pull request can go green.",
       "matchDepNames": ["k0sproject/k0s"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\+k0s\\.(?<build>\\d+)$",
       "separateMinorPatch": true
@@ -132,72 +164,38 @@
       ]
     },
     {
-      "description": "No hourly limit anywhere (the top-level 0s replace config:recommended's two an hour): main takes only the chart's pins, which are what users run, and its patch bumps merge themselves once CI is green, so holding them back buys nothing. develop takes everything else -- Go modules, GitHub Actions, the test images -- which can arrive twenty at once, and every pull request runs the full e2e, so at most five are open there at a time: the next opens as one merges or closes.",
-      "matchBaseBranches": ["develop"],
-      "prConcurrentLimit": 5
-    },
-    {
-      "description": "Nothing merges itself on develop, whatever a rule above says, except what the rules after it name: develop is where a change is read before it is released.",
-      "matchBaseBranches": ["develop"],
-      "automerge": false
-    },
-    {
-      "description": "The one exception, after the rule above so it wins: a Go module or GitHub Action patch, minor or digest bump on develop merges itself once every check is green. CI runs the unit tests and the linters on it (hack/changes passes a dependency update over the e2e), and the release that later carries it to main runs the full matrix. A major Go module bump changes its import path, so it is code to write, and waits.",
-      "matchBaseBranches": ["develop"],
-      "matchManagers": ["gomod", "github-actions"],
-      "matchUpdateTypes": ["patch", "minor", "digest"],
-      "automerge": true
-    },
-    {
-      "description": "A Go module pull request carries the tree its new version needs: gomodTidy runs go mod tidy over the branch before Renovate commits, so the go job's tidiness check passes the pull request instead of failing it over a go.sum Renovate never opened. The gomod manager is the only one that reads it.",
-      "matchManagers": ["gomod"],
-      "postUpdateOptions": ["gomodTidy"]
-    },
-    {
-      "description": "A Go major is a new module path -- v2 and up put it in the path -- so the bump is code to write, every import rewritten, and never a pull request: Renovate would edit go.mod's requirement and leave the imports naming the old path, and the branch would not build. The develop automerge rule already excludes majors, but a closed pull request reopens on the next run, so the update is switched off instead. This rule is last, so nothing above it -- the develop automerge exception in particular -- can switch it back on.",
-      "matchManagers": ["gomod"],
-      "matchUpdateTypes": ["major"],
-      "enabled": false
-    },
-    {
-      "description": "develop's dependencies arrive weekly, one pull request per kind, on Wednesdays (UTC), apart from swizzin/containers' Monday batch so the two repositories' weekly builds do not share a runner queue: Go modules, GitHub Actions, the docs site's npm packages, and the test images in hack/ and test.yaml. None of them is what a user runs, so a week's wait costs nothing, and one pull request a kind is one CI run instead of one per bump. A fix for a known vulnerability is not held (vulnerabilityAlerts above); the chart's pins on main are not touched by this rule and ship as they land. The batch opens only in Wednesday's first eight hours and merges only after them: a release inside the window updates the open branch, one after it waits a week, so a group merged that morning is not reopened the same afternoon. Eight hours, because the hosted app runs every few hours at no fixed time.",
-      "matchBaseBranches": ["develop"],
-      "schedule": ["* 0-7 * * 3"],
-      "automergeSchedule": ["* 8-23 * * 3", "* * * * 0-2,4-6"]
-    },
-    {
       "description": "The weekly groups. A Go module group runs go and lint, an Actions group runs nothing past the changes job, the site's group only docs.yaml; the test images change what the e2e runs, so their group runs it, once a week rather than once per image.",
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchManagers": ["gomod"],
       "matchUpdateTypes": ["patch", "minor", "digest"],
       "groupName": "go modules"
     },
     {
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchManagers": ["github-actions"],
       "groupName": "github actions"
     },
     {
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchManagers": ["npm"],
       "groupName": "docs site"
     },
     {
       "description": "The docs site's group merges itself once its checks are green, majors aside: the site ships nothing a user installs, and docs.yaml's build is its proof. A major (Astro, Starlight) can change how pages are written, so it waits.",
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchManagers": ["npm"],
       "matchUpdateTypes": ["patch", "minor", "digest", "lockFileMaintenance"],
       "automerge": true
     },
     {
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
       "groupName": "test images"
     },
     {
       "description": "The test images group merges itself once its checks are green, majors aside: its pull request runs the e2e on the very images it bumps, so a green run is the proof, and none of them ships to a user. A major waits, and the group with it.",
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["hack/**", ".github/workflows/test.yaml"],
       "matchUpdateTypes": ["patch", "minor", "digest"],
@@ -205,7 +203,7 @@
     },
     {
       "description": "A shellcheck minor can bring new checks that need code changes, so shellcheck leaves the test images group: its pull request is read before it merges and never merges itself.",
-      "matchBaseBranches": ["develop"],
+      "matchBaseBranches": ["main"],
       "matchDepNames": ["koalaman/shellcheck"],
       "groupName": "shellcheck",
       "automerge": false
