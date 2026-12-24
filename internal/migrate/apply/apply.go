@@ -18,11 +18,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/swizzin/s5n/internal/atomicfile"
 	"github.com/swizzin/s5n/internal/homeguard"
 	"github.com/swizzin/s5n/internal/migrate/carry"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/migrate/rewrite"
 	"github.com/swizzin/s5n/internal/migrate/space"
+	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/safefs"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/wiring"
@@ -72,6 +74,10 @@ type Env struct {
 	// Run executes a tool inside an app's pinned image. nil when this caller
 	// cannot run one: the one rewriter that needs it (Plex) then refuses with
 	Run rewrite.Runner
+	// Login is the box login, empty before the install has asked for it (#575).
+	Login string
+	// ResetsPasswords says the release can give an account a new password (#575).
+	ResetsPasswords bool
 	// Enabled reports whether the seedbox already switches an instance on.
 	Enabled func(instance string) bool
 	// Owned is the release's wiring ownership record. nil on a run that only
@@ -994,8 +1000,12 @@ func addressWhere(a rewrite.Address) string {
 // endpoints and the runner.
 func (m *migration) input(name string) rewrite.Input {
 	return rewrite.Input{
-		App:       name,
-		Dir:       m.staging(name),
+		App:   name,
+		Dir:   m.staging(name),
+		Login: m.env.Login,
+
+		ResetsPasswords: m.env.ResetsPasswords,
+
 		Plan:      m.p,
 		Targets:   m.env.Targets,
 		Runs:      CatalogRuns(m.p, m.env.Catalog),
@@ -1153,7 +1163,28 @@ func (m *migration) write(ctx context.Context) error {
 			return fmt.Errorf("%s: the write pass changed something its check did not report (%s); nothing else has been rewritten, so the staged copy in %s can be looked at",
 				name, why, m.staging(name))
 		}
+		if err := m.markPassword(name, rep); err != nil {
+			return err
+		}
 		m.res.Notes = appendNotes(m.res.Notes, rep.Notes, m.checks[name].Notes)
+	}
+	return nil
+}
+
+// markPassword records whether the login's account came with its own password (#575).
+func (m *migration) markPassword(name string, rep rewrite.Report) error {
+	at := m.root.Root()
+	for _, file := range []string{release.PasswordMarker, release.AccountsFile} {
+		if err := at.Remove(path.Join(m.stagingName(name), file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("forget whose password %s had: %w", name, m.root.Err(name, err))
+		}
+	}
+	if !rep.KeepsPassword {
+		return nil
+	}
+	marker := path.Join(m.stagingName(name), release.PasswordMarker)
+	if err := atomicfile.WriteIn(at, marker, []byte(release.CarriedPassword+"\n"), 0o644); err != nil {
+		return fmt.Errorf("record the account %s came with: %w", name, m.root.Err(marker, err))
 	}
 	return nil
 }
@@ -1211,6 +1242,9 @@ func sameReport(check, write rewrite.Report) (string, bool) {
 	}
 	if got, want := strings.Join(accounts(write.Accounts), "\n"), strings.Join(accounts(check.Accounts), "\n"); got != want {
 		return "the accounts it renames differ from the ones its check reported", false
+	}
+	if check.KeepsPassword != write.KeepsPassword {
+		return "the accounts that keep their password differ from the ones its check reported", false
 	}
 	return "", true
 }

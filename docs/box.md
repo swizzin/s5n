@@ -507,7 +507,14 @@ accounts it had: its wizard flag is `config/system.xml`'s
 `IsStartupWizardCompleted`, and the chart's init
 container finds it complete, so it names nobody and writes no password over an
 account the source had. A person signs in to a migrated one with the account they
-already used. A migrated server keeps the accounts it had -- the database rewriter
+already used. A migration writes `.s5n-user-password` in the config of an app whose account
+kept its own password, and box prints no password for that app. Calibre-Web has no first-run
+wizard, so the migration sorts out its accounts: without one named after the box login, it
+renames `admin` and keeps the password. An account still on Calibre-Web's default password
+gets the one box generates, because `/calibre-web/opds` is served without the login. Its init
+container then checks which accounts that password opens, and box prints it with those names
+only. On an installed box whose chart is too old to do this, the default password stays and
+the report says to change it. The migration prints the passwords box made at the end. A migrated server keeps the accounts it had -- the database rewriter
 renames nothing -- and box's automation account is added beside them; when the
 source's own administrator password is not one box holds, the receipt names the
 accounts it found rather than renaming or resetting one. When box holds no password

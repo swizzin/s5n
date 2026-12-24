@@ -6,7 +6,10 @@ package release
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -160,5 +163,58 @@ func TestTheThinClientPasswordOnlyExistsWithTheSwitchOn(t *testing.T) {
 		if len(res.Passwords) != 0 {
 			t.Fatalf("a box with the thin client off was shown %+v", res.Passwords)
 		}
+	}
+}
+
+func TestAMigratedAccountsPasswordIsNotPrinted(t *testing.T) {
+	const hash = "scrypt:32768:8:1$a$b"
+	for _, c := range []struct {
+		name, marker, accounts, login string
+	}{
+		{name: "an account the migration brought", marker: CarriedPassword + "\n"},
+		{name: "another account on the default password", marker: CarriedPassword + "\n", accounts: `["admin"]`, login: "admin"},
+		{name: "both on the default password", marker: hash, accounts: `["alice","bob"]`, login: "alice and bob"},
+		{name: "a password changed in the app since", marker: hash, accounts: `[]`},
+		{name: "a name a terminal would act on", accounts: `["bob\u001b[2J\nroot"]`, login: "bob[2J root"},
+		{name: "a broken list", marker: hash, accounts: `{`, login: "alice"},
+		{name: "an account box made", marker: hash, login: "alice"},
+		{name: "no marker", login: "alice"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, _ := passwordBox(t, "calibre-web")
+			rewrite(t, f.grantPath, map[string]string{"puid: 1000": "puid: " + strconv.Itoa(os.Getuid())})
+			dir := filepath.Join(f.configPath, "calibre-web")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for file, text := range map[string]string{PasswordMarker: c.marker, AccountsFile: c.accounts} {
+				if text == "" {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := f.apply(t)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			var logins []string
+			for _, p := range res.Passwords {
+				logins = append(logins, p.Login)
+			}
+			if got := strings.Join(logins, ","); got != c.login {
+				t.Errorf("a password was printed for %q, want %q", got, c.login)
+			}
+		})
+	}
+}
+
+func TestOnlyAChartThatResetsPasswordsSaysSo(t *testing.T) {
+	if chart := realChart(t); !chart.ResetsPasswords() {
+		t.Error("this chart's init doesn't replace the password a migration resets")
+	}
+	if chart := testChart(t); chart.ResetsPasswords() {
+		t.Error("a chart without the init says it resets passwords")
 	}
 }

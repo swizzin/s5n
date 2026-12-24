@@ -89,8 +89,13 @@ s5n decides a few settings itself, so these will change:
 - **FileBrowser.** swizzin's version stores its settings in a way s5n's can't read. You can
   turn on s5n's FileBrowser afterwards.
 - **Your swizzin password.** box asks for a new login, and it covers your apps. Plex,
-  Jellyfin, Emby and Navidrome keep the accounts they have, so music apps that use Navidrome
-  keep working with the same password.
+  Jellyfin, Emby, Navidrome and Calibre-Web keep the accounts they have, so music apps that use
+  Navidrome keep working with the same password.
+- **Calibre-Web's `admin` account.** If no account has your box login's name, box will rename
+  `admin` to it and keep the password. In your e-reader, change `/calibreweb` in the address to
+  `/calibre-web` and sign in with the new name. If the password is still Calibre-Web's default,
+  box will set a new one and print it after the move. If you miss it, open Calibre-Web in your
+  browser and set your own on your account page.
 - **NZBGet's queue.** Its settings, scripts and finished downloads move. Let the queue finish
   first.
 - **SABnzbd's queue.** Its settings and finished downloads move. Let the queue finish first. The

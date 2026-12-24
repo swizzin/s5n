@@ -450,6 +450,7 @@ func surveyEnv(p *plan.Plan, opened *bundle.Opened, cat *catalog.Catalog, chart 
 	// Nothing is installed, so every planned instance is switched on later.
 	env.Enabled = func(string) bool { return false }
 	env.Rehearsal = rehearsal
+	env.ResetsPasswords = chart.ResetsPasswords()
 	return env, nil
 }
 

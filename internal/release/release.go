@@ -49,7 +49,7 @@ var appPasswords = []appPassword{
 type AppPassword struct {
 	// App is the catalog app and Name the word box prints for it.
 	App, Name string
-	// Login is the box login the account is named after.
+	// Login is the accounts this password opens, mostly the box login (#577).
 	Login string
 	// Password is what the Secret held after the release.
 	Password string
@@ -994,24 +994,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	// lookup. Read before the release: an absent key means this apply creates it.
 	// A failed read shows nothing, because printing a stored password later is the
 	// failure to avoid.
-	var passwordNew []appPassword
-	if a.OpenSecret != nil {
-		if store, err := a.OpenSecret(namespace); err == nil {
-			for _, pw := range appPasswords {
-				if !appEnabled(values, pw.app) {
-					continue
-				}
-				if pw.when != "" {
-					if on, _ := valueAt(values, pw.when); on != true {
-						continue
-					}
-				}
-				if got, err := store.Get(ctx, pw.key); err == nil && got == "" {
-					passwordNew = append(passwordNew, pw)
-				}
-			}
-		}
-	}
+	passwordNew := a.missingPasswords(ctx, namespace, values)
 
 	started := time.Now()
 	// The release is one row; revision and namespace are the log's (rule 5). The live
@@ -1021,6 +1004,7 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	upgrade := r.Start(say.Op{Name: ReleaseName + " " + chart.Version, Label: apply, Plain: apply})
 	r.Detail(fmt.Sprintf("installing %s in %s", ReleaseName, namespace))
 	rev, err := client.Upgrade(ctx, chart, values)
+	res.Passwords = a.madePasswords(ctx, namespace, sb, configRoot(vols), values, passwordNew)
 	if err != nil {
 		// A failed wiring hook fails the upgrade, and Helm's error says only that
 		// the Job failed. The Job still wrote this run's receipt: its rows and
@@ -1055,18 +1039,6 @@ func (a *Applier) Apply(ctx context.Context, opts Options) (Result, error) {
 	if pruner, ok := opts.Hosts.(HostPruner); ok {
 		if err := pruner.Prune(ctx, hostPlan); err != nil {
 			r.Warn(fmt.Sprintf("an app host this box no longer serves is still on the Gateway; the next apply removes it: %v", err))
-		}
-	}
-
-	// The key is new; a failed Secret read or a blank value prints nothing.
-	if len(passwordNew) > 0 {
-		if store, err := a.OpenSecret(namespace); err == nil {
-			login, _ := values["login"].(string)
-			for _, pw := range passwordNew {
-				if got, err := store.Get(ctx, pw.key); err == nil && got != "" {
-					res.Passwords = append(res.Passwords, AppPassword{App: pw.app, Name: pw.name, Login: login, Password: got})
-				}
-			}
 		}
 	}
 
