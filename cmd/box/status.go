@@ -145,7 +145,7 @@ func statusProblemCount(f statusFacts) int {
 	}
 	if f.AppsReason == "" {
 		for _, app := range f.Apps {
-			if !app.Ready || app.StoppedToCopy && !app.Copying {
+			if !app.Updating && (!app.Ready || app.StoppedToCopy) {
 				n++
 			}
 		}
@@ -328,7 +328,7 @@ func statusAppRows(f statusFacts) []say.Row {
 		// refuses with. A ready app is the sign-in proved, whatever the receipt says.
 		step, detail, signInPending := wiring.SignInPending(f.Wiring.Steps, app.App)
 		switch {
-		case app.Copying:
+		case app.Updating:
 			row.Facts = []string{"updating"}
 		case app.StoppedToCopy:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: the update didn't finish"}

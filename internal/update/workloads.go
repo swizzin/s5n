@@ -446,8 +446,9 @@ type Instance struct {
 	Scaled bool
 	// StoppedToCopy is the current generation mark StartStopped reads (#550).
 	StoppedToCopy bool
-	// Copying says the box process that stopped it is still running (#557).
-	Copying bool
+	// Updating is from the stop for a copy until the new pod is ready, while the box process
+	// that stopped it is running (#557, #578).
+	Updating bool
 	// NoPod says no pod of the instance is there yet.
 	NoPod bool
 	// Since is when the pod's Ready condition became true; zero when it is not
@@ -497,7 +498,6 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 		inst := Instance{
 			App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0, StoppedToCopy: stoppedToCopy(set),
 		}
-		inst.Copying = inst.StoppedToCopy && stillRunning(set.Annotations[stoppedByMark])
 		pod := newest[set.Name]
 		inst.Image = parseImage(appImage(pod, set, inst.App))
 		if pod == nil {
@@ -514,6 +514,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
 			}
 		}
+		inst.Updating = (inst.StoppedToCopy || !inst.Ready && !inst.Scaled) && stillRunning(set.Annotations[stoppedByMark])
 		if inst.Scaled {
 			inst.Ready = true
 		}

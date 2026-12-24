@@ -74,7 +74,7 @@ func TestStatusReportsWorkloadBoxStoppedForCopy(t *testing.T) {
 
 func TestStatusShowsAnAppBoxIsUpdating(t *testing.T) {
 	f := statusTest()
-	f.Apps = []update.Instance{{App: "sonarr", Name: "sonarr", Ready: true, Scaled: true, StoppedToCopy: true, Copying: true}}
+	f.Apps = []update.Instance{{App: "sonarr", Name: "sonarr", Ready: true, Scaled: true, StoppedToCopy: true, Updating: true}}
 	screen := statusScreenText(f)
 	if statusCode(f) != 0 || !strings.Contains(screen, "updating") || strings.Contains(screen, "box apply") {
 		t.Errorf("status = %d, want 0:\n%s", statusCode(f), screen)
