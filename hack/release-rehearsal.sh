@@ -6,7 +6,7 @@
 # copy passes while the release fails.
 #
 # The decision in front of those steps is the same: release.yaml is called by ci.yaml,
-# whose `github` context is a push to main, so route decides called-or-tag from the version
+# whose `github` context is a push to a release branch, so route decides called-or-tag from the version
 # input and this runs it for both, feeding route's own answer into the next steps.
 #
 # CI runs it as test.yaml's release-rehearsal job. It needs git, go, helm, kubeconform, jq
@@ -233,6 +233,17 @@ expect_fail "version check: another major.minor than the chart's is refused" \
   "the automatic version 9.9.0 is not ${chart_version%.*}.x, charts/s5n/Chart.yaml's major.minor" \
   env VERSION=9.9.0 AUTOMATED=true "$clone/hack/release.sh" verify-version
 
+older="$tmp/clone-older"
+scratch_clone "$older"
+git -C "$older" tag --list 's5n-v*' | xargs -r git -C "$older" tag -d >/dev/null
+sed -i 's/^metallb: *"\{0,1\}[^" #]*"\{0,1\}/metallb: "99.0.0"/' "$older/charts/s5n/platform.yaml"
+git -C "$older" commit --quiet -am "rehearsal: stable has a newer MetalLB"
+git -C "$older" tag s5n-v0.0.1
+git -C "$older" revert --no-edit HEAD >/dev/null
+expect_fail "version check: a maintainer's tag with an older pin than stable is refused" \
+  "older than s5n-v0.0.1, so updating would downgrade them: metallb 99.0.0" \
+  env VERSION="$chart_version" AUTOMATED=false "$older/hack/release.sh" verify-version
+
 # c.6: the automatic release whose tag is the only s5n-v* tag (bug 2 for the version check):
 # without the fix it ended at the assignment, silently.
 git -C "$clone" tag -d "s5n-v${chart_version}" >/dev/null
@@ -280,11 +291,11 @@ mkdir -p "$route_dir"
 called_out="$route_dir/called.out"
 expect_ok "route: the call from ci.yaml is the s5n tag it was told to build" \
   "family=s5n version=${auto_version} ref=s5n-v${auto_version}" \
-  env IN_VERSION="$auto_version" IN_REF="s5n-v${auto_version}" REF_NAME=main REF=refs/heads/main \
+  env IN_VERSION="$auto_version" IN_REF="s5n-v${auto_version}" REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
   "$release" route "$called_out"
 has "route: the call is automated" "$called_out" "automated=true"
 has_line "route: a called stable release is not a prerelease" "$called_out" "prerelease=false"
-hasnt "route: the call builds the input's ref, not the caller's refs/heads/main" "$called_out" "refs/heads/main"
+hasnt "route: the call builds the input's ref, not the caller's branch" "$called_out" "refs/heads/release/0.9"
 
 # The reverse: no version input, so a tag push, even with EVENT saying workflow_call. A
 # step reading the event name takes the called branch and finds no version.
@@ -309,7 +320,7 @@ expect_fail "route: a tag that is neither family is refused" \
 
 expect_fail "route: a version that is not <major>.<minor>.<patch> is refused" \
   "version '0.3': a release version is <major>.<minor>.<patch>" \
-  env IN_VERSION=0.3 IN_REF=s5n-v0.3 REF_NAME=main REF=refs/heads/main \
+  env IN_VERSION=0.3 IN_REF=s5n-v0.3 REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
   "$release" route "$route_dir/badversion.out"
 
 # route's answer, read the way the workflow reads its outputs, drives the two steps that
@@ -759,7 +770,7 @@ has_line "route: build metadata is not a prerelease output" "$build_out" "prerel
 
 expect_fail "route: a called workflow refuses an rc version" \
   "version '${rc_version}': a prerelease is a tag push, not a called workflow release" \
-  env IN_VERSION="$rc_version" IN_REF="refs/heads/main" REF_NAME=main REF=refs/heads/main \
+  env IN_VERSION="$rc_version" IN_REF="refs/heads/release/0.9" REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
   "$release" route "$route_dir/called-rc.out"
 
 rc_build="${rc_version}+build"
@@ -770,7 +781,7 @@ expect_ok "route: an rc tag push with build metadata is a prerelease at the push
 has_line "route: an rc tag with build metadata is a prerelease" "$rc_build_out" "prerelease=true"
 expect_fail "route: a called workflow refuses an rc with build metadata" \
   "version '${rc_build}': a prerelease is a tag push, not a called workflow release" \
-  env IN_VERSION="$rc_build" IN_REF="refs/heads/main" REF_NAME=main REF=refs/heads/main \
+  env IN_VERSION="$rc_build" IN_REF="refs/heads/release/0.9" REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
   "$release" route "$route_dir/called-rc-build.out"
 
 # The rc chart's own tree: Chart.yaml and the e2e floor agree at the cut.
