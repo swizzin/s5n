@@ -1,10 +1,13 @@
 package update
 
 import (
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/swizzin/s5n/internal/snapshot"
 )
 
 func TestThePlanCountsTheAppsAnUpdateOnlyRestarts(t *testing.T) {
@@ -108,5 +111,29 @@ func TestAnInstanceComingOrGoingRestartsNoOther(t *testing.T) {
 	}
 	if !replacesPod(two, map[string]string{"sonarr": "changed"}) {
 		t.Fatal("sonarr's own pod changed")
+	}
+}
+
+func TestAnOldHoldOnAPinnedAppRestartsNothing(t *testing.T) {
+	p := newPlaybackHarness(t, []string{"plex"}, "")
+	values := "apps:\n  plex:\n    enabled: true\n    image:\n      digest: " + digestB + "\n"
+	if err := os.WriteFile(p.values, []byte(values), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.publish(t, "0.4.0", playbackChartOpts{})
+	p.install(t, "0.4.0")
+	p.publish(t, "0.5.0", playbackChartOpts{})
+	p.holds.holds = []snapshot.Hold{{
+		App:      "plex",
+		At:       snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "0.9.0", Digest: digestA},
+		Avoiding: snapshot.ImageRef{Repository: "registry.example.com/seedbox/plex", Tag: "1.0.0", Digest: digestC},
+	}}
+	p.doer.respond = playbackJSON(`{"MediaContainer":{"Metadata":[{"Player":{"state":"playing"}}]}}`)
+	res, err := p.timer(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Steps) != 1 || len(res.Steps[0].Restarting) != 0 || len(p.state.state.Playback) != 0 {
+		t.Fatalf("steps = %+v, playback = %+v: plex already runs its pin, so nothing waits for its stream", res.Steps, p.state.state.Playback)
 	}
 }
