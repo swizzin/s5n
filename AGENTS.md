@@ -54,7 +54,8 @@ there, not here.
   `versions`, `release`, `k0s-sums`, `sign`, `render-grant`, `appcalls`). Product code never
   imports `hack/`. `grab-test.sh` is opt-in, never CI.
 - `.github/workflows/` — `test.yaml` runs every job on every pull request and push to main or
-  develop; `ci.yaml` calls it, and on main may cut an automatic patch release of the chart;
+  a release branch; `ci.yaml` calls it, and on a release branch may cut an automatic patch
+  release of the chart;
   `release.yaml` publishes `s5n-v*` (image, chart, `chart.sig`) and `box-v*` (binaries,
   `sha256sums.txt`, its signature); `k0s-sums.yaml` writes k0s's sums into Renovate's pull
   requests; `docs.yaml` builds the site. Actions are pinned by commit SHA.
@@ -80,7 +81,7 @@ there, not here.
 
 ```sh
 gofmt -l . && go vet ./... && go test ./...
-golangci-lint run ./...                  # CI fails only on what a branch adds since develop
+golangci-lint run ./...                  # CI fails only on what a branch adds since its base
 hack/validate-chart.sh 1.30.0            # and 1.34.0, 1.37.0: helm lint + kubeconform
 docker build -t s5n:e2e .
 hack/e2e-kind.sh                         # the chart through helm on kind
@@ -92,7 +93,7 @@ go test ./cmd/box -run TestHelpScreens -update   # regenerate the help goldens
 ```
 
 Run lint and kubeconform on all three Kubernetes versions before every commit. A chart change
-is not done until the e2e passes: a draft pull request into develop runs every scenario.
+is not done until the e2e passes: a draft pull request into main runs every scenario.
 Keep commits small, each one green.
 
 ## Comments
@@ -429,8 +430,8 @@ Each of these closed a real hole. A change that breaks one is refused in review.
   loaded image by digest in the node.
 - `hack/release`'s tests clear `GIT_*` in `TestMain`: a rebase's environment otherwise turns a
   fixture's `git init` into the outer repository.
-- A pull request into develop whose own commits are only `.md`, `docs/` or `site/` skips the
-  e2e (`hack/changes pr`); a push compares against develop's last green run, never its own
+- A pull request into main whose own commits are only `.md`, `docs/` or `site/` skips the
+  e2e (`hack/changes pr`); a push compares against main's last green run, never its own
   `before`.
 
 ## Next work
