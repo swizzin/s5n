@@ -33,7 +33,7 @@ type Verdict struct {
 	Jobs Jobs
 	// OldBox is whether e2e-k0s's old-box leg runs: the update and stone code, the
 	// floor hook and chart annotations it reads, and the leg's own files. Always
-	// selected on a release cut into main by the workflow's own push condition.
+	// selected on a release branch by the workflow's own push condition.
 	OldBox bool
 	// Reason is the log: what each path selected, and the selection.
 	Reason string

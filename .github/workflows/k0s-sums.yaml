@@ -18,7 +18,7 @@ name: k0s sums
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [main, develop]
+    branches: [main, 'release/**']
     paths: ["charts/s5n/platform.yaml"]
 
 # The App's token does every write, so the job needs nothing from GITHUB_TOKEN:

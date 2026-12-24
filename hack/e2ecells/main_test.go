@@ -226,7 +226,7 @@ func TestASelectionPrintsItsOwnCells(t *testing.T) {
 	}
 }
 
-// TestNoSelectionIsEveryApp: an empty -apps is a push to develop's full run, not no cells.
+// TestNoSelectionIsEveryApp: an empty -apps is a push to main's full run, not no cells.
 func TestNoSelectionIsEveryApp(t *testing.T) {
 	cat := load(t)
 	cells, err := Cells(cat, Selection(""))

@@ -1,29 +1,19 @@
 # The test jobs: Go, lint, chart, the release rehearsal, and the three e2e suites (the
 # chart's own install, box's, and a real box on k0s) plus the app cells (box's install
-# of one catalog app at a time, packed a few cells to a job), for one ref. ci.yaml calls
-# this for every PR and push, and again for develop after a release's back-merge. A push
-# to develop or a pull request into develop whose whole change is documentation runs the
-# first four and skips the e2e. A pull request into main or a push to main whose change
-# since the last tag is only inert files (Renovate's config, which nothing ships and no
-# test reads) skips the e2e too, with a line saying so. It is its own file because GitHub
-# resolves called workflows before evaluating any `if:`, so a workflow that called itself
-# would recurse to the depth limit.
+# of one catalog app at a time, packed a few cells to a job), for the commit that triggered
+# the caller. ci.yaml calls this for every PR and push. A push to main or a pull request
+# into main whose whole change is documentation runs the first four and skips the e2e. A
+# pull request into a release branch or a push to one whose change since the last tag is
+# only inert files (Renovate's config, which nothing ships and no test reads) skips the
+# e2e too, with a line saying so. It is its own file because GitHub resolves called
+# workflows before evaluating any `if:`, so a workflow that called itself would recurse to
+# the depth limit.
 #
 # Actions are pinned by commit; the comment names the tag the commit belongs to.
 name: test
 
 on:
   workflow_call:
-    inputs:
-      ref:
-        description: "the ref to test; empty tests the commit that triggered the caller"
-        required: false
-        type: string
-        default: ""
-    outputs:
-      head:
-        description: "the commit the changes job tested"
-        value: ${{ jobs.changes.outputs.head }}
 
 permissions:
   contents: read
@@ -85,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:
@@ -163,10 +153,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # The whole history: --new-from-merge-base needs the merge base with
-      # develop, and a depth-1 checkout has none.
+      # the base branch, and a depth-1 checkout has none.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
@@ -189,9 +179,11 @@ jobs:
           # action's only-new-issues reads a pull request's patch and does
           # nothing on a push; --new-from-merge-base is the linter's own filter
           # and works on both.
-          args: --new-from-merge-base=origin/develop
+          args: --new-from-merge-base=origin/${{ github.base_ref || 'main' }}
       - name: new comments cite a source
-        run: go run ./hack/comments check origin/develop
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: go run ./hack/comments check "$BASE"
 
   # Every script this tree ships, at the pinned shellcheck: a finding that changes what a
   # script does is silent otherwise. The listing is hack/shell-files, so a new script is
@@ -206,7 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - name: shellcheck every script
         run: |
           set -euo pipefail
@@ -232,7 +224,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -252,7 +244,7 @@ jobs:
       - run: hack/validate-chart.sh "${{ matrix.kubernetes }}"
       # The same checks after Renovate's next bump of every pin: a check that restates
       # a shipped tag or digest fails here, on the pull request that adds it, rather than
-      # on the first image bump into main. One Kubernetes version is enough; the pins
+      # on the first image bump into a release branch. One Kubernetes version is enough; the pins
       # are the variable.
       - name: the chart checks hold across an image bump
         if: matrix.kubernetes == '1.37.0'
@@ -280,7 +272,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0 # every tag: the version check's previous s5n-v* is the question
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -327,21 +319,19 @@ jobs:
   # never calls the API. e2e-k0s does not, because it installs a host and no one
   # scenario speaks for that.
   #
-  # An image bump's pull request into main is scoped by the bump: this run, on
-  # main's merge ref (the tree the merge pushes and the release ships), runs a moved
+  # An image bump's pull request into a release branch is scoped by the bump: this run, on
+  # that branch's merge ref (the tree the merge pushes and the release ships), runs a moved
   # app image's shard and groups, or a moved platform pin's platform scenarios and
   # no shard. The push the merge makes proves the same diff again before the
   # release job decides (below).
   #
-  # A dependency update is the one change develop passes over, on its pull request and
+  # A dependency update is the one change main passes over, on its pull request and
   # on the push that merges it: go.mod and go.sum, the docs site, a workflow's pinned
   # action or toolchain version, and Renovate's own config change what a build
   # downloads, not what an e2e asserts. A moved platform pin beside them runs the
   # platform scenarios and no cell, since a pin is what those install. hack/changes
   # reads the lines that moved, so a step added beside a moved pin is a workflow change
   # and runs as one.
-  # hack/proven counts a completed successful ci.yaml push run on develop or main on the
-  # same sha as proof, so develop's gate diffs from that commit.
   #
   # The same paths scope the cheap jobs, which each run only when the diff can reach
   # what they check: go.mod and go.sum need go and lint, the chart's two release files
@@ -349,21 +339,20 @@ jobs:
   # and Renovate's config need none, and a file on no rule needs all five. A mixed
   # diff is the union of the rows it matches.
   #
-  # A push diffs against the nearest proven commit on develop's first-parent history
-  # (a successful develop or main push, a pull request into develop, or test-develop's
-  # status), not github.event.before: a
-  # push to develop cancels the run before it, so the commit it replaced may
+  # A push diffs against the nearest proven commit on main's first-parent history
+  # (a successful push to main or pull request into main), not github.event.before: a
+  # push to main cancels the run before it, so the commit it replaced may
   # never have finished its e2e (or failed it), and a documentation commit on
   # top must not wave that code through. A green run either ran the e2e or was
   # itself documentation or a dependency update on top of one that did, so
   # everything since it is what this push has to answer for.
   #
   # A pull request diffs from the merge base of its base and head shas to its
-  # head sha: the branch's own commits, without what develop gained after the
-  # branch point. Its base sha is develop's tip when the event fired, so a
+  # head sha: the branch's own commits, without what main gained after the
+  # branch point. Its base sha is main's tip when the event fired, so a
   # two-dot diff against it would be empty for a branch that has not merged
-  # develop back, and a diff to the merge commit GitHub checks out would carry
-  # develop's own commits.
+  # main back, and a diff to the merge commit GitHub checks out would carry
+  # main's own commits.
   #
   # The decision is hack/changes, which is tested, and not a `paths:` filter:
   # a force push, a branch's first push, a rename out of docs/ and an empty diff
@@ -383,7 +372,6 @@ jobs:
       contents: read
       actions: read # the ci runs a commit's proof can name
       pull-requests: read # a pull-request proof's base ref and sha
-      statuses: read # test-develop's proof status
     outputs:
       e2e: ${{ steps.changes.outputs.e2e }}
       apps: ${{ steps.changes.outputs.apps }}
@@ -396,11 +384,10 @@ jobs:
       shellcheck: ${{ steps.changes.outputs.shellcheck }}
       chart: ${{ steps.changes.outputs.chart }}
       rehearsal: ${{ steps.changes.outputs.rehearsal }}
-      head: ${{ steps.changes.outputs.head }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0 # a push's base is an old commit; a pull request's merge base needs both shas
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -411,7 +398,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD: ${{ github.sha }}
-          REF_INPUT: ${{ inputs.ref }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -424,14 +410,14 @@ jobs:
             printf 'e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=true\n' >> "$GITHUB_OUTPUT"
             printf 'go=true\nlint=true\nshellcheck=true\nchart=true\nrehearsal=true\n' >> "$GITHUB_OUTPUT"
           }
-          # The base for develop: the nearest commit proven on develop (hack/proven).
+          # The base for main: the nearest commit proven on main (hack/proven).
           # A head the command proves is the tree already tested, so every job skips;
           # the run itself counts as a base.
-          develop_base() {
+          main_base() {
             local err="${RUNNER_TEMP}/proven.err"
             if ! base=$(go run ./hack/proven base "$head" 2>"$err"); then
               sed 's/^/proven: /' "$err" >&2
-              echo "::warning::no green run on develop to diff against; running the e2e"
+              echo "::warning::no green run on main to diff against; running the e2e"
               everything
               exit 0
             fi
@@ -442,33 +428,20 @@ jobs:
               printf 'go=false\nlint=false\nshellcheck=false\nchart=false\nrehearsal=false\n' >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "base: ${base}, a proven develop commit" >&2
+            echo "base: ${base}, a proven main commit" >&2
           }
           mode=""
           base=""
           head=""
-          if [ "$REF_INPUT" = develop ]; then
-            # ci.yaml's test-develop, after a back-merge. Its push came from the
-            # release job's token, which starts no run, so develop's last proven commit
-            # is the tree before the merge, and the diff is what the release brought: its
-            # images and pins, scoped like any other develop push.
-            mode=e2e
-            head=$(git rev-parse HEAD)
-            printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
-            develop_base
-          elif [ -n "$REF_INPUT" ]; then
-            reason="a called run for another ref"
-          elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = develop ]; then
+          if [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
             mode="pr"
             base=$PR_BASE
             head=$PR_HEAD
-            printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
-          elif [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/develop ]; then
+          elif [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; then
             mode=e2e
             head=$HEAD
-            printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
-            develop_base
-          elif [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; then
+            main_base
+          elif [ "$EVENT_NAME" = push ] && [[ "$REF" = refs/heads/release/* ]]; then
             # The release job's own question, asked before it runs: a push whose net
             # change since the last s5n-v* tag is the two release files is an automatic
             # release, and that diff is what this run proves.
@@ -482,12 +455,11 @@ jobs:
               mode=bump
               base=$since
               head=$HEAD
-              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             elif [ -z "$decision" ]; then
               echo "::warning::hack/release could not decide whether this push is a release; running the e2e"
               reason="hack/release could not decide whether this push is a release"
             elif [ "$inert" = true ]; then
-              # Since the last tag main took only files that ship nothing and that no
+              # Since the last tag this branch took only files that ship nothing and that no
               # e2e asserts: there is nothing to scope, and the release job refuses too.
               echo "only inert files changed since the last tag: nothing a test reads moved" >&2
               printf 'e2e=false\napps=\nplatform=false\nscenarios=\ncells=false\noldbox=false\n' >> "$GITHUB_OUTPUT"
@@ -500,23 +472,21 @@ jobs:
               mode=bump
               base=$since
               head=$HEAD
-              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             else
-              reason="a push to main with no release tag to diff from"
+              reason="a push to a release branch with no release tag to diff from"
             fi
-          elif [ "$EVENT_NAME" = pull_request ] && [ "$PR_BASE_REF" = main ]; then
-            # A bump into main is tested here, on main's merge ref -- the tree it ships --
+          elif [ "$EVENT_NAME" = pull_request ] && [[ "$PR_BASE_REF" = release/* ]]; then
+            # A bump into a release branch is tested here, on its merge ref -- the tree it ships --
             # scoped by its own diff (an inert file beside it is passed over).
             images=""
             if images=$(go run ./hack/release images "$PR_BASE" "$PR_HEAD" 2>"${RUNNER_TEMP}/images.err"); then :; fi
             sed 's/^/images: /' "${RUNNER_TEMP}/images.err" >&2
             if [ "$images" = "images=true" ]; then
               # From the merge base: Renovate rebases only on a conflict, so a
-              # branch behind main must not count main's newer bumps as its own.
+              # branch behind its base must not count the base's newer bumps as its own.
               mode=bump
               base=$(git merge-base "$PR_BASE" "$PR_HEAD")
               head=$PR_HEAD
-              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             elif [ -z "$images" ]; then
               echo "::warning::hack/release could not decide whether this is an image bump; running the e2e"
               reason="hack/release could not decide whether this is an image bump"
@@ -524,10 +494,9 @@ jobs:
               mode="pr"
               base=$PR_BASE
               head=$PR_HEAD
-              printf 'head=%s\n' "$head" >> "$GITHUB_OUTPUT"
             fi
           else
-            reason="not a push to develop or a pull request into develop or main"
+            reason="not a push to, or a pull request into, main or a release branch"
           fi
           if [ -z "$mode" ]; then
             echo "${reason}: everything runs" >&2
@@ -580,7 +549,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -613,7 +582,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:
@@ -709,7 +678,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:
@@ -757,16 +726,16 @@ jobs:
   # tree-box host, and the old install is the point. The scenario and every assertion
   # live in hack/e2e/scenarios/old-box.sh; hack/changes' `oldbox` output selects it for
   # the update and stone code, the floor hook, the chart's annotations and the leg's own
-  # files, plus every push to main. The timeout starts at 25 minutes.
+  # files, plus every push to a release branch. The timeout starts at 25 minutes.
   e2e-k0s-old-box:
     needs: [changes, images]
-    if: needs.changes.outputs.oldbox == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: needs.changes.outputs.oldbox == 'true' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:
@@ -917,7 +886,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:
@@ -1002,7 +971,7 @@ jobs:
   #
   # `-apps` is the changes job's selection, space-separated: the cells that prove those
   # apps and no others, packed the same way. An empty one prints every app's cell,
-  # which is a push to develop and a run on main, and `cells` is what says a
+  # which is a first push to main or a release branch, and `cells` is what says a
   # platform-only bump runs none of them.
   e2e-cells:
     needs: [changes]
@@ -1015,7 +984,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -1063,7 +1032,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:
@@ -1143,7 +1112,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -1189,7 +1158,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         with:

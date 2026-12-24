@@ -146,7 +146,7 @@ func valuesFixture(sonarrEnabled bool) string {
 func newRepo(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "develop")
+	gitIn(t, dir, "init", "-q", "-b", "main")
 	writeFile(t, dir, "code.go", "package main\n")
 	writeFile(t, dir, "docs/guide.md", "one\n")
 	writeFile(t, dir, "charts/s5n/catalog.yaml", testCatalog)
@@ -781,7 +781,7 @@ func TestE2EFromGit(t *testing.T) {
 		t.Fatalf("documentation only: %+v, %v; want the e2e skipped", v, err)
 	}
 
-	// One app's file on top of it: a push to develop is scoped to that app by the
+	// One app's file on top of it: a push to main is scoped to that app by the
 	// same allowlist a pull request into it is.
 	writeFile(t, dir, "hack/e2e/apps/sonarr.sh", "values() { :; }\n")
 	writeFile(t, dir, "charts/s5n/catalog.yaml", testCatalog)
@@ -825,7 +825,7 @@ func TestE2EFromGit(t *testing.T) {
 
 // TestTheRPCFilterSelectsItsTwoApps: the filter fronts rTorrent's XML-RPC port and is
 // Flood's SCGI door to that client, so a change to it runs both apps' cells and the
-// torrent group that carries the callers -- on a push to develop as on a pull request.
+// torrent group that carries the callers -- on a push to main as on a pull request.
 func TestTheRPCFilterSelectsItsTwoApps(t *testing.T) {
 	dir, seed := newRepo(t)
 	r := repo{root: dir}
@@ -854,7 +854,7 @@ func TestTheRPCFilterSelectsItsTwoApps(t *testing.T) {
 }
 
 // TestPRFromGit is a pull request's half: the base is the merge base of its two
-// shas, so code develop gained after the branch point is not the pull request's
+// shas, so code main gained after the branch point is not the pull request's
 // to answer for.
 func TestPRFromGit(t *testing.T) {
 	dir, seed := newRepo(t)
@@ -866,14 +866,14 @@ func TestPRFromGit(t *testing.T) {
 	commitAll(t, dir, "docs: a second paragraph")
 	docs := headOf(t, dir)
 
-	// develop moves on with code while the pull request is open, so its tip is
+	// main moves on with code while the pull request is open, so its tip is
 	// not an ancestor of the branch's head and a two-dot diff would be empty.
-	gitIn(t, dir, "checkout", "-q", "develop")
+	gitIn(t, dir, "checkout", "-q", "main")
 	writeFile(t, dir, "code.go", "package main\n\n// more\n")
 	commitAll(t, dir, "code: a line")
-	develop := headOf(t, dir)
+	main := headOf(t, dir)
 
-	if v, err := r.pr(develop, docs); err != nil || v.Run {
+	if v, err := r.pr(main, docs); err != nil || v.Run {
 		t.Fatalf("documentation-only pull request: %+v, %v; want the e2e skipped", v, err)
 	}
 
@@ -883,7 +883,7 @@ func TestPRFromGit(t *testing.T) {
 	writeFile(t, dir, "internal/migrate/deluge/rewrite.go", "package deluge\n")
 	commitAll(t, dir, "deluge: a rewriter")
 	app := headOf(t, dir)
-	if v, err := r.pr(develop, app); err != nil || !v.Run || v.All || strings.Join(v.Apps, " ") != "deluge" {
+	if v, err := r.pr(main, app); err != nil || !v.Run || v.All || strings.Join(v.Apps, " ") != "deluge" {
 		t.Fatalf("an app's pull request: %+v, %v; want deluge alone", v, err)
 	}
 
@@ -896,7 +896,7 @@ func TestPRFromGit(t *testing.T) {
 	if v, err := r.pr("", docs); err != nil || !v.Run || !v.All {
 		t.Fatalf("no base sha: %+v, %v; want the e2e to run", v, err)
 	}
-	if v, err := r.pr(develop, strings.Repeat("0", 40)); err != nil || !v.Run || !v.All {
+	if v, err := r.pr(main, strings.Repeat("0", 40)); err != nil || !v.Run || !v.All {
 		t.Fatalf("all-zero head: %+v, %v; want the e2e to run", v, err)
 	}
 
@@ -908,7 +908,7 @@ func TestPRFromGit(t *testing.T) {
 	// Unrelated histories: no merge base to diff from.
 	gitIn(t, dir, "checkout", "-q", "--orphan", "stranger")
 	commitAll(t, dir, "an unrelated root")
-	if v, err := r.pr(develop, headOf(t, dir)); err != nil || !v.Run || !v.All {
+	if v, err := r.pr(main, headOf(t, dir)); err != nil || !v.Run || !v.All {
 		t.Fatalf("no merge base: %+v, %v; want the e2e to run", v, err)
 	}
 }
@@ -964,7 +964,7 @@ func imageFixture(sonarr, radarr, tenG string) string {
 }
 
 // TestABumpScopesItsOwnDiff is the rule that keeps an image bump cheap: the pull request
-// is tested by develop, but what it runs is the diff it carries. A moved app image is that
+// is tested by main, but what it runs is the diff it carries. A moved app image is that
 // app's cells and groups; a moved pin is the platform scenarios and no cell; both are the
 // union; anything else is the whole matrix, because the file set is the release's.
 func TestABumpScopesItsOwnDiff(t *testing.T) {
@@ -1103,7 +1103,7 @@ func TestABumpFromGit(t *testing.T) {
 	}
 }
 
-// TestAReleasePushScopesTheTagDiff is a push to main that is an automatic release: the
+// TestAReleasePushScopesTheTagDiff is a push to a release branch that is an automatic release: the
 // diff since the last s5n-v* tag is what the e2e proves, by the rule a bump's pull request
 // gets. Two bumps merged one after the other are both in it, and a push that carries
 // anything else is the full matrix.
@@ -1142,8 +1142,8 @@ func TestAReleasePushScopesTheTagDiff(t *testing.T) {
 			want: "e2e=true\napps=\nplatform=true\nscenarios=\ncells=true\noldbox=false\n" + allJobsLine,
 		},
 		{
-			// A Go module bump is a dependency update on develop and a maintainer's
-			// change on main: a push to main is never given the dependency skip, and
+			// A Go module bump is a dependency update on main and a maintainer's
+			// change on a release branch: a push there is never given the dependency skip, and
 			// this is the row that says so.
 			name:    "a Go module bump",
 			commits: []commit{{"go.mod", goModBumped}, {"go.sum", goSumBumped}},
@@ -1461,7 +1461,7 @@ func TestAWorkflowPinIsALineThatPins(t *testing.T) {
 }
 
 // TestADependencyUpdateRunsNoE2EOnDevelop is her ruling of Dec 11: a dependency update's
-// own paths change what a build downloads, not what an e2e asserts, so develop runs none of
+// own paths change what a build downloads, not what an e2e asserts, so main runs none of
 // it -- on the pull request and on the push that merges it. A moved platform pin is the
 // exception and is the platform scenarios alone, and a path beside the dependency files is
 // selected exactly as it is today. main never asks this question: its own two paths are
@@ -1486,7 +1486,7 @@ func TestADependencyUpdateRunsNoE2EOnDevelop(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
-		push     bool // a push to develop rather than a pull request into it
+		push     bool // a push to main rather than a pull request into it
 		writes   map[string]string
 		want     string // verdictLine: what the changes job prints
 		reasonIn []string
@@ -1632,7 +1632,7 @@ func TestAPlatformPinJoinsTheSelectionAndAStructuralEditRunsEveryApp(t *testing.
 
 	for _, tc := range []struct {
 		name   string
-		push   bool // a push to develop rather than a pull request into it
+		push   bool // a push to main rather than a pull request into it
 		writes map[string]string
 		remove []string
 		want   string // verdictLine: what the changes job prints
@@ -1962,7 +1962,7 @@ func TestAK0sChangeRunsThePlatformScenarios(t *testing.T) {
 // k0sChangeCase is one row of the k0s selection table.
 type k0sChangeCase struct {
 	name      string
-	pr        bool // a pull request rather than a push to develop
+	pr        bool // a pull request rather than a push to main
 	writes    map[string]string
 	apps      []string
 	all       bool

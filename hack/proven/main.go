@@ -1,17 +1,10 @@
-// Command proven checks whether a commit's tree has already passed CI on develop or main.
+// Command proven checks whether a commit's tree has already passed CI on main.
 //
 // A commit is proven by any one of:
-//   - a ci.yaml run on develop or main, event push, completed and successful, on that sha;
+//   - a ci.yaml run on main, event push, completed and successful, on that sha;
 //   - a completed successful ci.yaml pull-request run on that sha whose pull request
-//     targets develop and whose base sha is an ancestor of it: the merge ref the run
-//     tested was that commit's own tree (a fast-forward landing);
-//   - a successful s5n/develop-tests commit status on it, created by github-actions[bot]
-//     (test-develop's green after a back-merge).
-//
-// A main push that was scoped as an automatic release still proves: a main sha reaches
-// develop's first-parent history only by fast-forward, when develop has nothing main lacks,
-// so both branches run the same suite and main's scoped run diffs from a proven commit;
-// a merge back-merge makes a new sha with main on its second parent, which base never walks.
+//     targets main and whose base sha is an ancestor of it: the merge ref the run
+//     tested was that commit's own tree (a fast-forward landing).
 //
 // GitHub clears a run's pull_requests once its pull request is closed or merged, which
 // is when rule 2 is asked, so a completed run's pull request is read from
@@ -38,9 +31,8 @@ import (
 )
 
 const (
-	branchDevelop = "develop"
-	branchMain    = "main"
-	success       = "success"
+	branchMain = "main"
+	success    = "success"
 )
 
 type apiFunc func(endpoint string) ([]byte, error)
@@ -131,10 +123,7 @@ func (o options) prove(sha string) (proof, reason string, err error) {
 	if proof, err = o.provePush(sha); err != nil || proof != "" {
 		return proof, "", err
 	}
-	if proof, err = o.proveStatus(sha); err != nil || proof != "" {
-		return proof, "", err
-	}
-	return "", "no successful push to develop or main, no successful pull request into develop, and no successful s5n/develop-tests status from github-actions[bot]", nil
+	return "", "no successful push to main and no successful pull request into main", nil
 }
 
 func (o options) provePullRequest(sha string) (string, error) {
@@ -201,7 +190,7 @@ func (o options) mergeHeadPRs(sha string) ([]pullRequest, error) {
 
 func (o options) proveCandidates(runID int64, candidates []pullRequest, sha string) string {
 	for _, p := range candidates {
-		if p.Base.Ref != branchDevelop {
+		if p.Base.Ref != branchMain {
 			continue
 		}
 		ancestor, err := o.isAncestor(p.Base.SHA, sha)
@@ -219,11 +208,6 @@ func (o options) provePush(sha string) (string, error) {
 		return "", err
 	}
 	for _, r := range runs.WorkflowRuns {
-		if isSuccessfulPushRun(r, sha, branchDevelop) {
-			return fmt.Sprintf("run %d: push to develop", r.ID), nil
-		}
-	}
-	for _, r := range runs.WorkflowRuns {
 		if isSuccessfulPushRun(r, sha, branchMain) {
 			return fmt.Sprintf("run %d: push to main", r.ID), nil
 		}
@@ -233,19 +217,6 @@ func (o options) provePush(sha string) (string, error) {
 
 func isSuccessfulPushRun(r workflowRun, sha, branch string) bool {
 	return r.Event == "push" && r.HeadBranch == branch && r.HeadSHA == sha && r.Status == "completed" && r.Conclusion == success
-}
-
-func (o options) proveStatus(sha string) (string, error) {
-	var statuses []commitStatus
-	if err := o.get(o.statusesEndpoint(sha), &statuses); err != nil {
-		return "", err
-	}
-	for _, s := range statuses {
-		if s.Context == "s5n/develop-tests" && s.State == success && s.Creator.Login == "github-actions[bot]" {
-			return "status s5n/develop-tests", nil
-		}
-	}
-	return "", nil
 }
 
 func (o options) get(endpoint string, v any) error {
@@ -265,10 +236,6 @@ func (o options) runsEndpoint(event, sha string) string {
 
 func (o options) pullsEndpoint(sha string) string {
 	return "repos/" + o.repo + "/commits/" + sha + "/pulls?per_page=100"
-}
-
-func (o options) statusesEndpoint(sha string) string {
-	return "repos/" + o.repo + "/commits/" + sha + "/statuses?per_page=100"
 }
 
 type workflowRuns struct {
@@ -301,14 +268,6 @@ type pullRequest struct {
 type gitRef struct {
 	Ref string `json:"ref"`
 	SHA string `json:"sha"`
-}
-
-type commitStatus struct {
-	Context string `json:"context"`
-	State   string `json:"state"`
-	Creator struct {
-		Login string `json:"login"`
-	} `json:"creator"`
 }
 
 func (o options) resolve(arg string) (string, error) {
