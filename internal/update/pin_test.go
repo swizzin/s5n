@@ -263,7 +263,7 @@ func TestARebuiltTagMovesABoxThatIsCurrent(t *testing.T) {
 	if len(res.Steps) != 1 || res.Steps[0].From != "0.4.0" || res.Steps[0].To != "0.4.0" {
 		t.Fatalf("steps = %+v, want one step on the same release", res.Steps)
 	}
-	if !strings.Contains(h.out.String(), "s5n 0.4.0 · 1 step · sonarr moves") {
+	if !strings.Contains(h.out.String(), "s5n 0.4.0 · 1 step · sonarr will update") {
 		t.Fatalf("the heading does not name the move:\n%s", h.out)
 	}
 	if !strings.Contains(h.out.String(), "sonarr: 5.0 was rebuilt") {

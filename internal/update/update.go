@@ -185,7 +185,8 @@ type StepPlan struct {
 	Step
 	// Moving is the apps whose image differs between the releases; the subset
 	// with state to copy is what a step stops and snapshots.
-	Moving []string
+	Moving     []string
+	Restarting []string
 	// Images is each moving app's image on either side; a missing variant has a
 	// zero reference, which makes the copy refuse.
 	Images map[string]ImageChange
@@ -251,6 +252,7 @@ type Result struct {
 	answerWaits   bool
 	revision      int
 	playbackNext  []PlaybackHold
+	restartsErr   error
 
 	// values are this run's effective values, which name the instances copied.
 	values map[string]any
@@ -654,7 +656,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	}
 	// The old side of every comparison is the chart Helm deployed, read from its
 	// record: the box is already running it, so it is not pulled or verified
-	// again. A record without variants.yaml would compare as "no image moves"
+	// again. A record without variants.yaml would compare as "no app will update"
 	// and skip a step's snapshots, so that one case pulls the release instead.
 	fromChart := installed.Chart
 	if len(fromChart.Variants) == 0 {
@@ -828,6 +830,13 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 	if err := u.State.Save(res.state); err != nil {
 		return res, err
 	}
+	if len(res.Steps) > 0 {
+		current, err := playbackCurrentComparison(sb, fromChart, installed.Values, values, records, state.Playback, holds)
+		if err == nil {
+			err = planRestarts(res.Steps, fromChart, current, stepCharts, newPlaybackTargets(ctx, sb, applyOpts, installed.Values), holds)
+		}
+		res.restartsErr = err
+	}
 	return res, nil
 }
 
@@ -983,6 +992,12 @@ func (u *Updater) reportPlan(res Result, opts Options) {
 // app the chart moves stays.
 func reportPlanSteps(r say.Reporter, res Result) {
 	r.Line(planHeading(res))
+	if apps := restartingApps(res.Steps); len(apps) > 0 {
+		r.Detail("will restart: " + andList(apps))
+	}
+	if res.restartsErr != nil {
+		r.Rows([]say.Row{{Mark: say.MarkNeeds, Facts: []string{"box can't tell which other apps will restart", res.restartsErr.Error()}}})
+	}
 	if res.Retried != "" {
 		// The heading names the release; this row says why it is that one and
 		// not the newest published.
@@ -992,11 +1007,7 @@ func reportPlanSteps(r say.Reporter, res Result) {
 	if len(res.Steps) > 1 {
 		rows := make([]say.Row, 0, len(res.Steps))
 		for _, step := range res.Steps {
-			facts := []string{"no image moves"}
-			if len(step.Moving) > 0 {
-				facts = []string{movingNames(step) + " move"}
-			}
-			rows = append(rows, say.Row{Mark: say.MarkNote, Name: step.From + " → " + step.To, Facts: facts})
+			rows = append(rows, say.Row{Mark: say.MarkNote, Name: step.From + " → " + step.To, Facts: willChange(movingNames(step), len(step.Restarting))})
 		}
 		r.Rows(rows)
 	}
@@ -1025,7 +1036,7 @@ func reportPlanSteps(r say.Reporter, res Result) {
 				continue
 			}
 			held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
-				Facts: []string{"is moved without a copy of its config"},
+				Facts: []string{"will update without a copy of its config"},
 				Why:   "if its new image fails, box has no copy to put back"})
 		}
 		for _, app := range step.Held {
@@ -1037,7 +1048,7 @@ func reportPlanSteps(r say.Reporter, res Result) {
 			h := res.holds[app]
 			held = append(held, say.Row{Mark: say.MarkNeeds, Name: app,
 				Facts: []string{"held at " + h.At.Label() + " after a rollback"},
-				Why:   "it moves again when a release pins something other than " + h.Avoiding.Label()})
+				Why:   "it will update again when a release pins something other than " + h.Avoiding.Label()})
 		}
 	}
 	r.Rows(held)
@@ -1157,16 +1168,7 @@ func chartMovedPastPins(answers []pin.Answer, chart release.Chart, values map[st
 // planHeading is the update's first line: what moves, in how many steps.
 func planHeading(res Result) string {
 	facts := []string{plural(len(res.Steps), "step", "steps")}
-	apps := movingText(res.Steps)
-	if apps == "" {
-		facts = append(facts, "no image moves")
-	} else {
-		verb := "move"
-		if strings.Count(apps, ",") == 0 && !strings.Contains(apps, " and ") {
-			verb = "moves"
-		}
-		facts = append(facts, apps+" "+verb)
-	}
+	facts = append(facts, willChange(movingText(res.Steps), len(restartingApps(res.Steps)))...)
 	if res.Installed == res.Target {
 		// A step on the same release is a values pin that moved.
 		return fmt.Sprintf("%s %s · %s", res.Name, res.Installed, strings.Join(facts, " · "))

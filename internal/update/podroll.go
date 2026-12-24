@@ -65,15 +65,9 @@ func ComparePodRoll(current, target release.Chart, currentValues, targetValues m
 	if len(currentSets) == 0 {
 		return PodRoll{}, fmt.Errorf("current release: chart renders no StatefulSet for %s", app)
 	}
-	targetValuesNow := cloneValues(targetValues)
-	if len(holds) > 0 {
-		overlay, _, err := HoldValues(target, targetValues, holds)
-		if err != nil {
-			return PodRoll{}, fmt.Errorf("target release: %w", err)
-		}
-		if len(overlay) > 0 {
-			overlayValues(targetValuesNow, overlay)
-		}
+	targetValuesNow, err := valuesWithHolds(target, targetValues, holds)
+	if err != nil {
+		return PodRoll{}, fmt.Errorf("target release: %w", err)
 	}
 	targetSets, err := renderAppSets(target, targetValuesNow, app)
 	if err != nil {
@@ -110,6 +104,19 @@ func ComparePodRoll(current, target release.Chart, currentValues, targetValues m
 	return PodRoll{App: app, Kind: PodRollBeyondImage}, nil
 }
 
+func valuesWithHolds(chart release.Chart, values map[string]any, holds []snapshot.Hold) (map[string]any, error) {
+	out := cloneValues(values)
+	if len(holds) == 0 {
+		return out, nil
+	}
+	overlay, _, err := HoldValues(chart, values, holds)
+	if err != nil {
+		return nil, err
+	}
+	overlayValues(out, overlay)
+	return out, nil
+}
+
 // renderedPodTemplate is the normalized part of a StatefulSet pod template: its
 // labels, annotations and whole pod spec.
 type renderedPodTemplate struct {
@@ -121,40 +128,47 @@ type renderedPodTemplate struct {
 // renderAppSets renders one chart and returns the canonical pod template of each
 // StatefulSet whose pod template carries s5n.io/app == app, keyed by StatefulSet name.
 func renderAppSets(chart release.Chart, values map[string]any, app string) (map[string]string, error) {
+	sets, err := renderSets(chart, values)
+	if err != nil {
+		return nil, err
+	}
+	return sets[app], nil
+}
+
+func renderSets(chart release.Chart, values map[string]any) (map[string]map[string]string, error) {
 	rendered, err := chart.Render(values)
 	if err != nil {
 		return nil, err
 	}
-	sets := map[string]*appsv1.StatefulSet{}
+	out := map[string]map[string]string{}
 	for _, name := range sortedRenderedNames(rendered) {
 		// Helm renders NOTES.txt with the templates and removes it before the
 		// release manifest; it is text, not a Kubernetes resource.
 		if strings.HasSuffix(name, "NOTES.txt") {
 			continue
 		}
-		docs, err := appStatefulSets(name, rendered[name], app)
+		docs, err := appStatefulSets(name, rendered[name])
 		if err != nil {
 			return nil, err
 		}
 		for _, set := range docs {
-			if _, dup := sets[set.Name]; dup {
+			app := set.Spec.Template.Labels[appLabel]
+			if _, dup := out[app][set.Name]; dup {
 				return nil, fmt.Errorf("rendered template %s: StatefulSet %s rendered twice for %s", name, set.Name, app)
 			}
-			sets[set.Name] = set
+			template, err := json.Marshal(renderedPodTemplate{
+				Labels:      set.Spec.Template.Labels,
+				Annotations: set.Spec.Template.Annotations,
+				Spec:        set.Spec.Template.Spec,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("StatefulSet %s pod template: %w", set.Name, err)
+			}
+			if out[app] == nil {
+				out[app] = map[string]string{}
+			}
+			out[app][set.Name] = string(template)
 		}
-	}
-	out := make(map[string]string, len(sets))
-	for name, set := range sets {
-		view := renderedPodTemplate{
-			Labels:      set.Spec.Template.Labels,
-			Annotations: set.Spec.Template.Annotations,
-			Spec:        set.Spec.Template.Spec,
-		}
-		template, err := json.Marshal(view)
-		if err != nil {
-			return nil, fmt.Errorf("StatefulSet %s pod template: %w", name, err)
-		}
-		out[name] = string(template)
 	}
 	return out, nil
 }
@@ -169,8 +183,8 @@ func sortedRenderedNames(rendered map[string]string) []string {
 }
 
 // appStatefulSets decodes one rendered template's documents and keeps the
-// StatefulSets whose pod template carries s5n.io/app == app.
-func appStatefulSets(template, body, app string) ([]*appsv1.StatefulSet, error) {
+// StatefulSets whose pod template carries s5n.io/app.
+func appStatefulSets(template, body string) ([]*appsv1.StatefulSet, error) {
 	dec := yaml.NewDecoder(strings.NewReader(body))
 	var out []*appsv1.StatefulSet
 	for {
@@ -189,7 +203,11 @@ func appStatefulSets(template, body, app string) ([]*appsv1.StatefulSet, error) 
 		if err != nil {
 			return nil, err
 		}
-		if !ok || set.Spec.Template.Labels[appLabel] != app {
+		if !ok {
+			continue
+		}
+		app := set.Spec.Template.Labels[appLabel]
+		if app == "" {
 			continue
 		}
 		if set.Name == "" {

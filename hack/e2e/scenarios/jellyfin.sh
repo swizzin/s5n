@@ -597,7 +597,7 @@ if after.get("lastCheck") != two.get("lastCheck") or after.get("playback") != tw
     sys.exit("a wake that was not due moved lastCheck or the hold")
 out1 = open(out1_path, encoding="utf-8").read()
 out2 = open(out2_path, encoding="utf-8").read()
-heading = f"s5n {base} → {target} · 1 step · prowlarr moves"
+heading = f"s5n {base} → {target} · 1 step · prowlarr will update"
 if heading not in out1:
     sys.exit(f"the held update did not plan only prowlarr's move ({heading!r}):\n{out1[:4000]}")
 row = f"1 stream ({user}) playing — update held at {tag} until {label(h['deadline'])}"
@@ -660,7 +660,7 @@ if (step.get("from"), step.get("to"), step.get("outcome")) != (target, target, "
 if "jellyfin" not in (step.get("moved") or []):
     sys.exit(f"the clearing step did not move Jellyfin: {step}")
 out = open(out_path, encoding="utf-8").read()
-for want in (f"s5n {target} · 1 step · jellyfin moves",
+for want in (f"s5n {target} · 1 step · jellyfin will update",
              "nobody is playing, playback hold cleared"):
     if want not in out:
         sys.exit(f"the clearing output lacks {want!r}:\n{out[:4000]}")
@@ -773,7 +773,7 @@ row = (f"1 stream ({user}) playing — the playback hold ended at "
        f"{label(old['deadline'])}. Updating anyway")
 if row not in out:
     sys.exit(f"the deadline output lacks {row!r}:\n{out[:4000]}")
-if f"s5n {target} · 1 step · jellyfin moves" not in out:
+if f"s5n {target} · 1 step · jellyfin will update" not in out:
     sys.exit(f"the deadline output did not apply the held image's move:\n{out[:4000]}")
 step = state.get("lastStep") or {}
 if (step.get("from"), step.get("to"), step.get("outcome")) != (target, target, "ok"):

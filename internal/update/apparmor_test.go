@@ -41,7 +41,7 @@ func TestAChangedGrantAnswerReappliesACurrentBox(t *testing.T) {
 	if len(res.Steps[0].Moving) != 0 {
 		t.Fatalf("moving = %v, want no image move for a grant answer change", res.Steps[0].Moving)
 	}
-	if !strings.Contains(h.out.String(), "s5n 0.4.0 · 1 step · no image moves") {
+	if !strings.Contains(h.out.String(), "s5n 0.4.0 · 1 step · no app will update") {
 		t.Fatalf("the plan does not name the same-release step:\n%s", h.out)
 	}
 	if h.confirm.asks != 1 {
@@ -151,7 +151,7 @@ func TestAChangedGrantAnswerWithANewerChartTakesTheNormalStep(t *testing.T) {
 	if len(h.app.calls) == 0 || h.app.calls[0].ChartVersion != "0.5.0" {
 		t.Fatalf("applies = %+v, want the 0.5.0 step applied", h.app.calls)
 	}
-	if !strings.Contains(h.out.String(), "s5n 0.4.0 → 0.5.0 · 1 step · sonarr moves") {
+	if !strings.Contains(h.out.String(), "s5n 0.4.0 → 0.5.0 · 1 step · sonarr will update") {
 		t.Fatalf("the plan is not the normal release move:\n%s", h.out)
 	}
 }
