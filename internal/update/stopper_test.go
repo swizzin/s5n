@@ -5,7 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 )
@@ -51,8 +53,8 @@ func TestInstancesTellsACopyFromAKilledRun(t *testing.T) {
 		if err != nil || len(got) != 1 {
 			t.Fatalf("Instances = %v, %v", got, err)
 		}
-		if got[0].StoppedToCopy != stopped || got[0].Copying != copying {
-			t.Errorf("%s: stopped %v copying %v, want %v and %v", when, got[0].StoppedToCopy, got[0].Copying, stopped, copying)
+		if got[0].StoppedToCopy != stopped || got[0].Updating != copying {
+			t.Errorf("%s: stopped %v copying %v, want %v and %v", when, got[0].StoppedToCopy, got[0].Updating, stopped, copying)
 		}
 	}
 	by := func(id string) {
@@ -77,7 +79,20 @@ func TestInstancesTellsACopyFromAKilledRun(t *testing.T) {
 	if err := w.Scale(ctx, "sonarr", 1); err != nil {
 		t.Fatal(err)
 	}
-	check("started again", false, false)
+	by(thisProcess())
+	check("started again, before its pod is ready", false, true)
+	pod := instancePod("sonarr", "sonarr", true, time.Now(), 0, time.Time{}, "")
+	if _, err := cs.CoreV1().Pods("testbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	check("its new pod is ready", false, false)
+	pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	if _, err := cs.CoreV1().Pods("testbox").Update(ctx, pod, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	check("its new pod isn't ready yet", false, true)
+	by("boot.1.1")
+	check("the update ended without a ready pod", false, false)
 
 	// A run killed between its mark and its stop leaves the generation the next one marks (#557).
 	set, err := cs.AppsV1().StatefulSets("testbox").Get(ctx, "sonarr", metav1.GetOptions{})
