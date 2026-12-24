@@ -48,7 +48,7 @@ func TestTheUpdateScreenIsTheReference(t *testing.T) {
 	}
 	snapshotAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).In(time.Local).Format("15:04")
 	want := strings.Join([]string{
-		"s5n 0.5.0 → 0.6.0 · 1 step · sonarr moves",
+		"s5n 0.5.0 → 0.6.0 · 1 step · sonarr will update",
 		"",
 		"✓ snapshots      sonarr · 6s",
 		"✓ 0.5.0 → 0.6.0  41s",

@@ -176,7 +176,7 @@ The transcript is the screen's lines with timestamps, plus the detail lines the 
 leaves out. Reading the log is reading the run in order.
 
 ```
-2026-11-23T07:55:00Z  s5n 0.6.2 → 0.6.3 · 1 step · prowlarr and sonarr move
+2026-11-23T07:55:00Z  s5n 0.6.2 → 0.6.3 · 1 step · prowlarr and sonarr will update
 2026-11-23T07:55:00Z  
 2026-11-23T07:55:06Z  ✓ snapshots      prowlarr, sonarr · 6s
 2026-11-23T07:55:06Z  wiring sonarr/downloadclient: ok (updated from 3.0.0)
@@ -208,7 +208,7 @@ Not `the data and the config are on the same filesystem`.
 A step that moved two apps, one of which was put back:
 
 ```
-s5n 0.6.2 → 0.6.3 · 1 step · prowlarr and sonarr move
+s5n 0.6.2 → 0.6.3 · 1 step · prowlarr and sonarr will update
 
 ✓ snapshots      prowlarr, sonarr · 6s
 ✓ 0.6.2 → 0.6.3  41s

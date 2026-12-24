@@ -137,15 +137,7 @@ func (u *Updater) planPlayback(
 		return out
 	}
 	compareCurrent, currentErr := playbackCurrentComparison(sb, fromChart, deployedValues, targetValues, records, existing, holds)
-	targets := &playbackTargets{
-		ctx:      ctx,
-		sb:       sb,
-		opts:     applyOpts,
-		deployed: deployedValues,
-		reporter: &say.Plain{},
-		values:   map[string]map[string]any{},
-		errs:     map[string]error{},
-	}
+	targets := newPlaybackTargets(ctx, sb, applyOpts, deployedValues)
 	if full, err := targets.get(toChart); err == nil {
 		out.compareTarget = full
 		out.targetValues = full
@@ -210,6 +202,18 @@ type playbackTargets struct {
 	reporter say.Reporter
 	values   map[string]map[string]any
 	errs     map[string]error
+}
+
+func newPlaybackTargets(ctx context.Context, sb *seedbox.Seedbox, opts release.Options, deployed map[string]any) *playbackTargets {
+	return &playbackTargets{
+		ctx:      ctx,
+		sb:       sb,
+		opts:     opts,
+		deployed: deployed,
+		reporter: &say.Plain{},
+		values:   map[string]map[string]any{},
+		errs:     map[string]error{},
+	}
 }
 
 func (t *playbackTargets) get(ch release.Chart) (map[string]any, error) {
@@ -804,6 +808,7 @@ func cloneStepPlans(in []StepPlan) []StepPlan {
 	for i, sp := range in {
 		out[i] = sp
 		out[i].Moving = append([]string(nil), sp.Moving...)
+		out[i].Restarting = append([]string(nil), sp.Restarting...)
 		out[i].Held = append([]string(nil), sp.Held...)
 		out[i].HeldBack = append([]string(nil), sp.HeldBack...)
 		if sp.Images != nil {

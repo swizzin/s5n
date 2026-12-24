@@ -104,10 +104,39 @@ update_chart() {
     repin_variant "$dest/variants.yaml" "$1" "$2"
     shift 2
   done
+  if [ -n "${RESTART_ONLY:-}" ]; then
+    python3 - "$dest/values.yaml" "$RESTART_ONLY" <<'PY' || return 1
+import re, sys
+path, app = sys.argv[1:3]
+text = open(path, encoding="utf-8").read()
+new, n = re.subn(rf"(?m)^(  {app}:\n(?:(?!^  \S).*\n)*?    resources: )\{{\}}$", r"\1{requests: {cpu: 11m}}", text, count=1)
+if n != 1:
+    sys.exit(f"{path}: apps.{app} has no empty resources to change")
+open(path, "w", encoding="utf-8").write(new)
+PY
+  fi
   helm package "$dest" --destination "$WORK/charts" >/dev/null
   helm push "$WORK/charts/s5n-${version}.tgz" "oci://127.0.0.1:${REGISTRY_PORT}/charts" --plain-http >/dev/null
   sign_chart "$version" || return 1
   echo "  published s5n ${version}"
+}
+
+app_pods() {
+  $K -n "$NS" get pods -l s5n.io/app -o jsonpath='{range .items[*]}{.metadata.labels.s5n\.io/app}{" "}{.metadata.uid}{"\n"}{end}' | sort
+}
+
+plan_names_restarts() {
+  python3 - "$@" <<'PY'
+import re, sys
+before, after = ({tuple(l.split()) for l in open(p, encoding="utf-8") if l.strip()} for p in sys.argv[1:3])
+plan = open(sys.argv[3], encoding="utf-8").read().splitlines()[0]
+restarted = sorted({app for app, _ in before - after} - set(sys.argv[4:]))
+found = re.search(r"(\d+) more apps? will restart", plan)
+said = int(found.group(1)) if found else 0
+if said != len(restarted):
+    sys.exit(f"the plan said {said} more will restart, and these did: {restarted}\n{plan}")
+print(f"  the plan counted what restarted: {restarted}")
+PY
 }
 
 # update_chart_floor <dest> <version> <min-box>: this tree's chart at another version
@@ -637,7 +666,7 @@ EOF
   # The app the same step moves and box must leave alone: prowlarr's own image, retagged.
   retag_pinned "$prowlarr_repo" "$prowlarr_digest" "$MOVED_TAG" || { fail=1; return 0; }
 
-  update_chart "$WORK/chart-b" "$release_b" sonarr "$BROKEN_TAG" prowlarr "$MOVED_TAG"
+  RESTART_ONLY=qbittorrent update_chart "$WORK/chart-b" "$release_b" sonarr "$BROKEN_TAG" prowlarr "$MOVED_TAG"
 
   # ---- the step -------------------------------------------------------------
   # A release from before the platform layer is in the registry too, below the one this
@@ -648,6 +677,7 @@ EOF
   log "box update: the step moves both apps, and box puts sonarr back on the image it ran"
   update_b_started=$(date -u +%Y-%m-%dT%H:%M:%SZ) || true
   values_before_update=$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)
+  app_pods >"$WORK/pods-before-b.txt"
   if "$WORK/box" update --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" --record "$WORK/cluster.yaml" \
     --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
     --kubeconfig "$WORK/kubeconfig" >"$WORK/update-b.txt" 2>&1; then
@@ -655,6 +685,10 @@ EOF
   else
     cat "$WORK/update-b.txt"; fail=1; return 0
   fi
+  app_pods >"$WORK/pods-after-b.txt"
+  plan_names_restarts "$WORK/pods-before-b.txt" "$WORK/pods-after-b.txt" "$WORK/update-b.txt" sonarr prowlarr || fail=1
+  grep -qF "1 more app will restart" "$WORK/update-b.txt" ||
+    { echo "the plan does not count qbittorrent, whose pod changes and image doesn't:"; head -1 "$WORK/update-b.txt"; fail=1; }
   [ "$(sha256sum "$WORK/values.yaml" | cut -d' ' -f1)" = "$values_before_update" ] ||
     { echo "box update rewrote the values file"; fail=1; }
   dashboard_off_assert "after the update"

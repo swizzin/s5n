@@ -1,7 +1,9 @@
 package update
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -95,8 +97,24 @@ func (f *fakeCharts) publishVariants(version, minBox, upgradeFrom string, varian
 		Catalog:  f.catalog,
 		Variants: variants,
 		Digest:   chartDigest(version),
+		Archive:  emptyChart(version),
 	}
 	f.releases = append(f.releases, release.Published{Version: version, MinBox: minBox, UpgradeFrom: upgradeFrom})
+}
+
+func emptyChart(version string) []byte {
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	body := []byte("apiVersion: v2\nname: s5n\nversion: " + version + "\n")
+	if err := errors.Join(
+		tw.WriteHeader(&tar.Header{Name: "s5n/Chart.yaml", Mode: 0o644, Size: int64(len(body))}),
+		func() error { _, err := tw.Write(body); return err }(),
+		tw.Close(), gz.Close(),
+	); err != nil {
+		panic(err)
+	}
+	return out.Bytes()
 }
 
 // chartDigest is the manifest digest a pulled release carries: one per version, so a
@@ -663,7 +681,7 @@ func TestOneStepSnapshotsOnlyTheAppWhoseImageMoved(t *testing.T) {
 	if !reflect.DeepEqual(rec.Moved, []string{"sonarr"}) || rec.Gate != "" || rec.Error != "" {
 		t.Fatalf("LastStep = %+v, want the app it moved and no gate", rec)
 	}
-	if !strings.Contains(h.out.String(), "s5n 0.4.0 → 0.5.0 · 1 step · sonarr moves") {
+	if !strings.Contains(h.out.String(), "s5n 0.4.0 → 0.5.0 · 1 step · sonarr will update") {
 		t.Fatalf("plan line missing:\n%s", h.out)
 	}
 }
@@ -695,7 +713,7 @@ func TestAnAppWithNoSnapshotIsMovedWithoutACopy(t *testing.T) {
 	if len(h.snaps.takes) != 1 || !reflect.DeepEqual(h.snaps.takes[0].apps, []string{"radarr"}) {
 		t.Fatalf("takes = %+v, want one copy of radarr", h.snaps.takes)
 	}
-	if !strings.Contains(h.out.String(), "is moved without a copy of its config") {
+	if !strings.Contains(h.out.String(), "will update without a copy of its config") {
 		t.Fatalf("the plan does not mark sonarr as uncopied:\n%s", h.out)
 	}
 }
@@ -746,7 +764,7 @@ func TestAHeldAppIsNamedInThePlan(t *testing.T) {
 		t.Fatalf("applies = %+v, want the release applied at 0.5.0 and its hooks run after the gate", h.app.calls)
 	}
 	for _, want := range []string{
-		"0.4.0 → 0.5.0 · 1 step · no image moves",
+		"0.4.0 → 0.5.0 · 1 step · no app will update",
 		"sonarr",
 		"held at " + digestA + " by your values",
 	} {
@@ -783,9 +801,9 @@ func TestARollbackHoldIsNamedInThePlan(t *testing.T) {
 		t.Fatalf("a held-back app was stopped or copied: scales=%v takes=%+v", h.scales(), h.snaps.takes)
 	}
 	for _, want := range []string{
-		"0.4.0 → 0.5.0 · 1 step · no image moves",
+		"0.4.0 → 0.5.0 · 1 step · no app will update",
 		"held at 4.9.0 after a rollback",
-		"it moves again when a release pins something other than 5.0.0",
+		"it will update again when a release pins something other than 5.0.0",
 	} {
 		if !strings.Contains(h.out.String(), want) {
 			t.Fatalf("plan does not print %q:\n%s", want, h.out)
