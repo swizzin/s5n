@@ -20,7 +20,7 @@ name: prep tag
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [main, develop]
+    branches: [main, 'release/**']
     paths: ["Dockerfile.prep", "go.mod", "go.sum"]
 
 # The App's token does every write, so the job needs nothing from GITHUB_TOKEN:

@@ -58,7 +58,7 @@ func commitAll(t *testing.T, dir, msg string) {
 }
 
 // seedRepo builds a fixture history: the two chart files committed and tagged
-// s5n-v0.2.0, so a later commit is what a push to main would see.
+// s5n-v0.2.0, so a later commit is what a push to a release branch would see.
 func seedRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

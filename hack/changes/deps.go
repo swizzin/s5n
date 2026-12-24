@@ -11,7 +11,7 @@ import (
 )
 
 // The paths a dependency update moves change what a build downloads and what a toolchain
-// compiles with, never what an e2e asserts, so develop runs no e2e for one (her ruling,
+// compiles with, never what an e2e asserts, so main runs no e2e for one (her ruling,
 // Dec 11). docs/architecture.md, "CI and acceptance", has why main is still the gate.
 
 // depFiles are Go module updates': go mod tidy writes them, and nothing an e2e runs is

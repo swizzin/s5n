@@ -28,16 +28,16 @@
 # called workflow refuses a prerelease: an rc is only ever a tag push.
 #
 # A tag pushed with the default GITHUB_TOKEN starts no workflow, so the job that
-# decides a push to main may release (ci.yaml) cannot reach this one by pushing
+# decides a push to a release branch may release (ci.yaml) cannot reach this one by pushing
 # a tag: it calls this workflow, s5n family only, with the version and the ref
 # to build. Both triggers meet in `route`, the one place the family, the version
 # and the ref are decided; a job for a family whose turn it is not is skipped.
 #
 # route asks "called or tag push" of the version input, never of the event
 # name. A called workflow's `github` context is the caller's, so in the
-# release ci.yaml calls, the event is a `push` and the ref name `main`: a test
+# release ci.yaml calls, the event is a `push` and the ref name the branch: a test
 # for workflow_call here is false forever, and route took the tag-push branch
-# on `main`. inputs exist only under workflow_call, so a set version input is
+# on the branch. inputs exist only under workflow_call, so a set version input is
 # the one signal that survives, and it is also what makes the s5n steps
 # automatic (the version is one patch above the last s5n-v* tag and the chart
 # is packaged --version/--app-version).
@@ -57,7 +57,7 @@
 # and appVersion, exactly as it always has: the chart is bumped in the commit
 # that is tagged. An automatic chart release takes its version from the
 # tag/input and packages with `helm package --version/--app-version`, because
-# the workflow never commits to main: Chart.yaml still carries the previous
+# the workflow never commits: Chart.yaml still carries the previous
 # patch. The automatic version is checked to be the same major.minor as
 # Chart.yaml, one patch above the previous stable s5n-v* tag, and never a
 # prerelease.
@@ -89,7 +89,7 @@ on:
         required: true
         type: string
       ref:
-        description: "the ref to build: the tag the push to main created"
+        description: "the ref to build: the tag the push to the release branch created"
         required: true
         type: string
 
@@ -443,7 +443,7 @@ jobs:
       # The chart's own validation, against the stamped copy, then the package
       # and its push: the tree is not what ships, this copy is. An automated
       # release takes its version from the tag/input (Chart.yaml still carries
-      # the previous patch, because the workflow never commits to main); a
+      # the previous patch, because the workflow never commits); a
       # maintainer's tag already matches Chart.yaml, so helm reads it there.
       - name: package, lint and push the chart
         id: push
@@ -479,8 +479,8 @@ jobs:
     # not leave a GitHub release pointing at a tag nothing was published for.
     needs: [route, s5n-verify, s5n-image, s5n-chart]
     # The signing key is the release-signing environment's secret, not the
-    # repository's: only main and the s5n-v*/box-v* tags may deploy to it, so no
-    # pull request or develop run can read it. The three signing jobs name it.
+    # repository's: only release/* and the s5n-v*/box-v* tags may deploy to it, so no
+    # pull request or main run can read it. The three signing jobs name it.
     environment: release-signing
     runs-on: ubuntu-latest
     permissions:
@@ -535,8 +535,8 @@ jobs:
     needs: route
     if: needs.route.outputs.family == 'box'
     # The signing key is the release-signing environment's secret, not the
-    # repository's: only main and the s5n-v*/box-v* tags may deploy to it, so no
-    # pull request or develop run can read it. The three signing jobs name it.
+    # repository's: only release/* and the s5n-v*/box-v* tags may deploy to it, so no
+    # pull request or main run can read it. The three signing jobs name it.
     environment: release-signing
     runs-on: ubuntu-latest
     permissions:
@@ -607,8 +607,8 @@ jobs:
   sign-published-chart:
     if: github.event_name == 'workflow_dispatch' && inputs.sign != ''
     # The signing key is the release-signing environment's secret, not the
-    # repository's: only main and the s5n-v*/box-v* tags may deploy to it, so no
-    # pull request or develop run can read it. The three signing jobs name it.
+    # repository's: only release/* and the s5n-v*/box-v* tags may deploy to it, so no
+    # pull request or main run can read it. The three signing jobs name it.
     environment: release-signing
     runs-on: ubuntu-latest
     permissions:

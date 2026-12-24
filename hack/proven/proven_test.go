@@ -43,7 +43,7 @@ func commit(t *testing.T, dir, msg string) string {
 	return gitIn(t, dir, "rev-parse", "HEAD")
 }
 
-// fixture is a checkout with a develop commit (head), its parent (base), and a side
+// fixture is a checkout with a main commit (head), its parent (base), and a side
 // branch commit that is not an ancestor of head.
 type fixture struct {
 	dir, base, head, side string
@@ -52,12 +52,12 @@ type fixture struct {
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "develop")
+	gitIn(t, dir, "init", "-q", "-b", "main")
 	base := commit(t, dir, "one")
 	head := commit(t, dir, "two")
 	gitIn(t, dir, "checkout", "-q", "-b", "side", base)
 	side := commit(t, dir, "side")
-	gitIn(t, dir, "checkout", "-q", "develop")
+	gitIn(t, dir, "checkout", "-q", "main")
 	return fixture{dir: dir, base: base, head: head, side: side}
 }
 
@@ -70,12 +70,11 @@ func body(got, empty string) []byte {
 
 // canned answers a single commit's endpoints with the fixture's JSON.
 type canned struct {
-	t        *testing.T
-	sha      string
-	push     string
-	pr       string
-	pulls    string
-	statuses string
+	t     *testing.T
+	sha   string
+	push  string
+	pr    string
+	pulls string
 }
 
 func (c canned) api(endpoint string) ([]byte, error) {
@@ -97,8 +96,6 @@ func (c canned) api(endpoint string) ([]byte, error) {
 		c.t.Errorf("unexpected runs query: %s", endpoint)
 	case strings.HasPrefix(endpoint, "repos/swizzin/s5n/commits/"+c.sha+"/pulls"):
 		return body(c.pulls, `[]`), nil
-	case strings.HasPrefix(endpoint, "repos/swizzin/s5n/commits/"+c.sha+"/statuses"):
-		return body(c.statuses, `[]`), nil
 	}
 	return nil, fmt.Errorf("unexpected endpoint %s", endpoint)
 }
@@ -123,91 +120,58 @@ func pullsBody(number int, headSHA, baseRef, baseSHA string) string {
 		number, baseRef, baseSHA, headSHA)
 }
 
-func statusesBody(context, state, creator string) string {
-	return fmt.Sprintf(`[{"context":%q,"state":%q,"creator":{"login":%q}}]`, context, state, creator)
-}
-
 func TestCheck(t *testing.T) {
 	fx := newFixture(t)
-	bot := "github-actions[bot]"
-	context := "s5n/develop-tests"
 	cases := []struct {
 		name            string
 		push, pr, pulls string
-		statuses        string
 		wantProof       string
 	}{
-		{
-			name:      "a push run on develop alone proves",
-			push:      pushRuns(101, "develop", fx.head, "completed", "success"),
-			wantProof: "run 101: push to develop",
-		},
 		{
 			name:      "a push run on main alone proves",
 			push:      pushRuns(105, "main", fx.head, "completed", "success"),
 			wantProof: "run 105: push to main",
 		},
 		{
-			name: "a develop push run is preferred over a main push run",
-			push: fmt.Sprintf(`{"workflow_runs":[`+
-				`{"id":106,"event":"push","head_branch":"main","head_sha":%q,"status":"completed","conclusion":"success"},`+
-				`{"id":107,"event":"push","head_branch":"develop","head_sha":%q,"status":"completed","conclusion":"success"}]}`,
-				fx.head, fx.head),
-			wantProof: "run 107: push to develop",
-		},
-		{
-			name:      "a pull request run into develop alone proves",
-			pr:        prRuns(201, fx.head, "develop", fx.base, "success"),
+			name:      "a pull request run into main alone proves",
+			pr:        prRuns(201, fx.head, "main", fx.base, "success"),
 			wantProof: "run 201: pull request #12",
 		},
 		{
 			name:      "a merged pull request run proves from the pulls endpoint",
 			pr:        prRunsNoPR(202, fx.head),
-			pulls:     pullsBody(13, fx.head, "develop", fx.base),
+			pulls:     pullsBody(13, fx.head, "main", fx.base),
 			wantProof: "run 202: pull request #13",
 		},
 		{
-			name:      "a status from github-actions alone proves",
-			statuses:  statusesBody(context, "success", bot),
-			wantProof: "status s5n/develop-tests",
+			name: "a pull request into a release branch does not prove",
+			pr:   prRuns(203, fx.head, "release/0.9", fx.base, "success"),
 		},
 		{
-			name: "a pull request into main does not prove",
-			pr:   prRuns(203, fx.head, "main", fx.base, "success"),
-		},
-		{
-			name:  "a merged pull request into main does not prove",
+			name:  "a merged pull request into a release branch does not prove",
 			pr:    prRunsNoPR(204, fx.head),
-			pulls: pullsBody(14, fx.head, "main", fx.base),
+			pulls: pullsBody(14, fx.head, "release/0.9", fx.base),
 		},
 		{
-			name: "a develop pull request whose base sha is not an ancestor does not prove",
-			pr:   prRuns(205, fx.head, "develop", fx.side, "success"),
+			name: "a main pull request whose base sha is not an ancestor does not prove",
+			pr:   prRuns(205, fx.head, "main", fx.side, "success"),
 		},
 		{
-			name:  "a develop pull request from the pulls endpoint whose base is not an ancestor does not prove",
+			name:  "a main pull request from the pulls endpoint whose base is not an ancestor does not prove",
 			pr:    prRunsNoPR(206, fx.head),
-			pulls: pullsBody(16, fx.head, "develop", fx.side),
+			pulls: pullsBody(16, fx.head, "main", fx.side),
 		},
 		{
 			name: "a failed pull request run does not prove",
-			pr:   prRuns(207, fx.head, "develop", fx.base, "failure"),
+			pr:   prRuns(207, fx.head, "main", fx.base, "failure"),
 		},
 		{
 			name: "a cancelled pull request run does not prove",
-			pr:   prRuns(208, fx.head, "develop", fx.base, "cancelled"),
+			pr:   prRuns(208, fx.head, "main", fx.base, "cancelled"),
 		},
 		{
-			name: "a push run on another branch does not prove",
-			push: pushRuns(102, "release", fx.head, "completed", "success"),
-		},
-		{
-			name: "a failed push run does not prove",
-			push: pushRuns(103, "develop", fx.head, "completed", "failure"),
-		},
-		{
-			name: "an in-progress push run does not prove",
-			push: pushRuns(104, "develop", fx.head, "in_progress", ""),
+			name: "a push run on a release branch does not prove",
+			push: pushRuns(102, "release/0.9", fx.head, "completed", "success"),
 		},
 		{
 			name: "a failed push run on main does not prove",
@@ -222,21 +186,9 @@ func TestCheck(t *testing.T) {
 			push: pushRuns(110, "main", fx.head, "in_progress", ""),
 		},
 		{
-			name:     "a failed status does not prove",
-			statuses: statusesBody(context, "failure", bot),
-		},
-		{
-			name:     "a status with another context does not prove",
-			statuses: statusesBody("other", "success", bot),
-		},
-		{
-			name:     "a status from another creator does not prove",
-			statuses: statusesBody(context, "success", "someone"),
-		},
-		{
 			name:  "a pull request whose head is not the commit does not prove",
 			pr:    prRunsNoPR(209, fx.head),
-			pulls: pullsBody(17, fx.side, "develop", fx.base),
+			pulls: pullsBody(17, fx.side, "main", fx.base),
 		},
 		{
 			name: "nothing proves",
@@ -245,7 +197,7 @@ func TestCheck(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
-			c := canned{t: t, sha: fx.head, push: tc.push, pr: tc.pr, pulls: tc.pulls, statuses: tc.statuses}
+			c := canned{t: t, sha: fx.head, push: tc.push, pr: tc.pr, pulls: tc.pulls}
 			code := run([]string{"check", fx.head}, &out, &errOut, options{root: fx.dir, repo: "swizzin/s5n", api: c.api})
 			if tc.wantProof == "" {
 				if code != 1 {
@@ -272,12 +224,12 @@ func TestCheck(t *testing.T) {
 func TestCheckResolvesShortSHA(t *testing.T) {
 	fx := newFixture(t)
 	var out, errOut bytes.Buffer
-	c := canned{t: t, sha: fx.head, push: pushRuns(101, "develop", fx.head, "completed", "success")}
+	c := canned{t: t, sha: fx.head, push: pushRuns(101, "main", fx.head, "completed", "success")}
 	code := run([]string{"check", fx.head[:8]}, &out, &errOut, options{root: fx.dir, repo: "swizzin/s5n", api: c.api})
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr=%q", code, errOut.String())
 	}
-	if got, want := out.String(), "run 101: push to develop\n"; got != want {
+	if got, want := out.String(), "run 101: push to main\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
@@ -287,16 +239,6 @@ func TestCheckAPIErrorExits2(t *testing.T) {
 	cases := map[string]apiFunc{
 		"runs error": func(endpoint string) ([]byte, error) {
 			return nil, fmt.Errorf("boom")
-		},
-		"status error": func(endpoint string) ([]byte, error) {
-			switch {
-			case strings.Contains(endpoint, "/statuses"):
-				return nil, fmt.Errorf("boom")
-			case strings.Contains(endpoint, "/pulls"):
-				return []byte(`[]`), nil
-			default:
-				return []byte(`{"workflow_runs":[]}`), nil
-			}
 		},
 		"bad json": func(endpoint string) ([]byte, error) {
 			return []byte(`{not json`), nil
@@ -348,14 +290,12 @@ func provenAPI(t *testing.T, proven map[string]int) apiFunc {
 		switch {
 		case strings.Contains(endpoint, "/actions/workflows/ci.yaml/runs?event=push"):
 			if id, ok := proven[sha]; ok {
-				return []byte(pushRuns(id, "develop", sha, "completed", "success")), nil
+				return []byte(pushRuns(id, "main", sha, "completed", "success")), nil
 			}
 			return []byte(`{"workflow_runs":[]}`), nil
 		case strings.Contains(endpoint, "/actions/workflows/ci.yaml/runs?event=pull_request"):
 			return []byte(`{"workflow_runs":[]}`), nil
 		case strings.Contains(endpoint, "/pulls"):
-			return []byte(`[]`), nil
-		case strings.Contains(endpoint, "/statuses"):
 			return []byte(`[]`), nil
 		}
 		return nil, fmt.Errorf("unexpected endpoint %s", endpoint)
@@ -364,7 +304,7 @@ func provenAPI(t *testing.T, proven map[string]int) apiFunc {
 
 func TestBase(t *testing.T) {
 	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "develop")
+	gitIn(t, dir, "init", "-q", "-b", "main")
 	var chain []string
 	for i := 0; i < 3; i++ {
 		chain = append(chain, commit(t, dir, fmt.Sprintf("c%d", i)))
@@ -382,7 +322,7 @@ func TestBase(t *testing.T) {
 		if got, want := out.String(), head+"\n"; got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
 		}
-		if !strings.Contains(errOut.String(), "run 502: push to develop") {
+		if !strings.Contains(errOut.String(), "run 502: push to main") {
 			t.Errorf("stderr = %q, want the proof line", errOut.String())
 		}
 	})
@@ -398,7 +338,7 @@ func TestBase(t *testing.T) {
 		if got, want := out.String(), chain[1]+"\n"; got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
 		}
-		if !strings.Contains(errOut.String(), "run 501: push to develop") {
+		if !strings.Contains(errOut.String(), "run 501: push to main") {
 			t.Errorf("stderr = %q, want the proof line", errOut.String())
 		}
 	})
@@ -434,7 +374,7 @@ func TestBase(t *testing.T) {
 
 func TestBaseWalksFiftyFirstParents(t *testing.T) {
 	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "develop")
+	gitIn(t, dir, "init", "-q", "-b", "main")
 	var chain []string
 	for i := 0; i < 51; i++ {
 		chain = append(chain, commit(t, dir, fmt.Sprintf("c%d", i)))

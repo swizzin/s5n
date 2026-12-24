@@ -36,7 +36,7 @@ type Decision struct {
 	Reason string
 }
 
-// decideRange reports whether a push to main may cut a chart release.
+// decideRange reports whether a push to a release branch may cut a chart release.
 //
 // changed is the net diff since the last s5n-v* tag, so a merge commit needs no case of its
 // own; the byte slices are variants.yaml and platform.yaml at that tag and at HEAD, empty
@@ -156,7 +156,7 @@ func parseVariants(b []byte) (map[string]map[string]variant, error) {
 
 // variantReason: how many app images moved, and the reason to refuse when one did not move
 // the way a release may. Any upgrade of a tag or digest is a move: renovate.json merges a
-// patch, minor or digest by itself and leaves a major to a person, so a major on main is
+// patch, minor or digest by itself and leaves a major to a person, so a major there is
 // already a maintainer's call, and refusing it again would hold every later bump behind it
 // until a hand cut. A changed repository, an added or removed app or variant, or a downgrade
 // is not a bump at all, and is refused.
@@ -222,7 +222,7 @@ func isK0sSumKey(key string) bool {
 
 // pinReason: how many pins moved, and the reason to refuse when one did not move the way a
 // release may. Any upgrade is a move: renovate.json merges a patch by itself and leaves a k0s
-// minor, a 0.x minor and every major to a person, so what reached main past a patch is already
+// minor, a 0.x minor and every major to a person, so what reached the branch past a patch is already
 // a maintainer's call (the same rule as variantReason). An added or removed pin, or a
 // downgrade, is refused. The
 // k0s sums add nothing -- a k0s bump is counted once on the k0s line -- and sums that move

@@ -55,7 +55,7 @@ metallb: "0.16.1"           # renovate: datasource=helm depName=metallb registry
 `)
 }
 
-// TestDecideRange is the case table: which ranges a push to main may cut a
+// TestDecideRange is the case table: which ranges a push to a release branch may cut a
 // chart release for, and which it must refuse.
 func TestDecideRange(t *testing.T) {
 	variants := variantsYAML("5.0.0.2907", hex64("a"))
@@ -95,7 +95,7 @@ func TestDecideRange(t *testing.T) {
 			prev: "0.2.0", release: true, version: "0.2.1",
 		},
 		{
-			// go.mod moves on develop but never in a release: a push to main whose
+			// go.mod moves on main but never in a release: a push to a release branch whose
 			// range holds it is a release merge, and that push runs the whole matrix.
 			name:    "a Go module bump beside a digest bump is a maintainer's release",
 			changed: []string{"go.mod", "go.sum", variantsFile},

@@ -235,7 +235,7 @@ type selector struct {
 	patch func(base, head, path string) ([]byte, error)
 }
 
-// decide is what a develop change runs: the e2e by whether it can reach one, and the cheap
+// decide is what a main change runs: the e2e by whether it can reach one, and the cheap
 // jobs by the same paths.
 func (s selector) decide(changed []change, base, head string) Verdict {
 	v := s.decideE2E(changed, base, head)
@@ -245,7 +245,7 @@ func (s selector) decide(changed []change, base, head string) Verdict {
 
 // decideE2E is the allowlist's rule: the e2e is skipped when every path is documentation,
 // one app's cell and groups run when every path is on the allowlist, and everything runs
-// otherwise. A pull request and a push to develop are answered alike, over the diff its
+// otherwise. A pull request and a push to main are answered alike, over the diff its
 // caller chose; what a release's own push runs is bump's, by the two files it moves, and a
 // dependency update is the other path either may pass over.
 func (s selector) decideE2E(changed []change, base, head string) Verdict {
@@ -427,7 +427,7 @@ func withoutOtherWorkflows(rest []change, rows []string) ([]change, []string, bo
 }
 
 // bump is an automatic release's own diff, wherever it is proven: an image bump's pull
-// request into main, tested on main's merge ref, or a push to main whose
+// request into a release branch, tested on its merge ref, or a push to one whose
 // net change since the last tag is the two files a release moves (hack/release decides). A
 // moved variants.yaml entry selects that app's cell and groups; a moved platform.yaml pin
 // is the platform scenarios and no cell at all; both are the union. An inert path is passed

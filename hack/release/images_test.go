@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestImagesIsOnlyTheReleaseFiles pins the question a pull request into main is
+// TestImagesIsOnlyTheReleaseFiles pins the question a pull request into a release branch is
 // asked: is this branch nothing but an image bump? The set is decide's own, so
 // the cases are the same files a release may ship; Renovate's own config is
 // inert, so it is passed over wherever it appears; everything else is a refusal.

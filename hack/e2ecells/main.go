@@ -15,7 +15,7 @@
 //
 // The chart dir defaults to charts/s5n, and -apps is the selection hack/changes made: the
 // apps whose change this run proves. An empty -apps is every app, which is what a push to
-// develop and the release run. The output is `{"include": [...]}`, the shape
+// main and the release run. The output is `{"include": [...]}`, the shape
 // `strategy.matrix` takes from `fromJSON`.
 package main
 

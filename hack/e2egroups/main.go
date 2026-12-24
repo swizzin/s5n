@@ -13,7 +13,7 @@
 //
 // The groups file defaults to hack/e2e/groups.yaml and the chart dir to charts/s5n, and
 // -apps is the selection hack/changes made: every group that runs one of those apps. An
-// empty -apps is every group, which is what a push to develop and the release run. The
+// empty -apps is every group, which is what a push to main and the release run. The
 // output is `{"include": [...]}`, the shape `strategy.matrix` takes from `fromJSON`.
 package main
 
