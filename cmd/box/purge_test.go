@@ -11,6 +11,7 @@ import (
 
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/snapshot"
 )
 
 // --purge deletes the app's own directory and its granted instances' by exact
@@ -60,6 +61,21 @@ apps:
 		t.Fatalf("load: %v", err)
 	}
 	files := appFiles{sb: sb}
+	if err := snapshot.AddOff(config, snapshot.Off{Name: "sonarr-4k"}, snapshot.Off{Name: "radarr"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := forgetOff(files, []appTarget{target("sonarr", "")}); err != nil {
+		t.Fatal(err)
+	}
+	if off, err := snapshot.LoadOff(config); err != nil || len(off) != 1 || off[0].Name != "radarr" {
+		t.Fatalf("removing sonarr left %+v, %v", off, err)
+	}
+	if err := snapshot.DropOff(config, "radarr"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(config, ".box")); err != nil {
+		t.Fatal(err)
+	}
 	var buf bytes.Buffer
 	for _, app := range []string{"sonarr", "calibre"} {
 		if err := purgeConfig(context.Background(), &say.Plain{W: &buf}, files, target(app, "")); err != nil {

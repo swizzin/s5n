@@ -111,6 +111,11 @@ func printLogs(ctx context.Context, o *logsFlags, app string, out io.Writer) err
 		return err
 	}
 	stream, err := w.Logs(ctx, app, update.LogOptions{Lines: *o.lines, Follow: *o.follow, Previous: *o.previous})
+	if errors.Is(err, update.ErrNoApp) {
+		if root, rerr := update.ConfigRoot(sb); rerr == nil && printOffLog(out, root, app) {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}

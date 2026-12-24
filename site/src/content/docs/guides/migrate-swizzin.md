@@ -137,7 +137,9 @@ able to read that app's database, so `cutover` won't start. Wait for an s5n rele
 version, or add `--yolo` to the `cutover` command to move anyway.
 
 If an app can't start after the move, box will turn it off and finish moving the rest. It will tell
-you which app is off and why, and the command that turns it back on. The app's settings are kept.
+you which app is off and why, with the app's last log lines and the command that turns it back
+on. The app's settings are kept. `box status` lists the app as off, and `box logs <app>` prints the
+log lines again.
 An app that needs one that can't start will also be turned off, such as Tautulli without Plex.
 
 :::caution

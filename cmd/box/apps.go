@@ -16,6 +16,8 @@ import (
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
 	"github.com/swizzin/s5n/internal/setup"
+	"github.com/swizzin/s5n/internal/snapshot"
+	"github.com/swizzin/s5n/internal/update"
 )
 
 // The app commands: `box install` and `box remove` turn an allowed app on and off
@@ -310,7 +312,13 @@ func applyAndReport(ctx context.Context, o *appFlags, out say.Reporter, files ap
 		out.Banner("seedbox ready", res.Host)
 	}
 	showAppPasswords(out, res)
-	if o.purge == nil || !*o.purge {
+	if o.purge == nil {
+		return
+	}
+	if err := forgetOff(files, targets); err != nil {
+		out.Warn(fmt.Sprintf("box status may still list %s as off: %v", t.Name(), err))
+	}
+	if !*o.purge {
 		return
 	}
 	for _, target := range targets {
@@ -372,6 +380,24 @@ func purgeConfig(_ context.Context, out say.Reporter, files appFiles, t appTarge
 		out.Rows([]say.Row{{Mark: say.MarkDone, Name: name, Facts: []string{"deleted " + path}}})
 	}
 	return nil
+}
+
+// forgetOff drops why box turned these off: now the person did (#576).
+func forgetOff(files appFiles, targets []appTarget) error {
+	root, err := update.ConfigRoot(files.sb)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, t := range targets {
+		names = append(names, t.Name())
+		if t.Suffix == "" {
+			for suffix := range files.grantedInstances(t.App) {
+				names = append(names, appTarget{App: t.App, Suffix: suffix}.Name())
+			}
+		}
+	}
+	return snapshot.DropOff(root, names...)
 }
 
 // runAllowCommand is allow and disallow: the grant's allow list, its ports and,

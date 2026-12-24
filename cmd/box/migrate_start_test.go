@@ -20,6 +20,7 @@ import (
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/snapshot"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -33,6 +34,7 @@ type startRun struct {
 	writeErr error
 	installs int
 	off      []string
+	kept     []snapshot.Off
 }
 
 func (r *startRun) instances() []seedbox.Instance {
@@ -75,7 +77,12 @@ func (r *startRun) broken() []update.Broken {
 func (r *startRun) steps(t *testing.T, out *bytes.Buffer) startWithout {
 	cat := chartCatalog(t)
 	return startWithout{
-		out:      &say.Plain{W: out},
+		out: &say.Plain{W: out},
+		log: func(context.Context, string) []string { return nil },
+		keep: func(off ...snapshot.Off) error {
+			r.kept = append(r.kept, off...)
+			return nil
+		},
 		versions: []apply.AppVersion{{App: "navidrome", Source: "0.66", Box: "0.65", Known: true, Cmp: -1}},
 		install: func(context.Context) (release.Result, error) {
 			if r.installs++; r.installs > 5 {

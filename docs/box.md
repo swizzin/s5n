@@ -759,7 +759,7 @@ Status per command: **design** is **D** decided or **P** proposed; **state** is 
 | `box preset qbittorrent <preset\|--undo>` | root | sets qBittorrent to a preset (`light`, `1g`, `10g+`), stopping it to write the settings; `--undo` puts the newest backup back | D | built |
 | `box status` | root, user | the one-screen answer to "is my box okay?" | D | built |
 | `box doctor` | root, user | the slow probes behind status | D | planned |
-| `box logs <app>` | root, user | the app's last 100 lines; `--follow`, `--lines`, and `--previous` for the run before a restart | D | built |
+| `box logs <app>` | root, user | the app's last 100 lines; `--follow`, `--lines`, and `--previous` for the run before a restart. For an app the migration turned off, the lines box saved | D | built |
 | `box shell [-- <cmd>]` | root, user | a shell, or one command, in a throwaway toolbox pod on the box's data | D | built |
 | `box restart <app>` | root, user | restarts one app | P | planned |
 | `box backup` / `restore` | root, user | app configs, qBittorrent state, Arr databases; nothing until configured | D | planned |
