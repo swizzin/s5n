@@ -73,7 +73,7 @@ func TestInventoryCoversPinsAndScopes(t *testing.T) {
 		seen[img.Ref] = true
 	}
 	// By repository, not by pin: Renovate moves the pins on main, and a pin named here
-	// would fail develop at the next back-merge. A count is how many versions the e2e runs.
+	// would fail main at the next bump. A count is how many versions the e2e runs.
 	pins, err := readPlatformPins(root)
 	if err != nil {
 		t.Fatal(err)

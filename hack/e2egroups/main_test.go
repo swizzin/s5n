@@ -285,7 +285,7 @@ func TestASelectionRunsTheGroupsThatHoldItsApps(t *testing.T) {
 	}
 }
 
-// TestNoSelectionIsEveryGroup: an empty -apps is a push to develop, which runs everything.
+// TestNoSelectionIsEveryGroup: an empty -apps is a push to main, which runs everything.
 func TestNoSelectionIsEveryGroup(t *testing.T) {
 	cat := loadCatalog(t)
 	groups := loadGroups(t)

@@ -1,6 +1,6 @@
-# Every PR and every push to main or develop: the tests (test.yaml), and on a
-# push to main, once they are green, the chart release decision. ci.yaml is the
-# gate and the trigger in one file, so no second workflow can drift from it.
+# Every PR and every push to main or a release branch: the tests (test.yaml), and on a
+# push to a release branch, once they are green, the chart release decision. ci.yaml is
+# the gate and the trigger in one file, so no second workflow can drift from it.
 #
 # Actions are pinned by commit; the comment names the tag the commit belongs to.
 name: ci
@@ -8,29 +8,23 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, develop]
+    branches: [main, 'release/**']
 
 permissions:
   contents: read
-  # test.yaml's changes job reads the runs and proofs of develop's commits, the
+  # test.yaml's changes job reads the runs and proofs of main's commits, the
   # bases its checks diff against; a called workflow gets no more than this.
   actions: read
   pull-requests: read
-  statuses: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A newer push to the same ref supersedes an older one, so a pull request's
-  # run and a push to develop are both cancelled in progress. develop is safe
-  # to cancel: nothing on it cuts a release. Releases are decided only by a push
-  # to main (the release job's `if:`), and the back-merge's test-develop call
-  # runs inside that main run, under ci-refs/heads/main, so a newer develop
-  # push cannot cancel the tests that gated a release.
+  # A newer push to the same ref supersedes an older one, so a pull request's run and a
+  # push to main are both cancelled in progress: nothing on main cuts a release.
   #
-  # A push to main is never cancelled: that run is the one that may tag and
-  # publish, and cancelling it half way leaves a tag with no image or an image
-  # with no tag.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' }}
+  # A push to a release branch is never cancelled: that run is the one that may tag and
+  # publish, and cancelling it half way leaves a tag with no image or an image with no tag.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
 
 jobs:
   test:
@@ -38,20 +32,16 @@ jobs:
 
   # ---- an image bump, tested by the tree it ships ----------------------------
   #
-  # A pull request into main whose whole change is the two files an automatic
-  # release ships is tested by test.yaml's own run, above: the bump on main's
-  # merge ref, scoped by its diff (a moved image runs that app's shard and groups,
-  # a moved pin the platform scenarios). That is the tree the merge pushes and the
-  # release publishes, so a bump that needs code main does not have yet (Flood 4.17
-  # and develop's rpcfilter column) fails here, before it merges. It replaced a call
-  # that laid the bump over develop instead: that caught a bump develop's tree would
-  # break (Tautulli 2.19.1), and missed one main's would. A bump develop breaks is
-  # still caught before it ships: the back-merge's test-develop call and develop's
-  # next push run it, and the next release is cut from develop.
+  # A pull request into a release branch whose whole change is the two files an automatic
+  # release ships is tested by test.yaml's own run, above: the bump on that branch's merge
+  # ref, scoped by its diff (a moved image runs that app's shard and groups, a moved pin
+  # the platform scenarios). That is the tree the merge pushes and the release publishes,
+  # so a bump that needs code only main has (Flood 4.17 and the rpcfilter column) fails
+  # here, before it merges. main gets the same bumps in pull requests of its own.
 
   # ---- release: the decision, and the tag -------------------------------------
   #
-  # The last job of a push to main, after every test job: the decision is
+  # The last job of a push to a release branch, after every test job: the decision is
   # whether the net change since the last s5n-v* tag is only bumps Renovate may
   # merge unattended (a patch, minor or digest; k0s and a 0.x pin's minor
   # excepted) in charts/s5n/variants.yaml or platform.yaml (Renovate's
@@ -65,8 +55,8 @@ jobs:
   # releases means.
   release:
     needs: [test]
-    # A push to main only.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # A push to a release branch only.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
     permissions:
       contents: write # create and push the tag
@@ -124,138 +114,7 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       ref: s5n-v${{ needs.release.outputs.version }}
-    # The signing key is the release-signing environment's, which only main and the
-    # release tags reach. A called workflow reads an environment secret only when its
+    # The signing key is the release-signing environment's, which only release
+    # branches and tags reach. A called workflow reads an environment secret only when its
     # caller inherits secrets: without this line the signing step gets an empty key.
     secrets: inherit
-
-  # ---- the back-merge: main into develop --------------------------------------
-  #
-  # After every release, so develop's e2e tests the images and pins users are
-  # running. A conflict fails the job and names the files, having pushed
-  # nothing: the maintainer merges by hand. Nobody reads main's runs, so a failed
-  # merge also opens one "Back-merge failed" issue (or comments on the open one);
-  # the next back-merge that pushes closes it. #332 and #335 failed unseen while
-  # develop had dropped the variants Renovate was bumping on main.
-  backmerge:
-    needs: [release, s5n-release]
-    if: needs.release.outputs.release == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # push the merge to develop
-      issues: write # report a failed merge where a person reads it
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-      - name: merge main into develop
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch --quiet origin main develop
-          git checkout --quiet develop
-          if ! git merge --no-edit origin/main; then
-            conflicted=$(git diff --name-only --diff-filter=U)
-            git merge --abort || true
-            printf '%s\n' "$conflicted" > "$RUNNER_TEMP/conflicted"
-            if [[ -n "$conflicted" ]]; then
-              echo "::error::merging main into develop conflicts in: ${conflicted//$'\n'/, } -- nothing was pushed; merge by hand"
-            else
-              echo "::error::merging main into develop failed; nothing was pushed"
-            fi
-            exit 1
-          fi
-          git push origin develop
-      - name: report the merge
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          OUTCOME: ${{ job.status }}
-          VERSION: ${{ needs.release.outputs.version }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          title="Back-merge failed"
-          number=$(gh issue list -R "$REPO" --state open --label backmerge-failed \
-            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
-          [[ $OUTCOME == cancelled ]] && exit 0
-          if [[ $OUTCOME == success ]]; then
-            [[ -z $number ]] && exit 0
-            gh issue close "$number" -R "$REPO" --comment "s5n-v$VERSION merged into develop: $RUN_URL"
-            exit 0
-          fi
-          files=""
-          if [[ -s $RUNNER_TEMP/conflicted ]]; then
-            files=$'\n\nConflicts in:'
-            while IFS= read -r f; do files+=$'\n- '"\`$f\`"; done < "$RUNNER_TEMP/conflicted"
-          fi
-          body="Merging main into develop after s5n-v$VERSION failed; nothing was pushed, so develop does not have this release's images or pins until main is merged into it by hand.$files"$'\n\n'"Run: $RUN_URL"
-          if [[ -n $number ]]; then
-            gh issue comment "$number" -R "$REPO" --body "$body"
-            exit 0
-          fi
-          # Creating the label fails once it exists, which is every run after the first.
-          gh label create backmerge-failed -R "$REPO" --color B60205 \
-            --description "main did not merge into develop after a release" >/dev/null 2>&1 || true
-          gh issue create -R "$REPO" --title "$title" --label backmerge-failed --body "$body"
-
-  # A push made with GITHUB_TOKEN starts no workflow, so the merge above runs
-  # nothing on develop by itself: this call is that run, on the branch the next
-  # release comes from. The workflow file is develop's: a local path resolves
-  # from main, whose test.yaml is the last release's suite. It is scoped like a
-  # develop push: the apps and pins the release moved, not the full matrix, which
-  # runs at the cut into main.
-  test-develop:
-    needs: [backmerge]
-    if: needs.backmerge.result == 'success'
-    uses: swizzin/s5n/.github/workflows/test.yaml@develop
-    with:
-      ref: develop
-
-  # A back-merge that pushes can still leave develop red: a bump main's tree
-  # passes can break a test develop has (the cert-manager pin in #377). That
-  # failure lives in main's run, which nobody reads, so it opens one "develop
-  # failed after a back-merge" issue (or comments on the open one); the next
-  # test-develop that passes closes it.
-  report-develop:
-    needs: [release, test-develop]
-    if: always() && needs.test-develop.result != 'skipped'
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write # report a red develop where a person reads it
-      statuses: write # post test-develop's proof status on develop's sha
-    steps:
-      - name: report develop's tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD: ${{ needs.test-develop.outputs.head }}
-          OUTCOME: ${{ needs.test-develop.result }}
-          VERSION: ${{ needs.release.outputs.version }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          if [[ $OUTCOME == success ]]; then
-            gh api "repos/$REPO/statuses/$HEAD" -f state=success -f context=s5n/develop-tests -f "description=develop passed after s5n-v$VERSION" -f target_url="$RUN_URL"
-          fi
-          title="develop failed after a back-merge"
-          number=$(gh issue list -R "$REPO" --state open --label develop-failed \
-            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
-          [[ $OUTCOME == cancelled ]] && exit 0
-          if [[ $OUTCOME == success ]]; then
-            [[ -z $number ]] && exit 0
-            gh issue close "$number" -R "$REPO" --comment "develop passes again after s5n-v$VERSION: $RUN_URL"
-            exit 0
-          fi
-          body="s5n-v$VERSION merged into develop, and develop's tests failed on the result. Fix develop before cutting a lane from it."$'\n\n'"Run: $RUN_URL"
-          if [[ -n $number ]]; then
-            gh issue comment "$number" -R "$REPO" --body "$body"
-            exit 0
-          fi
-          # Creating the label fails once it exists, which is every run after the first.
-          gh label create develop-failed -R "$REPO" --color B60205 \
-            --description "develop's tests failed after main merged into it" >/dev/null 2>&1 || true
-          gh issue create -R "$REPO" --title "$title" --label develop-failed --body "$body"

@@ -2,28 +2,27 @@
 //
 // The e2e jobs are the expensive half of CI: a kind cluster each, four to fifteen minutes
 // apiece. A change that only writes documentation cannot alter what any of them asserts,
-// and on develop that is the common case, so those runs skip it: a push to develop against
-// develop's last green run, a pull request into develop against its merge base.
+// and on main that is the common case, so those runs skip it: a push to main against
+// main's last green run, a pull request into main against its merge base.
 //
 // A change that names the apps it touches runs those apps and nothing else, on a pull
-// request into develop and on a push to develop alike. The allowlist is select.go's: an
+// request into main and on a push to main alike. The allowlist is select.go's: an
 // app's own package, its wiring step, its e2e file, and its entry in the chart's per-app
 // files, the last read as a parsed diff so a digest bump under one app selects that app.
 // Any path on no rule selects every app -- a file the tests do not own can change what any
 // of them asserts -- and the platform scenarios run when one did. A scoped run leaves the
-// rest of the matrix to the push to main that is not an automatic release, which runs it in
-// full.
+// rest of the matrix to the push to a release branch that is not an automatic release, which
+// runs it in full.
 //
 // A dependency update's own paths are passed over the same way documentation is, on its pull
 // request and on the push that merges it: go.mod and go.sum, the docs site, a workflow's
 // pinned action or toolchain version, and Renovate's config change what a build downloads,
 // not what an e2e asserts (deps.go). A moved platform pin adds the platform scenarios to
-// whatever sits beside it, and a structural edit to platform.yaml runs every app. main never
-// asks: its two paths are the bump's, and the merge push into main is the full matrix.
+// whatever sits beside it, and a structural edit to platform.yaml runs every app.
 //
 // The one change that is scoped by its own files rather than by a tree is a bump of the
-// chart's two release files, variants.yaml and platform.yaml: a pull request into main that
-// carries one (test.yaml scopes its develop call by it) and a push to main that is an
+// chart's two release files, variants.yaml and platform.yaml: a pull request into a release
+// branch that carries one and a push to a release branch that is an
 // automatic release (the diff since the last tag is that pull request's change). A moved
 // app image runs that app's cells, a moved pin the platform scenarios and no cell, and a
 // path outside the two selects everything. An inert path -- Renovate's config, which ships
@@ -36,15 +35,15 @@
 //
 // Usage:
 //
-//	changes e2e BASE HEAD   a push to develop: the verdict on stdout, the reason on stderr
+//	changes e2e BASE HEAD   a push to main: the verdict on stdout, the reason on stderr
 //	changes pr BASE HEAD    a pull request: the same, from the merge base of the two shas
-//	changes bump BASE HEAD  a bump's own diff: a pull request into main that moves the
+//	changes bump BASE HEAD  a bump's own diff: a pull request into a release branch that moves the
 //	                        chart's two release files, or a release's push (tag to HEAD)
 //	changes jobs BASE HEAD  only the five cheap jobs' lines, for the two verdicts the
 //	                        workflow answers itself
 //
-// Which commits those are is the caller's question: a push to develop asks from the head of
-// develop's last green run, a pull request into develop from its base and head shas, and a
+// Which commits those are is the caller's question: a push to main asks from the head of
+// main's last green run, a pull request into main from its base and head shas, and a
 // release's push from the tag hack/release decides the diff is since.
 package main
 
@@ -128,7 +127,7 @@ func verdictLine(v Verdict) string {
 }
 
 // jobsLine is the five cheap jobs' lines, which `changes jobs` prints alone for the two
-// verdicts the step answers itself: an inert-only push to main, and a bump's own call.
+// verdicts the step answers itself: an inert-only push to a release branch, and a bump's own call.
 func jobsLine(j Jobs) string {
 	return fmt.Sprintf("go=%t\nlint=%t\nshellcheck=%t\nchart=%t\nrehearsal=%t\n",
 		j.Go, j.Lint, j.Shellcheck, j.Chart, j.Rehearsal)
@@ -201,7 +200,7 @@ func (r repo) pr(base, head string) (Verdict, error) {
 
 // bump is a bump's own diff, scoped by the two files a release moves: a pull request into
 // main (from the merge base to its head; the run tests main's merge ref, the tree it ships)
-// or a push to main that hack/release decided is a release (from the tag that release is
+// or a push to a release branch that hack/release decided is a release (from the tag that release is
 // since, to the pushed commit).
 func (r repo) bump(base, head string) (Verdict, error) {
 	if strings.Trim(base, "0") == "" || strings.Trim(head, "0") == "" {
@@ -222,7 +221,7 @@ func (r repo) bump(base, head string) (Verdict, error) {
 }
 
 // jobs is the five cheap jobs a diff can reach, asked for the step's own two verdicts: an
-// inert-only push to main, and a bump's called run. A range it cannot read is an error, so
+// inert-only push to a release branch, and a bump's called run. A range it cannot read is an error, so
 // the step prints no line and every job runs.
 func (r repo) jobs(base, head string) (Jobs, error) {
 	if strings.Trim(base, "0") == "" || strings.Trim(head, "0") == "" {

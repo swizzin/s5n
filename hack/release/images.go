@@ -14,7 +14,7 @@ import (
 // release ships, or files that are inert, as KEY=VALUE for $GITHUB_OUTPUT with the reason on
 // stderr.
 //
-// The workflow asks it of a pull request into main: an image bump is tested on main's merge
+// The workflow asks it of a pull request into a release branch: an image bump is tested on its merge
 // ref, scoped by its own diff, against the decision's own file set, not a second list in YAML.
 func imagesCmd(args []string) error {
 	if len(args) != 2 {
