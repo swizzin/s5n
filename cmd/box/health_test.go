@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/swizzin/s5n/internal/attention"
+	"github.com/swizzin/s5n/internal/hostconf"
 	"github.com/swizzin/s5n/internal/notice"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/snapshot"
@@ -421,4 +423,58 @@ func heldBy(app, by string) snapshot.Hold {
 		return snapshot.ImageRef{Repository: "registry.example.com/seedbox/" + app, Tag: tag}
 	}
 	return snapshot.Hold{App: app, At: image("4.9.0"), Avoiding: image("5.0.0"), Snapshot: "0.4.0-0.5.0-20260102T030405Z", By: by}
+}
+
+func TestAHealthReadNeedsNoCatalog(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/statefulsets"):
+			_, _ = io.WriteString(w, `{"kind":"StatefulSetList","apiVersion":"apps/v1","items":[{
+				"metadata":{"name":"sonarr","labels":{"app.kubernetes.io/name":"sonarr"}},"spec":{"replicas":1}}]}`)
+		case strings.HasSuffix(req.URL.Path, "/pods"):
+			_, _ = io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	kubeconfig := write("kubeconfig", `apiVersion: v1
+kind: Config
+clusters: [{name: fake, cluster: {server: "`+srv.URL+`"}}]
+users: [{name: fake, user: {}}]
+contexts: [{name: fake, context: {cluster: fake, user: fake}}]
+current-context: fake
+`)
+	grant := write("grant.yaml", "namespace: testbox\ngateway:\n  host: box.example.com\nallow: [media]\nstorage:\n  data:\n    path: "+dir+"/data\n  config:\n    path: "+dir+"/config\n")
+	values := write("values.yaml", "apps:\n  sonarr:\n    enabled: true\n    run: [sonarr]\n    image:\n      tag: \"4.0\"\n")
+
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	o := addUpdateFlags(fs)
+	if err := fs.Parse([]string{"--kubeconfig", kubeconfig, "--grant", grant, "--values", values, "--record", filepath.Join(dir, "cluster.yaml")}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	healthOnly(context.Background(), o, &say.Plain{W: &buf}, hostconf.Config{})
+
+	if strings.Contains(buf.String(), "not checking on the apps") {
+		t.Fatalf("the read gave up:\n%s", buf.String())
+	}
+	state, err := update.FileState{Path: o.statePath()}.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := state.Health["sonarr"]; !ok || got.Ready {
+		t.Fatalf("recorded health = %+v, want sonarr not ready", state.Health)
+	}
 }

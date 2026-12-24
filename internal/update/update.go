@@ -641,9 +641,7 @@ func (u *Updater) plan(ctx context.Context, opts Options) (Result, error) {
 				if cmpErr == nil && cmp == 0 {
 					// The failure a person is looking at: name the app still down.
 					res.notReady = u.notReadyOnRetry(ctx, res)
-					if values, err := sb.Effective(seedbox.Chart{Values: installed.Chart.Values, Schema: installed.Chart.Schema}); err == nil {
-						res.values = values
-					}
+					res.values = sb.Values.Map()
 				}
 				return res, nil
 			}
