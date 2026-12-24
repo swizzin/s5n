@@ -33,6 +33,7 @@ type healthRead struct {
 	// ConfigRoot holds snapshots: an app with a copy from the last step can be
 	// rolled back.
 	ConfigRoot string
+	Values     map[string]any
 	// Attention is the dashboard's record of the same conditions; a recorder
 	// with nowhere to write records nothing.
 	Attention attention.Recorder
@@ -156,7 +157,7 @@ func (h healthRead) post(ctx context.Context, app string, health update.AppHealt
 // (`radarr-4k`).
 func (h healthRead) command(app string, state update.State) string {
 	if h.rollbackable(app, state) {
-		return "box rollback " + app
+		return update.RollbackCommand(h.Values, app)
 	}
 	return logsCommand(app)
 }
@@ -210,11 +211,16 @@ func healthOnly(ctx context.Context, o *updateFlags, out say.Reporter, conf host
 		out.Warn(fmt.Sprintf("not checking on the apps: %v", err))
 		return
 	}
-	boxHealth(kc, namespace, configRoot, out, conf, o.statePath(), grantDomain(sb), hostBooted()).run(ctx)
+	values, err := sb.Merge()
+	if err != nil {
+		out.Warn(fmt.Sprintf("not checking on the apps: %v", err))
+		return
+	}
+	boxHealth(kc, namespace, configRoot, values, out, conf, o.statePath(), grantDomain(sb), hostBooted()).run(ctx)
 }
 
 // boxHealth is one box's read, record and notices.
-func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf.Config, statePath string, domain string, booted time.Time) healthRead {
+func boxHealth(kc, namespace, configRoot string, values map[string]any, out say.Reporter, conf hostconf.Config, statePath string, domain string, booted time.Time) healthRead {
 	return healthRead{
 		Read: func(ctx context.Context) (map[string]update.AppHealth, error) {
 			w, err := update.NewWorkloads(kc, namespace, release.ReleaseName)
@@ -228,6 +234,7 @@ func boxHealth(kc, namespace, configRoot string, out say.Reporter, conf hostconf
 		Options:    notice.Options{Box: domain, Seedbox: namespace},
 		Out:        out,
 		ConfigRoot: configRoot,
+		Values:     values,
 		Attention:  recorderFor(kc, namespace, out),
 	}
 }

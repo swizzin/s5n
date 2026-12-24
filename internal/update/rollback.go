@@ -383,8 +383,18 @@ func (r *Rollback) plan(ctx context.Context, opts RollbackOptions) (RollbackResu
 	}
 
 	// Say nothing to do before the app goes down.
-	if rendered, ok := renderedImage(chart, values, holds, opts.App); ok && sameImage(rendered, res.Image) {
-		return res, fmt.Errorf("%s already runs %s", opts.App, res.Image.Label())
+	if rendered, ok := renderedImage(chart, values, holds, opts.App); ok {
+		if sameImage(rendered, res.Image) {
+			runs, err := r.runs(ctx, namespace, opts.App, res.Image)
+			if err != nil {
+				return res, err
+			}
+			if runs {
+				return res, fmt.Errorf("%s already runs %s", opts.App, res.Image.Label())
+			}
+		} else if rendered.Repository != res.Image.Repository {
+			return res, otherRepository(chart, opts.App, res.Image, rendered)
+		}
 	}
 	// Only --pin replaces a hand pin: overwriting one would undo the operator's
 	// choice.
@@ -396,6 +406,40 @@ func (r *Rollback) plan(ctx context.Context, opts RollbackOptions) (RollbackResu
 	// the copy never held.
 	res.snaps, res.snap = snaps, found
 	return res, nil
+}
+
+func (r *Rollback) runs(ctx context.Context, namespace, app string, image snapshot.ImageRef) (bool, error) {
+	if r.OpenCluster == nil {
+		return true, nil
+	}
+	cluster, err := r.OpenCluster(namespace)
+	if err != nil {
+		return false, err
+	}
+	running, err := cluster.Running(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, asked := range running[app].Images {
+		if !sameImage(asked, image) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func otherRepository(chart release.Chart, app string, ran, now snapshot.ImageRef) error {
+	images, err := admission.Images(chart.Variants)
+	if err != nil {
+		return err
+	}
+	for _, variant := range images[app] {
+		if variant.Repository == ran.Repository {
+			return fmt.Errorf("%s ran an image from %s, and your values now use %s. Set apps.%s.image.variant to the previous value, then run this again",
+				app, ran.Repository, now.Repository, app)
+		}
+	}
+	return fmt.Errorf("%s ran an image from %s, which %s %s doesn't have. box can't roll it back", app, ran.Repository, chart.Name, chart.Version)
 }
 
 // newestOf is the one step every enabled instance has a copy in. It refuses

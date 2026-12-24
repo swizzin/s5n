@@ -35,6 +35,10 @@ sonarr:
     repository: %s
     tag: "5.1.0"
     digest: %s
+  other:
+    repository: registry.example.com/other/sonarr
+    tag: "6.0.0"
+    digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
 radarr:
   default:
     repository: registry.example.com/seedbox/radarr
@@ -370,6 +374,21 @@ func TestRollbackRefusesBeforeAnythingStops(t *testing.T) {
 			want: "sonarr already runs 5.1.0",
 		},
 		{
+			name: "the values took another variant's repository",
+			tweak: func(h *rollbackHarness) {
+				h.values = variantValues(t, "other")
+			},
+			want: "sonarr ran an image from " + rollbackRepo + ", and your values now use registry.example.com/other/sonarr. " +
+				"Set apps.sonarr.image.variant to the previous value, then run this again",
+		},
+		{
+			name: "the release dropped the repository",
+			tweak: func(h *rollbackHarness) {
+				h.snaps.found.Instances[0].Manifest.Image.Repository = "registry.example.com/gone/sonarr"
+			},
+			want: "sonarr ran an image from registry.example.com/gone/sonarr, which s5n 0.5.0 doesn't have. box can't roll it back",
+		},
+		{
 			name: "a hold already keeps it there",
 			tweak: func(h *rollbackHarness) {
 				h.holds.holds = []snapshot.Hold{{
@@ -422,6 +441,31 @@ func TestRollbackRefusesBeforeAnythingStops(t *testing.T) {
 				t.Fatalf("a refused rollback wrote: %v", h.log.calls)
 			}
 		})
+	}
+}
+
+func variantValues(t *testing.T, variant string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "values.yaml")
+	body := "wiring:\n  timeoutSeconds: 300\napps:\n  sonarr:\n    enabled: true\n    image:\n      variant: " + variant + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRollbackWorksOnceTheVariantIsSetBack(t *testing.T) {
+	h := newRollbackHarness(t)
+	h.values = variantValues(t, "default")
+	old := snapshot.ImageRef{Repository: rollbackRepo, Tag: "5.1.0", Digest: digestB}
+	crashing := snapshot.ImageRef{Repository: "registry.example.com/other/sonarr", Tag: "6.0.0", Digest: digestC}
+	h.snaps.found.Instances[0].Manifest.Image, h.snaps.found.Instances[0].Manifest.MovedTo = old, crashing
+	h.cluster.running = map[string]Running{"sonarr": {Images: map[string]snapshot.ImageRef{"sonarr": crashing}}}
+	if _, err := h.run(t, false); err != nil {
+		t.Fatalf("%v\n%s", err, h.out)
+	}
+	if h.snaps.restores != 1 || len(h.app.calls) != 1 {
+		t.Fatalf("restores = %d, applies = %d, want the copy restored and the old variant applied", h.snaps.restores, len(h.app.calls))
 	}
 }
 
