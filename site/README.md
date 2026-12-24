@@ -12,10 +12,10 @@ npm run build   # into dist/, then fails on a broken link, a preview/release che
 npm test        # the checkers' own fixtures
 
 # Preview mode at /next/ with a source banner and noindex:
-DOCS_BASE=/next DOCS_PREVIEW_SOURCE='develop @ abc1234' npm run build
+DOCS_BASE=/next DOCS_PREVIEW_SOURCE='main @ abc1234' npm run build
 ```
 
 `.github/workflows/docs.yaml` tests and builds it on every pull request that touches it and
-deploys one combined site from `main`, `develop` and rc tags: release pages at `/` from
-`main` and unreleased preview pages at `/next/` from the newest `s5n-v*-rc.*` tag, else
-`develop`.
+deploys one combined site. The release pages at `/` come from the newest stable release's
+branch. The preview pages at `/next/` come from the newest `s5n-v*-rc.*` tag if it is newer
+than that release, else from `main`.
