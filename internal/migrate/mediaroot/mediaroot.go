@@ -147,3 +147,10 @@ func options(in rewrite.Input, file string, raw []byte) (string, int, []plan.Unc
 	}
 	return out.String(), count, uncovered
 }
+
+// SetUp says the source finished its first-run wizard. The chart's startup-wizard asks the same
+// file, and sets no password when it has (#577).
+func SetUp(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, "config", "system.xml"))
+	return err == nil && strings.Contains(string(raw), "<IsStartupWizardCompleted>true<")
+}

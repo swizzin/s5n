@@ -1,8 +1,7 @@
 // Package calibreweb rewrites the paths a Calibre-Web source stored, so the
 // library the box serves is the directory its shelves and users already point
 // at. Everything it knows is app.db at the config root: one `settings` row and
-// the users, who are left exactly as they are. The app migrates that database
-// itself on its first start.
+// the users (accounts.go). The app migrates that database itself on its first start.
 package calibreweb
 
 import (
@@ -48,6 +47,7 @@ var rewriter rewrite.Pass = run
 
 // edit is one column set back to the value the rewrite chose.
 type edit struct {
+	table  string
 	column string
 	id     int64
 	value  sql.NullString
@@ -83,37 +83,49 @@ func run(ctx context.Context, in rewrite.Input, write bool) (rep rewrite.Report,
 		return rep, nil
 	}
 	row, err := readSettings(ctx, db, columns)
-	if err != nil || row == nil {
+	if err != nil {
 		return rep, err
 	}
-
-	row.rewritePaths(in, &rep)
-	row.resetLogPaths(in)
-	row.dropImagePaths()
-	row.dropTLSPaths()
-	if len(row.droppedImage) > 0 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf(
-			"%s name programs this image does not ship, so they are cleared and conversion stays off",
-			strings.Join(row.droppedImage, ", ")))
+	var edits []edit
+	if row != nil {
+		row.rewrite(in, &rep)
+		edits = row.edits
 	}
-	if len(row.droppedTLS) > 0 {
-		rep.Notes = append(rep.Notes,
-			"its own listener's certificate and key are cleared: the box's Gateway is the one that serves https")
+	accountEdits, err := accounts(ctx, db, in, &rep)
+	if err != nil {
+		return rep, err
 	}
-	rep.Changes = row.sortedChanges()
+	edits = append(edits, accountEdits...)
 
 	if write && rep.Blocked() {
 		return rep, fmt.Errorf("calibre-web: the plan does not settle every stored path; nothing was written")
 	}
-	if !write || len(row.edits) == 0 {
+	if !write {
 		return rep, nil
 	}
-	for _, e := range row.edits {
+	for _, e := range edits {
 		if err := e.apply(ctx, db); err != nil {
 			return rep, err
 		}
 	}
 	return rep, nil
+}
+
+func (r *settingsRow) rewrite(in rewrite.Input, rep *rewrite.Report) {
+	r.rewritePaths(in, rep)
+	r.resetLogPaths(in)
+	r.dropImagePaths()
+	r.dropTLSPaths()
+	if len(r.droppedImage) > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf(
+			"%s name programs this image does not ship, so they are cleared and conversion stays off",
+			strings.Join(r.droppedImage, ", ")))
+	}
+	if len(r.droppedTLS) > 0 {
+		rep.Notes = append(rep.Notes,
+			"its own listener's certificate and key are cleared: the box's Gateway is the one that serves https")
+	}
+	rep.Changes = r.sortedChanges()
 }
 
 // rewritePath maps one stored directory through the plan. A relative path is the
@@ -133,12 +145,12 @@ func open(ctx context.Context, path string, write bool) (*sql.DB, error) {
 }
 
 func (e edit) apply(ctx context.Context, db *sql.DB) error {
-	res, err := db.ExecContext(ctx, fmt.Sprintf(`UPDATE settings SET %s = ? WHERE id = ?`, e.column), e.value, e.id)
+	res, err := db.ExecContext(ctx, fmt.Sprintf(`UPDATE %q SET %s = ? WHERE id = ?`, e.table, e.column), e.value, e.id)
 	if err != nil {
-		return fmt.Errorf("calibre-web: settings.%s: %w", e.column, err)
+		return fmt.Errorf("calibre-web: %s.%s: %w", e.table, e.column, err)
 	}
 	if n, err := res.RowsAffected(); err == nil && n != 1 {
-		return fmt.Errorf("calibre-web: settings.%s: updated %d rows, want 1", e.column, n)
+		return fmt.Errorf("calibre-web: %s.%s: updated %d rows, want 1", e.table, e.column, n)
 	}
 	return nil
 }
@@ -238,7 +250,7 @@ func (r *settingsRow) set(column, value, what string) {
 		return
 	}
 	r.values[column] = sql.NullString{String: value, Valid: true}
-	r.edits = append(r.edits, edit{column: column, id: r.id, value: r.values[column]})
+	r.edits = append(r.edits, edit{table: "settings", column: column, id: r.id, value: r.values[column]})
 	r.changes = append(r.changes, rewrite.Change{File: dbName, Where: "settings." + column, What: what, Count: 1})
 }
 

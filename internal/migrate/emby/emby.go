@@ -223,7 +223,7 @@ func rewriteJSON(in rewrite.Input, a *analysis, where, document string) (string,
 
 // Report renders the pass in a stable order.
 func (a *analysis) Report() rewrite.Report {
-	rep := rewrite.Report{App: a.app, Uncovered: a.uncover, Notes: a.notes}
+	rep := rewrite.Report{App: a.app, Uncovered: a.uncover, Notes: a.notes, KeepsPassword: mediaroot.SetUp(a.in.Dir)}
 	where := make([]string, 0, len(a.changes))
 	for k := range a.changes {
 		where = append(where, k)

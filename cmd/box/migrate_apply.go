@@ -695,6 +695,8 @@ func migrateEnv(p *plan.Plan, opened *bundle.Opened, o *migrateApplyFlags, sb *s
 		return env, nil, err
 	}
 	env.Enabled = func(instance string) bool { return apply.EnabledIn(values, instance) }
+	env.Login, _ = values["login"].(string)
+	env.ResetsPasswords = chart.ResetsPasswords()
 
 	cs, err := kube.Clientset(kc)
 	if err != nil {
@@ -969,13 +971,11 @@ func migrateHandOver(ctx context.Context, o *migrateApplyFlags, chart release.Ch
 		return err
 	}
 	res, err := start.run(ctx)
-	if err != nil {
-		return err
-	}
-	if res.Host != "" {
+	if err == nil && res.Host != "" {
 		out.Banner("seedbox ready", res.Host)
 	}
-	return nil
+	showAppPasswords(out, res)
+	return err
 }
 
 // migrateRelease runs `box apply`'s path: a rehearsal twice (lock, then switch

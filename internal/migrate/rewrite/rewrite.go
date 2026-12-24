@@ -36,6 +36,10 @@ type Input struct {
 	// Dir is the staged copy of the app's config, what it will see as /config:
 	// Check reads it, Write edits it in place.
 	Dir string
+	// Login is the box login, empty before the install has asked for it (#575).
+	Login string
+	// ResetsPasswords says the release can give an account a new password (#575).
+	ResetsPasswords bool
 	// Plan is the whole plan: paths, ports and host rules.
 	Plan *plan.Plan
 	// Targets is every migrated app's endpoint on the box, by instance name.
@@ -187,6 +191,9 @@ type Report struct {
 	// box's init container signs in as (WiringAccount): the app allows one
 	// account, and the init then writes the release Secret's password onto it.
 	Accounts []Account
+	// KeepsPassword says the login's account came with a password, so the one box generates
+	// for the app isn't on it (#577).
+	KeepsPassword bool
 	// Notes are things the operator should know that stop nothing.
 	Notes []string
 	// Owned are the connections this app holds to another app that the rewrite

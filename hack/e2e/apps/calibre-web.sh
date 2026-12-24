@@ -78,6 +78,12 @@ print(sqlite3.connect("/data/media/ebooks/metadata.db").execute("SELECT uuid FRO
     { echo "the source's user did not survive the migration"; return 1; }
   [ "$admin" = 1 ] ||
     { echo "the box's login ${LOGIN} is not an administrator of the migrated calibre-web"; return 1; }
+  # The source's admin was on the default password, which /opds would take from anyone.
+  $K -n "$NS" exec calibre-web-0 -- python3 -c 'import sqlite3
+from werkzeug.security import check_password_hash
+stored = [p for (p,) in sqlite3.connect("/config/app.db").execute("SELECT password FROM \"user\"") if p and p.count("$") == 2]
+raise SystemExit(any(check_password_hash(p, "admin123") for p in stored) or not stored)' ||
+    { echo "a migrated calibre-web account still has the default password"; return 1; }
   [ "$lib" = "$wanted" ] ||
     { echo "the library at /data/media/ebooks is ${lib:-(none)}, not the source's ${wanted}: the init reseeded it"; return 1; }
   # The chart's own empty library is not the migrated one: the init must not make it beside

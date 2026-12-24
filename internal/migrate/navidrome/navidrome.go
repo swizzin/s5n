@@ -93,6 +93,8 @@ type analysis struct {
 	// outside counts the tracks a rule maps somewhere besides the library's own
 	// root: a relative path cannot name them there, so they are left as stored.
 	outside int
+	// users is how many accounts the source had: with any, box's password is on none (#577).
+	users int
 }
 
 // analyseRows reads every row once and decides what to write, the same code in both
@@ -113,6 +115,16 @@ func analyseRows(ctx context.Context, in rewrite.Input, db *sql.DB) (*analysis, 
 	}
 	if err := a.absolute(ctx, db, artworkTable, artworkSourcePath, []string{artworkKeyKind, artworkKeyItem, artworkKeyImageType}); err != nil {
 		return nil, err
+	}
+	columns, err := sqlitedb.Columns(ctx, db, "user")
+	if err != nil {
+		return nil, fmt.Errorf("read user: %w", err)
+	}
+	if len(columns) == 0 {
+		return a, nil
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM "user"`).Scan(&a.users); err != nil {
+		return nil, fmt.Errorf("read user: %w", err)
 	}
 	return a, nil
 }
@@ -299,7 +311,7 @@ func (a *analysis) rewriteRelative(where string, r root, stored string) (string,
 
 // Report renders the pass in a stable order.
 func (a *analysis) Report() rewrite.Report {
-	rep := rewrite.Report{App: a.app, Uncovered: a.uncover}
+	rep := rewrite.Report{App: a.app, Uncovered: a.uncover, KeepsPassword: a.users > 0}
 	where := make([]string, 0, len(a.changes))
 	for k := range a.changes {
 		where = append(where, k)

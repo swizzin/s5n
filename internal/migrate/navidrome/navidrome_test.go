@@ -302,3 +302,26 @@ func TestNullAndEmptyPathsAreNotGaps(t *testing.T) {
 			rep.Changes, rep.Uncovered, rep.Notes)
 	}
 }
+
+func TestAnAccountTheSourceHadKeepsItsPassword(t *testing.T) {
+	for _, c := range []struct {
+		name, stmt string
+		want       bool
+	}{
+		{name: "an account", want: true},
+		{name: "no account", stmt: `DELETE FROM "user"`},
+		{name: "no table", stmt: `PRAGMA foreign_keys = OFF; DROP TABLE "user"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := stage(t)
+			seed(t, dir)
+			if c.stmt != "" {
+				exec(t, dir, c.stmt)
+			}
+			rep, err := rewriterFor().Check(t.Context(), rewrite.Input{App: "navidrome", Dir: dir, Plan: planFor(t)})
+			if err != nil || rep.KeepsPassword != c.want {
+				t.Errorf("keeps %v, %v; want %v", rep.KeepsPassword, err, c.want)
+			}
+		})
+	}
+}

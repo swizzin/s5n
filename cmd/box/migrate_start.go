@@ -46,8 +46,13 @@ func (s startWithout) run(ctx context.Context) (release.Result, error) {
 	var off []offApp
 	defer func() { s.report(off) }()
 	again := true
+	var made []release.AppPassword
 	for {
 		res, err := s.install(ctx)
+		made = mergePasswords(made, res.Passwords)
+		res.Passwords = slices.DeleteFunc(slices.Clone(made), func(p release.AppPassword) bool {
+			return slices.ContainsFunc(off, func(o offApp) bool { return o.Name == p.App })
+		})
 		if err == nil || ctx.Err() != nil {
 			return res, err
 		}
@@ -86,6 +91,19 @@ func (s startWithout) run(ctx context.Context) (release.Result, error) {
 		off = append(off, more...)
 		s.report(more)
 	}
+}
+
+// mergePasswords keeps the last password each app got: a run that turns an app off installs
+// more than once, and only the first install makes the others' (#575).
+func mergePasswords(made, next []release.AppPassword) []release.AppPassword {
+	for _, p := range next {
+		if i := slices.IndexFunc(made, func(m release.AppPassword) bool { return m.App == p.App }); i >= 0 {
+			made[i] = p
+			continue
+		}
+		made = append(made, p)
+	}
+	return made
 }
 
 func (s startWithout) report(off []offApp) {

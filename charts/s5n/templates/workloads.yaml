@@ -1035,8 +1035,8 @@ spec:
                 /usr/local/bin/cps -d
               fi
               python3 - <<'PY'
-              import os, shutil, sqlite3, uuid
-              from werkzeug.security import generate_password_hash
+              import json, os, shutil, sqlite3, uuid
+              from werkzeug.security import check_password_hash, generate_password_hash
 
               con = sqlite3.connect("/config/app.db")
               row = con.execute("SELECT config_calibre_dir FROM settings").fetchone()
@@ -1105,8 +1105,18 @@ spec:
                       con.execute("UPDATE \"user\" SET password = ? WHERE id = ?", (hashed, row[0]))
                   with open(marker, "w", encoding="utf-8") as fh:
                       fh.write(hashed)
+              con.execute("UPDATE \"user\" SET password = ? WHERE password = 's5n:reset'", (hashed,))
               con.commit()
+              opened = []
+              for name, stored in con.execute("SELECT name, password FROM \"user\" ORDER BY id"):
+                  try:
+                      if stored and check_password_hash(stored, password):
+                          opened.append(name)
+                  except ValueError:
+                      pass
               con.close()
+              with open("/config/.s5n-password-accounts", "w", encoding="utf-8") as fh:
+                  json.dump(opened, fh)
               PY
           env:
             - name: S5N_LOGIN
