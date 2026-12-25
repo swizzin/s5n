@@ -436,6 +436,8 @@ chmod 600 "$WORK/password"
 log "the data and config roots, owned by the box's user"
 mkdir -p "$DATA_PATH" "$CONFIG_PATH"
 chown -R 1000:1000 "$DATA_PATH" "$CONFIG_PATH"
+getent passwd 1000 >/dev/null || useradd --uid 1000 --create-home --shell /bin/bash seedbox
+box_home=$(getent passwd 1000 | cut -d: -f6)
 
 # A CI job whose image cache was restored points containerd at the local
 # pull-through registries. The drop-in sits beside the k0s config box writes, so
@@ -624,6 +626,15 @@ fi
 # The wiring Job is the release's only s5n container, so its pod is where the image shows.
 # The values file named this run's tag, the import put that build in the node's containerd,
 # and the pod ran it: the tag names no registry, so nothing else could have been pulled.
+if [ "$INSTALL_CHART" = "$CHART_VERSION" ]; then
+  log "a first install links ~/data and ~/config"
+  for want in "data $DATA_PATH" "config $CONFIG_PATH"; do
+    link="$box_home/${want%% *}"
+    [ "$(readlink "$link")" = "${want#* }" ] || { echo "${link} does not link to ${want#* }"; fail=1; }
+    [ "$(stat -c %u "$link")" = 1000 ] || { echo "${link} does not belong to uid 1000"; fail=1; }
+  done
+fi
+
 log "the wiring Job runs this tree's s5n image"
 images=$(/usr/local/bin/k0s ctr -n k8s.io images ls 2>/dev/null || true)
 printf '%s\n' "$images" | awk -v ref="$WIRING_IMAGE" '$1 == ref { found = 1 } END { exit !found }' ||

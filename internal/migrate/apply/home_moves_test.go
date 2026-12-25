@@ -1262,3 +1262,30 @@ func TestALeftoverCopyNeverCostsAFinishedMigrationItsSettings(t *testing.T) {
 		t.Error("the leftover copy is still there")
 	}
 }
+
+func TestAResumedMigrationChecksTheHomeBeforeItMovesAnything(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	for name, planned := range map[string]bool{"a new run": false, "a resumed run": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			env := f.env(&fakeValues{}, yes(t, &Summary{}))
+			if planned {
+				journal, err := movesForPlan(f.p, env)
+				if err != nil {
+					t.Fatal(err)
+				}
+				journal.Plan = PlanDigest(f.raw)
+				seedJournal(t, env.ConfigRoot, f.raw, journal)
+			}
+			if err := os.Chmod(f.home, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(f.home, 0o700) })
+			if err := Preflight(f.p, f.raw, env); err == nil || !strings.Contains(err.Error(), "can't write to "+f.home) {
+				t.Errorf("Preflight = %v", err)
+			}
+		})
+	}
+}

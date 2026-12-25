@@ -47,6 +47,8 @@ they go to `/srv/s5n/<user>`. For example:
 | `/home/alice/Media/TV` | `/home/s5n/alice/data/media/tv` |
 
 Folders are renamed, not copied, so it takes seconds and keeps every hardlink. box adds a link at `~/data`, so you can still reach your files from your home.
+Once your apps are on, it adds one at `~/config` for their settings too. If you already have a
+`~/config`, box will leave it alone.
 
 If you have more than one downloads folder, each keeps its name: `~/torrents` and `~/rwatch`
 become `downloads/torrents` and `downloads/rwatch`. The same goes for media folders.

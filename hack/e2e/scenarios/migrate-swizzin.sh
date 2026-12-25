@@ -562,6 +562,8 @@ EOF
     { echo "rollback left data in the data root"; fail=1; }
   node_root "$CLUSTER" "test ! -L /home/alice/data && test ! -e /home/alice/data" ||
     { echo "rollback left the ~/data link behind"; fail=1; }
+  node_root "$CLUSTER" "test ! -L /home/alice/config" ||
+    { echo "a migration that stopped before the apps were on made ~/config"; fail=1; }
   inode_after=$(node_root "$CLUSTER" "stat -c '%i' /home/alice/Media/TV/show.mkv") || true
   [ "$inode_before" = "$inode_after" ] ||
     { echo "rollback changed the file's inode (${inode_before} -> ${inode_after})"; fail=1; }
@@ -675,6 +677,12 @@ PY
   node_root "$CLUSTER" "test -L /home/alice/data" &&
     [ "$(node_root "$CLUSTER" "readlink /home/alice/data")" = "$data_root" ] ||
     { echo "apply did not leave the ~/data link pointing at ${data_root}"; fail=1; }
+  for want in "data $data_root" "config $config_root"; do
+    [ "$(node_root "$CLUSTER" "readlink /home/alice/${want%% *}")" = "${want#* }" ] ||
+      { echo "/home/alice/${want%% *} does not link to ${want#* }"; fail=1; }
+    [ "$(node_root "$CLUSTER" "stat -c %u:%g /home/alice/${want%% *}")" = "$(node_root "$CLUSTER" "stat -c %u:%g '${want#* }'")" ] ||
+      { echo "/home/alice/${want%% *} does not belong to the seedbox's user"; fail=1; }
+  done
 
   # The old source configs are untouched, and no swizzin unit was started.
   qbit_source=$(config_read "$CLUSTER" /home/alice/.config/qBittorrent/qBittorrent.conf) ||

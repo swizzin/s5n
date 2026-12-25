@@ -1070,7 +1070,7 @@ func (m *migration) summary() Summary {
 		s.HomeMoves = append(s.HomeMoves, move.From+" to "+move.To)
 	}
 	if len(m.p.HomeMoves) > 0 {
-		if home, err := ownerHome(m.p); err == nil {
+		if home, err := OwnerHome(m.p); err == nil {
 			if primary := m.p.PrimaryData(); primary != nil {
 				s.HomeLink = filepath.Join(home, "data") + " to " + primary.Root
 			}

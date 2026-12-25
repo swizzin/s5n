@@ -1477,6 +1477,9 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 		Command:      o.command,
 		BeforeWrite:  o.beforeWrite,
 	})
+	if applied.FirstInstall && applied.Applied && !o.adopting && !o.pathsInNode {
+		linkHome(out, *o.grantPath, "")
+	}
 	if err != nil {
 		return err
 	}
