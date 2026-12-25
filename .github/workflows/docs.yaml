@@ -7,8 +7,8 @@
 # tree before uploading the combined artifact.
 #
 # A pull request builds and tests both trees from the pull request. A push to main, a
-# release branch or an s5n-v*-rc.* tag, or a manual run on one of those branches, deploys
-# the combined tree. Stable tags do not trigger this workflow.
+# release branch or an s5n-v* tag, or a manual run on one of those branches, deploys the
+# combined tree.
 #
 # The paths are the site's own and the files it reads from outside site/: the logo
 # (docs/brand, written by hack/brand), the chart's catalog.yaml and variants.yaml (each app
@@ -32,7 +32,7 @@ on:
       - .github/workflows/docs.yaml
   push:
     branches: [main, 'release/**']
-    tags: ['s5n-v*-rc.*']
+    tags: ['s5n-v*']
     paths:
       - site/**
       - docs/brand/**

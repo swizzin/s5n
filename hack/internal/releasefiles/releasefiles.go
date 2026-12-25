@@ -45,5 +45,8 @@ func Unshipped(path string) bool {
 			return true
 		}
 	}
+	if path == ".golangci.yml" || !strings.Contains(path, "/") && strings.HasSuffix(path, ".md") {
+		return true
+	}
 	return strings.HasSuffix(path, "_test.go") || strings.Contains(path, "/testdata/")
 }
