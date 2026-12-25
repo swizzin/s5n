@@ -7,18 +7,28 @@
 
 [swizzin](https://github.com/swizzin/swizzin) re-imagined for a modern era, powered by Kubernetes. A free, self-hosted seedbox environment, installed and managed by `box`. Apps wired for minimal config, hardlink-friendly, and locked down by default. Your media server isn't a pet -- stop treating it like one.
 
-You never type `kubectl`. `box`, your familiar friend since 2017, finds or installs the cluster, asks
-you a few questions, and runs the stack. s5n is built on Kubernetes to address current
-limitations and pain points of swizzin: continuous updates tested and deployed with CI/CD, the freedom to choose
-your Linux distribution of choice, apps managed by charts, meaningful app
-isolation, ease of upgrading _all the things_ and a way back when something breaks.
+You don't need to know Kubernetes. `box`, your familiar friend since 2017, finds or installs the
+cluster, asks you a few questions, and runs the stack. s5n is built on Kubernetes to address
+swizzin's pain points:
+
+- **Updates are tested before you get them.** If an app won't start on its new version, box will put
+  the old one back.
+- **You choose the Linux distribution.**
+- **Apps are isolated** from unrelated apps.
+- **Upgrading _all the things_ is one command,** and box does it for you by default.
 
 > [!NOTE]
-> s5n isn't 1.0 yet. Updates are tested and upgrades from older releases work, but how a
-> box is laid out can still change before 1.0. A box has one login for now, and some
-> commands are still to come (see the [roadmap](https://s5n.swizzin.ltd/project/roadmap/)).
+> s5n isn't 1.0 yet, so file locations and settings can still change. `box update` will handle
+> that for you, and the release notes will tell you if you need to do anything. For now, s5n
+> supports one user per server (see the [roadmap](https://s5n.swizzin.ltd/project/roadmap/)).
 
 **Documentation: https://s5n.swizzin.ltd**
+
+## Coming from swizzin
+
+`box migrate` can move a single-user swizzin server to s5n. It keeps your apps' settings, your
+torrents and your library. Follow [the guide](https://s5n.swizzin.ltd/guides/migrate-swizzin/)
+instead of the steps below.
 
 ## Install
 

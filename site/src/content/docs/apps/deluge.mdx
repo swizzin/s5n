@@ -48,10 +48,9 @@ for: anyone who reaches it and knows the password can add and remove torrents.
 
 box seeds a tuning preset into `session-settings.json` once, when that file is empty:
 `light` for a small server or a shared connection, `1g`, or `10g+` for 10 Gbit or faster.
-The image's `SessionSettings` plugin applies it at every daemon start. Each preset is
-spelled for the libtorrent line the image was built with, and the disk queue follows
-qBittorrent's: 64 MiB, 128 MiB and 512 MiB. Later edits to the file are yours and box
-never rewrites them.
+The image's `SessionSettings` plugin applies it at every daemon start. The disk
+queue is 64 MiB, 128 MiB or 512 MiB. On the `lt1.2` image it's a quarter of that. Later edits
+to the file are yours and box never rewrites them.
 
 ## Migrating a source
 

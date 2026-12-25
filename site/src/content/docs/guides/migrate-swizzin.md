@@ -172,8 +172,8 @@ Run the same command again:
 sudo box migrate cutover
 ```
 
-box will save a final snapshot in `/var/lib/s5n/migrate/`, ask for your domain and a login,
-then show you the plan. Once you agree, it will:
+box will save a final snapshot in `/var/lib/s5n/migrate/` and show you the plan. Once you
+agree, it will ask for your domain and a login. Then it will:
 
 1. install s5n
 2. copy each app's settings

@@ -14,7 +14,8 @@ Every app mounts the same claim at `/data`:
 
 Each enabled Arr instance has one category: one directory under `/data/downloads` and one
 under `/data/media` (`tv` and `movies`, `tv-4k` and `movies-4k` for the 4K instances, and
-`music` for Lidarr). Prowlarr's own grabs save under `/data/downloads/prowlarr`.
+`music` for Lidarr). Prowlarr's own grabs save under `/data/downloads/prowlarr`,
+except with Deluge, which saves them in `/data/downloads`.
 
 qBittorrent saves to `downloads/<category>`, and the Arrs' root folders are
 `media/<category>`. One filesystem and one path means an import is always a hardlink, never
