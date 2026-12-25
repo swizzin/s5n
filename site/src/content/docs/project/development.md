@@ -6,7 +6,8 @@ description: The end-to-end tests, CI, and the brief contributors work from.
 ```sh
 hack/e2e-kind.sh   # the chart: build, install everything on kind, assert, tear down
 hack/e2e-box.sh    # the same stack through box: fresh, jellyfin, preinstalled,
-                   # foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home
+                   # foreign-gateway, update, upgrade, migrate, migrate-keep, migrate-home,
+                   # migrate-swizzin
 hack/grab-test.sh  # against a kept cluster: a real grab, imported as a hardlink
 ```
 
@@ -24,7 +25,7 @@ away, and `migrate-keep` installs onto the source's own cluster with its apps le
 `grab-test.sh` sends a synthetic torrent from a local mock indexer through Prowlarr, Sonarr
 and qBittorrent, and checks that it lands in the library as a hardlink. It needs TVDB, so it
 stays out of CI; run it after `hack/e2e-kind.sh --keep`. The e2e scripts keep their
-kubeconfig in `${XDG_CACHE_HOME:-~/.cache}/s5n-e2e/kubeconfig` (override with
+kubeconfigs under `${XDG_CACHE_HOME:-~/.cache}/s5n-e2e/` (override with
 `S5N_E2E_KUBECONFIG`) and never read or write `~/.kube/config`.
 
 The release's own steps are a script too (`hack/release.sh`), and CI runs it in the rehearsal

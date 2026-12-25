@@ -146,8 +146,8 @@ The first line is the versions and domain. The second is a summary. Below that:
 - **wiring:** the last wiring run and what it changed.
 - **storage:** how full the data and config paths are.
 
-A problem is a failed release or update, an app that isn't ready, a failed wiring run, or
-a path at 90% or more.
+A problem is a failed release or update, an app that isn't ready, an app that's waiting for a
+sign-in, a failed wiring run, or a path at 90% or more.
 
 The exit codes of `box status` can be used to determine if box has encountered problems:
 

@@ -23,16 +23,18 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 import InstallBox from '../../components/InstallBox.astro';
 
 :::note[Before 1.0]
-s5n isn't 1.0 yet. Updates are tested and upgrades from older releases work, but how a box
-is laid out can still change before 1.0. A box has one login for now, and some commands are
-still to come (see the [roadmap](/project/roadmap/)).
+s5n isn't 1.0 yet, so file locations and settings can still change. `box update` will handle
+that for you, and the release notes will tell you if you need to do anything. For now, s5n
+supports one user per server (see the [roadmap](/project/roadmap/)).
 :::
 
 ## From a bare server to a running seedbox
 
 You need a Linux server (amd64 or arm64) you're root on, and a DNS name pointing at it.
-You never type `kubectl`: `box` finds or installs the cluster, asks you a few questions,
-and runs the stack.
+You don't need to know Kubernetes. `box` finds or installs the cluster, asks you a few
+questions, and runs the stack.
+
+Coming from swizzin? Follow [its own guide](/guides/migrate-swizzin/) instead.
 
 <InstallBox title="Install box and bootstrap" then="sudo box bootstrap" />
 
@@ -69,9 +71,10 @@ and runs the stack.
 		update.
 	</Card>
 	<Card title="Your install, moved over" icon="right-arrow">
-		`box migrate` puts a seedbox you already run on Kubernetes onto s5n in one guided
-		run, keeping settings, connections, torrents and the media servers' state. A rehearsal gives you
-		the confidence you need to let box pull your media into the managed config.
+		`box migrate` moves your [swizzin server](/guides/migrate-swizzin/), or a
+		[seedbox you run on Kubernetes](/guides/migrate/), to s5n. It keeps your settings,
+		connections, torrents and the media servers' state. You'll see the plan before anything
+		changes.
 	</Card>
 	<Card title="The swizzin way" icon="open-book">
 		Apps at `https://box.example.com/<app>`, the way swizzin always laid them out, with

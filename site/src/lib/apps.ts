@@ -183,9 +183,7 @@ export function app(name: string): AppFacts {
 	if (!c) throw new Error(`no app "${name}" in charts/s5n/catalog.yaml`);
 	const v = values[name] ?? {};
 	const host = c.exposure === 'host';
-	// An app on its own host, or one whose route strips the prefix, serves at its root;
-	// every other app keeps /<name> as its own URL base.
-	const base = host || v.rewritePath === true ? '' : (v.urlBase ?? `/${name}`);
+	const path = host ? '' : (v.urlBase ?? `/${name}`);
 	// Authelia is box's login. An `own` app signs its users in itself, and its host bypasses
 	// Authelia; an OIDC app is signed in to through Authelia's provider.
 	let signIn = 'Authelia';
@@ -197,8 +195,8 @@ export function app(name: string): AppFacts {
 		displayName: displayNames[name] ?? name,
 		description: c.description,
 		instances: c.instances,
-		address: host ? `https://${name}.<domain>` : `https://<domain>${base}`,
-		inCluster: `http://${name}:${v.port}${base}`,
+		address: host ? `https://${name}.<domain>` : `https://<domain>${path}`,
+		inCluster: `http://${name}:${v.port}${v.rewritePath === true ? '' : path}`,
 		signIn,
 		calls: c.calls ?? [],
 		calledBy: Object.keys(catalog).filter((other) => (catalog[other].calls ?? []).includes(name)),
