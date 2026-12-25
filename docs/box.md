@@ -294,9 +294,11 @@ for a link to someone else's, and their next pod start mounts it.
 - **A user's puid is their OS uid.** What they see over SSH is what the apps wrote, owned
   by them.
 - **The home directory is an ordinary home:** dotfiles, `~/.ssh`, the values file and the
-  user's kubeconfig. `adduser` (planned) puts `~/data` and `~/config` symlinks in it, so a
-  login lands next to the files. box never reads through those links, and a user who
-  breaks them breaks nothing but the shortcut.
+  user's kubeconfig. A first install and a migration put `~/data` and `~/config` symlinks
+  in it, and `adduser` (planned) will too, so a login lands next to the files. box makes
+  them with the user's own rights, never root's, because the user can swap anything in
+  their home while box runs. It leaves alone whatever already has the name. box never reads
+  through those links, and a user who breaks them breaks nothing but the shortcut.
 - **box never follows a symlink when it walks a seedbox's files on the host** (configure's
   report of what a path holds, status, backup (planned)), so a link a user plants can't
   turn a root-run walk into a read of someone else's data.

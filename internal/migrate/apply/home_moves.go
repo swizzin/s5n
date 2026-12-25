@@ -20,6 +20,7 @@ import (
 	"syscall"
 
 	"github.com/swizzin/s5n/internal/homeguard"
+	"github.com/swizzin/s5n/internal/homelink"
 	"github.com/swizzin/s5n/internal/migrate/plan"
 	"github.com/swizzin/s5n/internal/safefs"
 	"github.com/swizzin/s5n/internal/settingsdirs"
@@ -38,12 +39,12 @@ const (
 // after a rename or after a settled entry. Production never sets it.
 var moveHook = func(step string, index int, entry JournalEntry) error { return nil }
 
-// ownerHome names the single owner's passwd home for a plan with homeMoves: the
+// OwnerHome names the single owner's passwd home for a plan with homeMoves: the
 // plan's apps' homeHost entries when they agree, else the passwd home that
 // contains every move's source. Ambiguity or silence is a refusal.
 //
 //nolint:gocognit // one derivation from app homes and passwd: the cases read plainly in order.
-func ownerHome(p *plan.Plan) (string, error) {
+func OwnerHome(p *plan.Plan) (string, error) {
 	if p == nil || len(p.HomeMoves) == 0 {
 		return "", nil
 	}
@@ -194,7 +195,7 @@ func movesForPlan(p *plan.Plan, env Env) (*Journal, error) {
 			return nil, errors.New("homeMoves need a primary data entry to hold their targets")
 		}
 		root := path.Clean(primary.Root)
-		home, err := ownerHome(p)
+		home, err := OwnerHome(p)
 		if err != nil {
 			return nil, err
 		}
@@ -562,7 +563,7 @@ func preflightJournalLink(link *JournalLink, jpath string) []string {
 //nolint:gocognit // one pass over link, source, target, parent chain and filesystem checks.
 func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) []string {
 	items := preflightHomeChosen(p, env)
-	home, err := ownerHome(p)
+	home, err := OwnerHome(p)
 	if err != nil {
 		return append(items, err.Error())
 	}
@@ -572,6 +573,11 @@ func preflightHomeMoves(p *plan.Plan, env Env, data *safefs.Anchor, j *Journal) 
 			items = append(items, fmt.Sprintf("homeMoves: cannot inspect %s: %v", linkPath, lerr))
 		} else if exists {
 			items = append(items, fmt.Sprintf("homeMoves: %s already exists, and apply creates the ~/data link there: move or remove it before this run", linkPath))
+		}
+	}
+	if j == nil || j.Link == nil || j.Link.Phase != linkCreated {
+		if werr := homelink.Writable(home, env.PUID, env.PGID); werr != nil {
+			items = append(items, fmt.Sprintf("homeMoves: uid %d can't write to %s, and apply creates the ~/data link there as that user: %v", env.PUID, home, werr))
 		}
 	}
 	entry := -1
@@ -1397,19 +1403,12 @@ func (m *migration) createDataLink() error {
 	if link.Phase == linkCreated {
 		return fmt.Errorf("%s is missing, and the migration journal records it created: restore it or roll back", link.Path)
 	}
-	dir, err := anchor.Root().Open(".")
+	made, err := homelink.Make(filepath.Dir(link.Path), base, link.Target, m.env.PUID, m.env.PGID)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", filepath.Dir(link.Path), anchor.Err(".", err))
+		return fmt.Errorf("create the ~/data link: %w", err)
 	}
-	err = unix.Symlinkat(link.Target, int(dir.Fd()), base)
-	dir.Close()
-	if err != nil {
-		return fmt.Errorf("create the ~/data link %s -> %s: %w", link.Path, link.Target, err)
-	}
-	if os.Geteuid() == 0 && (linkOwnerUID(m.env) != os.Geteuid() || linkOwnerGID(m.env) != os.Getegid()) {
-		if err := anchor.Root().Lchown(base, linkOwnerUID(m.env), linkOwnerGID(m.env)); err != nil {
-			return fmt.Errorf("hand %s to the seedbox's user %d:%d: %w", link.Path, linkOwnerUID(m.env), linkOwnerGID(m.env), anchor.Err(base, err))
-		}
+	if made == homelink.Taken {
+		return fmt.Errorf("%s appeared while this migration ran: apply will not replace it", link.Path)
 	}
 	link.Phase = linkCreated
 	link.Created = true
@@ -1418,9 +1417,6 @@ func (m *migration) createDataLink() error {
 	}
 	return moveHook("link", -1, JournalEntry{Kind: "link", From: link.Path, To: link.Target})
 }
-
-func linkOwnerUID(env Env) int { return env.PUID }
-func linkOwnerGID(env Env) int { return env.PGID }
 
 // shortDigest is a plan digest short enough for a message.
 func shortDigest(d string) string {

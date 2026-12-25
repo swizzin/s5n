@@ -377,7 +377,14 @@ func migrateApply(ctx context.Context, file string, o *migrateApplyFlags, out sa
 			return apply.Run(ctx, p, raw, env)
 		},
 		handover: func(ctx context.Context, in adoptRun) error {
-			err := migrateHandOver(ctx, o, chart, cat, in, versions, out)
+			on, err := migrateHandOver(ctx, o, chart, cat, in, versions, out)
+			if on && !rehearsal {
+				home, herr := apply.OwnerHome(p)
+				if herr != nil {
+					out.Detail(fmt.Sprintf("home links: %v", herr))
+				}
+				linkHome(out, *o.grantPath, home)
+			}
 			if !rehearsal {
 				reportSwizzinRestart(out, rollbackUnits(opened))
 			}
@@ -965,17 +972,17 @@ func migrateAgreed(out say.Reporter, agreed apply.Summary) func(apply.Summary) (
 }
 
 // migrateHandOver is step 11: `box apply`'s path, chart loaded, question answered.
-func migrateHandOver(ctx context.Context, o *migrateApplyFlags, chart release.Chart, cat *catalog.Catalog, in adoptRun, versions []apply.AppVersion, out say.Reporter) error {
+func migrateHandOver(ctx context.Context, o *migrateApplyFlags, chart release.Chart, cat *catalog.Catalog, in adoptRun, versions []apply.AppVersion, out say.Reporter) (on bool, err error) {
 	start, err := migrateStart(o, chart, cat, in.kubeconfig, in.namespace, versions, out)
 	if err != nil {
-		return err
+		return false, err
 	}
 	res, err := start.run(ctx)
 	if err == nil && res.Host != "" {
 		out.Banner("seedbox ready", res.Host)
 	}
 	showAppPasswords(out, res)
-	return err
+	return err == nil || res.Applied, err
 }
 
 // migrateRelease runs `box apply`'s path: a rehearsal twice (lock, then switch
