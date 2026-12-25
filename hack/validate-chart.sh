@@ -7,6 +7,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 KUBE=${1:-1.37.0}
 CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+SCHEMAS=${XDG_CACHE_HOME:-$HOME/.cache}/s5n-schemas
+mkdir -p "$SCHEMAS"
+
+# A schema that didn't download is tried again: #587
+conform() {
+  local out try
+  for try in 1 2 3 4 5; do
+    out=$(kubeconform -strict -summary -kubernetes-version "$KUBE" -cache "$SCHEMAS" \
+      -schema-location default -schema-location "$CRDS" - <"$1") && { printf '%s\n' "$out"; return 0; }
+    grep -qF 'failed downloading schema' <<<"$out" || break
+    [ "$try" = 5 ] || { echo "a schema did not download, trying again in $((try * 10))s" >&2; sleep "$((try * 10))"; }
+  done
+  printf '%s\n' "$out"
+  return 1
+}
 
 helm lint charts/s5n --set auth.edge=true --set gateway.host=box.example.com \
   --set apps.qbittorrent.torrent.port=30080
@@ -95,8 +110,7 @@ confined=$(all_apps --set global.appArmor=true | grep -c '^ *appArmorProfile:' |
 # Pod every version this chart supports accepts.
 on=$(mktemp)
 all_apps --set global.appArmor=true --set 'networkPolicy.apiServerCIDRs[0]=10.0.0.1/32' >"$on"
-if ! summary=$(kubeconform -strict -summary -kubernetes-version "$KUBE" \
-  -schema-location default -schema-location "$CRDS" - <"$on"); then
+if ! summary=$(conform "$on"); then
   echo "the AppArmor render is not valid on ${KUBE}:"
   echo "$summary"
   rm -f "$on"
@@ -423,8 +437,7 @@ for values in charts/s5n/ci/*-values.yaml; do
   [ "$count" -gt 0 ] || { echo "render produced no objects"; exit 1; }
   # stdin, not the temp file: kubeconform skips paths without a .yaml extension and reports
   # "0 resources" as success.
-  summary=$(kubeconform -strict -summary -kubernetes-version "$KUBE" \
-    -schema-location default -schema-location "$CRDS" - <"$out")
+  summary=$(conform "$out") || true
   rm -f "$out"
   echo "$summary"
   valid=$(sed -n 's/.*Valid: \([0-9]*\).*/\1/p' <<<"$summary" | tail -1)
