@@ -137,6 +137,22 @@ func TestDecideRange(t *testing.T) {
 			reasonIn: []string{"passed over", "site/src/data/app-links.yaml"},
 		},
 		{
+			name:    "AGENTS.md and the linter's settings beside a digest bump still release",
+			changed: []string{".golangci.yml", "AGENTS.md", variantsFile},
+			oldV:    variants, newV: variantsYAML("5.0.0.2907", hex64("b")),
+			oldP: platform, newP: platform,
+			prev: "0.2.0", release: true, version: "0.2.1",
+			reasonIn: []string{"passed over", ".golangci.yml", "AGENTS.md"},
+		},
+		{
+			name:    "a page inside the chart is a maintainer's release",
+			changed: []string{"charts/s5n/README.md", variantsFile},
+			oldV:    variants, newV: variantsYAML("5.0.0.2907", hex64("b")),
+			oldP: platform, newP: platform,
+			prev:     "0.2.0",
+			reasonIn: []string{"charts/s5n/README.md"},
+		},
+		{
 			name:    "a CI fix alone moves nothing a release ships, and is not inert",
 			changed: []string{"hack/validate-chart.sh"},
 			oldV:    variants, newV: variants,

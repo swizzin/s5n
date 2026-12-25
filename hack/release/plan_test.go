@@ -139,8 +139,8 @@ func TestDecidePrintsTheTagItDiffsFrom(t *testing.T) {
 		t.Fatalf("a release = %q, want release=true and since=s5n-v0.2.0", out)
 	}
 
-	writeFile(t, dir, "README.md", []byte("the project\n"))
-	commitAll(t, dir, "docs: a readme")
+	writeFile(t, dir, "box.go", []byte("package box\n"))
+	commitAll(t, dir, "fix: a hand fix")
 	d, err = p.decide()
 	if err != nil {
 		t.Fatalf("decide: %v", err)
