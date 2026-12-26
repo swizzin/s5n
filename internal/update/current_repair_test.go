@@ -74,3 +74,26 @@ func TestACurrentUpdateRepairsHostTLSOutsideTheRelease(t *testing.T) {
 		t.Fatalf("current update repaired no stale state: host checks=%d anchor plans=%d", hosts.missing, anchor.planned)
 	}
 }
+
+func TestACurrentUpdateRunsTheHostConverge(t *testing.T) {
+	h := newHarness(t)
+	h.charts.publish("0.4.0", "0.4.0", "0.4.0", digestA)
+	var converged []Step
+	h.u.Converge = func(_ context.Context, step Step) error {
+		converged = append(converged, step)
+		return nil
+	}
+	res, err := h.run(t, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Current {
+		t.Fatalf("result = %+v, want current", res)
+	}
+	if len(converged) != 1 || converged[0].From != "0.4.0" || converged[0].To != "0.4.0" {
+		t.Fatalf("current update converged %+v, want the current release once", converged)
+	}
+	if len(h.app.calls) != 0 || h.confirm.asks != 0 {
+		t.Fatalf("current converge moved the release or asked: applies=%d asks=%d", len(h.app.calls), h.confirm.asks)
+	}
+}
