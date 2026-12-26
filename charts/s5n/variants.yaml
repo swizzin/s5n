@@ -81,14 +81,14 @@ rutorrent:
     # the spectrogram plugin stay off. The tree is copied to the pod's emptyDir by its
     # rutorrent-tree init step (README of github.com/swizzin/containers apps/rutorrent).
     repository: ghcr.io/swizzin/rutorrent
-    tag: "5.3.29"
-    digest: sha256:eb164660d9da4962bd35acd811c90105d2c0a39e231839e6ad3ca131bb5e8b4f
+    tag: "5.3.30"
+    digest: sha256:3a614174d5ec0b28aac55f84b10b74823478e6bcdaf616eba137669101e6e9f6
   full:
     # The full build adds ffmpeg and sox, which the screenshot and spectrogram plugins run.
     # Same tree, same php-fpm; only the two programs differ.
     repository: ghcr.io/swizzin/rutorrent
-    tag: "5.3.29-full"
-    digest: sha256:85764c17edfc94ac50ca5ae1a107d2a83e54e0e45c5478aeb3191255bdd05926
+    tag: "5.3.30-full"
+    digest: sha256:73d711c92d958636d4ed080691a7ebe1e7e45b858d55c8f921b0248e39dad627
 
 nginx:
   default:
@@ -140,8 +140,8 @@ jackett:
     # Its entrypoint already passes --NoUpdates and --ListenPublic (entrypoint.sh:3-6);
     # it writes nothing outside /config and /tmp.
     repository: ghcr.io/home-operations/jackett
-    tag: "0.25.273"
-    digest: sha256:5889adadcf6472e15b681edb57aa6b2d1a6425e8c49218d8279b775cc825e95c
+    tag: "0.25.282"
+    digest: sha256:e53e889a7e65c76ca0e8f4f6079617e1df5bee1949789b352116a4e2c026e534
 
 nzbhydra2:
   default:
