@@ -582,6 +582,8 @@ log "the chart release page on ${CHART_RELEASES} (pid ${RELEASES_PID})"
 
 # shellcheck source=hack/e2e/lib/charts.sh
 . hack/e2e/lib/charts.sh
+# shellcheck source=hack/e2e/lib/fetch.sh
+. hack/e2e/lib/fetch.sh
 
 # Kept for update_chart: a scenario may publish more than the tree's release.
 mkdir -p "$WORK/charts"

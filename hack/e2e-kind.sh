@@ -14,6 +14,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# shellcheck source=hack/e2e/lib/fetch.sh
+. hack/e2e/lib/fetch.sh
+
 # Every host-side name carries an id derived from this checkout, so it never meets
 # another worktree's run (or hack/e2e-box.sh's scenarios). On CI the id only lengthens
 # the names: nothing reads them.
@@ -238,7 +241,7 @@ $HELM upgrade --install envoy-gateway oci://docker.io/envoyproxy/gateway-helm \
   --wait --timeout 5m >/dev/null
 
 log "MetalLB ${METALLB_VERSION} (L2) so LoadBalancer Services get real addresses"
-$K apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml" >/dev/null
+fetch_url "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml" | $K apply -f - >/dev/null
 $K -n metallb-system rollout status deploy/controller --timeout=180s
 $K -n metallb-system rollout status daemonset/speaker --timeout=180s
 # The pool below passes MetalLB's validating webhook; wait for its endpoints first.

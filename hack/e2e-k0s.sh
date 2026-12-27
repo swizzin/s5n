@@ -27,6 +27,8 @@ fi
 
 # shellcheck source=hack/e2e/lib/charts.sh
 . hack/e2e/lib/charts.sh
+# shellcheck source=hack/e2e/lib/fetch.sh
+. hack/e2e/lib/fetch.sh
 
 MODE=""
 if [ "$#" -gt 0 ]; then
@@ -291,8 +293,7 @@ print(v[1])' "$1"
 # box's downloader will hash. One line, empty when the release has no such asset.
 k0s_sums() {
   local tag=$1 arch=$2 sums
-  sums=$(curl -fsSL --max-time 120 \
-    "https://github.com/k0sproject/k0s/releases/download/${tag}/sha256sums.txt") || return 1
+  sums=$(fetch_url "https://github.com/k0sproject/k0s/releases/download/${tag}/sha256sums.txt") || return 1
   printf '%s\n' "$sums" | awk -v want="*k0s-${tag}-${arch}" '$2 == want { print $1; exit }'
 }
 

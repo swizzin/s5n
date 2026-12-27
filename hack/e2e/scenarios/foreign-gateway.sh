@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034 # read by another file of the run (hack/e2e-box.sh sources them all)
 foreign_gateway() {
   log "Gateway API ${GATEWAY_API_VERSION} (the standard channel NGINX Gateway Fabric is built against)"
-  $K apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml" >/dev/null
+  fetch_url "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml" | $K apply -f - >/dev/null
 
   log "NGINX Gateway Fabric ${NGF_VERSION}, not through box"
   $HELM upgrade --install ngf oci://ghcr.io/nginx/charts/nginx-gateway-fabric \
