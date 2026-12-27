@@ -1435,6 +1435,119 @@ else
   bad "a job that pushes a tag persists GITHUB_TOKEN, which git sends instead of the app's token"
 fi
 
+# ---- k. kubeconform schema-download retry -----------------------------------
+# hack/validate-chart.sh's conform helper against a fake kubeconform on PATH: a failed
+# schema download then success passes, an exhausted download fails with its output
+# printed, and an invalid object fails on the first call with no retry.
+echo "== k. kubeconform schema-download retry"
+kbin="$tmp/fake-kubeconform"
+mkdir -p "$kbin"
+cat >"$kbin/kubeconform" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${FAKE_KC_ARGS:?}"
+cat >/dev/null # the render comes on stdin
+count=$(cat "$FAKE_KC_COUNT" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" >"$FAKE_KC_COUNT"
+case "${FAKE_KC_MODE:?}" in
+  once)
+    if [ "$count" = 1 ]; then
+      echo 'stdin - Foo x failed validation: failed downloading schema at https://example.com/foo.json: 503 Service Unavailable giving up after 3 attempt(s)'
+      exit 1
+    fi
+    ;;
+  exhausted)
+    echo 'stdin - Foo x failed validation: failed downloading schema at https://example.com/foo.json: 503 Service Unavailable giving up after 3 attempt(s)'
+    exit 1
+    ;;
+  invalid)
+    echo 'stdin - ConfigMap x is invalid: problem validating schema: got number, want string'
+    exit 1
+    ;;
+  *)
+    echo "fake kubeconform: unknown FAKE_KC_MODE=${FAKE_KC_MODE}" >&2
+    exit 2
+    ;;
+esac
+echo 'Summary: 1 resource found parsing stdin - Valid: 1, Invalid: 0, Errors: 0, Skipped: 0'
+SH
+chmod +x "$kbin/kubeconform"
+kc_input="$tmp/kc-input.yaml"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n' >"$kc_input"
+
+kc_case() { # kc_case <name> <mode> <exit> <calls> <output substring> [output absent]
+  local name=$1 mode=$2 want_rc=$3 want_count=$4 want_out=$5 absent=${6:-}
+  local count_file="$tmp/kc-$mode.count" args_file="$tmp/kc-$mode.args" rc=0 output count
+  rm -f "$count_file" "$args_file"
+  # validate-chart.sh sources for conform and returns before helm.
+  output=$(PATH="$kbin:$PATH" FAKE_KC_MODE="$mode" FAKE_KC_COUNT="$count_file" \
+    FAKE_KC_ARGS="$args_file" KC_INPUT="$kc_input" XDG_CACHE_HOME="$tmp/kc-cache" \
+    S5N_CONFORM_PAUSE=0 S5N_CONFORM_TRIES=3 \
+    bash -c '. hack/validate-chart.sh; conform "$KC_INPUT"' 2>&1) || rc=$?
+  count=$(cat "$count_file" 2>/dev/null || echo 0)
+  if [ "$rc" != "$want_rc" ]; then
+    printf '%s\n' "$output" >&2
+    bad "$name: exit ${rc}, want ${want_rc}"
+  elif [ "$count" != "$want_count" ]; then
+    bad "$name: kubeconform ran ${count} times, want ${want_count}"
+  elif [[ "$output" != *"$want_out"* ]]; then
+    printf '%s\n' "$output" >&2
+    bad "$name: output does not contain '${want_out}'"
+  elif [ -n "$absent" ] && [[ "$output" == *"$absent"* ]]; then
+    printf '%s\n' "$output" >&2
+    bad "$name: output contains '${absent}'"
+  elif ! grep -qF -- ' -cache ' "$args_file"; then
+    bad "$name: kubeconform was not called with -cache"
+  else
+    ok "$name: exit ${rc} after ${count} call(s)"
+  fi
+}
+
+kc_case "kubeconform: a failed schema download then success passes" \
+  once 0 2 'Summary: 1 resource found parsing stdin - Valid: 1'
+kc_case "kubeconform: a download that never succeeds fails with its output" \
+  exhausted 1 3 'failed downloading schema'
+kc_case "kubeconform: an invalid object fails at once, no retry" \
+  invalid 1 1 'is invalid' 'trying again'
+# The first answer stops halfway; the second is whole.
+cat >"$tmp/half.py" <<'PY'
+import http.server
+import sys
+
+class Half(http.server.BaseHTTPRequestHandler):
+    calls = 0
+
+    def do_GET(self):
+        Half.calls += 1
+        self.send_response(200)
+        self.send_header("Content-Length", "12")
+        self.end_headers()
+        self.wfile.write(b"first\n" if Half.calls == 1 else b"first\nlast.\n")
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Half)
+with open(sys.argv[1], "w") as f:
+    f.write(str(server.server_port))
+server.handle_request()
+server.handle_request()
+PY
+python3 "$tmp/half.py" "$tmp/half.port" &
+for _ in $(seq 50); do [ -s "$tmp/half.port" ] && break; sleep 0.1; done
+fetched=$(bash -c '. hack/e2e/lib/fetch.sh; fetch_url "$1"' _ "http://127.0.0.1:$(cat "$tmp/half.port")/" 2>/dev/null) || true
+if [ "$fetched" = $'first\nlast.' ]; then
+  ok "fetch_url: a download that broke halfway is only the whole one"
+else
+  bad "fetch_url: a download that broke halfway came out as: ${fetched}"
+fi
+if grep -q -- '-ignore-missing-schemas' hack/validate-chart.sh; then
+  bad "validate-chart.sh uses -ignore-missing-schemas"
+else
+  ok "validate-chart.sh never ignores a missing schema"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "release-rehearsal: FAILED" >&2
   exit 1
