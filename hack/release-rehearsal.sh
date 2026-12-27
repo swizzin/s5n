@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# The release rehearsal: release.yaml's s5n steps, run through the scripts the release
-# itself calls (hack/release.sh) against the cases the path has met. Two bugs lived in that
-# path until the 0.3.0 tag -- a packaged chart rendered with no auth.edge, and a first-tag
-# grep that ended the step under pipefail -- so this runs the same code, never a copy: a
-# copy passes while the release fails.
+# The release rehearsal: release.yaml's s5n steps and cut.yaml's checks, run through the
+# scripts the workflows themselves call (hack/release.sh) against the cases the path has
+# met and the cases the guards exist for. Two bugs lived in that path until the 0.3.0 tag --
+# a packaged chart rendered with no auth.edge, and a first-tag grep that ended the step
+# under pipefail -- so this runs the same code, never a copy: a copy passes while the
+# release fails.
 #
-# The decision in front of those steps is the same: release.yaml is called by ci.yaml,
-# whose `github` context is a push to a release branch, so route decides called-or-tag from the version
-# input and this runs it for both, feeding route's own answer into the next steps.
+# Every release starts from a tag push; route decides the family, version and ref from the
+# pushed tag and asks origin whether it is lightweight (automatic) or annotated (a
+# maintainer's), and this feeds route's own answers into the steps after it.
 #
 # CI runs it as test.yaml's release-rehearsal job. It needs git, go, helm, kubeconform, jq
 # and python3, builds no image and touches no cluster. Tags are made and deleted only in a
@@ -275,59 +276,67 @@ expect_fail "version check: a maintainer's tag equal to the version but not appV
   "charts/s5n/Chart.yaml appVersion is 9.9.9, but the tag is s5n-v${chart_version}: the image tag and the chart's appVersion are the same version" \
   env VERSION="$chart_version" AUTOMATED=false "$clone/hack/release.sh" verify-version
 
-# ---- d. route: a call from ci.yaml, or a tag push ---------------------------
-# A called workflow's `github` context is the caller's, so nothing may ask the event name
-# which branch it is on: route asks whether the version input is set, which only exists
-# under workflow_call. The four cases route has met are decided here, and route's own answer
-# then drives the next two steps, so the automatic path is not hand-set.
+# ---- d. route: a lightweight automatic tag or a maintainer's annotated one ----------
+# route asks origin whether the pushed tag is lightweight (automatic) or annotated (the
+# maintainer's); actions/checkout can hand the job a commit for an annotated tag, so the
+# local ref is not the answer. route's own answer then drives the next two steps, so the
+# automatic path is not hand-set.
 echo "== d. route"
 rclone="$tmp/clone-route"
 scratch_clone "$rclone"
-# The previous release, so the automatic version route reports has a tag above it.
-git -C "$rclone" tag "s5n-v${chart_version}"
+# The previous release, so the automatic version route reports has a tag above it, and
+# one annotated maintainer tag for the maintainer cases.
+git -C "$rclone" tag -a "s5n-v${chart_version}" -m "s5n ${chart_version}"
+git -C "$rclone" tag "s5n-v${auto_version}"
+git -C "$rclone" tag -a "box-v${chart_version}" -m "box ${chart_version}"
+git -C "$rclone" tag "box-v${auto_version}"
 route_dir="$tmp/route"
 mkdir -p "$route_dir"
 
-called_out="$route_dir/called.out"
-expect_ok "route: the call from ci.yaml is the s5n tag it was told to build" \
-  "family=s5n version=${auto_version} ref=s5n-v${auto_version}" \
-  env IN_VERSION="$auto_version" IN_REF="s5n-v${auto_version}" REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
-  "$release" route "$called_out"
-has "route: the call is automated" "$called_out" "automated=true"
-has_line "route: a called stable release is not a prerelease" "$called_out" "prerelease=false"
-hasnt "route: the call builds the input's ref, not the caller's branch" "$called_out" "refs/heads/release/0.9"
-
-# The reverse: no version input, so a tag push, even with EVENT saying workflow_call. A
-# step reading the event name takes the called branch and finds no version.
-tag_out="$route_dir/tag.out"
-expect_ok "route: a maintainer's tag push is s5n at the pushed tag" \
+tag_out="$route_dir/annotated.out"
+expect_ok "route: a maintainer's annotated s5n tag is not automated" \
   "family=s5n version=${chart_version} ref=refs/tags/s5n-v${chart_version}" \
-  env EVENT=workflow_call REF_NAME="s5n-v${chart_version}" REF="refs/tags/s5n-v${chart_version}" \
-  "$release" route "$tag_out"
-has "route: a tag push is not automated" "$tag_out" "automated=false"
-has_line "route: a stable tag push is not a prerelease" "$tag_out" "prerelease=false"
+  env REF_NAME="s5n-v${chart_version}" REF="refs/tags/s5n-v${chart_version}" \
+  "$rclone/hack/release.sh" route "$tag_out"
+has_line "route: an annotated tag is a maintainer's release" "$tag_out" "automated=false"
+has_line "route: an annotated stable tag is not a prerelease" "$tag_out" "prerelease=false"
+
+auto_out="$route_dir/auto.out"
+expect_ok "route: a lightweight s5n tag is the automatic release at the pushed tag" \
+  "family=s5n version=${auto_version} ref=refs/tags/s5n-v${auto_version}" \
+  env REF_NAME="s5n-v${auto_version}" REF="refs/tags/s5n-v${auto_version}" \
+  "$rclone/hack/release.sh" route "$auto_out"
+has_line "route: a lightweight tag is automated" "$auto_out" "automated=true"
+has_line "route: an automatic stable tag is not a prerelease" "$auto_out" "prerelease=false"
 
 box_out="$route_dir/box.out"
 expect_ok "route: a box tag is the box family at the pushed tag" \
   "family=box version=${chart_version} ref=refs/tags/box-v${chart_version}" \
-  env REF_NAME="box-v${chart_version}" REF="refs/tags/box-v${chart_version}" "$release" route "$box_out"
-has "route: a box tag is not automated" "$box_out" "automated=false"
+  env REF_NAME="box-v${chart_version}" REF="refs/tags/box-v${chart_version}" "$rclone/hack/release.sh" route "$box_out"
+has "route: an annotated box tag is not automated" "$box_out" "automated=false"
 has_line "route: a stable box tag is not a prerelease" "$box_out" "prerelease=false"
+
+expect_fail "route: a lightweight box-v* tag is refused" \
+  "a lightweight box-v* tag is refused" \
+  env REF_NAME="box-v${auto_version}" REF="refs/tags/box-v${auto_version}" \
+  "$rclone/hack/release.sh" route "$route_dir/box-auto.out"
 
 expect_fail "route: a tag that is neither family is refused" \
   "tag v0.2.0 is neither s5n-v* nor box-v*" \
-  env REF_NAME=v0.2.0 REF=refs/tags/v0.2.0 "$release" route "$route_dir/neither.out"
+  env REF_NAME=v0.2.0 REF=refs/tags/v0.2.0 "$rclone/hack/release.sh" route "$route_dir/neither.out"
 
 expect_fail "route: a version that is not <major>.<minor>.<patch> is refused" \
   "version '0.3': a release version is <major>.<minor>.<patch>" \
-  env IN_VERSION=0.3 IN_REF=s5n-v0.3 REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
-  "$release" route "$route_dir/badversion.out"
+  env REF_NAME=s5n-v0.3 REF=refs/tags/s5n-v0.3 "$rclone/hack/release.sh" route "$route_dir/badversion.out"
 
-# route's answer, read the way the workflow reads its outputs, drives the two steps that
-# used to build AUTOMATED from the event name: if route refused, they fail with their own
-# message, and the rehearsal reports that rather than stopping.
-called_version=$(sed -n 's/^version=//p' "$called_out" || true)
-called_automated=$(sed -n 's/^automated=//p' "$called_out" || true)
+expect_fail "route: a tag not on origin is refused" \
+  "tag s5n-v9.9.9 is not on origin" \
+  env REF_NAME=s5n-v9.9.9 REF=refs/tags/s5n-v9.9.9 "$rclone/hack/release.sh" route "$route_dir/missing.out"
+
+# route's answer, read the way the workflow reads its outputs, drives the two steps the
+# automatic path runs after it.
+called_version=$(sed -n 's/^version=//p' "$auto_out" || true)
+called_automated=$(sed -n 's/^automated=//p' "$auto_out" || true)
 expect_ok "route -> verify-version: the automatic version route reported (${called_version}) is one patch above ${chart_version}" \
   "releasing s5n ${called_version}" \
   env VERSION="$called_version" AUTOMATED="$called_automated" "$rclone/hack/release.sh" verify-version
@@ -342,6 +351,19 @@ expect_ok "route -> package-chart: the automatic chart is packaged at ${called_v
   "packaged s5n-${called_version}.tgz naming ghcr.io/swizzin/s5n:${called_version}@${digest}" \
   env VERSION="$called_version" TAG="$called_version" DIGEST="$digest" AUTOMATED="$called_automated" \
   "$rclone/hack/release.sh" package-chart "$work"
+
+# A wrong tag type stops: an annotated tag (maintainer's) carrying the automatic version
+# reaches verify-version's maintainer rule, which refuses it because Chart.yaml differs.
+git -C "$rclone" tag -a "s5n-v${fixture_auto}" -m "s5n ${fixture_auto}"
+wrong_out="$route_dir/wrong-type.out"
+expect_ok "route: an annotated tag with a Chart.yaml-different version is a maintainer's tag" \
+  "family=s5n version=${fixture_auto} ref=refs/tags/s5n-v${fixture_auto}" \
+  env REF_NAME="s5n-v${fixture_auto}" REF="refs/tags/s5n-v${fixture_auto}" \
+  "$rclone/hack/release.sh" route "$wrong_out"
+wrong_automated=$(sed -n 's/^automated=//p' "$wrong_out" || true)
+expect_fail "route -> verify-version: a maintainer's tag that is not Chart.yaml's version is refused" \
+  "charts/s5n/Chart.yaml version is ${chart_version}, but the tag is s5n-v${fixture_auto}: bump the chart in the commit you tag" \
+  env VERSION="${fixture_auto}" AUTOMATED="$wrong_automated" "$rclone/hack/release.sh" verify-version
 
 # ---- e. the signed checksums -------------------------------------------------
 # box verifies the signature over sha256sums.txt before it replaces itself and refuses a
@@ -540,13 +562,30 @@ else
   bad "release.yaml does not give the chart's signing step a CHART_DIGEST: sign-chart refuses without one"
 fi
 
-# The automatic release reaches the signing key only through ci.yaml's call: release.yaml's
-# signing jobs name the release-signing environment, and a called workflow reads that
-# environment's secret only when the caller inherits secrets. Without the line the key is
-# empty on the automatic path alone, which nothing here can run, so the line is checked.
-awk '/^  s5n-release:/ { on = 1; next } on && /^  [^ #]/ { exit } on' .github/workflows/ci.yaml >"$tmp/ci-s5n-release.yaml"
-has_line "ci.yaml's call to release.yaml inherits secrets, so the automatic release can sign" \
-  "$tmp/ci-s5n-release.yaml" "    secrets: inherit"
+# The call path is gone: every release starts from a tag push. ci.yaml's release job tags
+# with the tagger app's token at the pin k0s-sums uses, from the release-signing
+# environment's secrets, and GITHUB_TOKEN stays read-only.
+hasnt "release.yaml has no workflow_call trigger" .github/workflows/release.yaml "workflow_call:"
+hasnt "ci.yaml does not call release.yaml" .github/workflows/ci.yaml "uses: ./.github/workflows/release.yaml"
+app_pin=$(sed -n 's/.*actions\/create-github-app-token@\([0-9a-f]\{40\}\).*/\1/p' .github/workflows/k0s-sums.yaml | head -1)
+if [[ -n "$app_pin" ]]; then
+  has "ci.yaml mints the tagger's token at k0s-sums's action pin" \
+    .github/workflows/ci.yaml "actions/create-github-app-token@${app_pin}"
+  has "cut.yaml mints the tagger's token at k0s-sums's action pin" \
+    .github/workflows/cut.yaml "actions/create-github-app-token@${app_pin}"
+else
+  bad "k0s-sums.yaml has no create-github-app-token pin to match"
+fi
+has "ci.yaml reads the tagger's client id from secrets" .github/workflows/ci.yaml "client-id: \${{ secrets.TAGGER_CLIENT_ID }}"
+has "ci.yaml reads the tagger's private key from secrets" .github/workflows/ci.yaml "private-key: \${{ secrets.TAGGER_PRIVATE_KEY }}"
+has "ci.yaml asks the tagger token only for contents write" .github/workflows/ci.yaml "permission-contents: write"
+awk '/^  release:/ { on = 1; next } on && /^  [^ #]/ { exit } on' .github/workflows/ci.yaml >"$tmp/ci-release.yaml"
+has_line "ci.yaml's release job uses the release-signing environment" \
+  "$tmp/ci-release.yaml" "    environment: release-signing"
+has_line "ci.yaml's release job leaves GITHUB_TOKEN contents read-only" \
+  "$tmp/ci-release.yaml" "      contents: read"
+hasnt "ci.yaml's release job grants GITHUB_TOKEN no write" \
+  "$tmp/ci-release.yaml" "      contents: write"
 
 # ---- g. an image that did not change is not rebuilt ---------------------------
 # The image runs as an init container in most apps, so a release that rebuilt one with no
@@ -746,43 +785,45 @@ expect_ok "floors: the chart's upgrade-from (${upgrade_from}) is the e2e's UPGRA
 # ---- i. prerelease tags, routing and publishing -----------------------------
 echo "== i. prerelease tags"
 
-# route: an rc is a tag push and a prerelease; a called workflow refuses it.
+# route: an annotated rc is a maintainer's prerelease, and a lightweight prerelease is an
+# automatic release and is refused.
+git -C "$rclone" tag -a "s5n-v${rc_version}" -m "s5n ${rc_version}"
 rc_route_out="$route_dir/rc.out"
-expect_ok "route: an s5n rc tag push is a prerelease at the pushed tag" \
+expect_ok "route: a maintainer's annotated s5n rc tag is a prerelease at the pushed tag" \
   "family=s5n version=${rc_version} ref=refs/tags/s5n-v${rc_version}" \
-  env REF_NAME="s5n-v${rc_version}" REF="refs/tags/s5n-v${rc_version}" "$release" route "$rc_route_out"
-has_line "route: an s5n rc tag push is not automated" "$rc_route_out" "automated=false"
-has_line "route: an s5n rc tag push is a prerelease" "$rc_route_out" "prerelease=true"
+  env REF_NAME="s5n-v${rc_version}" REF="refs/tags/s5n-v${rc_version}" "$rclone/hack/release.sh" route "$rc_route_out"
+has_line "route: an annotated s5n rc tag is not automated" "$rc_route_out" "automated=false"
+has_line "route: an annotated s5n rc tag is a prerelease" "$rc_route_out" "prerelease=true"
 
+git -C "$rclone" tag -a "box-v${rc_version}" -m "box ${rc_version}"
 box_rc_out="$route_dir/box-rc.out"
-expect_ok "route: a box rc tag push is a prerelease at the pushed tag" \
+expect_ok "route: a maintainer's annotated box rc tag is a prerelease at the pushed tag" \
   "family=box version=${rc_version} ref=refs/tags/box-v${rc_version}" \
-  env REF_NAME="box-v${rc_version}" REF="refs/tags/box-v${rc_version}" "$release" route "$box_rc_out"
-has_line "route: a box rc tag push is not automated" "$box_rc_out" "automated=false"
-has_line "route: a box rc tag push is a prerelease" "$box_rc_out" "prerelease=true"
+  env REF_NAME="box-v${rc_version}" REF="refs/tags/box-v${rc_version}" "$rclone/hack/release.sh" route "$box_rc_out"
+has_line "route: an annotated box rc tag is not automated" "$box_rc_out" "automated=false"
+has_line "route: an annotated box rc tag is a prerelease" "$box_rc_out" "prerelease=true"
 
+git -C "$rclone" tag -a "s5n-v0.9.0+build" -m "s5n 0.9.0+build"
 build_out="$route_dir/build.out"
 expect_ok "route: build metadata is not a prerelease" \
   "family=s5n version=0.9.0+build ref=refs/tags/s5n-v0.9.0+build" \
-  env REF_NAME="s5n-v0.9.0+build" REF="refs/tags/s5n-v0.9.0+build" "$release" route "$build_out"
-has_line "route: build metadata is automated=false" "$build_out" "automated=false"
+  env REF_NAME="s5n-v0.9.0+build" REF="refs/tags/s5n-v0.9.0+build" "$rclone/hack/release.sh" route "$build_out"
+has_line "route: build metadata on an annotated tag is automated=false" "$build_out" "automated=false"
 has_line "route: build metadata is not a prerelease output" "$build_out" "prerelease=false"
 
-expect_fail "route: a called workflow refuses an rc version" \
-  "version '${rc_version}': a prerelease is a tag push, not a called workflow release" \
-  env IN_VERSION="$rc_version" IN_REF="refs/heads/release/0.9" REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
-  "$release" route "$route_dir/called-rc.out"
-
+git -C "$rclone" tag -a "s5n-v${rc_version}+build" -m "s5n ${rc_version}+build"
 rc_build="${rc_version}+build"
 rc_build_out="$route_dir/rc-build.out"
-expect_ok "route: an rc tag push with build metadata is a prerelease at the pushed tag" \
+expect_ok "route: an annotated rc tag with build metadata is a prerelease at the pushed tag" \
   "family=s5n version=${rc_build} ref=refs/tags/s5n-v${rc_build}" \
-  env REF_NAME="s5n-v${rc_build}" REF="refs/tags/s5n-v${rc_build}" "$release" route "$rc_build_out"
+  env REF_NAME="s5n-v${rc_build}" REF="refs/tags/s5n-v${rc_build}" "$rclone/hack/release.sh" route "$rc_build_out"
 has_line "route: an rc tag with build metadata is a prerelease" "$rc_build_out" "prerelease=true"
-expect_fail "route: a called workflow refuses an rc with build metadata" \
-  "version '${rc_build}': a prerelease is a tag push, not a called workflow release" \
-  env IN_VERSION="$rc_build" IN_REF="refs/heads/release/0.9" REF_NAME=release/0.9 REF=refs/heads/release/0.9 \
-  "$release" route "$route_dir/called-rc-build.out"
+has_line "route: an annotated rc tag is not automated" "$rc_build_out" "automated=false"
+
+git -C "$rclone" tag "s5n-v${rc_version}-lt"
+expect_fail "route: an automatic lightweight rc is refused" \
+  "version '${rc_version}-lt': a prerelease is a maintainer's annotated tag, never an automatic lightweight one" \
+  env REF_NAME="s5n-v${rc_version}-lt" REF="refs/tags/s5n-v${rc_version}-lt" "$rclone/hack/release.sh" route "$route_dir/auto-rc.out"
 
 # The rc chart's own tree: Chart.yaml and the e2e floor agree at the cut.
 rcclone="$tmp/clone-rc"
@@ -1038,6 +1079,360 @@ if [ "$rc" -eq 0 ]; then
 else
   printf '%s\n' "$out" >&2
   bad "release.yaml prerelease workflow checks"
+fi
+
+# ---- j. the release button ---------------------------------------------------
+# cut.yaml's checks and plan are hack/release.sh's; only the Git push and the summary stay
+# in the workflow. The GitHub API answers are the rehearsal's fake `gh`, and every guard
+# case below is one the button must refuse.
+echo "== j. the release button"
+fake_bin="$tmp/fake-bin"
+fake_dir="$tmp/fake-gh"
+mkdir -p "$fake_bin" "$fake_dir"
+cat > "$fake_bin/gh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == api ]] || { echo "fake gh: only api is stubbed (got $*)" >&2; exit 2; }
+endpoint=${2:-}
+case "$endpoint" in
+  */actions/workflows/ci.yaml/runs*) cat "${FAKE_GH_DIR:?}/ci.json" ;;
+  */actions/workflows/release.yaml/runs*)
+    n=$(cat "$FAKE_GH_DIR/release.count" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%s\n' "$n" > "$FAKE_GH_DIR/release.count"
+    if [[ -f "$FAKE_GH_DIR/release.${n}.json" ]]; then
+      cat "$FAKE_GH_DIR/release.${n}.json"
+    else
+      cat "$FAKE_GH_DIR/release.json"
+    fi
+    ;;
+  *) echo "fake gh: unexpected endpoint $endpoint" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$fake_bin/gh"
+cut_state="$tmp/cut.state"
+cut_gh_reset() {
+  rm -f "$fake_dir/release.count" "$fake_dir"/release.[0-9]*.json
+  printf '{"workflow_runs":[]}\n' > "$fake_dir/ci.json"
+  printf '{"workflow_runs":[]}\n' > "$fake_dir/release.json"
+  rm -f "$cut_state"
+}
+cut_gh_reset
+
+ccut="$tmp/clone-cut"
+scratch_clone "$ccut"
+cut_xy="${chart_version%.*}"
+cut_branch="release/${cut_xy}"
+git -C "$ccut" checkout --quiet -b "$cut_branch"
+cut_commit=$(git -C "$ccut" rev-parse HEAD)
+cut_out="$tmp/cut-check.out"
+cut_run() {
+  env PATH="$fake_bin:$PATH" FAKE_GH_DIR="$fake_dir" CUT_STATE="$cut_state" \
+    REPO=swizzin/s5n SHA="$cut_commit" BRANCH="$cut_branch" "$@"
+}
+
+expect_ok "cut-check: a release branch at its Chart.yaml version and tip passes" \
+  "cut: ${chart_version} on ${cut_branch}" \
+  cut_run env REF="refs/heads/${cut_branch}" WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+has_line "cut-check: reports the version" "$cut_out" "version=${chart_version}"
+has_line "cut-check: reports the branch" "$cut_out" "branch=${cut_branch}"
+has_line "cut-check: reports the dispatched commit" "$cut_out" "commit=${cut_commit}"
+has_line "cut-check: starts the state with the version" "$cut_state" "version=${chart_version}"
+
+expect_fail "cut-check refuses a branch that is not release/x.y" \
+  "the cut runs on a release/x.y branch, not refs/heads/main" \
+  cut_run env REF=refs/heads/main WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+
+expect_fail "cut-check refuses a release branch whose name is not x.y" \
+  "the cut runs on a release/x.y branch, not release/foo" \
+  cut_run env REF=refs/heads/release/foo WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+
+expect_fail "cut-check refuses a version that does not belong to the branch" \
+  "charts/s5n/Chart.yaml version ${chart_version} does not belong to release/0.8" \
+  cut_run env REF=refs/heads/release/0.8 WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+
+expect_fail "cut-check refuses a cut input it does not know" \
+  "the cut input 'both' is neither 'chart and box' nor 'box only'" \
+  cut_run env REF="refs/heads/${cut_branch}" WHAT=both "$ccut/hack/release.sh" cut-check "$cut_out"
+
+cp "$ccut/charts/s5n/Chart.yaml" "$tmp/cut-chart.bak"
+python3 - "$ccut/charts/s5n/Chart.yaml" <<'PY'
+import sys
+
+path = sys.argv[1]
+lines = open(path).read().splitlines(keepends=True)
+for i, line in enumerate(lines):
+    if line.startswith("appVersion:"):
+        lines[i] = 'appVersion: "9.9.9"\n'
+open(path, "w").write("".join(lines))
+PY
+expect_fail "cut-check refuses a version and appVersion that disagree" \
+  "charts/s5n/Chart.yaml version ${chart_version} and appVersion 9.9.9 disagree" \
+  cut_run env REF="refs/heads/${cut_branch}" WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+cp "$tmp/cut-chart.bak" "$ccut/charts/s5n/Chart.yaml"
+
+git -C "$ccut" commit --quiet --allow-empty -m "rehearsal: the branch moves ahead"
+git -C "$ccut" checkout --quiet --detach HEAD~1
+expect_fail "cut-check refuses a dispatched commit that is not the branch tip" \
+  "is not the tip of ${cut_branch}" \
+  cut_run env REF="refs/heads/${cut_branch}" WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+git -C "$ccut" tag -a "s5n-v${chart_version}" -m "rehearsal"
+expect_ok "cut-check: a cut whose chart is out finishes after the branch has moved" \
+  "cut: ${chart_version} on ${cut_branch}" \
+  cut_run env REF="refs/heads/${cut_branch}" WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
+git -C "$ccut" tag -d "s5n-v${chart_version}" >/dev/null
+git -C "$ccut" checkout --quiet "$cut_branch"
+cut_commit=$(git -C "$ccut" rev-parse HEAD)
+
+cut_gh_reset
+cat > "$fake_dir/ci.json" <<EOF
+{"workflow_runs":[{"id":1,"event":"push","head_sha":"${cut_commit}","head_branch":"${cut_branch}","status":"completed","conclusion":"failure","created_at":"2026-01-01T00:00:00Z"}]}
+EOF
+expect_fail "cut-ci refuses a commit whose own CI push run failed" \
+  "ci.yaml's push run for ${cut_commit:0:12} on ${cut_branch} is failure, not finished green" \
+  cut_run env REF="refs/heads/${cut_branch}" "$ccut/hack/release.sh" cut-ci
+
+cat > "$fake_dir/ci.json" <<EOF
+{"workflow_runs":[{"id":2,"event":"push","head_sha":"${cut_commit}","head_branch":"${cut_branch}","status":"in_progress","conclusion":null,"created_at":"2026-01-01T00:00:00Z"}]}
+EOF
+expect_fail "cut-ci refuses a commit whose CI push run is still going" \
+  "is in_progress, not finished green" \
+  cut_run env REF="refs/heads/${cut_branch}" "$ccut/hack/release.sh" cut-ci
+
+cat > "$fake_dir/ci.json" <<EOF
+{"workflow_runs":[{"id":3,"event":"push","head_sha":"${cut_commit}","head_branch":"main","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z"}]}
+EOF
+expect_fail "cut-ci refuses a green run on another branch" \
+  "has no ci.yaml push run on ${cut_branch}" \
+  cut_run env REF="refs/heads/${cut_branch}" "$ccut/hack/release.sh" cut-ci
+
+cat > "$fake_dir/ci.json" <<EOF
+{"workflow_runs":[{"id":4,"event":"push","head_sha":"${cut_commit}","head_branch":"${cut_branch}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z"}]}
+EOF
+expect_ok "cut-ci passes when the commit's own ci.yaml push run is green" \
+  "is green" \
+  cut_run env REF="refs/heads/${cut_branch}" "$ccut/hack/release.sh" cut-ci
+
+# plan: missing tags create, existing green tags are done, and a tag from another commit
+# stops before anything is tagged.
+cut_gh_reset
+plan_out="$tmp/cut-plan.out"
+expect_ok "cut-plan: an untagged version creates both tags" \
+  "cut: plan s5n=create box=create for ${chart_version}" \
+  cut_run env REF="refs/heads/${cut_branch}" VERSION="${chart_version}" WHAT="chart and box" \
+  "$ccut/hack/release.sh" cut-plan "$plan_out"
+has_line "cut-plan: s5n is create" "$plan_out" "s5n=create"
+has_line "cut-plan: box is create" "$plan_out" "box=create"
+
+git -C "$ccut" tag -a "s5n-v${chart_version}" -m "s5n ${chart_version}" HEAD~1
+expect_fail "cut-plan refuses a tag that already exists on another commit" \
+  "already exists on" \
+  cut_run env REF="refs/heads/${cut_branch}" VERSION="${chart_version}" WHAT="chart and box" \
+  "$ccut/hack/release.sh" cut-plan "$plan_out"
+git -C "$ccut" tag -d "s5n-v${chart_version}" >/dev/null
+
+# Both tags on this commit with green release runs: the version is already released.
+git -C "$ccut" tag -a "s5n-v${chart_version}" -m "s5n ${chart_version}"
+git -C "$ccut" tag -a "box-v${chart_version}" -m "box ${chart_version}"
+cut_gh_reset
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[
+ {"id":11,"event":"push","head_sha":"${cut_commit}","head_branch":"s5n-v${chart_version}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/11"},
+ {"id":12,"event":"push","head_sha":"${cut_commit}","head_branch":"box-v${chart_version}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/12"}]}
+EOF
+expect_fail "cut-plan stops a version whose chart and box tags are already released" \
+  "s5n-v${chart_version} and box-v${chart_version} are already released: raise Chart.yaml's version on the branch to cut the next release" \
+  cut_run env REF="refs/heads/${cut_branch}" VERSION="${chart_version}" WHAT="chart and box" \
+  "$ccut/hack/release.sh" cut-plan "$plan_out"
+
+expect_fail "cut-plan stops a box-only cut whose box tag is already released" \
+  "box-v${chart_version} is already released: raise Chart.yaml's version on the branch to cut the next release" \
+  cut_run env REF="refs/heads/${cut_branch}" VERSION="${chart_version}" WHAT="box only" \
+  "$ccut/hack/release.sh" cut-plan "$plan_out"
+
+# Rerun after a failure half way: s5n is already released on this commit, box is not, so
+# the plan carries on to the box tag and never moves the s5n tag.
+git -C "$ccut" tag -d "box-v${chart_version}" >/dev/null
+cut_gh_reset
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[
+ {"id":11,"event":"push","head_sha":"${cut_commit}","head_branch":"s5n-v${chart_version}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/11"}]}
+EOF
+expect_ok "cut-plan: a rerun after the chart half carries on to the box tag" \
+  "cut: plan s5n=done box=create for ${chart_version}" \
+  cut_run env REF="refs/heads/${cut_branch}" VERSION="${chart_version}" WHAT="chart and box" \
+  "$ccut/hack/release.sh" cut-plan "$plan_out"
+has_line "cut-plan: the existing s5n tag is done, not recreated" "$plan_out" "s5n=done"
+has_line "cut-plan: the box tag is still create" "$plan_out" "box=create"
+has_line "cut-plan: the summary knows the chart half is released" "$cut_state" "released=s5n-v${chart_version}"
+
+# An existing tag whose run is still going is waited for, not moved.
+cut_gh_reset
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[
+ {"id":13,"event":"push","head_sha":"${cut_commit}","head_branch":"s5n-v${chart_version}","status":"in_progress","conclusion":null,"created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/13"}]}
+EOF
+expect_ok "cut-plan: an existing tag with a run in progress is waited for" \
+  "cut: plan s5n=wait box=create for ${chart_version}" \
+  cut_run env REF="refs/heads/${cut_branch}" VERSION="${chart_version}" WHAT="chart and box" \
+  "$ccut/hack/release.sh" cut-plan "$plan_out"
+has_line "cut-plan: s5n is wait" "$plan_out" "s5n=wait"
+git -C "$ccut" tag -d "s5n-v${chart_version}" >/dev/null
+
+# An annotated tag is made as liaralabs at HEAD and never moved.
+cut_tag_version="${fixture_auto}"
+expect_ok "annotated-tag: creates the maintainer's annotated s5n tag as liaralabs" \
+  "tagged s5n-v${cut_tag_version} (annotated)" \
+  "$ccut/hack/release.sh" annotated-tag "s5n-v${cut_tag_version}" "s5n ${cut_tag_version}"
+tag_type=$(git -C "$ccut" cat-file -t "s5n-v${cut_tag_version}")
+tag_who=$(git -C "$ccut" for-each-ref "refs/tags/s5n-v${cut_tag_version}" --format='%(taggername) %(taggeremail) %(contents:subject)')
+if [ "$tag_type" = tag ] && [ "$tag_who" = "liaralabs <liara@swizzin.ltd> s5n ${cut_tag_version}" ]; then
+  ok "annotated-tag: the tag is annotated as liaralabs with the release message"
+else
+  bad "annotated-tag: got type '${tag_type}' and '${tag_who}'"
+fi
+expect_fail "annotated-tag: refuses to move an existing tag" \
+  "tag s5n-v${cut_tag_version} already exists; a release tag is never moved" \
+  "$ccut/hack/release.sh" annotated-tag "s5n-v${cut_tag_version}" "s5n ${cut_tag_version}"
+expect_ok "annotated-tag: creates the maintainer's annotated box tag as liaralabs" \
+  "tagged box-v${cut_tag_version} (annotated)" \
+  "$ccut/hack/release.sh" annotated-tag "box-v${cut_tag_version}" "box ${cut_tag_version}"
+box_type=$(git -C "$ccut" cat-file -t "box-v${cut_tag_version}")
+box_who=$(git -C "$ccut" for-each-ref "refs/tags/box-v${cut_tag_version}" --format='%(taggername) %(taggeremail) %(contents:subject)')
+if [ "$box_type" = tag ] && [ "$box_who" = "liaralabs <liara@swizzin.ltd> box ${cut_tag_version}" ]; then
+  ok "annotated-tag: the box tag is annotated as liaralabs with the box message"
+else
+  bad "annotated-tag(box): got type '${box_type}' and '${box_who}'"
+fi
+
+# wait-run: green succeeds, failed stops with the run's link, pending waits and times out.
+wait_tag="s5n-v${fixture_auto}"
+cut_gh_reset
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[{"id":77,"event":"push","head_sha":"${cut_commit}","head_branch":"${wait_tag}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/77"}]}
+EOF
+expect_ok "cut-wait-run: a green release run succeeds" \
+  "release run 77 finished green" \
+  cut_run env CUT_WAIT_INTERVAL=0 CUT_WAIT_ATTEMPTS=1 "$ccut/hack/release.sh" cut-wait-run "$wait_tag"
+has_line "cut-wait-run: the summary knows the tag was released" "$cut_state" "released=${wait_tag}"
+
+cut_gh_reset
+cat > "$fake_dir/release.1.json" <<EOF
+{"workflow_runs":[{"id":78,"event":"push","head_sha":"${cut_commit}","head_branch":"${wait_tag}","status":"in_progress","conclusion":null,"created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/78"}]}
+EOF
+cat > "$fake_dir/release.2.json" <<EOF
+{"workflow_runs":[{"id":78,"event":"push","head_sha":"${cut_commit}","head_branch":"${wait_tag}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/78"}]}
+EOF
+expect_ok "cut-wait-run: a pending run is waited on until it finishes green" \
+  "release run 78 finished green" \
+  cut_run env CUT_WAIT_INTERVAL=0 CUT_WAIT_ATTEMPTS=2 "$ccut/hack/release.sh" cut-wait-run "$wait_tag"
+
+cut_gh_reset
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[{"id":79,"event":"push","head_sha":"${cut_commit}","head_branch":"${wait_tag}","status":"completed","conclusion":"failure","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/79"}]}
+EOF
+expect_fail "cut-wait-run: a failed release run stops with its link" \
+  "${wait_tag}'s release run 79 failure: https://example.com/79" \
+  cut_run env CUT_WAIT_INTERVAL=0 CUT_WAIT_ATTEMPTS=2 "$ccut/hack/release.sh" cut-wait-run "$wait_tag"
+
+cut_gh_reset
+echo unreadable > "$fake_dir/release.1.json"
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[{"id":80,"event":"push","head_sha":"${cut_commit}","head_branch":"${wait_tag}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/80"}]}
+EOF
+expect_ok "cut-wait-run: one unreadable answer is asked again" \
+  "release run 80 finished green" \
+  cut_run env CUT_WAIT_INTERVAL=0 CUT_WAIT_ATTEMPTS=2 "$ccut/hack/release.sh" cut-wait-run "$wait_tag"
+hasnt "cut-wait-run: an answer asked again leaves no reason to stop" "$cut_state" "reason="
+
+cut_gh_reset
+expect_fail "cut-wait-run: an absent release run times out instead of hanging" \
+  "no green release run for ${wait_tag} after 2 checks" \
+  cut_run env CUT_WAIT_INTERVAL=0 CUT_WAIT_ATTEMPTS=2 "$ccut/hack/release.sh" cut-wait-run "$wait_tag"
+
+# The job summary: one reason when stopped, the release links when it completed.
+summary_out="$tmp/cut-summary.md"
+cut_gh_reset
+{
+  echo "version=${chart_version}"
+  echo "branch=${cut_branch}"
+  echo "what=chart and box"
+  echo "reason=the tag s5n-v${chart_version} already exists on 0123456789ab: raise Chart.yaml's version on the branch to cut the next release"
+} > "$cut_state"
+expect_ok "cut-summary: a stop is its one reason" \
+  "# s5n ${chart_version} cut stopped" \
+  cut_run "$ccut/hack/release.sh" cut-summary "$summary_out"
+has_line "cut-summary: the stop reason is the line on a phone" "$summary_out" \
+  "the tag s5n-v${chart_version} already exists on 0123456789ab: raise Chart.yaml's version on the branch to cut the next release"
+
+{
+  echo "version=${chart_version}"
+  echo "released=s5n-v${chart_version}"
+  echo "released=box-v${chart_version}"
+} > "$cut_state"
+expect_ok "cut-summary: a completed cut lists the chart and box release links" \
+  "# s5n ${chart_version} released" \
+  cut_run "$ccut/hack/release.sh" cut-summary "$summary_out"
+has "cut-summary: the chart link" "$summary_out" \
+  "- chart: [s5n-v${chart_version}](https://github.com/swizzin/s5n/releases/tag/s5n-v${chart_version})"
+has "cut-summary: the box link" "$summary_out" \
+  "- box: [box-v${chart_version}](https://github.com/swizzin/s5n/releases/tag/box-v${chart_version})"
+
+{
+  echo "version=${chart_version}"
+  echo "released=box-v${chart_version}"
+} > "$cut_state"
+expect_ok "cut-summary: a box-only cut names box, not the chart" \
+  "# box ${chart_version} released" \
+  cut_run "$ccut/hack/release.sh" cut-summary "$summary_out"
+hasnt "cut-summary: box only has no chart bullet" "$summary_out" "- chart:"
+has "cut-summary: box only has the box link" "$summary_out" \
+  "- box: [box-v${chart_version}](https://github.com/swizzin/s5n/releases/tag/box-v${chart_version})"
+
+rm -f "$cut_state"
+expect_ok "cut-summary: an early failure still says why on the phone" "# Cut stopped" \
+  cut_run "$ccut/hack/release.sh" cut-summary "$summary_out"
+has "cut-summary: the fallback names the log" "$summary_out" "without recording a reason: open the run's log"
+
+# cut.yaml itself: read-only GITHUB_TOKEN, the release-signing environment, the shared
+# concurrency group, the tagger app's secrets and pin, and the summary that always runs.
+has_line "cut.yaml runs in the release-signing environment" \
+  .github/workflows/cut.yaml "    environment: release-signing"
+has_line "cut.yaml leaves GITHUB_TOKEN contents read" \
+  .github/workflows/cut.yaml "  contents: read"
+has_line "cut.yaml leaves GITHUB_TOKEN actions read" \
+  .github/workflows/cut.yaml "  actions: read"
+hasnt "cut.yaml grants GITHUB_TOKEN no contents write" \
+  .github/workflows/cut.yaml "  contents: write"
+has_line "cut.yaml shares ci.yaml's s5n-release concurrency group" \
+  .github/workflows/cut.yaml "  group: s5n-release"
+has_line "ci.yaml uses the same s5n-release concurrency group" \
+  .github/workflows/ci.yaml "      group: s5n-release"
+has "cut.yaml has the chart-and-box default choice" .github/workflows/cut.yaml 'default: "chart and box"'
+has "cut.yaml has the box-only choice" .github/workflows/cut.yaml '- "box only"'
+has "cut.yaml reads the tagger's client id" .github/workflows/cut.yaml "client-id: \${{ secrets.TAGGER_CLIENT_ID }}"
+has "cut.yaml reads the tagger's private key" .github/workflows/cut.yaml "private-key: \${{ secrets.TAGGER_PRIVATE_KEY }}"
+has "cut.yaml asks the tagger token only for contents write" \
+  .github/workflows/cut.yaml "permission-contents: write"
+has "cut.yaml writes the summary even when a check stops" .github/workflows/cut.yaml "if: always()"
+has "cut.yaml writes the summary to the job summary" \
+  .github/workflows/cut.yaml "cut-summary \"\$GITHUB_STEP_SUMMARY\""
+has "cut.yaml checks out the dispatched commit, not whatever the branch tip became" \
+  .github/workflows/cut.yaml "ref: \${{ github.sha }}" 
+
+# Every checkout before a push with the app's token, or git pushes as GITHUB_TOKEN.
+if python3 - <<'PY'
+import sys
+
+for path, job in ((".github/workflows/cut.yaml", "\n  cut:\n"), (".github/workflows/ci.yaml", "\n  release:\n")):
+    checkouts = open(path).read().split(job)[1].split("- uses: actions/checkout@")[1:]
+    if not checkouts or any("persist-credentials: false" not in c.split("\n      - ")[0] for c in checkouts):
+        sys.exit(1)
+PY
+then
+  ok "the jobs that push a tag keep no GITHUB_TOKEN in git's config"
+else
+  bad "a job that pushes a tag persists GITHUB_TOKEN, which git sends instead of the app's token"
 fi
 
 if [ "$fail" -ne 0 ]; then

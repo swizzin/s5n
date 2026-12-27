@@ -1,0 +1,137 @@
+# The maintainer's release button (docs/box.md, "Where a release lives"): dispatched on a
+# release/<major.minor> branch, it cuts the chart and box tags from that branch's
+# Chart.yaml version. Every check is hack/release.sh's; what stays here is the pushes, the
+# app token and the job summary.
+#
+# The app token is the only writer: GITHUB_TOKEN is read-only (contents and actions), and
+# the tagger app's token is minted after every check passes, immediately before the tag it
+# pushes. A tag pushed with GITHUB_TOKEN starts no workflow, so the release jobs start from
+# the tag push this makes.
+#
+# Actions are pinned by commit; the comment names the tag the commit belongs to.
+name: cut
+
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        description: "what this cut tags"
+        required: false
+        type: choice
+        default: "chart and box"
+        options:
+          - "chart and box"
+          - "box only"
+
+permissions:
+  contents: read
+  actions: read
+
+# Shared with ci.yaml's release job: an automatic release cannot cut a version in the
+# middle of this one, and a cut waits for an automatic release's decision and tag.
+concurrency:
+  group: s5n-release
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    # The tagger app's secrets are the release-signing environment's, never the
+    # repository's: only release/* branches and release tags reach it.
+    environment: release-signing
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The dispatched commit itself, so a branch that moved since dispatch is caught
+          # by cut-check's tip comparison instead of being checked out under us.
+          ref: ${{ github.sha }}
+          # git sends a persisted GITHUB_TOKEN instead of the token in a push's URL.
+          persist-credentials: false
+      - name: the branch, Chart.yaml and the branch tip
+        id: check
+        env:
+          REF: ${{ github.ref }}
+          WHAT: ${{ inputs.what }}
+          CUT_STATE: ${{ runner.temp }}/cut.state
+        run: hack/release.sh cut-check "$GITHUB_OUTPUT"
+      - name: the dispatched commit's own CI run is green
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.check.outputs.commit }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+          CUT_STATE: ${{ runner.temp }}/cut.state
+        run: hack/release.sh cut-ci
+      - name: what is left of this version
+        id: plan
+        env:
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.check.outputs.version }}
+          WHAT: ${{ inputs.what }}
+          SHA: ${{ steps.check.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          CUT_STATE: ${{ runner.temp }}/cut.state
+        run: hack/release.sh cut-plan "$GITHUB_OUTPUT"
+      - name: the tagger's token, for the s5n tag
+        id: app_s5n
+        if: steps.plan.outputs.s5n == 'create'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.TAGGER_CLIENT_ID }}
+          private-key: ${{ secrets.TAGGER_PRIVATE_KEY }}
+          permission-contents: write
+      - name: tag s5n-v<version>
+        if: steps.plan.outputs.s5n == 'create'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          APP_TOKEN: ${{ steps.app_s5n.outputs.token }}
+        run: |
+          set -euo pipefail
+          tag="s5n-v${VERSION}"
+          hack/release.sh annotated-tag "$tag" "s5n ${VERSION}"
+          git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${tag}"
+          echo "pushed ${tag} at the dispatched commit"
+      - name: wait for s5n-v<version>'s release run
+        if: steps.plan.outputs.s5n == 'create' || steps.plan.outputs.s5n == 'wait'
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.check.outputs.commit }}
+          TAG: s5n-v${{ steps.check.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          CUT_STATE: ${{ runner.temp }}/cut.state
+        run: hack/release.sh cut-wait-run "$TAG"
+      - name: the tagger's token, for the box tag
+        id: app_box
+        if: steps.plan.outputs.box == 'create'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.TAGGER_CLIENT_ID }}
+          private-key: ${{ secrets.TAGGER_PRIVATE_KEY }}
+          permission-contents: write
+      - name: tag box-v<version>
+        if: steps.plan.outputs.box == 'create'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          APP_TOKEN: ${{ steps.app_box.outputs.token }}
+        run: |
+          set -euo pipefail
+          tag="box-v${VERSION}"
+          hack/release.sh annotated-tag "$tag" "box ${VERSION}"
+          git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${tag}"
+          echo "pushed ${tag} at the same commit"
+      - name: wait for box-v<version>'s release run
+        if: steps.plan.outputs.box == 'create' || steps.plan.outputs.box == 'wait'
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.check.outputs.commit }}
+          TAG: box-v${{ steps.check.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          CUT_STATE: ${{ runner.temp }}/cut.state
+        run: hack/release.sh cut-wait-run "$TAG"
+      - name: write the job summary
+        if: always()
+        env:
+          REPO: ${{ github.repository }}
+          CUT_STATE: ${{ runner.temp }}/cut.state
+        run: hack/release.sh cut-summary "$GITHUB_STEP_SUMMARY"

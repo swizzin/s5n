@@ -1,6 +1,6 @@
 # Every PR and every push to main or a release branch: the tests (test.yaml), and on a
-# push to a release branch, once they are green, the chart release decision. ci.yaml is
-# the gate and the trigger in one file, so no second workflow can drift from it.
+# push to a release branch, once they are green, the chart release decision and its
+# lightweight automatic tag. The release runs from that tag push (release.yaml).
 #
 # Actions are pinned by commit; the comment names the tag the commit belongs to.
 name: ci
@@ -47,31 +47,35 @@ jobs:
   # excepted) in charts/s5n/variants.yaml or platform.yaml (Renovate's
   # own config aside: nothing ships it), and it lives in hack/release so it is
   # tested rather than written in YAML. If it says
-  # release, this job tags the pushed commit and the job after it publishes.
+  # release, this job pushes a lightweight tag with the tagger app's token: a tag
+  # pushed with GITHUB_TOKEN starts no workflow, so the tag push is what starts
+  # release.yaml, and the app token is the only writer here (GITHUB_TOKEN is read-only).
   #
   # There is no off switch in the repo. To stop releases, disable this workflow
-  # in GitHub's Actions tab: a disabled workflow runs nothing, so no tag is made
-  # and nothing publishes -- a maintainer's tag included, which is what stopping
+  # in GitHub's Actions tab: a disabled workflow runs nothing, so no automatic tag is
+  # made and nothing publishes -- a maintainer's tag included, which is what stopping
   # releases means.
   release:
     needs: [test]
     # A push to a release branch only.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
+    # The tagger app's secrets are the release-signing environment's, never the
+    # repository's: only release/* branches and release tags reach it.
+    environment: release-signing
     permissions:
-      contents: write # create and push the tag
-    # One release at a time across pushes; a queued push is decided by its own
-    # diff, never by the run ahead of it.
+      contents: read
+    # One release at a time across pushes and the cut button; a queued push is decided by
+    # its own diff, never by the run ahead of it.
     concurrency:
       group: s5n-release
       cancel-in-progress: false
-    outputs:
-      release: ${{ steps.decide.outputs.release }}
-      version: ${{ steps.decide.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # every tag: "since the last s5n-v* one" is the question
+          # git sends a persisted GITHUB_TOKEN instead of the token in a push's URL.
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -84,10 +88,21 @@ jobs:
           go run ./hack/release decide > "${RUNNER_TEMP}/decision.txt"
           cat "${RUNNER_TEMP}/decision.txt"
           cat "${RUNNER_TEMP}/decision.txt" >> "$GITHUB_OUTPUT"
+      - name: the tagger's token, for the automatic tag
+        id: app
+        if: steps.decide.outputs.release == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          # The App's Client ID (`Iv…` on its settings page); the action
+          # deprecates the numeric `app-id` in its favour.
+          client-id: ${{ secrets.TAGGER_CLIENT_ID }}
+          private-key: ${{ secrets.TAGGER_PRIVATE_KEY }}
+          permission-contents: write
       - name: tag this commit
         if: steps.decide.outputs.release == 'true'
         env:
           VERSION: ${{ steps.decide.outputs.version }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
           tag="s5n-v${VERSION}"
@@ -99,22 +114,5 @@ jobs:
             exit 1
           fi
           git tag "$tag"
-          git push origin "refs/tags/${tag}"
+          git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${tag}"
           echo "tagged ${tag} at $(git rev-parse --short HEAD)"
-
-  s5n-release:
-    needs: [release]
-    if: needs.release.outputs.release == 'true'
-    # A tag pushed with GITHUB_TOKEN starts no workflow, so the release is
-    # called, not triggered. release.yaml's jobs run under these permissions.
-    permissions:
-      contents: write
-      packages: write
-    uses: ./.github/workflows/release.yaml
-    with:
-      version: ${{ needs.release.outputs.version }}
-      ref: s5n-v${{ needs.release.outputs.version }}
-    # The signing key is the release-signing environment's, which only release
-    # branches and tags reach. A called workflow reads an environment secret only when its
-    # caller inherits secrets: without this line the signing step gets an empty key.
-    secrets: inherit

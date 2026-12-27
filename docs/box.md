@@ -1444,8 +1444,11 @@ Do them oldest first. box reads every release at or above the installed one, so 
 unsigned release in that range stops an update there until it is signed.
 
 **Branches (decided).** Work lands on `main`. A feature release gets its own branch,
-`release/<major.minor>`, cut from `main`. The maintainer tags its candidates, its stable
-release and its patches there. A release branch is never merged back into `main`.
+`release/<major.minor>`, cut from `main`. The maintainer cuts its candidates, its stable
+release and its patches by running `cut.yaml` on the branch, which makes the annotated
+`s5n-v*` and `box-v*` tags for the version in the branch's `Chart.yaml`. CI makes an
+automatic chart release's tag, which is lightweight. A release branch is never merged
+back into `main`.
 
 - A fix lands on `main` first, then gets cherry-picked onto the release branch.
 - Only the newest stable release line gets updates. Once the next one is out, the old
@@ -1467,9 +1470,13 @@ build longer adds age, not testing.
 On `main` the same bumps arrive at the same time and merge themselves under the same rule.
 Nothing is released from `main`.
 
-CI raises the chart's patch version and tags it on a push to a release branch when every
-change since the last `s5n-v*` tag is a bump of those two files. A major the maintainer
-merged counts, since that merge is the call. Any other change (an added or removed variant
+CI raises the chart's patch version and pushes a lightweight tag for it on a push to a
+release branch when every change since the last `s5n-v*` tag is a bump of those two files.
+The tag is pushed with the tagger app's token, because a `GITHUB_TOKEN` push starts no
+workflow and the tag push is what starts `release.yaml`; the release workflow reads the tag
+type from the remote, so a lightweight tag is automatic and an annotated one is the
+maintainer's. A major the maintainer merged counts, since that merge is the call. Any
+other change (an added or removed variant
 or pin, a changed repository, a downgrade, any other file) waits for a maintainer's
 release, and the job names it. Two kinds of change don't hold an automatic release, and
 make none alone:
@@ -1482,8 +1489,8 @@ make none alone:
   still runs the e2e it reaches. A website fix picked onto the release branch deploys from
   there.
 
-There is no off switch in the repo: disabling the workflow in GitHub is the kill switch.
-Nothing is released without a previous `s5n-v*` tag to build on.
+There is no off switch in the repo: disabling `ci.yaml`, `cut.yaml` and `release.yaml` in
+GitHub is the kill switch. Nothing is released without a previous `s5n-v*` tag to build on.
 
 Renovate opens a release branch's bumps against that branch, not against `main`, so each
 is tested on the tree it ships in. The run scopes itself by the bump's diff on the

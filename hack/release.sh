@@ -5,11 +5,20 @@
 # reached the 0.3.0 tag.
 #
 # Usage: hack/release.sh <step> [argument]
-#   route <output>            (IN_VERSION, IN_REF, REF_NAME, REF) family, version, ref,
-#                             whether this is the automatic release and whether the
-#                             version is a prerelease
+#   route <output>            (REF_NAME, REF) family, version, ref, whether the tag is a
+#                             lightweight automatic release and whether the version is a
+#                             prerelease
 #   verify-version            (VERSION, AUTOMATED) the chart's version, or one patch
 #                             above the last stable s5n-v* tag
+#   annotated-tag <tag> <message>
+#                             create an annotated release tag as liaralabs at HEAD
+#   cut-check <output>        (REF, WHAT) the branch, Chart.yaml and branch tip a cut starts
+#                             from; writes version, branch and commit
+#   cut-ci                    (REPO, SHA, BRANCH) the dispatched commit's own ci.yaml push
+#                             run finished green
+#   cut-plan <output>         (VERSION, WHAT, REPO, SHA) what is left to tag or wait for
+#   cut-wait-run <tag>        (REPO, SHA) wait for the tag's release run to finish green
+#   cut-summary <output>      (REPO, CUT_STATE) write the job summary
 #   image-inputs              the hash of everything the s5n image is built from
 #   image-plan <output>       (VERSION, PREV_TAG, PREV_DIGEST, PREV_INPUTS) build or reuse
 #                             the previous image, and which tag and digest it names
@@ -27,16 +36,22 @@
 #   notes <body>              (VERSION, IMAGE_TAG, IMAGE_BUILD, IMAGE_PREVIOUS) write the
 #                             release body and print it
 #
-# Inputs are the variables release.yaml's steps already set. Paths must be absolute. The
+# Inputs are the variables the workflows' steps already set. Paths must be absolute. The
 # pushes -- helm registry login, helm push, docker push, gh release create, gh release
-# upload, git tag -- stay in the workflow: a script that could publish is a script that can
-# publish by accident.
+# upload, git push -- stay in the workflow: a script that could publish is a script that
+# can publish by accident.
 set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
 usage: hack/release.sh route <output>
        hack/release.sh verify-version
+       hack/release.sh annotated-tag <tag> <message>
+       hack/release.sh cut-check <output>
+       hack/release.sh cut-ci
+       hack/release.sh cut-plan <output>
+       hack/release.sh cut-wait-run <tag>
+       hack/release.sh cut-summary <output>
        hack/release.sh image-inputs
        hack/release.sh image-plan <output>
        hack/release.sh previous-image <chart-dir>
@@ -67,31 +82,22 @@ version_is_prerelease() {
   [[ "${1%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]
 }
 
-# step_route is release.yaml's first question: a tag push or a call from the push to a release branch,
-# then which family, version and ref. It reads the version input, never github.event_name:
-# a called workflow's `github` context is the caller's, so event_name there is `push` and
-# ref_name the branch, and a test for workflow_call is false forever -- route once took the
-# tag-push branch on that push and refused. inputs exist only under workflow_call, so a set
-# version input is the only signal that survives, and it is what makes a step automatic.
+# step_route is release.yaml's first question: every release starts from a tag push, so it
+# asks which family, version and ref, and whether the pushed tag is a lightweight automatic
+# release or a maintainer's annotated tag. The tag object is asked of the remote: an
+# annotated tag has a peeled ^{} ref there and a lightweight tag has none, and
+# actions/checkout can hand the job a commit for an annotated tag so the local ref is not
+# trustworthy for this question.
 step_route() {
   local out=${1:-}
   need_path output "$out"
   local family version ref automated=false
-  if [[ -n "${IN_VERSION:-}" ]]; then
-    # Only the chart family is ever called.
-    family=s5n
-    version="$IN_VERSION"
-    ref="$IN_REF"
-    automated=true
-  else
-    # A tag push: the family is the prefix, the version what follows it.
-    case "$REF_NAME" in
-      s5n-v*) family=s5n; version="${REF_NAME#s5n-v}" ;;
-      box-v*) family=box; version="${REF_NAME#box-v}" ;;
-      *) echo "tag ${REF_NAME} is neither s5n-v* nor box-v*" >&2; exit 1 ;;
-    esac
-    ref="$REF"
-  fi
+  case "$REF_NAME" in
+    s5n-v*) family=s5n; version="${REF_NAME#s5n-v}" ;;
+    box-v*) family=box; version="${REF_NAME#box-v}" ;;
+    *) echo "tag ${REF_NAME} is neither s5n-v* nor box-v*" >&2; exit 1 ;;
+  esac
+  ref="$REF"
   case "$family" in
     s5n|box) ;;
     *) echo "family '${family}': only s5n or box" >&2; exit 1 ;;
@@ -105,8 +111,28 @@ step_route() {
   if version_is_prerelease "$version"; then
     prerelease=true
   fi
+  local tag_ref peeled
+  if ! tag_ref=$(git ls-remote --tags origin "refs/tags/${REF_NAME}"); then
+    echo "tag ${REF_NAME}: cannot read it from origin" >&2
+    exit 1
+  fi
+  if [[ -z "$tag_ref" ]]; then
+    echo "tag ${REF_NAME} is not on origin" >&2
+    exit 1
+  fi
+  if ! peeled=$(git ls-remote origin "refs/tags/${REF_NAME}^{}"); then
+    echo "tag ${REF_NAME}: cannot read its peeled ref from origin" >&2
+    exit 1
+  fi
+  if [[ -z "$peeled" ]]; then
+    automated=true
+  fi
   if [[ "$automated" = true && "$prerelease" = true ]]; then
-    echo "version '${version}': a prerelease is a tag push, not a called workflow release" >&2
+    echo "version '${version}': a prerelease is a maintainer's annotated tag, never an automatic lightweight one" >&2
+    exit 1
+  fi
+  if [[ "$family" = box && "$automated" = true ]]; then
+    echo "tag ${REF_NAME}: a lightweight box-v* tag is refused; box releases are a maintainer's annotated tag" >&2
     exit 1
   fi
   echo "family=${family} version=${version} ref=${ref}"
@@ -464,9 +490,323 @@ step_notes() {
   cat "$out"
 }
 
+# cut_fail <reason>: record the one sentence why a cut stopped in CUT_STATE (the job
+# summary's input), print it, and end the step non-zero.
+cut_fail() {
+  local reason=$1
+  echo "cut: ${reason}" >&2
+  if [[ -n "${CUT_STATE:-}" ]]; then
+    printf 'reason=%s\n' "${reason}" >> "$CUT_STATE"
+  fi
+  exit 1
+}
+
+# step_annotated_tag: a maintainer's release tag, annotated as liaralabs at HEAD. A tag is
+# never moved once it exists; the push stays in the workflow.
+step_annotated_tag() {
+  local tag=${1:-} message=${2:-}
+  case "$tag" in
+    s5n-v*|box-v*) ;;
+    *) echo "tag ${tag}: only a s5n-v* or box-v* release tag is cut" >&2; exit 2 ;;
+  esac
+  if [[ -z "$message" ]]; then
+    echo "annotated-tag: a message is required for ${tag}" >&2
+    exit 2
+  fi
+  if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+    echo "tag ${tag} already exists; a release tag is never moved" >&2
+    exit 1
+  fi
+  git -c user.name=liaralabs -c user.email=liara@swizzin.ltd tag -a "$tag" -m "$message"
+  echo "tagged ${tag} (annotated) at $(git rev-parse --short HEAD)"
+}
+
+# step_cut_check: what the button is allowed to cut. The ref is release/x.y, Chart.yaml's
+# version and appVersion agree and belong to x.y, and the dispatched commit is still that
+# branch's tip on origin. It clears CUT_STATE and starts it with version, branch and what.
+step_cut_check() {
+  local out=${1:-}
+  need_path output "$out"
+  if [[ -n "${CUT_STATE:-}" ]]; then
+    : > "$CUT_STATE"
+  fi
+  local ref=${REF:-} what=${WHAT:-chart and box}
+  case "$what" in
+    "chart and box"|"box only") ;;
+    *) cut_fail "the cut input '${what}' is neither 'chart and box' nor 'box only'" ;;
+  esac
+  case "$ref" in
+    refs/heads/release/*) ;;
+    *) cut_fail "the cut runs on a release/x.y branch, not ${ref:-an empty ref}" ;;
+  esac
+  local branch="${ref#refs/heads/}"
+  local xy="${branch#release/}"
+  if [[ ! "$xy" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    cut_fail "the cut runs on a release/x.y branch, not ${branch}"
+  fi
+  local version app_version version_xy
+  version=$(awk '/^version:/ { print $2; exit }' charts/s5n/Chart.yaml)
+  app_version=$(awk '/^appVersion:/ { print $2; exit }' charts/s5n/Chart.yaml | tr -d '"')
+  if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+    cut_fail "charts/s5n/Chart.yaml version '${version}' is not a release version"
+  fi
+  version_xy="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+  if [[ "$version_xy" != "$xy" ]]; then
+    cut_fail "charts/s5n/Chart.yaml version ${version} does not belong to ${branch}; raise it on the branch that owns it"
+  fi
+  if [[ "$app_version" != "$version" ]]; then
+    cut_fail "charts/s5n/Chart.yaml version ${version} and appVersion ${app_version} disagree; make them equal before cutting"
+  fi
+  local commit tip
+  commit=$(git rev-parse HEAD)
+  if ! tip=$(git ls-remote origin "refs/heads/${branch}" | awk '{ print $1; exit }') || [[ -z "$tip" ]]; then
+    cut_fail "origin has no ${branch} branch to check the dispatched commit against"
+  fi
+  # A cut whose chart is out finishes on its own commit, wherever the branch has moved to.
+  local cut_at
+  if ! cut_at=$(git ls-remote origin "refs/tags/s5n-v${version}^{}" | awk '{ print $1; exit }'); then
+    cut_fail "could not read s5n-v${version} from origin"
+  fi
+  if [[ "$commit" != "$tip" && "$commit" != "$cut_at" ]]; then
+    cut_fail "the dispatched commit ${commit:0:12} is not the tip of ${branch} (${tip:0:12}); dispatch the cut again on the branch's tip"
+  fi
+  echo "cut: ${version} on ${branch} at ${commit:0:12}"
+  {
+    echo "version=${version}"
+    echo "branch=${branch}"
+    echo "commit=${commit}"
+  } >> "$out"
+  if [[ -n "${CUT_STATE:-}" ]]; then
+    {
+      echo "version=${version}"
+      echo "branch=${branch}"
+      echo "what=${what}"
+    } >> "$CUT_STATE"
+  fi
+}
+
+# step_cut_ci: the dispatched commit's own ci.yaml push run on its release branch finished
+# green. The run is matched by event, head_sha and head_branch, because a rerun or another
+# push's run is not this commit's proof.
+step_cut_ci() {
+  local repo=${REPO:?REPO is unset} sha=${SHA:?SHA is unset} branch=${BRANCH:?BRANCH is unset}
+  local body success latest
+  if ! body=$(gh api "repos/${repo}/actions/workflows/ci.yaml/runs?event=push&head_sha=${sha}&per_page=100"); then
+    cut_fail "could not read ci.yaml's runs for ${sha:0:12} from GitHub"
+  fi
+  success=$(jq -r --arg sha "$sha" --arg branch "$branch" '
+    [.workflow_runs[]? | select(.event == "push" and .head_sha == $sha and .head_branch == $branch
+      and .status == "completed" and .conclusion == "success")] | length' <<<"$body") ||
+    cut_fail "ci.yaml's runs for ${sha:0:12} were not readable JSON from GitHub"
+  if [[ "$success" =~ ^[0-9]+$ ]] && (( success > 0 )); then
+    echo "cut: ci.yaml's push run for ${sha:0:12} on ${branch} is green"
+    return 0
+  fi
+  latest=$(jq -r --arg sha "$sha" --arg branch "$branch" '
+    [.workflow_runs[]? | select(.event == "push" and .head_sha == $sha and .head_branch == $branch)]
+    | sort_by(.created_at // "") | last
+    | if . == null then "" else (if .status == "completed" then (.conclusion // "no conclusion") else .status end) end' <<<"$body") ||
+    latest=""
+  if [[ -z "$latest" ]]; then
+    cut_fail "the dispatched commit ${sha:0:12} has no ci.yaml push run on ${branch}; cut only a commit whose own CI finished green"
+  fi
+  cut_fail "ci.yaml's push run for ${sha:0:12} on ${branch} is ${latest}, not finished green; wait for it and dispatch the cut again"
+}
+
+# cut_release_runs <tag>: the newest release.yaml run for that pushed tag on this commit,
+# as one JSON object on stdout, or empty when no run has appeared yet. GitHub reports a tag
+# push's run with head_branch set to the tag name. Fails when GitHub cannot be read; what
+# that means is the caller's to say.
+cut_release_runs() {
+  local tag=$1 sha=${SHA:?SHA is unset} repo=${REPO:?REPO is unset}
+  local body latest
+  if ! body=$(gh api "repos/${repo}/actions/workflows/release.yaml/runs?event=push&head_sha=${sha}&per_page=100"); then
+    return 1
+  fi
+  latest=$(jq -c --arg tag "$tag" --arg sha "$sha" '
+    [.workflow_runs[]? | select(.event == "push" and .head_sha == $sha and .head_branch == $tag)]
+    | sort_by(.created_at // "") | last' <<<"$body") ||
+    return 1
+  if [[ "$latest" == null ]]; then
+    printf ''
+  else
+    printf '%s\n' "$latest"
+  fi
+}
+
+# cut_tag_plan <tag>: create when the tag is not on origin; done when it is on this commit
+# and its release run finished green; wait when it is on this commit and its run is not yet
+# green; a tag on another commit stops the cut, because a tag is never moved.
+cut_tag_plan() {
+  local tag=$1 sha=${SHA:?SHA is unset}
+  local remote peeled tag_commit latest status conclusion
+  if ! remote=$(git ls-remote --tags origin "refs/tags/${tag}"); then
+    cut_fail "could not read ${tag} from origin"
+  fi
+  if [[ -z "$remote" ]]; then
+    echo create
+    return 0
+  fi
+  if ! peeled=$(git ls-remote origin "refs/tags/${tag}^{}"); then
+    cut_fail "could not read ${tag}'s peeled ref from origin"
+  fi
+  if [[ -n "$peeled" ]]; then
+    tag_commit=${peeled%%[[:space:]]*}
+  else
+    tag_commit=${remote%%[[:space:]]*}
+  fi
+  if [[ "$tag_commit" != "$sha" ]]; then
+    cut_fail "the tag ${tag} already exists on ${tag_commit:0:12}: raise Chart.yaml's version on the branch to cut the next release"
+  fi
+  latest=$(cut_release_runs "$tag") || cut_fail "could not read ${tag}'s release run from GitHub; run the cut again"
+  if [[ -z "$latest" ]]; then
+    echo wait
+    return 0
+  fi
+  status=$(jq -r '.status // ""' <<<"$latest") || cut_fail "could not read ${tag}'s release run state"
+  conclusion=$(jq -r '.conclusion // ""' <<<"$latest") || cut_fail "could not read ${tag}'s release run conclusion"
+  if [[ "$status" == completed && "$conclusion" == success ]]; then
+    echo "done"
+  else
+    echo wait
+  fi
+}
+
+# step_cut_plan: what remains of this version for the requested cut. A lightweight known
+# done is kept in CUT_STATE as released so the summary lists it and a rerun after a failure
+# half way carries on to the missing tag.
+step_cut_plan() {
+  local out=${1:-}
+  need_path output "$out"
+  local version=${VERSION:?VERSION is unset} what=${WHAT:-chart and box}
+  local s5n=skip box
+  case "$what" in
+    "chart and box"|"box only") ;;
+    *) cut_fail "the cut input '${what}' is neither 'chart and box' nor 'box only'" ;;
+  esac
+  if [[ "$what" == "chart and box" ]]; then
+    s5n=$(cut_tag_plan "s5n-v${version}")
+  fi
+  box=$(cut_tag_plan "box-v${version}")
+  if [[ "$what" == "chart and box" && "$s5n" == "done" && "$box" == "done" ]]; then
+    cut_fail "s5n-v${version} and box-v${version} are already released: raise Chart.yaml's version on the branch to cut the next release"
+  fi
+  if [[ "$what" == "box only" && "$box" == "done" ]]; then
+    cut_fail "box-v${version} is already released: raise Chart.yaml's version on the branch to cut the next release"
+  fi
+  {
+    echo "s5n=${s5n}"
+    echo "box=${box}"
+  } >> "$out"
+  if [[ -n "${CUT_STATE:-}" ]]; then
+    if [[ "$s5n" == "done" ]]; then
+      printf 'released=s5n-v%s\n' "$version" >> "$CUT_STATE"
+    fi
+    if [[ "$box" == "done" ]]; then
+      printf 'released=box-v%s\n' "$version" >> "$CUT_STATE"
+    fi
+  fi
+  echo "cut: plan s5n=${s5n} box=${box} for ${version}"
+}
+
+# step_cut_wait_run <tag>: wait for the tag's release.yaml run to finish green. A failed or
+# cancelled run stops at once with its link; an absent run is waited for, because GitHub can
+# take a moment to list a run a fresh tag push started. CUT_WAIT_INTERVAL and
+# CUT_WAIT_ATTEMPTS are the rehearsal's seam; the workflow uses 10s and 180 checks (30m).
+step_cut_wait_run() {
+  local tag=${1:-}
+  : "${tag:?tag is unset}"
+  local repo=${REPO:?REPO is unset}
+  local interval=${CUT_WAIT_INTERVAL:-10} attempts=${CUT_WAIT_ATTEMPTS:-180}
+  if [[ ! "$interval" =~ ^[0-9]+$ || ! "$attempts" =~ ^[0-9]+$ || "$attempts" -lt 1 ]]; then
+    echo "cut-wait-run: CUT_WAIT_INTERVAL (${interval}) and CUT_WAIT_ATTEMPTS (${attempts}) must be non-negative integers, attempts at least 1" >&2
+    exit 2
+  fi
+  local i=0 latest status conclusion url id
+  while :; do
+    i=$((i + 1))
+    # One failed read in half an hour of asking is asked again.
+    latest=$(cut_release_runs "$tag") || latest=""
+    if [[ -n "$latest" ]]; then
+      status=$(jq -r '.status // ""' <<<"$latest")
+      if [[ "$status" == completed ]]; then
+        conclusion=$(jq -r '.conclusion // "no conclusion"' <<<"$latest")
+        id=$(jq -r '.id // ""' <<<"$latest")
+        url=$(jq -r '.html_url // ""' <<<"$latest")
+        if [[ "$conclusion" == success ]]; then
+          echo "cut: ${tag} release run ${id} finished green"
+          if [[ -n "${CUT_STATE:-}" ]]; then
+            printf 'released=%s\n' "$tag" >> "$CUT_STATE"
+          fi
+          return 0
+        fi
+        cut_fail "${tag}'s release run ${id} ${conclusion}: ${url}"
+      fi
+    fi
+    if (( i >= attempts )); then
+      cut_fail "no green release run for ${tag} after ${attempts} checks: open https://github.com/${repo}/actions/workflows/release.yaml and check its runs"
+    fi
+    sleep "$interval"
+  done
+}
+
+# step_cut_summary: the phone-readable job summary. A stop is its one reason; a completed
+# cut lists the release links for what it tagged.
+step_cut_summary() {
+  local out=${1:-}
+  need_path output "$out"
+  local repo=${REPO:-swizzin/s5n} version="" reason="" tag
+  local released=()
+  if [[ -n "${CUT_STATE:-}" && -f "$CUT_STATE" ]]; then
+    while IFS='=' read -r key value; do
+      case "$key" in
+        version) version=$value ;;
+        reason) reason=$value ;;
+        released) released+=("$value") ;;
+      esac
+    done < "$CUT_STATE"
+  fi
+  mkdir -p "$(dirname "$out")"
+  {
+    if [[ -n "$reason" ]]; then
+      if [[ -n "$version" ]]; then
+        echo "# s5n ${version} cut stopped"
+      else
+        echo "# Cut stopped"
+      fi
+      echo
+      echo "$reason"
+    elif (( ${#released[@]} > 0 )); then
+      if [[ " ${released[*]} " == *" s5n-v"* ]]; then
+        echo "# s5n ${version} released"
+      else
+        echo "# box ${version} released"
+      fi
+      echo
+      for tag in "${released[@]}"; do
+        case "$tag" in
+          s5n-v*) echo "- chart: [${tag}](https://github.com/${repo}/releases/tag/${tag})" ;;
+          box-v*) echo "- box: [${tag}](https://github.com/${repo}/releases/tag/${tag})" ;;
+        esac
+      done
+    else
+      echo "# Cut stopped"
+      echo
+      echo "the cut stopped without recording a reason: open the run's log"
+    fi
+  } > "$out"
+  cat "$out"
+}
+
 case "${1:-}" in
   route) step_route "${2:-}" ;;
   verify-version) step_verify_version ;;
+  annotated-tag) step_annotated_tag "${2:-}" "${3:-}" ;;
+  cut-check) step_cut_check "${2:-}" ;;
+  cut-ci) step_cut_ci ;;
+  cut-plan) step_cut_plan "${2:-}" ;;
+  cut-wait-run) step_cut_wait_run "${2:-}" ;;
+  cut-summary) step_cut_summary "${2:-}" ;;
   image-inputs) step_image_inputs ;;
   image-plan) step_image_plan "${2:-}" ;;
   previous-image) step_previous_image "${2:-}" ;;
