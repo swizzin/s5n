@@ -521,6 +521,33 @@ step_annotated_tag() {
   echo "tagged ${tag} (annotated) at $(git rev-parse --short HEAD)"
 }
 
+# cut_what <what>: stop on a choice the button doesn't have.
+cut_what() {
+  case "$1" in
+    "chart and box"|"chart only"|"box only") ;;
+    *) cut_fail "the cut input '$1' is not 'chart and box', 'chart only' or 'box only'" ;;
+  esac
+}
+
+# cut_chart_alone <version>: a chart cut without its box needs a box that can install it
+# already out. A candidate's notes link to its own box, and min-box may name this version.
+cut_chart_alone() {
+  local version=$1 min_box remote
+  if version_is_prerelease "$version"; then
+    cut_fail "${version} is a release candidate and its notes link to its box; run the cut again with 'chart and box'"
+  fi
+  min_box=$(awk '$1 == "box.s5n/min-box:" { gsub(/"/, "", $2); print $2; exit }' charts/s5n/Chart.yaml)
+  if [[ -z "$min_box" ]]; then
+    cut_fail "charts/s5n/Chart.yaml has no box.s5n/min-box"
+  fi
+  if ! remote=$(git ls-remote --tags origin "refs/tags/box-v${min_box}"); then
+    cut_fail "could not read box-v${min_box} from origin"
+  fi
+  if [[ -z "$remote" ]]; then
+    cut_fail "the chart needs box ${min_box}, which isn't released; run the cut again with 'chart and box'"
+  fi
+}
+
 # step_cut_check: what the button is allowed to cut. The ref is release/x.y, Chart.yaml's
 # version and appVersion agree and belong to x.y, and the dispatched commit is still that
 # branch's tip on origin. It clears CUT_STATE and starts it with version, branch and what.
@@ -531,10 +558,7 @@ step_cut_check() {
     : > "$CUT_STATE"
   fi
   local ref=${REF:-} what=${WHAT:-chart and box}
-  case "$what" in
-    "chart and box"|"box only") ;;
-    *) cut_fail "the cut input '${what}' is neither 'chart and box' nor 'box only'" ;;
-  esac
+  cut_what "$what"
   case "$ref" in
     refs/heads/release/*) ;;
     *) cut_fail "the cut runs on a release/x.y branch, not ${ref:-an empty ref}" ;;
@@ -679,17 +703,22 @@ step_cut_plan() {
   local out=${1:-}
   need_path output "$out"
   local version=${VERSION:?VERSION is unset} what=${WHAT:-chart and box}
-  local s5n=skip box
-  case "$what" in
-    "chart and box"|"box only") ;;
-    *) cut_fail "the cut input '${what}' is neither 'chart and box' nor 'box only'" ;;
-  esac
-  if [[ "$what" == "chart and box" ]]; then
+  local s5n=skip box=skip
+  cut_what "$what"
+  if [[ "$what" == "chart only" ]]; then
+    cut_chart_alone "$version"
+  fi
+  if [[ "$what" != "box only" ]]; then
     s5n=$(cut_tag_plan "s5n-v${version}")
   fi
-  box=$(cut_tag_plan "box-v${version}")
+  if [[ "$what" != "chart only" ]]; then
+    box=$(cut_tag_plan "box-v${version}")
+  fi
   if [[ "$what" == "chart and box" && "$s5n" == "done" && "$box" == "done" ]]; then
     cut_fail "s5n-v${version} and box-v${version} are already released: raise Chart.yaml's version on the branch to cut the next release"
+  fi
+  if [[ "$what" == "chart only" && "$s5n" == "done" ]]; then
+    cut_fail "s5n-v${version} is already released: raise Chart.yaml's version on the branch to cut the next release"
   fi
   if [[ "$what" == "box only" && "$box" == "done" ]]; then
     cut_fail "box-v${version} is already released: raise Chart.yaml's version on the branch to cut the next release"
