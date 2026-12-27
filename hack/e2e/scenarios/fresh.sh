@@ -3141,7 +3141,7 @@ PY
 # shellcheck disable=SC2034 # read by another file of the run (hack/e2e-box.sh sources them all)
 install_metallb() {
   log "MetalLB ${METALLB_VERSION} from the upstream manifest, not through box"
-  $K apply -f "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml" >/dev/null
+  fetch_url "https://raw.githubusercontent.com/metallb/metallb/${METALLB_VERSION}/config/manifests/metallb-native.yaml" | $K apply -f - >/dev/null
   $K -n metallb-system rollout status deploy/controller --timeout=180s
   $K -n metallb-system rollout status daemonset/speaker --timeout=180s
   # The pool below passes MetalLB's validating webhook, which the controller serves;
