@@ -99,7 +99,7 @@ func TestInstancesTellsACopyFromAKilledRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.markStopped(ctx, set, strconv.FormatInt(set.Generation+1, 10)); err != nil {
+	if err := w.mark(ctx, set, strconv.FormatInt(set.Generation+1, 10), ""); err != nil {
 		t.Fatal(err)
 	}
 	by("boot.1.1")

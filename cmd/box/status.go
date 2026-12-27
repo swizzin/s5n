@@ -138,7 +138,7 @@ func statusCode(f statusFacts) int {
 }
 
 // statusProblemCount is what the summary counts and the exit code reports: a failed
-// release, a not-ready instance or one box stopped for a copy (#550), a failed
+// release, a not-ready instance or one box stopped and never started again (#550, #554), a failed
 // wiring run, a volume at 90% used, or a failed update. Holds, pins, missing
 // guard and restarts on a ready app are information.
 func statusProblemCount(f statusFacts) int {
@@ -148,7 +148,7 @@ func statusProblemCount(f statusFacts) int {
 	}
 	if f.AppsReason == "" {
 		for _, app := range f.Apps {
-			if !app.Updating && (!app.Ready || app.StoppedToCopy) {
+			if !app.Updating && (!app.Ready || app.StoppedToCopy || app.Restoring) {
 				n++
 			}
 		}
@@ -335,6 +335,9 @@ func statusAppRows(f statusFacts) []say.Row {
 			row.Facts = []string{"updating"}
 		case app.StoppedToCopy:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: the update didn't finish"}
+			row.Command = statusApplyCommand
+		case app.Restoring:
+			row.Mark, row.Facts = say.MarkNeeds, []string{"stopped: the rollback didn't finish"}
 			row.Command = statusApplyCommand
 		case signInPending && !app.Ready:
 			row.Mark, row.Facts = say.MarkNeeds, []string{"not ready: " + step + " is pending"}

@@ -1064,6 +1064,33 @@ PY
   [ "$release_chart" = "$release_c" ] ||
     { echo "the release is on ${release_chart} after the rollback, want ${release_c}"; fail=1; }
 
+  # ---- a rollback killed while it restored --------------------------------
+  # What the kill leaves: sonarr stopped and marked, with settings the copy does not hold.
+  # Its image is already the old one, so only the finish makes this apply install anything.
+  log "a killed rollback: box apply puts back all of sonarr's settings and starts it"
+  local copy_step
+  copy_step=$(basename "$(dirname "$(find "$CONFIG_PATH/.box/snapshots" -mindepth 2 -maxdepth 2 -name sonarr | sort | tail -1)")")
+  $K -n "$NS" exec sonarr-0 -c sonarr -- /bin/sh -c "sed -i '\\#$MARKER#d' /config/config.xml" || fail=1
+  $K -n "$NS" scale statefulset/sonarr --replicas=0 >/dev/null || fail=1
+  $K -n "$NS" wait --for=delete pod/sonarr-0 --timeout=180s >/dev/null 2>&1 || true
+  grep -qF "$MARKER" "$CONFIG_PATH/sonarr/config.xml" &&
+    { echo "the marker is still in sonarr's config, so nothing below proves the restore"; fail=1; }
+  $K -n "$NS" annotate --overwrite statefulset/sonarr \
+    "box.s5n/restoring=$($K -n "$NS" get statefulset/sonarr -o jsonpath='{.metadata.generation}') ${copy_step} pin" >/dev/null || fail=1
+  if ! "$WORK/box" apply --yes --chart-repo "$CHART_REPO" --chart-releases "$CHART_RELEASES" \
+    --grant "$WORK/grant.yaml" --values "$WORK/values.yaml" --paths-in-node \
+    --record "$WORK/cluster.yaml" --kubeconfig "$WORK/kubeconfig" >"$WORK/apply-killed-rollback.txt" 2>&1; then
+    cat "$WORK/apply-killed-rollback.txt"; fail=1; return 0
+  fi
+  cat "$WORK/apply-killed-rollback.txt"
+  grep -qF "settings restored to finish the rollback" "$WORK/apply-killed-rollback.txt" ||
+    { echo "apply did not say it finished sonarr's rollback"; fail=1; }
+  grep -qF "$MARKER" "$CONFIG_PATH/sonarr/config.xml" ||
+    { echo "the marker is not back in ${CONFIG_PATH}/sonarr/config.xml: apply did not finish the restore"; fail=1; }
+  wait_image_ready sonarr-0 "$sonarr_image" ||
+    { echo "sonarr-0 is not ready on ${sonarr_image} after the apply (it runs $(pod_image sonarr-0 || true))"; fail=1; }
+  values_pin_assert "$WORK/values.yaml" "$sonarr_tag" "$sonarr_digest" || fail=1
+
   # ---- box apply takes the Plex token out of Plex's own settings -----------
   # A claimed server keeps the account's token in Preferences.xml, and the release
   # Secret's plex-token is what Tautulli's link and Maintainerr's connection read.

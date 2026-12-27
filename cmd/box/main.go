@@ -1064,10 +1064,10 @@ func applyRoot(ctx context.Context, o *applyFlags, recordPath string, resolver s
 	if err != nil {
 		return res, err
 	}
-	if err := startStopped(ctx, kc, namespace, out); err != nil {
+	opts := o.options()
+	if opts.RunHooks, err = resumeKilled(ctx, kc, namespace, opts, out); err != nil {
 		return res, err
 	}
-	opts := o.options()
 	if chart != nil {
 		opts.Chart = chart
 	} else {
@@ -1386,6 +1386,18 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 			if err != nil {
 				return err
 			}
+			sb, err := seedbox.Load(req.GrantPath, req.ValuesPath)
+			if err != nil {
+				return err
+			}
+			namespace, err := sb.Namespace()
+			if err != nil {
+				return err
+			}
+			finished, err := resumeKilled(ctx, kc, namespace, release.Options{GrantPath: req.GrantPath, ValuesPath: req.ValuesPath}, out)
+			if err != nil {
+				return err
+			}
 			confirm := initApplyConfirmer(o.adopting || o.confirmed, out, yes)
 			app := &release.Applier{
 				Charts:  source,
@@ -1415,6 +1427,7 @@ func (o *initFlags) run(ctx context.Context, kubeconfig string, yes, plain bool,
 				}),
 				TransientKeys: req.TransientKeys,
 				BoxValues:     boxValues(kc),
+				RunHooks:      finished,
 				// init's apply proves the cluster too: `box bootstrap` on a cluster
 				// box did not install reaches no other apply.
 				NetworkProof: networkPolicyProof(kc, o.recordPath, false, "box apply", out),
