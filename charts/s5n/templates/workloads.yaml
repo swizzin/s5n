@@ -28,8 +28,8 @@
        auth.oidc.gatewayIP is the switch, not the app's name: box writes it at init from the
        Gateway's proxy Service, and an OIDC app cannot reach its issuer (the box's own HTTPS
        URL) without it -- and one whose own login is off then has no way in at all. A plain
-       helm install has no such value and gets the app's previous shape, no login in the app
-       and the edge's in front; which is why this is not `oidc: true` alone. */}}
+       helm install has no such value: qui and autobrr keep their own login there, because
+       their clientPaths skip the edge's; which is why this is not `oidc: true` alone. */}}
 {{- $oidcIP := "" }}
 {{- with $root.Values.auth }}
 {{- with .oidc }}
@@ -1460,21 +1460,6 @@ spec:
                    under it, so the route keeps the path and rewritePath stays false. */}}
             - name: QUI__BASE_URL
               value: {{ $urlBase | quote }}
-            {{- if not $oidc }}
-            {{- /* qui's login is off, like the Arrs' External scheme: the login is the edge's. The
-                   account still exists, unused, and is the one a release that later gains the provider
-                   signs in with. Disabling it takes three settings (internal/domain/config.go at
-                   v1.35.0: IsAuthDisabled is AuthDisabled && IAcknowledgeThisIsABadIdea, and
-                   ValidateAuthDisabledConfig refuses to start without the allowlist). Every address is
-                   allowed because the TCP peer is the Gateway's proxy pod, not the browser, and the
-                   NetworkPolicy already admits only the Gateway and this release. */}}
-            - name: QUI__AUTH_DISABLED
-              value: "true"
-            - name: QUI__I_ACKNOWLEDGE_THIS_IS_A_BAD_IDEA
-              value: "true"
-            - name: QUI__AUTH_DISABLED_ALLOWED_CIDRS
-              value: "0.0.0.0/0,::/0"
-            {{- end }}
             {{- else if eq $inst.app "autobrr" }}
             {{- /* autobrr reads every setting from its own name in caps (AUTOBRR__<SETTING>,
                    internal/config/config.go's loadFromEnv at v1.90.0), and the image ships no config, so
