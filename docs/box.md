@@ -1453,7 +1453,9 @@ unsigned release in that range stops an update there until it is signed.
 **Branches (decided).** Work lands on `main`. A feature release gets its own branch,
 `release/<major.minor>`, cut from `main`. The maintainer cuts its candidates, its stable
 release and its patches by running `cut.yaml` on the branch, which makes the annotated
-`s5n-v*` and `box-v*` tags for the version in the branch's `Chart.yaml`. CI makes an
+`s5n-v*` and `box-v*` tags for the version in the branch's `Chart.yaml`. It can also
+release only the chart or only box. A chart released on its own can't be a candidate, and
+the box version its `min-box` names must already be released. CI makes an
 automatic chart release's tag, which is lightweight. A release branch is never merged
 back into `main`.
 

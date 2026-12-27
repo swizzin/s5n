@@ -1166,7 +1166,7 @@ expect_fail "cut-check refuses a version that does not belong to the branch" \
   cut_run env REF=refs/heads/release/0.8 WHAT="chart and box" "$ccut/hack/release.sh" cut-check "$cut_out"
 
 expect_fail "cut-check refuses a cut input it does not know" \
-  "the cut input 'both' is neither 'chart and box' nor 'box only'" \
+  "the cut input 'both' is not 'chart and box', 'chart only' or 'box only'" \
   cut_run env REF="refs/heads/${cut_branch}" WHAT=both "$ccut/hack/release.sh" cut-check "$cut_out"
 
 cp "$ccut/charts/s5n/Chart.yaml" "$tmp/cut-chart.bak"
@@ -1292,6 +1292,55 @@ expect_ok "cut-plan: an existing tag with a run in progress is waited for" \
   "$ccut/hack/release.sh" cut-plan "$plan_out"
 has_line "cut-plan: s5n is wait" "$plan_out" "s5n=wait"
 git -C "$ccut" tag -d "s5n-v${chart_version}" >/dev/null
+
+# Chart only: tags the chart, never box, and needs a released box that can install it.
+cut_chart_only() {
+  cut_run env VERSION="${1:-$chart_version}" WHAT="chart only" "$ccut/hack/release.sh" cut-plan "$plan_out"
+}
+min_box=$(awk '$1 == "box.s5n/min-box:" { gsub(/"/, "", $2); print $2; exit }' "$ccut/charts/s5n/Chart.yaml")
+cut_gh_reset
+git -C "$ccut" tag -f -a "box-v${min_box}" -m "box ${min_box}" >/dev/null
+: > "$plan_out"
+expect_ok "cut-plan: chart only creates the chart tag and skips box" \
+  "cut: plan s5n=create box=skip for ${chart_version}" cut_chart_only
+has_line "cut-plan: chart only never tags box" "$plan_out" "box=skip"
+expect_fail "cut-plan refuses a release candidate's chart on its own" \
+  "is a release candidate and its notes link to its box" cut_chart_only "${chart_version}-rc.1"
+
+cp "$ccut/charts/s5n/Chart.yaml" "$tmp/cut-chart.bak"
+sed -i 's|^\( *box.s5n/min-box:\).*|\1 "99.0.0"|' "$ccut/charts/s5n/Chart.yaml"
+expect_fail "cut-plan refuses a chart on its own when its min-box isn't released" \
+  "the chart needs box 99.0.0, which isn't released" cut_chart_only
+cp "$tmp/cut-chart.bak" "$ccut/charts/s5n/Chart.yaml"
+
+git -C "$ccut" tag -a "s5n-v${chart_version}" -m "s5n ${chart_version}"
+cut_gh_reset
+cat > "$fake_dir/release.json" <<EOF
+{"workflow_runs":[
+ {"id":14,"event":"push","head_sha":"${cut_commit}","head_branch":"s5n-v${chart_version}","status":"completed","conclusion":"success","created_at":"2026-01-01T00:00:00Z","html_url":"https://example.com/14"}]}
+EOF
+expect_fail "cut-plan stops a chart-only cut whose chart is already released" \
+  "s5n-v${chart_version} is already released: raise Chart.yaml's version on the branch to cut the next release" \
+  cut_chart_only
+git -C "$ccut" tag -d "s5n-v${chart_version}" "box-v${min_box}" >/dev/null
+has_line "cut.yaml offers chart only" .github/workflows/cut.yaml '          - "chart only"'
+if python3 - .github/workflows/cut.yaml <<'PY'
+import sys
+import yaml
+
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["cut"]["steps"]
+box = [s for s in steps if "box-v" in str(s) or s.get("id") == "app_box"]
+allowed = {
+    "steps.plan.outputs.box == 'create'",
+    "steps.plan.outputs.box == 'create' || steps.plan.outputs.box == 'wait'",
+}
+sys.exit(not (len(box) == 3 and all(s.get("if") in allowed for s in box)))
+PY
+then
+  ok "cut.yaml: a skipped box gets no token, tag or wait"
+else
+  bad "cut.yaml: a box step runs when the plan skips box"
+fi
 
 # An annotated tag is made as liaralabs at HEAD and never moved.
 cut_tag_version="${fixture_auto}"

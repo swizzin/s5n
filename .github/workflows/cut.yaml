@@ -1,7 +1,7 @@
 # The maintainer's release button (docs/box.md, "Where a release lives"): dispatched on a
-# release/<major.minor> branch, it cuts the chart and box tags from that branch's
-# Chart.yaml version. Every check is hack/release.sh's; what stays here is the pushes, the
-# app token and the job summary.
+# release/<major.minor> branch, it cuts the chart tag, the box tag or both from that
+# branch's Chart.yaml version. Every check is hack/release.sh's; what stays here is the
+# pushes, the app token and the job summary.
 #
 # The app token is the only writer: GITHUB_TOKEN is read-only (contents and actions), and
 # the tagger app's token is minted after every check passes, immediately before the tag it
@@ -21,6 +21,7 @@ on:
         default: "chart and box"
         options:
           - "chart and box"
+          - "chart only"
           - "box only"
 
 permissions:
