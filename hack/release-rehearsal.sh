@@ -587,6 +587,20 @@ has_line "ci.yaml's release job leaves GITHUB_TOKEN contents read-only" \
 hasnt "ci.yaml's release job grants GITHUB_TOKEN no write" \
   "$tmp/ci-release.yaml" "      contents: write"
 
+awk '/^  ci-passed:/ { on = 1; next } on && /^  [^ #]/ { exit } on' .github/workflows/ci.yaml >"$tmp/ci-passed.yaml"
+has_line "ci-passed reads the test workflow" "$tmp/ci-passed.yaml" "    needs: [test]"
+has_line "ci-passed runs when the tests fail or are cancelled" "$tmp/ci-passed.yaml" "    if: always()"
+sed -n '/^        run: |$/,$ { /^        run: |$/d; s/^          //p; }' "$tmp/ci-passed.yaml" >"$tmp/ci-passed.sh"
+for result in success failure cancelled skipped ''; do
+  rc=0
+  RESULT=$result bash -e "$tmp/ci-passed.sh" >/dev/null 2>&1 || rc=$?
+  if { [ "$result" = success ] && [ "$rc" = 0 ]; } || { [ "$result" != success ] && [ "$rc" != 0 ]; }; then
+    ok "ci-passed on '${result}': exit ${rc}"
+  else
+    bad "ci-passed on '${result}': exit ${rc}"
+  fi
+done
+
 # ---- g. an image that did not change is not rebuilt ---------------------------
 # The image runs as an init container in most apps, so a release that rebuilt one with no
 # changed input restarted all of them. The inputs are one hash; the plan names the previous
