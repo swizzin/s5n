@@ -307,7 +307,7 @@ func TestNoGroupIsANamedRow(t *testing.T) {
 	if len(out.Include) != 1 || out.Include[0].Group != noGroup {
 		t.Fatalf("a selection in no group printed %+v, want the %q row", out.Include, noGroup)
 	}
-	if out.Include[0].Timeout <= 0 {
-		t.Errorf("the %q row has no timeout", noGroup)
+	if got := out.Include[0].Timeout; got < 5 {
+		t.Errorf("the %q row's timeout is %dm, and its job's setup alone can take over one", noGroup, got)
 	}
 }
