@@ -198,7 +198,7 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 	// Nothing was written yet, so start the app again rather than leaving it
 	// down.
 	defer say.Unbroken()()
-	if err := scaleApps(ctx, cluster, []string{res.App}, 0); err != nil {
+	if err := stopToCopy(ctx, cluster, []string{res.App}); err != nil {
 		r.startAgain(ctx, cluster, res.App)
 		err = fmt.Errorf("stopping %s: %w", res.App, err)
 		handle.Failed(err)
@@ -207,6 +207,16 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 	if err := waitGone(ctx, cluster, []string{res.App}, r.settleWait(), r.poll()); err != nil {
 		r.startAgain(ctx, cluster, res.App)
 		err = fmt.Errorf("waiting for %s to stop: %w", res.App, err)
+		handle.Failed(err)
+		return res, err
+	}
+	by := snapshot.ByRollback
+	if opts.Pin {
+		by = byPin
+	}
+	if err := cluster.MarkRestoring(ctx, res.App, res.Step, by); err != nil {
+		r.startAgain(ctx, cluster, res.App)
+		err = fmt.Errorf("marking %s: %w", res.App, err)
 		handle.Failed(err)
 		return res, err
 	}
@@ -228,7 +238,7 @@ func (r *Rollback) Run(ctx context.Context, opts RollbackOptions) (RollbackResul
 			handle.Failed(err)
 			return res, r.fail(ctx, rel, res, true, err)
 		}
-	} else if err := r.hold(res.root, res); err != nil {
+	} else if err := r.hold(res.root, res, by); err != nil {
 		err = fmt.Errorf("holding %s on %s: %w", res.App, res.Image.Label(), err)
 		handle.Failed(err)
 		return res, r.fail(ctx, rel, res, true, err)
@@ -481,7 +491,7 @@ func stepsText(instances []InstanceSnapshot) string {
 }
 
 // hold keeps the app on the snapshot's image until a release pins another.
-func (r *Rollback) hold(root string, res RollbackResult) error {
+func (r *Rollback) hold(root string, res RollbackResult, by string) error {
 	if r.Holds == nil {
 		return errors.New("this box keeps no holds, so the app could not stay on its old image; pass --pin to write the image into your values instead")
 	}
@@ -495,7 +505,7 @@ func (r *Rollback) hold(root string, res RollbackResult) error {
 		Avoiding: res.Avoided,
 		Snapshot: res.Step,
 		Since:    r.now(),
-		By:       snapshot.ByRollback,
+		By:       by,
 	})
 	return r.Holds.Save(root, holds)
 }

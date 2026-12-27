@@ -189,6 +189,7 @@ type fakeCluster struct {
 	moving    []string
 	neverGone bool
 	scaleErrs map[int32]error
+	markErr   error
 	healthErr error
 	// running is what each app runs.
 	running    map[string]Running
@@ -212,6 +213,11 @@ func (f *fakeCluster) Scale(_ context.Context, app string, replicas int32) error
 
 func (f *fakeCluster) StopToCopy(ctx context.Context, app string) error {
 	return f.Scale(ctx, app, 0)
+}
+
+func (f *fakeCluster) MarkRestoring(_ context.Context, app, step, by string) error {
+	f.log.add("restoring %s from %s by %s", app, step, by)
+	return f.markErr
 }
 
 func (f *fakeCluster) Gone(_ context.Context, app string) (bool, error) {
@@ -1075,7 +1081,7 @@ func TestACrashloopRollsTheAppBackAndTheUpdateContinues(t *testing.T) {
 	h.assertOrder(t,
 		"check 0.4.0 -> 0.5.0", "scale radarr=0", "scale sonarr=0", "gone radarr", "gone sonarr", "take 0.4.0 -> 0.5.0",
 		"apply 0.5.0 (no hooks)", "health",
-		"scale radarr=0", "gone radarr", "restore 0.4.0 -> 0.5.0", "holds write", "apply 0.5.0", "health",
+		"scale radarr=0", "gone radarr", "restoring radarr from 0.4.0-0.5.0-20260102T030405Z by update", "restore 0.4.0 -> 0.5.0", "holds write", "apply 0.5.0", "health",
 		"apply 0.6.0 (no hooks)", "health", "apply 0.6.0",
 	)
 	// Only the app that exited was put back; its sibling moved with the

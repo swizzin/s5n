@@ -6,9 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/release"
+	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/setup"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -81,6 +84,27 @@ func runRollback(ctx context.Context, args []string) {
 	if err != nil {
 		out.Error(err)
 		os.Exit(1)
+	}
+	sb, err := seedbox.Load(*o.grantPath, *o.valuesPath)
+	if err != nil {
+		out.Error(err)
+		os.Exit(1)
+	}
+	namespace, err := sb.Namespace()
+	if err != nil {
+		out.Error(err)
+		os.Exit(1)
+	}
+	finished, err := finishRollbacks(ctx, o.applyFlags, bootstrap.RecordPath, kc, namespace, setup.NetResolver{}, *o.yes, out)
+	if err != nil {
+		if errors.Is(err, release.ErrCancelled) {
+			os.Exit(1)
+		}
+		out.Error(portRangeHint(err))
+		os.Exit(1)
+	}
+	if slices.ContainsFunc(finished, func(u update.Unfinished) bool { return u.App == app }) {
+		return
 	}
 
 	// One chart source: the release read from Helm is the one applied back.

@@ -59,6 +59,7 @@ type Cluster interface {
 	// StopToCopy is Scale to zero, marked so the next run starts the app again if this
 	// one is killed.
 	StopToCopy(ctx context.Context, app string) error
+	MarkRestoring(ctx context.Context, app, step, by string) error
 	// Gone reports whether every pod of that app is gone.
 	Gone(ctx context.Context, app string) (bool, error)
 	// Health reads whether every StatefulSet is ready and which moved apps keep
@@ -1741,11 +1742,16 @@ func (u *Updater) stepBack(ctx context.Context, rel Release, cluster Cluster, sn
 			Facts: []string{e.Sentence()}})
 	}
 	r.Rows(rows)
-	if err := scaleApps(ctx, cluster, apps, 0); err != nil {
+	if err := stopToCopy(ctx, cluster, apps); err != nil {
 		return nil, release.Receipt{}, fmt.Errorf("stopping %s: %w", strings.Join(apps, ", "), err)
 	}
 	if err := waitGone(ctx, cluster, apps, u.settleWait(), u.poll()); err != nil {
 		return nil, release.Receipt{}, fmt.Errorf("waiting for %s to stop: %w", strings.Join(apps, ", "), err)
+	}
+	for _, app := range apps {
+		if err := cluster.MarkRestoring(ctx, app, taken.Step, snapshot.ByUpdate); err != nil {
+			return nil, release.Receipt{}, fmt.Errorf("marking %s: %w", app, err)
+		}
 	}
 	if err := snaps.Restore(ctx, step.Step, apps); err != nil {
 		return nil, release.Receipt{}, &rollbackFailure{cause: err, app: apps[0], dir: taken.Dirs[apps[0]], stopped: true}

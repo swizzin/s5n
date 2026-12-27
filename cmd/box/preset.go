@@ -145,6 +145,9 @@ func runPreset(ctx context.Context, args []string) {
 type presetCluster struct{ w *update.Workloads }
 
 func (c presetCluster) Workload(ctx context.Context, app string) (qbtpreset.AppWorkload, error) {
+	if err := refuseUnfinished(ctx, c.w); err != nil {
+		return qbtpreset.AppWorkload{}, err
+	}
 	got, err := c.w.Workload(ctx, app)
 	if err != nil {
 		return qbtpreset.AppWorkload{}, err

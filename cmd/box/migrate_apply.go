@@ -473,6 +473,13 @@ func adoptPrepare(ctx context.Context, o *migrateApplyFlags, opened *bundle.Open
 	if err != nil {
 		return in, err
 	}
+	w, err := update.NewWorkloads(kc, namespace, release.ReleaseName)
+	if err != nil {
+		return in, err
+	}
+	if err := refuseUnfinished(ctx, w); err != nil {
+		return in, err
+	}
 	// The release is what migrate adopts into: claims hold staging, its wiring
 	// record takes the adopted connections.
 	client, err := newHelm(kc, namespace)
