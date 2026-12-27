@@ -30,6 +30,23 @@ jobs:
   test:
     uses: ./.github/workflows/test.yaml
 
+  # The check main's ruleset requires. It always runs: GitHub counts a skipped required
+  # check as passed.
+  # https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
+  ci-passed:
+    needs: [test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: every test job passed or was skipped on purpose
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: |
+          echo "test: ${RESULT}"
+          [ "$RESULT" = success ]
+
   # ---- an image bump, tested by the tree it ships ----------------------------
   #
   # A pull request into a release branch whose whole change is the two files an automatic
