@@ -248,6 +248,28 @@ func Newest(root, instance string) (string, Manifest, error) {
 	return have[0].path, man, nil
 }
 
+func At(configRoot, step, instance string) (string, Manifest, error) {
+	for _, name := range []string{step, instance} {
+		if err := checkName(name); err != nil {
+			return "", Manifest{}, fmt.Errorf("snapshot: %q: %w", name, err)
+		}
+	}
+	dir := filepath.Join(Root(configRoot), step, instance)
+	t, snapshots, err := snapshotsTree(Root(configRoot))
+	if err != nil {
+		return "", Manifest{}, fmt.Errorf("snapshot %s: %w", dir, err)
+	}
+	defer t.Close()
+	man, err := loadManifest(t, path.Join(snapshots, step, instance))
+	if err != nil {
+		return "", Manifest{}, fmt.Errorf("snapshot %s: %w", dir, err)
+	}
+	if err := checkManifest(man); err != nil {
+		return "", Manifest{}, fmt.Errorf("snapshot %s: %w", dir, err)
+	}
+	return dir, man, nil
+}
+
 // StepName is the step a snapshot directory belongs to, as the directory name
 // that holds it. It is what a hold records, so a caller can find the other
 // app's snapshots taken by the same step.

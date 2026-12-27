@@ -170,6 +170,9 @@ rows:
   - do: put an app back by hand
     run: [rollback --pin]
     e2e: {update: "box rollback sonarr --pin: the newest copy"}
+  - do: finish a rollback that was killed
+    run: [apply, update]
+    e2e: {update: "a killed rollback: box apply puts back"}
   - do: try a failed release again
     run: [update --retry]
     unit: [internal/update TestARetryTakesTheHeldReleaseAgain]

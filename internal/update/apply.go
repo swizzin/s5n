@@ -69,7 +69,7 @@ func (s *ApplySnapshots) Pending(ctx context.Context, plan release.SnapshotPlan)
 	}
 	for _, app := range release.EnabledApps(plan.Values) {
 		run, ok := running[app]
-		if !ok {
+		if !ok || run.Restoring {
 			continue
 		}
 		// The holds are already in these values, so this is what Helm renders.
