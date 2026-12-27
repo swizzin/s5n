@@ -22,6 +22,8 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/swizzin/s5n/internal/authelia"
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/swizzin/s5n/internal/bootstrap"
 	"github.com/swizzin/s5n/internal/platform"
 	"github.com/swizzin/s5n/internal/release"
@@ -192,6 +194,9 @@ func (m *memoryAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(200, object{"kind": "Scale", "apiVersion": "autoscaling/v1", "metadata": have["metadata"], "spec": object{"replicas": have["spec"].(object)["replicas"]}})
 	case r.Method == http.MethodGet && found:
 		answer(200, have)
+	case r.Method == http.MethodPatch && found && r.Header.Get("Content-Type") == string(types.MergePatchType):
+		mergePatch(have, body)
+		answer(200, m.put(path, have))
 	case r.Method == http.MethodPatch, r.Method == http.MethodPut:
 		answer(200, m.put(path, body))
 	case r.Method == http.MethodDelete && found:
@@ -199,6 +204,21 @@ func (m *memoryAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(200, object{"kind": "Status", "apiVersion": "v1", "status": "Success"})
 	default:
 		missing()
+	}
+}
+
+func mergePatch(into, patch object) {
+	for key, value := range patch {
+		child, isObject := value.(object)
+		old, _ := into[key].(object)
+		switch {
+		case value == nil:
+			delete(into, key)
+		case isObject && old != nil:
+			mergePatch(old, child)
+		default:
+			into[key] = value
+		}
 	}
 }
 

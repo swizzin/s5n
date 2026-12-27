@@ -19,6 +19,7 @@ import (
 	"github.com/swizzin/s5n/internal/release"
 	"github.com/swizzin/s5n/internal/say"
 	"github.com/swizzin/s5n/internal/seedbox"
+	"github.com/swizzin/s5n/internal/setup"
 	"github.com/swizzin/s5n/internal/update"
 )
 
@@ -152,27 +153,75 @@ func newHelm(kubeconfig, namespace string) (*release.Helm, error) {
 	return h, nil
 }
 
-// startStopped starts the apps a killed run stopped to copy and never started again.
-func startStopped(ctx context.Context, kubeconfig, namespace string, out say.Reporter) error {
-	if !heldLock.Alone() {
-		return nil
+func unfinishedRollbacks(ctx context.Context, w *update.Workloads) ([]update.Unfinished, error) {
+	apps, err := w.Unfinished(ctx)
+	if err != nil || len(apps) == 0 {
+		return nil, err
 	}
+	if !heldLock.Alone() {
+		return nil, fmt.Errorf("%s's rollback may still be running. Try again when it ends", apps[0].App)
+	}
+	return apps, nil
+}
+
+func refuseUnfinished(ctx context.Context, w *update.Workloads) error {
+	apps, err := w.Unfinished(ctx)
+	if err != nil || len(apps) == 0 {
+		return err
+	}
+	return fmt.Errorf("%s's rollback didn't finish. Run `sudo box apply` first", apps[0].App)
+}
+
+func resumeKilled(ctx context.Context, kubeconfig, namespace string, opts release.Options, out say.Reporter) (finished bool, err error) {
 	w, err := update.NewWorkloads(kubeconfig, namespace, release.ReleaseName)
 	if err != nil {
-		return err
+		return false, err
+	}
+	unfinished, err := unfinishedRollbacks(ctx, w)
+	if err != nil {
+		return false, err
+	}
+	if !heldLock.Alone() {
+		return false, nil
+	}
+	rb := &update.Rollback{Holds: update.FileHolds{}}
+	var rows []say.Row
+	for _, u := range unfinished {
+		if err := rb.Finish(ctx, w, opts, u); err != nil {
+			return false, fmt.Errorf("couldn't finish %s's rollback, so it is still stopped: %w", u.App, err)
+		}
+		rows = append(rows, say.Row{Mark: say.MarkDone, Name: u.App, Facts: []string{"settings restored to finish the rollback"}})
 	}
 	apps, err := w.StartStopped(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	rows := make([]say.Row, 0, len(apps))
 	for _, app := range apps {
 		rows = append(rows, say.Row{Mark: say.MarkDone, Name: app, Facts: []string{"started again: an earlier box command stopped it and didn't finish"}})
 	}
 	if len(rows) > 0 {
 		out.Rows(rows)
 	}
-	return nil
+	return len(unfinished) > 0, nil
+}
+
+func finishRollbacks(ctx context.Context, o *applyFlags, recordPath, kubeconfig, namespace string, resolver setup.Resolver, yes bool, out say.Reporter) ([]update.Unfinished, error) {
+	w, err := update.NewWorkloads(kubeconfig, namespace, release.ReleaseName)
+	if err != nil {
+		return nil, err
+	}
+	apps, err := unfinishedRollbacks(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	if len(apps) == 0 {
+		_, err := resumeKilled(ctx, kubeconfig, namespace, o.options(), out)
+		return nil, err
+	}
+	installed := *o
+	installed.chart = &chartFlags{repo: o.chart.repo, version: new(string)}
+	_, err = applyRoot(ctx, &installed, recordPath, resolver, yes, out, nil)
+	return apps, err
 }
 
 // recordSkip says in update.json that this wake ran no check because another command

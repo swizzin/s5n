@@ -795,6 +795,12 @@ shows it as `updating` until its new pod is ready or the update fails. That isn'
 an informational row. Don't run Helm by hand while box runs: box would take its
 unfinished revision for a killed one.
 
+If box is killed during a rollback, the app's settings can be half restored (decided). The
+next `box apply`, `box update`, `box rollback` or `box configure` will restore all of them
+from the same snapshot, then start the app on its old image. Until then the app stays
+stopped, and `box status` lists it as a problem. If the snapshot is damaged, the app will
+stay stopped and box will say why.
+
 ### bootstrap and configure (decided)
 
 They are different jobs. `bootstrap` sets up the machine once. `configure` sets up one

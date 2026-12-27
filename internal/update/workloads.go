@@ -76,7 +76,7 @@ func (w *Workloads) scale(ctx context.Context, app string, replicas int32, toCop
 			if toCopy && replicasOf(&sets[i]) > 0 {
 				mark = strconv.FormatInt(sets[i].Generation+1, 10)
 			}
-			if err := w.markStopped(ctx, &sets[i], mark); err != nil {
+			if err := w.mark(ctx, &sets[i], mark, ""); err != nil {
 				return err
 			}
 		}
@@ -100,8 +100,8 @@ func (w *Workloads) scaleSet(ctx context.Context, name string, replicas int32) e
 }
 
 // stoppedMark is on a StatefulSet box stopped to copy its config. It holds the generation
-// that stop makes, so any later change to the app makes it void. An app stopped for a
-// restore has none: its config may be half written.
+// that stop makes, so any later change to the app makes it void. An app whose restore has
+// begun has restoringMark instead: its config may be half written.
 const stoppedMark = "box.s5n/stopped-to-copy"
 
 func stoppedToCopy(set *appsv1.StatefulSet) bool {
@@ -119,8 +119,12 @@ func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	unfinished := restoringApps(sets)
 	var apps []string
 	for i := range sets {
+		if unfinished[appOf(&sets[i])] {
+			continue
+		}
 		if stoppedToCopy(&sets[i]) {
 			if err := w.scaleSet(ctx, sets[i].Name, 1); err != nil {
 				return nil, err
@@ -128,21 +132,21 @@ func (w *Workloads) StartStopped(ctx context.Context) ([]string, error) {
 			apps = append(apps, appOf(&sets[i]))
 			continue
 		}
-		if err := w.markStopped(ctx, &sets[i], ""); err != nil {
+		if err := w.mark(ctx, &sets[i], "", ""); err != nil {
 			return nil, err
 		}
 	}
 	return sortedUnique(apps), nil
 }
 
-// markStopped writes stoppedMark, or removes it when mark is empty; a set already as
+// mark writes stoppedMark or restoringMark and removes the empty one; a set already as
 // asked is not written.
-func (w *Workloads) markStopped(ctx context.Context, set *appsv1.StatefulSet, mark string) error {
+func (w *Workloads) mark(ctx context.Context, set *appsv1.StatefulSet, stopped, restoring string) error {
 	by := ""
-	if mark != "" {
+	if stopped != "" || restoring != "" {
 		by = thisProcess()
 	}
-	if set.Annotations[stoppedMark] == mark && set.Annotations[stoppedByMark] == by {
+	if set.Annotations[stoppedMark] == stopped && set.Annotations[restoringMark] == restoring && set.Annotations[stoppedByMark] == by {
 		return nil
 	}
 	value := func(s string) string {
@@ -151,7 +155,8 @@ func (w *Workloads) markStopped(ctx context.Context, set *appsv1.StatefulSet, ma
 		}
 		return strconv.Quote(s)
 	}
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s,%q:%s}}}`, stoppedMark, value(mark), stoppedByMark, value(by))
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%s,%q:%s,%q:%s}}}`,
+		stoppedMark, value(stopped), restoringMark, value(restoring), stoppedByMark, value(by))
 	if _, err := w.cs.AppsV1().StatefulSets(w.namespace).Patch(ctx, set.Name, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 		return fmt.Errorf("mark %s: %w", set.Name, err)
 	}
@@ -411,9 +416,12 @@ func (w *Workloads) Readiness(ctx context.Context, booted time.Time) (map[string
 			restarts[app] = inst.Restarts
 		}
 	}
+	unfinished := restoringApps(sets)
 	for app, n := range want {
 		h := AppHealth{}
 		switch {
+		case unfinished[app]:
+			h.Reason = "its rollback didn't finish"
 		case n == 0:
 			// Nothing should be running: not a fault.
 			h.Ready = true
@@ -446,6 +454,7 @@ type Instance struct {
 	Scaled bool
 	// StoppedToCopy is the current generation mark StartStopped reads (#550).
 	StoppedToCopy bool
+	Restoring     bool
 	// Updating is from the stop for a copy until the new pod is ready, while the box process
 	// that stopped it is running (#557, #578).
 	Updating bool
@@ -498,6 +507,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 		inst := Instance{
 			App: appOf(set), Name: set.Name, Scaled: replicasOf(set) == 0, StoppedToCopy: stoppedToCopy(set),
 		}
+		_, _, inst.Restoring = restoring(set)
 		pod := newest[set.Name]
 		inst.Image = parseImage(appImage(pod, set, inst.App))
 		if pod == nil {
@@ -514,7 +524,7 @@ func (w *Workloads) Instances(ctx context.Context) ([]Instance, error) {
 				inst.LoginWait, inst.LoginWaiting = loginWait(pod)
 			}
 		}
-		inst.Updating = (inst.StoppedToCopy || !inst.Ready && !inst.Scaled) && stillRunning(set.Annotations[stoppedByMark])
+		inst.Updating = (inst.StoppedToCopy || inst.Restoring || !inst.Ready && !inst.Scaled) && stillRunning(set.Annotations[stoppedByMark])
 		if inst.Scaled {
 			inst.Ready = true
 		}
@@ -677,7 +687,8 @@ type Running struct {
 	Images map[string]snapshot.ImageRef
 	// Digests is each instance's reported digests; an instance with no started
 	// pod has no entry, and the caller decides whether that is answerable.
-	Digests map[string][]string
+	Digests   map[string][]string
+	Restoring bool
 }
 
 // Running reads each StatefulSet's asked-for image and its pods' digests: what
@@ -687,6 +698,7 @@ func (w *Workloads) Running(ctx context.Context) (map[string]Running, error) {
 	if err != nil {
 		return nil, err
 	}
+	unfinished := restoringApps(sets)
 	out := make(map[string]Running, len(sets))
 	for i := range sets {
 		app := appOf(&sets[i])
@@ -698,6 +710,7 @@ func (w *Workloads) Running(ctx context.Context) (map[string]Running, error) {
 			run.Images = make(map[string]snapshot.ImageRef, 1)
 		}
 		run.Images[sets[i].Name] = parseImage(containerImage(&sets[i], app))
+		run.Restoring = unfinished[app]
 		out[app] = run
 	}
 	if len(out) == 0 {
