@@ -24,29 +24,27 @@
 # published as a GitHub prerelease, so a stable box never selects an rc unasked.
 # The chart release stays --latest=false; a box release is --prerelease
 # --latest=false for an rc, so releases/latest keeps the newest stable box.
-# route derives prerelease from semver (build metadata is not a prerelease) and a
-# called workflow refuses a prerelease: an rc is only ever a tag push.
+# route derives prerelease from semver (build metadata is not a prerelease) and refuses a
+# prerelease on a lightweight automatic tag: an rc is only ever a maintainer's annotated tag.
 #
-# A tag pushed with the default GITHUB_TOKEN starts no workflow, so the job that
-# decides a push to a release branch may release (ci.yaml) cannot reach this one by pushing
-# a tag: it calls this workflow, s5n family only, with the version and the ref
-# to build. Both triggers meet in `route`, the one place the family, the version
-# and the ref are decided; a job for a family whose turn it is not is skipped.
+# Every release starts from a tag push: a tag pushed with an app token starts workflows,
+# while one pushed with GITHUB_TOKEN does not. ci.yaml decides an automatic patch release
+# and pushes a lightweight tag with the tagger app's token; a maintainer's tag is annotated,
+# pushed by hand or by cut.yaml. A lightweight tag is therefore the automatic release and an
+# annotated one is the maintainer's, which route reads from the remote tag object because
+# actions/checkout can hand the job a commit for an annotated tag.
 #
-# route asks "called or tag push" of the version input, never of the event
-# name. A called workflow's `github` context is the caller's, so in the
-# release ci.yaml calls, the event is a `push` and the ref name the branch: a test
-# for workflow_call here is false forever, and route took the tag-push branch
-# on the branch. inputs exist only under workflow_call, so a set version input is
-# the one signal that survives, and it is also what makes the s5n steps
-# automatic (the version is one patch above the last s5n-v* tag and the chart
-# is packaged --version/--app-version).
+# route derives the family, version and ref from the pushed tag alone; a wrong tag type is
+# stopped by verify-version, which keeps both rules: a maintainer's tag equals Chart.yaml's
+# version and appVersion, an automatic one is the chart's major.minor and one patch above
+# the last stable s5n-v* tag. An automatic prerelease and a lightweight box-v* tag are
+# refused by route, so an rc or a box release is always a maintainer's annotated tag.
 #
 # A chart published before box checked signatures has no chart.sig, and box
 # refuses it. Dispatching this workflow by hand with `sign` set to that version
 # reads the digest its tag points at now, signs it and uploads the asset: a
 # one-time step per release, never part of a release. With no `sign` input a
-# dispatch does nothing, because a release is a tag or a call from ci.yaml.
+# dispatch does nothing, because a release is a tag push.
 #
 # There is no off switch in the repo. If releases have to stop, disable this
 # workflow (or ci) in GitHub's Actions tab: a disabled workflow runs nothing, so
@@ -56,8 +54,8 @@
 # Version rule. A maintainer's tag must equal charts/s5n/Chart.yaml's version
 # and appVersion, exactly as it always has: the chart is bumped in the commit
 # that is tagged. An automatic chart release takes its version from the
-# tag/input and packages with `helm package --version/--app-version`, because
-# the workflow never commits: Chart.yaml still carries the previous
+# lightweight tag and packages with `helm package --version/--app-version`,
+# because the workflow never commits: Chart.yaml still carries the previous
 # patch. The automatic version is checked to be the same major.minor as
 # Chart.yaml, one patch above the previous stable s5n-v* tag, and never a
 # prerelease.
@@ -82,16 +80,6 @@ on:
         required: false
         default: ""
         type: string
-  workflow_call:
-    inputs:
-      version:
-        description: "the chart version to publish, without the s5n-v prefix"
-        required: true
-        type: string
-      ref:
-        description: "the ref to build: the tag the push to the release branch created"
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -110,8 +98,8 @@ env:
 
 jobs:
   route:
-    # A dispatch with `sign` is the one-time signing, not a release: the branches here
-    # are a tag push or a call, and it is neither.
+    # A dispatch is the one-time signing of an already published chart, not a release: a
+    # release is a tag push.
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
@@ -124,13 +112,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The check is hack/release.sh's, so test.yaml's rehearsal decides these
       # same questions with this same code.
-      - name: which family, which version, which ref
+      - name: which family, which version, which ref, whose tag
         id: route
         env:
           REF_NAME: ${{ github.ref_name }}
           REF: ${{ github.ref }}
-          IN_VERSION: ${{ inputs.version }}
-          IN_REF: ${{ inputs.ref }}
         run: hack/release.sh route "$GITHUB_OUTPUT"
 
   # ---- s5n: the image and the chart -------------------------------------------
