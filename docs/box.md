@@ -623,8 +623,9 @@ migrate install answers `configure` with the plan's apps off and switches them o
 opens egress to the proxy alone, and trusts the box's root where the certificate is
 self-signed. Only the
 Gateway's proxy may reach the login's pod at all. A plain `helm install`, or a grant from
-before the provider, has no recorded address, and the app keeps its own login switched
-off behind the edge's.
+before the provider, has no recorded address. qui and autobrr then keep their own login on,
+because their API paths bypass the edge's. The account is `s5n`, with its password in the
+release's Secret.
 
 **The login gives an account no group, so no app can make it its admin (open).** An app
 that grants its own admin by a group claim -- FileBrowser Quantum is the one in the
