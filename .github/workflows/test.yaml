@@ -25,6 +25,9 @@ env:
   # not depend on the Go toolchain setup-go pins from go.mod.
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 # kubeconform-linux-amd64.tar.gz
+  # datreeio/CRDs-catalog@main, the CRD schema source hack/validate-chart.sh reads. Part
+  # of the schema cache key, so moving the catalog starts cold.
+  CRD_SOURCE: datreeio-crds-catalog-main
   KIND_VERSION: v0.33.0
   KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d # kind-linux-amd64
   # The runner image ships a kubectl of its own choosing; the box e2e pins one
@@ -241,6 +244,13 @@ jobs:
           tool: kubeconform
           version: ${{ env.KUBECONFORM_VERSION }}
           sha256: ${{ env.KUBECONFORM_SHA256 }}
+      - name: restore kubeconform schemas
+        id: schemas
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/s5n-schemas
+          key: s5n-schemas-${{ runner.os }}-k8s-${{ matrix.kubernetes }}-kubeconform-${{ env.KUBECONFORM_VERSION }}-${{ env.CRD_SOURCE }}-
+          restore-keys: s5n-schemas-${{ runner.os }}-k8s-${{ matrix.kubernetes }}-kubeconform-${{ env.KUBECONFORM_VERSION }}-${{ env.CRD_SOURCE }}-
       - run: hack/validate-chart.sh "${{ matrix.kubernetes }}"
       # The same checks after Renovate's next bump of every pin: a check that restates
       # a shipped tag or digest fails here, on the pull request that adds it, rather than
@@ -251,6 +261,20 @@ jobs:
         run: |
           go run ./hack/release bump
           hack/validate-chart.sh "${{ matrix.kubernetes }}"
+      # A saved entry never changes, so the key names the files in it: a run that got only
+      # some of the schemas saves those, and the next one saves the rest under a new key.
+      - name: name the schemas this run has
+        id: have
+        if: always() && steps.schemas.outcome == 'success'
+        run: |
+          files=$(ls "$HOME/.cache/s5n-schemas" 2>/dev/null || true)
+          [ -z "$files" ] || echo "key=${{ steps.schemas.outputs.cache-primary-key }}$(sha256sum <<<"$files" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: save kubeconform schemas
+        if: always() && steps.have.outputs.key != '' && steps.have.outputs.key != steps.schemas.outputs.cache-matched-key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/s5n-schemas
+          key: ${{ steps.have.outputs.key }}
 
   # The release's own steps, on every PR and push. release.yaml's s5n path ran
   # for the first time at the 0.3.0 tag and had two bugs in it, neither of which
@@ -289,9 +313,31 @@ jobs:
           tool: kubeconform
           version: ${{ env.KUBECONFORM_VERSION }}
           sha256: ${{ env.KUBECONFORM_SHA256 }}
+      - name: restore kubeconform schemas
+        id: schemas
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/s5n-schemas
+          # hack/release.sh package-chart validates this tree's chart on 1.37.0.
+          key: s5n-schemas-${{ runner.os }}-k8s-1.37.0-kubeconform-${{ env.KUBECONFORM_VERSION }}-${{ env.CRD_SOURCE }}-
+          restore-keys: s5n-schemas-${{ runner.os }}-k8s-1.37.0-kubeconform-${{ env.KUBECONFORM_VERSION }}-${{ env.CRD_SOURCE }}-
       - name: test a release candidate as its final version
         run: hack/final-version.sh
       - run: hack/release-rehearsal.sh
+      # A saved entry never changes, so the key names the files in it: a run that got only
+      # some of the schemas saves those, and the next one saves the rest under a new key.
+      - name: name the schemas this run has
+        id: have
+        if: always() && steps.schemas.outcome == 'success'
+        run: |
+          files=$(ls "$HOME/.cache/s5n-schemas" 2>/dev/null || true)
+          [ -z "$files" ] || echo "key=${{ steps.schemas.outputs.cache-primary-key }}$(sha256sum <<<"$files" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: save kubeconform schemas
+        if: always() && steps.have.outputs.key != '' && steps.have.outputs.key != steps.schemas.outputs.cache-matched-key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/s5n-schemas
+          key: ${{ steps.have.outputs.key }}
 
   # ---- whether an e2e is worth a runner, and which apps it proves -------------
   #

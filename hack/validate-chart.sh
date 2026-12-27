@@ -4,9 +4,38 @@
 # failure, not a pass.
 # Usage: hack/validate-chart.sh [kubernetes-version]   (default 1.37.0)
 set -euo pipefail
-cd "$(dirname "$0")/.."
 KUBE=${1:-1.37.0}
 CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+SCHEMAS=${XDG_CACHE_HOME:-$HOME/.cache}/s5n-schemas
+# A schema that didn't download is retried with a pause; an invalid object fails at once.
+CONFORM_TRIES=${S5N_CONFORM_TRIES:-5}
+CONFORM_PAUSE=${S5N_CONFORM_PAUSE:-10}
+conform() { # conform <render-file>: kubeconform's summary; failure output always printed
+  local out try
+  for try in $(seq 1 "$CONFORM_TRIES"); do
+    if out=$(kubeconform -strict -summary -kubernetes-version "$KUBE" -cache "$SCHEMAS" \
+      -schema-location default -schema-location "$CRDS" - <"$1" 2>&1); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    # Only a schema download is tried again, and never beside an invalid object; on
+    # failure the whole output goes to stderr so a caller's capture cannot hide it.
+    if grep -qF ' is invalid:' <<<"$out" ||
+      ! grep -qF 'failed downloading schema' <<<"$out"; then
+      printf '%s\n' "$out" >&2
+      return 1
+    fi
+    [ "$try" = "$CONFORM_TRIES" ] ||
+      { echo "a schema did not download, trying again in $((try * CONFORM_PAUSE))s" >&2; sleep "$((try * CONFORM_PAUSE))"; }
+  done
+  printf '%s\n' "$out" >&2
+  return 1
+}
+
+# Sourced by the release rehearsal's kubeconform retry cases: it defines conform only.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+cd "$(dirname "$0")/.."
+mkdir -p "$SCHEMAS"
 
 helm lint charts/s5n --set auth.edge=true --set gateway.host=box.example.com \
   --set apps.qbittorrent.torrent.port=30080
@@ -95,10 +124,8 @@ confined=$(all_apps --set global.appArmor=true | grep -c '^ *appArmorProfile:' |
 # Pod every version this chart supports accepts.
 on=$(mktemp)
 all_apps --set global.appArmor=true --set 'networkPolicy.apiServerCIDRs[0]=10.0.0.1/32' >"$on"
-if ! summary=$(kubeconform -strict -summary -kubernetes-version "$KUBE" \
-  -schema-location default -schema-location "$CRDS" - <"$on"); then
+if ! summary=$(conform "$on"); then
   echo "the AppArmor render is not valid on ${KUBE}:"
-  echo "$summary"
   rm -f "$on"
   exit 1
 fi
@@ -423,8 +450,11 @@ for values in charts/s5n/ci/*-values.yaml; do
   [ "$count" -gt 0 ] || { echo "render produced no objects"; exit 1; }
   # stdin, not the temp file: kubeconform skips paths without a .yaml extension and reports
   # "0 resources" as success.
-  summary=$(kubeconform -strict -summary -kubernetes-version "$KUBE" \
-    -schema-location default -schema-location "$CRDS" - <"$out")
+  if ! summary=$(conform "$out"); then
+    rm -f "$out"
+    echo "the ${values##*/} render failed validation on ${KUBE}" >&2
+    exit 1
+  fi
   rm -f "$out"
   echo "$summary"
   valid=$(sed -n 's/.*Valid: \([0-9]*\).*/\1/p' <<<"$summary" | tail -1)
