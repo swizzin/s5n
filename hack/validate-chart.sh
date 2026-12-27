@@ -269,6 +269,22 @@ for d in docs:
 ' || exit 1
 echo "== chart-only: the release renders routes, no login or access-control object"
 
+no_oidc=$(python3 -c '
+import sys, yaml
+values = yaml.safe_load(open(sys.argv[1]))
+del values["auth"]["oidc"]
+yaml.safe_dump(values, sys.stdout)
+' charts/s5n/ci/all-apps-values.yaml |
+  helm template t charts/s5n -n seedbox -f - --set gateway.host=box.example.com)
+for render in "$all_render" "$no_oidc"; do
+  grep -q 'name: QUI__BASE_URL' <<<"$render" ||
+    { echo "the render has no qui: its login was not checked"; exit 1; }
+  if grep -qE 'QUI__AUTH_DISABLED|QUI__I_ACKNOWLEDGE_THIS_IS_A_BAD_IDEA' <<<"$render"; then
+    echo "qui's login is off, and its API bypasses the edge's login: anyone could use it"; exit 1
+  fi
+done
+echo "== qui: its login stays on, with and without auth.oidc.gatewayIP"
+
 # jfa-go's admin page is its base without the slash, and the app answers "/jfa-go/" by
 # redirecting back to "/jfa-go": an Exact redirect on the route would be a loop.
 jfa_exact=$({ printf '%s\n' "$all_render" || true; } | awk '

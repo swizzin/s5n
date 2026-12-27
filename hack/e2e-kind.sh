@@ -16,6 +16,8 @@ cd "$(dirname "$0")/.."
 
 # shellcheck source=hack/e2e/lib/fetch.sh
 . hack/e2e/lib/fetch.sh
+# shellcheck source=hack/e2e/lib/user-tables.sh
+. hack/e2e/lib/user-tables.sh
 
 # Every host-side name carries an id derived from this checkout, so it never meets
 # another worktree's run (or hack/e2e-box.sh's scenarios). On CI the id only lengthens
@@ -2760,9 +2762,8 @@ PY
 
 # ---- qui and autobrr: the account the chart owns -----------------------------
 # Both hand an API key only to a signed-in session, so the chart generates a password and
-# each init container writes it in. No OIDC provider here, which is the other half: qui
-# runs with its login off (its API open inside the release) and autobrr keeps the login
-# it cannot turn off, with that account behind it.
+# each init container writes it in. No OIDC provider here, which is the other half: both
+# keep their own login, with that account behind it.
 
 # app_snapshot: what one app holds through its own API, so a second run can be compared
 # field for field (state-diff.py).
@@ -2773,7 +2774,8 @@ app_snapshot() { # app_snapshot <dir> <app>
       base=/qui
       port=$(arr_port qui)
       port_forward qui-0 "$port" || return 1
-      curl -sS "http://127.0.0.1:${PF_PORT}${base}/api/instances/" >"$dir/qui-instances.json" 2>/dev/null || true
+      qui_session "$base"
+      curl -sS -H "Cookie: ${QUI_COOKIE}" "http://127.0.0.1:${PF_PORT}${base}/api/instances/" >"$dir/qui-instances.json" 2>/dev/null || true
       ;;
     autobrr)
       base=/autobrr
@@ -2871,6 +2873,8 @@ snapshot() { # snapshot <dir>
 # The account the chart owns, from the release Secret: both init containers wrote it in.
 wiring_cfg=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}')
 ACCOUNT=$(printf '%s' "$wiring_cfg" | python3 -c 'import json,sys; print(json.load(sys.stdin)["qui"]["username"])')
+# shellcheck disable=SC2034 # read by qui_session
+QUI_USER=$ACCOUNT
 QUI_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qui-password}' | base64 -d)
 AUTOBRR_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.autobrr-password}' | base64 -d)
 QBIT_PASSWORD=$($K -n "$NS" get secret s5n-keys -o jsonpath='{.data.qbittorrent-password}' | base64 -d)
@@ -3249,8 +3253,19 @@ PY
 # filesystem access, and one autobrr client per Arr instance (the 4K one's host carries
 # its base path) plus qBittorrent.
 port_forward qui-0 "$(arr_port qui)" || fail=1
-curl -sS "http://127.0.0.1:${PF_PORT}/qui/api/instances/" >"$WORK/qui-live.json" 2>/dev/null || true
+qui_session /qui
+echo "qui login: ${QUI_LOGIN_CODE}"
+[ "$QUI_LOGIN_CODE" = 200 ] || { echo "qui refused the account the chart owns (${QUI_LOGIN_CODE})"; fail=1; }
+curl -sS -H "Cookie: ${QUI_COOKIE}" "http://127.0.0.1:${PF_PORT}/qui/api/instances/" >"$WORK/qui-live.json" 2>/dev/null || true
 port_forward_stop
+for path in /qui/api/instances/ /qui/api/client-api-keys /qui/api/external-programs /autobrr/api/downloaders; do
+  code=$(gw_get -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}${path}" || true)
+  echo "GET ${path} via gateway with no credential -> ${code}"
+  case "$code" in
+    401 | 403) ;;
+    *) echo "${path} answered ${code} with no credential, want 401 or 403"; fail=1 ;;
+  esac
+done
 port_forward autobrr-0 "$(arr_port autobrr)" || fail=1
 autobrr_login=$(curl -sS -c "$WORK/autobrr-live.jar" -o /dev/null -w '%{http_code}' \
   -X POST "http://127.0.0.1:${PF_PORT}/autobrr/api/auth/login" -H 'Content-Type: application/json' \
@@ -3416,7 +3431,10 @@ grep -q '<title>s5n' "$WORK/qbittorrent-route-off.html" ||
 ready=$($K -n "$NS" get statefulset qbittorrent -o jsonpath='{.status.readyReplicas}' || true)
 echo "  qBittorrent ready replicas: ${ready}"
 [ "$ready" = 1 ] || { echo "the route came off and the app went with it"; fail=1; }
-code=$(gw_get -s -o "$WORK/qui-after-route.json" -w '%{http_code}' "https://${DOMAIN}/qui/api/instances/" || true)
+port_forward qui-0 "$(arr_port qui)" || fail=1
+qui_session /qui
+port_forward_stop
+code=$(gw_get -s -H "Cookie: ${QUI_COOKIE}" -o "$WORK/qui-after-route.json" -w '%{http_code}' "https://${DOMAIN}/qui/api/instances/" || true)
 echo "GET /qui/api/instances/ via gateway -> ${code}"
 [ "$code" = 200 ] || fail=1
 route_cfg=$($K -n "$NS" get cm s5n-wiring -o jsonpath='{.data.wiring\.json}')
