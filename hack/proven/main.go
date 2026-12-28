@@ -7,9 +7,10 @@
 //     targets main and whose base sha is an ancestor of it: the merge ref the run
 //     tested was that commit's own tree (a fast-forward landing);
 //   - its merged pull request's last ci.yaml run succeeded, the merge commit that run tested
-//     has the same tree and the same first parent, that parent is proven and in the pull
-//     request's branch, and no push run on the commit failed or was rerun. A run names
-//     the merge commit in referenced_workflows:
+//     has the same tree, its first parent is proven, in the commit's first-parent history
+//     and in the pull request's branch, and no push run on the commit, or on one between
+//     them, failed or was rerun. A rebase merge puts several commits above that parent.
+//     A run names the merge commit in referenced_workflows:
 //     https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run
 //
 // GitHub clears a run's pull_requests once its pull request is closed or merged, which
@@ -33,6 +34,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -135,7 +137,8 @@ func baseCmd(headArg string, stdout, stderr io.Writer, o options) int {
 }
 
 func (o options) prove(commits []string) (proof string, read int, err error) {
-	for i, sha := range commits {
+	for i := 0; i < len(commits); {
+		sha := commits[i]
 		own, failed, err := o.proveOwnRun(sha)
 		if err != nil {
 			return "", 0, err
@@ -149,16 +152,26 @@ func (o options) prove(commits []string) (proof string, read int, err error) {
 		if failed {
 			return "", i + 1, nil
 		}
-		merged, err := o.proveMerge(sha)
+		merged, back, err := o.proveMerge(commits[i:])
 		if err != nil {
 			return "", 0, err
 		}
 		if merged == "" {
 			return "", i + 1, nil
 		}
+		for _, between := range commits[i+1 : i+back] {
+			_, failed, err := o.provePush(between)
+			if err != nil {
+				return "", 0, err
+			}
+			if failed {
+				return "", i + 1, nil
+			}
+		}
 		if proof == "" {
 			proof = merged
 		}
+		i += back
 	}
 	return "", len(commits), nil
 }
@@ -170,10 +183,11 @@ func (o options) proveOwnRun(sha string) (proof string, failed bool, err error) 
 	return o.provePush(sha)
 }
 
-func (o options) proveMerge(sha string) (string, error) {
+func (o options) proveMerge(commits []string) (proof string, back int, err error) {
+	sha := commits[0]
 	var pulls []pullRequest
 	if err := o.get(o.pullsEndpoint(sha), &pulls); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	for _, p := range pulls {
 		if p.MergedAt == "" || p.MergeCommitSHA != sha || p.Base.Ref != o.branch {
@@ -181,27 +195,27 @@ func (o options) proveMerge(sha string) (string, error) {
 		}
 		run, tested, err := o.lastTested(p)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if tested == "" {
 			continue
 		}
-		same, err := o.sameTree(tested, sha)
+		back, err := o.testedOn(tested, commits)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
-		if !same {
+		if back == 0 {
 			continue
 		}
-		current, err := o.containsParent(p.Head.SHA, sha)
+		current, err := o.contains(p.Head.SHA, commits[back])
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if current {
-			return fmt.Sprintf("run %d: pull request #%d tested the same tree", run, p.Number), nil
+			return fmt.Sprintf("run %d: pull request #%d tested the same tree", run, p.Number), back, nil
 		}
 	}
-	return "", nil
+	return "", 0, nil
 }
 
 func (o options) lastTested(p pullRequest) (id int64, tested string, err error) {
@@ -226,20 +240,22 @@ func (o options) lastTested(p pullRequest) (id int64, tested string, err error) 
 	return 0, "", nil
 }
 
-func (o options) sameTree(tested, landed string) (bool, error) {
+func (o options) testedOn(tested string, commits []string) (back int, err error) {
 	var c struct {
 		Tree    gitRef   `json:"tree"`
 		Parents []gitRef `json:"parents"`
 	}
 	if err := o.get("repos/"+o.repo+"/git/commits/"+tested, &c); err != nil {
-		return false, err
+		return 0, err
 	}
-	out, err := o.git("show", "-s", "--format=%T %P", landed)
+	tree, err := o.git("show", "-s", "--format=%T", commits[0])
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	ids := strings.Fields(out)
-	return len(ids) > 1 && len(c.Parents) > 0 && c.Tree.SHA == ids[0] && c.Parents[0].SHA == ids[1], nil
+	if len(c.Parents) == 0 || c.Tree.SHA != strings.TrimSpace(tree) {
+		return 0, nil
+	}
+	return max(slices.Index(commits, c.Parents[0].SHA), 0), nil
 }
 
 func (o options) provePullRequest(sha string) (string, error) {
@@ -490,18 +506,14 @@ func (o options) isAncestor(base, head string) (bool, error) {
 	return false, fmt.Errorf("git merge-base --is-ancestor: %w: %s", err, strings.TrimSpace(stderr.String()))
 }
 
-func (o options) containsParent(head, landed string) (bool, error) {
-	parent, err := o.resolve(landed + "^1")
-	if err != nil {
-		return false, err
-	}
+func (o options) contains(head, base string) (bool, error) {
 	var c struct {
 		MergeBase gitRef `json:"merge_base_commit"`
 	}
-	if err := o.get("repos/"+o.repo+"/compare/"+parent+"..."+head+"?per_page=1", &c); err != nil {
+	if err := o.get("repos/"+o.repo+"/compare/"+base+"..."+head+"?per_page=1", &c); err != nil {
 		return false, err
 	}
-	return c.MergeBase.SHA == parent, nil
+	return c.MergeBase.SHA == base, nil
 }
 
 func ghAPI(endpoint string) ([]byte, error) {

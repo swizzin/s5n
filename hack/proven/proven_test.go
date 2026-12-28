@@ -603,6 +603,54 @@ func TestMergedPullRequest(t *testing.T) {
 	}
 }
 
+func TestRebaseMerge(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	base := commitFile(t, dir, "base")
+	commitFile(t, dir, "one")
+	head := commitFile(t, dir, "two")
+	tested := mergeOf(t, dir, base, head)
+	gitIn(t, dir, "checkout", "-q", "--detach", base)
+	commitFile(t, dir, "one")
+	gitIn(t, dir, "commit", "-q", "--amend", "-m", "one landed")
+	below := gitIn(t, dir, "rev-parse", "HEAD")
+	commitFile(t, dir, "two")
+	gitIn(t, dir, "commit", "-q", "--amend", "-m", "two landed")
+	landed := gitIn(t, dir, "rev-parse", "HEAD")
+	more := commitFile(t, dir, "three")
+	pr := fakePR{number: 1, head: head, baseRef: "main", mergeCommit: landed, runs: []fakeRun{{
+		id: 11, status: "completed", conclusion: "success", ref: "refs/pull/1/merge", tested: tested,
+	}}}
+	moved := pr
+	moved.mergeCommit = more
+	for _, tc := range []struct {
+		name, mode, commit string
+		pushed             map[string]int
+		last               map[string]fakePush
+		pr                 fakePR
+		want               string
+	}{
+		{"two commits on a proven one", "check", landed, map[string]int{base: 100}, nil, pr, "run 11: pull request #1 tested the same tree"},
+		{"it is the base", "base", landed, map[string]int{base: 100}, nil, pr, landed},
+		{"the commit it was tested on isn't proven", "check", landed, nil, nil, pr, ""},
+		{"only the commit between is proven", "check", landed, map[string]int{below: 100}, nil, pr, ""},
+		{"its own push run failed", "check", landed, map[string]int{base: 100}, map[string]fakePush{landed: {"completed", "failure", 1, "", 0}}, pr, ""},
+		{"a push run failed on the commit between", "check", landed, map[string]int{base: 100}, map[string]fakePush{below: {"completed", "failure", 1, "", 0}}, pr, ""},
+		{"the base is then the commit it was tested on", "base", landed, map[string]int{base: 100}, map[string]fakePush{below: {"completed", "failure", 1, "", 0}}, pr, base},
+		{"the first of the two alone", "check", below, map[string]int{base: 100}, nil, pr, ""},
+		{"another file landed with it", "check", more, map[string]int{base: 100}, nil, moved, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			g := fakeGitHub{t: t, dir: dir, pushed: tc.pushed, last: tc.last, prs: []fakePR{tc.pr}}
+			run([]string{tc.mode, tc.commit}, &out, &errOut, options{root: dir, repo: "swizzin/s5n", api: g.api})
+			if got := strings.TrimSpace(out.String()); got != tc.want {
+				t.Fatalf("stdout %q, want %q; stderr %q", got, tc.want, errOut.String())
+			}
+		})
+	}
+}
+
 func TestReleaseBranch(t *testing.T) {
 	const branch = "release/0.9"
 	dir := t.TempDir()
