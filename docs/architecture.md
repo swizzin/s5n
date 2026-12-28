@@ -416,7 +416,9 @@ Dockerfile               the image the wiring Job and the init containers run
 - The e2e is scoped by `hack/changes` on pull requests into main and on pushes to it. A
   change whose paths the allowlist maps to one app runs that app's cell and the groups that
   run it; a path off the allowlist, or a change outside the app entries of a chart file, runs
-  everything; a change that is only documentation runs none. The dashboard API's own paths —
+  everything; a change that is only documentation runs none. A change to one app in
+  `templates/workloads.yaml` runs the cells whose rendered install differs. A change to
+  `hack/e2e-kind.sh` alone runs only that job. The dashboard API's own paths —
   `internal/boxapi`, `cmd/s5n/api.go` and its test, one version of
   `contract/box-api-v*.schema.json`, the chart's dashboard template and the values the e2e
   installs it with — run e2e-box's `fresh` scenario and no app cell, because that is the one
