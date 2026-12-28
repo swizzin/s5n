@@ -1,4 +1,5 @@
-// Command proven checks whether a commit's tree has already passed CI on main.
+// Command proven checks whether a commit's tree has already passed CI on main, or on the
+// branch the last argument names.
 //
 // A commit is proven by any one of:
 //   - a ci.yaml run on main, event push, completed and successful, on that sha;
@@ -7,7 +8,8 @@
 //     tested was that commit's own tree (a fast-forward landing);
 //   - its merged pull request's last ci.yaml run succeeded, the merge commit that run tested
 //     has the same tree and the same first parent, that parent is proven and in the pull
-//     request's branch, and no push run on the commit failed or was rerun. A run names the merge commit in referenced_workflows:
+//     request's branch, and no push run on the commit failed or was rerun. A run names
+//     the merge commit in referenced_workflows:
 //     https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run
 //
 // GitHub clears a run's pull_requests once its pull request is closed or merged, which
@@ -16,9 +18,9 @@
 //
 // Usage:
 //
-//	proven check <sha>   print the proof line on stdout, exit 0; or the reason on stderr, exit 1
-//	proven base <head>   print the nearest proven first-parent commit (50 deep) on stdout,
-//	                     its proof line on stderr; exit 1 when none
+//	proven check <sha> [branch]   print the proof line on stdout, exit 0; or the reason on stderr, exit 1
+//	proven base <head> [branch]   print the nearest proven first-parent commit (50 deep) on stdout,
+//	                              its proof line on stderr; exit 1 when none
 //
 // API failures exit 2, never proven.
 package main
@@ -39,6 +41,7 @@ const (
 	success    = "success"
 	maxCommits = 50
 	testPath   = "/.github/workflows/test.yaml@"
+	usage      = "usage: proven check <sha> [branch] | proven base <head> [branch]"
 )
 
 type apiFunc func(endpoint string) ([]byte, error)
@@ -47,6 +50,8 @@ type options struct {
 	root string // git working tree
 	repo string // owner/repo, or {owner}/{repo} for gh to resolve from the checkout
 	api  apiFunc
+
+	branch string
 }
 
 func main() {
@@ -58,8 +63,12 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer, o options) int {
-	if len(args) != 2 {
-		fmt.Fprintln(stderr, "usage: proven check <sha> | proven base <head>")
+	o.branch = branchMain
+	if len(args) == 3 {
+		o.branch = args[2]
+	}
+	if len(args) < 2 || len(args) > 3 || o.branch == "" {
+		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	switch args[0] {
@@ -68,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer, o options) int {
 	case "base":
 		return baseCmd(args[1], stdout, stderr, o)
 	default:
-		fmt.Fprintln(stderr, "usage: proven check <sha> | proven base <head>")
+		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 }
@@ -90,7 +99,7 @@ func checkCmd(arg string, stdout, stderr io.Writer, o options) int {
 		return 2
 	}
 	if proof == "" {
-		fmt.Fprintf(stderr, "proven: %s is not proven: no successful run on main or on a pull request into main tested this tree\n", short(sha))
+		fmt.Fprintf(stderr, "proven: %s is not proven: no successful run on %s or on a pull request into it tested this tree\n", short(sha), o.branch)
 		return 1
 	}
 	fmt.Fprintln(stdout, proof)
@@ -167,7 +176,7 @@ func (o options) proveMerge(sha string) (string, error) {
 		return "", err
 	}
 	for _, p := range pulls {
-		if p.MergedAt == "" || p.MergeCommitSHA != sha || p.Base.Ref != branchMain {
+		if p.MergedAt == "" || p.MergeCommitSHA != sha || p.Base.Ref != o.branch {
 			continue
 		}
 		run, tested, err := o.lastTested(p)
@@ -297,7 +306,7 @@ func (o options) mergeHeadPRs(sha string) ([]pullRequest, error) {
 
 func (o options) proveCandidates(runID int64, candidates []pullRequest, sha string) string {
 	for _, p := range candidates {
-		if p.Base.Ref != branchMain {
+		if p.Base.Ref != o.branch {
 			continue
 		}
 		ancestor, err := o.isAncestor(p.Base.SHA, sha)
@@ -315,10 +324,10 @@ func (o options) provePush(sha string) (proof string, failed bool, err error) {
 		return "", false, err
 	}
 	for _, r := range runs.WorkflowRuns {
-		if isSuccessfulPushRun(r, sha, branchMain) {
-			return fmt.Sprintf("run %d: push to main", r.ID), false, nil
+		if isSuccessfulPushRun(r, sha, o.branch) {
+			return fmt.Sprintf("run %d: push to %s", r.ID, o.branch), false, nil
 		}
-		if r.HeadBranch != branchMain || failed {
+		if r.HeadBranch != o.branch || failed {
 			continue
 		}
 		if failed, err = o.hasFailure(r); err != nil {
@@ -349,8 +358,10 @@ func (o options) hasFailure(r workflowRun) (bool, error) {
 		if !strings.HasPrefix(j.Name, "test / ") {
 			continue
 		}
-		switch j.Conclusion {
-		case "", success, "skipped", "cancelled":
+		setup := j.Name == "test / changes" || j.Name == "test / images"
+		switch {
+		case j.Conclusion == "", j.Conclusion == success, j.Conclusion == "skipped":
+		case j.Conclusion == "cancelled" && setup:
 		default:
 			return true, nil
 		}

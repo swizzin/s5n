@@ -425,15 +425,19 @@ Dockerfile               the image the wiring Job and the init containers run
   and `go.sum`, the docs site, a workflow's pinned action or toolchain version, Renovate's
   config — runs none either, on its pull request and on the push that merges it, and a moved
   platform pin beside it runs the platform scenarios and no cell; the lines a workflow moved
-  are read, so a new step is a workflow change. The cut is safe because a push to a release
-  branch is scoped only when it is an automatic release. A push to main diffs against the
+  are read, so a new step is a workflow change. The cut is safe because a change to a release
+  branch is scoped to an app only when it is an image bump. A push to main diffs against the
   newest commit on its history proven by a push to main or a pull request into it.
-- An automatic release is scoped by its own change, the chart's two release files. A pull
-  request into a release branch that moves only `variants.yaml` and `platform.yaml` runs the
-  apps a moved image names, the platform scenarios a moved pin names, and no app cell for a
-  pin alone. The push that merges it runs that same
-  diff since the last `s5n-v*` tag before the release job decides. Any other push to a
-  release branch runs the full e2e.
+- A merge doesn't repeat its pull request's tests. On main and on release branches, the push
+  runs no tests when the pull request's last run passed on the same files and the same parent
+  commit, and that parent was tested too (`hack/proven`). It only refreshes the image cache.
+  If anything differs or can't be checked, the tests run.
+- A pull request into a release branch and the push that merges it choose their tests the same
+  way, from everything that changed since the last `s5n-v*` tag. When that is only
+  `variants.yaml` and `platform.yaml`, they run the apps a moved image names, the platform
+  scenarios a moved pin names, and no app cell for a pin alone. Anything else runs the full
+  e2e, unless it only changes files no e2e runs, such as docs. Whenever the e2e runs, so does
+  the update from an old box. The release job decides after the push.
 - The e2e layers, each on its own runner:
   - the all-defaults kind smoke (`hack/e2e-kind.sh`): the default apps plus Jellyfin and a 4K
     Radarr, through `helm`, with qBittorrent on its `lt1.2` variant. It asserts the wiring

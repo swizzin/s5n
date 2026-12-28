@@ -20,15 +20,12 @@
 //	release previous-tag        the newest stable tag of a family, s5n-v* or box-v*
 //	release notes PREV NEW      the s5n-v* release body between two refs
 //	release notes --all REF     every app image and platform pin a ref ships
-//	release images BASE HEAD    whether a pull request only bumps those files
 //	release floors              check the chart's min-box and upgrade-from and box's install floor
 //	release older               refuse images and pins older than the last stable release's
 //	release bump                raise every pin Renovate manages, for the go and chart jobs
 //
-// images is what a pull request into a release branch runs when it may be an image bump (see
-// docs/box.md, "Automatic chart releases"); floors is what a cut and every pull request
-// run against the chart's two stated floors and box's install floor (docs/box.md, "A
-// minimum box version", "An install floor").
+// floors is what a cut and every pull request run against the chart's two stated floors
+// and box's install floor (docs/box.md, "A minimum box version", "An install floor").
 package main
 
 import (
@@ -54,8 +51,6 @@ func main() {
 		err = previousTagCmd(os.Args[2:])
 	case "notes":
 		err = notesCmd(os.Args[2:])
-	case "images":
-		err = imagesCmd(os.Args[2:])
 	case "bump":
 		err = bumpCmd(os.Args[2:])
 	case "older":
@@ -77,7 +72,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: release decide | release previous-tag [--family s5n|box] [--exclude <tag>] | release notes <prev-ref> <new-ref> | release notes --all <ref> | release images <base> <head> | release older [--exclude <tag>] | release floors | release bump")
+	fmt.Fprintln(os.Stderr, "usage: release decide | release previous-tag [--family s5n|box] [--exclude <tag>] | release notes <prev-ref> <new-ref> | release notes --all <ref> | release older [--exclude <tag>] | release floors | release bump")
 	os.Exit(2)
 }
 
