@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,6 +96,8 @@ func (c canned) api(endpoint string) ([]byte, error) {
 			return body(c.pr, `{"workflow_runs":[]}`), nil
 		}
 		c.t.Errorf("unexpected runs query: %s", endpoint)
+	case strings.HasPrefix(endpoint, "repos/swizzin/s5n/actions/runs/"):
+		return []byte(`{"total_count":0,"jobs":[]}`), nil
 	case strings.HasPrefix(endpoint, "repos/swizzin/s5n/commits/"+c.sha+"/pulls"):
 		return body(c.pulls, `[]`), nil
 	}
@@ -390,5 +394,251 @@ func TestBaseWalksFiftyFirstParents(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Errorf("stdout = %q, want empty", out.String())
+	}
+}
+
+type fakeRun struct {
+	id         int
+	status     string
+	conclusion string
+	ref        string
+	tested     string
+}
+
+type fakePR struct {
+	number      int
+	head        string
+	baseRef     string
+	mergeCommit string
+	unmerged    bool
+	runs        []fakeRun
+}
+
+type fakePush struct {
+	status     string
+	conclusion string
+	attempt    int
+	jobs       string
+	total      int
+}
+
+type fakeGitHub struct {
+	t      *testing.T
+	dir    string
+	pushed map[string]int
+	last   map[string]fakePush
+	prs    []fakePR
+}
+
+func (g fakeGitHub) api(endpoint string) ([]byte, error) {
+	if sha, ok := strings.CutPrefix(endpoint, "repos/swizzin/s5n/git/commits/"); ok {
+		ids := strings.Fields(gitIn(g.t, g.dir, "show", "-s", "--format=%T %P", sha))
+		return json.Marshal(map[string]any{
+			"tree":    map[string]string{"sha": ids[0]},
+			"parents": []map[string]string{{"sha": ids[1]}},
+		})
+	}
+	if strings.HasPrefix(endpoint, "repos/swizzin/s5n/actions/runs/99/jobs?") {
+		for _, p := range g.last {
+			return []byte(fmt.Sprintf(`{"total_count":%d,"jobs":[%s]}`, p.total, p.jobs)), nil
+		}
+	}
+	if pair, ok := strings.CutPrefix(endpoint, "repos/swizzin/s5n/compare/"); ok {
+		pair, _, _ = strings.Cut(pair, "?")
+		base, head, _ := strings.Cut(pair, "...")
+		return json.Marshal(map[string]any{
+			"merge_base_commit": map[string]string{"sha": gitIn(g.t, g.dir, "merge-base", base, head)},
+		})
+	}
+	sha := shaFromEndpoint(endpoint)
+	switch {
+	case strings.Contains(endpoint, "event=push"):
+		if id, ok := g.pushed[sha]; ok {
+			return []byte(pushRuns(id, "main", sha, "completed", "success")), nil
+		}
+		if p, ok := g.last[sha]; ok {
+			return json.Marshal(map[string]any{"workflow_runs": []map[string]any{{
+				"id": 99, "event": "push", "head_branch": "main", "head_sha": sha,
+				"status": p.status, "conclusion": p.conclusion, "run_attempt": p.attempt,
+			}}})
+		}
+		return []byte(`{"workflow_runs":[]}`), nil
+	case strings.Contains(endpoint, "event=pull_request"):
+		runs := []map[string]any{}
+		for _, p := range g.prs {
+			if p.head != sha {
+				continue
+			}
+			for _, r := range p.runs {
+				runs = append(runs, map[string]any{
+					"id": r.id, "event": "pull_request", "head_sha": sha, "status": r.status, "conclusion": r.conclusion,
+					"referenced_workflows": []map[string]string{{
+						"path": "swizzin/s5n/.github/workflows/test.yaml@" + r.tested, "ref": r.ref, "sha": r.tested,
+					}},
+				})
+			}
+		}
+		return json.Marshal(map[string]any{"workflow_runs": runs})
+	case strings.Contains(endpoint, "/pulls"):
+		pulls := []map[string]any{}
+		for _, p := range g.prs {
+			if p.mergeCommit != sha && p.head != sha {
+				continue
+			}
+			pull := map[string]any{
+				"number": p.number, "merge_commit_sha": p.mergeCommit, "merged_at": "2026-12-28T00:00:00Z",
+				"base": map[string]string{"ref": p.baseRef, "sha": ""}, "head": map[string]string{"sha": p.head},
+			}
+			if p.unmerged {
+				pull["merged_at"] = nil
+			}
+			pulls = append(pulls, pull)
+		}
+		return json.Marshal(pulls)
+	}
+	return nil, fmt.Errorf("unexpected endpoint %s", endpoint)
+}
+
+func commitFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", name)
+	return commit(t, dir, name)
+}
+
+func mergeOf(t *testing.T, dir, base, head string) string {
+	t.Helper()
+	gitIn(t, dir, "checkout", "-q", "--detach", base)
+	gitIn(t, dir, "merge", "-q", "--no-ff", "-m", "merge", head)
+	return gitIn(t, dir, "rev-parse", "HEAD")
+}
+
+func TestMergedPullRequest(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	base := commitFile(t, dir, "base")
+	head := commitFile(t, dir, "one")
+	gitIn(t, dir, "checkout", "-q", "--detach", base)
+	other := commitFile(t, dir, "two")
+	tested := mergeOf(t, dir, base, head)
+	landed := mergeOf(t, dir, base, head)
+	if tested == landed {
+		gitIn(t, dir, "commit", "-q", "--amend", "-m", "landed")
+		landed = gitIn(t, dir, "rev-parse", "HEAD")
+	}
+	otherTested := mergeOf(t, dir, base, other)
+	gitIn(t, dir, "checkout", "-q", "--detach", landed)
+	next := commitFile(t, dir, "three")
+	nextTested := mergeOf(t, dir, landed, next)
+	gitIn(t, dir, "commit", "-q", "--amend", "-m", "third landed")
+	third := gitIn(t, dir, "rev-parse", "HEAD")
+	otherSame := mergeOf(t, dir, landed, other)
+	gitIn(t, dir, "commit", "-q", "--amend", "-m", "second landed")
+	second := gitIn(t, dir, "rev-parse", "HEAD")
+	sideBase := mergeOf(t, dir, other, head)
+
+	green := func(id, number int, sha string) fakeRun {
+		return fakeRun{id: id, status: "completed", conclusion: "success", ref: fmt.Sprintf("refs/pull/%d/merge", number), tested: sha}
+	}
+	first := fakePR{number: 1, head: head, baseRef: "main", mergeCommit: landed, runs: []fakeRun{green(11, 1, tested)}}
+	with := func(change func(*fakePR)) fakePR {
+		p := first
+		change(&p)
+		return p
+	}
+	atBase := map[string]int{base: 100}
+	cases := []struct {
+		name   string
+		commit string
+		pushed map[string]int
+		prs    []fakePR
+		want   string
+	}{
+		{"the same tree on a proven parent", landed, atBase, []fakePR{first}, "run 11: pull request #1 tested the same tree"},
+		{"two merges in a row", third, atBase, []fakePR{first, {
+			number: 3, head: next, baseRef: "main", mergeCommit: third, runs: []fakeRun{green(13, 3, nextTested)},
+		}}, "run 13: pull request #3 tested the same tree"},
+		{"a branch without its parent commit", second, map[string]int{landed: 101}, []fakePR{{
+			number: 2, head: other, baseRef: "main", mergeCommit: second, runs: []fakeRun{green(12, 2, otherSame)},
+		}}, ""},
+		{"an unproven parent", landed, nil, []fakePR{first}, ""},
+		{"an unproven commit between", third, atBase, []fakePR{{
+			number: 3, head: next, baseRef: "main", mergeCommit: third, runs: []fakeRun{green(13, 3, nextTested)},
+		}}, ""},
+		{"main gained other files after the run", second, map[string]int{landed: 101}, []fakePR{{
+			number: 2, head: other, baseRef: "main", mergeCommit: second, runs: []fakeRun{green(12, 2, otherTested)},
+		}}, ""},
+		{"the same tree tested on another base", second, map[string]int{landed: 101}, []fakePR{{
+			number: 2, head: other, baseRef: "main", mergeCommit: second, runs: []fakeRun{green(12, 2, sideBase)},
+		}}, ""},
+		{"a later run failed", landed, atBase, []fakePR{with(func(p *fakePR) {
+			p.runs = []fakeRun{green(11, 1, tested), {id: 12, status: "completed", conclusion: "failure", ref: "refs/pull/1/merge", tested: tested}}
+		})}, ""},
+		{"a later run is going", landed, atBase, []fakePR{with(func(p *fakePR) {
+			p.runs = []fakeRun{{id: 12, status: "in_progress", ref: "refs/pull/1/merge", tested: tested}, green(11, 1, tested)}
+		})}, ""},
+		{"the run was another pull request's", landed, atBase, []fakePR{with(func(p *fakePR) {
+			p.runs = []fakeRun{green(11, 9, tested)}
+		})}, ""},
+		{"a pull request into a release branch", landed, atBase, []fakePR{with(func(p *fakePR) { p.baseRef = "release/0.9" })}, ""},
+		{"a pull request that never merged", landed, atBase, []fakePR{with(func(p *fakePR) { p.unmerged = true })}, ""},
+		{"another commit merged it", landed, atBase, []fakePR{with(func(p *fakePR) { p.head, p.mergeCommit = landed, second })}, ""},
+		{"no run", landed, atBase, []fakePR{with(func(p *fakePR) { p.runs = nil })}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			g := fakeGitHub{t: t, dir: dir, pushed: tc.pushed, prs: tc.prs}
+			code := run([]string{"check", tc.commit}, &out, &errOut, options{root: dir, repo: "swizzin/s5n", api: g.api})
+			wantCode, wantOut := 0, tc.want+"\n"
+			if tc.want == "" {
+				wantCode, wantOut = 1, ""
+			}
+			if code != wantCode || out.String() != wantOut {
+				t.Fatalf("exit %d, stdout %q; want %d, %q; stderr %q", code, out.String(), wantCode, wantOut, errOut.String())
+			}
+		})
+	}
+}
+
+func TestMergedPullRequestAfterAPushRun(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	base := commitFile(t, dir, "base")
+	head := commitFile(t, dir, "one")
+	tested := mergeOf(t, dir, base, head)
+	gitIn(t, dir, "commit", "-q", "--amend", "-m", "landed")
+	landed := gitIn(t, dir, "rev-parse", "HEAD")
+	const goFailed = `{"name":"test / go","conclusion":"failure"}`
+	const cancelled = `{"name":"test / go","conclusion":"cancelled"},{"name":"test / lint","conclusion":"success"},{"name":"ci-passed","conclusion":"failure"}`
+	cases := map[string]struct {
+		push fakePush
+		want int
+	}{
+		"cancelled":                    {fakePush{"completed", "cancelled", 1, cancelled, 3}, 0},
+		"cancelled after a job failed": {fakePush{"completed", "cancelled", 1, goFailed, 1}, 1},
+		"cancelled with unread jobs":   {fakePush{"completed", "cancelled", 1, cancelled, 101}, 1},
+		"failed":                       {fakePush{"completed", "failure", 1, goFailed, 1}, 1},
+		"timed out":                    {fakePush{"completed", "timed_out", 1, "", 0}, 1},
+		"going":                        {fakePush{"in_progress", "", 1, `{"name":"test / changes","conclusion":null}`, 1}, 0},
+		"going after a job failed":     {fakePush{"in_progress", "", 1, goFailed, 1}, 1},
+		"rerun going":                  {fakePush{"in_progress", "", 2, "", 0}, 1},
+		"rerun queued":                 {fakePush{"queued", "", 2, "", 0}, 1},
+		"rerun cancelled":              {fakePush{"completed", "cancelled", 2, cancelled, 3}, 1},
+		"rerun green":                  {fakePush{"completed", "success", 2, "", 0}, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := fakeGitHub{t: t, dir: dir, pushed: map[string]int{base: 100}, last: map[string]fakePush{landed: tc.push}, prs: []fakePR{{
+				number: 1, head: head, baseRef: "main", mergeCommit: landed,
+				runs: []fakeRun{{id: 11, status: "completed", conclusion: "success", ref: "refs/pull/1/merge", tested: tested}},
+			}}}
+			var out, errOut bytes.Buffer
+			if code := run([]string{"check", landed}, &out, &errOut, options{root: dir, repo: "swizzin/s5n", api: g.api}); code != tc.want {
+				t.Fatalf("exit %d, want %d; stdout %q stderr %q", code, tc.want, out.String(), errOut.String())
+			}
+		})
 	}
 }
